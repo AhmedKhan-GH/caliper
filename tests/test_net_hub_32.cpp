@@ -755,3 +755,357 @@ TEST_CASE("net/hub 3.2: class tables, entity transforms, cameras and split updat
     CHECK(scene_all(*c, 3)[3] == "transforms stamped b");
     CHECK(p->scene_subscribes == 1);
 }
+
+// ============================================================================
+// Timelines through the hub (3.2 draft, capability "timelines"): a producer that
+// declares step, time and a timeline of its own and stamps every item; viewers
+// with and without "timelines", and one that announces only what 3.1 knows.
+// ============================================================================
+namespace {
+
+const std::vector<int64_t> kStampA = {7, 1763200000123456789LL, 2};
+const std::vector<int64_t> kStampB = {8, 1763200000223456789LL, 2};
+
+wire::Section i64s(const char* name, const std::vector<int64_t>& v, std::vector<int64_t> shape) {
+    return wire::Section::make(name, CALIPER_NET_DTYPE_I64, std::move(shape), v.data(), v.size() * 8);
+}
+
+std::vector<int64_t> ints(const wire::Section& s) {
+    std::vector<int64_t> out(s.size / 8);
+    std::memcpy(out.data(), s.data, s.size);
+    return out;
+}
+
+Json view_entry(int id, const char* name, int kind) {
+    Json e = Json::object();
+    e.set("id", id);
+    e.set("name", name);
+    e.set("kind", kind);
+    e.set("sources", Json::array());
+    if (kind == CALIPER_NET_KIND_SCENE) e.set("scene", Json::object());
+    return e;
+}
+
+// A heatmap "h", points "p", a series "loss" and a scene "world", every item stamped on the
+// timelines step, time and epoch; CONTROLS with a stamp. The points snapshot puts its stamp
+// between data and aux, which the protocol allows, so that the hub's copy path is exercised.
+class TimelineProducer : public Client {
+public:
+    bool welcomed = false;
+    std::vector<std::string> hub_caps;
+    std::map<std::string, uint32_t> sub_of;   // view -> the hub's sub
+    uint64_t seq = 0;
+    std::vector<float> grid = {0.f, 1.f, 2.f, 3.f};
+    std::vector<float> pts = {0, 0, 0, 1, 1, 1}, aux = {0.25f, 0.75f};
+
+    void snapshot(bool is_static) {
+        wire::Snapshot m;
+        m.sub = sub_of.at("h");
+        m.view = "h";
+        m.seq = ++seq;
+        m.stamp_ns = mono_ns32();
+        m.kind = CALIPER_NET_KIND_HEATMAP;
+        m.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {2, 2}, grid.data(), 16);
+        m.is_static = is_static;
+        if (!is_static) m.stamp = i64s("stamp", kStampA, {3});
+        send(m);
+    }
+    void points() {   // sections data, stamp, aux: the stamp in the middle
+        Json meta = Json::object();
+        meta.set("sub", sub_of.at("p"));
+        meta.set("view", "p");
+        meta.set("seq", ++seq);
+        meta.set("stamp_ns", mono_ns32());
+        meta.set("kind", (int)CALIPER_NET_KIND_POINTS);
+        meta.set("data_view", Json::object());
+        std::vector<uint8_t> b;
+        REQUIRE(wire::encode_frame(CALIPER_NET_MSG_SNAPSHOT, meta,
+                                   {wire::Section::make("data", CALIPER_NET_DTYPE_F32, {2, 3}, pts.data(), 24),
+                                    i64s("stamp", kStampB, {3}),
+                                    wire::Section::make("aux", CALIPER_NET_DTYPE_F32, {2}, aux.data(), 8)},
+                                   &b));
+        client_.send(b.data(), b.size());
+    }
+    void series_values() {
+        const std::vector<float> v = {1.f, 2.f, 3.f};
+        std::vector<int64_t> two = kStampA;
+        two.insert(two.end(), kStampB.begin(), kStampB.end());
+        wire::Series a;
+        a.sub = sub_of.at("loss");
+        a.view = "loss";
+        a.start = 0;
+        a.total = 2;
+        a.stamp_ns = mono_ns32();
+        a.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {2}, v.data(), 8);
+        a.stamps = i64s("stamps", two, {2, 3});
+        send(a);
+        wire::Series b;
+        b.sub = a.sub;
+        b.view = "loss";
+        b.start = 2;
+        b.total = 3;
+        b.stamp_ns = mono_ns32();
+        b.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, v.data() + 2, 4);
+        b.stamp = i64s("stamp", kStampB, {3});
+        send(b);
+    }
+    void controls() {
+        wire::Controls c;
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", 7);
+        c.stamp = i64s("stamp", kStampA, {3});
+        send(c);
+    }
+    void scene_clear(const std::string& path) {
+        wire::SceneClear c;
+        c.sub = sub_of.at("world");
+        c.view = "world";
+        c.seq = ++seq;
+        c.stamp_ns = mono_ns32();
+        c.path = path;
+        c.stamp = i64s("stamp", kStampB, {3});   // the only section
+        send(c);
+    }
+
+protected:
+    void on_open() override {
+        wire::Hello h;
+        h.role = CALIPER_NET_ROLE_PRODUCER;
+        h.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_SCENES,
+                          CALIPER_NET_CAP_TIMELINES};
+        wire::Identity id;
+        id.id = "clp-timelines";
+        id.script = "timelines.py";
+        id.pid = 9;
+        id.start_unix_ms = 1763200000000ull;
+        h.session = id.to_json();
+        send(h);
+    }
+    void on(In& in) override {
+        if (auto* w = std::get_if<wire::Welcome>(&in.m)) {
+            welcomed = true;
+            hub_caps = w->capabilities;
+            wire::Views v;
+            v.views.push(view_entry(1, "h", CALIPER_NET_KIND_HEATMAP));
+            v.views.push(view_entry(2, "p", CALIPER_NET_KIND_POINTS));
+            v.views.push(view_entry(3, "loss", CALIPER_NET_KIND_SERIES));
+            v.views.push(view_entry(4, "world", CALIPER_NET_KIND_SCENE));
+            v.views.push(view_entry(5, "log", CALIPER_NET_KIND_TEXT));
+            v.views.push(view_entry(6, "bars", CALIPER_NET_KIND_BARS));
+            Json tl = Json::array();
+            for (auto [name, kind] : {std::pair<const char*, const char*>{"step", "sequence"},
+                                      {"time", "time"}, {"epoch", "sequence"}}) {
+                Json t = Json::object();
+                t.set("name", name);
+                t.set("kind", kind);
+                if (std::string(kind) == "time") t.set("epoch", true);
+                tl.push(t);
+            }
+            v.timelines = tl;
+            send(v);
+            controls();
+        } else if (auto* s = std::get_if<wire::Subscribe>(&in.m)) {
+            wire::ViewReply r;
+            r.request_id = s->request_id;
+            r.sub = s->sub;
+            r.view = s->view;
+            r.data_view = s->view == "world" ? wire::scene_data_view() : Json::object();
+            if (s->view == "loss") {
+                Json b = Json::object();
+                b.set("max_backfill", 4096);
+                r.data_view.set("budget", b);
+            }
+            sub_of[s->view] = s->sub;
+            send(r);
+            if (s->view == "h") snapshot(false);
+            if (s->view == "p") points();
+            if (s->view == "loss") series_values();
+            if (s->view != "world") return;
+            wire::SceneClear reset;
+            reset.sub = s->sub;
+            reset.view = "world";
+            reset.seq = seq;
+            reset.stamp_ns = mono_ns32();
+            reset.reset = true;
+            reset.state = true;
+            send(reset);
+            std::vector<float> pos = {0, 0, 0, 1, 0, 0};
+            wire::SceneUpdate u;
+            u.sub = s->sub;
+            u.view = "world";
+            u.seq = ++seq;
+            u.stamp_ns = mono_ns32();
+            u.path = "arm";
+            u.part = CALIPER_NET_PART_POINTS;
+            u.state = true;
+            u.arrays.push_back(wire::Section::make("positions", CALIPER_NET_DTYPE_F32, {2, 3}, pos.data(), 24));
+            u.stamp = i64s("stamp", kStampA, {3});
+            send(u);
+            std::vector<float> m(16, 0.f);
+            m[0] = m[5] = m[10] = m[15] = 1.f;
+            wire::SceneTransforms t;
+            t.sub = s->sub;
+            t.view = "world";
+            t.seq = ++seq;
+            t.stamp_ns = mono_ns32();
+            t.paths = {"arm"};
+            t.matrices = wire::Section::make("matrices", CALIPER_NET_DTYPE_F32, {1, 16}, m.data(), 64);
+            t.state = true;
+            t.stamp = i64s("stamp", kStampA, {3});
+            send(t);
+        }
+    }
+};
+
+// The checks of a frame that a viewer without the 3.2 capabilities may receive: a type 3.1
+// knows, no stamp section, none of the 3.2 keys, and no view of a 3.2 kind.
+void expect_31(const In& in) {
+    wire::Frame f;
+    wire::FrameError fe;
+    REQUIRE(wire::decode_frame(in.buf->data(), in.buf->size(), &f, &fe));
+    CHECK(f.type < CALIPER_NET_MSG_SCENE_UPDATE);
+    for (const auto& s : f.sections) {
+        CHECK(s.name != "stamp");
+        CHECK(s.name != "stamps");
+    }
+    for (const char* key : {"timelines", "static", "cursor", "empty", "recorded", "decimated", "state"})
+        CHECK_MESSAGE(!f.meta.has(key), key);
+    if (auto* v = std::get_if<wire::Views>(&in.m))
+        for (const auto& e : v->list) CHECK(e.kind <= CALIPER_NET_KIND_HISTOGRAM);
+}
+
+}  // namespace
+
+TEST_CASE("net/hub 3.2: stamps and timelines reach a viewer with timelines and nothing of them reaches another") {
+    Runner h;
+    World32 w;
+    auto p = std::make_unique<TimelineProducer>();
+    REQUIRE(p->connect(h.url()));
+    w.peers.push_back(p.get());
+    REQUIRE(w.until([&] { return p->welcomed; }));
+    CHECK(std::find(p->hub_caps.begin(), p->hub_caps.end(), CALIPER_NET_CAP_TIMELINES) != p->hub_caps.end());
+
+    const std::vector<std::string> v31 = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION};
+    auto a = scene_viewer(w, h, {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_TIMELINES});
+    auto b = scene_viewer(w, h, {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES});
+    auto c = scene_viewer(w, h, v31);
+    REQUIRE(w.until([&] { return has_view(*a, "world") && has_view(*b, "world") && has_view(*c, "loss"); }));
+    const wire::Welcome* wa = a->last<wire::Welcome>();
+    REQUIRE(wa);
+    CHECK(std::find(wa->capabilities.begin(), wa->capabilities.end(), CALIPER_NET_CAP_TIMELINES) !=
+          wa->capabilities.end());
+
+    // VIEWS: the timelines to a only; the text log and the bar chart to nobody; the scene not to c.
+    const wire::Views* va = a->last<wire::Views>();
+    REQUIRE(va->timelines.is_array());
+    CHECK(va->timelines.size() == 3);
+    CHECK(b->last<wire::Views>()->timelines.is_null());
+    CHECK(c->last<wire::Views>()->timelines.is_null());
+    CHECK(!has_view(*a, "log"));
+    CHECK(!has_view(*a, "bars"));
+    CHECK(!has_view(*c, "world"));
+
+    // CONTROLS: the stamp to a only.
+    REQUIRE(w.until([&] { return a->last<wire::Controls>() && b->last<wire::Controls>() && c->last<wire::Controls>(); }));
+    REQUIRE(a->last<wire::Controls>()->stamp);
+    CHECK(ints(*a->last<wire::Controls>()->stamp) == kStampA);
+    CHECK(!b->last<wire::Controls>()->stamp);
+    CHECK(!c->last<wire::Controls>()->stamp);
+
+    // A subscription to the text log or the bar chart is unknown_view: neither is listed.
+    subscribe(*a, 9, "log");
+    REQUIRE(w.until([&] { return reply_of(*a, 9); }));
+    REQUIRE(reply_of(*a, 9)->error.is_object());
+    CHECK(reply_of(*a, 9)->error.find("code")->as_string() == CALIPER_NET_ERR_UNKNOWN_VIEW);
+
+    // SNAPSHOT: the stamp to a, the same payload to b and c without it.
+    for (Client* v : {a.get(), b.get(), c.get()}) {
+        subscribe(*v, 1, "h");
+        subscribe(*v, 2, "p");
+        subscribe(*v, 3, "loss");
+    }
+    auto snaps = [](const Client& v, const char* view) {
+        std::vector<const wire::Snapshot*> out;
+        for (auto* s : v.all<wire::Snapshot>())
+            if (s->view == view) out.push_back(s);
+        return out;
+    };
+    REQUIRE(w.until([&] {
+        for (Client* v : {a.get(), b.get(), c.get()})
+            if (snaps(*v, "h").empty() || snaps(*v, "p").empty()) return false;
+        return true;
+    }));
+    REQUIRE(snaps(*a, "h")[0]->stamp);
+    CHECK(ints(*snaps(*a, "h")[0]->stamp) == kStampA);
+    REQUIRE(snaps(*a, "p")[0]->stamp);
+    CHECK(ints(*snaps(*a, "p")[0]->stamp) == kStampB);
+    for (Client* v : {b.get(), c.get()}) {
+        CHECK(!snaps(*v, "h")[0]->stamp);
+        const wire::Snapshot* sp = snaps(*v, "p")[0];
+        CHECK(!sp->stamp);
+        CHECK(floats(sp->data) == p->pts);           // data and aux intact around the left-out stamp
+        REQUIRE(sp->aux);
+        CHECK(floats(*sp->aux) == p->aux);
+    }
+    p->snapshot(true);                                // a static snapshot: `static` to a only
+    REQUIRE(w.until([&] { return snaps(*a, "h").size() == 2 && snaps(*b, "h").size() == 2; }));
+    CHECK(snaps(*a, "h")[1]->is_static);
+    CHECK(!snaps(*b, "h")[1]->is_static);
+
+    // SERIES from the hub's history: each value's stamp to a, as `stamps` when they differ.
+    auto values = [](const Client& v) {
+        std::vector<float> out;
+        std::vector<int64_t> st;
+        for (auto* s : v.all<wire::Series>()) {
+            const std::vector<float> f = floats(s->values);
+            out.insert(out.end(), f.begin(), f.end());
+            for (size_t i = 0; i < f.size(); ++i) {
+                std::vector<int64_t> row = s->stamps ? ints(*s->stamps) : s->stamp ? ints(*s->stamp) : std::vector<int64_t>();
+                if (s->stamps) row = std::vector<int64_t>(row.begin() + (ptrdiff_t)(3 * i), row.begin() + (ptrdiff_t)(3 * i + 3));
+                st.insert(st.end(), row.begin(), row.end());
+            }
+        }
+        return std::make_pair(out, st);
+    };
+    REQUIRE(w.until([&] { return values(*a).first.size() == 3 && values(*c).first.size() == 3; }));
+    std::vector<int64_t> want = kStampA;
+    for (int k = 0; k < 2; ++k) want.insert(want.end(), kStampB.begin(), kStampB.end());
+    CHECK(values(*a).second == want);
+    CHECK(values(*b).second.empty());
+    CHECK(values(*c).second.empty());
+    // A late viewer's backfill comes from the history with the stamps.
+    auto d = scene_viewer(w, h, {CALIPER_NET_CAP_TIMELINES});
+    subscribe(*d, 3, "loss");
+    REQUIRE(w.until([&] { return values(*d).first.size() == 3; }));
+    CHECK(values(*d).second == want);
+
+    // Scene messages: stamps to a; b gets them without, a clear whose only section was its stamp too.
+    subscribe(*a, 4, "world");
+    subscribe(*b, 4, "world");
+    auto updates = [](const Client& v) { return v.all<wire::SceneUpdate>(); };
+    REQUIRE(w.until([&] { return !updates(*a).empty() && !updates(*b).empty() &&
+                                 !a->all<wire::SceneTransforms>().empty() && !b->all<wire::SceneTransforms>().empty(); }));
+    REQUIRE(updates(*a)[0]->stamp);
+    CHECK(ints(*updates(*a)[0]->stamp) == kStampA);
+    CHECK(!updates(*b)[0]->stamp);
+    const wire::SceneTransforms* ta = a->all<wire::SceneTransforms>()[0];
+    const wire::SceneTransforms* tb = b->all<wire::SceneTransforms>()[0];
+    CHECK(((ta->stamp && ints(*ta->stamp) == kStampA) || (ta->stamps && ints(*ta->stamps) == kStampA)));
+    CHECK((!tb->stamp && !tb->stamps));
+    p->scene_clear("arm");
+    auto clears = [](const Client& v) {
+        std::vector<const wire::SceneClear*> out;
+        for (auto* x : v.all<wire::SceneClear>())
+            if (!x->reset) out.push_back(x);
+        return out;
+    };
+    REQUIRE(w.until([&] { return !clears(*a).empty() && !clears(*b).empty(); }));
+    REQUIRE(clears(*a)[0]->stamp);
+    CHECK(ints(*clears(*a)[0]->stamp) == kStampB);
+    CHECK(!clears(*b)[0]->stamp);
+    CHECK(clears(*b)[0]->path == "arm");
+
+    // Every frame the viewer that announced only 3.1's capabilities received is 3.1 as is.
+    CHECK(c->inbox.size() >= 6);
+    for (const In& in : c->inbox) expect_31(in);
+}

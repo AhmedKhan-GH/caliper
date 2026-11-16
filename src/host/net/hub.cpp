@@ -159,12 +159,82 @@ bool scene_clears_transform(const SceneMsg& c, const std::string& path, const Tr
     return scene_reaches(c, path) && (c.parts.empty() || std::find(c.parts.begin(), c.parts.end(),
                                                                     CALIPER_NET_PART_TRANSFORM) != c.parts.end());
 }
+// A message as the hub forwards it: its metadata, its section lengths, and the bytes
+// [tail, tail + tail_len) of `frame` that hold its sections.
+struct Parts {
+    Json meta;
+    std::vector<uint32_t> lens;
+    SharedBytes frame;
+    size_t tail = 0, tail_len = 0;
+};
+
+// 3.2 draft: leaves out the sections named in `names` (the stamp sections, for a viewer without
+// `timelines`). The others keep sharing `frame` when the ones left out come last, as every sender
+// of this repository writes the stamp; otherwise they are copied into a new tail.
+void drop_sections(Parts& x, std::initializer_list<const char*> names) {
+    const Json* secs = x.meta.find("sections");
+    if (!secs || !secs->is_array() || secs->size() != x.lens.size()) return;
+    std::vector<bool> keep(x.lens.size(), true);
+    bool any = false;
+    for (size_t i = 0; i < x.lens.size(); ++i) {
+        const Json* n = secs->at(i).find("name");
+        if (!n || !n->is_string()) continue;
+        for (const char* name : names)
+            if (n->as_string() == name) keep[i] = false;
+        any = any || !keep[i];
+    }
+    if (!any) return;
+    std::vector<size_t> rel(x.lens.size());   // offsets of the sections in the tail (it starts aligned)
+    for (size_t i = 0, at = 0; i < x.lens.size(); ++i) {
+        rel[i] = at;
+        at = (at + x.lens[i] + 7) & ~size_t(7);
+    }
+    Json kept = Json::array();
+    std::vector<uint32_t> lens;
+    bool suffix = true, dropped = false;
+    size_t last = 0;
+    for (size_t i = 0; i < x.lens.size(); ++i) {
+        if (!keep[i]) {
+            dropped = true;
+            continue;
+        }
+        if (dropped) suffix = false;
+        kept.push(secs->at(i));
+        lens.push_back(x.lens[i]);
+        last = i;
+    }
+    if (lens.empty()) {
+        x.meta.erase("sections");
+        x.lens.clear();
+        x.tail_len = 0;
+        return;
+    }
+    if (suffix) {
+        x.tail_len = rel[last] + x.lens[last];
+    } else {
+        auto body = std::make_shared<Bytes>();
+        for (size_t i = 0; i < x.lens.size(); ++i) {
+            if (!keep[i]) continue;
+            body->resize((body->size() + 7) & ~size_t(7), 0);
+            const uint8_t* src = x.frame->data() + x.tail + rel[i];
+            body->insert(body->end(), src, src + x.lens[i]);
+        }
+        x.tail_len = body->size();
+        x.tail = 0;
+        x.frame = std::move(body);
+    }
+    x.meta.set("sections", kept);
+    x.lens = std::move(lens);
+}
+
 // SCENE_TRANSFORMS frames of transform rows: the static ones first, then the others, grouped by the
-// length of their stamps, at most CALIPER_NET_MAX_TRANSFORMS in a message.
-std::vector<ScenePtr> transform_messages(const std::string& view, const TransformRows& rows) {
+// length of their stamps, at most CALIPER_NET_MAX_TRANSFORMS in a message. Without `stamps` (a viewer
+// without `timelines`) they carry none.
+std::vector<ScenePtr> transform_messages(const std::string& view, const TransformRows& rows, bool stamps) {
     std::vector<ScenePtr> out;
     std::map<std::pair<int, size_t>, std::vector<const std::pair<const std::string, TransformRow>*>> groups;
-    for (const auto& kv : rows) groups[{kv.second.is_static ? 0 : 1, kv.second.stamp.size()}].push_back(&kv);
+    for (const auto& kv : rows)
+        groups[{kv.second.is_static ? 0 : 1, stamps ? kv.second.stamp.size() : 0}].push_back(&kv);
     for (const auto& g : groups) {
         const auto& items = g.second;
         for (size_t at = 0; at < items.size(); at += CALIPER_NET_MAX_TRANSFORMS) {
@@ -180,7 +250,9 @@ std::vector<ScenePtr> transform_messages(const std::string& view, const Transfor
                 t.seq = std::max(t.seq, kv.second.seq);
                 t.stamp_ns = std::max(t.stamp_ns, kv.second.stamp_ns);
                 std::memcpy(mats.data() + 16 * i, kv.second.m, 64);
-                std::copy(kv.second.stamp.begin(), kv.second.stamp.end(), stamps.begin() + (ptrdiff_t)(i * g.first.second));
+                if (g.first.second)
+                    std::copy(kv.second.stamp.begin(), kv.second.stamp.end(),
+                              stamps.begin() + (ptrdiff_t)(i * g.first.second));
             }
             t.matrices = wire::Section::make("matrices", CALIPER_NET_DTYPE_F32, {(int64_t)k, 16}, mats.data(), mats.size() * 4);
             if (g.first.second)
@@ -208,10 +280,25 @@ std::vector<ScenePtr> transform_messages(const std::string& view, const Transfor
 struct History {
     uint64_t view_id = 0;
     std::deque<float> v;             // values [first, first + v.size())
+    // 3.2 draft: each value's stamp, `width` values a row beside v, from the first stamped value
+    // on (width 0: none); a narrower stamp, or a value without one, ends in CALIPER_NET_STAMP_ABSENT.
+    std::deque<int64_t> st;
+    size_t width = 0;
     uint64_t first = 0;
     uint64_t total = 0;              // the producer's count of appended values
     uint64_t stamp_ns = 0;
     uint64_t end() const { return first + v.size(); }
+    size_t bytes() const { return v.size() * sizeof(float) + st.size() * sizeof(int64_t); }
+    // Rows of at least `w` values (the rows kept, widened with ABSENT).
+    void widen(size_t w) {
+        if (w <= width) return;
+        std::deque<int64_t> ns;
+        for (size_t r = 0; r < v.size(); ++r)
+            for (size_t k = 0; k < w; ++k)
+                ns.push_back(k < width ? st[r * width + k] : CALIPER_NET_STAMP_ABSENT);
+        st.swap(ns);
+        width = w;
+    }
 };
 
 struct SubKey {
@@ -306,7 +393,9 @@ struct Session {
     // producer sent them (kept after the session ends); the CONTROL requests
     // waiting for the producer's reply, by the hub's own request_id.
     Json views_plain = Json::array();
+    Json timelines;                  // 3.2 draft: the VIEWS key "timelines" (null: none)
     SharedBytes controls;
+    SharedBytes controls_plain;      // 3.2 draft: the CONTROLS without its stamp (null: the same)
     std::map<std::string, SelectionState> selections;
     std::map<uint32_t, ControlRoute> routes;
     uint32_t next_control = 1;
@@ -358,6 +447,8 @@ struct Peer {
     // (latest wins while its send queue is full), and its waiting CONTROLs.
     bool cap_controls = false, cap_selection = false;
     bool cap_scenes = false;         // 3.2 draft: the viewer announced "scenes"
+    bool cap_timelines = false;      // 3.2 draft: "timelines"
+    bool cap_text = false, cap_bars = false, cap_recordings = false;   // 3.2 draft
     SharedBytes pending_controls;
     std::map<std::string, SharedBytes> pending_selections;
     size_t controls_waiting = 0;
@@ -589,23 +680,45 @@ struct Hub::Impl {
                 overflow(kv.first);
     }
 
+    // Whether a viewer receives views of `kind`: the 3.2 kinds scene, text and bars only when it
+    // announced their capabilities.
+    static bool sees_kind(const Peer& p, int64_t kind) {
+        if (kind == CALIPER_NET_KIND_SCENE) return p.cap_scenes;
+        if (kind == CALIPER_NET_KIND_TEXT) return p.cap_text;
+        if (kind == CALIPER_NET_KIND_BARS) return p.cap_bars;
+        return true;
+    }
+
+    // What decides a viewer's VIEWS: the capabilities that change it, as bits.
+    static int views_key(const Peer& p) {
+        return (p.cap_selection ? 1 : 0) | (p.cap_scenes ? 2 : 0) | (p.cap_timelines ? 4 : 0) |
+               (p.cap_text ? 8 : 0) | (p.cap_bars ? 16 : 0) | (p.cap_recordings ? 32 : 0);
+    }
+
     // VIEWS for one viewer: the item spaces of 3.1 only to a viewer that
-    // announced `selection`.
-    // 3.2 draft: the scenes only to a viewer that announced `scenes`.
-    wire::Views views_msg(const Session* s, bool with_items, bool with_scenes) {
+    // announced `selection`. 3.2 draft: the views of the kinds scene, text and
+    // bars only to a viewer that announced their capability, the timelines
+    // only to one that announced `timelines`, and a view's `recorded` only to
+    // one that announced `recordings`.
+    wire::Views views_msg(const Session* s, const Peer& p) {
         wire::Views v;
         if (s) {
             v.session = s->id;
-            v.views = with_items ? s->views : s->views_plain;
-            if (!with_scenes) {
-                Json out = Json::array();
-                for (const Json& e : v.views.items()) {
-                    const Json* k = e.find("kind");
-                    int64_t kind = 0;
-                    if (!(k && k->get_i64(&kind) && kind == CALIPER_NET_KIND_SCENE)) out.push(e);
+            Json out = Json::array();
+            for (const Json& e : (p.cap_selection ? s->views : s->views_plain).items()) {
+                const Json* k = e.find("kind");
+                int64_t kind = 0;
+                if (k && k->get_i64(&kind) && !sees_kind(p, kind)) continue;
+                if (!p.cap_recordings && e.has("recorded")) {
+                    Json c = e;
+                    c.erase("recorded");
+                    out.push(std::move(c));
+                } else {
+                    out.push(e);
                 }
-                v.views = out;
             }
+            v.views = std::move(out);
+            if (p.cap_timelines && s->timelines.is_array()) v.timelines = s->timelines;
         } else {
             v.views = Json::array();
         }
@@ -734,7 +847,7 @@ struct Hub::Impl {
     // every item space's selection that is not empty. A new attachment has no
     // data pending, so its CONTROLS goes at once, before any SUBSCRIBE.
     void send_state(Peer& p, const Session& s) {
-        if (p.cap_controls && s.controls) deliver_controls(p, s.controls);
+        if (p.cap_controls && s.controls) deliver_controls(p, controls_for(p, s));
         if (p.cap_selection)
             for (const auto& kv : s.selections)
                 if (!kv.second.empty) offer_selection(p, kv.first, kv.second.frame);
@@ -750,7 +863,7 @@ struct Hub::Impl {
     void attach(Peer& p, const std::string& sid) {
         if (p.attached == sid) {   // already there: confirm
             Session* s = sid.empty() ? nullptr : &sessions.at(sid);
-            send(p.conn, views_msg(s, p.cap_selection, p.cap_scenes));
+            send(p.conn, views_msg(s, p));
             if (s) send_state(p, *s);
             return;
         }
@@ -761,7 +874,7 @@ struct Hub::Impl {
             s = &sessions.at(sid);
             s->viewers.insert(p.conn);
         }
-        send(p.conn, views_msg(s, p.cap_selection, p.cap_scenes));
+        send(p.conn, views_msg(s, p));
         if (s) send_state(p, *s);
     }
 
@@ -1146,8 +1259,8 @@ struct Hub::Impl {
                         "at most " + std::to_string(CALIPER_NET_MAX_SUBSCRIPTIONS) + " subscriptions per connection");
             return;
         }
-        if (auto vi = s->view_index.find(m.view);   // 3.2 draft: no scene for a viewer without `scenes`
-            vi != s->view_index.end() && vi->second.kind == CALIPER_NET_KIND_SCENE && !p.cap_scenes) {
+        if (auto vi = s->view_index.find(m.view);   // 3.2 draft: no view of a kind the viewer did not announce
+            vi != s->view_index.end() && !sees_kind(p, vi->second.kind)) {
             reply_error(p.conn, m.request_id, m.sub, m.view, CALIPER_NET_ERR_UNKNOWN_VIEW,
                         "no view '" + m.view + "' in session " + s->id);
             return;
@@ -1315,13 +1428,30 @@ struct Hub::Impl {
     // The producer's CONTROLS: kept (also after the session ends) and passed
     // to every viewer of the session that announced `controls`, after the data
     // the hub received before it (deliver_controls).
-    void producer_controls(Session& s, SharedBytes buf) {
+    // The session's CONTROLS as viewer p receives it: with its stamp only when p announced
+    // `timelines` (3.2 draft).
+    static const SharedBytes& controls_for(const Peer& p, const Session& s) {
+        return p.cap_timelines || !s.controls_plain ? s.controls : s.controls_plain;
+    }
+
+    void producer_controls(Session& s, const wire::Controls& m, SharedBytes buf) {
         if (s.controls) meta_bytes -= s.controls->size();
+        if (s.controls_plain) meta_bytes -= s.controls_plain->size();
         s.controls = buf;
+        s.controls_plain.reset();
         meta_bytes += buf->size();
+        if (m.stamp) {   // 3.2 draft: the same CONTROLS without its stamp, for viewers without `timelines`
+            wire::Controls plain = m;
+            plain.stamp.reset();
+            std::vector<uint8_t> b;
+            if (wire::encode(wire::Message(plain), &b)) {
+                s.controls_plain = std::make_shared<const Bytes>(std::move(b));
+                meta_bytes += s.controls_plain->size();
+            }
+        }
         for (ConnId v : s.viewers) {
             auto pt = peers.find(v);
-            if (pt != peers.end() && !pt->second.closing) deliver_controls(pt->second, buf);
+            if (pt != peers.end() && !pt->second.closing) deliver_controls(pt->second, controls_for(pt->second, s));
         }
         if (retained() > opt.max_retained_bytes) enforce_budget();
     }
@@ -1497,7 +1627,8 @@ struct Hub::Impl {
     wire::Welcome hub_welcome(bool client_has_controls) {
         wire::Welcome w;
         w.role = CALIPER_NET_ROLE_HUB;
-        w.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_SELECTION};
+        w.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_SELECTION,
+                          CALIPER_NET_CAP_TIMELINES};
         Json sw = Json::object();
         sw.set("name", "caliper-hub");
         sw.set("version", opt.software_version);
@@ -1617,7 +1748,7 @@ struct Hub::Impl {
         std::vector<uint64_t> ids;
         for (auto& kv : s.channels) ids.push_back(kv.first);
         for (uint64_t cid : ids) destroy_channel(s, cid);
-        for (auto& kv : s.series) series_bytes -= kv.second.v.size() * sizeof(float);
+        for (auto& kv : s.series) series_bytes -= kv.second.bytes();
         forget_meta(s);
         for (auto& kv : s.routes) answer_route(kv.second, CALIPER_NET_ERR_UNSUPPORTED, "the session is gone");
         s.routes.clear();
@@ -1630,7 +1761,7 @@ struct Hub::Impl {
         for (ConnId v : viewers) {
             auto pt = peers.find(v);
             if (pt == peers.end() || pt->second.closing) continue;
-            send(v, views_msg(nullptr, pt->second.cap_selection, pt->second.cap_scenes));
+            send(v, views_msg(nullptr, pt->second));
         }
         reconsider_defaults();
     }
@@ -1666,7 +1797,9 @@ struct Hub::Impl {
 
     void forget_meta(Session& s) {
         if (s.controls) meta_bytes -= s.controls->size();
+        if (s.controls_plain) meta_bytes -= s.controls_plain->size();
         s.controls.reset();
+        s.controls_plain.reset();
         for (auto& kv : s.selections)
             if (kv.second.frame) meta_bytes -= kv.second.frame->size();
         s.selections.clear();
@@ -1690,7 +1823,7 @@ struct Hub::Impl {
         for (auto it = s.series.begin(); it != s.series.end();) {
             auto vi = index.find(it->first);
             if (vi == index.end() || vi->second.id != it->second.view_id) {
-                series_bytes -= it->second.v.size() * sizeof(float);
+                series_bytes -= it->second.bytes();
                 it = s.series.erase(it);
             } else {
                 ++it;
@@ -1698,6 +1831,7 @@ struct Hub::Impl {
         }
         s.views = list;
         s.views_plain = strip_items(list);
+        s.timelines = m.timelines;   // 3.2 draft
         s.view_index = index;
         s.have_views = true;
         // After a resume: subscribe again for every channel someone still wants.
@@ -1729,21 +1863,20 @@ struct Hub::Impl {
             Channel& in = s.channels[cid] = std::move(ch);
             if (!subscribe_upstream(s, in)) s.channels.erase(cid);
         }
-        // The viewers attached to the session hear the new list, with the item
-        // spaces only when they announced `selection`.
-        for (bool with_items : {true, false})
-            for (bool with_scenes : {true, false}) {
+        // The viewers attached to the session hear the new list, as each of them
+        // receives it (views_msg), encoded once for each set of capabilities.
+        std::map<int, SharedBytes> encoded;
+        for (ConnId v : s.viewers) {
+            auto pt = peers.find(v);
+            if (pt == peers.end()) continue;
+            SharedBytes& shared = encoded[views_key(pt->second)];
+            if (!shared) {
                 std::vector<uint8_t> b;
-                if (!wire::encode(views_msg(&s, with_items, with_scenes), &b)) continue;
-                auto shared = std::make_shared<const Bytes>(std::move(b));
-                for (ConnId v : s.viewers) {
-                    auto pt = peers.find(v);
-                    if (pt == peers.end() || pt->second.cap_selection != with_items ||
-                        pt->second.cap_scenes != with_scenes)
-                        continue;
-                    if (!server.send(v, shared)) overflow(v);
-                }
+                if (!wire::encode(views_msg(&s, pt->second), &b)) continue;
+                shared = std::make_shared<const Bytes>(std::move(b));
             }
+            if (!server.send(v, shared)) overflow(v);
+        }
         if (s.views.size() != before) broadcast_sessions();
     }
 
@@ -1859,11 +1992,11 @@ struct Hub::Impl {
         if (!ch || ch->kind != CALIPER_NET_KIND_SERIES) return;
         History& h = s.series[ch->view];
         if (h.view_id != ch->view_id) {
-            series_bytes -= h.v.size() * sizeof(float);
+            series_bytes -= h.bytes();
             h = History();
             h.view_id = ch->view_id;
         }
-        const size_t before = h.v.size();
+        const size_t before = h.v.size(), before_bytes = h.bytes();
         const uint64_t n = (uint64_t)m.values.size / sizeof(float);
         const uint8_t* p = m.values.data;
         auto val = [&](uint64_t i) {
@@ -1871,25 +2004,48 @@ struct Hub::Impl {
             std::memcpy(&f, p + i * sizeof(float), sizeof f);
             return f;
         };
+        // 3.2 draft: the values' stamps, (n, t) or one (t,) for all; kept as rows of h.width.
+        const wire::Section* sts = m.stamps ? &*m.stamps : m.stamp ? &*m.stamp : nullptr;
+        const size_t t = sts ? (size_t)sts->shape.back() : 0;
+        if (t) h.widen(t);
+        auto stamp_row = [&](uint64_t i, int64_t* row) {   // value i of the message into `row`
+            std::fill(row, row + h.width, CALIPER_NET_STAMP_ABSENT);
+            if (sts) std::memcpy(row, sts->data + (m.stamps ? i * t * 8 : 0), t * 8);
+        };
+        std::vector<int64_t> row(h.width);
         if (h.v.empty()) h.first = m.start;
         if (m.start > h.end()) {   // a gap the hub cannot fill: start again from here
             h.v.clear();
+            h.st.clear();
             h.first = m.start;
         }
         const uint64_t a = std::max(m.start, h.first), b = std::min(m.start + n, h.end());
-        for (uint64_t i = a; i < b; ++i) h.v[(size_t)(i - h.first)] = val(i - m.start);
-        for (uint64_t i = std::max(m.start, h.end()); i < m.start + n; ++i) h.v.push_back(val(i - m.start));
+        for (uint64_t i = a; i < b; ++i) {
+            h.v[(size_t)(i - h.first)] = val(i - m.start);
+            if (h.width) {
+                stamp_row(i - m.start, row.data());
+                std::copy(row.begin(), row.end(), h.st.begin() + (ptrdiff_t)((i - h.first) * h.width));
+            }
+        }
+        for (uint64_t i = std::max(m.start, h.end()); i < m.start + n; ++i) {
+            h.v.push_back(val(i - m.start));
+            if (h.width) {
+                stamp_row(i - m.start, row.data());
+                h.st.insert(h.st.end(), row.begin(), row.end());
+            }
+        }
         h.total = std::max({h.total, m.total, h.end()});
         h.stamp_ns = std::max(h.stamp_ns, m.stamp_ns);
         // Bounded: series_retain values, and no growth past the byte budget.
         size_t cap = opt.series_retain;
-        if (retained() + (h.v.size() - before) * sizeof(float) > opt.max_retained_bytes)
+        if (retained() + h.bytes() - before_bytes > opt.max_retained_bytes)
             cap = std::max(kSeriesKeep, std::min(cap, before));
         while (h.v.size() > cap) {
             h.v.pop_front();
+            if (h.width) h.st.erase(h.st.begin(), h.st.begin() + (ptrdiff_t)h.width);
             ++h.first;
         }
-        series_bytes = series_bytes - before * sizeof(float) + h.v.size() * sizeof(float);
+        series_bytes = series_bytes - before_bytes + h.bytes();
         for (auto& kv : s.channels) {
             if (kv.second.view != ch->view) continue;
             for (const SubKey& k : kv.second.members) mark_dirty(k.conn);
@@ -2166,7 +2322,7 @@ struct Hub::Impl {
 
     bool send_scene(Peer& p, VSub& v, const ScenePtr& msg, bool state) {
         if (msg->rows) {   // the entity transforms the hub keeps: SCENE_TRANSFORMS built now
-            for (const ScenePtr& t : transform_messages(v.view, *msg->rows))
+            for (const ScenePtr& t : transform_messages(v.view, *msg->rows, p.cap_timelines))
                 if (!send_scene(p, v, t, state)) return false;
             return true;
         }
@@ -2175,27 +2331,12 @@ struct Hub::Impl {
                 if (!send_scene(p, v, piece, state)) return false;
             return true;
         }
-        Json meta = msg->meta;
-        meta.set("sub", v.sub);
-        if (state) meta.set("state", true);
-        if (!msg->lens.empty()) {
-            std::vector<uint8_t> head;
-            if (!wire::encode_head(msg->type, meta, msg->lens, msg->tail_len(), &head, nullptr,
-                                   CALIPER_NET_PROTOCOL_MINOR, msg->flags))
-                return false;
-            if (!server.send(p.conn, std::move(head), msg->frame, msg->tail, msg->tail_len())) {
-                overflow(p.conn);
-                return false;
-            }
-        } else {
-            meta.erase("sections");
-            std::vector<uint8_t> b;
-            if (!wire::encode_frame(msg->type, meta, {}, &b)) return false;
-            if (!server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
-                overflow(p.conn);
-                return false;
-            }
-        }
+        Parts x{msg->meta, msg->lens, msg->frame, msg->tail, msg->tail_len()};
+        x.meta.set("sub", v.sub);
+        if (state) x.meta.set("state", true);
+        if (!p.cap_timelines) drop_sections(x, {"stamp", "stamps"});   // 3.2 draft
+        if (!p.cap_recordings) x.meta.erase("cursor");
+        if (!send_parts(p, msg->type, std::move(x), msg->flags)) return false;
         ++c.scenes_out;
         return true;
     }
@@ -2254,8 +2395,8 @@ struct Hub::Impl {
             producer_scene(s, r, m, std::move(buf));                 // 3.2 draft
         } else if (auto* q = std::get_if<wire::ViewReply>(&m)) {
             producer_reply(s, *q);
-        } else if (std::holds_alternative<wire::Controls>(m)) {
-            producer_controls(s, std::move(buf));
+        } else if (auto* ct = std::get_if<wire::Controls>(&m)) {
+            producer_controls(s, *ct, std::move(buf));
         } else if (auto* sel = std::get_if<wire::Selection>(&m)) {
             producer_selection(s, *sel, std::move(buf));
         } else if (auto* cr = std::get_if<wire::ControlReply>(&m)) {
@@ -2292,6 +2433,10 @@ struct Hub::Impl {
         p.cap_controls = has_cap(h.capabilities, CALIPER_NET_CAP_CONTROLS);
         p.cap_selection = has_cap(h.capabilities, CALIPER_NET_CAP_SELECTION);
         p.cap_scenes = has_cap(h.capabilities, CALIPER_NET_CAP_SCENES);
+        p.cap_timelines = has_cap(h.capabilities, CALIPER_NET_CAP_TIMELINES);
+        p.cap_text = has_cap(h.capabilities, CALIPER_NET_CAP_TEXT);
+        p.cap_bars = has_cap(h.capabilities, CALIPER_NET_CAP_BARS);
+        p.cap_recordings = has_cap(h.capabilities, CALIPER_NET_CAP_RECORDINGS);
         send(p.conn, hub_welcome(p.cap_controls));
         send(p.conn, sessions_msg());
         reconsider_defaults();
@@ -2519,6 +2664,21 @@ struct Hub::Impl {
         m.stamp_ns = h.stamp_ns;
         m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()}, vals.data(),
                                        vals.size() * sizeof(float));
+        // 3.2 draft: the values' stamps to a viewer with `timelines`, one for all when they agree
+        std::vector<int64_t> stamps;
+        if (p.cap_timelines && h.width) {
+            const size_t w = h.width;
+            stamps.assign(h.st.begin() + (ptrdiff_t)((start - h.first) * w),
+                          h.st.begin() + (ptrdiff_t)((stop - h.first) * w));
+            bool same = true;
+            for (size_t r = 1; r < vals.size() && same; ++r)
+                same = std::equal(stamps.begin(), stamps.begin() + (ptrdiff_t)w, stamps.begin() + (ptrdiff_t)(r * w));
+            if (same)
+                m.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {(int64_t)w}, stamps.data(), w * 8);
+            else
+                m.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)vals.size(), (int64_t)w},
+                                               stamps.data(), stamps.size() * 8);
+        }
         v.next = stop;
         if (!send(p.conn, m)) return false;
         ++c.series_out;
@@ -2529,17 +2689,38 @@ struct Hub::Impl {
     bool send_snapshot(Peer& p, VSub& v) {
         SnapPtr snap = std::move(v.pending);
         v.pending.reset();
-        Json meta = snap->meta;
-        meta.set("sub", v.sub);
+        Parts x{snap->meta, snap->lens, snap->frame, snap->tail, snap->tail_len()};
+        x.meta.set("sub", v.sub);
+        if (!p.cap_timelines) {   // 3.2 draft: no stamp and no `static` for a viewer without `timelines`
+            x.meta.erase("static");
+            drop_sections(x, {"stamp"});
+        }
+        if (!p.cap_recordings) x.meta.erase("cursor");
+        if (!send_parts(p, CALIPER_NET_MSG_SNAPSHOT, std::move(x), snap->flags)) return false;
+        ++c.snapshots_out;
+        return true;
+    }
+
+    // Sends a forwarded message: a new head in front of the shared sections, or, when no section is
+    // left, the whole frame encoded again.
+    bool send_parts(Peer& p, uint16_t type, Parts x, uint16_t flags) {
+        if (x.lens.empty()) {
+            x.meta.erase("sections");
+            std::vector<uint8_t> b;
+            if (!wire::encode_frame(type, x.meta, {}, &b, nullptr, CALIPER_NET_PROTOCOL_MINOR, flags)) return false;
+            if (!server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                overflow(p.conn);
+                return false;
+            }
+            return true;
+        }
         std::vector<uint8_t> head;
-        if (!wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, snap->tail_len(), &head, nullptr,
-                               CALIPER_NET_PROTOCOL_MINOR, snap->flags))
+        if (!wire::encode_head(type, x.meta, x.lens, x.tail_len, &head, nullptr, CALIPER_NET_PROTOCOL_MINOR, flags))
             return false;
-        if (!server.send(p.conn, std::move(head), snap->frame, snap->tail, snap->tail_len())) {
+        if (!server.send(p.conn, std::move(head), x.frame, x.tail, x.tail_len)) {
             overflow(p.conn);
             return false;
         }
-        ++c.snapshots_out;
         return true;
     }
 

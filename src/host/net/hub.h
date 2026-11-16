@@ -49,6 +49,18 @@
 // keeps the newest batch of each entity part, a clear applied, which a late
 // viewer receives as the scene's state after a reset of the hub's own.
 //
+// PROTOCOL 3.2 DRAFT, TIMELINES. The hub announces `timelines` to producers and
+// viewers. It keeps a session's timelines (the VIEWS key) and each retained
+// series value's stamp, and sends them, the stamp sections of SNAPSHOT, CONTROLS
+// and the scene messages, and the key `static` of SNAPSHOT, only to a viewer
+// that announced `timelines`. To any other viewer it sends the same messages
+// without them: the metadata is encoded again, as it already is to rewrite
+// `sub`, and the payload sections stay shared (a stamp section written last is
+// left off the shared tail; one elsewhere costs a copy). Views of the kinds text
+// and bars go only to viewers that announced `text` and `bars`, and the keys of
+// recordings (`cursor`, `empty`, `recorded`) only to one that announced
+// `recordings`, so that a 3.1 viewer receives nothing it does not know.
+//
 // PROTOCOL 3.1. The hub announces `controls` and `selection`. It keeps the
 // latest CONTROLS of each session and the latest SELECTION of each item space
 // (at most CALIPER_NET_MAX_ITEM_SPACES), also after the session ends, passes
