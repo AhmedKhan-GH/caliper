@@ -89,6 +89,8 @@ void Crc32::update(const void* data, size_t n) {
 #endif
 }
 
+void Crc32::append_crc(uint32_t crc_b, uint64_t len_b) { state_ = ~crc32_combine(value(), crc_b, len_b); }
+
 uint32_t crc32(const void* data, size_t n) {
     Crc32 c;
     c.update(data, n);

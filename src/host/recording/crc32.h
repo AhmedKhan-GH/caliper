@@ -13,6 +13,8 @@ public:
     void update(const void* data, size_t n);
     uint32_t value() const { return ~state_; }
     void reset() { state_ = 0xFFFFFFFFu; }
+    // Continues as if the `len_b` bytes whose CRC is `crc_b` had been passed to update().
+    void append_crc(uint32_t crc_b, uint64_t len_b);
 
 private:
     uint32_t state_ = 0xFFFFFFFFu;

@@ -6,6 +6,7 @@
 add_executable(caliper_recording_tests
     recording_main.cpp
     test_format.cpp
+    test_writer.cpp
 )
 target_link_libraries(caliper_recording_tests PRIVATE doctest::doctest caliper_recording)
 target_include_directories(caliper_recording_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/zstd/lib)
@@ -15,3 +16,20 @@ set_tests_properties(caliper_recording_tests PROPERTIES
     LABELS "recording"
     TIMEOUT 300
     ENVIRONMENT "CALIPER_RECORDING_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/work")
+
+# The structural check: write_samples writes sample recordings into a work folder, and
+# mcap_doctor.cmake runs the format's own checker, the mcap command-line tool's `doctor`,
+# on every file and segment, failing on any error it reports. The tool is not part of the
+# build: CALIPER_MCAP_CLI names it, and without it the test is reported as skipped.
+add_executable(caliper_recording_write_samples write_samples.cpp)
+target_link_libraries(caliper_recording_write_samples PRIVATE doctest::doctest caliper_recording)
+set_target_properties(caliper_recording_write_samples PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_recording_mcap_doctor
+    COMMAND ${CMAKE_COMMAND}
+        -DSAMPLES=$<TARGET_FILE:caliper_recording_write_samples>
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/doctor
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/mcap_doctor.cmake)
+set_tests_properties(caliper_recording_mcap_doctor PROPERTIES
+    LABELS "recording"
+    TIMEOUT 120
+    SKIP_REGULAR_EXPRESSION "caliper-skip:")

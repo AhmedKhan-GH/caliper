@@ -34,6 +34,10 @@ if(NOT WIN32)
         src/host/recording/frame_info.cpp
         src/host/recording/index.cpp
         src/host/recording/index_builder.cpp
+        src/host/recording/segment_writer.cpp
+        src/host/recording/manifest.cpp
+        src/host/recording/recorder.cpp
+        src/host/recording/segment_reader.cpp
     )
     target_include_directories(caliper_recording PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
     target_link_libraries(caliper_recording PUBLIC caliper_net PRIVATE caliper_zstd)
