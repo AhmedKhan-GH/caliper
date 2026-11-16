@@ -38,3 +38,17 @@ set_tests_properties(caliper_recording_mcap_doctor PROPERTIES
     LABELS "recording"
     TIMEOUT 120
     SKIP_REGULAR_EXPRESSION "caliper-skip:")
+
+# The fixtures that the web package's reader shares with the C++ reader
+# (tests/fixtures/recordings): write_fixtures writes them again, the same bytes on
+# every run, and compare_fixtures.cmake requires them equal to the committed ones.
+add_executable(caliper_recording_write_fixtures write_fixtures.cpp)
+target_link_libraries(caliper_recording_write_fixtures PRIVATE doctest::doctest caliper_recording)
+set_target_properties(caliper_recording_write_fixtures PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_recording_fixtures_current
+    COMMAND ${CMAKE_COMMAND}
+        -DTOOL=$<TARGET_FILE:caliper_recording_write_fixtures>
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/fixtures
+        -DFIXTURES=${CMAKE_SOURCE_DIR}/tests/fixtures/recordings
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/compare_fixtures.cmake)
+set_tests_properties(caliper_recording_fixtures_current PROPERTIES LABELS "recording" TIMEOUT 60)
