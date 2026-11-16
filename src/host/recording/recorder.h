@@ -109,6 +109,10 @@ public:
     // releases the lock. Idempotent.
     bool close(std::string* err);
 
+    // For tests: stops as a killed process would, writing nothing more and
+    // releasing the lock, so that the recording is left for recovery.
+    void crash_for_tests();
+
     bool closed() const { return closed_; }
     const std::string& path() const { return opt_.path; }
     const std::string& uid() const { return uid_; }

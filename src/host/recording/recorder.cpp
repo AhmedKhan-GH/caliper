@@ -520,6 +520,12 @@ bool Recorder::close(std::string* err) {
     return ok;
 }
 
+void Recorder::crash_for_tests() {
+    closed_ = true;
+    if (seg_) seg_->abandon();
+    lock_.close();
+}
+
 RecorderStats Recorder::stats() const {
     RecorderStats s = stats_;
     s.bytes = closed_bytes_ + (seg_ && !closed_ ? seg_->bytes_written() : 0);
