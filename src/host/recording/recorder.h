@@ -31,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <tuple>
@@ -39,6 +40,13 @@
 namespace caliper_rec {
 
 enum class SyncMode { kInterval, kCommit, kNone };
+
+// Where compaction runs (design/recordings.md, "When the budget is reached").
+enum class CompactionMode {
+    kInline,     // at commit points, on the caller's thread: at most one segment rewritten per commit
+    kExternal,   // by the owner's thread through plan_compaction(), run_compaction() and
+                 // finish_compaction(), beside the writer (AsyncRecorder)
+};
 
 struct RecorderOptions {
     std::string path;                  // ends with ".mcap" and does not exist yet
@@ -61,6 +69,24 @@ struct RecorderOptions {
     KeyframePolicy keyframes;
     std::string uid;                   // 32 hex digits; empty: random
     std::function<int64_t()> clock;    // the wall clock, ns since the epoch; empty: the system clock
+    CompactionMode compaction = CompactionMode::kInline;
+};
+
+// One rewrite of a closed segment, planned under the recorder's lock, run
+// without it and finished under it again.
+struct CompactionJob {
+    enum class Kind { kThin, kDropOldest };
+    Kind kind = Kind::kThin;
+    std::vector<uint32_t> segments;      // kThin: one; kDropOldest: the candidates, oldest first
+    std::vector<std::string> paths;
+    uint64_t horizon = 1024;
+    std::vector<uint32_t> counts;        // per channel, the items recorded so far (N of the band rule)
+    SegmentOptions writer;               // the template of the rewritten segment's writer
+    // Results of run_compaction().
+    bool changed = false;
+    uint32_t segment = 0;                // the segment rewritten
+    std::string tmp;
+    uint64_t old_size = 0, new_size = 0, kept = 0, dropped = 0;
 };
 
 struct RecorderStats {
@@ -111,16 +137,32 @@ public:
     // releases the lock. Idempotent.
     bool close(std::string* err);
 
+    // Compaction beside the writer (CompactionMode::kExternal). plan_compaction()
+    // takes the budget's next step: true with a rewrite to run, false when the
+    // recording is within its budget or the step needed no rewrite.
+    // run_compaction() does the file work without the recorder's lock: it reads
+    // the closed segment and writes and syncs its replacement beside it.
+    // finish_compaction() renames it over the segment, syncs the folder and
+    // replaces the manifest. A closed segment is never written by the writer, so
+    // the three may interleave with record(), commit() and the roll-over.
+    bool plan_compaction(CompactionJob* job);
+    static bool run_compaction(CompactionJob* job, std::string* err);
+    bool finish_compaction(CompactionJob* job, std::string* err);
+    // Whether the recording is at its budget (a folder past its budget).
+    bool over_budget() const;
+
     // For tests: stops as a killed process would, writing nothing more and
     // releasing the lock, so that the recording is left for recovery.
     void crash_for_tests();
 
-    bool closed() const { return closed_; }
+    bool closed() const;
     const std::string& path() const { return opt_.path; }
     const std::string& uid() const { return uid_; }
     bool is_folder() const { return folder_; }
     RecorderStats stats() const;
     const SyncCounter& sync_counter() const { return syncs_; }
+    // The lock that record(), tick(), commit(), close() and the compaction phases take.
+    std::recursive_mutex& mutex() const { return mu_; }
 
 private:
     Recorder() = default;
@@ -138,14 +180,13 @@ private:
     bool roll_over(std::string* err);
     uint64_t segment_limit() const;
     bool write_manifest(std::string* err);
-    // The budget's steps, at most one segment rewritten per call (design/recordings.md,
+    // The budget's steps inline: at most one segment rewritten per call (design/recordings.md,
     // "When the budget is reached").
     bool enforce_budget(std::string* err);
-    // Rewrites closed segment k without the items `drop` names; false with *err on failure.
-    bool compact_segment(uint32_t k, const std::function<bool(const Entry&)>& drop, uint64_t* dropped,
-                         std::string* err);
+    SegmentOptions writer_template() const;
     void note(const std::string& line);
 
+    mutable std::recursive_mutex mu_;
     RecorderOptions opt_;
     std::string uid_;
     int64_t started_ns_ = 0;
