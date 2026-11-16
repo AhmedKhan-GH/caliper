@@ -2,6 +2,7 @@
 // committed, and a file cut at any record boundary is repaired to its last
 // commit point, holding exactly the items that commit made visible.
 #include "recorder_util.h"
+#include "recording/recording_reader.h"
 #include "recording/recovery.h"
 #include "recording/segment_reader.h"
 
@@ -309,4 +310,66 @@ TEST_CASE("a damaged or foreign file is refused with a reason" * doctest::timeou
         CHECK_FALSE(seg2->frame(*e2, &f, &err));
         CHECK(err.find("CRC") != std::string::npos);
     }
+}
+
+TEST_CASE("random damage is refused or read around, never followed" * doctest::timeout(120)) {
+    TestDir dir("damage");
+    Clock clock;
+    const std::string path = dir.file("run.mcap");
+    RecorderOptions o = options(path, clock);
+    o.large_frame = 2u << 10;   // raw chunks and padding in a small file
+    o.align = 2u << 10;
+    o.sync_seconds = 0.1;
+    std::string err;
+    auto rec = Recorder::create(o, &err);
+    REQUIRE(rec);
+    const auto frames = sample_session(24, 6, 4);
+    record_frames(*rec, frames, clock);
+    REQUIRE(rec->close(&err));
+    account(rec->stats().bytes);
+    const std::vector<uint8_t> orig = read_file(path);
+    MESSAGE(orig.size() << " bytes");
+    // A fixed seed: the same damage on every run.
+    uint64_t state = 0x9E3779B97F4A7C15ull;
+    auto next = [&]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    };
+    const uint64_t kMaxBytes = 8ull << 20;
+    uint64_t written = 0;
+    int opened = 0, refused = 0, frames_read = 0, frames_refused = 0;
+    for (int round = 0; round < 200 && written + orig.size() <= kMaxBytes; ++round) {
+        std::vector<uint8_t> b = orig;
+        const int flips = 1 + (int)(next() % 8);
+        for (int k = 0; k < flips; ++k) b[next() % b.size()] ^= (uint8_t)(1 + next() % 255);
+        if (round % 4 == 3) b.resize(next() % b.size());
+        const std::string bad = dir.file("bad.mcap");
+        write_file(bad, b.data(), b.size());
+        written += b.size();
+        OpenOptions ro;
+        ro.recover = false;
+        auto r = Recording::open(bad, ro, &err);
+        if (!r) {
+            ++refused;
+            CHECK(!err.empty());
+        } else {
+            ++opened;
+            for (size_t i = 0; i < r->size() && i < 10000; ++i) {
+                FrameRef f;
+                if (r->frame(i, &f, &err)) {
+                    ++frames_read;
+                    CHECK(f.size == r->item(i).entry.len);
+                } else {
+                    ++frames_refused;
+                }
+            }
+            if (r->size()) (void)r->scene_state(1, 0, 1000);
+        }
+        remove_file(bad, nullptr);
+    }
+    MESSAGE(opened << " opened, " << refused << " refused, " << frames_read << " frames read, " << frames_refused
+                   << " frames refused");
+    CHECK(opened + refused > 100);
 }

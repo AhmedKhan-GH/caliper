@@ -177,14 +177,4 @@ void IndexBuilder::add(Entry& e, const ChannelDef& channel, const FrameInfo& inf
     maybe_keyframe(tr, scene, e, timelines, log_time, out);
 }
 
-void IndexBuilder::track(const Entry& e, const ChannelDef& channel, const std::vector<uint32_t>& moved,
-                         size_t timelines, int64_t log_time, Added* out) {
-    if (out) *out = Added();
-    if (channel.kind != "scene") return;
-    const uint16_t scene = channel.role == "scene_part" ? channel.scene_channel : channel.id;
-    Track& tr = tracks_[scene];
-    apply(tr, e, channel, moved);
-    maybe_keyframe(tr, scene, e, timelines, log_time, out);
-}
-
 }  // namespace caliper_rec

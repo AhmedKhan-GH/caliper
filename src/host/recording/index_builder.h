@@ -91,18 +91,13 @@ public:
         bool has_keyframe = false;
         Keyframe keyframe;
     };
-    // Completes e.entity and e.clear_mask from the frame, tracks the scene's
+    // Completes e.entity and e.clear_mask from the frame, marks a stamped update
+    // of an entity part that the stamped layer did not hold (kFlagReturns), tracks the scene's
     // stamped state and makes a keyframe when one is due. `channel` is the
     // entry's channel; `timelines` the number of timelines in use; `log_time`
     // the item's time.
     void add(Entry& e, const ChannelDef& channel, const FrameInfo& info, size_t timelines, int64_t log_time,
              Added* out);
-    // As add(), from an entry whose entity and clear mask are known and the
-    // entities the item moves (SCENE_TRANSFORMS): for a rebuild from the index
-    // of another segment and for compaction.
-    void track(const Entry& e, const ChannelDef& channel, const std::vector<uint32_t>& moved, size_t timelines,
-               int64_t log_time, Added* out);
-
 private:
     struct Track {
         SceneLayer stamped;
