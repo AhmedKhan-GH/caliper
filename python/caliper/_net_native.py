@@ -33,7 +33,7 @@ import os
 import threading
 import time
 
-from . import _wire
+from . import _timelines, _wire
 from ._net import (MAX_CONNECTIONS, SERIES_RETAIN, Link, NetServer, NetTransport, _Producer,
                    _script_name)
 from ._net_ring import NetRing
@@ -60,6 +60,14 @@ def _asset_table() -> list:
         except (ValueError, FileNotFoundError):
             pass
     return out
+
+
+def _rows_ptr(rows) -> tuple:
+    """(pointer, width) of an (n, T) int64 stamp array for series_append, (0, 0)
+    for None; the caller keeps ``rows`` alive for the call, which copies it."""
+    if rows is None:
+        return 0, 0
+    return rows.ctypes.data, rows.shape[1]
 
 
 class _NativeLink(Link):
@@ -150,7 +158,8 @@ class _NativeProducer(_Producer):
             items = ""
             if self.controls is not None and self.controls.route.ctl.view_items:
                 items = json.dumps(self.controls.annotate(entries), sort_keys=True)
-            self.nio.set_views(json.dumps(entries, sort_keys=True), items)
+            self.nio.set_views(json.dumps(entries, sort_keys=True), items,
+                               json.dumps(_timelines.declared(), sort_keys=True))
             for name in self._series_seen - live:
                 self.nio.series_drop(name)
             self._series_seen = live
@@ -171,31 +180,35 @@ class _NativeProducer(_Producer):
             sc.native_wait = sc.pump_native(list(self.links), time.monotonic())
         for st in list(ring.series.values()):
             q = st.q
-            floats, stamp = [], 0
+            floats, stamps, stamp = [], [], 0
             while q:
                 item = q[0]
                 if isinstance(item, tuple):
                     floats.append(item[0])
                     stamp = item[1]
+                    stamps.append(item[2])
                 else:
                     if floats:
-                        self._append(st.name, floats, stamp)
-                        floats = []
+                        self._append(st.name, floats, stamp, stamps)
+                        floats, stamps = [], []
                     if not item.ready():
                         busy = True
                         break
-                    self.nio.series_append(st.name, item.buf.data_ptr(), item.n, item.stamp_ns)
+                    rows = _timelines.rows([r[1] for r in item.runs], [r[0] for r in item.runs])
+                    self.nio.series_append(st.name, item.buf.data_ptr(), item.n, item.stamp_ns,
+                                           *_rows_ptr(rows))
                     if len(st.pool) < 4:
                         st.pool.append(item.buf)              # copied: the training thread may reuse it
                 q.popleft()
             if floats:
-                self._append(st.name, floats, stamp)
+                self._append(st.name, floats, stamp, stamps)
         return busy
 
-    def _append(self, name: str, floats: list, stamp: int) -> None:
+    def _append(self, name: str, floats: list, stamp: int, stamps: list) -> None:
         import array
         a = array.array("f", floats)
-        self.nio.series_append(name, a.buffer_info()[0], len(a), stamp)
+        rows = _timelines.rows(stamps)
+        self.nio.series_append(name, a.buffer_info()[0], len(a), stamp, *_rows_ptr(rows))
 
     def deliver(self, p) -> None:
         """Hand a completed snapshot to the native side, which copies it before
@@ -217,7 +230,8 @@ class _NativeProducer(_Producer):
                 int(red.points_dims or 0), int(red.label_count if red.label_count is not None else -1),
                 int(_DTYPE[str(data.dtype)]), list(data.shape), data.data_ptr(),
                 data.numel() * data.element_size(),
-                aux.data_ptr() if aux is not None else 0, aux.numel() if aux is not None else 0)
+                aux.data_ptr() if aux is not None else 0, aux.numel() if aux is not None else 0,
+                list(p.stamp) if p.stamp is not None else [], bool(p.static))
         stage.busy = False
         self.counters["published"] += 1
 
@@ -332,7 +346,8 @@ class NativeServer(NetServer):
             if frame:                                 # what the peer announced (3.1)
                 info = json.loads(frame)
                 link.caps = frozenset(c for c in (_wire.CAP_CONTROLS, _wire.CAP_SELECTION,
-                                                  _wire.CAP_SCENES) if info.get(c))
+                                                  _wire.CAP_SCENES, _wire.CAP_TIMELINES)
+                                      if info.get(c))
                 link.may_control = bool(info.get("control"))
             p.by_conn[conn] = link
             p.links.add(link)

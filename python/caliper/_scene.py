@@ -29,6 +29,11 @@ A call, on the thread that makes it:
   device: there is no ``.item()``, ``.cpu()`` of a device tensor, ``.numpy()``,
   ``.tolist()`` or ``synchronize()``.
 
+Every item carries ``stamp``, the call's position on the timelines of the
+session (caliper/_timelines.py), read once at the call, after its rate limit
+and before any device work: a batch that the rate limit drops leaves no
+stamp, and a static item has none (None).
+
 Cameras, entity transforms, the class table and clears are small: the
 producer keeps them whether or not anything is attached, and a later viewer
 receives them in the scene's state. They are never dropped by a rate limit.
@@ -46,7 +51,7 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import _wire
+from . import _timelines, _wire
 from ._convert import check_range, cmap_index
 
 __all__ = ["scene", "Scene", "SceneState", "Batch", "Transform", "Classes", "Clear", "SCENES",
@@ -114,6 +119,7 @@ class Batch:
     cast: dict = field(default_factory=dict)
     arrays: dict | None = None            # name -> numpy, once finished (network thread)
     refused: bool = False                 # finished and found invalid: never sent
+    stamp: tuple | None = None            # the call's stamp on the timelines; None when static
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -133,6 +139,7 @@ class Transform:
     matrix: Any
     event: Any = None
     values: Any = None
+    stamp: tuple | None = None
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -146,6 +153,7 @@ class Classes:
     stamp_ns: int
     static: bool
     classes: list
+    stamp: tuple | None = None
 
     def ready(self) -> bool:
         return True
@@ -160,6 +168,7 @@ class Clear:
     path: str
     recursive: bool
     static: bool
+    stamp: tuple | None = None
 
     def ready(self) -> bool:
         return True
@@ -1065,7 +1074,7 @@ class Scene:
         _live(st)
         _admit(st, path, _wire.PART_CAMERA)
         b = Batch(st.name, path, _wire.PART_CAMERA, st.next_seq(), time.monotonic_ns(), static,
-                  params, {}, None)
+                  params, {}, None, stamp=None if static else _timelines.stamp())
         b.arrays = {}
         st.cameras[path] = b
         for sr in _watching(st):
@@ -1091,12 +1100,14 @@ class Scene:
         if matrix is not None and (translation is not None or rotation is not None or
                                    scale is not None):
             raise ValueError("matrix excludes translation, rotation and scale")
+        stamp = None if static else _timelines.stamp()   # before the device work of _compose
         m, event = _compose(d, translation, rotation, scale, matrix)
         _live(st)
         if path not in st.entities and len(st.entities) >= _wire.MAX_ENTITIES:
             raise ValueError(f"scene {st.name!r} holds {_wire.MAX_ENTITIES} entities, its limit")
         st.entities.add(path)
-        tr = Transform(st.name, path, st.next_seq(), time.monotonic_ns(), static, m, event)
+        tr = Transform(st.name, path, st.next_seq(), time.monotonic_ns(), static, m, event,
+                       stamp=stamp)
         st.transforms[path] = tr
         for sr in _watching(st):
             sr.queue(tr)
@@ -1134,7 +1145,8 @@ class Scene:
             out.append({"id": cid, "label": label, "color": color})
         out.sort(key=lambda e: e["id"])
         _live(st)
-        k = Classes(st.name, st.next_seq(), time.monotonic_ns(), static, out)
+        k = Classes(st.name, st.next_seq(), time.monotonic_ns(), static, out,
+                    None if static else _timelines.stamp())
         st.classes = k
         for sr in _watching(st):
             sr.queue(k)
@@ -1152,7 +1164,8 @@ class Scene:
         if not isinstance(recursive, bool):
             raise TypeError(f"recursive must be True or False, got {recursive!r}")
         _live(st)
-        c = Clear(st.name, st.next_seq(), time.monotonic_ns(), path, recursive, static)
+        c = Clear(st.name, st.next_seq(), time.monotonic_ns(), path, recursive, static,
+                  None if static else _timelines.stamp())
         _apply_clear(st, c)
         for sr in _watching(st):
             sr.queue(c)
@@ -1379,7 +1392,7 @@ def _log(st: SceneState, path: str, spec: _Spec, static: bool, iv) -> bool:
             st.count("rate_limited")
             return False
         st.last[key] = now
-    b = _snapshot(st, path, spec, static)
+    b = _snapshot(st, path, spec, static, None if static else _timelines.stamp())
     if static:
         st.static[key] = b
     for sr in watching:
@@ -1406,9 +1419,9 @@ def _rgba(t, torch, image: bool = False):
     return t
 
 
-def _snapshot(st: SceneState, path: str, spec: _Spec, static: bool) -> Batch:
+def _snapshot(st: SceneState, path: str, spec: _Spec, static: bool, stamp=None) -> Batch:
     """Build the batch on the arrays' devices and queue its copies into host
-    memory. Never waits for a device."""
+    memory. Never waits for a device. ``stamp``: the call's, read before."""
     torch = _TORCH or _torch()
     f32, i32, u8 = torch.float32, torch.int32, torch.uint8
     params = dict(spec.params)
@@ -1420,7 +1433,7 @@ def _snapshot(st: SceneState, path: str, spec: _Spec, static: bool) -> Batch:
         import numpy as np
         st.seq += 1
         b = Batch(st.name, path, spec.part, st.seq, time.monotonic_ns(), static, params,
-                  {}, None, nbytes=len(spec.encoded))
+                  {}, None, nbytes=len(spec.encoded), stamp=stamp)
         b.arrays = {"pixels": np.frombuffer(spec.encoded, np.uint8)}
         return b
     pos = spec.positions
@@ -1547,4 +1560,4 @@ def _snapshot(st: SceneState, path: str, spec: _Spec, static: bool) -> Batch:
     st.seq += 1
     return Batch(st.name, path, spec.part, st.seq, time.monotonic_ns(), static, params,
                  {k: v for k, v in host.items() if not k.startswith("_")}, stats, axes, event,
-                 nbytes, cast)
+                 nbytes, cast, stamp=stamp)

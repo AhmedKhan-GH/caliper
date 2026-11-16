@@ -23,6 +23,11 @@ Each NetRing (one per ``caliper.serve()`` producer) has one :class:`SceneRoute`
   ``max_rate`` (cameras unlimited). A clear drops the pending batches and
   transforms it clears. A batch over one frame travels as a split update, its
   pieces sent one after another before anything else of the subscription.
+* STAMPS (3.2 draft). To a peer that announced "timelines" every message
+  carries the stamp of the call that made its item (SCENE_TRANSFORMS a stamp
+  per entity, or one for all when they agree), and a static item none. The
+  reset that opens a subscription's state is no item of the timelines and
+  carries no stamp; a peer without "timelines" gets no stamp at all.
 
 The Python sender asks a link's :class:`LinkScenes` for its next frame
 between series and snapshots; the native sender's links get their frames
@@ -37,7 +42,7 @@ import threading
 import time
 import warnings
 
-from . import _wire
+from . import _timelines, _wire
 from ._net_ring import ViewState
 from ._scene import (KIND_SCENE, PART_ORDER, SCENES, Batch, Classes, Clear, SceneState,
                      Transform)
@@ -128,29 +133,46 @@ def _key(path: str, part: str):
     return path.encode("utf-8"), PART_ORDER[part]
 
 
-def _transforms(sub: int, view: str, items, static: bool, state: bool) -> list:
-    """SCENE_TRANSFORMS of finished transforms, at most MAX_TRANSFORMS each."""
+def _stamp(item, stamps: bool):
+    """The i64 (T,) stamp section of an item, for a peer with "timelines"."""
+    if not stamps or item.stamp is None:
+        return None
+    import numpy as np
+    return np.asarray(item.stamp, dtype="<i8")
+
+
+def _transforms(sub: int, view: str, items, static: bool, state: bool,
+                stamps: bool = False) -> list:
+    """SCENE_TRANSFORMS of finished transforms, at most MAX_TRANSFORMS each;
+    with ``stamps``, a stamp per entity transform, or one for all when they
+    agree."""
     import numpy as np
     items = sorted(items, key=lambda t: t.path.encode("utf-8"))
     out = []
     for k in range(0, len(items), _wire.MAX_TRANSFORMS):
         chunk = items[k:k + _wire.MAX_TRANSFORMS]
+        kw = {}
+        if stamps and not static:
+            from ._net import series_stamps
+            kw = series_stamps(_timelines.rows([t.stamp for t in chunk]))
         out.append(_wire.SceneTransforms(
             sub, view, max(t.seq for t in chunk), max(t.stamp_ns for t in chunk),
             [t.path for t in chunk], np.stack([t.values for t in chunk]).astype("<f4"),
-            static=static, state=state))
+            static=static, state=state, **kw))
     return out
 
 
 class SubQueue:
-    """What one subscription to a scene still has to send."""
+    """What one subscription to a scene still has to send. ``stamps``: its
+    peer announced "timelines", so its messages carry the items' stamps."""
     __slots__ = ("sub", "view", "interval", "state", "pending", "last", "transforms", "classes",
-                 "pieces", "splits")
+                 "pieces", "splits", "stamps")
 
-    def __init__(self, sub: int, view: str, interval: float):
+    def __init__(self, sub: int, view: str, interval: float, stamps: bool = False):
         self.sub = sub
         self.view = view
         self.interval = interval
+        self.stamps = stamps
         self.state: collections.deque = collections.deque()   # sent first, in order, never dropped
         self.pending: dict = {}           # (path, part) -> Batch, the newest wins
         self.last: dict = {}              # (path, part) -> monotonic time of its last send
@@ -196,7 +218,7 @@ class SubQueue:
             group = sorted(group, key=lambda t: t.path.encode("utf-8"))[:_wire.MAX_TRANSFORMS]
             for t in group:
                 del self.transforms[t.path]
-            return _transforms(self.sub, self.view, group, static, False)[0], None
+            return _transforms(self.sub, self.view, group, static, False, self.stamps)[0], None
         wait = None
         for key, b in self.pending.items():
             interval = 0.0 if b.part == _wire.PART_CAMERA else self.interval
@@ -221,15 +243,17 @@ class SubQueue:
 
     def update(self, b: Batch, state: bool) -> _wire.SceneUpdate:
         return _wire.SceneUpdate(self.sub, self.view, b.seq, b.stamp_ns, b.path, b.part,
-                                 b.arrays, b.params, static=b.static, state=state, axes=b.axes)
+                                 b.arrays, b.params, static=b.static, state=state, axes=b.axes,
+                                 stamp=_stamp(b, self.stamps))
 
     def table(self, k: Classes, state: bool) -> _wire.SceneClasses:
         return _wire.SceneClasses(self.sub, self.view, k.seq, k.stamp_ns, k.classes,
-                                  static=k.static, state=state)
+                                  static=k.static, state=state, stamp=_stamp(k, self.stamps))
 
     def clear(self, c: Clear, state: bool) -> _wire.SceneClear:
         return _wire.SceneClear(self.sub, self.view, c.seq, c.stamp_ns, c.path,
-                                recursive=c.recursive, static=c.static, state=state)
+                                recursive=c.recursive, static=c.static, state=state,
+                                stamp=_stamp(c, self.stamps))
 
 
 class LinkScenes:
@@ -357,7 +381,7 @@ class SceneRoute:
         st = SCENES.get(s.view)
         if st is None:
             return
-        q = SubQueue(s.sub, s.view, s.interval)
+        q = SubQueue(s.sub, s.view, s.interval, _wire.CAP_TIMELINES in link.caps)
         q.state.append(_wire.SceneClear(s.sub, s.view, st.seq, time.monotonic_ns(), "",
                                         reset=True, state=True))
         late = []
@@ -371,7 +395,7 @@ class SceneRoute:
         for static in (True, False):
             group = [t for t in ready if t.static == static]
             if group:
-                q.state.extend(_transforms(s.sub, s.view, group, static, True))
+                q.state.extend(_transforms(s.sub, s.view, group, static, True, q.stamps))
         items = dict(st.static)
         for key, b in self.held.get(s.view, {}).items():
             if key not in items or items[key].seq < b.seq:

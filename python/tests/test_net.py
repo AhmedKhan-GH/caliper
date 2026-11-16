@@ -163,7 +163,7 @@ def test_import_caliper_loads_neither_torch_nor_websockets():
 FORBIDDEN = {"item", "cpu", "numpy", "tolist", "synchronize"}
 
 
-@pytest.mark.parametrize("module", ["_net_ring.py", "_net_dataview.py"])
+@pytest.mark.parametrize("module", ["_net_ring.py", "_net_dataview.py", "_timelines.py"])
 def test_training_thread_code_never_reads_back(module):
     """The training-thread side of serve() (the ring and the data view engine)
     calls no .item(), .cpu(), .numpy(), .tolist() or synchronize()."""
@@ -1007,9 +1007,11 @@ class FakeHub:
     (the proposal plus "-hub" the first time, the proposal afterwards), then
     records what arrives; tests drive it through call()."""
 
-    def __init__(self, token="hubtoken-0123456789abcdefghij"):
+    def __init__(self, token="hubtoken-0123456789abcdefghij", caps=()):
         self.token = token
+        self.caps = list(caps)                # what its WELCOME announces
         self.hellos, self.msgs, self.closes = [], [], []
+        self.raw = []                         # every frame received after HELLO, as bytes
         self.ws = None
         self.loop = asyncio.new_event_loop()
         self.ready = threading.Event()
@@ -1039,11 +1041,12 @@ class FakeHub:
             sid = hello.session["id"]
             if len(self.hellos) == 1:
                 sid += "-hub"
-            await ws.send(w.encode(w.Welcome("hub", [], {"name": "fake-hub", "version": "0"},
+            await ws.send(w.encode(w.Welcome("hub", self.caps, {"name": "fake-hub", "version": "0"},
                                              dict(hello.session, id=sid))))
             self.ws = ws
             try:
                 async for m in ws:
+                    self.raw.append(bytes(m))
                     self.msgs.append(w.decode(m))
             except ConnectionClosed:
                 pass
@@ -1537,7 +1540,8 @@ def test_a_snapshot_over_the_frame_limit_is_not_sent(server, mode):
             v = server.ring.views["w"]
             gid = next(iter(v.groups.values())).__dict__["gid"]
             server.nio.publish(gid, "w", 10_000, 0, int(w.Kind.HEATMAP), "[]", "", 0, 0, 0.0, 1.0, 0, 0,
-                               0, -1, int(w.DType.F32), [big.size, 1], big.ctypes.data, big.nbytes, 0, 0)
+                               0, -1, int(w.DType.F32), [big.size, 1], big.ctypes.data, big.nbytes, 0, 0,
+                               [], False)
             # the native thread tries to send it and counts the failure
             deadline = time.monotonic() + 10
             while not server.stats()["producer"]["encode_failed"] and time.monotonic() < deadline:

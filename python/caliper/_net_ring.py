@@ -29,6 +29,12 @@ QUEUES device work:
 * a series value is retained whether or not anyone subscribes (the protocol's
   backfill rule): floats go to the network thread as they are, tensors are
   gathered (detached) and moved in chunks the same way as snapshots.
+* STAMPS (wire protocol 3.2 draft, caliper/_timelines.py). A snapshot carries
+  the stamp of the call that made it, which the call read once for all of its
+  routes and hands to ``take_call`` (None for a static snapshot); a series
+  call hands its stamp to ``tap``, and each chunk keeps ``runs``, the number
+  of values and the stamp of each call it gathered. A call that every group
+  rate limits leaves no stamp anywhere.
 
 There is no ``.item()``, ``.cpu()``, ``.numpy()``, ``.tolist()`` or
 ``synchronize()`` in this module (python/tests/test_net.py checks it).
@@ -48,7 +54,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import _wire
+from . import _timelines, _wire
 from ._net_dataview import Call, Reduced, make_engine
 from ._ring import DEFAULT_RATE_HZ, KIND_SERIES, rate_interval
 
@@ -137,6 +143,8 @@ class Pending:
     kind: int
     event: Any = None
     mps: bool = False                           # its copies are on torch's MPS stream
+    stamp: tuple | None = None                  # 3.2 draft: the call's stamp on the timelines
+    static: bool = False                        # 3.2 draft: a static snapshot, without a stamp
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -150,6 +158,7 @@ class Chunk:
     stamp_ns: int
     event: Any = None
     mps: bool = False
+    runs: list = field(default_factory=list)    # 3.2 draft: (values, stamp) of each call, in order
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -159,8 +168,10 @@ class Chunk:
 class SeriesState:
     name: str
     view: ViewState
-    q: collections.deque = field(default_factory=collections.deque)  # floats (v, stamp) and Chunks
+    # floats (v, stamp_ns, stamp) and Chunks, in call order
+    q: collections.deque = field(default_factory=collections.deque)
     refs: list = field(default_factory=list)     # training thread: values not yet in a chunk
+    runs: list = field(default_factory=list)     # (values, stamp) of each call in refs
     nref: int = 0
     thread: int = 0                              # the thread that gathered refs (device work
                                                  # happens only there: torch's MPS stream is
@@ -375,9 +386,13 @@ class NetRing:
     def take(self, name: str, plan, now: float) -> bool:
         return self.take_call(name, plan, now, None)
 
-    def take_call(self, name: str, plan, now: float, args) -> bool:
+    def take_call(self, name: str, plan, now: float, args, stamp: tuple | None = None,
+                  static: bool = False) -> bool:
         """Reduce ``plan`` for every due group of view ``name`` and queue the
-        copies to pinned memory. Returns True if a snapshot was queued."""
+        copies to pinned memory. ``stamp``: the call's stamp on the timelines,
+        read once by the call for all of its routes (read here, at the first
+        group served, when the caller gave none); ``static``: a static
+        snapshot, which has none. Returns True if a snapshot was queued."""
         call = Call(plan.kind, name, plan, args)
         v = self._register(call, now)
         v.seen = now
@@ -386,7 +401,7 @@ class NetRing:
         with self.lock:
             groups = list(v.groups.values())
         t = self.tick
-        stamp = time.monotonic_ns()
+        mono = time.monotonic_ns()
         taken = 0
         serves = getattr(self.engine, "serves", None)
         for g in groups:
@@ -406,11 +421,14 @@ class NetRing:
                 if now < self.tick_next:
                     return False
                 t = self._open_tick(now)
+            if stamp is None and not static:
+                stamp = _timelines.stamp()   # before the group's device work
             red = self.engine.apply(call, g.resolved)
-            p = self._stage(g, v, red, stamp)
+            p = self._stage(g, v, red, mono)
             if p is None:
                 self.counters["ring_full"] += 1
                 continue
+            p.stamp, p.static = (None, True) if static else (stamp, False)
             g.last = now
             t.served.add(g)
             t.pending.append(p)
@@ -463,9 +481,12 @@ class NetRing:
         return False
 
     # -- series (caliper.series, before its route loop) -------------------------
-    def tap(self, name: str, value) -> bool:
-        """Retain one series call: a number or a tensor of values. Returns True
-        while a viewer watches the series."""
+    def tap(self, name: str, value, stamp: tuple | None = None) -> bool:
+        """Retain one series call: a number or a tensor of values, all of
+        them stamped with ``stamp`` (read here when None). Returns True while
+        a viewer watches the series."""
+        if stamp is None:
+            stamp = _timelines.stamp()
         s = self.series.get(name)
         if s is None:
             v = self._view(name, KIND_SERIES, time.perf_counter())
@@ -475,7 +496,7 @@ class NetRing:
                 s = self.series[name] = SeriesState(name, v)
         cls = value.__class__
         if (cls is float or cls is int) and not s.refs and not s.held:
-            s.q.append((float(value), time.monotonic_ns()))
+            s.q.append((float(value), time.monotonic_ns(), stamp))
             if s.watched:
                 self._wake()
             return s.watched
@@ -503,6 +524,7 @@ class NetRing:
         elif not scalar:
             s.scalars = False
         s.refs.append(t)
+        s.runs.append((n, stamp))
         s.nref += n
         now = time.perf_counter()
         s.seen = now
@@ -537,6 +559,7 @@ class NetRing:
     def _flush_series(self, s: SeriesState, now: float, tick: Tick | None = None) -> None:
         import torch
         refs, s.refs, n = s.refs, [], s.nref
+        runs, s.runs = s.runs, []
         s.nref = 0
         s.flush_t = now
         if not refs:
@@ -547,7 +570,7 @@ class NetRing:
             except RuntimeError:             # on several devices
                 chunk = None
             if chunk is not None:
-                self._move(s, chunk, n, chunk.device, tick)
+                self._move(s, chunk, n, chunk.device, tick, runs)
                 return
         dev = next((r.device for r in refs if isinstance(r, torch.Tensor)), torch.device("cpu"))
         parts = []
@@ -563,9 +586,10 @@ class NetRing:
                 floats.append(r)
         if floats:
             parts.append(torch.tensor(floats, dtype=torch.float32).to(dev))
-        self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, tick)
+        self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, tick, runs)
 
-    def _move(self, s: SeriesState, chunk, n: int, dev, tick: Tick | None = None) -> None:
+    def _move(self, s: SeriesState, chunk, n: int, dev, tick: Tick | None = None,
+              runs: list | None = None) -> None:
         """Queue chunk's n values to pinned host memory (a buffer the pump has
         finished with when there is one): into ``tick``, whose event covers it,
         or with an event of its own."""
@@ -582,7 +606,7 @@ class NetRing:
         buf[:n].copy_(chunk, non_blocking=pin)                # casts to float32 if needed
         mps = dev.type == "mps"
         self.counters["series_chunks"] += 1
-        c = Chunk(buf, n, time.monotonic_ns(), None, mps)
+        c = Chunk(buf, n, time.monotonic_ns(), None, mps, runs or [])
         if tick is not None:
             tick.chunks.append((s, c))
             tick.mps = tick.mps or mps

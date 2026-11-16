@@ -29,6 +29,15 @@
 // is low, and the views of kind scene leave the VIEWS of a peer that did not
 // announce "scenes".
 //
+// TIMELINES (wire protocol 3.2 draft, capability "timelines"). WELCOME and the
+// HELLO to a hub announce "timelines". To a peer that announced it, VIEWS
+// carries the timelines set_views() was given, a SNAPSHOT the stamp of the
+// call publish() was given (or the key "static"), and SERIES each value's
+// stamp from series_append(), as "stamp" when one stamp covers every value of
+// the message and "stamps" otherwise. A peer without it gets none of them.
+// Python stamps every call once (caliper/_timelines.py); nothing here reads a
+// clock for a stamp.
+//
 // CONTROLS (wire protocol 3.1). After enable_controls(), WELCOME, SESSIONS and
 // the HELLO to a hub announce "controls" and "selection" (caliper._controls
 // in Python implements them), WELCOME tells a viewer that announced "controls"
@@ -138,6 +147,8 @@ struct Snap {
     std::vector<uint8_t> data;
     bool has_aux = false;
     std::vector<uint8_t> aux;                 // (N,) f32
+    std::vector<int64_t> stamp;               // 3.2 draft: (T,), empty for none
+    bool is_static = false;                   // 3.2 draft: a static snapshot (no stamp)
 };
 
 struct Group {
@@ -145,14 +156,32 @@ struct Group {
     std::set<std::pair<ConnId, uint32_t>> members;
 };
 
-// The retained values of one series (absolute indices [first(), total)).
+// The retained values of one series (absolute indices [first(), total)) and,
+// from the first stamped value on, each value's stamp (3.2 draft): a ring of
+// width x capacity int64 beside the values, `width` the widest stamp so far;
+// a narrower stamp, or a value without one, ends in CALIPER_NET_STAMP_ABSENT.
 struct History {
     std::vector<float> buf = std::vector<float>(4096);
+    std::vector<int64_t> st;                  // capacity x width, row-major; empty: no stamp yet
+    size_t width = 0;
     uint64_t total = 0, stamp_ns = 0;
     size_t retain = 1 << 20;
     uint64_t first() const { return total > buf.size() ? total - buf.size() : 0; }
-    void append(const float* v, size_t n, uint64_t stamp) {
+    // The stamp ring as `cap` rows of at least `w` values, rows kept at their index (called
+    // only while nothing has wrapped, or with the same capacity).
+    void stamps_room(size_t cap, size_t w) {
+        if (width && st.size() == cap * width && w <= width) return;
+        const size_t nw = std::max(w, width);
+        std::vector<int64_t> ns(cap * nw, CALIPER_NET_STAMP_ABSENT);
+        const size_t rows = width ? std::min(cap, st.size() / width) : 0;
+        for (size_t r = 0; r < rows; ++r) std::memcpy(ns.data() + r * nw, st.data() + r * width, width * 8);
+        st.swap(ns);
+        width = nw;
+    }
+    // n values and, when `stamps` is not null, n stamps of `t` values each (row-major).
+    void append(const float* v, size_t n, uint64_t stamp, const int64_t* stamps = nullptr, size_t t = 0) {
         if (!n) return;
+        if (t == 0) stamps = nullptr;
         size_t cap = buf.size();
         if (total + n > cap && cap < retain) {   // grow while nothing has wrapped
             size_t nc = cap;
@@ -160,9 +189,12 @@ struct History {
             nc = std::min(nc, retain);
             buf.resize(nc);
             cap = nc;
+            if (width) stamps_room(cap, width);
         }
+        if (stamps) stamps_room(cap, t);
         if (n > cap) {
             v += n - cap;
+            if (stamps) stamps += (n - cap) * t;
             total += n - cap;
             n = cap;
         }
@@ -170,8 +202,24 @@ struct History {
         const size_t k = std::min(n, cap - i);
         std::memcpy(buf.data() + i, v, k * 4);
         if (k < n) std::memcpy(buf.data(), v + k, (n - k) * 4);
+        if (width) {
+            for (size_t j = 0; j < n; ++j) {
+                int64_t* row = st.data() + ((i + j) % cap) * width;
+                std::fill(row, row + width, CALIPER_NET_STAMP_ABSENT);
+                if (stamps) std::memcpy(row, stamps + j * t, std::min(t, width) * 8);
+            }
+        }
         total += n;
         stamp_ns = stamp;
+    }
+    // The stamps of values [start, stop) into *out (rows of `width`); false when none has one.
+    bool stamps_of(uint64_t start, uint64_t stop, std::vector<int64_t>* out) const {
+        if (!width) return false;
+        const size_t cap = buf.size();
+        out->resize((size_t)(stop - start) * width);
+        for (uint64_t a = start, j = 0; a < stop; ++a, ++j)
+            std::memcpy(out->data() + j * width, st.data() + (size_t)(a % cap) * width, width * 8);
+        return true;
     }
     void values(uint64_t start, uint64_t stop, std::vector<float>* out) const {
         const size_t cap = buf.size();
@@ -213,6 +261,7 @@ struct Link {
     bool cap_controls = false;                // 3.1: the peer announced "controls"
     bool cap_selection = false;               // 3.1: the peer announced "selection"
     bool cap_scenes = false;                  // 3.2 draft: the peer announced "scenes"
+    bool cap_timelines = false;               // 3.2 draft: the peer announced "timelines"
     bool may_control = false;                 // 3.1: a CONTROL from it is accepted
     std::deque<SharedBytes> after_views;      // 3.1: frames that follow the next VIEWS
     size_t control_bytes = 0;                 // the bytes in control and after_views, scene frames aside
@@ -392,18 +441,23 @@ public:
     }
 
     // views_json: the VIEWS list; selection_json (3.1, optional): the same list
-    // with item spaces, for peers that announced "selection".
-    void set_views(std::string views_json, std::string selection_json) {
-        Json v, sv;
+    // with item spaces, for peers that announced "selection"; timelines_json
+    // (3.2 draft, optional): the key "timelines", for peers that announced it.
+    void set_views(std::string views_json, std::string selection_json, std::string timelines_json) {
+        Json v, sv, tl;
         std::string err;
         if (!Json::parse(views_json.data(), views_json.size(), &v, &err, 64) || !v.is_array())
             throw std::invalid_argument("views: " + err);
         if (!selection_json.empty() &&
             (!Json::parse(selection_json.data(), selection_json.size(), &sv, &err, 64) || !sv.is_array()))
             throw std::invalid_argument("selection views: " + err);
+        if (!timelines_json.empty() &&
+            (!Json::parse(timelines_json.data(), timelines_json.size(), &tl, &err, 8) || !tl.is_array()))
+            throw std::invalid_argument("timelines: " + err);
         std::lock_guard<std::mutex> g(mu_);
         views_ = std::move(v);
         views_sel_ = std::move(sv);
+        timelines_ = std::move(tl);
         views_plain_ = without_scenes(views_);           // 3.2 draft: for peers without "scenes"
         views_sel_plain_ = views_sel_.is_array() ? without_scenes(views_sel_) : Json();
         for (auto& [id, l] : links_)
@@ -520,12 +574,17 @@ public:
     }
 
     // A completed snapshot of group `group`, copied out of the given memory.
+    // stamp (3.2 draft): the call's stamp on the timelines, empty for none; is_static: a static
+    // snapshot. Both reach only a peer that announced "timelines".
     void publish(int64_t group, std::string view, uint64_t seq, uint64_t stamp_ns, int64_t kind,
                  std::string axes_json, std::string tile_json, int64_t colormap, uint64_t flags, double vmin,
                  double vmax, uint64_t stats_ptr, size_t stats_n, int64_t points_dims, int64_t label_count,
                  int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
-                 uint64_t aux_ptr, size_t aux_n) {
+                 uint64_t aux_ptr, size_t aux_n, std::vector<int64_t> stamp, bool is_static) {
+        if (stamp.size() > CALIPER_NET_MAX_TIMELINES) throw std::invalid_argument("a stamp of more than 8 values");
         auto s = std::make_shared<Snap>();
+        s->stamp = std::move(stamp);
+        s->is_static = is_static;
         s->view = std::move(view);
         s->seq = seq;
         s->stamp_ns = stamp_ns;
@@ -661,11 +720,15 @@ public:
         }
     }
 
-    void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns) {
+    // n values at ptr (f32) and, when stamps_ptr is not 0, n stamps of t values (int64, row-major).
+    void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns, uint64_t stamps_ptr,
+                       size_t t) {
+        if (t > CALIPER_NET_MAX_TIMELINES) throw std::invalid_argument("a stamp of more than 8 values");
         std::lock_guard<std::mutex> g(mu_);
         History& h = histories_[view];
         h.retain = retain_;
-        h.append(reinterpret_cast<const float*>(ptr), n, stamp_ns);
+        h.append(reinterpret_cast<const float*>(ptr), n, stamp_ns, reinterpret_cast<const int64_t*>(stamps_ptr),
+                 stamps_ptr ? t : 0);
         series_values_ += n;
         wake_all();
     }
@@ -876,9 +939,9 @@ private:
     // 3.1 (under mu_): the server's capabilities, and what a peer announced as
     // the JSON of its "opened" message for Python.
     std::vector<std::string> capabilities() const {
-        if (!controls_) return {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_SCENES};
+        if (!controls_) return {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_TIMELINES};
         return {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_SCENES,
-                CALIPER_NET_CAP_SELECTION};
+                CALIPER_NET_CAP_SELECTION, CALIPER_NET_CAP_TIMELINES};
     }
     static bool announces(const std::vector<std::string>& caps, const char* cap) {
         return std::find(caps.begin(), caps.end(), cap) != caps.end();
@@ -888,6 +951,7 @@ private:
         o.set("controls", l.cap_controls);
         o.set("selection", l.cap_selection);
         o.set("scenes", l.cap_scenes);
+        o.set("timelines", l.cap_timelines);
         o.set("control", l.may_control);
         o.set("upstream", l.upstream);
         const std::string t = o.dump();
@@ -1049,6 +1113,7 @@ private:
             l.cap_controls = controls_ && announces(h->capabilities, CALIPER_NET_CAP_CONTROLS);
             l.cap_selection = controls_ && announces(h->capabilities, CALIPER_NET_CAP_SELECTION);
             l.cap_scenes = announces(h->capabilities, CALIPER_NET_CAP_SCENES);
+            l.cap_timelines = announces(h->capabilities, CALIPER_NET_CAP_TIMELINES);
             l.may_control = l.cap_controls && allow_control_;
             wire::Welcome w;
             w.role = CALIPER_NET_ROLE_PRODUCER;
@@ -1215,6 +1280,7 @@ private:
                     v.session = l.upstream && !up_session_.empty() ? up_session_ : ident_.id;
                     if (l.cap_scenes) v.views = l.cap_selection && views_sel_.is_array() ? views_sel_ : views_;
                     else v.views = l.cap_selection && views_sel_.is_array() ? views_sel_plain_ : views_plain_;
+                    if (l.cap_timelines && timelines_.is_array()) v.timelines = timelines_;   // 3.2 draft
                 }
                 f = encode(v);
                 l.views_pending = false;
@@ -1251,6 +1317,19 @@ private:
             m.stamp_ns = h->second.stamp_ns;
             m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)(stop - start)},
                                            scratch_.data(), (stop - start) * 4);
+            // 3.2 draft: the values' stamps, one for all when they agree
+            if (l.cap_timelines && h->second.stamps_of(start, stop, &stamp_scratch_)) {
+                const int64_t w = (int64_t)h->second.width, m_rows = (int64_t)(stop - start);
+                bool same = true;
+                for (int64_t r = 1; r < m_rows && same; ++r)
+                    same = std::memcmp(stamp_scratch_.data(), stamp_scratch_.data() + r * w, (size_t)w * 8) == 0;
+                if (same)
+                    m.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {w}, stamp_scratch_.data(),
+                                                  (size_t)w * 8);
+                else
+                    m.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {m_rows, w},
+                                                   stamp_scratch_.data(), stamp_scratch_.size() * 8);
+            }
             s.next = stop;
             s.last_sent_ns = now;
             ++l.series_sent;
@@ -1289,6 +1368,12 @@ private:
             m.tile = sn->tile;
             m.points_dims = sn->points_dims;
             m.label_count = sn->label_count;
+            if (l.cap_timelines) {                // 3.2 draft
+                m.is_static = sn->is_static;
+                if (!sn->stamp.empty())
+                    m.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {(int64_t)sn->stamp.size()},
+                                                  sn->stamp.data(), sn->stamp.size() * 8);
+            }
             if (SharedBytes f = encode(m)) return f;
             --l.snapshots_sent;
         }
@@ -1356,6 +1441,7 @@ private:
                         l.cap_controls = controls_ && announces(w->capabilities, CALIPER_NET_CAP_CONTROLS);
                         l.cap_selection = controls_ && announces(w->capabilities, CALIPER_NET_CAP_SELECTION);
                         l.cap_scenes = announces(w->capabilities, CALIPER_NET_CAP_SCENES);
+                        l.cap_timelines = announces(w->capabilities, CALIPER_NET_CAP_TIMELINES);
                         l.may_control = l.cap_controls && w->control.value_or(false);
                         std::vector<uint8_t> info = link_info(l);
                         links_[cid] = std::move(l);
@@ -1457,9 +1543,11 @@ private:
     Json views_sel_;                          // 3.1: views_ with item spaces (an array), or null
     Json views_plain_ = Json::array();        // 3.2 draft: views_ without the scenes
     Json views_sel_plain_;                    // 3.2 draft: views_sel_ without the scenes, or null
+    Json timelines_;                          // 3.2 draft: VIEWS "timelines" (an array), or null
     bool controls_ = false;                   // 3.1: announce "controls" and "selection"
     bool allow_control_ = false;              // 3.1: viewers may control
     std::vector<float> scratch_;
+    std::vector<int64_t> stamp_scratch_;      // 3.2 draft: a SERIES message's stamps
     uint64_t published_ = 0, http_requests_ = 0, refused_ = 0, series_values_ = 0;
     uint64_t overflow_closed_ = 0;            // connections closed for a full control queue
 
@@ -1524,7 +1612,8 @@ NB_MODULE(_netio, m) {
                  return out;
              },
              nb::arg("timeout_ms"))
-        .def("set_views", &NetIO::set_views, nb::arg("views"), nb::arg("selection_views") = "", R())
+        .def("set_views", &NetIO::set_views, nb::arg("views"), nb::arg("selection_views") = "",
+             nb::arg("timelines") = "", R())
         .def("send", [](NetIO& self, ConnId c, nb::bytes frame) {
                  std::string f(frame.c_str(), frame.size());
                  nb::gil_scoped_release release;
@@ -1543,7 +1632,8 @@ NB_MODULE(_netio, m) {
         .def("sub_close", &NetIO::sub_close, R())
         .def("series_drop", &NetIO::series_drop, R())
         .def("publish", &NetIO::publish, R())
-        .def("series_append", &NetIO::series_append, R())
+        .def("series_append", &NetIO::series_append, nb::arg("view"), nb::arg("ptr"), nb::arg("n"),
+             nb::arg("stamp_ns"), nb::arg("stamps_ptr") = 0, nb::arg("width") = 0, R())
         .def("stats", [](NetIO& self) {
                  NetIO::Stats st;
                  {

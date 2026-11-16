@@ -51,7 +51,7 @@ from http import HTTPStatus
 from typing import Any, Callable
 from urllib.parse import parse_qs
 
-from . import _wire
+from . import _timelines, _wire
 from ._net_ring import Group, NetRing, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
 
@@ -166,22 +166,50 @@ class SnapData:
     aux: Any                  # numpy or None
     stats: list
     red: Any                  # the Reduced (colormap, flags, range, axes, points fields)
+    stamp: tuple | None = None   # 3.2 draft: the call's stamp on the timelines
+    static: bool = False         # 3.2 draft: a static snapshot
+    _stamp_arr: Any = None
+
+    def stamp_array(self):
+        """The stamp as the i64 (T,) section array, made once for every link."""
+        if self._stamp_arr is None and self.stamp is not None:
+            import numpy as np
+            self._stamp_arr = np.asarray(self.stamp, dtype="<i8")
+        return self._stamp_arr
 
 
 class _History:
-    """The retained values of one series (network thread only)."""
+    """The retained values of one series and, from the first stamped value
+    on, each value's stamp on the timelines (network thread only). The stamps
+    are an (capacity, T) int64 ring beside the values, T the widest stamp so
+    far; a narrower stamp, or a value without one, ends in ABSENT."""
 
     def __init__(self):
         import numpy as np
         self._np = np
         self.buf = np.empty(4096, dtype=np.float32)
+        self.st = None                       # (capacity, T) int64, or None: no stamp yet
         self.total = 0                       # values appended so far
         self.stamp_ns = 0
 
     def first(self) -> int:
         return max(0, self.total - self.buf.shape[0])
 
-    def append(self, vals, stamp_ns: int) -> None:
+    def _stamps_room(self, cap: int, width: int) -> None:
+        """Make the stamp ring ``cap`` rows of at least ``width`` values."""
+        np = self._np
+        st = self.st
+        if st is not None and st.shape[0] == cap and st.shape[1] >= width:
+            return
+        w = max(width, 0 if st is None else st.shape[1])
+        ns = np.full((cap, w), _timelines.ABSENT, dtype=np.int64)
+        if st is not None:
+            k = min(st.shape[0], cap)
+            ns[:k, :st.shape[1]] = st[:k]    # only while not wrapped: the ring grows before
+        self.st = ns
+
+    def append(self, vals, stamp_ns: int, stamps=None) -> None:
+        """Append ``vals`` with ``stamps``, an (n, T) int64 array or None."""
         np = self._np
         n = len(vals)
         if n == 0:
@@ -195,8 +223,13 @@ class _History:
             nb[:self.total] = self.buf[:self.total]   # not wrapped yet: cap < SERIES_RETAIN
             self.buf = nb
             cap = new
+            if self.st is not None:
+                self._stamps_room(cap, 0)
+        if stamps is not None:
+            self._stamps_room(cap, stamps.shape[1])
         if n > cap:
             vals = vals[-cap:]
+            stamps = None if stamps is None else stamps[-cap:]
             self.total += n - cap
             n = cap
         i = self.total % cap
@@ -204,6 +237,14 @@ class _History:
         self.buf[i:i + k] = vals[:k]
         if k < n:
             self.buf[:n - k] = vals[k:]
+        st = self.st
+        if st is not None:
+            rows = np.full((n, st.shape[1]), _timelines.ABSENT, dtype=np.int64)
+            if stamps is not None:
+                rows[:, :stamps.shape[1]] = stamps
+            st[i:i + k] = rows[:k]
+            if k < n:
+                st[:n - k] = rows[k:]
         self.total += n
         self.stamp_ns = stamp_ns
 
@@ -215,6 +256,29 @@ class _History:
         if a + b <= cap:
             return self.buf[a:a + b]
         return np.concatenate((self.buf[a:], self.buf[:b - (cap - a)]))
+
+    def stamps(self, start: int, stop: int):
+        """The stamps of values [start, stop) as an (M, T) int64 array, or
+        None when no value has one."""
+        st = self.st
+        if st is None:
+            return None
+        np = self._np
+        cap = st.shape[0]
+        a, b = start % cap, stop - start
+        if a + b <= cap:
+            return st[a:a + b]
+        return np.concatenate((st[a:], st[:b - (cap - a)]))
+
+
+def series_stamps(rows):
+    """The SERIES keyword arguments of ``rows``, the (M, T) stamps of its
+    values: ``stamp`` (T,) when every value has the same one, else ``stamps``."""
+    if rows is None:
+        return {}
+    if (rows == rows[0]).all():
+        return {"stamp": rows[0].copy()}
+    return {"stamps": rows}
 
 
 @dataclass(eq=False)
@@ -516,8 +580,9 @@ class Link:
             s.last_sent = now
             self.stats["series_sent"] += 1
             self.stats["series_values"] += stop - start
+            extra = series_stamps(h.stamps(start, stop)) if _wire.CAP_TIMELINES in self.caps else {}
             return _wire.encode_parts(_wire.Series(s.sub, s.view, start, h.total, h.stamp_ns,
-                                                   vals)), None
+                                                   vals, **extra)), None
         if self.scenes is not None:          # 3.2 draft: scene messages after series
             frame, due = self.scenes.next_frame(now)
             if frame is not None:
@@ -539,7 +604,7 @@ class Link:
             snap, best.snap = best.snap, None
             best.last_sent = now
             try:
-                frame = self._snapshot_frame(best.sub, snap)
+                frame = self._snapshot_frame(best.sub, snap, _wire.CAP_TIMELINES in self.caps)
             except _wire.WireError:              # over the frame limit: counted, not sent
                 self.p.counters["encode_failed"] += 1
                 return self.next_frame(now)
@@ -548,13 +613,16 @@ class Link:
         return None, wait
 
     @staticmethod
-    def _snapshot_frame(sub: int, snap: SnapData):
+    def _snapshot_frame(sub: int, snap: SnapData, timelines: bool = False):
+        """The SNAPSHOT of ``snap``; with ``timelines`` (the peer announced
+        it), its stamp section or its key ``static``."""
         r = snap.red
         return _wire.encode_parts(_wire.Snapshot(
             sub, snap.view, snap.seq, snap.stamp_ns, snap.kind, snap.resolved, snap.data,
             aux=snap.aux, colormap=r.colormap, flags=r.flags, vmin=r.vmin, vmax=r.vmax,
             stats=snap.stats, axes=r.axes, tile=r.tile, points_dims=r.points_dims,
-            label_count=r.label_count))
+            label_count=r.label_count, static=timelines and snap.static,
+            stamp=snap.stamp_array() if timelines else None))
 
     def close(self) -> None:
         if self.closed:
@@ -593,7 +661,8 @@ class _Producer:
 
     def capabilities(self) -> list:
         from ._net_controls import capabilities
-        return sorted(capabilities(self.controls is not None) + [_wire.CAP_SCENES])
+        return sorted(capabilities(self.controls is not None) + [_wire.CAP_SCENES,
+                                                                  _wire.CAP_TIMELINES])
 
     def views_msg(self, link: Link | None = None) -> _wire.Views:
         with self.ring.lock:
@@ -602,7 +671,10 @@ class _Producer:
             entries = self.controls.annotate(entries)
         if link is None or _wire.CAP_SCENES not in link.caps:          # 3.2 draft
             entries = [e for e in entries if e["kind"] != _wire.Kind.SCENE]
-        return _wire.Views(entries, self.identity["id"])
+        timelines = None                                             # 3.2 draft
+        if link is not None and _wire.CAP_TIMELINES in link.caps:
+            timelines = _timelines.declared()
+        return _wire.Views(entries, self.identity["id"], timelines)
 
     def attached_changed(self, delta: int) -> None:
         self.transport.n_attached = max(0, self.transport.n_attached + delta)
@@ -731,24 +803,27 @@ class _Producer:
         for st in list(ring.series.values()):
             q = st.q
             got = False
-            floats, stamp = [], 0
+            floats, stamps, stamp = [], [], 0
             while q:
                 item = q[0]
                 if isinstance(item, tuple):
                     floats.append(item[0])
                     stamp = item[1]
+                    stamps.append(item[2])
                 else:
                     if floats:
-                        self.history(st).append(floats, stamp)
-                        floats = []
+                        self.history(st).append(floats, stamp, _timelines.rows(stamps))
+                        floats, stamps = [], []
                     if not item.ready():
                         busy = True
                         break
-                    self.history(st).append(item.buf.numpy()[:item.n], item.stamp_ns)
+                    self.history(st).append(item.buf.numpy()[:item.n], item.stamp_ns,
+                                            _timelines.rows([r[1] for r in item.runs],
+                                                            [r[0] for r in item.runs]))
                 q.popleft()
                 got = True
             if floats:
-                self.history(st).append(floats, stamp)
+                self.history(st).append(floats, stamp, _timelines.rows(stamps))
             if got and st.watched:
                 for link in self.links:
                     for s in link.subs.values():
@@ -770,7 +845,7 @@ class _Producer:
         stage.busy = False
         self.counters["published"] += 1
         snap = SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
-                        data, aux, stats, red)
+                        data, aux, stats, red, p.stamp, p.static)
         with self.ring.lock:
             subs = list(p.group.subs)
         for link, sub in subs:
@@ -1013,8 +1088,9 @@ class _Listener:
                 link.caps = peer_caps(hello.capabilities)
                 if _wire.CAP_CONTROLS in link.caps:
                     control = link.may_control = ctl.allow
-            if _wire.CAP_SCENES in hello.capabilities:            # 3.2 draft
-                link.caps = link.caps | {_wire.CAP_SCENES}
+            for cap in (_wire.CAP_SCENES, _wire.CAP_TIMELINES):    # 3.2 draft
+                if cap in hello.capabilities:
+                    link.caps = link.caps | {cap}
             await ws.send(_wire.encode(_wire.Welcome(
                 _wire.ROLE_PRODUCER, s.producer.capabilities(), s.software, s.identity,
                 control=control)))

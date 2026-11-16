@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from ._convert import (CMAPS, SERIES_CAPACITY, check_range, cmap_index, plan_histogram,
                        plan_points, plan_series, plan_show)
 from . import _dataview
+from . import _timelines
 from ._dataview import DataViewError
 from ._ring import (DEFAULT_RATE_HZ, KIND_HEATMAP, KIND_HISTOGRAM, KIND_IMAGE, KIND_POINTS,
                     KIND_SERIES, LOCK, Publisher, SnapshotRing, rate_interval)
@@ -206,13 +207,17 @@ def _after(w) -> None:
         w.pump()
 
 
-def _dispatch(kind, name, rate, make, a, b, c, d, e):
-    """Offer one snapshot to every attached route (the module lock held)."""
+def _dispatch(kind, name, rate, make, a, b, c, d, e, static=False):
+    """Offer one snapshot to every attached route (the module lock held). The
+    call's stamp on the timelines is read once, when the first route is due,
+    before the plan's device work, and every network route gets the same one
+    (none for a static snapshot)."""
     now = time.perf_counter()
     taken = False
     sync = None
     with LOCK:
         plan = None
+        stamp = None
         for r in _routes:
             if not r.transport.attached():
                 continue
@@ -221,11 +226,13 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
             if not ring.due(name, iv, now):
                 continue
             if plan is None:
+                if not static:
+                    stamp = _timelines.stamp()
                 plan = make(a, b, c, d, e)
                 if plan is None:                 # a data view source without a tensor yet
                     break
             take_call = getattr(ring, "take_call", None)   # the serve() route also wants the call
-            if (take_call(name, plan, now, (a, b, c, d, e)) if take_call is not None
+            if (take_call(name, plan, now, (a, b, c, d, e), stamp, static) if take_call is not None
                     else ring.take(name, plan, now)):
                 taken = True
                 if r.sync:
@@ -242,6 +249,11 @@ def _name_ok(name) -> None:
         raise ValueError(f"invalid view name {name!r} (non-empty str, no '##')")
 
 
+def _static_ok(static) -> None:
+    if static is not False and static is not True:
+        raise TypeError(f"static must be True or False, got {static!r}")
+
+
 def _cmap(cmap) -> int:
     cm = _CMAP_FAST.get(cmap) if cmap.__class__ is str else None
     return cmap_index(cmap) if cm is None else cm
@@ -251,7 +263,7 @@ def _cmap(cmap) -> int:
 # the calls
 # ---------------------------------------------------------------------------
 def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=None, *,
-         dims=None, data_view=None, items=None, _raw: bool = False):
+         dims=None, data_view=None, items=None, static: bool = False, _raw: bool = False):
     """Show/update view ``name`` with tensor ``t``. Returns at once.
 
     * 2-D -> heatmap (float32; autoscaled on the GPU unless vmin/vmax given)
@@ -265,11 +277,14 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
     ``data_view``: the view's default data view (see :func:`set_data_view`).
     ``items``: the item space of the rows (a str), or {dim: space}, for
     linked selection (see :func:`items`).
+    ``static``: a static snapshot, which carries no stamp on the timelines
+    and stands for every position of them (see :func:`timeline`).
 
     Returns True if a snapshot was taken, False when the call was rate limited,
     the ring was full or nothing is attached; a :class:`ShowStats` in the
     synchronous offscreen mode."""
     _name_ok(name)
+    _static_ok(static)
     if items is not None:
         _CTL.view_items_call(name, "heatmap", items)
     cm = _cmap(cmap)
@@ -282,8 +297,8 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
         return False
     if dims is not None or data_view is not None:
         return _dispatch(KIND_HEATMAP, name, rate, _dv_show_plan, t, cm, vmin, vmax,
-                         (_raw, name, dims, data_view))
-    return _dispatch(KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw)
+                         (_raw, name, dims, data_view), static)
+    return _dispatch(KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw, static)
 
 
 def _points_plan(z, labels, classes, cm, rng):
@@ -291,7 +306,7 @@ def _points_plan(z, labels, classes, cm, rng):
 
 
 def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", vmin=None,
-           vmax=None, rate=None, *, dims=None, data_view=None, items=None):
+           vmax=None, rate=None, *, dims=None, data_view=None, items=None, static: bool = False):
     """Scatter of ``z`` (N, 2) or (N, 3) (2-D: pan/zoom, 3-D: orbit), coloured by
     ``labels`` (N,): categorical with ``classes=K`` (labels 0..K-1), otherwise
     colormapped over their range. ``dims``: one name per dimension of z but the
@@ -299,9 +314,11 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
     data views (labels follow the kept dimension, and above the budget points
     and labels are sampled with a stride); ``data_view``: the default data
     view; ``items``: the item space of the points (a str), or {dim: space},
-    for linked selection (see :func:`items`). Same return values as
+    for linked selection (see :func:`items`); ``static``: a static snapshot,
+    without a stamp (see :func:`show`). Same return values as
     :func:`show`."""
     _name_ok(name)
+    _static_ok(static)
     if items is not None:
         _CTL.view_items_call(name, "points", items)
     cm = _cmap(cmap)
@@ -314,8 +331,9 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
         return False
     if dims is not None or data_view is not None:
         return _dispatch(KIND_POINTS, name, rate, _dv_points_plan, z, labels, classes, cm,
-                         (vmin, vmax, name, dims, data_view))
-    return _dispatch(KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax))
+                         (vmin, vmax, name, dims, data_view), static)
+    return _dispatch(KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax),
+                     static)
 
 
 def _hist_plan(t, bins, _c, _d, _e):
@@ -323,11 +341,13 @@ def _hist_plan(t, bins, _c, _d, _e):
 
 
 def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=None,
-              data_view=None):
+              data_view=None, static: bool = False):
     """Histogram of every element of ``t`` over its [min, max], binned on the
-    tensor's device. ``dims`` and ``data_view`` as for :func:`show`; the
-    histogram bins the data view. Same return values as :func:`show`."""
+    tensor's device. ``dims``, ``data_view`` and ``static`` as for
+    :func:`show`; the histogram bins the data view. Same return values as
+    :func:`show`."""
     _name_ok(name)
+    _static_ok(static)
     for r in _routes or _auto_routes():
         if r.transport.attached():
             break
@@ -335,8 +355,8 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
         return False
     if dims is not None or data_view is not None:
         return _dispatch(KIND_HISTOGRAM, name, rate, _dv_hist_plan, t, bins, name, dims,
-                         data_view)
-    return _dispatch(KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None)
+                         data_view, static)
+    return _dispatch(KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None, static)
 
 
 def series(value, name: str = "series", rate=None, *, items=None):
@@ -344,12 +364,13 @@ def series(value, name: str = "series", rate=None, *, items=None):
     series ``name`` (a ring of the last 4096 values, on the value's device).
     Every call appends; the view is updated at most ``rate`` times per second.
     ``items``: the item space that the series' index numbers, for linked
-    selection (see :func:`items`)."""
+    selection (see :func:`items`). The values of one call share one stamp
+    on the timelines, read at the call; a series takes no ``static``."""
     _name_ok(name)
     if items is not None:
         _CTL.view_items_call(name, "series", items)
     tap = _series_tap               # caliper.serve() keeps every value for late viewers
-    tapped = tap is not None and tap(name, value)
+    tapped = tap is not None and tap(name, value, _timelines.stamp())
     for r in _routes or _auto_routes():
         if r.transport.attached() and not getattr(r, "taps_series", False):
             break
@@ -540,7 +561,7 @@ def _dv_dispatch(entry, source, tensor=None):
     sync = None
     name = entry.name
     with LOCK:
-        call = plan = net = None
+        call = plan = net = stamp = None
         for r in _routes:
             if not r.transport.attached():
                 continue
@@ -555,6 +576,7 @@ def _dv_dispatch(entry, source, tensor=None):
             if not ring.due(name, iv, now):
                 continue
             if call is None:
+                stamp = _timelines.stamp()      # once per call, before any device work
                 call = _dataview.DataCall(entry, source, tensor, entry.options)
             if take_call is None:
                 if plan is None:
@@ -565,7 +587,7 @@ def _dv_dispatch(entry, source, tensor=None):
             else:
                 if net is None:
                     net = plan if plan is not None else _dataview.net_plan(call)
-                ok = take_call(name, net, now, None)
+                ok = take_call(name, net, now, None, stamp)
             if ok:
                 taken = True
                 if r.sync:
@@ -925,22 +947,68 @@ from ._controls import Action, ItemSpace, Param                # noqa: E402
 _CTL = _controls.CONTROLS
 
 
-def step(step=None) -> None:
-    """The checkpoint of the training loop: call it once per step, on the
-    training thread. It sets the parameter values that viewers changed, runs
-    the actions they asked for, in order, and waits while a viewer has paused
-    the run, until a viewer resumes or steps it, the server closes, or no
-    connection that may control has been open for 10 s. Ctrl-C or a
-    notebook's interrupt ends the wait. ``step``: this step's number, shown to
-    viewers (default: one more than the last). With nothing waiting it only
-    counts the step."""
+def step(n=None) -> int:
+    """The checkpoint of the training loop and the ``step`` timeline: call it
+    once per step, on the training thread. Without ``n`` it adds 1 to the
+    step; with ``n``, an integer, it sets the step to ``n``. Every item logged
+    after it, on any thread, is stamped with this step (see :func:`timeline`).
+    It sets the parameter values that viewers changed, runs the actions they
+    asked for, in order, and waits while a viewer has paused the run, until a
+    viewer resumes or steps it, the server closes, or no connection that may
+    control has been open for 10 s. Ctrl-C or a notebook's interrupt ends the
+    wait. With nothing waiting it only counts the step. Returns the step."""
     c = _CTL
-    if step is None:
+    if n is None:
         c.n += 1
     else:
-        c.n = step
+        c.n = _timelines.step_int(n)
+    _timelines.set_step(c.n)
     if c.busy:
         c.checkpoint()
+    return c.n
+
+
+__all__ += ["timeline", "set_time"]
+
+
+def timeline(name: str, kind: str = "sequence", *, epoch: bool = False) -> None:
+    """Declare a timeline of the script's own, beside ``step`` and ``time``:
+    ``kind`` "sequence" (integers, such as an epoch or an episode number) or
+    "time" (nanoseconds); ``epoch=True`` marks a time timeline that counts
+    from the Unix epoch, as ``time`` does. Every item logged from then on is
+    stamped with the timeline's current value, which :func:`set_time` sets;
+    until then it is absent there. A session has at most 8 timelines.
+    Declaring a name again with the same kind does nothing; another kind, a
+    seventh timeline of the script's own or a bad name (1 to 63 bytes of
+    [A-Za-z0-9_.-]) raises ValueError. Viewers receive the new list at once."""
+    if _timelines.declare(name, kind, epoch):
+        _timelines_changed()
+
+
+def set_time(name: str, value) -> None:
+    """Set the current value of timeline ``name``, from any thread: an
+    integer, or for a time timeline also a float in seconds or a
+    ``datetime``. Items logged after it, on any thread, carry it. None makes
+    later items absent on that timeline, and returns ``time`` to the wall
+    clock. ``set_time("step", n)`` sets the step without a checkpoint. An
+    undeclared name raises ValueError; a tensor raises TypeError, since
+    reading it would wait for its device."""
+    _timelines.set_value(name, value)
+    if name == "step" and value is not None:
+        _CTL.n = _timelines.step_value()
+
+
+def _timelines_changed() -> None:
+    """A timeline was declared: the network routes send VIEWS again."""
+    nr = sys.modules.get(__name__ + "._net_ring")
+    if nr is None:
+        return
+    for r in _routes:
+        ring = getattr(r, "ring", None)
+        if isinstance(ring, nr.NetRing):
+            with ring.lock:
+                ring.views_version += 1
+            ring._wake()
 
 
 def pause() -> bool:

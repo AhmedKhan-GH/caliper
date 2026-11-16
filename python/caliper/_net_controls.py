@@ -58,6 +58,16 @@ def capabilities(controls: bool) -> list:
     return [_wire.CAP_CONTROLS, _wire.CAP_EVENTS, _wire.CAP_SELECTION]
 
 
+def controls_frame(meta: dict, stamp, caps) -> bytes:
+    """A CONTROLS frame, with the section ``stamp`` (the moment of the change)
+    for a peer that announced "timelines" (3.2 draft)."""
+    if stamp is None or _wire.CAP_TIMELINES not in caps:
+        return _wire.encode_frame(_wire.MsgType.CONTROLS, meta)
+    import numpy as np
+    return _wire.encode_frame(_wire.MsgType.CONTROLS, meta,
+                              [_wire.Section.from_array("stamp", np.asarray(stamp, dtype="<i8"))])
+
+
 def peer_caps(announced) -> frozenset:
     """The 3.1 capabilities among those a peer announced."""
     return _CAPS & frozenset(announced or ())
@@ -85,10 +95,10 @@ class ControlsPort:
         _controls.CONTROLS.wait_hooks.append(self._before_wait)
 
     # -- what caliper._controls calls (any thread) ---------------------------------------
-    def broadcast(self, type_, meta, after_data: bool = False) -> None:
+    def broadcast(self, type_, meta, after_data: bool = False, stamp=None) -> None:
         with self._lock:
             if int(type_) == _wire.MsgType.CONTROLS:
-                self._controls = meta
+                self._controls = (meta, stamp)
                 self._after_data = self._after_data or after_data
             else:
                 self._selections[meta["space"]] = meta
@@ -141,7 +151,10 @@ class ControlsPort:
         for type_, meta in self.route.snapshot_state():
             cap = _wire.CAP_CONTROLS if type_ == _wire.MsgType.CONTROLS else _wire.CAP_SELECTION
             if cap in link.caps:
-                frame = _wire.encode_frame(type_, meta)
+                if type_ == _wire.MsgType.CONTROLS:
+                    frame = controls_frame(meta, self.route.controls_stamp(), link.caps)
+                else:
+                    frame = _wire.encode_frame(type_, meta)
                 if self.native:
                     self.server.nio.send_after_views(link.conn, frame)
                 else:
@@ -177,10 +190,14 @@ class ControlsPort:
             return
         links = [ln for ln in list(self.server.producer.links) if ln.attached and not ln.closed]
         if controls is not None:
-            frame = _wire.encode_frame(_wire.MsgType.CONTROLS, controls)
+            meta, stamp = controls
+            frames = {}                                   # with and without the stamp, made once
             for ln in links:
                 if _wire.CAP_CONTROLS in ln.caps:
-                    self._send(ln, frame)
+                    t = _wire.CAP_TIMELINES in ln.caps
+                    if t not in frames:
+                        frames[t] = controls_frame(meta, stamp, ln.caps)
+                    self._send(ln, frames[t])
         for meta in selections.values():
             frame = _wire.encode_frame(_wire.MsgType.SELECTION, meta)
             for ln in links:

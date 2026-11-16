@@ -49,7 +49,11 @@ them may block or call back into this module:
                                      protocol allows. The CONTROLS that announces
                                      a pause comes with after_data=True: it goes
                                      to each peer only after the data that the
-                                     route took before it (the protocol's order)
+                                     route took before it (the protocol's order).
+                                     A CONTROLS comes with stamp=, the stamp on
+                                     the timelines of the change it reports
+                                     (caliper/_timelines.py), which goes only
+                                     to peers that announced "timelines"
     transport.reply(conn, meta)      send a CONTROL_REPLY with this metadata to
                                      the connection conn (an opaque key the
                                      transport chose)
@@ -77,6 +81,9 @@ The route gives the transport, callable from any thread:
         What a viewer receives right after the VIEWS of an attachment: one
         CONTROLS, then one SELECTION per item space with a selection. Send
         each only to a peer with its capability.
+    route.controls_stamp() -> tuple or None
+        The stamp of the last change of the controls, which that CONTROLS
+        carries to a peer with "timelines".
     route.annotate_view(entry) -> dict
         A VIEWS entry with the "items" keys of its item spaces, for a peer
         that announced "selection" (the entry itself when it has none).
@@ -624,15 +631,19 @@ class Route:
             except Exception:
                 _log.debug("a reply failed", exc_info=True)
 
-    def _broadcast(self, type_, meta, after_data: bool = False) -> None:
+    def _broadcast(self, type_, meta, after_data: bool = False, stamp=None) -> None:
         if self.attached:
             try:
+                kw = {} if stamp is None else {"stamp": stamp}
                 if after_data:
-                    self.transport.broadcast(type_, meta, after_data=True)
+                    self.transport.broadcast(type_, meta, after_data=True, **kw)
                 else:
-                    self.transport.broadcast(type_, meta)
+                    self.transport.broadcast(type_, meta, **kw)
             except Exception:
                 _log.debug("a broadcast failed", exc_info=True)
+
+    def controls_stamp(self):
+        return self.ctl.stamp
 
     def _controllers(self) -> int:
         fn = getattr(self.transport, "controllers", None)
@@ -656,6 +667,7 @@ class Controls:
         self._send = threading.RLock()           # orders broadcasts (taken before lock)
         self.busy = True                         # step() takes the slow path
         self.n = 0                               # the script's step number
+        self.stamp = None                        # 3.2 draft: the stamp of the last change
         self.state = RUN_NONE
         self.state_step = None                   # the step where the state last changed
         self.steps_left = 0
@@ -1211,6 +1223,8 @@ class Controls:
         return out
 
     def _publish(self, after_data: bool = False) -> None:
+        from . import _timelines
+        stamp = self.stamp = _timelines.stamp()  # the moment the state or a value changed
         if not self.routes:
             return
         w = _w()
@@ -1222,7 +1236,7 @@ class Controls:
                     self._steps_reported = time.monotonic()
             self.counters["controls_out"] += 1
             for r in routes:
-                r._broadcast(w.MsgType.CONTROLS, meta, after_data)
+                r._broadcast(w.MsgType.CONTROLS, meta, after_data, stamp)
 
     def _publish_selection(self, sp: ItemSpace) -> None:
         if not self.routes:

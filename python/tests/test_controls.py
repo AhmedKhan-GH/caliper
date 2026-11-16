@@ -50,13 +50,15 @@ class Fake:
         self.lock = threading.Lock()
         self.sent, self.replies = [], []
         self.ordered = []                     # after_data of each broadcast
+        self.stamps = []                      # the stamp of each broadcast (3.2 draft)
         self.allow, self.n, self.views = allow, controllers, 0
 
-    def broadcast(self, type_, meta, after_data=False):
+    def broadcast(self, type_, meta, after_data=False, stamp=None):
         valid(type_, meta)
         with self.lock:
             self.sent.append((int(type_), meta))
             self.ordered.append(after_data)
+            self.stamps.append(stamp)
 
     def reply(self, conn, meta):
         valid(w.MsgType.CONTROL_REPLY, meta)
