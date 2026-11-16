@@ -11,6 +11,7 @@ add_executable(caliper_recording_tests
     test_reader.cpp
     test_segments.cpp
     test_thinning.cpp
+    test_async.cpp
 )
 target_link_libraries(caliper_recording_tests PRIVATE doctest::doctest caliper_recording)
 target_include_directories(caliper_recording_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/zstd/lib)

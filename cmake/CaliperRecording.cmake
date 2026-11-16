@@ -41,9 +41,11 @@ if(NOT WIN32)
         src/host/recording/recovery.cpp
         src/host/recording/recording_reader.cpp
         src/host/recording/thinning.cpp
+        src/host/recording/async_recorder.cpp
     )
     target_include_directories(caliper_recording PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-    target_link_libraries(caliper_recording PUBLIC caliper_net PRIVATE caliper_zstd)
+    find_package(Threads REQUIRED)
+    target_link_libraries(caliper_recording PUBLIC caliper_net Threads::Threads PRIVATE caliper_zstd)
     set_target_properties(caliper_recording PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 endif()
