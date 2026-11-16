@@ -1,49 +1,26 @@
 // The recorder: every kind round-trips byte for byte through one segment, large
 // frames are aligned and raw, small ones compressed, syncs happen only at
 // commit points, and the writer's lock refuses a second writer.
-#include "recording/recorder.h"
+#include "recorder_util.h"
 #include "recording/segment_reader.h"
-#include "sample_session.h"
-#include "test_util.h"
 
 #include <doctest/doctest.h>
 
-#include <memory>
 
 using namespace caliper_rec;
 using namespace rectest;
 
 namespace {
 
-struct Clock {
-    std::shared_ptr<int64_t> now = std::make_shared<int64_t>(kT0);
-    std::function<int64_t()> fn() const {
-        auto p = now;
-        return [p] { return *p; };
-    }
-};
-
 RecorderOptions options(const std::string& path, const Clock& clock) {
-    RecorderOptions o;
-    o.path = path;
+    RecorderOptions o = test_options(path, clock);
     o.title = "test run";
-    o.software = "test";
-    o.limit_bytes = kTestByteLimit;
-    o.clock = clock.fn();
     o.uid = "0123456789abcdef0123456789abcdef";
     return o;
 }
 
-// Records the frames, advancing the clock to each frame's receive time; returns the frames recorded.
-size_t record_all(Recorder& r, const std::vector<SampleFrame>& frames, const Clock& clock) {
-    size_t n = 0;
-    for (size_t i = 0; i < frames.size() && i < 100000; ++i) {
-        *clock.now = frames[i].receive_ns;
-        std::string err;
-        REQUIRE_MESSAGE(r.record(frames[i].bytes.data(), frames[i].bytes.size(), frames[i].receive_ns, &err), err);
-        ++n;
-    }
-    return n;
+void record_all(Recorder& r, const std::vector<SampleFrame>& frames, const Clock& clock) {
+    record_frames(r, frames, clock);
 }
 
 }  // namespace

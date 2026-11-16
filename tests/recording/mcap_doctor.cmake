@@ -5,7 +5,9 @@
 # fails on any error and on any warning other than the three that Caliper's files
 # are expected to give: the profile "caliper" is not a well-known one, the private
 # padding record's opcode 0xCA is unknown, and a static item's log time lies before
-# later items'. WORK is removed at the end.
+# later items'. With CALIPER_MCAP_PYTHON naming a Python that has the mcap package,
+# the official Python reader then reads every sample and must return the same
+# messages as Caliper's reader (official_reader.py). WORK is removed at the end.
 if("$ENV{CALIPER_MCAP_CLI}" STREQUAL "")
     message("caliper-skip: CALIPER_MCAP_CLI does not name the mcap command-line tool")
     return()
@@ -45,11 +47,22 @@ foreach(f IN LISTS files)
         list(APPEND failed "${rel}")
     endif()
 endforeach()
+# The official Python reader, when CALIPER_MCAP_PYTHON names a Python with the mcap package.
+if(NOT "$ENV{CALIPER_MCAP_PYTHON}" STREQUAL "")
+    execute_process(COMMAND "$ENV{CALIPER_MCAP_PYTHON}" -I "${CMAKE_CURRENT_LIST_DIR}/official_reader.py" "${WORK}"
+                    RESULT_VARIABLE rc OUTPUT_VARIABLE o ERROR_VARIABLE e TIMEOUT 120)
+    message("${o}${e}")
+    if(NOT rc EQUAL 0)
+        list(APPEND failed "the official Python reader")
+    endif()
+else()
+    message("the official Python reader was not run: CALIPER_MCAP_PYTHON is not set")
+endif()
 file(REMOVE_RECURSE "${WORK}")
 if(checked EQUAL 0)
     message(FATAL_ERROR "no sample was checked")
 endif()
 if(failed)
-    message(FATAL_ERROR "mcap doctor refused: ${failed}")
+    message(FATAL_ERROR "the structural check failed: ${failed}")
 endif()
 message("mcap doctor accepted all ${checked} files")

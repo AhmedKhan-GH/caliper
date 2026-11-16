@@ -1,11 +1,9 @@
 // Tailing and recovery: a reader of a file being written sees exactly what was
 // committed, and a file cut at any record boundary is repaired to its last
 // commit point, holding exactly the items that commit made visible.
-#include "recording/recorder.h"
+#include "recorder_util.h"
 #include "recording/recovery.h"
 #include "recording/segment_reader.h"
-#include "sample_session.h"
-#include "test_util.h"
 
 #include <doctest/doctest.h>
 
@@ -17,20 +15,8 @@ using namespace rectest;
 
 namespace {
 
-struct Clock {
-    std::shared_ptr<int64_t> now = std::make_shared<int64_t>(kT0);
-    std::function<int64_t()> fn() const {
-        auto p = now;
-        return [p] { return *p; };
-    }
-};
-
 RecorderOptions options(const std::string& path, const Clock& clock) {
-    RecorderOptions o;
-    o.path = path;
-    o.software = "test";
-    o.limit_bytes = kTestByteLimit;
-    o.clock = clock.fn();
+    RecorderOptions o = test_options(path, clock);
     o.keyframes.items = 8;
     return o;
 }

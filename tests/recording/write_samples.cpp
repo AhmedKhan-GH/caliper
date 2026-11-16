@@ -6,9 +6,12 @@
 #define DOCTEST_CONFIG_DISABLE
 #include "recording/recorder.h"
 #include "recording/recovery.h"
+#include "recording/crc32.h"
+#include "recording/segment_reader.h"
 #include "sample_session.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 using namespace caliper_rec;
@@ -42,6 +45,42 @@ bool write_recording(const std::string& path, int steps, uint64_t segment_limit,
         if (!rec->record(frames[i].bytes.data(), frames[i].bytes.size(), frames[i].receive_ns, err)) return false;
     }
     return rec->close(err);
+}
+
+// One line per message of every segment in the folder, in file order, for the official
+// readers to compare: file, channel, sequence, log_time, bytes and CRC-32 of the frame.
+bool write_expected(const std::string& dir, std::string* err) {
+    std::vector<std::string> files, top;
+    if (!list_dir(dir, &top, err)) return false;
+    for (const auto& n : top) {
+        const std::string p = join_path(dir, n);
+        if (is_directory(p)) {
+            std::vector<std::string> inner;
+            if (!list_dir(p, &inner, err)) return false;
+            for (const auto& m : inner)
+                if (segment_number(m) >= 0) files.push_back(n + "/" + m);
+        } else if (n.size() > 5 && n.compare(n.size() - 5, 5, ".mcap") == 0) {
+            files.push_back(n);
+        }
+    }
+    std::string out;
+    for (const auto& f : files) {
+        auto seg = SegmentReader::open(join_path(dir, f), SegmentReader::Options(), err);
+        if (!seg) return false;
+        for (const Entry& e : seg->index().entries) {
+            FrameRef fr;
+            if (!seg->frame(e, &fr, err)) return false;
+            uint64_t log_time = 0;
+            std::memcpy(&log_time, fr.data - mcap::kMessageFields + 6, 8);
+            char line[512];
+            std::snprintf(line, sizeof line, "%s\t%u\t%u\t%llu\t%zu\t%u\n", f.c_str(), (unsigned)e.channel,
+                          (unsigned)e.ordinal, (unsigned long long)log_time, fr.size, (unsigned)crc32(fr.data, fr.size));
+            out += line;
+        }
+    }
+    File ef;
+    if (!File::create_new(join_path(dir, "expected.txt"), &ef, err)) return false;
+    return ef.append(out.data(), out.size(), err);
 }
 
 }  // namespace
@@ -102,6 +141,10 @@ int main(int argc, char** argv) {
         }
         std::printf("wrote recovered.mcap: cut at %llu of %llu bytes, %llu items kept\n",
                     (unsigned long long)rr.cut_at, (unsigned long long)size, (unsigned long long)rr.items);
+    }
+    if (!write_expected(dir, &err)) {
+        std::fprintf(stderr, "write_samples: expected.txt: %s\n", err.c_str());
+        return 1;
     }
     return 0;
 }
