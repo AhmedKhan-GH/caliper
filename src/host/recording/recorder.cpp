@@ -373,7 +373,11 @@ bool Recorder::tick(std::string* err) {
     if (closed_) return true;
     if (!dirty_) return true;
     const double interval = opt_.sync == SyncMode::kInterval ? opt_.sync_seconds : 1.0;
-    if ((double)(now() - last_commit_ns_) < interval * 1e9) return true;
+    const int64_t t = now();
+    // A wall clock that stepped back would otherwise hold commits back until it
+    // caught up again: the cadence restarts from the new time.
+    if (t < last_commit_ns_) last_commit_ns_ = t;
+    if ((double)(t - last_commit_ns_) < interval * 1e9) return true;
     return commit(err);
 }
 

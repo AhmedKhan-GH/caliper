@@ -30,6 +30,7 @@ bool write_recording(const std::string& path, int steps, uint64_t segment_limit,
     o.sync_seconds = 0.1;
     o.keyframes.items = 16;
     o.clock = [] { return g_now; };
+    g_now = rectest::kT0;
     auto rec = Recorder::create(o, err);
     if (!rec) return false;
     const auto frames = rectest::sample_session(steps, 5);
@@ -62,6 +63,7 @@ int main(int argc, char** argv) {
     const Sample samples[] = {
         {"single.mcap", 60, 0, SyncMode::kInterval},
         {"commit.mcap", 30, 0, SyncMode::kCommit},
+        {"folder.mcap", 80, 150u << 10, SyncMode::kInterval},
     };
     for (const auto& s : samples) {
         if (!write_recording(join_path(dir, s.name), s.steps, s.segment_limit, s.sync, &err)) {

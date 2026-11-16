@@ -169,6 +169,29 @@ TEST_CASE("syncs happen at commit points only, and are counted" * doctest::timeo
     }
 }
 
+TEST_CASE("commits keep their cadence when the wall clock steps back" * doctest::timeout(30)) {
+    TestDir dir("clock-back");
+    Clock clock;
+    const std::string path = dir.file("run.mcap");
+    RecorderOptions o = options(path, clock);
+    o.sync_seconds = 0.1;
+    std::string err;
+    auto rec = Recorder::create(o, &err);
+    REQUIRE(rec);
+    const auto frames = sample_session(20, 0);
+    record_all(*rec, frames, clock);
+    const uint64_t before = rec->stats().commits;
+    CHECK(before >= 1);
+    // The clock steps back by an hour; the next commit is due 0.1 s after that.
+    *clock.now -= 3600ll * 1000000000ll;
+    REQUIRE(rec->record(frames[1].bytes.data(), frames[1].bytes.size(), *clock.now, &err));
+    *clock.now += 150000000;
+    REQUIRE(rec->tick(&err));
+    CHECK(rec->stats().commits == before + 1);
+    REQUIRE(rec->close(&err));
+    account(rec->stats().bytes);
+}
+
 TEST_CASE("a second writer is refused while the first holds the lock" * doctest::timeout(30)) {
     TestDir dir("lock");
     Clock clock;
