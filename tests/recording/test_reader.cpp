@@ -286,3 +286,168 @@ TEST_CASE("a forward replay passes the items between two positions in stamp orde
         }
     }
 }
+
+namespace {
+
+std::vector<int64_t> brute_positions(const Recording& r, const std::vector<uint16_t>& chans, int t) {
+    std::set<int64_t> pos;
+    for (size_t i = 0; i < r.size(); ++i) {
+        const Entry& e = r.item(i).entry;
+        if ((e.flags & kFlagStatic) || e.stamp[t] == kStampAbsent) continue;
+        const ChannelDef* d = r.channel(e.channel);
+        bool mine = chans.empty() ? (d->role == "view" || d->role == "scene_control" || d->role == "scene_part") : false;
+        for (uint16_t c : chans)
+            if (e.channel == c || (d->role == "scene_part" && d->scene_channel == c)) mine = true;
+        if (mine) pos.insert(e.stamp[t]);
+    }
+    return std::vector<int64_t>(pos.begin(), pos.end());
+}
+
+std::optional<int64_t> brute_step(const std::vector<int64_t>& pos, int64_t value, int count) {
+    if (count > 0) {
+        int k = 0;
+        for (int64_t p : pos)
+            if (p > value && ++k == count) return p;
+    } else {
+        int k = 0;
+        for (auto it = pos.rbegin(); it != pos.rend(); ++it)
+            if (*it < value && ++k == -count) return *it;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("the scrubber's queries answer as a brute force" * doctest::timeout(120)) {
+    TestDir dir("scrubber");
+    std::vector<SampleFrame> frames;
+    auto r = record_sample(dir, 60, &frames);
+    const int step = 0, time = 1, episode = 2;
+    // Ranges.
+    for (int t : {step, time, episode}) {
+        TimelineRange b;
+        for (size_t i = 0; i < r->size(); ++i) {
+            const Entry& e = r->item(i).entry;
+            if ((e.flags & kFlagStatic) || e.stamp[t] == kStampAbsent) continue;
+            if (b.empty || e.stamp[t] < b.min) b.min = e.stamp[t];
+            if (b.empty || e.stamp[t] > b.max) b.max = e.stamp[t];
+            b.empty = false;
+        }
+        CHECK(r->range(t) == b);
+    }
+    CHECK(r->range(step).min == 0);
+    CHECK(r->range(step).max == 59);
+    CHECK(r->range(5).empty);
+    // The state of every view and scene at a cursor, and the first positions.
+    const ChannelDef* world = r->view("world");
+    REQUIRE(world);
+    int states = 0;
+    for (int64_t v = -2; v <= 61; v += 3) {
+        for (int t : {step, time, episode}) {
+            const int64_t c = t == step ? v : t == episode ? v / 7 : kT0 + v * 10000000 + 5;
+            const CursorState s = r->state_at(t, c);
+            for (const auto& ch : r->channels()) {
+                if (ch.role != "view") continue;
+                REQUIRE(s.views.count(ch.id));
+                CHECK(s.views.at(ch.id) == brute_latest(*r, ch.id, t, c));
+            }
+            REQUIRE(s.scenes.size() == 1);
+            CHECK(s.scenes.at(world->id) == brute_scene(*r, world->id, t, c));
+            ++states;
+        }
+    }
+    MESSAGE(states << " cursor states");
+    for (const auto& ch : r->channels()) {
+        if (ch.role != "view" && ch.role != "scene_control") continue;
+        const auto pos = brute_positions(*r, {ch.id}, step);
+        const auto first = r->first_position(ch.id, step);
+        CHECK(first.has_value() == !pos.empty());
+        if (first && !pos.empty()) CHECK(*first == pos.front());
+    }
+    // Stepping forward and back, over every view and scene, one view, a scene, two views.
+    const uint16_t weights = r->view("weights")->id, embed = r->view("embed")->id, loss = r->view("loss")->id;
+    int steps = 0;
+    for (const std::vector<uint16_t>& chans :
+         {std::vector<uint16_t>{}, std::vector<uint16_t>{embed}, std::vector<uint16_t>{world->id},
+          std::vector<uint16_t>{loss, embed}}) {
+        for (int t : {step, time, episode}) {
+            const auto pos = brute_positions(*r, chans, t);
+            REQUIRE(!pos.empty());
+            std::vector<int64_t> probes{pos.front() - 1, pos.back() + 1};
+            for (size_t k = 0; k < pos.size(); k += 3) {
+                probes.push_back(pos[k]);
+                probes.push_back(pos[k] + 1);
+            }
+            for (int64_t v : probes)
+                for (int count : {1, 3, -1, -3, 1000}) {
+                    CHECK(r->step(t, v, count, chans) == brute_step(pos, v, count));
+                    ++steps;
+                }
+        }
+    }
+    MESSAGE(steps << " steps");
+    (void)weights;
+    // Switching timelines keeps the moment.
+    for (int64_t v = -1; v <= 60; ++v) {
+        std::optional<size_t> newest;
+        for (size_t i = 0; i < r->size(); ++i) {
+            const Entry& e = r->item(i).entry;
+            if ((e.flags & kFlagStatic) || e.stamp[step] == kStampAbsent || e.stamp[step] > v) continue;
+            if (!newest || std::make_pair(e.stamp[step], i) > std::make_pair(r->item(*newest).entry.stamp[step], *newest))
+                newest = i;
+        }
+        for (int to : {time, episode}) {
+            std::optional<int64_t> want;
+            if (newest && r->item(*newest).entry.stamp[to] != kStampAbsent) want = r->item(*newest).entry.stamp[to];
+            CHECK(r->switch_timeline(step, v, to) == want);
+        }
+    }
+}
+
+TEST_CASE("the scrubber follows a recording while it is written" * doctest::timeout(60)) {
+    TestDir dir("scrubber-follow");
+    Clock clock;
+    const std::string path = dir.file("run.mcap");
+    RecorderOptions o = test_options(path, clock);
+    o.sync_seconds = 3600;
+    o.keyframes.items = 16;
+    std::string err;
+    auto rec = Recorder::create(o, &err);
+    REQUIRE_MESSAGE(rec, err);
+    const auto frames = sample_session(40, 5);
+    record_frames(*rec, frames, clock, 0, 30);
+    REQUIRE(rec->commit(&err));
+    auto r = Recording::open(path, OpenOptions(), &err);
+    REQUIRE_MESSAGE(r, err);
+    REQUIRE(r->state() == Recording::State::kRecording);
+    size_t done = 30;
+    for (size_t to : {(size_t)80, (size_t)140, (size_t)200, frames.size()}) {
+        record_frames(*rec, frames, clock, done, to);
+        REQUIRE(rec->commit(&err));
+        done = to;
+        REQUIRE_MESSAGE(r->refresh(&err), err);
+        REQUIRE(r->size() == done);
+        // The range reaches the newest committed step, the state there is what a brute force
+        // finds, and there is nothing to step forward to.
+        const TimelineRange range = r->range(0);
+        int64_t newest = INT64_MIN;
+        for (size_t i = 0; i < done; ++i) {
+            FrameInfo info;
+            REQUIRE(describe_frame(frames[i].bytes.data(), frames[i].bytes.size(), &info, &err));
+            if (!info.stamp.empty()) newest = std::max(newest, info.stamp[0]);
+        }
+        CHECK(range.max == newest);
+        const CursorState s = r->state_at(0, range.max);
+        for (const auto& ch : r->channels())
+            if (ch.role == "view") CHECK(s.views.at(ch.id) == brute_latest(*r, ch.id, 0, range.max));
+        const ChannelDef* world = r->view("world");
+        REQUIRE(world);
+        CHECK(s.scenes.at(world->id) == brute_scene(*r, world->id, 0, range.max));
+        CHECK_FALSE(r->step(0, range.max, 1, {}).has_value());
+        CHECK(r->step(0, range.max, -1, {}).has_value());
+    }
+    REQUIRE(rec->close(&err));
+    account(rec->stats().bytes);
+    REQUIRE(r->refresh(&err));
+    CHECK(r->state() == Recording::State::kComplete);
+}

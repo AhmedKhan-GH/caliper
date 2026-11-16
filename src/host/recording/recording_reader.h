@@ -49,6 +49,15 @@ struct ItemRef {
     Entry entry;            // its entity in the reader's numbering
 };
 
+// The extent of a timeline over the items stamped on it.
+struct TimelineRange {
+    bool empty = true;
+    int64_t min = 0, max = 0;
+    bool operator==(const TimelineRange& o) const {
+        return empty == o.empty && (empty || (min == o.min && max == o.max));
+    }
+};
+
 struct SceneState {
     std::map<uint16_t, size_t> parts;        // entity part channel -> item (index into items())
     std::map<uint32_t, size_t> transforms;   // entity -> its SCENE_TRANSFORMS item
@@ -57,6 +66,14 @@ struct SceneState {
     bool operator==(const SceneState& o) const {
         return parts == o.parts && transforms == o.transforms && classes == o.classes;
     }
+};
+
+// What every view and scene shows at a cursor (design/recordings.md, "What each
+// view shows at the cursor"): per view channel its latest-at item, or none
+// before its first; per scene its state.
+struct CursorState {
+    std::map<uint16_t, std::optional<size_t>> views;
+    std::map<uint16_t, struct SceneState> scenes;
 };
 
 class Recording {
@@ -95,6 +112,22 @@ public:
     SceneState scene_state_by_replay(uint16_t scene, int t, int64_t value) const;
     // Whether the scene's stamped items never decrease and are never absent on t.
     bool monotonic(uint16_t scene, int t) const;
+    // ---- the scrubber's queries ----
+    // The range of timeline t over every stamped item.
+    TimelineRange range(int t) const;
+    // Every view and scene at `value` on t.
+    CursorState state_at(int t, int64_t value) const;
+    // The first position of a channel (or a scene and its parts) on t: "first at step 120".
+    std::optional<int64_t> first_position(uint16_t channel, int t) const;
+    // Step forward (count > 0) or back (count < 0) from `value` to the count-th
+    // next or previous position at which one of `channels` (every view and scene
+    // when empty; a scene with its parts) has an item. None past either end.
+    std::optional<int64_t> step(int t, int64_t value, int count, const std::vector<uint16_t>& channels) const;
+    // Switching from timeline `from` to `to` keeps the moment: the position on
+    // `to` of the newest item at or before `value` on `from`; none (the start)
+    // when that item is absent on `to` or there is none.
+    std::optional<int64_t> switch_timeline(int from, int64_t value, int to) const;
+
     // The items of a channel (or of a scene and its parts) stamped in (lo, hi]
     // on t, in the order of their stamps and arrival: what a forward replay
     // from lo to hi passes.
@@ -140,6 +173,10 @@ private:
     mutable std::map<uint16_t, std::vector<size_t>> by_scene_;             // scene -> its items and its parts'
     mutable std::map<std::pair<uint16_t, int>, std::vector<std::pair<int64_t, size_t>>> sorted_;
     mutable std::map<std::pair<uint16_t, int>, bool> monotonic_;
+    mutable std::map<int, TimelineRange> ranges_;
+    mutable std::map<int, std::vector<std::pair<int64_t, size_t>>> all_sorted_;   // every stamped item on t
+    // The stamped items of a channel, or of a scene and its parts, sorted by (stamp, arrival).
+    const std::vector<std::pair<int64_t, size_t>>& sorted_items(uint16_t channel, int t) const;
     mutable bool cached_ = false;
 };
 

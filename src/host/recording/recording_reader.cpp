@@ -367,6 +367,8 @@ void Recording::reset_caches() const {
     by_scene_.clear();
     sorted_.clear();
     monotonic_.clear();
+    ranges_.clear();
+    all_sorted_.clear();
     cached_ = false;
 }
 
@@ -563,6 +565,104 @@ SceneState Recording::scene_state_by_replay(uint16_t scene, int t, int64_t value
     std::sort(order.begin(), order.end());
     for (const auto& p : order) apply(stamped, p.second);
     return combine(statics, stamped);
+}
+
+const std::vector<std::pair<int64_t, size_t>>& Recording::sorted_items(uint16_t ch, int t) const {
+    build_caches();
+    // Keys of scenes are kept apart from those of single channels by a high bit of t.
+    const ChannelDef* c = channel(ch);
+    const bool scene = c && c->role == "scene_control";
+    auto key = std::make_pair(ch, scene ? t | 0x100 : t);
+    auto it = sorted_.find(key);
+    if (it != sorted_.end()) return it->second;
+    std::vector<std::pair<int64_t, size_t>> v;
+    if (t >= 0 && t < (int)kMaxTimelines)
+        for (size_t i : scene ? by_scene_[ch] : by_channel_[ch]) {
+            const Entry& e = items_[i].entry;
+            if (!(e.flags & kFlagStatic) && e.stamp[t] != kStampAbsent) v.emplace_back(e.stamp[t], i);
+        }
+    std::sort(v.begin(), v.end());
+    return sorted_.emplace(key, std::move(v)).first->second;
+}
+
+TimelineRange Recording::range(int t) const {
+    auto it = ranges_.find(t);
+    if (it != ranges_.end()) return it->second;
+    TimelineRange r;
+    if (t >= 0 && t < (int)kMaxTimelines)
+        for (const auto& item : items_) {
+            const Entry& e = item.entry;
+            if ((e.flags & kFlagStatic) || e.stamp[t] == kStampAbsent) continue;
+            if (r.empty || e.stamp[t] < r.min) r.min = e.stamp[t];
+            if (r.empty || e.stamp[t] > r.max) r.max = e.stamp[t];
+            r.empty = false;
+        }
+    ranges_[t] = r;
+    return r;
+}
+
+CursorState Recording::state_at(int t, int64_t value) const {
+    CursorState s;
+    for (const auto& c : channels_) {
+        if (c.role == "view") s.views[c.id] = latest_at(c.id, t, value);
+        if (c.role == "scene_control") s.scenes[c.id] = scene_state(c.id, t, value);
+    }
+    return s;
+}
+
+std::optional<int64_t> Recording::first_position(uint16_t ch, int t) const {
+    const auto& v = sorted_items(ch, t);
+    if (v.empty()) return std::nullopt;
+    return v.front().first;
+}
+
+std::optional<int64_t> Recording::step(int t, int64_t value, int count, const std::vector<uint16_t>& channels) const {
+    if (count == 0 || t < 0 || t >= (int)kMaxTimelines) return std::nullopt;
+    std::vector<uint16_t> chans = channels;
+    if (chans.empty())
+        for (const auto& c : channels_)
+            if (c.role == "view" || c.role == "scene_control") chans.push_back(c.id);
+    std::vector<const std::vector<std::pair<int64_t, size_t>>*> lists;
+    for (uint16_t ch : chans) lists.push_back(&sorted_items(ch, t));
+    int64_t pos = value;
+    const int steps = count > 0 ? count : -count;
+    for (int k = 0; k < steps && k < 1000; ++k) {
+        std::optional<int64_t> best;
+        for (const auto* l : lists) {
+            if (count > 0) {
+                // The first stamp greater than pos.
+                auto it = std::upper_bound(l->begin(), l->end(), std::make_pair(pos, SIZE_MAX));
+                if (it != l->end() && (!best || it->first < *best)) best = it->first;
+            } else {
+                // The last stamp smaller than pos.
+                auto it = std::lower_bound(l->begin(), l->end(), std::make_pair(pos, (size_t)0));
+                if (it != l->begin() && (!best || (it - 1)->first > *best)) best = (it - 1)->first;
+            }
+        }
+        if (!best) return std::nullopt;
+        pos = *best;
+    }
+    return pos;
+}
+
+std::optional<int64_t> Recording::switch_timeline(int from, int64_t value, int to) const {
+    if (from < 0 || from >= (int)kMaxTimelines || to < 0 || to >= (int)kMaxTimelines) return std::nullopt;
+    auto it = all_sorted_.find(from);
+    if (it == all_sorted_.end()) {
+        std::vector<std::pair<int64_t, size_t>> v;
+        for (size_t i = 0; i < items_.size(); ++i) {
+            const Entry& e = items_[i].entry;
+            if (!(e.flags & kFlagStatic) && e.stamp[from] != kStampAbsent) v.emplace_back(e.stamp[from], i);
+        }
+        std::sort(v.begin(), v.end());
+        it = all_sorted_.emplace(from, std::move(v)).first;
+    }
+    const auto& v = it->second;
+    auto pos = std::upper_bound(v.begin(), v.end(), std::make_pair(value, SIZE_MAX));
+    if (pos == v.begin()) return std::nullopt;
+    const int64_t s = items_[(pos - 1)->second].entry.stamp[to];
+    if (s == kStampAbsent) return std::nullopt;
+    return s;
 }
 
 std::vector<size_t> Recording::between(uint16_t ch, int t, int64_t lo, int64_t hi) const {
