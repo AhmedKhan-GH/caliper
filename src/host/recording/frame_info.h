@@ -36,6 +36,9 @@ enum ItemFlag : uint16_t {
     kFlagReset = 4,       // SCENE_CLEAR "reset"
     kFlagRecursive = 8,   // SCENE_CLEAR "recursive"
     kFlagUnstamped = 16,  // no stamp in the frame: placed by the recorder on `time`
+    kFlagReturns = 32,    // the first stamped update of an entity part, or the first since a
+                          // clear or a reset removed it: never thinned, so that a keyframe's
+                          // fallback to an older kept item never crosses a clear
 };
 
 // The parts a SCENE_CLEAR names, as bits; kPartAll when it names none.

@@ -65,7 +65,8 @@ struct RecorderOptions {
 
 struct RecorderStats {
     uint64_t items = 0;
-    uint64_t bytes = 0;                // in all segments, as written
+    uint64_t bytes = 0;                // in all segments now
+    uint64_t written = 0;              // every byte written to segment files, rewrites by compaction included
     uint64_t segments = 0;
     uint64_t commits = 0;
     uint64_t file_syncs = 0;           // durability calls on files, data and manifest
@@ -76,6 +77,7 @@ struct RecorderStats {
     uint64_t refused = 0;              // frames a recording does not store, or that break the protocol
     uint64_t dropped_limit = 0;        // frames over the hard limit
     uint64_t dropped_channels = 0;     // frames of a new entity part past 65,535 channels
+    uint64_t dropped_budget = 0;       // snapshots and scene updates refused once the budget is spent
     std::vector<std::string> status;   // what the recorder did about its budget, and errors, once each
 };
 
@@ -136,6 +138,12 @@ private:
     bool roll_over(std::string* err);
     uint64_t segment_limit() const;
     bool write_manifest(std::string* err);
+    // The budget's steps, at most one segment rewritten per call (design/recordings.md,
+    // "When the budget is reached").
+    bool enforce_budget(std::string* err);
+    // Rewrites closed segment k without the items `drop` names; false with *err on failure.
+    bool compact_segment(uint32_t k, const std::function<bool(const Entry&)>& drop, uint64_t* dropped,
+                         std::string* err);
     void note(const std::string& line);
 
     RecorderOptions opt_;
@@ -167,6 +175,7 @@ private:
     uint32_t seg_no_ = 0;
     uint64_t seg_first_item_ = 0;
     uint64_t closed_bytes_ = 0;                  // bytes of closed segments
+    uint64_t written_ = 0;                       // bytes written to segments that are closed or rewritten
     SegmentIndex seg_index_;                     // what the segment holds so far (final when it closes)
     SegmentIndex delta_;                         // what the next delta adds
     uint32_t delta_first_chunk_ = 0;
@@ -175,6 +184,9 @@ private:
     bool dirty_ = false;                         // items since the last commit
     int64_t last_commit_ns_ = 0;
 
+    uint32_t horizon_ = 1024;
+    bool snapshots_stopped_ = false;
+    uint32_t sweep_next_ = 0;                    // the next closed segment the current sweep compacts
     RecorderStats stats_;
     std::set<std::string> noted_;
 };

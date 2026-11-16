@@ -171,6 +171,8 @@ void IndexBuilder::add(Entry& e, const ChannelDef& channel, const FrameInfo& inf
         default: break;
     }
     Track& tr = tracks_[scene];
+    if (e.type == CALIPER_NET_MSG_SCENE_UPDATE && !(e.flags & kFlagStatic) && !tr.stamped.parts.count(channel.id))
+        e.flags |= kFlagReturns;
     apply(tr, e, channel, moved);
     maybe_keyframe(tr, scene, e, timelines, log_time, out);
 }

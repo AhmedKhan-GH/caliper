@@ -19,13 +19,16 @@ constexpr uint64_t kSampleLimit = 16ull << 20;
 
 int64_t g_now = rectest::kT0;
 
-bool write_recording(const std::string& path, int steps, uint64_t segment_limit, SyncMode sync, std::string* err) {
+bool write_recording(const std::string& path, int steps, uint64_t segment_limit, SyncMode sync, std::string* err,
+                     uint64_t budget = 4ull << 30) {
     RecorderOptions o;
     o.path = path;
     o.title = "sample";
     o.software = "write_samples";
     o.limit_bytes = kSampleLimit / 2;
     o.segment_limit = segment_limit;
+    o.budget = budget;
+    o.horizon = 8;
     o.sync = sync;
     o.sync_seconds = 0.1;
     o.keyframes.items = 16;
@@ -72,6 +75,12 @@ int main(int argc, char** argv) {
         }
         std::printf("wrote %s\n", s.name);
     }
+    // A recording past its budget, whose closed segments were compacted with thinning.
+    if (!write_recording(join_path(dir, "compacted.mcap"), 150, 0, SyncMode::kInterval, &err, 600u << 10)) {
+        std::fprintf(stderr, "write_samples: compacted.mcap: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("wrote compacted.mcap\n");
     // A recording whose writer died: the file cut at two thirds, inside a record, then repaired.
     {
         const std::string path = join_path(dir, "recovered.mcap");

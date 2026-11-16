@@ -1,9 +1,12 @@
 #include "recording/recorder.h"
 
 #include "caliper/live_net.h"
+#include "recording/segment_reader.h"
+#include "recording/thinning.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <random>
 
@@ -92,7 +95,8 @@ bool Recorder::start(std::string* err, RecorderError* code) {
     last_commit_ns_ = started_ns_;
     timelines_ = {TimelineDecl{"step", "sequence", false}, TimelineDecl{"time", "time", true}};
     builder_ = IndexBuilder(opt_.keyframes);
-    stats_.horizon = opt_.horizon;
+    horizon_ = std::max<uint32_t>(1, opt_.horizon);
+    stats_.horizon = horizon_;
     return open_segment(0, err, code);
 }
 
@@ -299,6 +303,11 @@ bool Recorder::record(const uint8_t* frame, size_t n, int64_t receive_unix_ns, s
         note("the hard limit of " + std::to_string(opt_.limit_bytes) + " bytes is reached: frames are dropped");
         return fail(err, code, RecorderError::kLimit, "caliper: the recording reached its hard limit");
     }
+    if (snapshots_stopped_ && !(info.flags & kFlagStatic) &&
+        (info.item == ItemKind::kSnapshot || info.item == ItemKind::kSceneUpdate)) {
+        ++stats_.dropped_budget;
+        return fail(err, code, RecorderError::kLimit, "caliper: the recording's budget is spent on what is never thinned");
+    }
     const uint16_t channel = channel_for(info, &why);
     if (!channel) {
         ++stats_.refused;
@@ -415,7 +424,146 @@ bool Recorder::commit(std::string* err) {
     dirty_ = false;
     delta_ = SegmentIndex();
     delta_first_chunk_ = seg_->chunk_count();
-    if (seg_->bytes_written() >= segment_limit()) return roll_over(err);
+    if (seg_->bytes_written() >= segment_limit() && !roll_over(err)) return false;
+    return enforce_budget(err);
+}
+
+bool Recorder::compact_segment(uint32_t k, const std::function<bool(const Entry&)>& drop, uint64_t* dropped,
+                               std::string* err) {
+    *dropped = 0;
+    std::string why;
+    const std::string path = segment_path(k);
+    const std::string tmp = path + ".tmp";
+    SegmentReader::Options ro;
+    auto reader = SegmentReader::open(path, ro, &why);
+    if (!reader || !reader->complete())
+        return fail(err, nullptr, RecorderError::kIo, "caliper: cannot compact " + path + ": " + why);
+    if (path_exists(tmp)) remove_file(tmp, nullptr);
+    SegmentOptions so;
+    so.path = tmp;
+    so.library = "caliper recorder" + (opt_.software.empty() ? std::string() : " " + opt_.software);
+    so.schemas = schemas_;
+    so.channels = mcap_channels_;
+    so.segment_meta = reader->segment_meta();
+    so.zstd_level = opt_.zstd_level;
+    so.chunk_bytes = opt_.chunk_bytes;
+    so.large_frame = opt_.large_frame;
+    so.align = opt_.align;
+    so.full_sync = opt_.full;
+    so.syncs = &syncs_;
+    SegmentWriter w;
+    if (!w.open(so, nullptr, &why)) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+    SegmentIndex fin = reader->index();
+    fin.entries.clear();
+    uint64_t last_time = 0;
+    for (const Entry& e : reader->index().entries) {
+        if (drop(e)) {
+            ++*dropped;
+            continue;
+        }
+        FrameRef f;
+        if (!reader->frame(e, &f, &why)) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+        // The message's own header lies just before its frame.
+        mcap::MessageHeader h;
+        const uint8_t* m = f.data - mcap::kMessageFields;
+        std::memcpy(&h.channel_id, m, 2);
+        std::memcpy(&h.sequence, m + 2, 4);
+        std::memcpy(&h.log_time, m + 6, 8);
+        std::memcpy(&h.publish_time, m + 14, 8);
+        FrameInfo info;
+        if (!describe_frame(f.data, f.size, &info, &why)) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+        Placement at;
+        if (!w.add_message(h, f.data, f.size, info.largest_offset, &at, &why))
+            return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+        Entry n = e;
+        n.chunk = at.chunk;
+        n.offset = at.offset;
+        fin.entries.push_back(n);
+        last_time = std::max(last_time, h.log_time);
+    }
+    if (!w.close_chunk(&why)) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+    fin.chunk_offsets.clear();
+    for (const auto& ci : w.chunk_indexes()) fin.chunk_offsets.push_back(ci.chunk_start_offset);
+    std::vector<uint8_t> data;
+    if (!encode_index(fin, &data, &why)) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+    mcap::Metadata end;
+    end.name = "caliper.segment_end";
+    end.metadata = {{"next", reader->next_segment()}};
+    const uint64_t old_size = reader->file_size();
+    reader.reset();
+    // The rewritten segment is synced before it replaces the old one, whatever the sync mode,
+    // so that a crash leaves one or the other whole.
+    if (!w.finish(&data, k < seg_no_ ? &end : nullptr, last_time, true, &why) ||
+        !rename_path(tmp, path, &why) || !sync_dir(opt_.path, &syncs_, &why))
+        return fail(err, nullptr, RecorderError::kIo, "caliper: cannot compact " + path + ": " + why);
+    const uint64_t new_size = w.bytes_written();
+    w.abandon();
+    closed_bytes_ = closed_bytes_ - old_size + new_size;
+    written_ += new_size;
+    ManifestSegment& ms = manifest_.segments[k];
+    ms.bytes = new_size;
+    ms.items = fin.entries.size();
+    ++ms.compactions;
+    ++stats_.compactions;
+    stats_.thinned += *dropped;
+    return write_manifest(err);
+}
+
+bool Recorder::enforce_budget(std::string* err) {
+    if (!folder_ || closed_) return true;
+    const uint64_t total = closed_bytes_ + seg_->bytes_written();
+    if (total < opt_.budget) return true;
+    std::string why;
+    // 1. A sweep compacts each closed segment once, oldest first, with thinning at the
+    // current horizon; one segment per commit point.
+    while (sweep_next_ < seg_no_) {
+        const uint32_t k = sweep_next_++;
+        auto reader = SegmentReader::open(segment_path(k), SegmentReader::Options(), &why);
+        if (!reader) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+        const uint64_t h = horizon_;
+        auto drop = [&](const Entry& e) {
+            return thinnable(e) && !thinning_keeps(e.ordinal, ordinals_[e.channel - 1], h);
+        };
+        bool shrinks = false;
+        for (const Entry& e : reader->index().entries)
+            if (drop(e)) {
+                shrinks = true;
+                break;
+            }
+        reader.reset();
+        if (!shrinks) continue;
+        uint64_t dropped = 0;
+        note("the budget was reached: closed segments are compacted with thinning");
+        return compact_segment(k, drop, &dropped, err);
+    }
+    // The sweep ended above the budget: the next step, then a new sweep.
+    sweep_next_ = 0;
+    // 2. A smaller horizon while above three quarters of the budget, down to 16.
+    if (total > opt_.budget / 4 * 3 && horizon_ > 16) {
+        horizon_ = std::max<uint32_t>(16, horizon_ / 2);
+        stats_.horizon = horizon_;
+        note("the horizon was halved to " + std::to_string(horizon_));
+        return true;
+    }
+    // 3. Decimating series and dropping text lines need new frames, which the 3.2 codec
+    // writes: not built.
+    // 4. The snapshots and scene updates of the oldest closed segment that holds any.
+    for (uint32_t k = 0; k < seg_no_; ++k) {
+        auto reader = SegmentReader::open(segment_path(k), SegmentReader::Options(), &why);
+        if (!reader) return fail(err, nullptr, RecorderError::kIo, "caliper: " + why);
+        bool any = false;
+        for (const Entry& e : reader->index().entries) any = any || thinnable(e);
+        reader.reset();
+        if (!any) continue;
+        uint64_t dropped = 0;
+        note("the oldest snapshots and scene updates were dropped: the recording starts later");
+        return compact_segment(k, [](const Entry& e) { return thinnable(e); }, &dropped, err);
+    }
+    // 5. What is never thinned fills the budget: snapshots and scene updates stop.
+    if (!snapshots_stopped_) {
+        snapshots_stopped_ = true;
+        note("series, text and the items never thinned fill the budget: snapshots and scene updates are no longer recorded");
+    }
     return true;
 }
 
@@ -444,6 +592,7 @@ bool Recorder::finish_segment(const mcap::Metadata* segment_end, std::string* er
     if (!seg_->finish(&data, segment_end, t, opt_.sync != SyncMode::kNone, &why))
         return fail(err, nullptr, RecorderError::kIo, "caliper: cannot finish " + seg_->path() + ": " + why);
     closed_bytes_ += seg_->bytes_written();
+    written_ += seg_->bytes_written();
     ++stats_.commits;
     dirty_ = false;
     return true;
@@ -526,7 +675,10 @@ bool Recorder::close(std::string* err) {
 
 void Recorder::crash_for_tests() {
     closed_ = true;
-    if (seg_) seg_->abandon();
+    if (seg_) {
+        written_ += seg_->bytes_written();
+        seg_->abandon();
+    }
     lock_.close();
 }
 
@@ -534,6 +686,7 @@ RecorderStats Recorder::stats() const {
     RecorderStats s = stats_;
     s.bytes = closed_bytes_ + (seg_ && !closed_ ? seg_->bytes_written() : 0);
     if (closed_) s.bytes = closed_bytes_;
+    s.written = written_ + (seg_ && !closed_ ? seg_->bytes_written() : 0);
     s.segments = seg_no_ + 1;
     s.file_syncs = syncs_.file_syncs.load();
     s.dir_syncs = syncs_.dir_syncs.load();
