@@ -390,6 +390,10 @@ target_link_libraries(caliper_scene PUBLIC caliper_gfx caliper::sdk)
 set_target_properties(caliper_scene PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 
+# Recordings on MCAP (design/recordings.md): the recorder and reader of src/host/recording and
+# the pinned zstd they compress with. Headless C++17, tested by caliper_recording_tests.
+include(cmake/CaliperRecording.cmake)
+
 # ============================================================================
 # Metal renderer backend (C2, Apple only)
 # ============================================================================

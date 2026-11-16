@@ -139,6 +139,11 @@ target_link_libraries(caliper_scene_tests PRIVATE doctest::doctest caliper_scene
 set_target_properties(caliper_scene_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_scene_tests COMMAND caliper_scene_tests)
 
+# Recordings on MCAP (src/host/recording): tests/recording/CMakeLists.txt.
+if(TARGET caliper_recording)
+    add_subdirectory(recording)
+endif()
+
 # The colormap by keys against map_f32_to_rgba8 for all 2^32 inputs on each boundary range,
 # label slow: it exits 77 (skipped) unless CALIPER_SLOW_TESTS=1, so the default run passes over
 # it. Run it as a heavy job: CALIPER_SLOW_TESTS=1 ctest -L slow (6 threads at most).
