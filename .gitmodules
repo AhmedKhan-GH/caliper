@@ -49,3 +49,6 @@
 [submodule "third_party/slang"]
 	path = third_party/slang
 	url = https://github.com/MikePopoloski/slang.git
+[submodule "third_party/zstd"]
+	path = third_party/zstd
+	url = https://github.com/facebook/zstd.git
