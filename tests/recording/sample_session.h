@@ -23,9 +23,11 @@ constexpr int64_t kT0 = 1763200000000000000ll;   // the session's start, ns sinc
 constexpr int kMaxSampleSteps = 400;             // a bound in the code, whatever the caller asks
 
 // The frames of `steps` training steps, in the order a recorder receives them.
-// `large_every` > 0 adds a 128 x 136 heatmap (69,632 bytes of data) every that many steps.
-inline std::vector<SampleFrame> sample_session(int steps, int large_every = 5) {
+// `large_every` > 0 adds a big_rows x 136 heatmap every that many steps: 69,632 bytes of
+// data with the default 128 rows, at least 64 KiB, so that it goes raw into a chunk of its own.
+inline std::vector<SampleFrame> sample_session(int steps, int large_every = 5, int big_rows = 128) {
     if (steps > kMaxSampleSteps) steps = kMaxSampleSteps;
+    if (big_rows < 1 || big_rows > 128) big_rows = 128;
     std::vector<SampleFrame> out;
     auto add = [&](std::vector<uint8_t> f, int64_t t) { out.push_back(SampleFrame{std::move(f), t}); };
     int64_t t = kT0;
@@ -73,9 +75,9 @@ inline std::vector<SampleFrame> sample_session(int steps, int large_every = 5) {
             add(snapshot_frame("weights", CALIPER_NET_KIND_HEATMAP, (uint64_t)s, d, {8, 8}, stamp(t)), t + 5);
         }
         if (large_every > 0 && s % large_every == 0) {
-            std::vector<float> d(128 * 136);
+            std::vector<float> d((size_t)big_rows * 136);
             for (size_t i = 0; i < d.size(); ++i) d[i] = (float)((s + 1) * (int)(i % 977));
-            add(snapshot_frame("big", CALIPER_NET_KIND_HEATMAP, (uint64_t)s, d, {128, 136}, stamp(t)), t + 6);
+            add(snapshot_frame("big", CALIPER_NET_KIND_HEATMAP, (uint64_t)s, d, {big_rows, 136}, stamp(t)), t + 6);
         }
         if (s % 3 == 0) {
             std::vector<float> img(4 * 4 * 4 / 4, 0.0f);   // the image's bytes, packed four to a float

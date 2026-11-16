@@ -38,6 +38,7 @@ enum class ReadError {
     kDamaged,      // a check of the format failed
     kUnsupported,  // a compression other than none and zstd
     kEmpty,        // torn before its first commit point
+    kLocked,       // a writer holds the recording's lock
 };
 
 struct ReadLimits {
@@ -64,6 +65,13 @@ struct FrameRef {
     std::shared_ptr<const void> keep;
 };
 
+// A commit point the linear scan accepted, with the sizes of what was visible
+// there, so that recovery can cut back to an earlier one.
+struct CommitMark {
+    uint64_t end = 0;
+    size_t chunks = 0, entries = 0, transforms = 0, keyframes = 0, entities = 0, attachments = 0, metadata = 0;
+};
+
 // What the linear scan found, which recovery uses.
 struct ScanState {
     uint64_t pos = mcap::kMagicSize;        // the next record to read
@@ -75,8 +83,9 @@ struct ScanState {
     uint64_t commit_end = 0;                // the end of the last commit point (0: none yet)
     size_t committed_chunks = 0;
     std::vector<ChunkInfo> chunks;          // committed, then pending
-    std::vector<mcap::Schema> schemas;      // top-level, before the commit point or after
-    std::vector<mcap::Channel> channels;
+    std::vector<std::pair<uint64_t, mcap::Schema>> schemas;     // top-level, with their offsets
+    std::vector<std::pair<uint64_t, mcap::Channel>> channels;
+    std::vector<CommitMark> commits;        // the base point first
     std::vector<mcap::AttachmentIndex> attachments;   // the index attachments up to the commit point
     std::vector<mcap::MetadataIndex> metadata;        // metadata records up to the commit point
     size_t committed_attachments = 0, committed_metadata = 0;

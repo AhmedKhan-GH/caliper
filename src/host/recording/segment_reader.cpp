@@ -405,7 +405,7 @@ bool SegmentReader::scan_more(std::string* err, ReadError* code) {
                 ok = mcap::parse_schema(rv, &sc, &why);
                 if (ok) {
                     schemas_[sc.id] = sc;
-                    s.schemas.push_back(sc);
+                    s.schemas.emplace_back(rv.offset, sc);
                 }
                 break;
             }
@@ -418,7 +418,7 @@ bool SegmentReader::scan_more(std::string* err, ReadError* code) {
                         if (code) *code = ReadError::kForeign;
                         return fail(err, code, ReadError::kForeign, why);
                     }
-                    s.channels.push_back(c);
+                    s.channels.emplace_back(rv.offset, c);
                 }
                 break;
             }
@@ -435,6 +435,10 @@ bool SegmentReader::scan_more(std::string* err, ReadError* code) {
                     visible_end_ = rv.end();
                     index_.first_entry = std::strtoull(meta_value(segment_meta_, "first_item").c_str(), nullptr, 10);
                     index_.uid = meta_value(segment_meta_, "uid");
+                    CommitMark mark;
+                    mark.end = rv.end();
+                    mark.metadata = s.metadata.size();
+                    s.commits.push_back(mark);
                 } else if (m.name == "caliper.segment_end") {
                     has_segment_end_ = true;
                     next_segment_ = meta_value(m, "next");
@@ -508,6 +512,18 @@ bool SegmentReader::scan_more(std::string* err, ReadError* code) {
                 s.committed_metadata = s.metadata.size();
                 chunks_.assign(s.chunks.begin(), s.chunks.end());
                 crc_ok_.resize(chunks_.size(), false);
+                {
+                    CommitMark mark;
+                    mark.end = rv.end();
+                    mark.chunks = s.chunks.size();
+                    mark.entries = index_.entries.size();
+                    mark.transforms = index_.transforms.size();
+                    mark.keyframes = index_.keyframes.size();
+                    mark.entities = index_.entities.size();
+                    mark.attachments = s.attachments.size();
+                    mark.metadata = s.metadata.size();
+                    s.commits.push_back(mark);
+                }
                 break;
             }
             case mcap::kPadding:

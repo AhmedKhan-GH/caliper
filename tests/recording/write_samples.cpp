@@ -5,6 +5,7 @@
 // The frame builders are shared with the tests; their checks are doctest's, off here.
 #define DOCTEST_CONFIG_DISABLE
 #include "recording/recorder.h"
+#include "recording/recovery.h"
 #include "sample_session.h"
 
 #include <cstdio>
@@ -26,6 +27,7 @@ bool write_recording(const std::string& path, int steps, uint64_t segment_limit,
     o.limit_bytes = kSampleLimit / 2;
     o.segment_limit = segment_limit;
     o.sync = sync;
+    o.sync_seconds = 0.1;
     o.keyframes.items = 16;
     o.clock = [] { return g_now; };
     auto rec = Recorder::create(o, err);
@@ -67,6 +69,28 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::printf("wrote %s\n", s.name);
+    }
+    // A recording whose writer died: the file cut at two thirds, inside a record, then repaired.
+    {
+        const std::string path = join_path(dir, "recovered.mcap");
+        if (!write_recording(path, 60, 0, SyncMode::kInterval, &err)) {
+            std::fprintf(stderr, "write_samples: recovered.mcap: %s\n", err.c_str());
+            return 1;
+        }
+        File f;
+        uint64_t size = 0;
+        if (!File::open_rw(path, &f, &err) || !f.size(&size, &err) || !f.truncate(size * 2 / 3 + 3, &err)) {
+            std::fprintf(stderr, "write_samples: %s\n", err.c_str());
+            return 1;
+        }
+        f.close();
+        RecoveryResult rr;
+        if (!recover_segment(path, true, false, nullptr, &rr, &err) || !rr.recovered) {
+            std::fprintf(stderr, "write_samples: recovering recovered.mcap: %s\n", err.c_str());
+            return 1;
+        }
+        std::printf("wrote recovered.mcap: cut at %llu of %llu bytes, %llu items kept\n",
+                    (unsigned long long)rr.cut_at, (unsigned long long)size, (unsigned long long)rr.items);
     }
     return 0;
 }

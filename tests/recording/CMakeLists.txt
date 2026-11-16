@@ -7,6 +7,7 @@ add_executable(caliper_recording_tests
     recording_main.cpp
     test_format.cpp
     test_writer.cpp
+    test_tail_recovery.cpp
 )
 target_link_libraries(caliper_recording_tests PRIVATE doctest::doctest caliper_recording)
 target_include_directories(caliper_recording_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/zstd/lib)

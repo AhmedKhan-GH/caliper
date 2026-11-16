@@ -38,6 +38,7 @@ if(NOT WIN32)
         src/host/recording/manifest.cpp
         src/host/recording/recorder.cpp
         src/host/recording/segment_reader.cpp
+        src/host/recording/recovery.cpp
     )
     target_include_directories(caliper_recording PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
     target_link_libraries(caliper_recording PUBLIC caliper_net PRIVATE caliper_zstd)

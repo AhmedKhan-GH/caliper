@@ -276,15 +276,10 @@ bool SegmentWriter::add_metadata(const mcap::Metadata& m, std::string* err) {
 
 bool SegmentWriter::sync(std::string* err) { return file_.sync(opt_.full_sync, opt_.syncs, err); }
 
-bool SegmentWriter::finish(const std::vector<uint8_t>* final_index, const mcap::Metadata* segment_end,
-                           uint64_t log_time, bool do_sync, std::string* err) {
-    if (!close_chunk(err)) return false;
-    if (final_index && !add_attachment(kIndexFinalName, kIndexMediaType, log_time, *final_index, err)) return false;
-    if (segment_end && !add_metadata(*segment_end, err)) return false;
+std::vector<uint8_t> summary_tail(const SummaryParts& p) {
     std::vector<uint8_t> tail;
-    mcap::put_data_end(tail, data_crc_.value());
-    const uint64_t summary_start = offset_ + tail.size();
-
+    mcap::put_data_end(tail, p.data_crc);
+    const uint64_t summary_start = p.data_end_offset + tail.size();
     // The summary, grouped by opcode.
     std::vector<uint8_t> sum;
     std::vector<mcap::SummaryOffset> groups;
@@ -292,32 +287,22 @@ bool SegmentWriter::finish(const std::vector<uint8_t>* final_index, const mcap::
         if (sum.size() > from) groups.push_back(mcap::SummaryOffset{op, summary_start + from, sum.size() - from});
     };
     size_t from = sum.size();
-    for (uint16_t id : schemas_written_) mcap::put_schema(sum, schemas_[id]);
+    for (const auto& s : p.schemas) mcap::put_schema(sum, s);
     group(mcap::kSchema, from);
     from = sum.size();
-    for (uint16_t id : channels_written_) mcap::put_channel(sum, channels_[id]);
+    for (const auto& c : p.channels) mcap::put_channel(sum, c);
     group(mcap::kChannel, from);
     from = sum.size();
-    mcap::Statistics st;
-    st.message_count = message_count_;
-    st.schema_count = (uint16_t)schemas_written_.size();
-    st.channel_count = (uint32_t)channels_written_.size();
-    st.attachment_count = (uint32_t)attachment_indexes_.size();
-    st.metadata_count = (uint32_t)metadata_indexes_.size();
-    st.chunk_count = (uint32_t)chunk_indexes_.size();
-    st.message_start_time = any_message_ ? min_time_ : 0;
-    st.message_end_time = any_message_ ? max_time_ : 0;
-    for (const auto& p : channel_counts_) st.channel_message_counts.emplace_back(p.first, p.second);
-    mcap::put_statistics(sum, st);
+    mcap::put_statistics(sum, p.statistics);
     group(mcap::kStatistics, from);
     from = sum.size();
-    for (const auto& ci : chunk_indexes_) mcap::put_chunk_index(sum, ci);
+    for (const auto& ci : p.chunk_indexes) mcap::put_chunk_index(sum, ci);
     group(mcap::kChunkIndex, from);
     from = sum.size();
-    for (const auto& ai : attachment_indexes_) mcap::put_attachment_index(sum, ai);
+    for (const auto& ai : p.attachment_indexes) mcap::put_attachment_index(sum, ai);
     group(mcap::kAttachmentIndex, from);
     from = sum.size();
-    for (const auto& mi : metadata_indexes_) mcap::put_metadata_index(sum, mi);
+    for (const auto& mi : p.metadata_indexes) mcap::put_metadata_index(sum, mi);
     group(mcap::kMetadataIndex, from);
 
     const uint64_t offsets_start = summary_start + sum.size();
@@ -338,6 +323,33 @@ bool SegmentWriter::finish(const std::vector<uint8_t>* final_index, const mcap::
     tail.insert(tail.end(), sum.begin(), sum.end());
     tail.insert(tail.end(), foot.begin(), foot.end());
     mcap::put_magic(tail);
+    return tail;
+}
+
+bool SegmentWriter::finish(const std::vector<uint8_t>* final_index, const mcap::Metadata* segment_end,
+                           uint64_t log_time, bool do_sync, std::string* err) {
+    if (!close_chunk(err)) return false;
+    if (final_index && !add_attachment(kIndexFinalName, kIndexMediaType, log_time, *final_index, err)) return false;
+    if (segment_end && !add_metadata(*segment_end, err)) return false;
+    SummaryParts p;
+    p.data_end_offset = offset_;
+    p.data_crc = data_crc_.value();
+    for (uint16_t id : schemas_written_) p.schemas.push_back(schemas_[id]);
+    for (uint16_t id : channels_written_) p.channels.push_back(channels_[id]);
+    mcap::Statistics& st = p.statistics;
+    st.message_count = message_count_;
+    st.schema_count = (uint16_t)schemas_written_.size();
+    st.channel_count = (uint32_t)channels_written_.size();
+    st.attachment_count = (uint32_t)attachment_indexes_.size();
+    st.metadata_count = (uint32_t)metadata_indexes_.size();
+    st.chunk_count = (uint32_t)chunk_indexes_.size();
+    st.message_start_time = any_message_ ? min_time_ : 0;
+    st.message_end_time = any_message_ ? max_time_ : 0;
+    for (const auto& c : channel_counts_) st.channel_message_counts.emplace_back(c.first, c.second);
+    p.chunk_indexes = chunk_indexes_;
+    p.attachment_indexes = attachment_indexes_;
+    p.metadata_indexes = metadata_indexes_;
+    const std::vector<uint8_t> tail = summary_tail(p);
     if (!file_.append(tail.data(), tail.size(), err)) return false;
     offset_ += tail.size();
     return !do_sync || sync(err);

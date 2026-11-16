@@ -47,6 +47,23 @@ struct SegmentOptions {
     SyncCounter* syncs = nullptr;
 };
 
+// What the summary of a segment lists, for summary_tail().
+struct SummaryParts {
+    uint64_t data_end_offset = 0;           // where the DataEnd record goes
+    uint32_t data_crc = 0;                  // of every byte before it
+    std::vector<mcap::Schema> schemas;      // those in the data section, by id
+    std::vector<mcap::Channel> channels;
+    mcap::Statistics statistics;
+    std::vector<mcap::ChunkIndex> chunk_indexes;
+    std::vector<mcap::AttachmentIndex> attachment_indexes;
+    std::vector<mcap::MetadataIndex> metadata_indexes;
+};
+
+// The end of a segment from its DataEnd record to the closing magic: the
+// summary grouped by opcode, the summary offsets and the footer with its CRC.
+// The writer's finish() and recovery both end a segment with it.
+std::vector<uint8_t> summary_tail(const SummaryParts& parts);
+
 // Where a frame was put.
 struct Placement {
     uint32_t chunk = 0;      // the chunk's number in the segment
