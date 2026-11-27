@@ -122,7 +122,7 @@ READY  dev.example.my-viewer  0.1.0  /home/me/my-viewer/build/instruments
 
 1. `CALIPER_SDK_DIR`, when it is set and not empty. A folder without the SDK is an error.
 2. The prefix the executable is installed in: the folder above the executable's folder, then the executable's folder.
-3. `caliper-sdk` in the home folder, where the [tutorials](../development/development-basics.md#development-loop) install the SDK.
+3. `caliper-sdk` in the home folder, where the [tutorials](../instruments/first-instrument.md#development-loop) install the SDK.
 
 When none of them holds the SDK, `build` says where it looked and lets CMake search its own places, such as `CMAKE_PREFIX_PATH` in the environment and the system prefixes.
 

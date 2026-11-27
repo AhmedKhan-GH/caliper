@@ -33,7 +33,7 @@ In the own window, a render thread in the training process repaints the window. 
 
 ## Session
 
-The training process is the client. Its first call opens a local live session with POSIX shared memory and a session file in the `live/` folder of the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The client writes the file when the session opens and when a view changes, and removes it when the session closes. [Live Session Layout](../development/live-session-layout.md) gives the file, the segments and the slots.
+The training process is the client. Its first call opens a local live session with POSIX shared memory and a session file in the `live/` folder of the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The client writes the file when the session opens and when a view changes, and removes it when the session closes. [Platform and Memory](../development/platform-and-memory.md#live-session-layout) gives the file, the segments and the slots.
 
 ### Viewer Attachment
 
@@ -67,7 +67,7 @@ When no slot is available, the client discards the new snapshot and counts it. T
 
 After the ring queues a snapshot, it records a `torch.mps.Event` and returns. The ring publishes completed snapshots, first in first out, when it polls `Event.query()`. It polls from the calls that come after, and from a publisher thread that polls each 2 ms while snapshots wait. As a result, a snapshot from before a long step gets to the viewer.
 
-Caliper also does not wait for the viewer's GPU reads. The time that the viewer holds a slot changes with the view kind, as [Live Session Layout](../development/live-session-layout.md#slot-claims) shows.
+Caliper also does not wait for the viewer's GPU reads. The time that the viewer holds a slot changes with the view kind, as [Platform and Memory](../development/platform-and-memory.md#slot-claims) shows.
 
 ## Sampling
 
@@ -96,7 +96,7 @@ Live streaming operates only on the local computer and has no Windows or Linux p
 | Verified Torch Version | 2.14.1 |
 | Throughput Kept | 98.3 to 99.5 % in the own window, 98.1 to 99.4 % in attach to app |
 
-The throughput values compare live streaming at 60 Hz with a commit-matched control on one computer, which [Performance](../development/performance.md#live-streaming) gives.
+The throughput values compare live streaming at 60 Hz with a commit-matched control on one computer, which [Platform and Memory](../development/platform-and-memory.md#live-streaming) gives.
 
 A session has one viewer, because the viewer's slot claims have one reader only. Thus attach does not accept a session when its viewer is attached, and a second viewer makes per-reader claims necessary.
 

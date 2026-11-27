@@ -39,7 +39,7 @@ An instrument chooses one of two routes from a CUDA tensor to a Vulkan image for
   `Bridge::texture_from_tensor_mapped` and `update_texture`. The host loads a CUDA kernel into the context of torch.
   The kernel reads the tensor in place and writes the Vulkan image, so nothing is copied and the instrument does not change.
   If the kernel path refuses the tensor, the host copies it inside VRAM. If that also fails, the host stages it on the
-  CPU. See [Vulkan and CUDA on Windows](../development/vulkan-and-cuda.md).
+  CPU. See [Platform and Memory](../development/platform-and-memory.md#vulkan-and-cuda).
 - **The exportable pool.** Tensors from an `ExportablePool` live in `cuMemCreate` blocks with shareable handles. The
   host imports a block once. Later updates address the tensor as an allocation id and a byte offset.
 

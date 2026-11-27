@@ -74,7 +74,7 @@ The host gives you a writable directory through `host.data_dir()`. It is the **o
 - **Linux:** `$XDG_DATA_HOME/caliper/`, or `~/.local/share/caliper/` (the folder name is lowercase)
 - **Windows:** `%APPDATA%/Caliper/`
 
-`CALIPER_DATA_DIR` moves the whole root. With `CALIPER_DATA_DIR=/tmp/caliper-try`, an instrument with the id `com.example.viewer` gets `/tmp/caliper-try/data/com.example.viewer/`. Use this to run an instrument against an empty data folder. `caliper shot` uses a temporary root of its own unless `CALIPER_DATA_DIR` is set (see [Shot and Serve Commands](../reference/shot-and-serve-commands.md#caliper-shot)).
+`CALIPER_DATA_DIR` moves the whole root. With `CALIPER_DATA_DIR=/path/to/caliper-try`, an instrument with the id `com.example.viewer` gets `/path/to/caliper-try/data/com.example.viewer/`. Use this to run an instrument against an empty data folder. `caliper shot` uses a temporary root of its own unless `CALIPER_DATA_DIR` is set (see [Shot and Serve Commands](../reference/shot-and-serve-commands.md#caliper-shot)).
 
 An instrument can build `data_dir() + "/settings.txt"` and keep a value across relaunches. The host also keeps `.caliper-data.toml` there for an instrument that declares a data schema. Leave that file alone.
 
@@ -100,3 +100,17 @@ Timers inside the instrument alone mislead. They hide a cost in the host and do 
 - Build tables for live visualization as `TEMP` tables. They live in memory and do not write to the store's log (see [`caliper.data.v1`](services/caliper-data-v1.md#persistence-and-rebuilds)).
 - Create a texture once and call `update_texture` afterward. On Vulkan with CUDA, a create costs more than an update, so a release and re-create at every refresh is a frame-thread cost.
 - Run expensive probes only while the window that shows them is open.
+
+## Headless Testing
+
+Use the fixture host (`caliper::sdk_testing`, `<caliper/fixture_host.h>`) to unit-test instrument logic without a window. The fixture fakes `get_service` with service tables that your test injects through `provide`. `tests/test_sugar_services.cpp` shows the full pattern, and `caliper new` generates a fixture-host test in every new instrument project.
+
+## Instrument Rules
+
+Follow five core rules in every external C++ instrument:
+
+- **No raw graphics calls:** Never call OpenGL, Metal, or Vulkan directly from an instrument ([Architecture](../introduction/architecture.md#design-decisions)). Draw through ImGui, ImPlot, and ImPlot3D, and upload tensors through `tensor_bridge.v1` so the instrument runs identically on every backend.
+- **Frame thread vs worker thread:** Call `tensor_bridge.v1` and `data.v1` only on the frame thread. Run LibTorch operations only on worker threads.
+- **Cancel within 100 ms:** Honor cancellation within 100 ms in every job loop by checking cancel status once per batch and once per download chunk.
+- **Exception boundary:** Do not catch exceptions across the ABI boundary. The C++ sugar exception walls already stop throws before they reach the host. Handle errors normally inside your instrument code.
+- **Visible optional service degradation:** Degrade visibly when an optional service is absent. Show a disabled panel such as `metrics: absent (ok)` instead of silent failure.

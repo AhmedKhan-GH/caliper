@@ -1,8 +1,6 @@
 # Rendering
 
-Caliper draws tensors that already live on the GPU, so its renderer must use a graphics API that can reach them. OpenGL
-cannot do this on a Mac. It is deprecated there, it stops at version 4.1, and it has no path to the memory that the
-MPS backend of PyTorch allocates. Every Mac tensor would take a round trip through the CPU on its way to a texture.
+Caliper renders tensors that already live on the GPU, thus its host renderer uses native GPU APIs that reach device memory directly. OpenGL cannot do this on macOS because macOS deprecated OpenGL at version 4.1 and exposes no direct path to PyTorch MPS memory. Without a native GPU renderer, every macOS tensor would pay a CPU round trip before display.
 
 ```mermaid
 flowchart LR
@@ -12,182 +10,90 @@ flowchart LR
     instrument -->|ImGui::Image| ImGui
 ```
 
-The instrument gives a tensor to the bridge, and the renderer fills a texture that the instrument shows through ImGui.
+The instrument hands a tensor to the bridge, and the renderer updates a texture that the instrument displays through ImGui.
 
-To avoid this problem, Caliper keeps graphics out of the instrument contract. A `HostRenderer` seam hides the backends, and
-each backend updates textures in its own way. [Zero-copy tensor visualization](../python/zero-copy-tensors.md)
-describes how a tensor reaches pixels without a CPU round trip and what each path costs. The [graphics layer](graphics-layer.md) and [scene rendering](scene-rendering.md) pages describe the renderer core that the live views draw through.
+To preserve ABI stability, Caliper keeps all graphics APIs out of the instrument contract. The internal `HostRenderer` seam hides platform backends, and each backend updates textures in its native way. [Zero-Copy Tensors](../python/zero-copy-tensors.md) explains how a tensor reaches pixels without a CPU round trip and lists the cost of each path. Core contributors read [Graphics and Pieces](../development/graphics-and-pieces.md) for the internal `caliper_gfx` layer, Naga shaders, `ScenePieces`, and `DrawRuntime`.
 
 ## Graphics API Independence
 
-Instruments render only through ImGui and ImPlot. A tensor crosses to the renderer as a [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header),
-and the renderer returns an opaque `CaliperTextureId`. The host keeps a table from that id to the handle of the backend,
-so the id is never a raw Metal or Vulkan object. Because the contract hides the backend, a change or addition
-needs no epoch bump and no instrument rebuild.
+Instruments written in C++ render only through ImGui and ImPlot and never issue raw Metal, Vulkan, or WebGPU calls. An instrument passes a [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header) to the tensor bridge and receives an opaque `CaliperTextureId`. The host keeps an internal table from each `CaliperTextureId` to a backend texture handle. Thus the identifier is never a raw Metal or Vulkan pointer. Because the contract hides the backend completely, backend changes require no epoch bump and no instrument rebuild.
 
-`HostRenderer` is a host-internal interface that the ABI never sees. The host picks one backend at startup.
+`HostRenderer` (`src/host/renderer/host_renderer.h`) is a host-internal interface invisible to the C ABI. The host selects one platform backend at startup.
 
 ## Backends
 
-| Backend | Selected | Update path | Notes |
+| Backend | Selection | Update Path | Notes |
 |---|---|---|---|
-| Metal | Default on macOS | A compute pass (f32 with a colormap) or a blit (u8) reads the MPS `MTLBuffer` in place | No CPU staging |
-| Vulkan with CUDA interop | Default on Windows | A CUDA kernel writes the Vulkan image directly; see [the update ladder](#windows-update-ladder) | Details in [Vulkan and CUDA on Windows](../development/vulkan-and-cuda.md) |
-| WebGPU | The browser views (`web/wasm`) | A WGSL compute pass colormaps the host-memory snapshot into the texture | Browser only; see [the WebGPU backend](#webgpu-backend) |
+| Metal | Default on macOS | Compute pass (`f32` with colormap) or blit (`u8`) reads the MPS `MTLBuffer` in place | No CPU staging |
+| Vulkan with CUDA Interop | Default on Windows | CUDA kernel writes the Vulkan image directly ([Windows Update Ladder](#windows-update-ladder)) | Details in [Platform and Memory](../development/platform-and-memory.md) |
+| WebGPU | Browser views (`web/wasm`) | WGSL compute pass colormaps the host snapshot into the texture | Browser only ([WebGPU Backend](#webgpu-backend)) |
 
-Vulkan supplies the Windows app interface and tensor textures, with no scene draw path.
-Metal is the default on macOS and Vulkan is the default on Windows, and there is no other choice:
-[No Fallback Renderer](#no-fallback-renderer) says what happens where the backend cannot start. Every backend produces
-the same pixels for the same tensor. The graphics tests compare the readback of each backend byte for byte with the CPU
-reference conversion.
+Vulkan supplies the Windows app interface and tensor textures today without a scene draw path. Metal is the sole desktop backend on macOS, and Vulkan is the sole desktop backend on Windows. [No Fallback Renderer](#no-fallback-renderer) defines behavior when a backend cannot start. Every backend produces byte-identical pixels for the same tensor, and the graphics test suite compares backend readbacks against the CPU reference conversion.
 
 ## No Fallback Renderer
 
-Caliper draws with Metal on macOS and Vulkan on Windows, and has no fallback renderer until the WebGPU fallback through
-Dawn lands. The OpenGL renderer that used to take over has been removed. Where the renderer of the platform cannot
-start, for example on a virtual machine or in a remote session without a working GPU, or with a broken driver, Caliper
-refuses with one message that names the renderer and why it could not start:
+Caliper renders with Metal on macOS, Vulkan on Windows, and WebGPU inside the browser WebAssembly module. Caliper has no native fallback renderer because the OpenGL renderer no longer exists. When the platform renderer cannot start, such as on a virtual machine without GPU access or a broken driver, startup fails cleanly. `HostRenderer::start_error()` records the backend cause (such as `no Metal device` or `no Vulkan device with a graphics queue`), and each native entry point refuses:
 
-- **The app** prints `caliper: the Metal renderer could not start (<reason>), and there is no fallback renderer until
-  the WebGPU fallback through Dawn lands` (Vulkan on Windows) and exits with 1.
-- **`caliper shot`** prints `caliper: shot cannot draw offscreen: ` followed by the same text, and exits with 1.
-- **Caliper Embed** refuses to attach a canvas: `caliper_core_attach_canvas` returns 0 and `caliper_core_last_error`
-  holds `attach_canvas: ` followed by the same text. The core stays usable.
+- **Desktop App:** Prints the start refusal with the platform renderer name and `start_error()` reason to standard error, then exits with code 1.
+- **`caliper shot`:** Prints the same start refusal after an offscreen prefix and exits with code 1.
+- **Caliper Embed:** `caliper_core_attach_canvas` returns `0` and writes the start refusal into `caliper_core_last_error`, while the core stays usable.
 
-The reason is the own message of the backend, such as `no Metal device` or `no Vulkan device with a graphics queue`;
-each start failure of the Metal and Vulkan backends records one (`HostRenderer::start_error()`). `CALIPER_RENDERER=gl`,
-which used to choose OpenGL, is refused before any renderer is made. The app and `shot` print
-`CALIPER_RENDERER=gl asks for the OpenGL renderer, which was removed; unset it, and Caliper draws with Metal on macOS
-and Vulkan on Windows` after their prefixes, and `caliper_core_create` returns `NULL` and sends the same text to the
-log of the embedder. Linux has no renderer at all, and each of the three says so. [Refusal messages](../reference/refusal-messages.md#renderer-refusals)
-lists the messages. The test variable `CALIPER_TEST_RENDERER_FAIL=1` makes the start fail, so that the refusals can be
-tested on a machine whose GPU works.
+`CALIPER_RENDERER=gl` asks for the removed OpenGL renderer and fails before renderer creation. The desktop app and `caliper shot` print the refusal and exit with code 1, while `caliper_core_create` logs the refusal and returns `NULL`. Linux has no native renderer today, so all three entry points report that Caliper draws with Metal on macOS and Vulkan on Windows. [Refusal Messages](../reference/refusal-messages.md#renderer-refusals) lists every refusal message. The test variable `CALIPER_TEST_RENDERER_FAIL=1` forces `HostRenderer::init()` and `canvas_init()` to fail before device access so tests check refusals on active GPUs.
 
 ## WebGPU Backend
 
-The browser views are the native view layer compiled to WebAssembly, and `src/host/renderer/webgpu_renderer.cpp` draws
-them behind the same `HostRenderer` seam, on the WebGPU of the browser through the standard `webgpu.h`. They are the only
-WebGPU drawing in a browser: the own views of the `<caliper-view>` element, written in TypeScript, draw with Canvas 2D
-where these views do not draw ([Renderer Selection](../web/browser-elements.md#renderer-selection)). The renderer itself
-keeps only the surface of the canvas, the frame loop and ImGui, which it records through `imgui_impl_wgpu`, with nearest
-sampling for magnified heatmap cells. Every resource and draw of the live views goes through the
-[graphics layer](graphics-layer.md) of the renderer core, whose WebGPU backend (`src/host/renderer/webgpu_backend.cpp`)
-the renderer makes on its own device and queue:
+Browser views compile the native view layer to WebAssembly, and `src/host/renderer/webgpu_renderer.cpp` runs them behind `HostRenderer` through standard `webgpu.h`. These views perform all WebGPU rendering in the browser. The TypeScript `<caliper-view>` element uses Canvas 2D when WebGPU views do not run ([Renderer Selection](../web/browser-elements.md#renderer-selection)). The renderer owns only the canvas surface, the frame loop, and ImGui calls through `imgui_impl_wgpu` with nearest sampling for magnified heatmap cells. Every live-view resource and draw passes through the [Graphics Layer](../development/graphics-and-pieces.md#backends), whose WebGPU backend (`src/host/renderer/webgpu_backend.cpp`) shares the renderer's device and queue:
 
-- **Textures.** RGBA8 textures for images and heatmaps are layer textures, and the upload of an image is a texture write.
-  Every snapshot arrives as host memory, so the bridge asks the renderer to colormap it through
-  `tex_update_mapped_from_host`, an additive hook that native backends leave at its default, `false`. The renderer writes
-  the values into a layer buffer and submits one compute dispatch, whose parameters are a uniform in the arena of the
-  frame. The pass gives exactly the bytes of the CPU reference `map_f32_to_rgba8`: the CPU derives, from that function
-  itself, the value at which each of the 255 colour steps begins, and the shader only compares values with those
-  thresholds, so the rounding of the GPU cannot change a colour.
-- **Points.** The points view uses `points@1` through the graphics layer, as the native view does.
-  A browser cannot import host memory in place, so the layer copies each payload buffer and counts its bytes.
-  The path label is `points-cpu-staged`.
-  The piece draws instanced quads with the view's camera, sizes and depth cues.
-  [Points View](scene-rendering.md#points-view) describes this path.
-- **Lifetimes.** The layer destroys a released texture once the last submit that used it has completed, and keeps its
-  view to the end of the frame, after the backend of ImGui has dropped the bind groups it made while recording that
-  frame. Readbacks for the own checks of the module go through the asynchronous readback of the layer.
+- **Textures:** Image and heatmap views use layer `RGBA8` textures. Because browser snapshots arrive in host memory, the bridge calls `tex_update_mapped_from_host` (native backends leave this hook `false`). The renderer uploads values to a layer buffer and dispatches one WGSL compute pass (`src/host/renderer/webgpu_programs.h`) whose threshold tests match `map_f32_to_rgba8` byte for byte.
+- **Points:** The points view draws through `points@1` on the graphics layer, identical to native Metal. Because browsers cannot import host memory in place, the backend copies each payload buffer, counts its bytes, and reports `points-cpu-staged` ([Points View](../development/graphics-and-pieces.md#points-view)).
+- **Lifetimes:** The layer destroys a released texture after its final submit completes. It also holds the texture view until frame end so ImGui drops temporary bind groups first. Module self-checks use asynchronous layer readbacks.
 
-The backend implements every hook of the graphics layer on `webgpu.h`: buffers whose capacity is a power of two with a
-spare pool of at most 64 MiB, textures and samplers, programs with explicit bind group layouts from their `ProgramDesc`,
-render and compute pipelines, bind groups, the uniform arena written once per submit, draw lists with vertex and
-instance-step buffers (a stride of 0 makes a stream constant), indexed draws with 32-bit indices, depth, the three blend
-modes, the RG32Uint ID target, completion through the callback of the queue and readback through the asynchronous map of
-the buffer. It keeps to the default limits of WebGPU, and on a compatibility-mode device to the limits of that level.
-WebGPU validates shader modules and pipelines asynchronously, so their errors are collected afterwards rather than
-refused at once. Each submit runs in an error scope too, so that a frame that the core passed and WebGPU refuses is
-reported in `device_errors()` as `submit <serial>: ...` rather than lost. The colormap pass of the textures is the
-hand-written WGSL in `src/host/renderer/webgpu_programs.h`, to be replaced by the table of the shader generator. The
-points and scene views draw with library pieces.
-
-The renderer refuses device tensors and imported GPU memory, which a browser cannot access, and the embed canvas. `web/wasm/README.md` gives the build of the module, its size and its checks.
-The same backend is planned as the native fallback through Dawn, chosen only when the Metal or Vulkan renderer is
-unavailable. Until it lands there is [no fallback renderer](#no-fallback-renderer).
-
-The host's own screens make no graphics API calls either. The landing screen, the launch flow and the dashboards are
-drawn with ImGui, so they look the same on every backend.
+`WebGpuBackend` implements the full `caliper_gfx::Backend` contract on `webgpu.h`. It keeps power-of-two buffers in a spare pool capped at 64 MiB and 16 buffers, explicit bind group layouts, and render and compute pipelines. It also supports a per-submit uniform arena, 32-bit indexed draws, depth, all three blend modes, and the `RG32Uint` pick target. It respects default and compatibility-mode WebGPU limits and collects asynchronous shader, pipeline, and submit errors in `device_errors()`. The browser renderer refuses device tensors, imported GPU memory, and embed canvases (`web/wasm/README.md`). The host's own screens also render through ImGui with zero direct graphics API calls.
 
 ## Pixel-Space Contract
 
-Instruments never issue graphics calls. They describe what to draw in ImGui terms and hand tensors to the bridge. The host
-owns the window, the contexts and every GPU call. A tensor becomes a texture through [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
-That service is the one place where the backend difference lives: device compute or blit on Metal and Vulkan, and CPU
-staging for a CPU tensor or a renderer without the device path. The instrument runs the same code on every backend.
+Instruments written in C++ never call graphics APIs directly. They describe UI layouts through ImGui and hand tensors to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md). That service isolates every platform difference across Metal, Vulkan, and CPU staging. Metal and Vulkan run device compute or blit passes, while CPU tensors and non-device renderers use CPU staging. As a result, one instrument binary executes identical code across all backends.
 
 ## Windows Update Ladder
 
-The Vulkan backend tries three rungs for each device-resident CUDA tensor and takes the first that accepts it.
-`last_device_path()` reports which rung ran.
+The Windows Vulkan backend tests three rungs for each device-resident CUDA tensor and executes the first rung that accepts it. `HostRenderer::last_device_path()` reports the selected rung.
 
-1. **Direct** (`direct-cmap` for f32 with a colormap, `direct-blit` for u8). A CUDA kernel on the stream of the producer
-   reads the tensor where it lies and writes the Vulkan image. There is no copy and no Vulkan compute pass.
-2. **Buffer** (`compute` or `blit`). The tensor is copied inside VRAM into a buffer shared with Vulkan, and a Vulkan
-   pass turns that buffer into the image. This rung runs when the direct path refuses the tensor, and for the
-   offscreen canvas.
-3. **CPU staging.** The bridge converts on the CPU and uploads. This is the last rung, and the only one for a CPU
-   tensor.
+1. **Direct** (`direct-cmap` for `f32`, `direct-blit` for `u8`): A CUDA kernel on the producer stream writes the Vulkan image in place. This rung uses zero copies and no Vulkan compute pass.
+2. **Buffer** (`compute` or `blit`): A VRAM copy transfers the tensor into a buffer shared with Vulkan, and a Vulkan pass populates the image. This rung handles offscreen canvases and tensors that the direct path refuses.
+3. **CPU Staging:** The bridge converts the tensor on the CPU and uploads `RGBA8` bytes. This final rung also serves every CPU-resident tensor.
 
-Each rung keeps the output byte-identical to the CPU reference. When a rung is unavailable, the next one runs and the
-startup log says so, as the [fallback rule](../introduction/architecture.md#design-decisions) requires.
+Every rung produces output byte-identical to the CPU reference. When a rung cannot run, the backend steps down to the next rung and logs the reason at startup ([Design Decisions](../introduction/architecture.md#design-decisions)).
 
 ## One-Way Data Flow
 
-Data moves from tensors to pixels to ImGui, and no further, as the [platform rules](../introduction/architecture.md#design-decisions)
-require. There is no render-to-tensor entry point, no readback on any hot path, and no way for an instrument to supply its
-own shader. The `debug_readback_rgba8` function of the backends exists for the test harness only. Training consumes the
-same tensors that the renderer reads, and never the output of the renderer.
+Data flows strictly from tensors to pixels to ImGui ([Design Decisions](../introduction/architecture.md#design-decisions)). Caliper provides no render-to-tensor API, performs no hot-path readback, and allows no custom shader injection from C++ instruments. `HostRenderer::debug_readback_rgba8()` exists strictly for test verification. Model loops always read their own tensors and never read renderer outputs.
 
-Several things look as though they need a new host capability, but they do not:
+Three tasks belong inside the instrument rather than the host renderer:
 
-- **Static assets** such as CAD, OBJ or glTF shells. The instrument loads the file and fills vertex and index tensors. The
-  host never learns about file formats.
-- **Picking, hover and selection.** The instrument casts rays against its own tensors. Interaction is math that the instrument
-  owns.
-- **Annotation and heads-up displays.** ImGui composites over the view image.
+- **Static Assets:** The instrument parses CAD, OBJ, or glTF files and fills vertex and index tensors, while the host never handles asset formats.
+- **Picking and Selection Math:** Custom C++ instruments cast rays against their own tensors instead of host geometry queries.
+- **Annotations and Overlays:** ImGui draws labels and heads-up displays directly over the view image.
 
 ## Copy Counters and Frame Statistics
 
-The host counts every copy it makes of tensor data on the way to pixels, so that each route's copies can
-be read and compared, and the Metal renderer can record frame times and GPU times. Both exist to measure the
-renderer: a change to it must leave a zero-copy route at zero copies and keep the times within bounds.
+The host counts every copy of tensor or geometry data along the display path, and the Metal renderer records optional frame and GPU durations. These counters verify that zero-copy routes remain at zero copies and that renderer edits keep GPU times bounded.
 
-**What counts as a copy.** An upload of host bytes into GPU memory (a CPU tensor's staged upload; the graphics layer's
-copy of a CPU points payload at import, natively and in the browser; in the browser, the host colormap's upload of the
-values), a host copy into a staging buffer, a copy inside the GPU (the Vulkan buffer path's copy into
-the shared buffer), a network snapshot received into its slot, the values of a series or histogram copied into the
-view at apply, and a readback of a payload.
-The pass that turns a payload into a view's pixels, such as a colormap dispatch, the blit of an RGBA8 image into the
-view's texture or a draw, is the update itself and not a copy, as [Zero-copy tensor visualization](../python/zero-copy-tensors.md#terms)
-defines the words. The colormap's 256-entry table is not tensor data and is not counted.
+Copies include host-to-GPU uploads (staged CPU textures, native or browser CPU point imports, and browser host colormaps) and host staging copies. They also include VRAM-to-VRAM copies (the Windows Vulkan buffer rung), network snapshot slot copies, series or histogram apply copies, and payload readbacks. An update pass that turns a payload into pixels is not a copy ([Zero-Copy Tensors](../python/zero-copy-tensors.md#terms)). Examples include a colormap dispatch, an `RGBA8` blit into a texture, or a draw pass. Colormap lookup tables do not count as tensor data.
 
-**What the counters read.** The renderer keeps the total, and the core keeps one count per view name and one per
-frame. A view reports its copies since it appeared and those of its last update; the core reports the copies made
-between the ends of consecutive frames and over a window that a reader resets. They are always on and cost two
-additions per copy, none on a zero-copy route. The counters belong to the process that draws. A Caliper LIB producer
-first takes a snapshot of the tensor into its slot ([Live streaming](../python/live-streaming.md#snapshot)), one copy on the
-GPU for an MPS tensor and one on the host for a CPU tensor, and the viewer then reads the slot in place, so a
-heatmap reached through the shared-memory session or the in-process window counts 0 in the viewer for both.
+`HostRenderer::copy_count()` tracks total copies and bytes, while the core tracks per-view and per-frame counts. Counters stay enabled at all times and cost two integer additions per copy (zero on zero-copy routes). Counts belong to the process that renders. A `caliper` producer takes one snapshot into its slot ([Live Streaming](../python/live-streaming.md#snapshot)), and the viewer reads that slot in place. Thus a shared-memory or in-process heatmap counts zero copies in the viewer.
 
-| Route | Copies per update | Bytes |
+| Route | Copies per Update | Bytes |
 |---|---|---|
 | MPS tensor, imported allocation, shared-memory slot, in-process window slot | 0 | 0 |
-| Points from an `MTLBuffer` (also while the view redraws every frame) | 0 | 0 |
-| CPU tensor to a heatmap or image view (an embedder's `caliper_core_view_tensor`, an instrument's bridge texture) | 1 | width x height x 4 |
-| CPU points payload (the graphics layer's copy at import, natively and in the browser) | 1 per buffer | N x 12, and N x 4 for the values |
-| Browser heatmap (`tex_update_mapped_from_host`) | 1 | width x height x 4 |
-| Network snapshot (`caliper_core_live_attach_url`) | 1, into its slot | the payload and its values |
-| Series and histogram values | 1 at apply (a network series adds its received values) | the values |
-| Vulkan buffer path | 1, inside VRAM | the tensor's bytes |
+| Points from an `MTLBuffer` (across repeated redraws) | 0 | 0 |
+| CPU tensor to a heatmap or image view (`caliper_core_view_tensor` or bridge texture) | 1 | `width * height * 4` |
+| CPU points payload (layer copy at import, native or browser) | 1 per buffer | `N * 12`, plus `N * 4` for values |
+| Browser heatmap (`tex_update_mapped_from_host`) | 1 | `width * height * 4` |
+| Network snapshot (`caliper_core_live_attach_url`) | 1 into its slot | Payload and values |
+| Series and histogram values | 1 at apply (network adds received values) | Values |
+| Vulkan buffer rung | 1 inside VRAM | Tensor bytes |
 
-**Frame statistics.** With `CALIPER_METAL_STATS` set, the Metal renderer records the interval between the ends of
-consecutive frames, the GPU time of every texture update, of every view draw and of the frame's own pass, taken from
-each command buffer's `GPUStartTime` and `GPUEndTime`, and the updates by path, such as `compute-imported`. A view
-draw is a frame of a points or scene view through the graphics layer, whose GPU time the layer
-measures and the view hands to the renderer (`HostRenderer::note_draw_gpu_ms`); a points draw is not an update by
-path. Without the variable nothing is recorded and no completion handler is added. At shutdown it
-prints one line for the whole run, beside the renderer's copy count, in the form of `CALIPER_VULKAN_STATS`:
+When `CALIPER_METAL_STATS` is set, the Metal renderer records frame intervals, GPU durations (`GPUStartTime` to `GPUEndTime`), and update counts per path. GPU durations cover texture updates, view draws (`HostRenderer::note_draw_gpu_ms`), and frame passes. Without that variable, the renderer adds no completion handlers and records zero samples. At shutdown it prints one nearest-rank percentile summary beside its copy count, in the same format as `CALIPER_VULKAN_STATS`:
 
 ```text
 [metal] stats: 364 frames, ms p50 20.10 p99 21.21 max 348.49; updates compute 2 compute-imported 478;
@@ -195,34 +101,14 @@ gpu ms update p50 0.014 p99 0.114 max 0.270 (480), view draw p50 0.119 p99 0.390
 frame p50 0.116 p99 0.472 max 0.924 (364); copies 224 (344024 bytes)
 ```
 
-Percentiles are nearest-rank, as on Vulkan. The worst frame of a run is usually the first, which compiles the
-pipelines.
-
-**Where to read them.** `caliper-viewer --stats` turns the statistics on and adds them to its line every 2 s: the
-window's `copies`, `copy_bytes` and the `copy_frames` they spread over, `frame_ms_p50`, `frame_ms_p99` and
-`frame_ms_max`, the GPU percentiles and counts (`gpu_update_ms_p50`, `gpu_draw_ms_p50`, `gpu_frame_ms_p50` and their
-`p99` and `_n`), one `upd_<path>` count per path, `now_ns`, the window's end in the clock a producer stamps with, and
-for each view `copies` and `copy_bytes` beside its `path`. In Caliper LIB, `view_info` and `live_view_info` return
-`copies`, `copy_bytes`, `last_copies` and `last_copy_bytes`, and an in-process window's core has `frame_stats(reset)`
-with the core's copies per frame and, when `CALIPER_METAL_STATS` is set, the frame and GPU times. Copies divided by
-frames over the same window give the copies per frame. The benchmarks in `python/bench/` report all of them for
-every row (`python/bench/README.md`).
+The first frame usually sets `max` because pipeline compilation runs there. `caliper-viewer --stats` enables Metal statistics and prints a summary line every 2 s. That line reports window copy counts, frame percentiles, GPU percentiles (`gpu_update_ms_p50`, `gpu_draw_ms_p50`, `gpu_frame_ms_p50` with `p99` and `_n`), per-path `upd_<path>` counts, `now_ns`, and per-view copies. In Python, `view_info` and `live_view_info` return `copies`, `copy_bytes`, `last_copies`, and `last_copy_bytes`. `frame_stats(reset)` returns core frame and GPU statistics, and benchmarks in `python/bench/` report these metrics on every row (`python/bench/README.md`).
 
 ## Metal Queue Commit Ordering
 
-The Metal renderer submits tensor operations and the drawing of the frame to one `MTLCommandQueue`. Metal starts the
-command buffers on one queue in the order of their commits. This gives most of what the Vulkan backend needs explicit
-machinery for:
+The Metal renderer submits tensor updates and frame draws to one `MTLCommandQueue`. Because Metal starts command buffers on a single queue in commit order, the queue solves three synchronization problems automatically:
 
-- **Draw after update.** The tensor operation is committed during the `frame()` of the instrument, before the command buffer
-  of the frame. Thus the frame samples finished texels with no added synchronization.
-- **Resource lifetime.** A command buffer retains the resources it references until it completes. A buffer or texture
-  that the host releases in flight stays alive until the GPU is done with it.
-- **Rapid re-update.** Two updates to one texture are two command buffers on one queue, and the commit order serializes
-  them.
+- **Draw After Update:** The instrument commits each tensor update during `frame()`, before the host commits the frame command buffer. Thus the frame samples finished texels with no extra barrier.
+- **Resource Lifetime:** Each command buffer retains referenced Metal resources until completion, thus a released buffer or texture stays alive while in flight.
+- **Rapid Re-Update:** Successive updates to one texture commit as ordered command buffers on the same queue and execute serially.
 
-Metal therefore keeps no per-texture sync objects, no back-pressure wait and no list of pending waits. An
-`MTLSharedEvent` appears only where a second queue exists, which is the queue of the producer when a stream-ordered
-handoff is in use. The remaining CPU waits are in readbacks, the offscreen canvas and a
-rare fallback, and not in the update path. [Zero-copy tensor visualization](../python/zero-copy-tensors.md#sync-ladder)
-covers the handoff.
+As a result, the Metal renderer needs no per-texture sync objects, no back-pressure waits, and no wait queue. `MTLSharedEvent` appears only across a second queue when stream-ordered producer handoff runs ([Zero-Copy Tensors](../python/zero-copy-tensors.md#sync-ladder)). Other CPU waits occur only in readbacks, offscreen canvases, and rare fallbacks rather than the update path.

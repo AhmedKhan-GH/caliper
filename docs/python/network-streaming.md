@@ -45,7 +45,7 @@ The element decides per view what draws it ([Renderer Selection](../web/browser-
 
 A tensor in training can be far larger than a viewer can show. A 4096 by 4096 float32 weight is 64 MiB, so at the default 60 snapshots per second it makes 3.75 GiB/s on the socket, for a widget a few hundred pixels wide. The network transport thus reduces each snapshot on the device before it copies anything, and only the result leaves the GPU. With the default budget, the transport pools a heatmap snapshot to at most 512 by 512 values, which is 1 MiB. [Data Views](data-views.md) explains how a viewer chooses which part of a tensor travels.
 
-The reduction runs where the data is, because the alternative defeats its purpose. A read-back of the full tensor to the host costs the transfer that the reduction must prevent. On MPS, a read-back also waits for the queue of torch, which stalls training, and [Performance](../development/performance.md#live-streaming) records that wait. The viewer never needs the full tensor. Thus no computation runs in the browser, and torch stays native in the producer.
+The reduction runs where the data is, because the alternative defeats its purpose. A read-back of the full tensor to the host costs the transfer that the reduction must prevent. On MPS, a read-back also waits for the queue of torch, which stalls training, and [Platform and Memory](../development/platform-and-memory.md#live-streaming) records that wait. The viewer never needs the full tensor. Thus no computation runs in the browser, and torch stays native in the producer.
 
 ## Latest-Wins Delivery
 
@@ -63,7 +63,7 @@ A view call queues its snapshot on the device and goes back to the script, as it
 
 Streaming costs the loop the work that the view calls add to its thread, and the time that other threads hold the Python global interpreter lock (the GIL). The server thus keeps as little work as possible in Python. The training thread reduces each due snapshot on the device and queues a non-blocking copy into pinned host memory. The due views take their snapshots together in a tick. While the script calls `caliper.step()` and a viewer subscribes, the ticks are the pass steps of the shared cadence of the GPU programs, a few times a second on a fast run. Every value of a watched series still arrives, in one chunk at each pass. A script that calls the views by hand without `caliper.step()` keeps its ticks on the clock, at most 60 a second. [Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence) gives the budget and the measured rates. The pump polls for the completed copies and hands each snapshot to the native sender. The native sender keeps the latest snapshot for each subscription, and it encodes and sends with the GIL released.
 
-A view called with a lower rate, or a subscription with a lower `max_rate`, joins only the ticks that its rate lets it join. It does not go above that rate. If the native sender is not built, `caliper.serve()` uses a sender written in Python, which encodes and sends on an asyncio thread that holds the GIL, and it says so once. [Performance](../development/performance.md) gives the measured cost of each part.
+A view called with a lower rate, or a subscription with a lower `max_rate`, joins only the ticks that its rate lets it join. It does not go above that rate. If the native sender is not built, `caliper.serve()` uses a sender written in Python, which encodes and sends on an asyncio thread that holds the GIL, and it says so once. [Platform and Memory](../development/platform-and-memory.md#live-streaming) gives the measured cost of each part.
 
 ## Limits
 
@@ -82,7 +82,7 @@ Network streaming sends copies of reduced snapshots to a browser on the same mac
 | Widget Traits | The `selection` and `data_view` traits of a widget travel over the message channel of the notebook, which the kernel reads only while no cell runs. The picker of a widget works during training, because its requests go over the stream. |
 | Stream Order | One WebSocket stream delivers messages in order, so a large snapshot delays the messages behind it. |
 | Queued Requests | The native sender queues at most 256 requests of a viewer for each connection. A viewer that fills the bounded reply queue and reads nothing loses its connection. |
-| Throughput Kept | 95.4 to 99.0 % of a commit-matched control, with one or two viewers on the benchmark workload that [Performance](../development/performance.md) gives. |
+| Throughput Kept | 95.4 to 99.0 % of a commit-matched control, with one or two viewers on the benchmark workload that [Platform and Memory](../development/platform-and-memory.md#live-streaming) gives. |
 
 ## Security
 

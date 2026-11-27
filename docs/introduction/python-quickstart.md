@@ -115,7 +115,7 @@ The `app` mode of the example opens the live session before it trains. It waits 
 
 Start the script, then attach from Caliper:
 
-1. While the script operates, start the Caliper app with `cmake-build-release/caliper`, as [Development Basics](../development/development-basics.md) shows.
+1. While the script operates, start the Caliper app with `cmake-build-release/caliper`, as [First Instrument](../instruments/first-instrument.md#landing-screen) shows.
 2. On the landing screen, push F4 or click `F4 Attach to process` in the Projects pane.
 3. Select the row of the script and push Enter, or double-click it, or click `⏎ Attach`.
 

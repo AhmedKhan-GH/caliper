@@ -1,6 +1,39 @@
 # Testing
 
-Caliper's tests use doctest and run through ctest. The sources are in `tests/`, and `tests/CMakeLists.txt` registers them.
+Caliper tests use doctest, pytest, and Playwright across native C++, Python, browser, and shader targets. The native test sources live in `tests/` and module `tests/` directories under `src/`.
+
+## Suite Reference
+
+| Suite | Location | Command | Notes |
+|---|---|---|---|
+| Native CTest suites | `tests/`, `src/**/tests/` | `ctest --preset release` | Runs doctest binaries and CLI checks across CTest labels. |
+| Builder C++ suites | `src/builder/*/tests/`, `src/host/builder/tests/` | `ctest --test-dir cmake-build-release -R '^builder_'` | Runs when `CALIPER_WITH_BUILDER=ON`. |
+| Builder agent Python | `src/builder/agent/tests/` | `ctest --test-dir cmake-build-release -R '^builder_agent_py$'` | Uses `CALIPER_BUILDER_TEST_PYTHON` with agent test extras. |
+| Caliper LIB Python | `python/tests/` | `PYTHONPATH=python pytest -q python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` | 46 `test_*.py` suites. Omit `-m` on a local macOS Metal host. |
+| Interpretability fixtures | `tests/interp/` | `PYTHONPATH=python pytest -q tests/interp -m "not local_model and not gpu" --strict-markers` | 19 `test_*.py` suites for probes, leases, service, and sidecar RPC. |
+| Interpretability pieces | `tests/interp_pieces/` | `ctest --test-dir cmake-build-release -L interp` | Runs `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, `caliper_interp_hover_tests`, and `caliper_interp_piece_gpu`. |
+| Inference entry contract | `src/host/runner/tests/test_inference_entry.py` | `pytest -q src/host/runner/tests/test_inference_entry.py` | CPU subprocess checks for `caliper.interp._entry` prompt isolation. |
+| Headless browser harness | `tests/headless/` | `pytest tests/headless` | Headless Chromium and JupyterLab screenshot harness (`tests/headless/README.md`). |
+| Web package Playwright | `web/test/` | `cd web && npx playwright test` | 25 `.spec.ts` files across `webgpu`, `swiftshader`, and `canvas2d` projects. |
+| Shader and WGSL checks | `tools/shaders/`, `tests/shaders/`, `tests/wgsl/` | `python3 tools/shaders/generate.py --check && python3 tools/shaders/validate_spirv.py` | Verifies generated MSL, SPIR-V, WGSL, and `caliper_wgsl_tests` (`-L wgsl`). |
+
+To run standalone pytest suites without `python/tests/conftest.py`, pass `--noconftest`. For example, run `pytest --noconftest -q python/tests/test_assets.py python/tests/test_wasm_scripts.py`.
+
+## Environment Variables
+
+| Variable | Effect |
+|---|---|
+| `CALIPER_DATA_DIR` | Redirects the app-data root so tests never touch user data. Required for manual runs of test binaries and `--hidden`. |
+| `CALIPER_TEST_RUN` | Marks a test process for the app-data guard (`src/builder/cmake/CaliperOfflineTests.cmake` sets `1`). |
+| `CALIPER_MATCH_REFERENCES` | Overrides the saved image reference directory for match suites (`tests/match_references/`). |
+| `CALIPER_BUILDER_TEST_PYTHON` | Python interpreter with `numpy`, `pyarrow`, and `caliper-agent` test packages for builder Python suites. |
+| `CALIPER_BUILDER_TEST_APP` | Path to a `caliper` executable that `builder_mcp_app` launches. |
+| `CALIPER_ACCEPTANCE_PYTHON` | Python interpreter with PyTorch and `caliper._netio` for acceptance suites and `caliper_runner`. |
+| `CALIPER_REQUIRE_GPU` | Value `1` turns any missing-GPU skip into a test failure. |
+| `CALIPER_TEST_FORCE_NO_GPU` | Value `1` forces device suites to report no GPU so skip paths run locally. |
+| `CALIPER_AGENT_OFFLINE` | Value `1` blocks network model calls in builder, runner, and interpretability suites. |
+| `HF_HUB_OFFLINE` | Value `1` stops Hugging Face Hub downloads during offline interpretability tests. |
+| `CALIPER_REQUIRE_INTERP_PIECES` | Value `1` fails `web/test/interp_pieces.spec.ts` if app interpretability renders are absent. |
 
 ## Fast Unit Suite
 
@@ -56,13 +89,13 @@ The current renderer cannot write replacement references through these tests.
 `web/test/scenes.spec.ts` checks that every scene fixture draws pieces, produces nonclear pixels and has no notes.
 `web/test/draw_parity.spec.ts` compares the same scenes between the app and browser, including color, IDs and picks.
 `caliper_scene_tests` checks the CPU scene model, camera, labels and frame-pick decode without a GPU.
-[Scene Rendering](../instruments/scene-rendering.md) describes the shared view code.
+[Graphics and Pieces](graphics-and-pieces.md#scene-core) describes the shared view code.
 
 ### Timing Rows
 
 The suite also has a timing row on Vulkan with CUDA for the update cost by size and the cost of a create and release cycle against an update, which prints numbers and proves nothing by itself.
 
-Run them with `-s` to see their messages. The layer timing rows run only when requested, with `CALIPER_GFX_LAYER_BENCH=1` ([Graphics Layer](../instruments/graphics-layer.md)). The migration of the renderer core compares them before and after each step, with the benchmarks in `python/bench/`.
+Run them with `-s` to see their messages. The layer timing rows run only when requested, with `CALIPER_GFX_LAYER_BENCH=1` ([Graphics and Pieces](graphics-and-pieces.md#backends)). The migration of the renderer core compares them before and after each step, with the benchmarks in `python/bench/`.
 
 ### Shader Tests
 
@@ -72,11 +105,11 @@ Run them with `-s` to see their messages. The layer timing rows run only when re
 - Every compute entry and checked pair of entries becomes a pipeline state.
 - The colormap decided by integer keys matches `map_f32_to_rgba8` byte for byte on its boundary cases, with the compiler's fast math on and off.
 
-`web/test/shaders.spec.ts` checks the WGSL of the same programs in headless Chromium on a default and a compatibility-mode device. [Shader Authoring](../instruments/shader-authoring.md) describes the programs and their checks.
+`web/test/shaders.spec.ts` checks the WGSL of the same programs in headless Chromium on a default and a compatibility-mode device. [Graphics and Pieces](graphics-and-pieces.md#translator) describes the programs and their checks.
 
 ### Colormap Proof
 
-The colormap by keys ([Colormap by Keys](../instruments/graphics-layer.md#colormap-by-keys)) is proved at three levels, on one set of boundary cases. `tests/shaders/colormap_cases.h` holds fourteen ranges, and for each its keys and their neighbours, special values and 65,536 random bit patterns.
+The colormap by keys ([Colormap by Keys](graphics-and-pieces.md#colormap-by-keys)) is proved at three levels, on one set of boundary cases. `tests/shaders/colormap_cases.h` holds fourteen ranges, and for each its keys and their neighbors, special values and 65,536 random bit patterns.
 
 - On the CPU, `caliper_tests --test-case="colormap keys*"` compares the C++ decision of `src/host/gfx/colormap_keys.h` with `map_f32_to_rgba8` on those cases. `caliper_colormap_exhaustive` does so for all 2<sup>32</sup> inputs of each range.
 - On Metal, `caliper_colormap_gpu_exhaustive` runs the generated `colormap_texture` through the layer, compiled as the layer compiles it, on the same 2<sup>32</sup> inputs of each range. It works in 256 chunks of 4,096 x 4,096 texels that it reads back and compares with the reference in up to 6 CPU threads.
@@ -88,7 +121,7 @@ Each exhaustive test makes 60 billion comparisons. The first takes about 16 seco
 CALIPER_SLOW_TESTS=1 ctest -L slow --output-on-failure
 ```
 
-`CALIPER_EXHAUSTIVE_RANGES=<n>` and `CALIPER_GPU_EXHAUSTIVE_CHUNKS=<n>` run only the first n ranges or chunks and then fail, so that a small case can show the peak memory of a test before a full run.
+`CALIPER_EXHAUSTIVE_RANGES=<n>` and `CALIPER_GPU_EXHAUSTIVE_CHUNKS=<n>` run only the first n ranges or chunks and then fail, and thus a small case shows the peak memory of a test before a full run.
 
 The browser rows, and `web/test/colormap.spec.ts`, which checks the TypeScript colormap of the Canvas 2D fallback, compare with vectors that the C++ generates. `caliper_colormap_cases <file>` writes the block, inputs and reference colors of each range, and `CALIPER_COLORMAP_CASES=<file>` passes them to Playwright, which skips those tests without it. The web workflow builds the tool with one compiler command and runs them.
 
@@ -105,7 +138,6 @@ Lattice center pixels also retain the CPU reference colors.
 The interaction rows compare hover, click, rectangle and lasso results between CPU and device payloads.
 They require a real pick and selection events, then compare the selected pictures.
 
-A separate point-sprite test checks the edge bounds of the old Metal sprite rasterizer.
 The optional `CALIPER_GFX_POINTS_BENCH=1` row measures redraw cost by point count.
 
 ### WebAssembly Views
@@ -173,7 +205,7 @@ No test reads or writes your own app-data folder. ctest runs every entry with `C
 
 `CALIPER_DATA_DIR` moves the whole app-data folder, so the stores, the instruments' data folders, `imgui.ini`, the live session files, the stream files, the API files and the default user instruments folder all stay in the build folder. The tests of Caliper LIB (`python/tests/conftest.py`) set `CALIPER_TEST_RUN=1` and give every test a temporary `CALIPER_DATA_DIR`.
 
-The app-data guard backs this up ([App-Data Folder](../reference/folders-and-environment.md#app-data-folder)). A test or hidden run that would use your own app-data folder stops at once with exit code 1, before it creates anything there. The guard applies to `--hidden`, `CALIPER_HIDDEN=1`, any `CALIPER_TEST_*` variable and any test binary, because each binary links `tests/test_run_marker.cpp`. A test binary that you run by hand, from a shell or an IDE, therefore needs `CALIPER_DATA_DIR`, as ctest gives it.
+The app-data guard backs this up ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)). A test or hidden run that would use your own app-data folder stops at once with exit code 1, before it creates anything there. The guard applies to `--hidden`, `CALIPER_HIDDEN=1`, any `CALIPER_TEST_*` variable and any test binary, because each binary links `tests/test_run_marker.cpp`. A test binary that you run by hand, from a shell or an IDE, thus needs `CALIPER_DATA_DIR`, as ctest gives it.
 
 `caliper_test_data_guard` (labels `cli` and `shot`, `tests/data_guard_run.cmake`) runs the typical launches with `HOME` on a stand-in folder: the hidden app, `caliper_embed_tests`, `caliper shot` and `caliper.serve()`. It checks that each refusal happens and that nothing appears in the stand-in's app-data folder. A test that needs another root, such as the embedding tests of `CaliperCoreDesc.data_dir`, sets its own.
 
@@ -187,7 +219,7 @@ The app-data guard backs this up ([App-Data Folder](../reference/folders-and-env
 
 `caliper_embed_install` (label `embed`) does the same for the embedding package. It installs the embed component alone and checks the installed tree. On macOS it checks that the library exports exactly the C functions that `libcaliper` defines. It builds `examples/embed_host` against the install and runs it offscreen on a copy of the `hello_world` fixture. Without a GPU the run is skipped, unless `CALIPER_REQUIRE_GPU=1` makes the skip a failure. `tests/embed_install/run.cmake` holds the steps, and `CALIPER_EMBED_PROBE_DIR` sets the work folder. See [Embedding API](../web/embedding-api.md).
 
-`caliper_theme_colors` (label `boundary`) runs `scripts/check_theme_colors.py`. The script fails if the theme sources `src/host/ui/sternbild_theme.h`, `sternbild_theme.cpp` and `sternbild_fonts.h` hold a color written by hand outside the lines marked `colours without a token`. The script finds `IM_COL32(...)`, `ImVec4` and `ImColor` constructions with parentheses or braces, declarations such as `ImVec4 c(1, 0, 0, 1)`, three or four numbers in braces when one of them is a float literal, and `0xRRGGBB` constants. The theme may hold only one marked region, and each marker must stand on a line of its own. The theme reads every other color from the generated header of the Sternbild design tokens. `caliper_theme_colors_script` runs the tests of the script.
+`caliper_theme_colors` (label `boundary`) runs `scripts/check_theme_colors.py`. The script fails if `src/host/ui/sternbild_theme.h`, `src/host/ui/sternbild_theme_colors.inc`, `src/host/ui/sternbild_theme.cpp`, or `src/host/ui/sternbild_fonts.h` holds a manual color literal outside the region marked `colours without a token`. Without explicit file arguments, the script also checks that generated theme and colormap files match `scripts/shared_colors.json`, like `python3 scripts/shared_colors.py --check`. `caliper_theme_colors_script` runs the tests of the script.
 
 `caliper_host_names_no_instrument` (label `boundary`) runs `scripts/check_host_names_no_instrument.py`. The script fails if the `[instrument]` id or name of a manifest under `instruments/` or `examples/`, or a window title that their sources pass to `ImGui::Begin()`, is a whole string literal in `src/` or `include/`. The script skips comments. CMake registers the test only when it finds Python 3.
 
@@ -333,32 +365,75 @@ The driver waits on events and published state, never for a fixed time. A terrai
 
 `tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `instrument_building` and `acceptance` and a timeout of 600 seconds. It exits with code 77, which ctest reports as skipped, when the app, Metal, torch, torchvision, numpy, the native network sender `caliper._netio` or the producer module `caliper._producer` is missing. The macOS job of the workflow runs it in its own step.
 
+## Interpretability Suites
+
+The interpretability suites in `tests/interp/` verify model probes, transcoder dictionaries, memory admission, publication leases, text parameters, and the interpretation service on deterministic CPU fixtures with no downloads. Run the offline CPU suite with:
+
+```bash
+PYTHONPATH=python CALIPER_AGENT_OFFLINE=1 CALIPER_TEST_RUN=1 HF_HUB_OFFLINE=1 \
+  pytest -q tests/interp -m "not local_model and not gpu" --strict-markers
+```
+
+Two integration suites in `tests/interp/` also run in the macOS `Build` workflow after native binaries compile. `tests/interp/test_native_capability.py` checks `caliper._netio` interpretation capability negotiation, and `tests/interp/test_command_sidecar.py` drives `caliper_interpret_command_host` (`tests/interp/command_host.cpp`) and `caliper-mcp` over the live command sidecar.
+
+The piece suites in `tests/interp_pieces/` verify `attribution_graph@1`, `token_strip@1`, `logit_bars@1`, and `heat_grid@1`. `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, and `caliper_interp_hover_tests` run on the CPU without a GPU. `caliper_interp_piece_gpu` renders those pieces on Metal, exits with code 77 when no Metal device exists, and feeds `web/test/interp_pieces.spec.ts` for browser parity checks.
+
+The runner subprocess suite `src/host/runner/tests/test_inference_entry.py` checks `caliper.interp._entry` prompt isolation, parameter precedence, and invalid launch flag refusal on the CPU.
+
 ## GPU Tests
 
-A suite that needs a GPU must not report success when it finds none. `tests/gpu_skip.h` provides the convention that the gfx, embed, live and torch suites share:
+A suite that needs a GPU must not report success when it finds no device. `tests/gpu_skip.h` defines the skip convention shared by the graphics, embedding, live, torch, match, and interpretability GPU suites, including `caliper_gfx_tests`, `caliper_embed_tests`, `caliper_torch_tests`, `caliper_live_tests`, and `caliper_live_views_tests`.
 
-- A case with no GPU counts as skipped, prints why, and returns.
-- When any case is skipped for want of a GPU and none fails, the executable exits with code 77. `tests/CMakeLists.txt` registers 77 as `SKIP_RETURN_CODE`, so ctest shows the suite as skipped and not as passed.
-- A case that can never apply on the platform, such as CUDA on macOS, is counted separately and does not change the exit code.
-- With `CALIPER_REQUIRE_GPU=1` a skip for want of a GPU is a failure. A CI lane that must have a GPU sets it, so the lane cannot go green by accident.
-- `CALIPER_TEST_FORCE_NO_GPU=1` makes the test environments report no device, so you can try the skip path on a machine that has one.
+A test case that finds no device skips, prints the reason, and increments the skip count. When the executable finishes, it prints a summary line:
+
+```text
+[caliper-tests] skipped 49 of 49 test cases: 49 no GPU, 0 not applicable on this platform -> exit 77 (ctest: Skipped)
+```
+
+When a suite skips at least one case for lack of a GPU and has no failures, it exits with code 77. `tests/CMakeLists.txt` registers 77 as `SKIP_RETURN_CODE`, so CTest marks the suite `***Skipped` instead of `Passed` while keeping its own exit code at 0. Cases that never apply on the current platform, such as CUDA cases on macOS, count as not applicable and leave the suite `Passed`. Run CTest with `--verbose` to view summaries of passing suites.
+
+Use the macros in `tests/gpu_skip.h` when you add a device test:
+
+- `CALIPER_SKIP_NO_GPU(why)`: Counts the skip, prints the reason, and returns. Fails the test when `CALIPER_REQUIRE_GPU=1`.
+- `CALIPER_SKIP_NOT_APPLICABLE(why)`: Counts a platform-inapplicable case and returns without a change to the exit code.
+- `CALIPER_NOTE_NO_GPU(why)`: Counts the skip and prints the reason without an early return, for cases that must clean up first.
+
+End every GPU test binary with `CALIPER_GPU_TEST_MAIN()` instead of `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`. A bare `MESSAGE` followed by `return` reports the suite as passed even when zero assertions ran. Set `CALIPER_REQUIRE_GPU=1` on machines or CI lanes that must provide a GPU. Set `CALIPER_TEST_FORCE_NO_GPU=1` to exercise the skip path locally on a GPU machine.
+
+## Test Hooks
+
+Several test-only environment variables control scripted UI input, approval decisions, Python checks, and frame logging. The user page [Folders and Environment](../reference/folders-and-environment.md) omits these hooks:
+
+- `CALIPER_TEST_UI` and `CALIPER_TEST_SPEC_UI` accept scripted interaction grammars defined in `src/host/live/live_ui_driver.h` and `src/host/builder/spec_ui_driver.h`. `CALIPER_TEST_SPEC_UI_SHOTS` saves captures from scripted spec UI steps (`src/host/builder/spec_ui_driver.h`).
+- `CALIPER_TEST_APPROVALS` reads decision lines (`approve`, `deny`, `session`, and `always`) defined in `src/host/builder/approval_cards.h`.
+- `CALIPER_TEST_OPEN_URL` intercepts browser opens in app tests (`src/main.cpp`), and `CALIPER_AGENT_TEST_SCRIPT` supplies scripted agent turns (`src/host/builder/agent_settings.h`).
+- Python suites read `CALIPER_TEST_NO_WINDOW`, `CALIPER_REQUIRE_WEB_VIEWS`, `CALIPER_PY_LIVE_APPLY`, and `CALIPER_THROWING_WHERE`.
+- `CALIPER_FRAME_LOG=<file>` records per-frame telemetry from a visible or hidden app (`src/host/frame_log.h`). It writes a header row and appends one tab-separated row per frame with frame number, timestamp, frame and work durations, waits, focus, input events, pointer state, and active scene camera drag state. Logging stops after 20,000 lines and performs zero work when unset.
+- `scripts/fetch_wasm.py` reads `GITHUB_TOKEN` or `GH_TOKEN` to download CI artifacts.
 
 ## Test Runs
 
+The `release`, `debug`, and `release-notorch` presets configure with `BUILD_TESTS=ON`:
+
 ```bash
-ctest --test-dir cmake-build-release --output-on-failure
+cmake --preset release
+cmake --build --preset release
+ctest --preset release
 ```
 
-A ctest label selects a group:
+A CTest label selects a specific group:
 
-- `gfx`: `caliper_gfx_tests`, `caliper_gfx_views_tests` and `caliper_shader_tests`.
+- `gfx`: `caliper_gfx_tests`, `caliper_gfx_views_tests`, `caliper_shader_tests`, and match suites.
 - `torch`: `caliper_torch_tests`.
-- `cli`: the command-line tests.
-- `shot`: the `caliper shot` runs.
-- `sdk` and `embed`: the package tests.
-- `boundary`: `caliper_host_names_no_instrument`.
+- `cli`: Command-line tests.
+- `shot`: `caliper shot` runs.
+- `sdk` and `embed`: Package install probes.
+- `boundary`: `caliper_host_names_no_instrument`, `caliper_theme_colors`, and `caliper_theme_colors_script`.
+- `builder`: Builder module suites and app-session tests.
+- `interp`: Interpretability piece contract, layout, hover, and GPU tests.
+- `wgsl`: Runtime WGSL compiler C tests (`caliper_wgsl_tests`).
 
-For example, `ctest --test-dir cmake-build-release -L gfx` runs only the pixel-exact graphics suite. CI runs the whole set on macOS and Windows. See [Continuous integration](ci.md).
+For example, `ctest --test-dir cmake-build-release -L gfx` runs only the graphics suites. To test external instrument builds against an installed SDK, run `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]`. To check on macOS that Windows translation units include no macOS-only or POSIX-only headers, run `python3 scripts/check_windows_includes.py --build cmake-build-release`. CI runs the full matrix on macOS and Windows. See [CI](ci.md).
 
 ## Chat Captures
 

@@ -1,6 +1,6 @@
 # Zero-Copy Tensors
 
-A tensor goes from a training step to pixels without a CPU round trip. The renderer seam is in [Rendering](../instruments/rendering.md), and the Windows interop machinery is in [Vulkan and CUDA on Windows](../development/vulkan-and-cuda.md).
+A tensor goes from a training step to pixels without a CPU round trip. The renderer seam is in [Rendering](../instruments/rendering.md), and the Windows interop machinery is in [Platform and Memory](../development/platform-and-memory.md#vulkan-and-cuda).
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ Apple Silicon has unified memory, so the CPU and GPU share one pool of physical 
 
 A discrete GPU has no unified memory. VRAM and system RAM are separate and joined by PCIe. Zero-copy here means the data stays in VRAM, and the compute API and the graphics API reach the same memory.
 
-Torch's caching allocator does not produce exportable allocations, so Vulkan cannot import a torch tensor. Instead, a CUDA kernel in torch's own context writes the Vulkan image. That context is the device's primary CUDA context, so the kernel can read any torch tensor through its device pointer. Caliper allocates the output image itself, as exportable memory. The update paths and the semaphore synchronization are in [Vulkan and CUDA on Windows](../development/vulkan-and-cuda.md).
+Torch's caching allocator does not produce exportable allocations, so Vulkan cannot import a torch tensor. Instead, a CUDA kernel in torch's own context writes the Vulkan image. That context is the device's primary CUDA context, so the kernel can read any torch tensor through its device pointer. Caliper allocates the output image itself, as exportable memory. The update paths and the semaphore synchronization are in [Platform and Memory](../development/platform-and-memory.md#vulkan-and-cuda).
 
 The host does not need the CUDA toolkit. It loads the CUDA driver API from `nvcuda.dll` at run time, and the Vulkan loader comes from the GPU driver.
 

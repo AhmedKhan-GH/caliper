@@ -1,11 +1,14 @@
 nav:
   - index.md
-  - development-basics.md
+  - setup-and-build.md
+  - system-architecture.md
+  - module-map.md
+  - data-flow-and-threads.md
+  - graphics-and-pieces.md
+  - extension-guides.md
+  - code-conventions.md
   - testing.md
-  - performance.md
   - ci.md
-  - windows-verification.md
-  - vulkan-and-cuda.md
+  - platform-and-memory.md
   - compatibility-and-epochs.md
-  - live-session-layout.md
   - ui-principles.md

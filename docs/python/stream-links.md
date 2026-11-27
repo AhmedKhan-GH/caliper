@@ -30,7 +30,7 @@ The viewer reads the stream file or takes a pasted link, connects to the server 
 
 ### Stream Listing
 
-A script that streams sends its views over a WebSocket on 127.0.0.1 ([Wire Protocol](../reference/wire-protocol.md)), not through shared memory. Thus it has no session file. While its server listens, it writes a stream file `streams/<pid>.json` in the data folder, and it removes the file when the server closes ([Live Session Layout](../development/live-session-layout.md) shows the file).
+A script that streams sends its views over a WebSocket on 127.0.0.1 ([Wire Protocol](../reference/wire-protocol.md)), not through shared memory. Thus it has no session file. While its server listens, it writes a stream file `streams/<pid>.json` in the data folder, and it removes the file when the server closes ([Platform and Memory](../development/platform-and-memory.md#session-file) shows the file).
 
 The session list of the Caliper app reads these files and lists each stream with the state `stream`. Thus F4 and Enter attach a stream without its link. The list of `caliper-viewer` does not show streams. The app lists a file only if all of these are true:
 
