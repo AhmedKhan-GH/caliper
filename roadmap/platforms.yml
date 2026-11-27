@@ -19,7 +19,7 @@ features:
     scope: supporting
     summary: On Windows the host draws with a Vulkan renderer and moves CUDA tensors to it through interop, with fallbacks when the fast path is unavailable.
     depends_on: []
-    docs: docs/development/vulkan-and-cuda.md
+    docs: docs/development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability
     issue: null
 
   - id: PLT-03
@@ -47,7 +47,7 @@ features:
     scope: supporting
     summary: The Windows baseline runs full CI on windows-latest for every package and subcommand and runs the graphics and embed suites on Windows hardware with no skipped GPU rows.
     depends_on: [PLT-02, PLT-03]
-    docs: docs/development/windows-verification.md
+    docs: docs/development/platform-and-memory.md#windows-hardware-verification
     design: design/windows-parity.md#1-build-and-test-baseline
     issue: null
 
@@ -57,7 +57,7 @@ features:
     scope: supporting
     summary: The instrument platform on Windows gets instrument loading with the right DLL search directories, the libtorch pin with its CUDA variant, install over a loaded DLL, a console entry point, and caliper shot and caliper build.
     depends_on: [COR-08, COR-10, PLT-13]
-    design: design/windows-parity.md#2-the-instrument-platform
+    design: design/windows-parity.md#2-instrument-platform
     issue: null
 
   - id: PLT-07
@@ -75,7 +75,7 @@ features:
     scope: supporting
     summary: Windows gets the app's network source, the caliper serve hub and Caliper API v0 on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
     depends_on: [AGT-01, PLT-05, STR-06]
-    design: design/windows-parity.md#4-streaming-the-hub-and-caliper-api
+    design: design/windows-parity.md#4-streaming-hub-and-caliper-api
     issue: null
 
   - id: PLT-09
@@ -84,7 +84,7 @@ features:
     scope: supporting
     summary: The web viewer is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
     depends_on: [EMB-01, PLT-07, PLT-08, STR-07]
-    design: design/windows-parity.md#5-the-web-viewer-and-notebooks
+    design: design/windows-parity.md#5-web-viewer-and-notebooks
     issue: null
 
   - id: PLT-10
@@ -102,7 +102,6 @@ features:
     scope: supporting
     summary: Windows gets the WebGPU backend through Dawn as the native fallback, drawing through Direct3D 12, Direct3D 11 or SwiftShader when Vulkan is unavailable.
     depends_on: [PLT-05, REN-25]
-    design: design/windows-parity.md#7-renderer-fallbacks
     issue: null
 
   - id: PLT-12
@@ -120,7 +119,7 @@ features:
     scope: supporting
     summary: Windows gets process spawning, the caliper-mcp HTTP client and a Credential Manager key store, so that the side chat and the widget agent run there.
     depends_on: [AGT-03, AGT-05, PLT-08]
-    design: design/windows-parity.md#9-the-builders-agents
+    design: design/windows-parity.md#9-builder-agents
     issue: null
 
   - id: PLT-14

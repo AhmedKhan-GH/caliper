@@ -2,7 +2,7 @@
 
 This page plans what remains of scenes: the scene model's additions of additive blending, instanced meshes and a depth offset for lines, the encoded image drawn by the view, the ground grid and the axes mark, the starting camera applied by the view, the text log and the bar chart, stamps on the timelines, scenes through the shared-memory session with their data views, linked selection from Caliper LIB, and a scene service that gives instruments the scene model in place of the geometry service.
 
-The rest of scenes is built, and the docs describe it. Scene Calls (`docs/python/scene-calls.md`) describes `caliper.scene` with its primitives, cameras, entity transforms, class tables, clears, static items, limits and call cost, and Scene Windows in Viewer (`docs/python/viewer.md`) describes a scene in the Caliper app. Scene Rendering (`docs/instruments/scene-rendering.md`) describes the scene core, the scene view with its up-axis switch, scale bar, labels and pick pass, and the points view. Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`) specifies the scene messages that carry a scene over the network.
+The rest of scenes is built, and the docs describe it. Scene Calls (`docs/python/scene-calls.md`) describes `caliper.scene` with its primitives, cameras, entity transforms, class tables, clears, static items, limits and call cost, and Scene Windows in Viewer (`docs/python/viewer.md`) describes a scene in the Caliper app. Graphics and Pieces (`docs/development/graphics-and-pieces.md`) describes the scene core, the scene view with its up-axis switch, scale bar, labels and pick pass, and the points view. Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`) specifies the scene messages that carry a scene over the network.
 
 ## Scene Model
 
@@ -42,7 +42,7 @@ Caliper LIB checks it, the wire carries it as a key of the scene's entry in VIEW
 
 `view_camera` is a starting value only, like `up`. It is where a view starts and where its reset ends. Once a person moves the camera, by orbiting, panning, zooming, fitting or looking through a camera, the view remembers its own camera with its other settings, and that camera wins when the view is shown again. Resetting the view returns to `view_camera`, or to the fit when there is none. A second `caliper.scene` call with a new `view_camera` replaces the starting camera: a view whose camera the person has not moved since it opened or was reset moves to the new one at once, and a moved camera stays where the person left it until its next reset, which goes to the new one. `view_camera=None` leaves the starting camera as it is, and `view_camera={}` returns it to the fit.
 
-The angles are always read against the scene's `up`. In a view that the person has switched to another mode, the starting camera follows the rule of the up-axis switch that Scene Rendering (`docs/instruments/scene-rendering.md`) describes: the eye position and the target stay, and only the picture rolls. The camera-entity form opens the view through that entity's pinhole, with its pose at the cursor. The up-axis switch has no effect there, as for any pinhole; leaving the pinhole goes to the orbit of the fit, and a reset looks through the camera again.
+The angles are always read against the scene's `up`. In a view that the person has switched to another mode, the starting camera follows the rule of the up-axis switch that Graphics and Pieces (`docs/development/graphics-and-pieces.md`) describes: the eye position and the target stay, and only the picture rolls. The camera-entity form opens the view through that entity's pinhole, with its pose at the cursor. The up-axis switch has no effect there, as for any pinhole; leaving the pinhole goes to the orbit of the fit, and a reset looks through the camera again.
 
 A blueprint panel sets the same starting camera through its option `view_camera`, in the same two forms.
 
@@ -72,7 +72,7 @@ caliper.bars(values, name="bars", labels=None, colors=None, horizontal=False, ra
 
 ### Stamps on the Timelines
 
-Every call of a scene, and every `text` and `bars` call, is stamped at the call with the session's position on each timeline: `step`, which the script advances with `caliper.step`; `time`, the wall clock; and the timelines the script defines. The calls that define and advance timelines belong to the recordings plan, which git history keeps as `design/recordings.md`. A call with `static=True` has no stamp. A snapshot carries the stamp of the call that made it, so a batch dropped by its rate limit leaves no stamp. Each snapshot keeps its monotonic `stamp_ns` for latency display, as today.
+Every call of a scene, and every `text` and `bars` call, is stamped at the call with the session's position on each timeline: `step`, which the script advances with `caliper.step`; `time`, the wall clock; and the timelines the script defines. The calls that define and advance timelines belong to the recordings work in `roadmap/streaming.yml`. A call with `static=True` has no stamp. A snapshot carries the stamp of the call that made it, so a batch dropped by its rate limit leaves no stamp. Each snapshot keeps its monotonic `stamp_ns` for latency display, as today.
 
 ## Scene Data on the Device
 
@@ -146,7 +146,7 @@ Transforms, cameras, class tables and clears always travel whole. Encoded frames
 
 ## Picking, Hover and Selection
 
-The pick pass, hover, click, the lasso and rectangle selection by CPU projection, the dimming and the pick, hover and select events are built, and Scene Rendering (`docs/instruments/scene-rendering.md`) describes the pick pass. On a route whose slots are not CPU-visible, the planned Windows session, a rectangle selects the visible items from a readback of the rectangle, and the lasso is unavailable. Clicking an entity in the view's tree selects the whole entity.
+The pick pass, hover, click, the lasso and rectangle selection by CPU projection, the dimming and the pick, hover and select events are built, and Graphics and Pieces (`docs/development/graphics-and-pieces.md`) describes the pick pass. On a route whose slots are not CPU-visible, the planned Windows session, a rectangle selects the visible items from a readback of the rectangle, and the lasso is unavailable. Clicking an entity in the view's tree selects the whole entity.
 
 Caliper LIB still refuses `items=` on points and boxes, so a script cannot log a linked batch yet. A batch logged with `items` maps its row ids to the items of that space. A select on it adds `space` and `items`, as in 3.1, and a SELECTION of that space highlights the matching items in every batch, and every other view, that maps the space.
 

@@ -28,8 +28,8 @@ entries:
   ids:
   - COR-42
 - page: docs/reference/cli.md#search-order
-  item: The fixed search order of development folders, CALIPER_INSTRUMENT_PATH, the user instruments folder and
-    the app folder.
+  item: The fixed search order of development folders, CALIPER_INSTRUMENT_PATH, the user instruments folder
+    and the app folder.
   ids:
   - COR-06
 - page: docs/reference/cli.md#build-folders
@@ -37,18 +37,19 @@ entries:
   ids:
   - COR-06
 - page: docs/reference/instrument-commands.md#caliper-list
-  item: caliper list prints every instrument in the search folders with its status, id, version, kind and
-    folder, without opening a library.
+  item: caliper list prints every instrument in the search folders with its status, id, version, kind
+    and folder, without opening a library.
   ids:
   - COR-39
 - page: docs/reference/instrument-commands.md#caliper-check
-  item: caliper check runs the pre-load checks on every instrument of one folder and validates each blueprint-based instrument
-    in full.
+  item: caliper check runs the pre-load checks on every instrument of one folder and validates each spec-based
+    instrument in full.
   ids:
   - COR-07
   - SPC-02
 - page: docs/reference/instrument-commands.md#caliper-install
-  item: caliper install checks a folder and copies the instruments into the user instruments folder all or nothing.
+  item: caliper install checks a folder and copies the instruments into the user instruments folder all
+    or nothing.
   ids:
   - COR-12
 - page: docs/reference/instrument-commands.md#caliper-new
@@ -57,7 +58,8 @@ entries:
   ids:
   - COR-41
 - page: docs/reference/instrument-commands.md#caliper-build
-  item: caliper build configures and builds an instrument folder against the installed SDK and runs the checks.
+  item: caliper build configures and builds an instrument folder against the installed SDK and runs the
+    checks.
   ids:
   - COR-10
 - page: docs/reference/instrument-commands.md#caliper-info
@@ -107,7 +109,8 @@ entries:
   - COR-49
   - COR-50
 - page: docs/instruments/services/caliper-ui-v1.md#semantics
-  item: caliper.ui.v1 hands an instrument the ImGui, ImPlot and ImPlot3D contexts and the host allocator pair.
+  item: caliper.ui.v1 hands an instrument the ImGui, ImPlot and ImPlot3D contexts and the host allocator
+    pair.
   ids:
   - COR-44
 - page: docs/instruments/services/caliper-ui-v1-1.md#semantics
@@ -285,8 +288,8 @@ entries:
   ids:
   - STR-01
 - page: docs/instruments/cpp-sugar.md#caliper_instrument-macro
-  item: The CALIPER_INSTRUMENT macro and the caliper::Instrument class replace the five extern C bridge functions
-    and the hand-built descriptor.
+  item: The CALIPER_INSTRUMENT macro and the caliper::Instrument class replace the five extern C bridge
+    functions and the hand-built descriptor.
   ids:
   - COR-51
 - page: docs/instruments/cpp-sugar.md#uiconnect-semantics
@@ -736,9 +739,9 @@ entries:
   item: The manifest schema.
   ids:
   - COR-05
-- page: docs/instruments/manifest.md#blueprint-based-instruments
-  item: A blueprint-based instrument is a folder with a manifest of kind blueprint and a blueprint, found in the search folders
-    one folder down.
+- page: docs/instruments/manifest.md#spec-based-instruments
+  item: A spec-based instrument is a folder with a manifest of kind spec and a spec, found in the search
+    folders one folder down.
   ids:
   - SPC-08
   - SPC-01
@@ -884,46 +887,6 @@ entries:
   item: The glossary of terms.
   ids:
   - COR-01
-- page: docs/development/development-basics.md#mental-model
-  item: 'The mental model: the host is a running program and an instrument is one shared library it loads.'
-  ids:
-  - COR-01
-- page: docs/development/development-basics.md#library-sources
-  item: Where every library comes from.
-  ids:
-  - COR-04
-- page: docs/development/development-basics.md#instrument-anatomy
-  item: The anatomy of an instrument.
-  ids:
-  - COR-05
-  - COR-51
-- page: docs/development/development-basics.md#development-loop
-  item: The edit, build and run loop with caliper build and caliper dev.
-  ids:
-  - COR-09
-  - COR-10
-- page: docs/development/development-basics.md#landing-screen
-  item: The landing screen has Projects, Instruments, Inspector and Activity panes, a command bar and
-    function keys.
-  ids:
-  - COR-43
-- page: docs/development/development-basics.md#training-script-attachment
-  item: Attaching to a training script from the landing screen with F4.
-  ids:
-  - STR-04
-  - STR-43
-- page: docs/development/development-basics.md#jobs-and-window-layout
-  item: Jobs and window layout.
-  ids:
-  - COR-46
-- page: docs/development/development-basics.md#test-runs
-  item: Running the tests.
-  ids:
-  - PLT-03
-- page: docs/development/development-basics.md#rules
-  item: The rules each guard something real.
-  ids:
-  - COR-01
 - page: docs/instruments/first-instrument.md
   item: Your first instrument builds Hello step by step with the manifest, the macro and the lifecycle.
   ids:
@@ -1018,10 +981,6 @@ entries:
   ids:
   - AGT-05
   - AGT-04
-- page: docs/development/windows-verification.md
-  item: A procedure to verify a Windows build on real hardware.
-  ids:
-  - PLT-05
 - page: docs/agents/agent-roles.md
   item: Explains when to use the side chat and when the widget agent.
   ids:
@@ -1136,11 +1095,6 @@ entries:
 - page: docs/development/ui-principles.md
   item: UI principles for text, layout, behaviour, colour and size.
   reason: context
-- page: docs/development/vulkan-and-cuda.md
-  item: How Vulkan and CUDA are paired on Windows, with the direct image, buffer and CPU staging paths.
-  ids:
-  - PLT-02
-  - REN-02
 - page: docs/python/zero-copy-tensors.md#tensor-texture-paths
   item: How a tensor reaches a texture on Apple silicon, on Windows with an NVIDIA GPU and on the OpenGL
     fallback.
@@ -1161,347 +1115,355 @@ entries:
   ids:
   - REN-08
 - page: docs/agents/pieces.md
-  item: "A piece is a reusable module of graphics with a derive half in the script and a draw half in the viewer."
+  item: A piece is a reusable module of graphics with a derive half in the script and a draw half in the
+    viewer.
   ids:
   - SPC-50
   - REN-77
 - page: docs/agents/pieces.md#piece-folder
-  item: "A piece is a folder of piece.toml and up to three WGSL files, inside the workspace's pieces folder."
+  item: A piece is a folder of piece.toml and up to three WGSL files, inside the workspace's pieces folder.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#piece-manifest
-  item: "The manifest names the piece, its version, inputs, params, resources, imports, dependencies, halves, sample and hash."
+  item: The manifest names the piece, its version, inputs, params, resources, imports, dependencies, halves,
+    sample and hash.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#inputs-and-parameters
-  item: "Inputs bind tensors or other programs' buffers, and params become controls."
+  item: Inputs bind tensors or other programs' buffers, and params become controls.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#resources
-  item: "A resource is a buffer of a layout or an rgba8unorm texture with a count, a publish flag and a kept depth."
+  item: A resource is a buffer of a layout or an rgba8unorm texture with a count, a publish flag and a
+    kept depth.
   ids:
   - REN-77
 - page: docs/agents/pieces.md#derive-half
-  item: "The derive half runs several compute passes in order in one submit at a pass of the shared cadence."
+  item: The derive half runs several compute passes in order in one submit at a pass of the shared cadence.
   ids:
   - REN-78
 - page: docs/agents/pieces.md#draw-half
-  item: "The draw half has a camera, draw buffers, offscreen targets, passes, an item map, text and limits."
+  item: The draw half has a camera, draw buffers, offscreen targets, passes, an item map, text and limits.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#draw-half
-  item: "A pass is compute or render, with entries, instances, vertices, topology, blend, depth and pick."
+  item: A pass is compute or render, with entries, instances, vertices, topology, blend, depth and pick.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#shader-imports
-  item: "Versioned WGSL modules of helpers that pieces import by name."
+  item: Versioned WGSL modules of helpers that pieces import by name.
   ids:
   - REN-80
 - page: docs/agents/pieces.md#shader-imports
-  item: "Imports resolve before the compiler with a rewrite that keeps every line and column."
+  item: Imports resolve before the compiler with a rewrite that keeps every line and column.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#hashes-and-pins
-  item: "The hash covers the canonical manifest and the resolved WGSL, the same on every platform."
+  item: The hash covers the canonical manifest and the resolved WGSL, the same on every platform.
   ids:
   - SPC-50
   - SPC-23
 - page: docs/agents/pieces.md#piece-sources
-  item: "Library, workspace and inline pieces share one format."
+  item: Library, workspace and inline pieces share one format.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#hashes-and-pins
-  item: "A program pins a piece by name, version and hash, and a missing or changed piece refuses the program."
+  item: A program pins a piece by name, version and hash, and a missing or changed piece refuses the program.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#program-instances
-  item: "A program of a blueprint is an instance of a piece with bindings, params and a panel."
+  item: A program of a spec is an instance of a piece with bindings, params and a panel.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#program-instances
-  item: "A buffer input that binds another program's resource makes the programs a graph."
+  item: A buffer input that binds another program's resource makes the programs a graph.
   ids:
   - SPC-50
   - SPC-10
 - page: docs/agents/pieces.md#program-instances
-  item: "A worked fragment-only piece over a live tensor."
+  item: A worked fragment-only piece over a live tensor.
   reason: docs
 - page: docs/agents/pieces.md#resources-and-step-history
-  item: "Named, typed resources replace the output shapes of one-pass programs."
+  item: Named, typed resources replace the output shapes of one-pass programs.
   ids:
   - REN-78
 - page: docs/agents/pieces.md#resources
-  item: "Buffers and packed textures, with counted buffers."
+  item: Buffers and packed textures, with counted buffers.
   ids:
   - REN-77
 - page: docs/agents/pieces.md#derive-half
-  item: "The script and the viewer allocate resources inside their budgets and keep them until removal."
+  item: The script and the viewer allocate resources inside their budgets and keep them until removal.
   ids:
   - REN-78
 - page: docs/agents/pieces.md#resources-and-step-history
-  item: "RESOURCE carries one version of one resource, and PROGRAM carries a piece's instance and its draw half."
+  item: RESOURCE carries one version of one resource, and PROGRAM carries a piece's instance and its draw
+    half.
   ids:
   - REN-78
 - page: docs/agents/pieces.md#resources-and-step-history
-  item: "The step history keeps resource versions thinned evenly over the run."
+  item: The step history keeps resource versions thinned evenly over the run.
   ids:
   - REN-78
 - page: docs/agents/pieces.md#resources-and-step-history
-  item: "A reopened instrument derives its resources again from the attached run."
+  item: A reopened instrument derives its resources again from the attached run.
   ids:
   - REN-78
 - page: docs/agents/pieces.md#draw-prelude
-  item: "One fixed WGSL prelude of group 0 for every draw pass in the app and the browser."
+  item: One fixed WGSL prelude of group 0 for every draw pass in the app and the browser.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#draw-prelude
-  item: "The prelude file that the app and the browser module embed."
+  item: The prelude file that the app and the browser module embed.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#generated-header
-  item: "The composer writes every binding of both halves from the manifest."
+  item: The composer writes every binding of both halves from the manifest.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#generated-header
-  item: "Params come from the manifest and follow controls, selections and state."
+  item: Params come from the manifest and follow controls, selections and state.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#selection-and-picking
-  item: "The host gives every draw half the selection as a buffer."
+  item: The host gives every draw half the selection as a buffer.
   ids:
   - REN-81
 - page: docs/agents/pieces.md#draw-half
-  item: "The declared passes of a draw half, which the host orders and allocates."
+  item: The declared passes of a draw half, which the host orders and allocates.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#draw-half
-  item: "Passes run in order after the scene's draws, with full-screen triangles by default."
+  item: Passes run in order after the scene's draws, with full-screen triangles by default.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#draw-half
-  item: "The host target and rgba8unorm offscreen targets, never read by the pass that writes them."
+  item: The host target and rgba8unorm offscreen targets, never read by the pass that writes them.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#draw-half
-  item: "The allowed topology, blend and depth values and their defaults."
+  item: The allowed topology, blend and depth values and their defaults.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#draw-half
-  item: "What the render graph leaves out."
+  item: What the render graph leaves out.
   reason: docs
 - page: docs/agents/pieces.md#draw-half
-  item: "Draw buffers keep state between frames and reset by declared rules."
+  item: Draw buffers keep state between frames and reset by declared rules.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#refusals
-  item: "The sandbox checks each piece in the editor, the script and the viewer."
+  item: The sandbox checks each piece in the editor, the script and the viewer.
   ids:
   - REN-76
   - SPC-21
 - page: docs/agents/pieces.md#refusals
-  item: "The checks of both halves, in order, before anything runs."
+  item: The checks of both halves, in order, before anything runs.
   ids:
   - REN-76
 - page: docs/agents/pieces.md#refusals
-  item: "The codes of the piece and program checks."
+  item: The codes of the piece and program checks.
   ids:
   - REN-76
 - page: docs/agents/pieces.md#browser-viewer
-  item: "The browser runs the checks without the compiler, verifies the hash and lets WebGPU validate."
+  item: The browser runs the checks without the compiler, verifies the hash and lets WebGPU validate.
   ids:
   - REN-82
 - page: docs/agents/pieces.md#draw-budget-and-removal
-  item: "A draw over its budget is removed and reported by name."
+  item: A draw over its budget is removed and reported by name.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#selection-and-picking
-  item: "A pick pass writes the ID in every frame, and the item map gives the pick event's fields."
+  item: A pick pass writes the ID in every frame, and the item map gives the pick event's fields.
   ids:
   - REN-81
 - page: docs/agents/pieces.md#program-text
-  item: "Pieces publish label anchors and strings, and the host places and draws them."
+  item: Pieces publish label anchors and strings, and the host places and draws them.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#camera
-  item: "The host owns the camera, and a piece selects orbit, pan-zoom or none."
+  item: The host owns the camera, and a piece selects orbit, pan-zoom or none.
   ids:
   - REN-79
 - page: docs/agents/pieces.md#piece-commands
-  item: "The piece commands and the program commands as MCP tools."
+  item: The piece commands and the program commands as MCP tools.
   ids:
   - SPC-05
   - AGT-02
   - SPC-51
 - page: docs/agents/pieces.md#piece-commands
-  item: "Seven commands list, show, check, save, copy, update and remove pieces."
+  item: Seven commands list, show, check, save, copy, update and remove pieces.
   ids:
   - SPC-05
   - AGT-02
   - SPC-51
 - page: docs/agents/pieces.md#piece-commands
-  item: "program.create and program.patch take instances, and program.read reads resources."
+  item: program.create and program.patch take instances, and program.read reads resources.
   ids:
   - SPC-05
   - AGT-02
   - SPC-51
 - page: docs/agents/pieces.md#piece-commands
-  item: "Graphics Consolidation replaces stage hooks with library pieces."
+  item: Graphics Consolidation replaces stage hooks with library pieces.
   ids:
   - SPC-14
 - page: docs/agents/pieces.md#program-status-and-events
-  item: "Program status and events gain the draw half, the pass and the pick fields."
+  item: Program status and events gain the draw half, the pass and the pick fields.
   ids:
   - SPC-14
   - SPC-05
 - page: docs/agents/pieces.md#piece-sources
-  item: "The library supplies versioned scene pieces and shared shader modules."
+  item: The library supplies versioned scene pieces and shared shader modules.
   ids:
   - REN-80
 - page: docs/development/testing.md#draw-parity
-  item: "A test compares the app's frame with the browser module's frame."
+  item: A test compares the app's frame with the browser module's frame.
   reason: test
 - page: docs/development/testing.md#programmable-graphics-acceptance
-  item: "A test through caliper-mcp builds the tower on a managed run."
+  item: A test through caliper-mcp builds the tower on a managed run.
   reason: test
-- page: docs/agents/pieces.md#foreign-blueprints
-  item: "A program, stage or piece instance of a foreign blueprint stays in the state review until its hash is in the reviewed list."
+- page: docs/agents/pieces.md#foreign-specs
+  item: A program, stage or piece instance of a foreign spec stays in the state review until its hash
+    is in the reviewed list.
   ids:
   - SPC-52
-- page: docs/agents/pieces.md#foreign-blueprints
-  item: "No command writes provenance and the app has no review card for pieces yet."
+- page: docs/agents/pieces.md#foreign-specs
+  item: No command writes provenance and the app has no review card for pieces yet.
   ids:
   - SPC-53
 - page: docs/agents/pieces.md#piece-commands
-  item: "The commands piece.check, piece.list, piece.show, piece.save, piece.copy, piece.update, piece.remove and program.read."
+  item: The commands piece.check, piece.list, piece.show, piece.save, piece.copy, piece.update, piece.remove
+    and program.read.
   ids:
   - SPC-51
 - page: docs/agents/gpu-programs.md#programs
-  item: "A program declares its WGSL source, its read-only inputs, one output and its limits."
+  item: A program declares its WGSL source, its read-only inputs, one output and its limits.
   ids:
   - SPC-14
-- page: docs/builder/blueprint-format.md#old-stage-tables
-  item: "Old stage tables require a replacement piece."
+- page: docs/builder/spec-format.md#old-stage-tables
+  item: Old stage tables require a replacement piece.
   ids:
   - SPC-14
 - page: docs/agents/gpu-programs.md#sandbox-rules
-  item: "The sandbox checks every program in the editor, the script and the viewer, in a fixed order."
+  item: The sandbox checks every program in the editor, the script and the viewer, in a fixed order.
   ids:
   - REN-76
 - page: docs/agents/gpu-programs.md#cadence
-  item: "A program runs every N steps, and the script sets N from the measured overhead."
+  item: A program runs every N steps, and the script sets N from the measured overhead.
   ids:
   - STR-54
 - page: docs/python/run-control-calls.md#programs-in-the-script
-  item: "The producer module loads on the first program and runs the programs after a step on the tensors in place."
+  item: The producer module loads on the first program and runs the programs after a step on the tensors
+    in place.
   ids:
   - STR-53
 - page: docs/python/run-control-calls.md#watch-with-an-optimizer
-  item: "caliper.watch with an optimizer makes optimizer.step the checkpoint of the run."
+  item: caliper.watch with an optimizer makes optimizer.step the checkpoint of the run.
   ids:
   - STR-55
 - page: docs/agents/managed-runs.md#tools
-  item: "The commands run.list, run.start, run.stop and run.logs, and the model runner that owns the child processes."
+  item: The commands run.list, run.start, run.stop and run.logs, and the model runner that owns the child
+    processes.
   ids:
   - RUN-14
 - page: docs/agents/managed-runs.md#fork
-  item: "run.fork starts a new run from a checkpoint with changed parameters."
+  item: run.fork starts a new run from a checkpoint with changed parameters.
   ids:
   - RUN-15
 - page: docs/agents/managed-runs.md#two-runs-in-one-panel
-  item: "The catalog source run:<id>/<view> draws the series of a managed run."
+  item: The catalog source run:<id>/<view> draws the series of a managed run.
   ids:
   - RUN-16
 - page: docs/agents/run-control-and-events.md#run-commands
-  item: "The commands run.state, run.set_param, run.action and run.pause."
+  item: The commands run.state, run.set_param, run.action and run.pause.
   ids:
   - AGT-31
 - page: docs/agents/run-control-and-events.md#events
-  item: "The command events.wait returns the events after a cursor from a ring."
+  item: The command events.wait returns the events after a cursor from a ring.
   ids:
   - AGT-32
 - page: docs/agents/run-control-and-events.md#intervention-commands
-  item: "The commands intervene.points, intervene.set, intervene.clear and intervene.list."
+  item: The commands intervene.points, intervene.set, intervene.clear and intervene.list.
   ids:
   - INT-34
 - page: docs/agents/run-control-and-events.md#toggle-control
-  item: "A toggle bound to an intervention point sets and clears the ablation of the point."
+  item: A toggle bound to an intervention point sets and clears the ablation of the point.
   ids:
   - INT-11
 - page: docs/agents/scene-and-state-tools.md#tool-kinds
-  item: "The tools of entities, cameras, state, selections, controls, the cursor and annotations."
+  item: The tools of entities, cameras, state, selections, controls, the cursor and annotations.
   ids:
   - AGT-33
-- page: docs/builder/blueprint-format.md#scene-panel
-  item: "The scene panel and the other keys that version 1 adds to a blueprint."
+- page: docs/builder/spec-format.md#scene-panel
+  item: The scene panel and the other keys that version 1 adds to a spec.
   ids:
   - SPC-11
 - page: docs/builder/controls.md#control-kinds
-  item: "The nine control kinds and their binds."
+  item: The nine control kinds and their binds.
   ids:
   - SPC-12
 - page: docs/builder/controls.md#segmented-groups
-  item: "A segmented group is a row of 2 to 16 buttons."
+  item: A segmented group is a row of 2 to 16 buttons.
   ids:
   - SPC-12
 - page: docs/builder/scene-entities.md#entity-table
-  item: "The keys of an entity and its draw kinds."
+  item: The keys of an entity and its draw kinds.
   ids:
   - SPC-42
 - page: docs/builder/operators.md#surface-operator
-  item: "The operator surface makes a height field from a tensor of rank 2."
+  item: The operator surface makes a height field from a tensor of rank 2.
   ids:
   - SPC-43
 - page: docs/builder/operators.md#path-operator
-  item: "The operator path makes a polyline through the rows of a tensor."
+  item: The operator path makes a polyline through the rows of a tensor.
   ids:
   - SPC-43
 - page: docs/builder/state-and-references.md#state-table
-  item: "The declaration of a state variable and its writers and readers."
+  item: The declaration of a state variable and its writers and readers.
   ids:
   - SPC-44
 - page: docs/builder/state-and-references.md#reference-forms
-  item: "A binding reference stands where the blueprint takes a literal."
+  item: A binding reference stands where the spec takes a literal.
   ids:
   - SPC-44
-- page: docs/builder/blueprint-format.md#layout-shares
-  item: "A split takes shares for its children and a leaf takes a minimum size."
+- page: docs/builder/spec-format.md#layout-shares
+  item: A split takes shares for its children and a leaf takes a minimum size.
   ids:
   - SPC-45
 - page: docs/builder/time-cursor.md#step-history
-  item: "The app keeps the recent steps of a source, and the cursor shows a kept step."
+  item: The app keeps the recent steps of a source, and the cursor shows a kept step.
   ids:
   - SPC-46
 - page: docs/builder/bound-text.md#format-language
-  item: "A bound text has named fields, number formats and literal units."
+  item: A bound text has named fields, number formats and literal units.
   ids:
   - SPC-47
 - page: docs/builder/annotations.md#annotation-table
-  item: "An annotation marks a value of a panel."
+  item: An annotation marks a value of a panel.
   ids:
   - SPC-48
 - page: docs/builder/annotations.md#label-placement
-  item: "One placement function places the labels of annotations and scene items."
+  item: One placement function places the labels of annotations and scene items.
   ids:
   - SPC-48
 - page: docs/builder/scene-entities.md#camera-and-saved-views
-  item: "A scene panel keeps up to 16 saved camera views."
+  item: A scene panel keeps up to 16 saved camera views.
   ids:
   - SPC-49
 - page: docs/development/testing.md#programmable-graphics-acceptance
-  item: "The acceptance test of programmable graphics."
+  item: The acceptance test of programmable graphics.
   ids:
   - REN-77
 - page: docs/roadmap/milestones.md#graphics-consolidation
-  item: "Library scene pieces, their comparison tests, and the removal of the built-in draw route."
+  item: Library scene pieces, their comparison tests, and the removal of the built-in draw route.
   ids:
   - REN-84
   - REN-85
   - REN-86
   - REN-87
   - REN-88
-
 - page: docs/agents/pieces.md#piece-sources
-  item: The library holds pieces for scene shapes, image kinds, the surface and path operators, and camera frustums.
+  item: The library holds pieces for scene shapes, image kinds, the surface and path operators, and camera
+    frustums.
   ids:
   - REN-80
   - REN-84
@@ -1509,27 +1471,22 @@ entries:
   - REN-86
   - REN-87
   - REN-89
-
 - page: docs/agents/pieces.md#resources
   item: Pieces accept narrow element types and typed textures with a size for each version.
   ids:
   - REN-90
-
 - page: docs/agents/pieces.md#draw-half
   item: A draw pass supports indexed draws and optional inputs.
   ids:
   - REN-91
-
 - page: docs/reference/wire-protocol-3-2.md#resource-parts
   item: A resource version travels in parts and becomes available after complete assembly.
   ids:
   - STR-56
-
 - page: docs/reference/wire-protocol-3-2.md#piece-form
   item: A scene batch travels as a piece instance and its typed resources.
   ids:
   - STR-57
-
 - page: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
   item: ABI epoch 3 removes the geometry and export services and their demo instruments.
   ids:
@@ -1544,8 +1501,164 @@ entries:
   - REN-72
   - REN-74
   - REN-75
-
 - page: docs/agents/http-api.md
   item: The browser dashboard displays scene programs, named series, control states, and the full layout.
   ids:
   - EMB-30
+- page: docs/instruments/first-instrument.md
+  item: 'The mental model: the host is a running program and an instrument is one shared library it loads.'
+  ids:
+  - COR-01
+- page: docs/instruments/first-instrument.md#library-sources
+  item: Where every library comes from.
+  ids:
+  - COR-04
+- page: docs/instruments/first-instrument.md#manifest
+  item: The anatomy of an instrument.
+  ids:
+  - COR-05
+  - COR-51
+- page: docs/instruments/first-instrument.md#development-loop
+  item: The edit, build and run loop with caliper build and caliper dev.
+  ids:
+  - COR-09
+  - COR-10
+- page: docs/instruments/first-instrument.md#landing-screen
+  item: The landing screen has Projects, Instruments, Inspector and Activity panes, a command bar and
+    function keys.
+  ids:
+  - COR-43
+- page: docs/instruments/first-instrument.md#training-script-attachment
+  item: Attaching to a training script from the landing screen with F4.
+  ids:
+  - STR-04
+  - STR-43
+- page: docs/instruments/first-instrument.md#jobs-and-window-layout
+  item: Jobs and window layout.
+  ids:
+  - COR-46
+- page: docs/development/testing.md#test-runs
+  item: Running the tests.
+  ids:
+  - PLT-03
+- page: docs/development/platform-and-memory.md#windows-hardware-verification
+  item: A procedure to verify a Windows build on real hardware.
+  ids:
+  - PLT-05
+- page: docs/development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability
+  item: How Vulkan and CUDA are paired on Windows, with the direct image, buffer and CPU staging paths.
+  ids:
+  - PLT-02
+  - REN-02
+- page: docs/development/setup-and-build.md
+  item: Submodule setup, toolchains, CMake presets, Python wheel and WebAssembly builds, and reference
+    generators.
+  ids:
+  - PLT-01
+  - PLT-02
+  - PLT-03
+- page: docs/development/system-architecture.md
+  item: Execution surfaces across the desktop host, embed library, headless builder, Python producer,
+    and browser viewer.
+  ids:
+  - COR-01
+  - SPC-06
+  - RUN-14
+  - STR-53
+  - EMB-04
+  - EMB-07
+- page: docs/development/module-map.md
+  item: Repository module map across C++ host and builder libraries, Python packages, and TypeScript/WebAssembly
+    bundles.
+  ids:
+  - COR-01
+  - SPC-07
+  - EMB-04
+- page: docs/development/data-flow-and-threads.md
+  item: Frame-thread discipline, live view and piece pipelines, command queue and approvals, and ACP/MCP/sidecar
+    IPC.
+  ids:
+  - SPC-05
+  - SPC-06
+  - SPC-29
+  - AGT-02
+  - AGT-03
+  - AGT-05
+  - AGT-06
+  - AGT-13
+  - AGT-15
+  - AGT-17
+  - AGT-18
+- page: docs/development/graphics-and-pieces.md#graphics-layer
+  item: The caliper_gfx abstraction layer, backends, integer-key colormaps, Naga WGSL shader generator,
+    scene core, and 15 library pieces.
+  ids:
+  - REN-09
+  - REN-10
+  - REN-11
+  - REN-12
+  - REN-13
+  - REN-14
+  - REN-15
+  - REN-32
+  - REN-76
+  - REN-77
+  - REN-78
+  - REN-79
+  - REN-80
+- page: docs/development/extension-guides.md
+  item: Step-by-step extension guides for ABI services, pieces, commands, controls, panel primitives,
+    loaders, and the TransformerLens interpretability layer.
+  ids:
+  - COR-03
+  - SPC-01
+  - SPC-02
+  - SPC-03
+  - SPC-04
+  - SPC-05
+  - SPC-12
+  - SPC-50
+  - INT-35
+  - INT-36
+  - INT-37
+  - INT-38
+  - INT-39
+  - INT-40
+  - INT-41
+  - INT-42
+- page: docs/development/code-conventions.md
+  item: Domain vocabulary, module layering, boundary checks, refusal codes, generated files, and documentation
+    rules.
+  reason: context
+- page: docs/development/platform-and-memory.md#live-shared-memory-session-layout
+  item: Shared-memory protocol v2 segment layout, lock-free slot claims, and measured streaming and interop
+    costs.
+  ids:
+  - STR-04
+  - REN-08
+- page: docs/reference/mcp-commands.md
+  item: Generated reference of all 97 command-layer entries and 95 MCP tools from command_table.json.
+  ids:
+  - SPC-05
+  - AGT-02
+- page: docs/reference/piece-format.md
+  item: Generated reference of piece.toml fields, refusal codes, and spec program keys.
+  ids:
+  - SPC-50
+  - REN-76
+- page: docs/python/interpretability.md#model-probes
+  item: Python API reference for model probes, SAELens and circuit-tracer dictionaries, feature example
+    indexes, attribution graphs, feature steering, and activation patching.
+  ids:
+  - INT-35
+  - INT-36
+  - INT-37
+  - INT-38
+  - INT-39
+  - INT-40
+  - INT-41
+- page: docs/agents/interpretation.md#inference-runs
+  item: Hosted inference runs, prompt controls, circuit trace validation, and activation patching sweeps
+    over MCP.
+  ids:
+  - INT-42

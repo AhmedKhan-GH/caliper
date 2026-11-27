@@ -11,7 +11,6 @@ features:
     summary: The web viewer shows live views from a Caliper stream in a browser, as the viewer page that caliper.serve() serves and as the notebook widget.
     depends_on: [EMB-05, STR-05]
     docs: docs/web/browser-elements.md#viewer-page-and-widgets
-    design: design/streaming-and-embedding.md#the-web-viewer
     issue: null
 
   - id: EMB-02
@@ -21,7 +20,6 @@ features:
     summary: Points draw in the browser through the WebGPU renderer, as instanced quads with the native colour rule and depth test, because WebGPU draws a point one pixel wide.
     depends_on: [EMB-04]
     docs: docs/instruments/rendering.md#webgpu-backend
-    design: design/streaming-and-embedding.md#the-web-viewer
     issue: null
 
   - id: EMB-03
@@ -40,7 +38,6 @@ features:
     summary: Caliper's own view layer, compiled to WebAssembly and drawn through WebGPU, draws every live view kind in the browser behind the caliper-view element.
     depends_on: [EMB-05]
     docs: docs/python/network-streaming.md#calls-and-transports
-    design: design/streaming-and-embedding.md#the-web-viewer
     issue: null
 
   - id: EMB-05
@@ -58,8 +55,7 @@ features:
     scope: core
     summary: A saved blueprint-based instrument opens in a browser tab at the page that Caliper API serves at /v0/blueprint, drawn with the blueprint page's layout and look from the app's panel data.
     depends_on: [AGT-01, SPC-08]
-    docs: docs/agents/http-api.md#get-v0blueprint
-    design: design/streaming-and-embedding.md#blueprint-based-instruments
+    docs: docs/agents/http-api.md#get-v0spec
     issue: null
 
   - id: EMB-07
@@ -69,7 +65,6 @@ features:
     summary: Caliper Embed 1.4.0 is the framework core behind a small C ABI, installed as one shared library with headers and a CMake package, with a version call and typed live views.
     depends_on: [COR-01]
     docs: docs/web/embedding-api.md#versions
-    design: design/streaming-and-embedding.md#the-embedding-package
     issue: null
 
   - id: EMB-08
@@ -88,7 +83,6 @@ features:
     scope: peripheral
     summary: ImPlot3D, which C++ instruments use for 3-D plots, is part of the browser module so that its views draw in a browser.
     depends_on: [EMB-02]
-    design: design/streaming-and-embedding.md#the-web-viewer
     issue: null
 
   - id: EMB-10
@@ -97,7 +91,6 @@ features:
     scope: core
     summary: The whole Caliper interface runs in a browser, with the landing screen, docking and the panes, using the browser's file system, DuckDB's WebAssembly build and cross-origin isolation.
     depends_on: [EMB-04]
-    design: design/streaming-and-embedding.md#the-web-viewer
     issue: null
 
   - id: EMB-11
@@ -106,7 +99,6 @@ features:
     scope: supporting
     summary: Instruments run in a browser by splitting each into a native computation and a WebAssembly interface that draws from the data stream.
     depends_on: [EMB-10, SPC-21]
-    design: design/streaming-and-embedding.md#instruments-in-the-browser
     issue: null
 
   - id: EMB-12
@@ -115,7 +107,6 @@ features:
     scope: supporting
     summary: One embedded core hosts several canvases, where it now refuses a second canvas after the first.
     depends_on: [EMB-07]
-    design: design/streaming-and-embedding.md#the-embedding-package
     issue: null
 
   - id: EMB-13
@@ -132,7 +123,6 @@ features:
     scope: peripheral
     summary: Rust bindings let a Rust program embed Caliper through the embed ABI.
     depends_on: [EMB-07]
-    design: design/streaming-and-embedding.md#the-order-of-surfaces
     issue: null
 
   - id: EMB-15
@@ -141,7 +131,6 @@ features:
     scope: peripheral
     summary: Swift bindings let a Swift program embed Caliper through the embed ABI.
     depends_on: [EMB-07]
-    design: design/streaming-and-embedding.md#the-order-of-surfaces
     issue: null
 
   - id: EMB-16

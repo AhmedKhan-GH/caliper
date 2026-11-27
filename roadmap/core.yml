@@ -118,7 +118,6 @@ features:
     scope: peripheral
     summary: This work moves the inspector instrument's general pieces into core services, each in its own commit with tests, while the inspector's own panes stay in the instrument.
     depends_on: [INT-05, INT-20]
-    design: design/roadmap.md#phase-1-one-core-with-versioned-instruments
     issue: null
 
   - id: COR-15
@@ -127,7 +126,6 @@ features:
     scope: supporting
     summary: The acceptance test checks that the inspector and two existing scopes each build from their own repository against the installed SDK, load into a released Caliper, and that two versions of one instrument resolve correctly.
     depends_on: [COR-04, COR-06, COR-14]
-    design: design/roadmap.md#phase-1-one-core-with-versioned-instruments
     issue: null
 
   - id: COR-16
@@ -163,7 +161,6 @@ features:
     scope: supporting
     summary: A .caliperapp bundle is a folder that holds an instrument with per-platform binaries, with manifest keys for platforms, authors, licence and runtimes.
     depends_on: [COR-05]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: COR-20
@@ -181,7 +178,6 @@ features:
     scope: supporting
     summary: SDK conformance would add a conformance checker and a set of reference instruments built against each SDK release.
     depends_on: [COR-16]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: COR-22
@@ -190,7 +186,6 @@ features:
     scope: supporting
     summary: Instruments in separate processes would run each instrument in a process of its own, apart from the host, instead of as a library loaded into it.
     depends_on: [COR-06]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: COR-23
@@ -366,7 +361,7 @@ features:
     scope: supporting
     summary: The landing screen has a command bar, the Projects, Instruments, Inspector and Activity panes and a status bar, and it lists, launches and restarts instruments and attaches to live sessions.
     depends_on: [COR-01]
-    docs: docs/development/development-basics.md#landing-screen
+    docs: docs/instruments/first-instrument.md#landing-screen
     issue: null
 
   - id: COR-44

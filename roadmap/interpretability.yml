@@ -65,7 +65,6 @@ features:
     summary: Intervention points declared on a PyTorch model in Caliper LIB let the viewer ablate, scale, steer and patch at step boundaries, with each intervention recorded with the run and compared with the original.
     depends_on: [INT-20, INT-32, RUN-05]
     sprint: 6
-    design: design/roadmap.md#streaming-and-embedding
     issue: null
 
   - id: INT-11
@@ -74,7 +73,6 @@ features:
     scope: core
     summary: Ablate sets the output of a module, or the slice of one attention head, to zero at a step boundary while the run trains, from a command or from a toggle control bound to an intervention point.
     depends_on: [INT-34]
-    design: design/roadmap.md#streaming-and-embedding
     docs: docs/agents/run-control-and-events.md#toggle-control
     issue: null
 
@@ -94,7 +92,6 @@ features:
     summary: Steer adds a chosen direction to the residual stream at selected layers and positions during a run.
     depends_on: [INT-10]
     sprint: 6
-    design: design/roadmap.md#streaming-and-embedding
     issue: null
 
   - id: INT-14

@@ -10,7 +10,7 @@ the original instrument and one existing scope onto the new host or SDK version.
 Phase 2 starts by settling one more rule, which every promoted piece follows:
 each instrument splits into a computation that runs natively and an interface that
 compiles to WebAssembly, and interface code may use only services that have a
-wire form ([Instruments in the browser](streaming-and-embedding.md#instruments-in-the-browser)).
+wire form (`roadmap/embedding.yml`).
 A piece that draws belongs to the interface, and a piece that computes stays
 native. Instruments built before the rule stay native-only until they are ported.
 

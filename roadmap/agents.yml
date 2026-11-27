@@ -20,7 +20,6 @@ features:
     summary: caliper-mcp is a stdio Model Context Protocol server that gives an outside agent one tool per command of the command layer, with read-only resources, and carries each call out through Caliper API.
     depends_on: [AGT-01]
     docs: docs/agents/mcp-server.md
-    design: design/mcp-server.md
     issue: null
 
   - id: AGT-03
@@ -30,7 +29,6 @@ features:
     summary: The side chat is a pane where the person's own agent works over the Agent Client Protocol, with caliper-mcp handed to it, so it can read and edit the open blueprint with each change reviewed.
     depends_on: [AGT-02]
     docs: docs/agents/side-chat.md
-    design: design/acp-integration.md
     issue: null
 
   - id: AGT-04
@@ -40,7 +38,6 @@ features:
     summary: An agent whose model runs on the same machine can be marked as a local model in the side chat, which then warns when the model and a training run share the GPU.
     depends_on: [AGT-03, AGT-05]
     docs: docs/agents/side-chat.md#local-models
-    design: design/acp-integration.md#local-models-in-the-side-chat
     issue: null
 
   - id: AGT-05
@@ -50,7 +47,6 @@ features:
     summary: caliper-agent in its widget role works on one panel, selection, dropped file or property, using the person's own provider key or a local model, and its changes wait in a preview for the person to accept.
     depends_on: [AGT-01]
     docs: docs/agents/widget-agent.md
-    design: design/widget-agent.md
     issue: null
 
   - id: AGT-06
@@ -60,7 +56,6 @@ features:
     summary: The side chat's agent and caliper-mcp's clients each run in a saved mode, Ask, Accept edits, Read only or Allow all, that decides which commands wait for the person's approval.
     depends_on: [AGT-03]
     docs: docs/agents/side-chat.md#modes
-    design: design/acp-integration.md#approvals-and-diffs-for-every-agent
     issue: null
 
   - id: AGT-07
@@ -96,7 +91,7 @@ features:
     summary: caliper-agent and caliper-mcp ship inside the app with a standalone Python runtime built from the lockfile, signed and notarized with the app, which prefers that runtime.
     depends_on: [AGT-02, AGT-05, PLT-04]
     sprint: 5
-    design: design/byok-agent.md#what-is-built-and-what-waits
+    design: design/widget-agent.md#bundled-python-runtime
     issue: null
 
   - id: AGT-11
@@ -257,6 +252,7 @@ features:
     scope: supporting
     summary: A widget agent's edit of a source is drawn in the panels that read it before the person accepts it.
     depends_on: [AGT-05]
+    design: design/widget-agent.md#open-items
     issue: null
 
   - id: AGT-30

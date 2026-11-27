@@ -140,7 +140,6 @@ features:
     scope: core
     summary: WebTransport becomes a second transport for the stream beside the WebSocket.
     depends_on: [STR-05]
-    design: design/streaming-and-embedding.md#data-streaming
     issue: null
 
   - id: STR-17
@@ -149,7 +148,6 @@ features:
     scope: supporting
     summary: This step is a dedicated review of the stream's security, which must finish before any session leaves the local machine.
     depends_on: [STR-05]
-    design: design/streaming-and-embedding.md#security
     issue: null
 
   - id: STR-18
