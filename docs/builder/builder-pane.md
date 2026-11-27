@@ -25,9 +25,9 @@ Build mode keeps the page bar, the status bar, the jobs tray and the approval ca
 | Region | Place | Size |
 |---|---|---|
 | Sources | Left column, upper part | Above Primitives |
-| Primitives | Left column, lower part | Its seven rows |
-| Canvas | Centre | The rest, always the largest region |
-| Blueprint text | Under the canvas, while ⌘T Text is on | 30 % of the centre's height, at least 9 lines |
+| Primitives | Left column, lower part | Its eight primitive rows (`scene` included) |
+| Canvas | Center | The rest, always the largest region |
+| Spec text | Under the canvas, while ⌘T Text is on | 30 % of the center height, at least 9 lines |
 | Properties | Right column, upper part | The whole column, or 45 % of it above the side chat |
 | Side chat | Right column, lower part, while ⌘L Chat is on | 55 % of the column |
 
@@ -37,7 +37,7 @@ The page bar holds, after Home and the blueprint's title, ⌘B Build and Lock La
 
 ## Sources
 
-Sources lists the open blueprint's own sources under Blueprint. Then it lists the workspace's catalog, grouped as Tables, Tensors, Live, Feeds and Metrics. Each row has the source's name and, in mono, its shape, such as `4,000 × 3` for a table or `f32 4×8×48×48` for a tensor. A blueprint source's shape is the one after its transforms. The triangle at the left of a table shows its columns and their types. The filter line narrows the list by name, id or column.
+Sources lists the open spec's own sources under Spec. Then it lists the workspace's catalog, grouped as Tables, Tensors, Live, Feeds, Pieces, and Metrics. Each row has the source's name and, in mono, its shape, such as `4,000 × 3` for a table or `f32 4×8×48×48` for a tensor. A spec source's shape is the one after its transforms. The triangle at the left of a table shows its columns and their types. The filter line narrows the list by name, id or column.
 
 Metrics are grouped by run, newest first. Each run is one line with its name, its number of metrics and its id. A click opens the run to its metrics, each named by its tag. Sources lists the newest five runs, and Show all lists every run. The filter searches every run by name, experiment or metric tag, and opens the runs it finds.
 
@@ -56,7 +56,7 @@ Files that an import refused are listed under Refused, with the file's name and 
 
 ## Primitives
 
-The primitives are Series, Heatmap, Points, Histogram, Table, Image and Text. A click adds a panel of that primitive, bound to the selected source. A series takes a table's first column as x and its other numeric columns as lines. A primitive that the selection does not fit is faint, with the reason in its tooltip, and a click on it changes nothing. For a tensor with too many dimensions, such as a four-dimensional tensor for a heatmap, the reason says to slice or reduce it under Transforms in Properties. Every primitive needs a fitting selection, except Text, which starts with the text "Text". A drag of a primitive onto the canvas places the new panel where you drop it.
+The eight spec primitives are Series, Heatmap, Points, Histogram, Table, Image, Text, and Scene. A click adds a panel of that primitive, bound to the selected source. A series takes a table's first column as x and its other numeric columns as lines. A primitive that the selection does not fit is faint, with the reason in its tooltip, and a click on it changes nothing. For a tensor with too many dimensions, such as a four-dimensional tensor for a heatmap, the reason says to slice or reduce it under Transforms in Properties. Every primitive needs a fitting selection, except Text, which starts with the text "Text", and Scene, which binds a live scene or hosts GPU pieces from the Pieces group ([Pieces](../agents/pieces.md#builder-pane)). A drag of a primitive onto the canvas places the new panel where you drop it.
 
 ## Canvas
 
@@ -65,7 +65,7 @@ The canvas draws the blueprint as the page does outside build mode. While the bl
 | Gesture | What it does |
 |---|---|
 | A click in a panel | Focuses it with a bronze frame and shows its properties in Properties. ⌘K then opens the inline prompt in that panel. |
-| Dragging a panel's title strip | Moves the panel. A drop on another panel's edge puts it beside, above or below that panel. A drop on its centre puts the two in tabs. A drop on the band along the canvas's border puts it at that edge of the whole layout. |
+| Dragging a panel's title strip | Moves the panel. A drop on another panel's edge puts it beside, above or below that panel. A drop on its center puts the two in tabs. A drop on the band along the canvas's border puts it at that edge of the whole layout. |
 | Dragging the rule between two panels | Changes their split's share, in hundredths, shown beside the pointer. A split of more than two panels shares its space equally and does not move. |
 | ⌫ | Removes the focused panel. |
 
@@ -73,7 +73,7 @@ You can remove a panel in build mode and on the dashboard page in three ways: th
 
 A panel with `closable = false` hides its × button, hides Remove panel and ignores ⌫ and Delete. Click Lock Layout in the page bar, or toggle Lock layout in Properties, to lock the whole instrument. While the layout stays locked, every panel hides its close controls and title strips do not drag. Dividers do not move, and layout commands fail with `layout.locked`. Click Lock Layout again to unlock the instrument.
 
-During a drag, the rectangle where the item would land has a bronze outline. A drop that does not fit has a grey outline with the reason in a tooltip, and nothing changes on release. A source held over a panel shows the panel's slots as rows, and the slots it fits are in parchment.
+During a drag, the rectangle where the item would land has a bronze outline. A drop that does not fit has a gray outline with the reason in a tooltip, and nothing changes on release. A source held over a panel shows the panel's slots as rows, and the slots it fits are in parchment.
 
 ## Properties
 
@@ -83,7 +83,7 @@ With a panel focused, Properties shows:
 - **Bindings:** one row for each slot of the primitive, with required slots marked by an asterisk. A series has one row per line and one more to add a line. A click opens the choice of the blueprint's sources and their columns. The ones that do not fit are faint, with the reason in their tooltip. × removes a binding, except from a required slot.
 - **Options:** exactly the options of the primitive. These are labels, ranges, the log flags, the colormap as four swatches, bins, a table's columns as one flag each, and a text panel's text. A range is empty until set, and the data's extent shows dimmed as a placeholder.
 
-With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalise add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the widget agent's prompt for that property ([Widget agent](../agents/widget-agent.md)).
+With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the spec does not read yet is added by its first transform or by the first panel made from it. For a source of the open spec, ⌘K beside what it reads and beside its transforms opens the widget agent's prompt for that property ([Widget agent](../agents/widget-agent.md)).
 
 A slice's or a reduce's axis is a choice of every axis of the step's input, each with its index range, such as `axis 1 · 0–3` for an axis of 4. Where the source carries names, the axis also has its name, as in `axis 0 layer · 0–3`. A tensor from a safetensors file has no names. While the shape is not known, as for a live view before its first snapshot, the axis is a number. A slice takes one axis. A reduce takes a list of axes, and a click on an axis adds it or takes it out. The last axis stays, because a reduce over no axis is not a reduce.
 

@@ -4,7 +4,7 @@ Caliper is a desktop application that draws live graphics from tensors that stay
 
 ## Components
 
-The host draws and the instruments supply content. An instrument written in C++ adds ImGui user interface and compute, and it talks to the host through a frozen C ABI and named service tables. An instrument written as a blueprint declares panels, scenes, controls and queries in TOML, and the host draws it directly. [Development Basics](development/development-basics.md) explains the host, instruments and the build, and [Instrument Contract](instruments/instrument-contract.md) is the C ABI contract.
+The host draws and the instruments supply content. An instrument written in C++ adds ImGui user interface and compute, and it talks to the host through a frozen C ABI and named service tables. An instrument written as a spec declares panels, scenes, controls and queries in TOML, and the host draws it directly. [First Instrument](instruments/first-instrument.md) explains the host, the instrument, and the build loop, [Development](development/index.md) covers core contributor workflows, and [Instrument Contract](instruments/instrument-contract.md) is the C ABI contract.
 
 Caliper LIB is the Python package `caliper`. A training script calls `show()` and its sibling calls, and the tensors become live views. The views appear in the Caliper app, in the `caliper-viewer` program, in a notebook widget or in a browser tab. A hub, started with `caliper serve`, holds the sessions of several scripts at one address.
 
@@ -21,7 +21,7 @@ flowchart LR
 
 ## Backends
 
-On the Metal and Vulkan paths, tensors reach the screen without a trip through the CPU. On macOS the default is Metal with MPS, and Metal processes accepted MPS buffers without host staging. On Windows the default is Vulkan with CUDA, and a CUDA kernel writes a tensor update straight into the Vulkan image. There is no fallback renderer yet: where neither Metal nor Vulkan starts, Caliper refuses with a message that says why ([No Fallback Renderer](instruments/rendering.md#no-fallback-renderer)).
+On the Metal and Vulkan paths, tensors reach the screen without a trip through the CPU. On macOS the default is Metal with MPS, and Metal processes accepted MPS buffers without host staging. On Windows the default is Vulkan with CUDA, and a CUDA kernel writes a tensor update straight into the Vulkan image. There is no fallback renderer: where neither Metal nor Vulkan starts, Caliper refuses with a message that says why ([No Fallback Renderer](instruments/rendering.md#no-fallback-renderer)).
 
 The host reports the path that drew each image and claims zero-copy only when that path ran. [Rendering](instruments/rendering.md) explains how the host chooses a backend.
 

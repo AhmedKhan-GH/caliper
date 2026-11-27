@@ -9,16 +9,19 @@ This page specifies what is built of wire protocol 3.2. Producers, the hub and v
 
 | Piece | Built |
 |---|---|
-| Capability | `scenes`, and `scene_pieces` for the piece form of points and color images |
+| Capability | `scenes`, `scene_pieces`, `programs`, `interventions`, `resources`, `text_params`, and `interpretation` |
 | Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera` |
-| Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (colour, depth, segmentation and encoded) and `camera`; SCENE_TRANSFORMS; SCENE_CLEAR; SCENE_CLASSES; the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
+| Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (color, depth, segmentation and encoded) and `camera`. Also SCENE_TRANSFORMS, SCENE_CLEAR, SCENE_CLASSES, the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
 | Dtype | `u16` (6) |
 | Data view | The default scene data view, resolved |
-| Codecs | `python/caliper/_wire.py`, `src/host/net/wire.h` and `web/src/protocol/codec.ts`, with the golden frames of `tests/fixtures/wire_v3/v3_2`: every message, key and section of the draft, the assembly of split updates in each, and their division in Python |
+| Codecs | Python `python/caliper/_wire.py` (`_wire_frame.py`, `_wire_messages.py`, `_wire_dataview.py`, `_wire_controls.py`, `_wire_scenes.py`, `_wire_programs.py`, `_wire_recordings.py`), C++ `src/host/net/wire.h` and `src/host/net/wire.cpp` (`wire_controls.cpp`, `wire_scene.cpp`, `wire_programs.cpp`, `wire_timelines.cpp`), and TypeScript `web/src/protocol/codec.ts` (`frame.ts`, `messages.ts`, `controls.ts`, `param-text.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`), verified against `tests/fixtures/wire_v3/v3_2` |
 | Producer | `caliper.scene` in Caliper LIB on `caliper.serve()`, the Python and the native sender ([Caliper LIB](../python/scene-calls.md)) |
 | Hub | Forwards the scene messages to the viewers that announced `scenes` and keeps a scene's state for a late viewer ([Hub Forwarding](#hub-forwarding)) |
 | GPU programs | The capabilities `programs` and `interventions`, PROGRAM and PROGRAM_STATE, the CONTROL op `intervene` and the CONTROLS key `interventions` in the three codecs; Caliper LIB on both senders, the hub and the Caliper app send and forward them ([GPU Programs and Interventions](#gpu-programs-and-interventions)) |
 | Programmable graphics | The capability `resources`, RESOURCE and the instance form of PROGRAM in the three codecs; the hub forwards them and keeps them for a late viewer, and the Caliper app announces `resources`, sends instances and keeps the versions of each resource ([Programmable Graphics](#programmable-graphics)) |
+| Text parameters | The capability `text_params` and parameter type `text` up to `CALIPER_NET_PARAM_TEXT_MAX` (4,096 UTF-8 bytes without NUL) across all three codecs (`web/src/protocol/param-text.ts`, `src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`) |
+| Interpretation RPC | The capability `interpretation`, `CONTROL` op `interpret`, and `CONTROL_REPLY` with `queued` and deferred `ok` (`result` up to 262,144 bytes) or `error` across all three codecs, `RunConnection`, `Hub`, and `InterpretationService` |
+| Colormaps | All 16 live wire colormaps (`0` to `15`), generated from `scripts/shared_colors.json` |
 | Viewers | The Caliper app, `caliper-viewer` and the WebAssembly views announce `scenes` and draw every part with one scene view, all but encoded images, and apply SCENE_TRANSFORMS and SCENE_CLASSES; the TypeScript client announces it so that the `<caliper-view>` element and the viewer page hand a scene to the WebAssembly views |
 
 Both senders of `caliper.serve()`, the native sender and the Python sender, and the Caliper app build timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)): to a peer that announces `timelines`, the sender declares the timelines `step` and `time` and stamps each SNAPSHOT with the step of the run at the view call that took it, and the app announces `timelines` and keeps the step of the newest snapshot of each live view. Not built beyond the codecs: timelines in the other senders (they declare none and send no stamp, and a receiver reads one and keeps it), timelines of series, text logs and bar charts in Caliper LIB and the viewers, split updates in the senders and viewers, and recordings in a server. Not built at all: scene data views other than the default, and scene events. [Versioning](#versioning) says what a receiver does when one of them arrives, and what a viewer does with a part it does not draw yet.
@@ -544,6 +547,23 @@ A producer keeps at most one unsent RESOURCE for each resource of each program a
 | `CALIPER_NET_PIECE_VERSION_MAX` | 1,000,000 | The largest version of a piece |
 | `CALIPER_NET_PIECE_COMMON_MAX` | 589,824 | Bytes of the section `common`: eight lib modules and `common.wgsl` of 64 KiB each |
 | `CALIPER_NET_PIECE_SEGMENTS_MAX` | 16 | Items of `segments` |
+
+## Text Parameters and Interpretation
+
+Two capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without adding new message type IDs (`include/caliper/live_net.h`):
+
+- **`text_params` (`CALIPER_NET_CAP_TEXT_PARAMS`):** Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`). Free-text parameter values hold valid UTF-8 without NUL characters and at most `CALIPER_NET_PARAM_TEXT_MAX` (4,096) bytes. Codecs enforce the same rules on both outbound and inbound `set` frames (`src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`, and `web/src/protocol/param-text.ts`).
+- **`interpretation` (`CALIPER_NET_CAP_INTERPRETATION`):** Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`). Both peers must announce `interpretation`. Requests carry `interpretation = {"version": 1, "method": ..., "params": ...}`. The producer queues work for a step boundary, replies `queued` at once, and later sends one deferred `CONTROL_REPLY` with the original `request_id` and status `ok` (with a structured `result` object) or `error`.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `CALIPER_NET_PARAM_TEXT_MAX` | 4,096 | UTF-8 bytes of a free-text parameter value |
+| `CALIPER_NET_INTERPRET_MAX_BYTES` | 262,144 | Serialized JSON byte limit for an `interpretation` request or `result` object |
+| `CALIPER_NET_INTERPRET_STRING_MAX` | 4,096 | UTF-8 bytes of any string inside an `interpretation` payload |
+
+## Wire Colormaps
+
+Wire v3 supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)): `viridis` (0), `magma` (1), `rdbu` (2), `greys` (3), `cividis` (4), `inferno` (5), `plasma` (6), `turbo` (7), `twilight` (8), `coolwarm` (9), `batlow` (10), `vik` (11), `roma` (12), `oslo` (13), `lajolla` (14), and `berlin` (15).
 
 ## Golden Frames
 
