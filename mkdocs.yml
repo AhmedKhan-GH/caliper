@@ -14,8 +14,6 @@ theme:
     accent: custom
   features:
     - navigation.indexes
-    - navigation.tracking
-    - toc.follow
     - content.code.copy
     - search.suggest
 extra:
