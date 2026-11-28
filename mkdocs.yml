@@ -13,8 +13,6 @@ theme:
     primary: custom
     accent: custom
   features:
-    - navigation.tabs
-    - navigation.sections
     - navigation.indexes
     - navigation.tracking
     - toc.follow
