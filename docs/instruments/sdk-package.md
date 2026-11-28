@@ -38,7 +38,7 @@ caliper_add_instrument(my_instrument
     MANIFEST my_instrument.caliper.toml)
 ```
 
-Configure the instrument with the prefix on `CMAKE_PREFIX_PATH`:
+Configure the instrument with the prefix on `CMAKE_PREFIX_PATH` ([Hello World](hello-world.md#build)):
 
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH=<sdk prefix>
@@ -128,7 +128,7 @@ With `TORCH`, `caliper_add_instrument()` does these steps:
 - It links libtorch. On macOS it also sets the build rpath to the `lib` folder of libtorch and links `libobjc`, which the torch adapter needs.
 - It copies no libtorch DLL on Windows, because the host executable carries them and an instrument never brings a second copy.
 
-A process holds one libtorch, so an instrument links the version of the host or none (see [Embedding](../introduction/architecture.md#embedding)).
+A process holds one libtorch, so an instrument links the version of the host or none (see [Embedding](../introduction/architecture.md#embedding)). See [MNIST Example](mnist-example.md#manifest-and-build) for a complete standalone build with `TORCH`.
 
 ## UI-Stack Hash
 

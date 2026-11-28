@@ -13,7 +13,7 @@ Breakpoints in the instrument bind only after you open the instrument, because t
 
 ## Debugger Attachment
 
-Build both the host and your instrument with debug info. The host builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [First Instrument](first-instrument.md#build). Start the host with `caliper dev` and the instrument's build folder, so that it loads your debug build first.
+Build both the host and your instrument with debug info. The host builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start the host with `caliper dev` and the instrument's build folder to load your debug build first.
 
 Attach to the running process and do not launch the host under the debugger. Then you skip the host's boot.
 
@@ -110,7 +110,7 @@ Use the fixture host (`caliper::sdk_testing`, `<caliper/fixture_host.h>`) to uni
 Follow five core rules in every external C++ instrument:
 
 - **No raw graphics calls:** Never call OpenGL, Metal, or Vulkan directly from an instrument ([Architecture](../introduction/architecture.md#design-decisions)). Draw through ImGui, ImPlot, and ImPlot3D, and upload tensors through `tensor_bridge.v1` so the instrument runs identically on every backend.
-- **Frame thread vs worker thread:** Call `tensor_bridge.v1` and `data.v1` only on the frame thread. Run LibTorch operations only on worker threads.
+- **Frame thread vs worker thread:** Call `tensor_bridge.v1` only on the frame thread. Run LibTorch operations and `data.v1` queries only on worker threads ([MNIST Example](mnist-example.md#background-training)).
 - **Cancel within 100 ms:** Honor cancellation within 100 ms in every job loop by checking cancel status once per batch and once per download chunk.
 - **Exception boundary:** Do not catch exceptions across the ABI boundary. The C++ sugar exception walls already stop throws before they reach the host. Handle errors normally inside your instrument code.
 - **Visible optional service degradation:** Degrade visibly when an optional service is absent. Show a disabled panel such as `metrics: absent (ok)` instead of silent failure.

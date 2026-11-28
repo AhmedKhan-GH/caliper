@@ -6,7 +6,7 @@ Caliper renders GPU-resident tensors without CPU staging on Apple Silicon Metal 
 
 Apple Silicon shares one unified memory pool between CPU and GPU. A PyTorch MPS tensor already resides in an `MTLBuffer`, thus `src/host/renderer/metal_renderer.mm` reads that buffer in place without a copy. The adapter checks that the tensor is contiguous with `storage_offset() == 0`. It then casts the storage pointer to `id<MTLBuffer>` for a colormap compute pass (f32) or a blit (u8).
 
-The Metal backend submits tensor updates and frame draws onto one `MTLCommandQueue`. Because Metal starts command buffers on one queue in commit order, draw passes always sample finished texels. Released resources stay alive until completion, and rapid re-updates serialize without per-texture sync objects. An `MTLSharedEvent` enters only when a stream-ordered producer passes a second queue in `CaliperTensor.stream`. See [Rendering](../applets/rendering.md#metal-queue-commit-ordering) and [Zero-Copy Tensors](../python/zero-copy-tensors.md#sync-ladder) for the full handoff contract.
+The Metal backend submits tensor updates and frame draws onto one `MTLCommandQueue`. Because Metal starts command buffers on one queue in commit order, draw passes always sample finished texels. Released resources stay alive until completion, and rapid re-updates serialize without per-texture sync objects. An `MTLSharedEvent` enters only when a stream-ordered producer passes a second queue in `CaliperTensor.stream`. See [Rendering](../instruments/rendering.md#metal-queue-commit-ordering) and [Zero-Copy Tensors](../python/zero-copy-tensors.md#sync-ladder) for the full handoff contract.
 
 Set `CALIPER_METAL_STATS` to any value to record frame intervals, command-buffer GPU times, and update counts per path. Metal reads `GPUStartTime` and `GPUEndTime` for texture updates, view draws, and frames. When `CALIPER_METAL_STATS` is unset, Metal records nothing and attaches no completion handlers. At shutdown, the renderer prints one summary line to stderr beside copy counters.
 
@@ -38,7 +38,7 @@ When both UUIDs match, that pair becomes the interop pair and CUDA retains the d
 
 ### Update Ladder
 
-Interop separates shared memory from cross-queue work order. See [Rendering](../applets/rendering.md#windows-update-ladder) for the applet summary.
+Interop separates shared memory from cross-queue work order. See [Rendering](../instruments/rendering.md#windows-update-ladder) for the instrument summary.
 
 #### Direct Image Path
 
@@ -59,11 +59,11 @@ Because CUDA never touches an optimally tiled image here, the buffer path avoids
 
 #### `alloc_shared` and Imported Allocations
 
-On Vulkan, `alloc_shared` returns a device-backed tensor via `HostRenderer::alloc_device_shared`, which binds the texture shared buffer as a CUDA pointer. Applet kernels write that memory directly, and the update runs the buffer-to-image pass with zero copies of the data. Without CUDA interop, `alloc_shared` falls back to a CPU vector.
+On Vulkan, `alloc_shared` returns a device-backed tensor via `HostRenderer::alloc_device_shared`, which binds the texture shared buffer as a CUDA pointer. Instrument kernels write that memory directly, and the update runs the buffer-to-image pass with zero copies of the data. Without CUDA interop, `alloc_shared` falls back to a CPU vector.
 
-An [imported allocation](../python/zero-copy-tensors.md#imported-allocations) is a memory block exported by the applet with `cuMemCreate` and a shareable handle. `import_allocation` duplicates the handle, imports it via `VkImportMemoryWin32HandleInfoKHR`, and unwinds cleanly on failure. `update_texture_from_alloc` reads the block at a byte offset with no copy (`compute-imported` or `blit-imported`). The f32 offset must align to `minStorageBufferOffsetAlignment`, and the u8 offset must align to 4 bytes. PyTorch 512-byte sub-allocations satisfy both alignment rules.
+An [imported allocation](../python/zero-copy-tensors.md#imported-allocations) is a memory block exported by the instrument with `cuMemCreate` and a shareable handle. `import_allocation` duplicates the handle, imports it via `VkImportMemoryWin32HandleInfoKHR`, and unwinds cleanly on failure. `update_texture_from_alloc` reads the block at a byte offset with no copy (`compute-imported` or `blit-imported`). The f32 offset must align to `minStorageBufferOffsetAlignment`, and the u8 offset must align to 4 bytes. PyTorch 512-byte sub-allocations satisfy both alignment rules.
 
-Vulkan imports only memory allocated as exportable with a Win32 handle, which excludes `cudaMalloc` allocations from PyTorch's caching allocator. For that reason Vulkan exports and CUDA imports on the buffer path, while the direct path reads any CUDA pointer in place. `ExportablePool` provides opt-in exportable allocations for applets. DLPack (`CaliperTensor` plus `CaliperTensor.stream`) brings framework interoperability across JAX, CuPy, and MLX, but does not make caching-allocator memory exportable.
+Vulkan imports only memory allocated as exportable with a Win32 handle, which excludes `cudaMalloc` allocations from PyTorch's caching allocator. For that reason Vulkan exports and CUDA imports on the buffer path, while the direct path reads any CUDA pointer in place. `ExportablePool` provides opt-in exportable allocations for instruments. DLPack (`CaliperTensor` plus `CaliperTensor.stream`) brings framework interoperability across JAX, CuPy, and MLX, but does not make caching-allocator memory exportable.
 
 ### Synchronization and Shaders
 
@@ -93,7 +93,7 @@ Two environment variables control Vulkan runtime behavior and telemetry:
 - `CALIPER_VULKAN_NO_DIRECT`: Any value disables the direct image path so every update runs on the buffer path.
 - `CALIPER_VULKAN_STATS`: Any value records frame intervals and update stalls and prints `[vulkan] stats: N frames, ms p50 .. p99 .. max ..; updates direct .. buffer ..; kernel waits on a frame ..; retire blocks .. (.. ms total)` at exit.
 
-Caliper has no fallback renderer. When Metal on macOS or Vulkan on Windows cannot start, the application prints the backend failure reason and exits with status 1 (see [Rendering](../applets/rendering.md#no-fallback-renderer)). On WebGPU in the browser (`src/host/renderer/webgpu_renderer.cpp`), Caliper destroys released textures once their last submit completes. It also releases texture views at frame end after ImGui drops bind groups and pools released point buffers by power-of-two capacity.
+Caliper has no fallback renderer. When Metal on macOS or Vulkan on Windows cannot start, the application prints the backend failure reason and exits with status 1 (see [Rendering](../instruments/rendering.md#no-fallback-renderer)). On WebGPU in the browser (`src/host/renderer/webgpu_renderer.cpp`), Caliper destroys released textures once their last submit completes. It also releases texture views at frame end after ImGui drops bind groups and pools released point buffers by power-of-two capacity.
 
 [](){#windows-verification}
 ## Windows Hardware Verification
@@ -103,7 +103,7 @@ Run this checklist on a Windows machine with an NVIDIA GPU after changes to Vulk
 ```mermaid
 flowchart LR
     build[Build] -->|binaries| test[Run Tests]
-    test -->|no skips| run[Run Applet]
+    test -->|no skips| run[Run Instrument]
     run -->|log lines| record[Record Results]
 ```
 
@@ -119,11 +119,11 @@ Verify the test machine before you configure:
 
 ### Build and Test Checklist
 
-Initialize submodules once with `./init-submodules.sh` in Git Bash or `init-submodules.bat` in Command Prompt. Then configure and build with applets enabled so `embed_scope` and `gpt_scope` link the core build's `curl` and `zlib`.
+Initialize submodules once with `./init-submodules.sh` in Git Bash or `init-submodules.bat` in Command Prompt. Then configure and build with `CALIPER_BUILD_INSTRUMENTS=ON` to compile `examples/hello_world` and `examples/mnist/instrument` inside the core build.
 
 ```bat
 init-submodules.bat
-cmake --preset release -DCALIPER_BUILD_APPLETS=ON
+cmake --preset release -DCALIPER_BUILD_INSTRUMENTS=ON
 cmake --build --preset release
 ctest --preset release --output-on-failure
 ctest --preset release -L gfx --output-on-failure
@@ -138,7 +138,7 @@ Iterate on device rows with `caliper_gfx_tests -tc="gfx/Vulkan+CUDA*"`. When a G
 
 ### Runtime Logs, Stats, and Validation
 
-Launch `.\cmake-build-release\caliper.exe` from a terminal to inspect stderr. Set `CALIPER_EMBED_AUTOTRAIN=1` so `embed_scope` starts training on its first frame. Confirm `[renderer] vulkan`, the `sync mode: pipelined` line, and the expected `CUDA interop OK` or `import path OK` lines.
+Launch `.\cmake-build-release\caliper.exe` from a terminal to inspect stderr. Open `MNIST Example` (`dev.caliper.mnist`) and start training in the window. Confirm `[renderer] vulkan`, the `sync mode: pipelined` line, and the expected `CUDA interop OK` or `import path OK` lines.
 
 Compare two configurations of the same binary with `CALIPER_VULKAN_STATS=1`: default (direct path) and `CALIPER_VULKAN_NO_DIRECT=1` (buffer path). Alternate runs to isolate laptop thermal limits and compare against [Vulkan and CUDA Costs](#vulkan-and-cuda-costs). After descriptor, pipeline, or parameter-block changes, install the Vulkan SDK separately and run once with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`.
 
@@ -244,6 +244,7 @@ With no viewer attached, 100,000 calls per benchmark row (`python/bench/bench_ca
 | Hub relay (512 × 512 heatmap, 60 Hz, 4 viewers) | 1.4 ms | p99 below 3 ms at 240 MiB/s (`caliper_tests`) |
 | Native 1024² f32 embed view (`WAIT_GPU` vs CPU) | 0.174 ms vs 0.680 ms | 2048² is 0.270 ms Metal vs 2.991 ms CPU staging |
 
+[](){#live-streaming-overhead}
 ### Live Streaming
 
 Benchmarks in `python/bench/` (M5 Max, 18 cores, 64 GB RAM, `TinyCNN` plus an in-place f32 weight) compare live streaming against a commit-matched control. Because `torch.mps.Event.record()` commits PyTorch's command buffer early, a plain baseline without events understates baseline throughput by 40 to 75 percent. Against the commit-matched control at 60 Hz, Caliper keeps 98.3 to 99.5 percent throughput in own-window mode and 98.1 to 99.4 percent in attach mode. Median step-to-screen latency is 19 to 40 ms (mostly PyTorch queue depth) with 0.000 MB extra `torch.mps.current_allocated_memory()`.
@@ -254,10 +255,10 @@ Benchmarks in `python/bench/` (M5 Max, 18 cores, 64 GB RAM, `TinyCNN` plus an in
 
 Measured on an RTX 500 Ada laptop GPU (driver 596.47, Release build):
 
-- **Direct versus buffer path:** On `embed_scope` (MNIST, 20 s per run), training throughput stays flat across both paths. The direct path removes 2.5 to 3.5 s frame-thread stalls in `retire()`. Frame time p99 drops from 19.8–22.5 ms to 12.8–19.3 ms, while p50 stays at 8.3 ms under vsync.
+- **Direct versus buffer path:** On `MNIST Example` (`dev.caliper.mnist`, 20 s per run), training throughput stays flat across both paths. The direct path removes 2.5 to 3.5 s frame-thread stalls in `retire()`. Frame time p99 drops from 19.8–22.5 ms to 12.8–19.3 ms, while p50 stays at 8.3 ms under vsync.
 - **Double buffering:** One image per texture forces about 97 percent of kernels to wait on a frame. Thirty-second training then drops from 1,407 steps to 880–897 steps.
 - **Update cost by size (call / done):** `256 × 256` takes 57 / 265 µs on buffer and 30 / 65 µs on direct. `4096 × 4096` takes 100 / 1971 µs on buffer and 51 / 1391 µs on direct (`tests/test_torch_adapter.cpp` and `gfx/Vulkan+CUDA`).
-- **Texture lifecycle:** Texture create and release cost about 1 ms at applet sizes, and release waits for queue idle.
+- **Texture lifecycle:** Texture create and release cost about 1 ms at instrument sizes, and release waits for queue idle.
 
 ### DuckDB Sizing
 

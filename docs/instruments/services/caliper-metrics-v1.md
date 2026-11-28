@@ -30,7 +30,7 @@ The metrics store (`metrics.duckdb`) opens with its own DuckDB thread count and 
 
 ### Persisted Runs
 
-Metrics is an optional service, so probe for it and stream only when it is present. The host persists the runs of every instrument that logs a scalar, and the instrument needs no storage code. The host has no run browser. Read stored runs back with `caliper.metrics.v1_1.query` or with SQL tools.
+Metrics is an optional service, thus probe for it and stream only when it is present, as [MNIST Example](../mnist-example.md#snapshot-updates) does. The host persists the runs of every instrument that logs a scalar, and the instrument needs no storage code. The host has no run browser. Read stored runs back with `caliper.metrics.v1_1.query` or with SQL tools.
 
 ## `caliper.metrics.v1_1`
 

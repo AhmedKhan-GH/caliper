@@ -9,7 +9,7 @@ Caliper tests use doctest, pytest, and Playwright across native C++, Python, bro
 | Native CTest suites | `tests/`, `src/**/tests/` | `ctest --preset release` | Runs doctest binaries and CLI checks across CTest labels. |
 | Builder C++ suites | `src/builder/*/tests/`, `src/host/builder/tests/` | `ctest --test-dir cmake-build-release -R '^builder_'` | Runs when `CALIPER_WITH_BUILDER=ON`. |
 | Builder agent Python | `src/builder/agent/tests/` | `ctest --test-dir cmake-build-release -R '^builder_agent_py$'` | Uses `CALIPER_BUILDER_TEST_PYTHON` with agent test extras. |
-| Caliper LIB Python | `python/tests/` | `PYTHONPATH=python pytest -q python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` | 46 `test_*.py` suites. Omit `-m` on a local macOS Metal host. |
+| `caliper` Python package | `python/tests/` | `PYTHONPATH=python pytest -q python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` | 46 `test_*.py` suites. Omit `-m` on a local macOS Metal host. |
 | Interpretability fixtures | `tests/interp/` | `PYTHONPATH=python pytest -q tests/interp -m "not local_model and not gpu" --strict-markers` | 19 `test_*.py` suites for probes, leases, service, and sidecar RPC. |
 | Interpretability pieces | `tests/interp_pieces/` | `ctest --test-dir cmake-build-release -L interp` | Runs `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, `caliper_interp_hover_tests`, and `caliper_interp_piece_gpu`. |
 | Inference entry contract | `src/host/runner/tests/test_inference_entry.py` | `pytest -q src/host/runner/tests/test_inference_entry.py` | CPU subprocess checks for `caliper.interp._entry` prompt isolation. |
@@ -203,7 +203,7 @@ No test reads or writes your own app-data folder. ctest runs every entry with `C
 - Every command-line test has its own `CALIPER_DATA_DIR`.
 - Every test that starts the hidden app, `caliper shot` or a producer gives that process its own folder.
 
-`CALIPER_DATA_DIR` moves the whole app-data folder, so the stores, the instruments' data folders, `imgui.ini`, the live session files, the stream files, the API files and the default user instruments folder all stay in the build folder. The tests of Caliper LIB (`python/tests/conftest.py`) set `CALIPER_TEST_RUN=1` and give every test a temporary `CALIPER_DATA_DIR`.
+`CALIPER_DATA_DIR` moves the whole app-data folder, so the stores, the instruments' data folders, `imgui.ini`, the live session files, the stream files, the API files and the default user instruments folder all stay in the build folder. The tests of the `caliper` Python package (`python/tests/conftest.py`) set `CALIPER_TEST_RUN=1` and give every test a temporary `CALIPER_DATA_DIR`.
 
 The app-data guard backs this up ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)). A test or hidden run that would use your own app-data folder stops at once with exit code 1, before it creates anything there. The guard applies to `--hidden`, `CALIPER_HIDDEN=1`, any `CALIPER_TEST_*` variable and any test binary, because each binary links `tests/test_run_marker.cpp`. A test binary that you run by hand, from a shell or an IDE, thus needs `CALIPER_DATA_DIR`, as ctest gives it.
 
@@ -211,7 +211,7 @@ The app-data guard backs this up ([Folders and Environment](../reference/folders
 
 ## Instrument and Adapter Tests
 
-`caliper_torch_tests` tests the torch adapter in `adapters/torch.hpp`. It links libtorch and exists only when torch is enabled, which keeps the torch link cost out of `caliper_tests`.
+`caliper_torch_tests` tests the torch adapter in `sdk/include/caliper/adapters/torch.hpp`. It links libtorch and exists only when torch is enabled, which keeps the torch link cost out of `caliper_tests`.
 
 ## Package and Boundary Tests
 

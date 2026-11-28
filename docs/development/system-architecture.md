@@ -43,11 +43,11 @@ Five execution surfaces divide window control, embedding, declarative spec creat
 
 ### Desktop Host
 
-The desktop host lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, applet loader, and frame loop. It also runs the loopback HTTP API (`src/host/api/`) and the wire protocol v3 hub (`src/host/net/`). The host displays compiled C ABI applets, live streams, and declarative spec dashboards on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
+The desktop host lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs the loopback HTTP API (`src/host/api/`) and the wire protocol v3 hub (`src/host/net/`). The host displays instruments written in C++, live streams, and instruments written as specs on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
 
 ### Embed Library
 
-The C embed library lives in `include/caliper/` and `src/host/embed/` and builds as static `libcaliper` and shared `caliper_embed`. It exposes the applet loader, service registry, `HostRenderer`, tensor bridge, and typed live views without a host window. Public C headers in `include/caliper/embed.h`, `include/caliper/live.h`, `include/caliper/live_views.h`, and `include/caliper/live_net.h` define this interface. The `caliper` executable, `caliper_viewer`, `examples/embed_host`, and Python `caliper._native` all embed this same core.
+The C embed library lives in `include/caliper/` and `src/host/embed/` and builds as static `libcaliper` and shared `caliper_embed`. It exposes the instrument loader, service registry, `HostRenderer`, tensor bridge, and typed live views without a host window. Public C headers in `include/caliper/embed.h`, `include/caliper/live.h`, `include/caliper/live_views.h`, and `include/caliper/live_net.h` define this interface. The `caliper` executable, `caliper_viewer`, `examples/embed_host`, and Python `caliper._native` all embed this same core.
 
 ### Headless Builder
 
@@ -71,7 +71,7 @@ The first rule separates the headless builder from the desktop host. Code under 
 
 The second rule orders internal headers inside `src/host/` into a strict directed acyclic graph with zero directory cycles. Foundation layers (`gfx`, `scene`, `renderer`, `net`, `api`) never include application layers (`pages`, `builder`, `live`, `spec_runtime`, `embed`). Within the core library graph, `caliper_host_lib` stays free of any renderer so headless unit tests link it without a GPU. The graphics layer `caliper_gfx` and scene core `caliper_scene` compile under both native C++17 and Emscripten WebAssembly.
 
-The third rule isolates compiled applets and platform headers. External applets link only `sdk/include/` and the UI stack, while `include/caliper/embed.h` stays off the applet include path. `scripts/check_host_names_no_applet.py` fails when any host source in `src/` or `include/` contains an applet identifier, name, or window title literal. `scripts/check_windows_includes.py` verifies on macOS that every Windows-compiled translation unit excludes POSIX and macOS headers.
+The third rule isolates instruments written in C++ and platform headers. External C++ instruments link only `sdk/include/` and the UI stack, while `include/caliper/embed.h` stays off the instrument include path. `scripts/check_host_names_no_instrument.py` fails when any host source in `src/` or `include/` contains an instrument identifier, name, or window title literal. `scripts/check_windows_includes.py` verifies on macOS that every Windows-compiled translation unit excludes POSIX and macOS headers.
 
 | Layer | Allowed Dependencies | Forbidden Dependencies |
 |---|---|---|

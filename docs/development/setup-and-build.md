@@ -22,7 +22,7 @@ init-submodules.bat
 
 ## Toolchains and Dependencies
 
-Caliper builds native C++ and Objective-C++ binaries, Python extensions, Rust shader tools, TypeScript bundles, and WebAssembly views. Each build target reads pinned versions from `CMakeLists.txt`, `pyproject.toml`, `web/package.json`, `web/wasm/emscripten-version.txt`, and `requirements-docs.txt`.
+Caliper builds native C++ and Objective-C++ binaries, Python extensions, Rust shader tools, TypeScript bundles, and WebAssembly views. Each build target reads pinned versions from `CMakeLists.txt`, `cmake/Dependencies.cmake`, `.gitmodules`, `pyproject.toml`, `web/package.json`, and `web/wasm/emscripten-version.txt`. See [Packages and Dependencies](../reference/packages-and-dependencies.md) for the complete generated pin table.
 
 ### Native Toolchains
 
@@ -48,20 +48,26 @@ Python 3.12 or later (`pyproject.toml`) and `uv` run Python tests, build scripts
 | Rust (`cargo`, `rustc`) | Stable toolchain | Runtime WGSL library and Naga shader generator |
 | Node.js and `npm` | Node 26 in CI | Browser bundles and Playwright suites |
 | Emscripten | `6.0.13` (`web/wasm/emscripten-version.txt`) | WebAssembly browser views |
-| LibTorch | `2.5.1` (`cmake/Dependencies.cmake`) | Applets and torch adapter tests |
+| LibTorch | `2.5.1` (`cmake/Dependencies.cmake`) | Instruments and torch adapter tests |
 
 ### Python Environments
 
-Create a Python 3.12 virtual environment at the repository root with `uv`. Install the `[test]` extra of `src/builder/agent/` plus the core Python packages from `.github/workflows/build.yml`.
+Users who want to install the `caliper` Python package and optional extras follow [Installation](../introduction/installation.md). Contributors declare all Python dependencies and extras in the root `pyproject.toml` file. See [Packages and Dependencies](../reference/packages-and-dependencies.md) for the complete generated list.
+
+Create a Python 3.12 virtual environment at the repository root with `uv`. Install the base packages and the `[test]` extra from `pyproject.toml`, which covers both `[agent]` and `[interp]`. Add `torchvision` and `nanobind` for native extensions and MNIST acceptance suites:
 
 ```sh
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python \
-  -e "src/builder/agent[test]" \
-  torch numpy pyarrow pyyaml anywidget Pillow websockets nanobind pytest jsonschema
+python3 - <<'PY'
+import subprocess, tomllib
+with open("pyproject.toml", "rb") as f:
+    proj = tomllib.load(f)["project"]
+deps = [*proj["dependencies"], *proj["optional-dependencies"]["test"], "torchvision", "nanobind"]
+subprocess.check_call(["uv", "pip", "install", "--python", ".venv/bin/python", *deps])
+PY
 ```
 
-The base `pyproject.toml` package requires `numpy`, `websockets`, and `Pillow`. Its `[interp]` extra (also included in `[test]`) pins `torch>=2.15.0`, `safetensors`, `psutil`, `datasets`, `transformers>=5.24.0,<5.25.0`, `transformer-lens==3.9.0`, `sae-lens==6.56.3`, `nnsight==0.8.4`, and `circuit-tracer` at commit `82996f144b3371ae858ea5713590d004c218f0c2`. The sidecar in `src/builder/agent/pyproject.toml` requires `pydantic-ai-slim[anthropic]>=2.68,<3`, `anthropic>=2.8,<3`, and `openai>=3.51,<4`, and its `[test]` extra adds `pytest>=8` and `agent-client-protocol>=1.0,<2`.
+The root `pyproject.toml` defines `[test]`, `[agent]`, `[interp]`, and `[docs]` extras for contributor workflows. Keep `[docs]` in a separate virtual environment (`.docs-venv`) to isolate documentation checks from PyTorch and C++ builds.
 
 ## CMake Presets and Options
 
@@ -80,7 +86,7 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-The core build compiles no applets by default. External applets build against an installed SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), as [First Applet](../applets/first-applet.md) and [SDK Package](../applets/sdk-package.md) describe. Set `CALIPER_BUILD_APPLETS=ON` to compile `applets/` inside the core build.
+The core build compiles no instruments by default. External C++ instruments build against an installed Caliper SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), as [Hello World](../instruments/hello-world.md) and [SDK Package](../instruments/sdk-package.md) describe. Set `CALIPER_BUILD_INSTRUMENTS=ON` to compile `examples/hello_world` and (with LibTorch) `examples/mnist/instrument` inside the core build.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -90,8 +96,8 @@ The core build compiles no applets by default. External applets build against an
 | `CALIPER_WGSL_DOWNLOAD` | `OFF` | Downloads the SHA-256 pinned `caliper_wgsl` archive from `CALIPER_WGSL_URL` |
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, `caliper-mcp`, builder host UI, and DuckDB `json` extension |
 | `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Python extensions under `python/` |
-| `CALIPER_BUILD_APPLETS` | `OFF` | Builds `applets/` in the core tree (forced `OFF` without LibTorch) |
-| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Downloads LibTorch 2.5.1 for applets, SDK info, and torch tests |
+| `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist/instrument` in the core tree |
+| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Downloads LibTorch 2.5.1 for instruments, SDK info, and torch tests |
 | `CALIPER_BUILD_VIEWER` | `ON` | Builds `caliper_viewer` on macOS |
 | `CALIPER_BUILD_EXAMPLES` | `ON` | Builds `examples/embed_host` |
 | `CALIPER_STATIC_CRT` | `OFF` | Uses MSVC `/MT` instead of the default dynamic `/MD` runtime |
@@ -99,7 +105,7 @@ The core build compiles no applets by default. External applets build against an
 | `USE_MPS` | `ON` on macOS with Metal | Enables Apple Silicon MPS support |
 | `BUILD_TESTS` | `OFF` (`ON` in presets) | Registers the doctest, Python, and boundary suites in CTest |
 | `CALIPER_BUILDER_TEST_PYTHON` | Auto-detected | Python interpreter for loader, session, and `caliper-agent` tests |
-| `CALIPER_ACCEPTANCE_PYTHON` | Empty | Python interpreter with `torch` and Caliper LIB for acceptance and runner tests |
+| `CALIPER_ACCEPTANCE_PYTHON` | Empty | Python interpreter with `torch` and the `caliper` Python package for acceptance and runner tests |
 
 When `CALIPER_BUILDER_TEST_PYTHON` is empty, `src/builder/CMakeLists.txt` probes `src/builder/agent/.venv`, `.venv`, and `CALIPER_ACCEPTANCE_PYTHON` in order. It selects the first interpreter that imports `numpy`, `pydantic_ai`, `anthropic`, `openai`, `pytest`, and `acp.schema`. When you pass `-DCALIPER_BUILDER_TEST_PYTHON` explicitly, CMake stops at configure time if any package is absent. Pass both variables together to match the macOS CI lane.
 
@@ -112,7 +118,7 @@ cmake --build --preset release
 
 ### LibTorch Downloads and FetchContent Pins
 
-The host executable and `libcaliper` never link LibTorch. Only applets, `examples/sine_scope`, and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` downloads prebuilt LibTorch 2.5.1 into `third_party/` at configure time.
+The host executable and `libcaliper` never link LibTorch. Only C++ instruments such as `examples/mnist/instrument` and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` downloads prebuilt LibTorch 2.5.1 into `third_party/` at configure time.
 
 | Platform | Archive Selection | Target Folder |
 |---|---|---|
@@ -147,7 +153,7 @@ scripts/py_stage.sh cmake-build-notorch
 PYTHONPATH=cmake-build-notorch/py .venv/bin/python -c "import caliper"
 ```
 
-When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory keeps `cmake-build-release/caliper_viewer` unrenamed, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper LIB API](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
+When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory keeps `cmake-build-release/caliper_viewer` unrenamed, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Python API](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
 
 ## Browser, WebAssembly, and Shader Builds
 
@@ -197,25 +203,36 @@ Three scripts generate reference pages from repository sources. Run each script 
 
 | Command | Generated File | Canonical Source |
 |---|---|---|
-| `python3 scripts/generate_feature_index.py --write` | `docs/development/feature-index.md` | `roadmap/*.yml`, `roadmap/index/feature_code_tests.yml` |
 | `python3 scripts/generate_mcp_reference.py --write` | `docs/reference/mcp-commands.md` | `src/builder/commands/command_table.json` |
-| `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/spec/piece.h`, `pieces.h`, `piece_checks.cpp`, `caliper-spec-v1.schema.json` |
+| `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/spec/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/spec/schema/caliper-spec-v2.schema.json` |
+| `python3 scripts/generate_packages_reference.py --write` | `docs/reference/packages-and-dependencies.md` | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` |
 
-Validate the documentation site and design site with the tool versions pinned in `requirements-docs.txt`. These commands match `.github/workflows/docs.yml`.
+Install the `[docs]` extra from `pyproject.toml` into `.docs-venv` and run the same documentation gates that `.github/workflows/docs.yml` executes:
 
 ```sh
-uv run --no-project --with-requirements requirements-docs.txt sternbild-docs check-roadmap
-uv run --no-project --with-requirements requirements-docs.txt sternbild-docs check-headings
-uv run --no-project --with-requirements requirements-docs.txt python scripts/check_api_reference.py
-uv run --no-project --with-requirements requirements-docs.txt python scripts/check_doc_references.py
-uv run --no-project --with-requirements requirements-docs.txt mkdocs build --strict
-uv run --no-project --with-requirements requirements-docs.txt mkdocs build --strict -f design/mkdocs.yml
+uv venv --python 3.12 .docs-venv
+python3 - <<'PY'
+import subprocess, tomllib
+with open("pyproject.toml", "rb") as f:
+    deps = tomllib.load(f)["project"]["optional-dependencies"]["docs"]
+subprocess.check_call(["uv", "pip", "install", "--python", ".docs-venv/bin/python", *deps])
+PY
+
+.docs-venv/bin/sternbild-docs check-roadmap
+.docs-venv/bin/sternbild-docs check-headings
+.docs-venv/bin/python scripts/check_api_reference.py
+.docs-venv/bin/python scripts/generate_mcp_reference.py --check
+.docs-venv/bin/python scripts/generate_piece_reference.py --check
+.docs-venv/bin/python scripts/generate_packages_reference.py --check
+.docs-venv/bin/python scripts/check_doc_references.py
+.docs-venv/bin/mkdocs build --strict
+.docs-venv/bin/mkdocs build --strict -f design/mkdocs.yml
 ```
 
 Start a live local preview on `127.0.0.1:4450` to inspect edits in a browser. The server reloads when files in `docs/`, `roadmap/`, `candidates/`, `python/caliper/`, `sdk/include/caliper/`, or `include/caliper/` change.
 
 ```sh
-uv run --no-project --with-requirements requirements-docs.txt mkdocs serve -a 127.0.0.1:4450
+.docs-venv/bin/mkdocs serve -a 127.0.0.1:4450
 ```
 
-See [Code Conventions](code-conventions.md) for documentation rules and [Continuous Integration](ci.md) for workflow checks.
+See [Code Conventions](code-conventions.md) for documentation rules and [CI](ci.md) for workflow checks.
