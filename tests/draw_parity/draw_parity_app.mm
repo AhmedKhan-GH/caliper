@@ -47,7 +47,7 @@
 namespace {
 
 namespace cd = caliper_draw;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace dp = draw_parity;
 namespace fs = std::filesystem;
 namespace gfx = caliper_gfx;

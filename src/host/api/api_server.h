@@ -15,7 +15,7 @@
 //   GET  /v0/commands                   the command layer's descriptor table
 //   POST /v0/commands/{name}            run a command; the args object is the body
 //   GET  /v0/approvals/{id}             what became of a command that needed approval
-//   GET  /v0/spec                       the browser viewer of spec-based instruments, a page
+//   GET  /v0/blueprint                       the browser viewer of blueprint-based instruments, a page
 //
 // THE COMMAND LAYER. The last three are served only while a CommandGateway
 // (api/command_gateway.h) is set with set_command_gateway(); without one they
@@ -37,21 +37,21 @@
 // TOKENS. Each token has a fixed origin. Options::token is the person's own
 // (api): unreviewed scripting, printed on the app's start line and written to
 // no file. Options::mcp_token (mcp) is the one the API file holds, for an
-// outside agent's caliper-mcp: its spec edits and destructive commands are
+// outside agent's caliper-mcp: its blueprint edits and destructive commands are
 // reviewed in the app. issue_token() makes a token for an agent the app
 // starts (agent: the side chat's agent, the widget agent's sidecar), and
 // revoke_token() ends it when that agent's session ends; an unknown or
-// revoked token is 401. Options::viewer_token opens the spec page only (THE
-// SPEC PAGE). Every comparison is constant-time. The stream (/v3/stream) takes
+// revoked token is 401. Options::viewer_token opens the blueprint page only (THE
+// BLUEPRINT PAGE). Every comparison is constant-time. The stream (/v3/stream) takes
 // the person's token, which may control a run when allow_control is on, and
 // the mcp and agent tokens, which watch it and may not control
 // (HubOptions::stream_access); the viewer token does not open it.
 //
-// THE SPEC PAGE. GET /v0/spec answers Options::spec_page_html, the page of
+// THE BLUEPRINT PAGE. GET /v0/blueprint answers Options::blueprint_page_html, the page of
 // the web package that draws a saved instrument in a browser
-// (web/src/spec/), embedded in the executable; no file is read. The page
+// (web/src/blueprint/), embedded in the executable; no file is read. The page
 // takes the token and the instrument's id from its own address and calls
-// spec.get, instrument.list and panel.data. Options::viewer_token is a second
+// blueprint.get, instrument.list and panel.data. Options::viewer_token is a second
 // token for it: a request that carries the viewer token instead of the
 // session token may only GET the page and POST those three commands
 // (kViewerCommands), always from the origin viewer, so the link printed for
@@ -118,17 +118,17 @@ constexpr size_t kMaxCommandBody = size_t(1) << 20;
 
 // ---- routing --------------------------------------------------------------------------
 
-enum class Route { None, Info, Instruments, Launch, Capture, Stream, Commands, Command, Approval, SpecPage, SpecAsset };
+enum class Route { None, Info, Instruments, Launch, Capture, Stream, Commands, Command, Approval, BlueprintPage, BlueprintAsset };
 
-// The spec page's path, and the commands a request with the viewer token may run.
-inline constexpr char kSpecPagePath[] = "/v0/spec";
-// The files of the WebAssembly views that the spec page loads to draw the
-// programs of its scene panels, GET /v0/spec/<name> (Options::spec_assets_dir):
+// The blueprint page's path, and the commands a request with the viewer token may run.
+inline constexpr char kBlueprintPagePath[] = "/v0/blueprint";
+// The files of the WebAssembly views that the blueprint page loads to draw the
+// programs of its scene panels, GET /v0/blueprint/<name> (Options::blueprint_assets_dir):
 // these three names only, never a path that the request names.
-inline constexpr char kSpecAssetHead[] = "/v0/spec/";
-inline constexpr const char* kSpecAssets[] = {"caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm"};
-bool spec_asset(const std::string& name);
-inline constexpr const char* kViewerCommands[] = {"spec.get", "instrument.list", "panel.data"};
+inline constexpr char kBlueprintAssetHead[] = "/v0/blueprint/";
+inline constexpr const char* kBlueprintAssets[] = {"caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm"};
+bool blueprint_asset(const std::string& name);
+inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data"};
 bool viewer_command(const std::string& name);
 
 struct Routed {
@@ -177,7 +177,7 @@ struct TokenTable {
 // approval id of an approval (400). The command layer's three endpoints are
 // 404 unless command_layer is true. The command's origin is the token's
 // (TOKENS); X-Caliper-Origin is ignored for every other token. A request with
-// the viewer token may GET the spec page and POST the kViewerCommands from the
+// the viewer token may GET the blueprint page and POST the kViewerCommands from the
 // origin viewer only, and anything else is 403. status 0 means it may be
 // served; the body itself is checked once it has arrived.
 struct Verdict {
@@ -231,14 +231,14 @@ struct Options {
     int command_timeout_ms = 600000;         // a command the frame thread took answers within this (504)
     size_t max_commands = 32;                // command requests held or waiting at once (503)
     // The viewer token (caliper_net::valid_token, not the session token), or
-    // "" for none; and the spec page that GET /v0/spec answers, "" for a 404.
+    // "" for none; and the blueprint page that GET /v0/blueprint answers, "" for a 404.
     std::string viewer_token;
-    std::string spec_page_html;
-    // The folder that holds the files of kSpecAssets, which GET /v0/spec/<name>
-    // answers with either token, each at most kSpecAssetMaxBytes; "" or a
+    std::string blueprint_page_html;
+    // The folder that holds the files of kBlueprintAssets, which GET /v0/blueprint/<name>
+    // answers with either token, each at most kBlueprintAssetMaxBytes; "" or a
     // missing file is a 404, and the page then shows its programs' panels
     // without them.
-    std::string spec_assets_dir;
+    std::string blueprint_assets_dir;
     // Encodes tightly packed top-down RGBA8 as a PNG (export_encode_png).
     std::function<bool(const uint8_t*, uint32_t, uint32_t, std::string*)> encode_png;
     // One line per session that starts or ends on the stream; never the token.
@@ -292,9 +292,9 @@ public:
     void revoke_token(const std::string& token);
     std::string base_url() const;      // http://127.0.0.1:<port>/v0
     std::string stream_url() const;    // ws://127.0.0.1:<port>/v3/stream (no token)
-    // http://127.0.0.1:<port>/v0/spec?token=<viewer token>, "" without a
+    // http://127.0.0.1:<port>/v0/blueprint?token=<viewer token>, "" without a
     // viewer token; a saved instrument opens with &instrument=<id> added.
-    std::string spec_url() const;
+    std::string blueprint_url() const;
 
     // ---- the frame thread ----
     // The calls waiting for the frame thread, oldest first. Cheap when none

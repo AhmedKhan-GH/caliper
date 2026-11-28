@@ -381,7 +381,7 @@ std::vector<caliper_scene::LabelAnchor> program_labels(const SceneView& view, co
     std::vector<Ranked> all;
     const caliper_scene::Mat4 identity;
     for (const caliper_draw::DrawRuntime* rt : view.draw_runtimes()) {
-        const bool clip_space = rt->camera() == caliper_builder::spec::CameraMode::none;
+        const bool clip_space = rt->camera() == caliper_builder::blueprint::CameraMode::none;
         const caliper_scene::Mat4& clip = clip_space ? identity : view.program_clip();
         const auto& hover = state.program_hover;
         for (caliper_draw::Label& l : rt->labels(hover && hover->hit ? &*hover->hit : nullptr)) {
@@ -395,10 +395,10 @@ std::vector<caliper_scene::LabelAnchor> program_labels(const SceneView& view, co
             a.y = float((1.0 - ny) * 0.5 * view.height());
             a.depth = float(h[3]);
             a.text = std::move(l.text);
-            static_assert(int(caliper_builder::spec::TextAlign::left) == 1 &&
-                              int(caliper_builder::spec::TextAlign::right) == 2 &&
-                              int(caliper_builder::spec::TextAlign::center) == 3,
-                          "LabelAnchor::pin numbers the alignments as spec::TextAlign does");
+            static_assert(int(caliper_builder::blueprint::TextAlign::left) == 1 &&
+                              int(caliper_builder::blueprint::TextAlign::right) == 2 &&
+                              int(caliper_builder::blueprint::TextAlign::center) == 3,
+                          "LabelAnchor::pin numbers the alignments as blueprint::TextAlign does");
             a.pin = uint8_t(l.align);
             all.push_back({l.priority, std::move(a)});
         }
@@ -565,8 +565,8 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
     sc->poll();   // the GPU time of completed frames: the info line and the stages' time watchdog
 
     // ---- input: an invisible button owns the rectangle, so that a drag never moves the window. A
-    // control over the picture goes in a child window of its own, as the spec's controls and a
-    // panel's × (spec_page.cpp) do: that window takes the presses over it, which then move no
+    // control over the picture goes in a child window of its own, as the blueprint's controls and a
+    // panel's × (blueprint_page.cpp) do: that window takes the presses over it, which then move no
     // camera and pick nothing. (An item that allows overlap would lose a press that comes in the
     // same frame as the pointer, as after a click into a window that saw no cursor moves.)
     ImGui::SetCursorScreenPos(p0);
@@ -740,11 +740,11 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
         std::vector<bool> annotations, rings;
         for (caliper_scene::LabelAnchor& a : sc->labels()) {
             const std::string& path = sc->tree().path(a.entity);
-            if (path.rfind("spec-overlay/", 0) != 0) {
+            if (path.rfind("blueprint-overlay/", 0) != 0) {
                 items.push_back(std::move(a));
                 continue;
             }
-            rings.push_back(path.rfind("spec-overlay/marker/", 0) == 0);
+            rings.push_back(path.rfind("blueprint-overlay/marker/", 0) == 0);
             labels.push_back(std::move(a));
         }
         std::vector<int> priorities;

@@ -3,7 +3,7 @@
 // chat_pane.h: the side chat in the app (design/acp-integration.md, The side
 // chat as built; design/builder-overview.md, the placement sketch). The
 // component is side_chat.h; this is the app's part of it, owned once by the
-// app and shown on the spec page and the live page:
+// app and shown on the blueprint page and the live page:
 //
 //   - The toggle. "Chat" with its key, ⌘L (Ctrl+L elsewhere), in the page
 //     bar beside ⌘K Command, outlined in bronze while the pane is open. The
@@ -122,7 +122,7 @@ public:
     // calls this in place of draw_column().
     void draw_in(float x, float y, float w, float h);
 
-    // For the hidden app's input driver (spec_ui_driver.h): the chat's state
+    // For the hidden app's input driver (blueprint_ui_driver.h): the chat's state
     // ("none" before it is made), whether it has an item of a kind (with a
     // command, and a tool call's status, when given), and focus on its input.
     std::string state() const;
@@ -177,7 +177,7 @@ bool write_chat_settings(const std::string& path, const ChatPaneSettings& settin
 // "Ask in chat": opens the pane with the draft of the widget request and the
 // context bundle the inline surface had (chat_handoff_draft()).
 void chat_pane_handoff(ChatPane& pane, const WidgetChatRequest& request, const caliper_builder::ContextBundle& bundle,
-                       const caliper_builder::spec::Spec* open_spec);
+                       const caliper_builder::blueprint::Blueprint* open_blueprint);
 // The chat, once it is made; null before.
 SideChat* chat_pane_chat(ChatPane& pane);
 

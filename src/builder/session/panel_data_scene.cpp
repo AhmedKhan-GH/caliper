@@ -1,5 +1,5 @@
 // The entities of a scene panel in panel.data (panel_data.h). Each entity of
-// the panel, in spec order, gives its path, its draw kind and either an error
+// the panel, in blueprint order, gives its path, its draw kind and either an error
 // or its slots with their shapes and the generation of its data. The shape
 // check follows the plan's Array Resolution: a wrong shape or length is the
 // entity's error and does not stop the panel.
@@ -36,9 +36,9 @@ std::string shape_text(const std::vector<std::int64_t>& shape) {
 }
 
 // The shape or length error of an entity's slots, or an empty Error.
-Error check_entity_shape(const spec::Entity& entity, const EntityData& data) {
+Error check_entity_shape(const blueprint::Entity& entity, const EntityData& data) {
     const std::string where = "entity " + entity.path;
-    if (entity.draw == spec::DrawKind::surface) {
+    if (entity.draw == blueprint::DrawKind::surface) {
         const SlotData* height = find_slot(data, "height");
         if (!height) return {};
         const auto h = slot_shape(*height);
@@ -103,12 +103,12 @@ void add_values(const SlotData& s, bool with_values, json* item) {
 
 }  // namespace
 
-// Sets (*out)["entities"] to one object per entity of the panel, in spec order.
-void encode_scene_entities(const spec::Panel& panel, const PanelData& data, const PanelDataLimits& limits,
+// Sets (*out)["entities"] to one object per entity of the panel, in blueprint order.
+void encode_scene_entities(const blueprint::Panel& panel, const PanelData& data, const PanelDataLimits& limits,
                            nlohmann::json* out) {
     json list = json::array();
-    for (const spec::Entity& entity : panel.entities) {
-        json item{{"path", entity.path}, {"draw", spec::draw_kind_name(entity.draw)}};
+    for (const blueprint::Entity& entity : panel.entities) {
+        json item{{"path", entity.path}, {"draw", blueprint::draw_kind_name(entity.draw)}};
         const EntityData* found = nullptr;
         for (const EntityData& d : data.entities)
             if (d.path == entity.path) found = &d;

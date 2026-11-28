@@ -1,7 +1,7 @@
 // agent_settings.cpp: the widget agent's settings in the app (agent_settings.h).
 #include "builder/agent_settings.h"
 
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include <caliper_builder/agent/key_store.h>
 
@@ -1209,7 +1209,7 @@ void text_at(ImDrawList* dl, ImFont* font, float size, ImVec2 p, ImU32 col, cons
 }
 
 // A button in the house's look: a 1 px outline, bronze when lit.
-bool house_button(const SpecLook& L, ImDrawList* dl, const WidgetRect& r, const char* id, const std::string& label,
+bool house_button(const BlueprintLook& L, ImDrawList* dl, const WidgetRect& r, const char* id, const std::string& label,
                   bool enabled = true, bool lit = false) {
     if (r.w < 1.0f) return false;
     ImGui::SetCursorScreenPos(ImVec2(r.x, r.y));
@@ -1224,14 +1224,14 @@ bool house_button(const SpecLook& L, ImDrawList* dl, const WidgetRect& r, const 
     return clicked;
 }
 
-void tag(const SpecLook& L, ImDrawList* dl, const WidgetRect& r, const std::string& label, ImU32 col) {
+void tag(const BlueprintLook& L, ImDrawList* dl, const WidgetRect& r, const std::string& label, ImU32 col) {
     if (r.w < 1.0f) return;
     dl->AddRect(ImVec2(r.x, r.y), ImVec2(r.right(), r.bottom()), col, 0.0f, 0, 1.0f);
     const ImVec2 e = extent(L.ui, L.small_size, label);
     text_at(dl, L.ui, L.small_size, ImVec2(r.x + (r.w - e.x) * 0.5f, r.y + (r.h - e.y) * 0.5f), col, label);
 }
 
-bool field(const SpecLook& L, const WidgetRect& r, const char* id, std::string* value, ImGuiInputTextFlags flags = 0) {
+bool field(const BlueprintLook& L, const WidgetRect& r, const char* id, std::string* value, ImGuiInputTextFlags flags = 0) {
     if (r.w < 1.0f) return false;
     ImGui::SetCursorScreenPos(ImVec2(r.x, r.y));
     ImGui::PushItemWidth(r.w);
@@ -1258,7 +1258,7 @@ void AgentSettings::read_keys() {
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Comma)) set_open(!open_);
 }
 
-void AgentSettings::draw(float x, float y, float w, float h, const SpecLook& L) {
+void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook& L) {
     if (!open_) return;
     const AgentSettingsMetrics m = AgentSettingsMetrics::for_text_scale(L.text_scale);
     const WidgetMeasure measure = [&L](const std::string& t, WidgetFont f) {

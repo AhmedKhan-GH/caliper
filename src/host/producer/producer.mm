@@ -44,7 +44,7 @@ using namespace caliper_gfx;
 namespace {
 
 // ---- codes and limits (design/gpu-programs.md; the same strings and numbers as
-// caliper_builder/programs/sandbox.h and spec/program.h, which a build without the
+// caliper_builder/programs/sandbox.h and blueprint/program.h, which a build without the
 // builder lacks)
 constexpr const char* kTooLarge = "program.too_large";
 constexpr const char* kCompileFailed = "program.compile_failed";
@@ -89,17 +89,17 @@ constexpr uint64_t kMemoryMax = uint64_t(512) << 20;
 [[maybe_unused]] constexpr uint32_t kWorkgroupInvocations = 256;
 constexpr uint32_t kWorkgroupsPerDimension = 65535;
 constexpr uint32_t kFrameBytes = 32;
-// The derive half: its limits (spec/piece.h, piece_limits) and the bytes of a composed module,
+// The derive half: its limits (blueprint/piece.h, piece_limits) and the bytes of a composed module,
 // the header with the lib modules, common.wgsl and derive.wgsl of 64 KiB each.
 constexpr size_t kDerivePasses = 8;
 constexpr size_t kResources = 8;
 constexpr size_t kFields = 16;
-constexpr uint32_t kResourceCountMax = 33554432;   // spec/piece.h, kCountMax
-constexpr uint32_t kTextureSideMax = 8192;   // spec/piece.h, kTextureSideMax: WebGPU's default
+constexpr uint32_t kResourceCountMax = 33554432;   // blueprint/piece.h, kCountMax
+constexpr uint32_t kTextureSideMax = 8192;   // blueprint/piece.h, kTextureSideMax: WebGPU's default
 constexpr uint32_t kStrideMax = 256;
 constexpr uint64_t kResourceBytesMax = uint64_t(64) << 20;            // a private resource
-constexpr uint64_t kPublishedResourceBytesMax = uint64_t(128) << 20;  // spec/piece.h, kPublishedResourceBytesMax
-constexpr uint64_t kPublishedTextureBytesMax = uint64_t(256) << 20;   // spec/piece.h, kPublishedTextureBytesMax
+constexpr uint64_t kPublishedResourceBytesMax = uint64_t(128) << 20;  // blueprint/piece.h, kPublishedResourceBytesMax
+constexpr uint64_t kPublishedTextureBytesMax = uint64_t(256) << 20;   // blueprint/piece.h, kPublishedTextureBytesMax
 constexpr size_t kCommonBytes = 9 * kSourceBytes;
 [[maybe_unused]] constexpr size_t kComposedBytes = 16 * kSourceBytes;   // used only with the sandbox and the compiler
 constexpr uint32_t kOverTimePasses = 3;
@@ -107,11 +107,11 @@ constexpr double kTimeoutFloorMs = 100.0;
 constexpr double kTimeoutFactor = 10.0;
 
 #if defined(CALIPER_PRODUCER_HAVE_SANDBOX)
-namespace pl = caliper_builder::spec::program_limits;
+namespace pl = caliper_builder::blueprint::program_limits;
 static_assert(kSourceBytes == pl::kProgramSourceBytes && kInputs == pl::kInputs && kMaxCount == pl::kMaxCount &&
                   kPixelsSide == pl::kPixelsSide && kWorkgroupInvocations == pl::kWorkgroupInvocations &&
                   kFrameBytes == pl::kFrameUniformBytes && kOverTimePasses == pl::kOverTimePasses,
-              "the runtime's limits are those of spec/program.h");
+              "the runtime's limits are those of blueprint/program.h");
 #endif
 
 // The uniform `caliper` (design/gpu-programs.md, Frame Uniform).
@@ -569,9 +569,9 @@ caliper_producer_status check_desc(const caliper_producer_program_desc* d, calip
 
 #if defined(CALIPER_PRODUCER_HAVE_SANDBOX)
 namespace sb = caliper_builder::programs;
-namespace sp = caliper_builder::spec;
+namespace sp = caliper_builder::blueprint;
 
-sp::Program to_spec(const caliper_producer_program_desc* d, const std::vector<Import>& imports) {
+sp::Program to_blueprint(const caliper_producer_program_desc* d, const std::vector<Import>& imports) {
     sp::Program p;
     p.id = d->id;
     p.wgsl.assign(d->wgsl, d->wgsl_size);
@@ -1126,9 +1126,9 @@ caliper_producer_status caliper_producer_compile(caliper_producer* rt, const cal
     if (caliper_producer_status s = check_desc(d, error)) return s;
     const std::string wgsl(d->wgsl, d->wgsl_size);
 #if defined(CALIPER_PRODUCER_HAVE_SANDBOX)
-    const sp::Program spec = to_spec(d, rt->imports);
+    const sp::Program blueprint = to_blueprint(d, rt->imports);
     caliper_producer_status refused = CALIPER_PRODUCER_OK;
-    if (sandbox_refused(sb::check_declaration(spec), error, &refused)) return refused;
+    if (sandbox_refused(sb::check_declaration(blueprint), error, &refused)) return refused;
     // 3. The source: its size and no directive.
     if (sandbox_refused(sb::check_source(wgsl, kSourceBytes), error, &refused)) return refused;
 #endif
@@ -1209,7 +1209,7 @@ caliper_producer_status caliper_producer_compile(caliper_producer* rt, const cal
                                         {ep.workgroup_size[0], ep.workgroup_size[1], ep.workgroup_size[2]},
                                         ep.workgroup_memory, {}, {}});
             }
-            if (sandbox_refused(sb::check_program(spec, refl), error, &refused)) return refused;
+            if (sandbox_refused(sb::check_program(blueprint, refl), error, &refused)) return refused;
         }
 #endif
         const bool geometry = d->output_kind == CALIPER_PRODUCER_GEOMETRY;

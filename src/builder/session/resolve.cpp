@@ -5,7 +5,7 @@
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/loader_catalog.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <algorithm>
 #include <exception>
@@ -35,7 +35,7 @@ Binding split_binding(const std::string& b) {
 enum class RootKind { tensor, table, sql, served_tensor, served_table, unavailable };
 
 struct Chain {
-    std::vector<const spec::Source*> path;  // the root first, the bound source last
+    std::vector<const blueprint::Source*> path;  // the root first, the bound source last
     RootKind kind = RootKind::unavailable;
     CatalogKind catalog_kind = CatalogKind::table;  // of a catalog root
     // The catalog id that a served root reads: the root's own, or for a live
@@ -50,29 +50,29 @@ bool is_served(RootKind k) { return k == RootKind::served_tensor || k == RootKin
 
 // Follows the chain of `from` from source `id` to its root and classifies the
 // root. A served root (live, feed, metric) needs a registered data source.
-Chain chain_of(const spec::Spec& spec, const std::string& id, const DataSources* sources) {
+Chain chain_of(const blueprint::Blueprint& blueprint, const std::string& id, const DataSources* sources) {
     Chain c;
-    const spec::Source* cur = spec.find_source(id);
+    const blueprint::Source* cur = blueprint.find_source(id);
     if (!cur) {
-        c.error = Error("resolve.unknown_source", "The spec has no source " + id + ".", id);
+        c.error = Error("resolve.unknown_source", "The blueprint has no source " + id + ".", id);
         return c;
     }
-    std::vector<const spec::Source*> rev{cur};
+    std::vector<const blueprint::Source*> rev{cur};
     while (cur->from) {
-        if (rev.size() > spec::limits::kSources) {
+        if (rev.size() > blueprint::limits::kSources) {
             c.error = Error("resolve.cycle", "The chain of from that starts at " + id + " does not end.", id);
             return c;
         }
-        const spec::Source* next = spec.find_source(*cur->from);
+        const blueprint::Source* next = blueprint.find_source(*cur->from);
         if (!next) {
-            c.error = Error("resolve.unknown_source", "The spec has no source " + *cur->from + ".", cur->id);
+            c.error = Error("resolve.unknown_source", "The blueprint has no source " + *cur->from + ".", cur->id);
             return c;
         }
         rev.push_back(next);
         cur = next;
     }
     c.path.assign(rev.rbegin(), rev.rend());
-    const spec::Source& root = *c.path.front();
+    const blueprint::Source& root = *c.path.front();
     if (root.sql) {
         c.kind = RootKind::sql;
         return c;
@@ -88,7 +88,7 @@ Chain chain_of(const spec::Spec& spec, const std::string& id, const DataSources*
     }
     c.catalog_kind = parsed.kind;
     c.catalog = *root.catalog;
-    if (parsed.kind == CatalogKind::live && operator_runs_in_script(spec, root, 0))
+    if (parsed.kind == CatalogKind::live && operator_runs_in_script(blueprint, root, 0))
         c.catalog = "live:program.operator." + root.id + ".0";
     switch (parsed.kind) {
         case CatalogKind::tensor: c.kind = RootKind::tensor; return c;
@@ -112,8 +112,8 @@ Chain chain_of(const spec::Spec& spec, const std::string& id, const DataSources*
 // id and the transforms of every source down the chain, in order.
 std::string chain_key(const Chain& chain, const ChainContext& ctx) {
     json parts = json::array();
-    for (const spec::Source* s : chain.path) {
-        json records = spec::to_json(*s).value("transform", json::array());
+    for (const blueprint::Source* s : chain.path) {
+        json records = blueprint::to_json(*s).value("transform", json::array());
         for (auto& r : records)
             if (r.is_object()) r.erase("x");
         parts.push_back(std::move(records));
@@ -135,34 +135,34 @@ std::uint64_t mix_generation(std::uint64_t h, std::uint64_t g) {
 // One step of a chain: its source and its index in the source's transforms,
 // from the root's first step to the bound source's last.
 struct ChainStep {
-    const spec::Source* source = nullptr;
+    const blueprint::Source* source = nullptr;
     std::size_t index = 0;
-    spec::TransformOp op() const { return source->transforms[index].op; }
+    blueprint::TransformOp op() const { return source->transforms[index].op; }
 };
 
 std::vector<ChainStep> chain_steps(const Chain& chain) {
     std::vector<ChainStep> out;
-    for (const spec::Source* s : chain.path)
+    for (const blueprint::Source* s : chain.path)
         for (std::size_t k = 0; k < s->transforms.size(); ++k) out.push_back({s, k});
     return out;
 }
 
-bool is_operator(spec::TransformOp op) { return op == spec::TransformOp::surface || op == spec::TransformOp::path; }
+bool is_operator(blueprint::TransformOp op) { return op == blueprint::TransformOp::surface || op == blueprint::TransformOp::path; }
 
 // Whether a chain reads kept steps: a window, or a source that keeps steps,
 // whose value at a held cursor comes from the history.
-bool reads_kept_steps(const spec::Spec& s, const Chain& chain) {
-    for (const spec::Source* p : chain.path) {
+bool reads_kept_steps(const blueprint::Blueprint& s, const Chain& chain) {
+    for (const blueprint::Source* p : chain.path) {
         if (history_depth(s, *p) > 0) return true;
-        for (const spec::Transform& t : p->transforms)
-            if (t.op == spec::TransformOp::window) return true;
+        for (const blueprint::Transform& t : p->transforms)
+            if (t.op == blueprint::TransformOp::window) return true;
     }
     return false;
 }
 
 // The binding that a slot reference reads now: a text state whose value is
 // a source id (design/instrument-interface.md, State Readers, Retarget).
-Error reference_binding(const spec::Reference& ref, const ChainContext* ctx, std::string* out) {
+Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx, std::string* out) {
     json v = ctx && ctx->values ? ctx->values->value(ref) : ref.fallback;
     if (v.is_null()) v = ref.fallback;
     if (v.is_string() && !v.get<std::string>().empty()) {
@@ -181,7 +181,7 @@ struct BoundSlot {
     std::string binding;
 };
 
-std::vector<BoundSlot> panel_bindings(const spec::Panel& panel, const ChainContext* ctx, Error* error) {
+std::vector<BoundSlot> panel_bindings(const blueprint::Panel& panel, const ChainContext* ctx, Error* error) {
     std::vector<BoundSlot> out;
     for (const auto& [slot, value] : panel.bind) {
         if (value.bindings.empty() && value.reference) {
@@ -200,11 +200,11 @@ std::vector<BoundSlot> panel_bindings(const spec::Panel& panel, const ChainConte
 
 // Each binding of the entities of a scene panel, in entity order and then
 // slot order, as its first element the entity's index.
-std::vector<std::pair<std::size_t, BoundSlot>> entity_bindings(const spec::Panel& panel, const ChainContext* ctx,
+std::vector<std::pair<std::size_t, BoundSlot>> entity_bindings(const blueprint::Panel& panel, const ChainContext* ctx,
                                                                 std::map<std::size_t, Error>* errors) {
     std::vector<std::pair<std::size_t, BoundSlot>> out;
     for (std::size_t i = 0; i < panel.entities.size(); ++i) {
-        const spec::Entity& e = panel.entities[i];
+        const blueprint::Entity& e = panel.entities[i];
         if (e.source) {
             out.push_back({i, {std::string(), 0, *e.source}});
             continue;
@@ -213,7 +213,7 @@ std::vector<std::pair<std::size_t, BoundSlot>> entity_bindings(const spec::Panel
             std::string b;
             if (const std::string* literal = std::get_if<std::string>(&value)) {
                 b = *literal;
-            } else if (Error err = reference_binding(std::get<spec::Reference>(value), ctx, &b)) {
+            } else if (Error err = reference_binding(std::get<blueprint::Reference>(value), ctx, &b)) {
                 if (errors && !errors->count(i)) (*errors)[i] = err;
                 continue;
             }
@@ -231,41 +231,41 @@ std::uint64_t mix_cursor(std::uint64_t generation, bool reads_history, const Cha
 }
 
 // The references of an entity's options, read from their tables.
-void option_references(const json& options, std::vector<spec::Reference>* out) {
+void option_references(const json& options, std::vector<blueprint::Reference>* out) {
     if (!options.is_object()) return;
     for (auto it = options.begin(); it != options.end(); ++it)
-        if (spec::looks_like_reference(it.value()))
-            if (std::optional<spec::Reference> r = spec::parse_reference(it.value())) out->push_back(*r);
+        if (blueprint::looks_like_reference(it.value()))
+            if (std::optional<blueprint::Reference> r = blueprint::parse_reference(it.value())) out->push_back(*r);
 }
 
 // A number that changes when any reference that the panel reads changes:
 // its slots, its options, its entities' slots and options, and the steps of
 // the chains of `bindings`. 0 without a value store or without references,
 // so that a panel that reads none keeps the generation of its sources.
-std::uint64_t reference_versions(const spec::Spec& s, const spec::Panel& panel,
+std::uint64_t reference_versions(const blueprint::Blueprint& s, const blueprint::Panel& panel,
                                  const std::vector<std::string>& bindings, const ChainContext* ctx,
                                  const DataSources* sources) {
     if (!ctx || !ctx->values) return 0;
-    std::vector<spec::Reference> refs;
+    std::vector<blueprint::Reference> refs;
     for (const auto& [slot, value] : panel.bind)
         if (value.reference) refs.push_back(*value.reference);
     for (const auto& [key, ref] : panel.options.references) refs.push_back(ref);
-    for (const spec::Entity& e : panel.entities) {
+    for (const blueprint::Entity& e : panel.entities) {
         for (const auto& [slot, value] : e.slots)
-            if (const spec::Reference* r = std::get_if<spec::Reference>(&value)) refs.push_back(*r);
+            if (const blueprint::Reference* r = std::get_if<blueprint::Reference>(&value)) refs.push_back(*r);
         option_references(e.options, &refs);
     }
     std::set<std::string> seen;
     for (const std::string& b : bindings) {
         const Chain c = chain_of(s, split_binding(b).source, sources);
-        for (const spec::Source* p : c.path)
+        for (const blueprint::Source* p : c.path)
             if (seen.insert(p->id).second)
-                for (const spec::Transform& t : p->transforms)
+                for (const blueprint::Transform& t : p->transforms)
                     for (const auto& [key, ref] : t.references) refs.push_back(ref);
     }
     if (refs.empty()) return 0;
     std::uint64_t h = 0x5EF5u;
-    for (const spec::Reference& r : refs) h = mix_generation(h, ctx->values->version(r));
+    for (const blueprint::Reference& r : refs) h = mix_generation(h, ctx->values->version(r));
     return h;
 }
 
@@ -290,25 +290,25 @@ struct ChainValue {
 
 class PanelResolver {
 public:
-    PanelResolver(const spec::Spec& s, LoaderStore& store, const ResolveLimits& limits, DataSources* sources,
+    PanelResolver(const blueprint::Blueprint& s, LoaderStore& store, const ResolveLimits& limits, DataSources* sources,
                   const ChainContext* chain)
-        : spec_(s), store_(store), limits_(limits), sources_(sources), chain_(chain ? *chain : ChainContext{}),
+        : blueprint_(s), store_(store), limits_(limits), sources_(sources), chain_(chain ? *chain : ChainContext{}),
           chain_given_(chain != nullptr) {}
 
     PanelData run(std::string_view panel_id) {
         PanelData out;
         out.panel = std::string(panel_id);
-        const spec::Panel* panel = spec_.find_panel(panel_id);
+        const blueprint::Panel* panel = blueprint_.find_panel(panel_id);
         if (!panel) {
-            out.error = Error("panel.not_found", "The open spec has no panel " + out.panel + ".", out.panel);
+            out.error = Error("panel.not_found", "The open blueprint has no panel " + out.panel + ".", out.panel);
             return out;
         }
         out.primitive = panel->primitive;
         const ChainContext* ctx = chain_given_ ? &chain_ : nullptr;
         // A scene panel draws a live scene of the attached script, which the
         // app's live views hold, and the entities that it builds from the
-        // spec's sources (design/instrument-interface.md, Scene Entities).
-        if (panel->primitive == spec::Primitive::scene) {
+        // blueprint's sources (design/instrument-interface.md, Scene Entities).
+        if (panel->primitive == blueprint::Primitive::scene) {
             resolve_entities(*panel, out);
             return out;
         }
@@ -316,14 +316,14 @@ public:
         const std::vector<BoundSlot> bound = panel_bindings(*panel, ctx, &reference_error);
         if (reference_error) {
             out.error = reference_error;
-            if (sources_) out.generation = panel_generation(spec_, panel_id, *sources_, ctx);
+            if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
             return out;
         }
         // First, what each tabular root must give, so that each is read once.
         for (const BoundSlot& b : bound)
             if (Error err = note_binding(*panel, b.slot, b.binding)) {
                 out.error = err;
-                if (sources_) out.generation = panel_generation(spec_, panel_id, *sources_, ctx);
+                if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
             }
         bool served = false;
@@ -341,10 +341,10 @@ public:
             if (Error err = fill(*panel, data, &slot_served)) {
                 out.error = std::move(err);
                 out.slots.clear();
-                if (sources_) out.generation = panel_generation(spec_, panel_id, *sources_, ctx);
+                if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
             }
-            history = history || reads_kept_steps(spec_, chain_of(data.source));
+            history = history || reads_kept_steps(blueprint_, chain_of(data.source));
             if (slot_served) {
                 served = true;
                 generation = mix_generation(generation, data.generation);
@@ -354,15 +354,15 @@ public:
         std::vector<std::string> bindings;
         for (const BoundSlot& b : bound) bindings.push_back(b.binding);
         out.generation = panel_mix(served, generation, history, ctx,
-                                   reference_versions(spec_, *panel, bindings, ctx, sources_));
+                                   reference_versions(blueprint_, *panel, bindings, ctx, sources_));
         return out;
     }
 
 private:
-    Chain chain_of(const std::string& id) const { return ::caliper_builder::chain_of(spec_, id, sources_); }
+    Chain chain_of(const std::string& id) const { return ::caliper_builder::chain_of(blueprint_, id, sources_); }
 
     // Notes what a tabular root must give for one binding.
-    Error note_binding(const spec::Panel& panel, const std::string& slot, const std::string& binding) {
+    Error note_binding(const blueprint::Panel& panel, const std::string& slot, const std::string& binding) {
         const Binding parts = split_binding(binding);
         Chain chain = chain_of(parts.source);
         if (chain.error) return chain.error;
@@ -383,7 +383,7 @@ private:
     // Resolution): a source id gives one slot for each geometry array of the
     // source, a table gives one slot for each binding. An entity's error
     // does not stop the panel or the other entities.
-    void resolve_entities(const spec::Panel& panel, PanelData& out) {
+    void resolve_entities(const blueprint::Panel& panel, PanelData& out) {
         const ChainContext* ctx = chain_given_ ? &chain_ : nullptr;
         std::map<std::size_t, Error> errors;
         const auto bound = entity_bindings(panel, ctx, &errors);
@@ -409,7 +409,7 @@ private:
                 errors[i] = err;
                 continue;
             }
-            history = history || reads_kept_steps(spec_, chain_of(data.source));
+            history = history || reads_kept_steps(blueprint_, chain_of(data.source));
             if (slot_served) {
                 served = true;
                 generation = mix_generation(generation, data.generation);
@@ -452,7 +452,7 @@ private:
         std::vector<std::string> bindings;
         for (const auto& [i, b] : bound) bindings.push_back(b.binding);
         out.generation = panel_mix(served, generation, history, ctx,
-                                   reference_versions(spec_, panel, bindings, ctx, sources_));
+                                   reference_versions(blueprint_, panel, bindings, ctx, sources_));
     }
 
     // The arrays of one panel (design/instrument-interface.md, Entity
@@ -461,8 +461,8 @@ private:
     // arrays would take the panel past the limit has the error entity.limit,
     // which names it, and keeps no arrays; an entity after it that fits
     // still resolves.
-    static void limit_panel_arrays(const spec::Panel& panel, PanelData& out) {
-        constexpr std::uint64_t kLimit = static_cast<std::uint64_t>(spec::limits::kPanelArrayBytes);
+    static void limit_panel_arrays(const blueprint::Panel& panel, PanelData& out) {
+        constexpr std::uint64_t kLimit = static_cast<std::uint64_t>(blueprint::limits::kPanelArrayBytes);
         std::uint64_t total = 0;
         for (EntityData& e : out.entities) {
             if (e.error) continue;
@@ -486,7 +486,7 @@ private:
         }
     }
 
-    Error fill(const spec::Panel& panel, SlotData& data, bool* served) {
+    Error fill(const blueprint::Panel& panel, SlotData& data, bool* served) {
         Chain chain = chain_of(data.source);
         if (chain.error) return chain.error;
         *served = is_served(chain.kind);
@@ -520,7 +520,7 @@ private:
             data.tensor = std::move(v.tensor);
             return {};
         }
-        for (const spec::Source* s : chain.path)
+        for (const blueprint::Source* s : chain.path)
             if (!s->transforms.empty())
                 return Error("resolve.not_a_tensor", "The source " + s->id + " is tabular, so it takes no transforms.",
                              s->id);
@@ -598,7 +598,7 @@ private:
     // source has now.
     Error served_tensor_of(const Chain& chain, const std::vector<ChainStep>& steps, ChainValue* out,
                            std::uint64_t* generation) {
-        const spec::Source& root = *chain.path.front();
+        const blueprint::Source& root = *chain.path.front();
         std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind);
         if (!source)
             return Error("resolve.unavailable", "No data source is registered for the source " + root.id + ".", root.id);
@@ -638,7 +638,7 @@ private:
     Error live_value(const Chain& chain, const std::vector<ChainStep>& steps, ChainValue* out,
                      std::uint64_t* generation) {
         if (chain.kind == RootKind::served_tensor) return served_tensor_of(chain, steps, out, generation);
-        const spec::Source& root = *chain.path.front();
+        const blueprint::Source& root = *chain.path.front();
         TensorResult loaded = store_.load_tensor(*root.catalog);
         if (loaded.error) return loaded.error;
         out->tensor = std::move(loaded.tensor);
@@ -662,12 +662,12 @@ private:
         const std::vector<ChainStep> steps = chain_steps(chain);
         std::optional<std::size_t> window;
         for (std::size_t i = 0; i < steps.size(); ++i)
-            if (steps[i].op() == spec::TransformOp::window) window = i;
+            if (steps[i].op() == blueprint::TransformOp::window) window = i;
         ChainValue v;
         std::uint64_t g = 0;
         if (window) {
             const ChainStep& w = steps[*window];
-            spec::Transform literal;
+            blueprint::Transform literal;
             if (Error err = literal_step(w, &literal)) return err;
             if (Error err = apply_window(literal, *w.source, chain_, &v.tensor, &v.steps)) {
                 if (err.where.empty()) err.where = step_where(w);
@@ -676,15 +676,15 @@ private:
             if (Error err = run_steps(steps, *window + 1, v)) return err;
             g = served_generation(chain);
         } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor) {
-            const spec::Source* keeper = nullptr;
+            const blueprint::Source* keeper = nullptr;
             for (auto it = chain.path.rbegin(); it != chain.path.rend() && !keeper; ++it)
-                if (history_depth(spec_, **it) > 0) keeper = *it;
+                if (history_depth(blueprint_, **it) > 0) keeper = *it;
             std::optional<std::pair<std::int64_t, TensorData>> kept;
             if (keeper) kept = chain_.history->at(keeper->id, chain_.cursor_step);
             if (kept) {
                 v.tensor = std::move(kept->second);
                 v.step = kept->first;
-                if (Error err = run_steps(steps, history_point(spec_, *keeper), v)) return err;
+                if (Error err = run_steps(steps, history_point(blueprint_, *keeper), v)) return err;
                 g = served_generation(chain);
             } else {
                 if (Error err = live_value(chain, steps, &v, &g)) return err;
@@ -705,8 +705,8 @@ private:
 
     // The step with each reference replaced by the literal it reads now
     // (chain_hooks.h).
-    Error literal_step(const ChainStep& s, spec::Transform* out) const {
-        const spec::Transform& t = s.source->transforms[s.index];
+    Error literal_step(const ChainStep& s, blueprint::Transform* out) const {
+        const blueprint::Transform& t = s.source->transforms[s.index];
         if (t.references.empty()) {
             *out = t;
             return {};
@@ -725,13 +725,13 @@ private:
         for (std::size_t i = from; i < steps.size(); ++i) {
             const ChainStep& s = steps[i];
             const std::string where = step_where(s);
-            spec::Transform literal;
+            blueprint::Transform literal;
             if (Error err = literal_step(s, &literal)) return err;
-            const spec::TransformOp op = literal.op;
-            if (op == spec::TransformOp::window)
-                return Error("spec.bad_transform", "A window is the first step of a source.", where);
+            const blueprint::TransformOp op = literal.op;
+            if (op == blueprint::TransformOp::window)
+                return Error("blueprint.bad_transform", "A window is the first step of a source.", where);
             if (!v.geometry.empty())
-                return Error("spec.bad_transform", "A step after an operator has no tensor to read.", where);
+                return Error("blueprint.bad_transform", "A step after an operator has no tensor to read.", where);
             if (is_operator(op)) {
                 if (Error err = apply_operator(literal, v.tensor, v.steps.valid() ? &v.steps : nullptr, &v.geometry)) {
                     if (err.where.empty()) err.where = where;
@@ -739,10 +739,10 @@ private:
                 }
                 continue;
             }
-            spec::Source one;
+            blueprint::Source one;
             one.id = s.source->id;
             one.transforms = {literal};
-            json record = spec::to_json(one).value("transform", json::array()).at(0);
+            json record = blueprint::to_json(one).value("transform", json::array()).at(0);
             record.erase("x");
             TensorTransform tt;
             if (Error err = transform_from_json(record, &tt)) {
@@ -794,7 +794,7 @@ private:
         return r.error ? TensorData() : std::move(r.tensor);
     }
     Error table_of(const Chain& chain, const QueryResult** out) {
-        const spec::Source& root = *chain.path.front();
+        const blueprint::Source& root = *chain.path.front();
         const auto cached = tables_.find(root.id);
         if (cached != tables_.end()) {
             *out = &cached->second;
@@ -873,7 +873,7 @@ private:
         return {};
     }
 
-    const spec::Spec& spec_;
+    const blueprint::Blueprint& blueprint_;
     LoaderStore& store_;
     const ResolveLimits& limits_;
     DataSources* sources_ = nullptr;
@@ -974,12 +974,12 @@ void DataSources::store_cached(const std::string& key, std::uint64_t generation,
     cache_bytes_ += tensor.nbytes();
 }
 
-std::uint64_t panel_generation(const spec::Spec& s, std::string_view panel_id, const DataSources& sources,
+std::uint64_t panel_generation(const blueprint::Blueprint& s, std::string_view panel_id, const DataSources& sources,
                                const ChainContext* chain) {
-    const spec::Panel* panel = s.find_panel(panel_id);
+    const blueprint::Panel* panel = s.find_panel(panel_id);
     if (!panel) return 0;
     std::vector<std::string> bindings;
-    if (panel->primitive == spec::Primitive::scene) {
+    if (panel->primitive == blueprint::Primitive::scene) {
         for (const auto& [i, b] : entity_bindings(*panel, chain, nullptr)) {
             (void)i;
             bindings.push_back(b.binding);
@@ -1001,9 +1001,9 @@ std::uint64_t panel_generation(const spec::Spec& s, std::string_view panel_id, c
     return panel_mix(served, generation, history, chain, reference_versions(s, *panel, bindings, chain, &sources));
 }
 
-spec::Panel panel_with_values(const spec::Panel& panel, const ChainContext* chain) {
-    spec::Panel out = panel;
-    auto read = [&](const spec::Reference& r) {
+blueprint::Panel panel_with_values(const blueprint::Panel& panel, const ChainContext* chain) {
+    blueprint::Panel out = panel;
+    auto read = [&](const blueprint::Reference& r) {
         json v = chain && chain->values ? chain->values->value(r) : r.fallback;
         return v.is_null() ? r.fallback : v;
     };
@@ -1019,11 +1019,11 @@ spec::Panel panel_with_values(const spec::Panel& panel, const ChainContext* chai
         else if (key == "x_range") out.options.x_range = pair;
         else if (key == "y_range") out.options.y_range = pair;
     }
-    for (spec::Entity& e : out.entities) {
+    for (blueprint::Entity& e : out.entities) {
         if (!e.options.is_object()) continue;
         for (auto it = e.options.begin(); it != e.options.end(); ++it) {
-            if (!spec::looks_like_reference(it.value())) continue;
-            const std::optional<spec::Reference> r = spec::parse_reference(it.value());
+            if (!blueprint::looks_like_reference(it.value())) continue;
+            const std::optional<blueprint::Reference> r = blueprint::parse_reference(it.value());
             if (!r || !chain || !chain->values) continue;
             const json v = chain->values->value(*r);
             if (!v.is_null()) it.value()["default"] = v;
@@ -1041,7 +1041,7 @@ const char* slot_kind_name(SlotData::Kind kind) {
     return "tensor";
 }
 
-PanelData resolve_panel(const spec::Spec& s, std::string_view panel_id, LoaderStore& store,
+PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id, LoaderStore& store,
                         const ResolveLimits& limits, DataSources* sources, const ChainContext* chain) {
     try {
         PanelResolver r(s, store, limits, sources, chain);
@@ -1081,7 +1081,7 @@ json panel_data_summary(const PanelData& data, std::size_t max_values) {
         one["values"] = std::move(values);
         slots.push_back(std::move(one));
     }
-    json out{{"panel", data.panel}, {"primitive", spec::to_string(data.primitive)}, {"slots", std::move(slots)}};
+    json out{{"panel", data.panel}, {"primitive", blueprint::to_string(data.primitive)}, {"slots", std::move(slots)}};
     if (data.error) out["error"] = {{"code", data.error.code}, {"message", data.error.message}, {"where", data.error.where}};
     return out;
 }

@@ -275,7 +275,7 @@ void emphasis(const std::vector<Ch>& chars, std::vector<MdSpan>& spans, bool at_
                 Run& opener = runs[stack[k]];
                 if (opener.c != closer.c) continue;
                 // Every mark of both runs goes, also those the pair did not
-                // use, such as the first * of "**Spec*" while it streams in.
+                // use, such as the first * of "**Blueprint*" while it streams in.
                 remove_run(opener);
                 remove_run(closer);
                 if (std::min(opener.len, closer.len) >= 2) {

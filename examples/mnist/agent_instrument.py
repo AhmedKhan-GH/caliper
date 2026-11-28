@@ -57,7 +57,7 @@ META = {
 }
 # Commands that may wait for a person's approval card in the hidden app.
 CARDS = {
-    "spec_new", "spec_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
+    "blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
     "piece_update", "state_create", "state_set", "panel_create", "panel_patch",
     "program_create", "source_add", "layout_place", "layout_set", "control_create",
     "control_patch", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
@@ -411,8 +411,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     result: dict = {}
 
     # 1. Start the canonical MNIST training script as a managed run and pause while building.
-    s.log_step("create spec and start managed MNIST training run")
-    s.call("spec_new", {"id": "mnist_agent", "title": "MNIST Agent Instrument"})
+    s.log_step("create blueprint and start managed MNIST training run")
+    s.call("blueprint_new", {"id": "mnist_agent", "title": "MNIST Agent Instrument"})
     started = s.call("run_start", {
         "script": "train.py",
         "args": [

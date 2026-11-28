@@ -13,7 +13,7 @@
 //
 // AppProgramHost (only with CALIPER_WITH_BUILDER) is the builder session's
 // ProgramHost over a ProgramSync: reconcile() makes the wanted programs from
-// the open spec, status() gives the status items of program.status, and pump()
+// the open blueprint, status() gives the status items of program.status, and pump()
 // runs the sync once per frame and pushes the program events.
 //
 // An instance of a piece (design/programmable-graphics.md, Program
@@ -53,7 +53,7 @@ struct WantedProgram {
     // Set when the app refuses the program before it sends it: the record
     // shows it as refused and nothing goes out. The code
     // program.needs_review (kNeedsReview) holds back a program of a foreign
-    // spec whose hash nobody reviewed: the record shows the state review,
+    // blueprint whose hash nobody reviewed: the record shows the state review,
     // without an error, and nothing goes out either.
     std::string refused_code, refused_message;
     // An instance of a piece, when `piece` is an object: the pin {name,
@@ -104,7 +104,7 @@ private:
     const Attachment& attachment_;
 };
 
-// The refusal of a program of a foreign spec whose hash is not in
+// The refusal of a program of a foreign blueprint whose hash is not in
 // provenance.reviewed (design/gpu-programs.md, Provenance): its state is
 // review, and it never goes out to the script, which would compile it and
 // relay its draw half to the viewers. The same string as
@@ -139,7 +139,7 @@ public:
     // without end.
     static constexpr int kMaxSends = 3;
 
-    // The programs to run, in the spec's order. Frame thread.
+    // The programs to run, in the blueprint's order. Frame thread.
     void want(std::vector<WantedProgram> programs);
     // Sends what differs, reads the answers and updates the records. Frame
     // thread, once per frame; it never waits.
@@ -505,8 +505,8 @@ inline std::vector<ProgramChange> ProgramSync::take_changes() {
 #include <caliper_builder/session/program_host.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/control.h>
-#include <caliper_builder/spec/program.h>
+#include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/blueprint/program.h>
 
 #include <nlohmann/json.hpp>
 
@@ -519,18 +519,18 @@ namespace caliper_live {
 
 class AppProgramHost final : public caliper_builder::ProgramHost {
 public:
-    // The programs of `spec`, each with its declaration, its target scene and
+    // The programs of `blueprint`, each with its declaration, its target scene and
     // its hash, and the program of each operator that runs in the script
     // (design/instrument-interface.md, Operator Programs); the next pump()
     // sends what differs. Frame thread.
-    void reconcile(const caliper_builder::spec::Spec& spec) override {
-        spec_ = spec;
+    void reconcile(const caliper_builder::blueprint::Blueprint& blueprint) override {
+        blueprint_ = blueprint;
         operators_.clear();
-        for (const auto& source : spec_.sources)
-            if (caliper_builder::operator_runs_in_script(spec_, source, 0)) {
+        for (const auto& source : blueprint_.sources)
+            if (caliper_builder::operator_runs_in_script(blueprint_, source, 0)) {
                 Operator op;
                 op.source = source;
-                op.source.catalog = root_catalog(spec_, source);
+                op.source.catalog = root_catalog(blueprint_, source);
                 operators_.push_back(std::move(op));
             }
         rebuild();
@@ -541,10 +541,10 @@ public:
 
     // Where the pieces of the library and the workspace come from: the piece
     // that a pin names, or nothing when its source lacks it. An inline piece
-    // comes from the open spec. Without a lookup, a program pinned to a
+    // comes from the open blueprint. Without a lookup, a program pinned to a
     // library or workspace piece is refused with piece.missing. Frame thread.
     using PieceLookup =
-        std::function<std::optional<caliper_builder::spec::Piece>(const caliper_builder::spec::PieceRef&)>;
+        std::function<std::optional<caliper_builder::blueprint::Piece>(const caliper_builder::blueprint::PieceRef&)>;
     void set_pieces(PieceLookup lookup) {
         pieces_ = std::move(lookup);
         rebuild();
@@ -557,7 +557,7 @@ public:
     // count, and count * stride bytes; another version is refused and
     // counted, thus a producer cannot make the history keep names or bytes
     // that no piece declared. The history keeps only the versions of the
-    // open spec's instances. Frame thread.
+    // open blueprint's instances. Frame thread.
     void deliver_resources(ProgramLink& link, caliper_builder::StepHistory& history) {
         for (ReceivedResource& r : link.take_resources()) {
             ++resources_received_;
@@ -594,22 +594,22 @@ public:
     }
 
     // What a reference reads now (ValueStore::value() in the app).
-    using Evaluate = std::function<nlohmann::json(const caliper_builder::spec::Reference&)>;
+    using Evaluate = std::function<nlohmann::json(const caliper_builder::blueprint::Reference&)>;
 
     // Evaluates the references of each program's params with `evaluate` and,
     // when `resolver` is given, asks it for the shape of each operator's
     // input. A changed value goes out at the next pump() as PROGRAM op params
     // (applied at the next pass, with no new hash), and a changed shape sends
     // the operator again. Returns whether anything changed. Frame thread.
-    bool refresh(const Evaluate& evaluate, const caliper_builder::spec::SourceResolver* resolver) {
+    bool refresh(const Evaluate& evaluate, const caliper_builder::blueprint::SourceResolver* resolver) {
         bool changed = false;
         if (evaluate)
             for (auto& [id, params] : params_) {
                 (void)id;
                 for (auto& [name, slot] : params) {
                     (void)name;
-                    if (!caliper_builder::spec::is_reference(slot.place)) continue;
-                    const nlohmann::json v = evaluate(std::get<caliper_builder::spec::Reference>(slot.place));
+                    if (!caliper_builder::blueprint::is_reference(slot.place)) continue;
+                    const nlohmann::json v = evaluate(std::get<caliper_builder::blueprint::Reference>(slot.place));
                     if (!v.is_number() || !std::isfinite(v.get<double>()) || v.get<double>() == slot.value) continue;
                     // A value outside the declared range of the field in
                     // struct Params is refused: the program keeps the last
@@ -643,9 +643,9 @@ public:
     void pump(ProgramLink& link, caliper_builder::Session* session) {
         if (session) {
             const caliper_builder::ValueStore& values = session->values();
-            const Evaluate evaluate = [&values](const caliper_builder::spec::Reference& r) { return values.value(r); };
+            const Evaluate evaluate = [&values](const caliper_builder::blueprint::Reference& r) { return values.value(r); };
             if (!operators_.empty() && frames_++ % kShapeFrames == 0) {
-                const caliper_builder::spec::SourceResolver resolver = session->source_resolver();
+                const caliper_builder::blueprint::SourceResolver resolver = session->source_resolver();
                 refresh(evaluate, &resolver);
             } else if (!params_.empty()) {
                 refresh(evaluate, nullptr);
@@ -671,10 +671,10 @@ public:
     // scene of a geometry output's panel, the SHA-256 of the source, and its
     // params with `values` in place of the references (each reference's
     // default, else 0, when `values` has none).
-    static WantedProgram wanted_program(const caliper_builder::spec::Spec& spec,
-                                        const caliper_builder::spec::Program& p,
+    static WantedProgram wanted_program(const caliper_builder::blueprint::Blueprint& blueprint,
+                                        const caliper_builder::blueprint::Program& p,
                                         const std::map<std::string, double>* values = nullptr) {
-        namespace sp = caliper_builder::spec;
+        namespace sp = caliper_builder::blueprint;
         WantedProgram w;
         w.id = p.id;
         w.wgsl = p.wgsl;
@@ -685,7 +685,7 @@ public:
         nlohmann::json out = {{"kind", sp::output_kind_name(p.output.kind)}};
         if (geometry) {
             w.panel = p.output.panel;
-            for (const auto& panel : spec.panels) {
+            for (const auto& panel : blueprint.panels) {
                 if (panel.id != p.output.panel || panel.primitive != sp::Primitive::scene) continue;
                 auto it = panel.bind.find(sp::kSceneSlot);
                 if (it != panel.bind.end() && !it->second.bindings.empty())
@@ -765,10 +765,10 @@ public:
     // `common` holds the lib modules and common.wgsl, and `segments` their
     // lines. A missing piece, another hash than the pin's, or imports that do
     // not resolve refuse it before anything goes out.
-    static WantedProgram wanted_instance(const caliper_builder::spec::Program& p,
-                                         const caliper_builder::spec::Piece* piece,
+    static WantedProgram wanted_instance(const caliper_builder::blueprint::Program& p,
+                                         const caliper_builder::blueprint::Piece* piece,
                                          const std::map<std::string, double>& values) {
-        namespace sp = caliper_builder::spec;
+        namespace sp = caliper_builder::blueprint;
         namespace pg = caliper_builder::programs;
         WantedProgram w;
         w.id = p.id;
@@ -792,8 +792,8 @@ public:
             return refuse("program.bad_target", "A program id is at most " + std::to_string(CALIPER_NET_PROGRAM_ID_MAX) +
                                                     " bytes on the wire.");
         // A pin needs its hash, which the editor writes only into the pins of
-        // its commands: a pin of a spec file without one is a missing key.
-        if (ref.hash.empty()) return refuse("spec.missing_key", caliper_builder::pin_without_hash_message(ref));
+        // its commands: a pin of a blueprint file without one is a missing key.
+        if (ref.hash.empty()) return refuse("blueprint.missing_key", caliper_builder::pin_without_hash_message(ref));
         if (!piece)
             return refuse(pg::kPieceMissing, "The piece " + pin + " that the program " + p.id + " pins is not in " +
                                                  sp::piece_from_name(ref.from) + ".");
@@ -902,14 +902,14 @@ public:
 
     // The catalog id of the root of `source`'s chain: its own catalog, or the
     // catalog of the first source up its `from` links that has one.
-    static std::optional<std::string> root_catalog(const caliper_builder::spec::Spec& spec,
-                                                   const caliper_builder::spec::Source& source) {
-        const caliper_builder::spec::Source* s = &source;
-        for (std::size_t depth = 0; s && depth <= spec.sources.size(); ++depth) {
+    static std::optional<std::string> root_catalog(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                   const caliper_builder::blueprint::Source& source) {
+        const caliper_builder::blueprint::Source* s = &source;
+        for (std::size_t depth = 0; s && depth <= blueprint.sources.size(); ++depth) {
             if (s->catalog) return s->catalog;
             if (!s->from) return std::nullopt;
-            const caliper_builder::spec::Source* up = nullptr;
-            for (const auto& c : spec.sources)
+            const caliper_builder::blueprint::Source* up = nullptr;
+            for (const auto& c : blueprint.sources)
                 if (c.id == *s->from) up = &c;
             s = up;
         }
@@ -923,13 +923,13 @@ private:
     // An operator that runs in the script: its source with the root's
     // catalog, and the input shape the catalog gave last (empty before).
     struct Operator {
-        caliper_builder::spec::Source source;
+        caliper_builder::blueprint::Source source;
         std::vector<std::int64_t> shape;
     };
-    // One param of a program: its place in the spec, its value now, and its
+    // One param of a program: its place in the blueprint, its value now, and its
     // type in the program's struct Params when the WGSL declares it.
     struct ParamSlot {
-        caliper_builder::spec::ValueOr<double> place;
+        caliper_builder::blueprint::ValueOr<double> place;
         double value = 0;
         std::optional<caliper_builder::programs::ParamType> type;
     };
@@ -959,7 +959,7 @@ private:
             if (r.width < 1 || r.width > info.width || r.height < 1 || r.height > info.height) return false;
             const std::uint64_t texels = std::uint64_t(r.width) * r.height;
             if (texels > info.count ||
-                r.count != caliper_builder::spec::texture_words(info.format.empty() ? "rgba8unorm" : info.format, texels))
+                r.count != caliper_builder::blueprint::texture_words(info.format.empty() ? "rgba8unorm" : info.format, texels))
                 return false;
         } else {
             if (r.width != 0 || r.height != 0 || !r.format.empty()) return false;
@@ -972,11 +972,11 @@ private:
         return r.bytes->size() == std::uint64_t(r.count) * r.stride;
     }
 
-    // The piece that `ref` pins: an inline piece of the open spec, or one of
+    // The piece that `ref` pins: an inline piece of the open blueprint, or one of
     // the lookup's.
-    std::optional<caliper_builder::spec::Piece> find_piece(const caliper_builder::spec::PieceRef& ref) const {
-        if (ref.from == caliper_builder::spec::PieceFrom::inline_piece) {
-            for (const auto& piece : spec_.pieces)
+    std::optional<caliper_builder::blueprint::Piece> find_piece(const caliper_builder::blueprint::PieceRef& ref) const {
+        if (ref.from == caliper_builder::blueprint::PieceFrom::inline_piece) {
+            for (const auto& piece : blueprint_.pieces)
                 if (piece.name == ref.name && piece.version == ref.version) return piece;
             return std::nullopt;
         }
@@ -984,8 +984,8 @@ private:
     }
 
     // The keep and fields of each published resource of `piece`, for the history.
-    static std::map<std::string, ResourceInfo> resource_infos(const caliper_builder::spec::Piece& piece) {
-        namespace sp = caliper_builder::spec;
+    static std::map<std::string, ResourceInfo> resource_infos(const caliper_builder::blueprint::Piece& piece) {
+        namespace sp = caliper_builder::blueprint;
         std::map<std::string, ResourceInfo> out;
         for (const sp::Resource& r : piece.resources) {
             if (!r.publish) continue;
@@ -1013,13 +1013,13 @@ private:
         return out;
     }
 
-    // The wanted programs from the spec, the operators and the params' values.
+    // The wanted programs from the blueprint, the operators and the params' values.
     void rebuild() {
-        namespace sp = caliper_builder::spec;
+        namespace sp = caliper_builder::blueprint;
         std::vector<WantedProgram> wanted;
         std::map<std::string, std::map<std::string, ParamSlot>> next;
         resource_info_.clear();
-        for (const auto& p : spec_.programs) {
+        for (const auto& p : blueprint_.programs) {
             std::map<std::string, double> values;
             std::vector<caliper_builder::programs::ParamField> fields;
             std::optional<sp::Piece> piece;
@@ -1049,14 +1049,14 @@ private:
                 next[p.id][name] = slot;
             }
             WantedProgram w = p.piece ? wanted_instance(p, piece ? &*piece : nullptr, values)
-                                      : wanted_program(spec_, p, &values);
-            // A program of a foreign spec runs only after a review of its hash: the source's
+                                      : wanted_program(blueprint_, p, &values);
+            // A program of a foreign blueprint runs only after a review of its hash: the source's
             // SHA-256 for the one-pass form, the 64 hex digits of the piece's hash for an
             // instance, whatever the piece's source. wanted_instance() has checked that hash
             // against the piece's text already, thus the reviewed hash is the text that would go out.
-            if (w.refused_code.empty() && spec_.provenance.foreign) {
+            if (w.refused_code.empty() && blueprint_.provenance.foreign) {
                 const caliper_builder::programs::Verdict v =
-                    caliper_builder::programs::check_provenance(spec_.provenance, sp::program_target(p), w.sha256);
+                    caliper_builder::programs::check_provenance(blueprint_.provenance, sp::program_target(p), w.sha256);
                 if (!v.ok()) {
                     w.refused_code = kNeedsReview;
                     w.refused_message = v.message;
@@ -1069,9 +1069,9 @@ private:
             // Before the catalog gives the input's shape, the operator waits
             // and program.status reports it with host none.
             if (op.shape.empty()) continue;
-            WantedProgram w = wanted_program(spec_, p);
+            WantedProgram w = wanted_program(blueprint_, p);
             if (p.output.shape.empty()) {
-                w.refused_code = "spec.operator_shape";
+                w.refused_code = "blueprint.operator_shape";
                 w.refused_message = "The operator " + std::string(sp::to_string(op.source.transforms[0].op)) +
                                     " takes a tensor of rank 2, and " + op.source.catalog.value_or("its input") +
                                     " has rank " + std::to_string(op.shape.size()) + ".";
@@ -1083,7 +1083,7 @@ private:
     }
 
     ProgramSync sync_;
-    caliper_builder::spec::Spec spec_;
+    caliper_builder::blueprint::Blueprint blueprint_;
     std::vector<Operator> operators_;
     std::map<std::string, std::map<std::string, ParamSlot>> params_;   // by program id, then name
     std::uint64_t frames_ = 0;

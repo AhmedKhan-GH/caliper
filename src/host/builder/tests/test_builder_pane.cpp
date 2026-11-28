@@ -1,21 +1,21 @@
 // The builder pane's state and gestures without a window, over a real
 // builder Session whose workspace imported a Parquet table and a safetensors
-// tensor through the pane's file drop: the dashboard of dashboard.spec.toml
+// tensor through the pane's file drop: the dashboard of dashboard.blueprint.toml
 // built gesture by gesture, each one undo step of commands from the builder
 // origin, journaled as such; a binding, a primitive and a drop that do not
 // fit refused before anything is sent; drops on slots, edges, centres and
-// the whole layout; the spec text both ways, an invalid draft included;
+// the whole layout; the blueprint text both ways, an invalid draft included;
 // undo, redo and save; a busy session; renames.
 #include "builder/builder_pane.h"
 #include "builder/widget_agent.h"
 #include "builder/widget_surface.h"
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include "catalog_providers/metrics_catalog.h"
 #include "metrics_store.h"
 
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -29,9 +29,9 @@
 #include <vector>
 
 using namespace caliper_host;
-using namespace spec_test;
+using namespace blueprint_test;
 namespace cb = caliper_builder;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 using nlohmann::json;
 
 namespace {
@@ -60,7 +60,7 @@ struct Rig {
     }
 };
 
-// A workspace with an empty spec of the fixture's instrument, and the two files
+// A workspace with an empty blueprint of the fixture's instrument, and the two files
 // dropped on the pane and imported.
 Rig rig(const std::string& name) {
     Rig r;
@@ -80,9 +80,9 @@ Rig rig(const std::string& name) {
     auto opened = cb::Session::open(r.ws, options);
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
     r.s = std::move(opened.session);
-    const spec::Spec d = dashboard_fixture();
+    const blueprint::Blueprint d = dashboard_fixture();
     cb::CommandInvocation inv;
-    inv.name = "spec.new";
+    inv.name = "blueprint.new";
     inv.args = {{"id", d.instrument.id}, {"title", *d.instrument.title}, {"description", *d.instrument.description}};
     inv.origin = cb::CommandOrigin::builder;
     REQUIRE(r.s->invoke(inv).ok);
@@ -109,7 +109,7 @@ DropHit at(DropZone zone, const std::string& panel, const std::string& where, in
     return h;
 }
 
-DragPayload primitive(spec::Primitive p) {
+DragPayload primitive(blueprint::Primitive p) {
     DragPayload d;
     d.kind = DragPayload::Kind::primitive;
     d.primitive = p;
@@ -166,15 +166,15 @@ void build_dashboard(Rig& r) {
     const size_t sent = p.sent().size();
     REQUIRE(p.set_source_id("metrics"));   // kept until the source is added
     CHECK(p.sent().size() == sent);
-    auto c = gesture(r, "series", [&] { return p.add_primitive(spec::Primitive::series); });
+    auto c = gesture(r, "series", [&] { return p.add_primitive(blueprint::Primitive::series); });
     REQUIRE(c.size() == 2);
     CHECK(c[0].name == "source.add");
     CHECK(c[0].args == json{{"id", "metrics"}, {"catalog", "table:run42_metrics"}});
     CHECK(c[1].name == "panel.create");
     CHECK(p.focused_panel() == "series");
-    CHECK(p.selected() == "spec:metrics");
+    CHECK(p.selected() == "blueprint:metrics");
     c = gesture(r, "rename", [&] { return p.set_panel_id("curves"); });
-    CHECK(c.front().name == "spec.set_text");
+    CHECK(c.front().name == "blueprint.set_text");
     CHECK(p.focused_panel() == "curves");
     c = gesture(r, "title typed", [&] {
         p.begin_gesture("title");
@@ -199,11 +199,11 @@ void build_dashboard(Rig& r) {
     // The attention: its source with three transforms, the heatmap beside the curves.
     p.select("tensor:attn_weights");
     REQUIRE(p.set_source_id("attn"));
-    c = gesture(r, "slice", [&] { return p.add_transform(spec::TransformOp::slice); });
+    c = gesture(r, "slice", [&] { return p.add_transform(blueprint::TransformOp::slice); });
     CHECK(c.front().name == "source.add");
-    CHECK(p.selected() == "spec:attn");
-    gesture(r, "reduce", [&] { return p.add_transform(spec::TransformOp::reduce); });
-    gesture(r, "normalise", [&] { return p.add_transform(spec::TransformOp::normalise); });
+    CHECK(p.selected() == "blueprint:attn");
+    gesture(r, "reduce", [&] { return p.add_transform(blueprint::TransformOp::reduce); });
+    gesture(r, "normalise", [&] { return p.add_transform(blueprint::TransformOp::normalise); });
     const std::vector<PaneShape> shapes = p.transform_shapes();
     REQUIRE(shapes.size() == 4);
     CHECK(pane_shape_text(shapes[0]) == "f32 2\xc3\x97" "3\xc3\x97" "8\xc3\x97" "8");
@@ -211,7 +211,7 @@ void build_dashboard(Rig& r) {
     CHECK(pane_shape_text(shapes[2]) == "f32 8\xc3\x97" "8");
     CHECK(pane_shape_text(shapes[3]) == "f32 8\xc3\x97" "8");
     c = gesture(r, "heatmap dropped beside", [&] {
-        return p.drop(primitive(spec::Primitive::heatmap), at(DropZone::edge, "curves", "beside"));
+        return p.drop(primitive(blueprint::Primitive::heatmap), at(DropZone::edge, "curves", "beside"));
     });
     REQUIRE(c.size() == 1);
     CHECK(c[0].args["place"] == json{{"target", "curves"}, {"where", "beside"}});
@@ -224,9 +224,9 @@ void build_dashboard(Rig& r) {
     gesture(r, "y label", [&] { return p.set_option("y_label", "Query"); });
 
     // The table under everything.
-    p.select("spec:metrics");
+    p.select("blueprint:metrics");
     c = gesture(r, "table below everything", [&] {
-        return p.drop(primitive(spec::Primitive::table), at(DropZone::root, "", "below"));
+        return p.drop(primitive(blueprint::Primitive::table), at(DropZone::root, "", "below"));
     });
     REQUIRE(c.size() == 2);
     CHECK(c[0].name == "panel.create");
@@ -398,10 +398,10 @@ TEST_CASE("builder pane: metrics grouped by run, newest first, the last few unti
     r.s->queue().drain();
     p.update();
     bool bound = false;
-    for (const auto& src : p.open_spec()->spec.sources)
+    for (const auto& src : p.open_blueprint()->blueprint.sources)
         bound |= src.catalog && *src.catalog == "metric:" + std::to_string(runs[1098]) + "/loss";
     CHECK(bound);
-    CHECK(p.open_spec()->spec.panels.size() == 1);
+    CHECK(p.open_blueprint()->blueprint.panels.size() == 1);
 
     r.s->catalog().remove_provider("metrics");
 }
@@ -409,18 +409,18 @@ TEST_CASE("builder pane: metrics grouped by run, newest first, the last few unti
 namespace {
 // The panel ids of a layout, and whether every split and tab group in it has
 // what it needs (two children, one tab): a removed panel leaves no gap.
-void layout_ids(const spec::LayoutNode& n, std::vector<std::string>& ids, bool& whole) {
-    if (n.kind == spec::LayoutNode::Kind::panel) {
+void layout_ids(const blueprint::LayoutNode& n, std::vector<std::string>& ids, bool& whole) {
+    if (n.kind == blueprint::LayoutNode::Kind::panel) {
         ids.push_back(n.panel);
         return;
     }
-    if (n.children.size() < (n.kind == spec::LayoutNode::Kind::split ? 2u : 1u)) whole = false;
+    if (n.children.size() < (n.kind == blueprint::LayoutNode::Kind::split ? 2u : 1u)) whole = false;
     for (const auto& c : n.children) layout_ids(c, ids, whole);
 }
 std::vector<std::string> laid_out(const BuilderPane& p, bool* whole) {
     std::vector<std::string> ids;
     *whole = true;
-    if (p.open_spec() && p.open_spec()->spec.layout) layout_ids(*p.open_spec()->spec.layout, ids, *whole);
+    if (p.open_blueprint() && p.open_blueprint()->blueprint.layout) layout_ids(*p.open_blueprint()->blueprint.layout, ids, *whole);
     std::sort(ids.begin(), ids.end());
     return ids;
 }
@@ -433,40 +433,40 @@ std::vector<std::string> laid_out(const BuilderPane& p, bool* whole) {
 TEST_CASE("builder pane: remove_panel closes the gap in tabs and in a split, one undo step") {
     Rig r = rig("pane-remove-panel");
     BuilderPane& p = *r.pane;
-    std::string text = read_text(std::string(CALIPER_SPEC_FIXTURES) + "/dashboard.spec.toml");
+    std::string text = read_text(std::string(CALIPER_BLUEPRINT_FIXTURES) + "/dashboard.blueprint.toml");
     const std::string split = R"(children = [{ split = "horizontal", children = ["curves", "attention"] }, "rows"])";
     const size_t at = text.find(split);
     REQUIRE(at != std::string::npos);
     text.replace(at, split.size(), R"(children = [{ tabs = ["curves", "attention"] }, "rows"])");
     cb::CommandInvocation inv;
-    inv.name = "spec.set_text";
+    inv.name = "blueprint.set_text";
     inv.args = {{"text", text}};
     inv.origin = cb::CommandOrigin::builder;
     REQUIRE_MESSAGE(r.s->invoke(inv).ok, "the fixture with tabs");
     p.set_build_mode(false);
     p.update();
-    const spec::Spec before = p.open_spec()->spec;
+    const blueprint::Blueprint before = p.open_blueprint()->blueprint;
     bool whole = false;
     REQUIRE(laid_out(p, &whole) == std::vector<std::string>{"attention", "curves", "rows"});
 
     // A tab, from the dashboard page: the ui origin, one step.
     const size_t steps = r.steps();
     REQUIRE(p.remove_panel("attention"));
-    CHECK_FALSE(p.open_spec()->spec.find_panel("attention"));
+    CHECK_FALSE(p.open_blueprint()->blueprint.find_panel("attention"));
     CHECK(laid_out(p, &whole) == std::vector<std::string>{"curves", "rows"});
     CHECK(whole);
     CHECK(r.steps() == steps + 1);
     CHECK(r.journal().back()["name"] == "panel.remove");
     CHECK(r.journal().back()["origin"] == "ui");
     REQUIRE(p.undo());
-    CHECK(p.open_spec()->spec == before);
+    CHECK(p.open_blueprint()->blueprint == before);
 
     // A panel of the split: the tabs take its place.
     REQUIRE(p.remove_panel("rows"));
     CHECK(laid_out(p, &whole) == std::vector<std::string>{"attention", "curves"});
     CHECK(whole);
     REQUIRE(p.undo());
-    CHECK(p.open_spec()->spec == before);
+    CHECK(p.open_blueprint()->blueprint == before);
 
     // In build mode the same removal is the pane's gesture, from the builder
     // origin; a panel that is not there is refused before anything is sent.
@@ -474,19 +474,19 @@ TEST_CASE("builder pane: remove_panel closes the gap in tabs and in a split, one
     REQUIRE(p.remove_panel("curves"));
     CHECK(r.journal().back()["origin"] == "builder");
     CHECK_FALSE(p.remove_panel("curves"));
-    CHECK(p.error().code == "spec.unknown_panel");
+    CHECK(p.error().code == "blueprint.unknown_panel");
     REQUIRE(p.undo());
-    CHECK(p.open_spec()->spec == before);
+    CHECK(p.open_blueprint()->blueprint == before);
 }
 
 TEST_CASE("builder pane: the dashboard by hand, one undo step per gesture, equal to the fixture") {
     Rig r = rig("pane-dashboard");
     build_dashboard(r);
-    const spec::Spec d = dashboard_fixture();
-    const auto& open = r.pane->open_spec();
+    const blueprint::Blueprint d = dashboard_fixture();
+    const auto& open = r.pane->open_blueprint();
     REQUIRE(open);
-    CHECK(open->spec == d);
-    CHECK(r.pane->text() == spec::to_toml(d));
+    CHECK(open->blueprint == d);
+    CHECK(r.pane->text() == blueprint::to_toml(d));
     // Every command the pane sent, and every line of the journal, is the
     // builder's, but the import of the files the person dropped, the ui's.
     for (const auto& c : r.pane->sent())
@@ -498,21 +498,21 @@ TEST_CASE("builder pane: the dashboard by hand, one undo step per gesture, equal
     REQUIRE(r.pane->undo());
     REQUIRE(r.pane->undo());
     CHECK(r.steps() == steps - 2);
-    CHECK(r.pane->open_spec()->spec.layout->ratio == std::nullopt);
-    CHECK_FALSE(r.pane->open_spec()->spec.find_panel("rows")->options.columns.has_value());
+    CHECK(r.pane->open_blueprint()->blueprint.layout->ratio == std::nullopt);
+    CHECK_FALSE(r.pane->open_blueprint()->blueprint.find_panel("rows")->options.columns.has_value());
     REQUIRE(r.pane->redo());
     REQUIRE(r.pane->redo());
-    CHECK(r.pane->open_spec()->spec == d);
+    CHECK(r.pane->open_blueprint()->blueprint == d);
     CHECK_FALSE(r.pane->redo());
     CHECK(r.pane->error().code == "history.nothing_to_redo");
 
     // Saved as an instrument, whose file is the fixture.
     REQUIRE(r.pane->save());
-    REQUIRE(r.pane->open_spec()->path);
-    auto saved = spec::parse_toml(read_text(r.ws + "/" + *r.pane->open_spec()->path));
+    REQUIRE(r.pane->open_blueprint()->path);
+    auto saved = blueprint::parse_toml(read_text(r.ws + "/" + *r.pane->open_blueprint()->path));
     REQUIRE(saved.ok());
-    CHECK(saved.spec == d);
-    CHECK_FALSE(r.pane->open_spec()->dirty);
+    CHECK(saved.blueprint == d);
+    CHECK_FALSE(r.pane->open_blueprint()->dirty);
     // A second save overwrites its own instrument.
     REQUIRE(r.pane->save());
 }
@@ -521,7 +521,7 @@ TEST_CASE("builder pane: what does not fit is refused before anything is sent") 
     Rig r = rig("pane-refuse");
     build_dashboard(r);
     BuilderPane& p = *r.pane;
-    const spec::Spec before = p.open_spec()->spec;
+    const blueprint::Blueprint before = p.open_blueprint()->blueprint;
     const size_t steps = r.steps(), sent = p.sent().size();
     // A column in the heatmap's values: faint in the choices, with the validator's message.
     p.focus_panel("attention");
@@ -544,31 +544,31 @@ TEST_CASE("builder pane: what does not fit is refused before anything is sent") 
     // A required slot cannot be unbound.
     CHECK_FALSE(p.remove_binding("values", 0));
     // A heatmap of the metrics table.
-    p.select("spec:metrics");
-    const PanePlan& plan = p.primitive_plan(spec::Primitive::heatmap);
+    p.select("blueprint:metrics");
+    const PanePlan& plan = p.primitive_plan(blueprint::Primitive::heatmap);
     CHECK(plan.refusal);
-    CHECK(plan.refusal.code.rfind("spec.", 0) == 0);
-    CHECK_FALSE(p.add_primitive(spec::Primitive::heatmap));
+    CHECK(plan.refusal.code.rfind("blueprint.", 0) == 0);
+    CHECK_FALSE(p.add_primitive(blueprint::Primitive::heatmap));
     // The raw attention tensor dropped on the series' lines: rank 4.
     CHECK_FALSE(p.drop(source("tensor:attn_weights"), at(DropZone::slot, "curves", "", 0)));
-    CHECK(p.error().code == "spec.slot_mismatch");
+    CHECK(p.error().code == "blueprint.slot_mismatch");
     // A panel dropped on itself.
     CHECK_FALSE(p.drop(panel("curves"), at(DropZone::edge, "curves", "below")));
     CHECK(p.error().code == "layout.same_panel");
     // An id that is not one, or that is taken.
     p.focus_panel("curves");
     CHECK_FALSE(p.set_panel_id("Curves"));
-    CHECK(p.error().code == "spec.bad_id");
+    CHECK(p.error().code == "blueprint.bad_id");
     CHECK_FALSE(p.set_panel_id("rows"));
-    CHECK(p.error().code == "spec.duplicate_id");
+    CHECK(p.error().code == "blueprint.duplicate_id");
     // A source in use.
-    p.focus_source("spec:metrics");
+    p.focus_source("blueprint:metrics");
     CHECK_FALSE(p.remove_focused());
     CHECK(p.error().code == "source.in_use");
     // Nothing reached the session.
     CHECK(p.sent().size() == sent);
     CHECK(r.steps() == steps);
-    CHECK(p.open_spec()->spec == before);
+    CHECK(p.open_blueprint()->blueprint == before);
 }
 
 TEST_CASE("builder pane: drops on a slot, on edges, in a centre and at the whole layout's edges") {
@@ -577,7 +577,7 @@ TEST_CASE("builder pane: drops on a slot, on edges, in a centre and at the whole
     // A column alone as a series over the first column.
     p.select("table:run42_metrics", "loss");
     gesture(r, "column added", [&] { return p.add_selected(); });
-    const spec::Panel* s = p.open_spec()->spec.find_panel("series");
+    const blueprint::Panel* s = p.open_blueprint()->blueprint.find_panel("series");
     REQUIRE(s);
     CHECK(s->bind.at("y").bindings == std::vector<std::string>{"run42_metrics.loss"});
     CHECK(s->bind.at("x").bindings == std::vector<std::string>{"run42_metrics.step"});
@@ -586,12 +586,12 @@ TEST_CASE("builder pane: drops on a slot, on edges, in a centre and at the whole
     REQUIRE(slots.size() == 2);
     CHECK(std::string(slots[0].name) == "y");
     auto c = gesture(r, "column on a slot", [&] {
-        return p.drop(source("spec:run42_metrics", "accuracy"), at(DropZone::slot, "series", "", 0));
+        return p.drop(source("blueprint:run42_metrics", "accuracy"), at(DropZone::slot, "series", "", 0));
     });
     REQUIRE(c.size() == 1);
     CHECK(c[0].args["patch"]["bind"]["y"] == json::array({"run42_metrics.loss", "run42_metrics.accuracy"}));
     // A source dropped on a panel's edge: a new panel of its default primitive there.
-    c = gesture(r, "table above", [&] { return p.drop(source("spec:run42_metrics"), at(DropZone::edge, "series", "above")); });
+    c = gesture(r, "table above", [&] { return p.drop(source("blueprint:run42_metrics"), at(DropZone::edge, "series", "above")); });
     CHECK(c.back().args["primitive"] == "series");
     CHECK(c.back().args["place"]["where"] == "above");
     const std::string second = p.focused_panel();
@@ -602,35 +602,35 @@ TEST_CASE("builder pane: drops on a slot, on edges, in a centre and at the whole
     CHECK(c[0].name == "layout.place");
     c = gesture(r, "moved left", [&] { return p.drop(panel(second), at(DropZone::edge, "series", "left")); });
     CHECK(c[0].name == "layout.set");
-    auto lay = p.open_spec()->spec.layout;
+    auto lay = p.open_blueprint()->blueprint.layout;
     REQUIRE(lay);
     CHECK(pane_layout_node(*lay, "0")->panel == second);
     c = gesture(r, "tabbed", [&] { return p.drop(panel(second), at(DropZone::centre, "series", "tabbed")); });
-    CHECK(p.open_spec()->spec.layout->kind == spec::LayoutNode::Kind::tabs);
+    CHECK(p.open_blueprint()->blueprint.layout->kind == blueprint::LayoutNode::Kind::tabs);
     c = gesture(r, "a tensor at the whole layout's left", [&] {
         p.select("tensor:attn_weights");
         return p.drop(source("tensor:attn_weights"), at(DropZone::root, "", "left"));
     });
-    lay = p.open_spec()->spec.layout;
-    CHECK(lay->kind == spec::LayoutNode::Kind::split);
+    lay = p.open_blueprint()->blueprint.layout;
+    CHECK(lay->kind == blueprint::LayoutNode::Kind::split);
     CHECK(pane_layout_node(*lay, "0")->panel == p.focused_panel());
-    CHECK(p.open_spec()->spec.find_panel(p.focused_panel())->primitive == spec::Primitive::histogram);
+    CHECK(p.open_blueprint()->blueprint.find_panel(p.focused_panel())->primitive == blueprint::Primitive::histogram);
     // The panel removed.
     const std::string gone = p.focused_panel();
     gesture(r, "removed", [&] { return p.remove_focused(); });
-    CHECK_FALSE(p.open_spec()->spec.find_panel(gone));
+    CHECK_FALSE(p.open_blueprint()->blueprint.find_panel(gone));
     CHECK(p.focused_panel().empty());
 }
 
-TEST_CASE("builder pane: the spec text follows the canvas, and the canvas the text") {
+TEST_CASE("builder pane: the blueprint text follows the canvas, and the canvas the text") {
     Rig r = rig("pane-text");
     BuilderPane& p = *r.pane;
     p.select("table:run42_metrics");
-    REQUIRE(p.add_primitive(spec::Primitive::series));
+    REQUIRE(p.add_primitive(blueprint::Primitive::series));
     REQUIRE(p.set_title("Curves"));
     // A canvas edit is in the text at once.
     CHECK(p.text().find("title = \"Curves\"") != std::string::npos);
-    CHECK(p.text() == p.open_spec()->text);
+    CHECK(p.text() == p.open_blueprint()->text);
 
     // An edit of the text, applied while it validates: one step for the
     // whole edit.
@@ -646,13 +646,13 @@ TEST_CASE("builder pane: the spec text follows the canvas, and the canvas the te
     REQUIRE(p.set_draft(draft2));
     p.end_gesture();
     CHECK(r.steps() == steps + 1);
-    CHECK(*p.open_spec()->spec.find_panel("series")->title == "Loss curves");
+    CHECK(*p.open_blueprint()->blueprint.find_panel("series")->title == "Loss curves");
     CHECK(p.text() == draft2);   // as typed
-    CHECK(p.sent().back().name == "spec.set_text");
+    CHECK(p.sent().back().name == "blueprint.set_text");
     CHECK(p.sent().back().origin == cb::CommandOrigin::builder);
 
     // An edit that does not validate: its diagnostic at its line, nothing
-    // sent, the canvas keeps the last valid spec, and every other edit waits.
+    // sent, the canvas keeps the last valid blueprint, and every other edit waits.
     const size_t sent = p.sent().size();
     std::string bad = draft2;
     const size_t at_instrument = bad.find("[instrument]\n") + 13;
@@ -660,13 +660,13 @@ TEST_CASE("builder pane: the spec text follows the canvas, and the canvas the te
     CHECK_FALSE(p.set_draft(bad));
     CHECK(p.draft_pending());
     REQUIRE_FALSE(p.diagnostics().empty());
-    CHECK(p.diagnostics()[0].code == "spec.unknown_key");
+    CHECK(p.diagnostics()[0].code == "blueprint.unknown_key");
     int line = 1;
     for (size_t i = 0; i < at_instrument; ++i)
         if (bad[i] == '\n') ++line;
     CHECK(p.diagnostics()[0].line == line);
     CHECK(p.sent().size() == sent);
-    CHECK(*p.open_spec()->spec.find_panel("series")->title == "Loss curves");
+    CHECK(*p.open_blueprint()->blueprint.find_panel("series")->title == "Loss curves");
     p.focus_panel("series");
     CHECK_FALSE(p.set_title("Other"));
     CHECK(p.error().code == "builder.draft");
@@ -677,19 +677,19 @@ TEST_CASE("builder pane: the spec text follows the canvas, and the canvas the te
     CHECK(p.diagnostics().empty());
     // A canvas edit while the draft is applied replaces it with the new text.
     REQUIRE(p.set_title("Again"));
-    CHECK(p.text() == p.open_spec()->text);
+    CHECK(p.text() == p.open_blueprint()->text);
     // Undo through the history puts the text back too.
     REQUIRE(p.undo());
-    CHECK(*p.open_spec()->spec.find_panel("series")->title == "Loss curves");
-    CHECK(p.text() == p.open_spec()->text);
+    CHECK(*p.open_blueprint()->blueprint.find_panel("series")->title == "Loss curves");
+    CHECK(p.text() == p.open_blueprint()->text);
     p.set_editing(false);
-    CHECK(p.text() == p.open_spec()->text);
+    CHECK(p.text() == p.open_blueprint()->text);
 }
 
-// The read-only strip follows each change of the open spec: it brings the
+// The read-only strip follows each change of the open blueprint: it brings the
 // last line that changed into view, so a panel added at the end of the text
 // or a title changed in the middle shows where it changed.
-TEST_CASE("builder pane: the spec text strip follows the last changed line") {
+TEST_CASE("builder pane: the blueprint text strip follows the last changed line") {
     // The helper: the last changed line of the new text, 0-based.
     CHECK(pane_text_follow_line("a\nb\nc\n", "a\nb\nc\n") == -1);
     CHECK(pane_text_follow_line("a\nb\nc\n", "a\nB\nc\n") == 1);
@@ -712,11 +712,11 @@ TEST_CASE("builder pane: the spec text strip follows the last changed line") {
     };
     // A new panel: its block ends the text.
     p.select("table:run42_metrics");
-    REQUIRE(p.add_primitive(spec::Primitive::series));
+    REQUIRE(p.add_primitive(blueprint::Primitive::series));
     CHECK(p.text_follow_line() == last_line());
     // A second panel, then the first one's title, which is above it.
-    p.select("spec:run42_metrics");
-    REQUIRE(p.add_primitive(spec::Primitive::table));
+    p.select("blueprint:run42_metrics");
+    REQUIRE(p.add_primitive(blueprint::Primitive::table));
     CHECK(p.text_follow_line() == last_line());
     p.focus_panel("series");
     REQUIRE(p.set_title("Curves"));
@@ -738,20 +738,20 @@ TEST_CASE("builder pane: a primitive that does not fit says what it takes") {
     p.select("tensor:attn_weights");
     std::string why;
     {
-        const PanePlan& heat = p.primitive_plan(spec::Primitive::heatmap);
+        const PanePlan& heat = p.primitive_plan(blueprint::Primitive::heatmap);
         REQUIRE(heat.refusal);
-        CHECK(heat.refusal.code == "spec.missing_slot");
+        CHECK(heat.refusal.code == "blueprint.missing_slot");
         why = heat.refusal.message;
     }
     CHECK(why.find("attn_weights is f32 2\xc3\x97" "3\xc3\x97" "8\xc3\x97" "8") != std::string::npos);
     CHECK(why.find("a heatmap takes a tensor of two dimensions") != std::string::npos);
     CHECK(why.find("slice or reduce it in Properties") != std::string::npos);
-    CHECK_FALSE(p.add_primitive(spec::Primitive::heatmap));
+    CHECK_FALSE(p.add_primitive(blueprint::Primitive::heatmap));
     CHECK(p.error().message == why);
     // A table for a heatmap.
     p.select("table:run42_metrics");
     {
-        const PanePlan& t = p.primitive_plan(spec::Primitive::heatmap);
+        const PanePlan& t = p.primitive_plan(blueprint::Primitive::heatmap);
         REQUIRE(t.refusal);
         CHECK(t.refusal.message.find("run42_metrics is a table") != std::string::npos);
         CHECK(t.refusal.message.find("Properties") == std::string::npos);
@@ -759,11 +759,11 @@ TEST_CASE("builder pane: a primitive that does not fit says what it takes") {
     CHECK(p.sent().size() == sent);
     // Two slices later, layer 0 and its head 0, the tensor fits.
     p.select("tensor:attn_weights");
-    REQUIRE(p.add_transform(spec::TransformOp::slice));
-    REQUIRE(p.add_transform(spec::TransformOp::slice));
-    CHECK(p.selected() == "spec:attn_weights");
-    CHECK_FALSE(p.primitive_plan(spec::Primitive::heatmap).refusal);
-    REQUIRE(p.add_primitive(spec::Primitive::heatmap));
+    REQUIRE(p.add_transform(blueprint::TransformOp::slice));
+    REQUIRE(p.add_transform(blueprint::TransformOp::slice));
+    CHECK(p.selected() == "blueprint:attn_weights");
+    CHECK_FALSE(p.primitive_plan(blueprint::Primitive::heatmap).refusal);
+    REQUIRE(p.add_primitive(blueprint::Primitive::heatmap));
 }
 
 // A slice's and a reduce's axis in Properties: each axis of the step's
@@ -799,14 +799,14 @@ TEST_CASE("builder pane: a transform's axes with their ranges and names, and an 
     Rig r = rig("pane-axes");
     BuilderPane& p = *r.pane;
     const auto index_of = [&](size_t step) {
-        const spec::Source* src = p.open_spec()->spec.find_source("attn_weights");
+        const blueprint::Source* src = p.open_blueprint()->blueprint.find_source("attn_weights");
         REQUIRE(src);
         REQUIRE(step < src->transforms.size());
         return src->transforms[step].index.value_or(-100);
     };
     // The tensor is [2, 3, 8, 8], from a safetensors file: no names.
     p.select("tensor:attn_weights");
-    REQUIRE(p.add_transform(spec::TransformOp::slice));
+    REQUIRE(p.add_transform(blueprint::TransformOp::slice));
     CHECK(p.transform_axes(0) == std::vector<std::string>{ax(0, 1), ax(1, 2), ax(2, 7), ax(3, 7)});
     CHECK(p.transform_index_range(0) == "0" + dash + "1");
     // An index past the axis's end is set to its last index, and said.
@@ -826,7 +826,7 @@ TEST_CASE("builder pane: a transform's axes with their ranges and names, and an 
     CHECK(index_of(0) == 1);
     CHECK(p.transform_note() == "2 is outside 0" + dash + "1");
     // A reduce after the slice sees the slice's result, [3, 8, 8].
-    REQUIRE(p.add_transform(spec::TransformOp::reduce));
+    REQUIRE(p.add_transform(blueprint::TransformOp::reduce));
     CHECK(p.transform_axes(1) == std::vector<std::string>{ax(0, 2), ax(1, 7), ax(2, 7)});
 
     // A source that carries names, as a live view does: each axis is named,
@@ -835,7 +835,7 @@ TEST_CASE("builder pane: a transform's axes with their ranges and names, and an 
         return id == "tensor:attn_weights" ? std::vector<std::string>{"layer", "head", "query", "key"}
                                            : std::vector<std::string>{};
     });
-    p.focus_source("spec:attn_weights");
+    p.focus_source("blueprint:attn_weights");
     CHECK(p.transform_axes(0) ==
           std::vector<std::string>{ax(0, 1, "layer"), ax(1, 2, "head"), ax(2, 7, "query"), ax(3, 7, "key")});
     CHECK(p.transform_axes(1) == std::vector<std::string>{ax(0, 2, "head"), ax(1, 7, "query"), ax(2, 7, "key")});
@@ -845,7 +845,7 @@ TEST_CASE("builder pane: a transform's axes with their ranges and names, and an 
     // Names that do not match the rank are not used.
     std::vector<PaneShape> odd = shapes;
     for (auto& sh : odd) sh.names.clear();
-    pane_name_dims(odd, p.open_spec()->spec.find_source("attn_weights")->transforms, {"a", "b"});
+    pane_name_dims(odd, p.open_blueprint()->blueprint.find_source("attn_weights")->transforms, {"a", "b"});
     CHECK(odd[0].names.empty());
 }
 
@@ -856,14 +856,14 @@ TEST_CASE("builder pane: a reduce's axes toggle in a list, never empty") {
     Rig r = rig("pane-reduce-axes");
     BuilderPane& p = *r.pane;
     const auto axes_of = [&](size_t step) {
-        const spec::Source* src = p.open_spec()->spec.find_source("attn_weights");
+        const blueprint::Source* src = p.open_blueprint()->blueprint.find_source("attn_weights");
         REQUIRE(src);
         REQUIRE(step < src->transforms.size());
         return src->transforms[step].axis;
     };
     // The tensor is [2, 3, 8, 8]; a reduce starts on axis 0.
     p.select("tensor:attn_weights");
-    REQUIRE(p.add_transform(spec::TransformOp::reduce));
+    REQUIRE(p.add_transform(blueprint::TransformOp::reduce));
     CHECK(axes_of(0) == std::vector<int64_t>{0});
     CHECK(p.transform_axes_chosen(0) == std::vector<int64_t>{0});
     // A click on axis 2 adds it; the reduce is over both.
@@ -881,7 +881,7 @@ TEST_CASE("builder pane: a reduce's axes toggle in a list, never empty") {
     p.set_transform_axis(0, 2);
     CHECK(axes_of(0) == std::vector<int64_t>{2});
     CHECK(p.sent().size() == sent);
-    // A spec written with a list keeps all of its axes through a click.
+    // A blueprint written with a list keeps all of its axes through a click.
     REQUIRE(p.set_transform(0, nlohmann::json{{"op", "reduce"}, {"axis", {1, 3}}, {"fn", "mean"}}));
     CHECK(p.transform_axes_chosen(0) == std::vector<int64_t>{1, 3});
     REQUIRE(p.set_transform_axis(0, 0));
@@ -890,7 +890,7 @@ TEST_CASE("builder pane: a reduce's axes toggle in a list, never empty") {
     REQUIRE(p.set_transform_axis(0, 3));
     CHECK(axes_of(0) == std::vector<int64_t>{0});
     // A slice's axis is replaced, as before: [3, 8, 8], axis 1 of three.
-    REQUIRE(p.add_transform(spec::TransformOp::slice));
+    REQUIRE(p.add_transform(blueprint::TransformOp::slice));
     REQUIRE(p.set_transform_axis(1, 1));
     CHECK(axes_of(1) == std::vector<int64_t>{1});
     CHECK(p.transform_axes_chosen(1) == std::vector<int64_t>{1});
@@ -902,7 +902,7 @@ TEST_CASE("builder pane: a reduce's axes toggle in a list, never empty") {
 TEST_CASE("builder pane: window, surface and path steps show their parameters read-only") {
     using Fields = std::vector<std::pair<std::string, std::string>>;
     const auto step = [](const json& t) {
-        const auto d = spec::source_from_json(json{{"id", "s"}, {"from", "act"}, {"transform", json::array({t})}});
+        const auto d = blueprint::source_from_json(json{{"id", "s"}, {"from", "act"}, {"transform", json::array({t})}});
         REQUIRE(d.value.transforms.size() == 1);
         return d.value.transforms[0];
     };
@@ -947,7 +947,7 @@ TEST_CASE("builder pane: window, surface and path steps show their parameters re
     BuilderPane& p = *r.pane;
     p.select("tensor:attn_weights");
     const size_t sent = p.sent().size();
-    for (spec::TransformOp op : {spec::TransformOp::window, spec::TransformOp::surface, spec::TransformOp::path})
+    for (blueprint::TransformOp op : {blueprint::TransformOp::window, blueprint::TransformOp::surface, blueprint::TransformOp::path})
         CHECK_FALSE(p.add_transform(op));
     CHECK(p.sent().size() == sent);
 }
@@ -962,23 +962,23 @@ TEST_CASE("builder pane: an empty canvas says how to start") {
     CHECK(p.canvas_hint().empty());
     p.set_build_mode(true);
     p.select("table:run42_metrics");
-    REQUIRE(p.add_primitive(spec::Primitive::series));
+    REQUIRE(p.add_primitive(blueprint::Primitive::series));
     CHECK(p.canvas_hint().empty());
 }
 
-TEST_CASE("builder pane: renames reach every reference, and the spec's own title") {
+TEST_CASE("builder pane: renames reach every reference, and the blueprint's own title") {
     Rig r = rig("pane-rename");
     BuilderPane& p = *r.pane;
     build_dashboard(r);
-    p.focus_source("spec:metrics");
+    p.focus_source("blueprint:metrics");
     gesture(r, "source renamed", [&] { return p.set_source_id("m"); });
-    const spec::Spec& s = p.open_spec()->spec;
+    const blueprint::Blueprint& s = p.open_blueprint()->blueprint;
     CHECK(s.find_source("m"));
     CHECK(s.find_panel("rows")->bind.at("rows").bindings == std::vector<std::string>{"m"});
-    CHECK(p.focused_source() == "spec:m");
+    CHECK(p.focused_source() == "blueprint:m");
     p.clear_focus();
-    gesture(r, "spec title", [&] { return p.set_spec_title("Run 42, again"); });
-    CHECK(*p.open_spec()->spec.instrument.title == "Run 42, again");
+    gesture(r, "blueprint title", [&] { return p.set_blueprint_title("Run 42, again"); });
+    CHECK(*p.open_blueprint()->blueprint.instrument.title == "Run 42, again");
 }
 
 TEST_CASE("builder pane: a busy session sends nothing") {
@@ -987,21 +987,21 @@ TEST_CASE("builder pane: a busy session sends nothing") {
     p.select("table:run42_metrics");
     r.port->busy = true;
     const size_t sent = p.sent().size();
-    CHECK_FALSE(p.add_primitive(spec::Primitive::series));
+    CHECK_FALSE(p.add_primitive(blueprint::Primitive::series));
     CHECK(p.error().code == "builder.busy");
     CHECK_FALSE(p.undo());
     CHECK(p.sent().size() == sent);
     r.port->busy = false;
-    CHECK(p.add_primitive(spec::Primitive::series));
+    CHECK(p.add_primitive(blueprint::Primitive::series));
 }
 
 TEST_CASE("builder pane: an approved agent edit, a ⌘K Accept and a hand edit share one history") {
     Rig r = rig("pane-history");
     BuilderPane& p = *r.pane;
     p.select("table:run42_metrics");
-    REQUIRE(p.add_primitive(spec::Primitive::series));   // the hand's first step
+    REQUIRE(p.add_primitive(blueprint::Primitive::series));   // the hand's first step
     auto title = [&] {
-        const spec::Panel* x = p.open_spec()->spec.find_panel("series");
+        const blueprint::Panel* x = p.open_blueprint()->blueprint.find_panel("series");
         return x && x->title ? *x->title : std::string();
     };
     auto top_origin = [&] { return r.s->registry().history_state(1).undo.front().origin; };
@@ -1064,7 +1064,7 @@ TEST_CASE("builder pane: an approved agent edit, a ⌘K Accept and a hand edit s
     surface.accept();
     REQUIRE(surface.state() == WidgetState::applied);
     p.update();
-    auto y_log = [&] { return p.open_spec()->spec.find_panel("series")->options.y_log.value_or(false); };
+    auto y_log = [&] { return p.open_blueprint()->blueprint.find_panel("series")->options.y_log.value_or(false); };
     CHECK(y_log());
     // The Accept's step holds the agent's edit under the preview's group.
     CHECK(top_origin() == cb::CommandOrigin::agent);
@@ -1088,21 +1088,21 @@ TEST_CASE("builder pane: an approved agent edit, a ⌘K Accept and a hand edit s
     CHECK(title().empty());
 }
 
-TEST_CASE("builder pane: a new spec's id from its title") {
+TEST_CASE("builder pane: a new blueprint's id from its title") {
     auto none = [](const std::string&) { return false; };
-    CHECK(pane_new_spec_id("Run 42", none) == "run-42");
-    CHECK(pane_new_spec_id("  Loss & accuracy!  ", none) == "loss-accuracy");
-    CHECK(pane_new_spec_id("", none) == "dashboard");
-    CHECK(pane_new_spec_id("42 runs", none) == "d-42-runs");
-    CHECK(pane_new_spec_id("Untitled", [](const std::string& id) { return id == "untitled"; }) == "untitled-2");
-    CHECK(pane_valid_id(pane_new_spec_id(std::string(200, 'x'), none)));
-    // The spec's own id, renamed through its text.
-    Rig r = rig("pane-spec-id");
-    REQUIRE(r.pane->set_spec_id("run42-board"));
-    CHECK(r.pane->open_spec()->spec.instrument.id == "run42-board");
-    CHECK(r.pane->sent().back().name == "spec.set_text");
-    CHECK_FALSE(r.pane->set_spec_id("Run 42"));
-    CHECK(r.pane->error().code == "spec.bad_id");
+    CHECK(pane_new_blueprint_id("Run 42", none) == "run-42");
+    CHECK(pane_new_blueprint_id("  Loss & accuracy!  ", none) == "loss-accuracy");
+    CHECK(pane_new_blueprint_id("", none) == "dashboard");
+    CHECK(pane_new_blueprint_id("42 runs", none) == "d-42-runs");
+    CHECK(pane_new_blueprint_id("Untitled", [](const std::string& id) { return id == "untitled"; }) == "untitled-2");
+    CHECK(pane_valid_id(pane_new_blueprint_id(std::string(200, 'x'), none)));
+    // The blueprint's own id, renamed through its text.
+    Rig r = rig("pane-blueprint-id");
+    REQUIRE(r.pane->set_blueprint_id("run42-board"));
+    CHECK(r.pane->open_blueprint()->blueprint.instrument.id == "run42-board");
+    CHECK(r.pane->sent().back().name == "blueprint.set_text");
+    CHECK_FALSE(r.pane->set_blueprint_id("Run 42"));
+    CHECK(r.pane->error().code == "blueprint.bad_id");
 }
 
 namespace {
@@ -1162,7 +1162,7 @@ TEST_CASE("builder pane: the rows of piece.list") {
     CHECK(rows[1].inputs == std::vector<std::string>{"w", "v"});
     CHECK_FALSE(rows[1].draws);
     CHECK(std::string(pane_group_label(PaneSource::Group::piece)) == "Pieces");
-    spec::Spec s;
+    blueprint::Blueprint s;
     CHECK(pane_program_id("glow", s) == "glow");
     s.programs.emplace_back();
     s.programs.back().id = "glow";
@@ -1212,11 +1212,11 @@ TEST_CASE("builder pane: pieces in Sources, and a piece dropped on a scene panel
 
     // Refused before anything is sent: a piece with an input to bind, a
     // primitive, an edge, a panel that is no scene panel.
-    const spec::Spec before = p.open_spec()->spec;
+    const blueprint::Blueprint before = p.open_blueprint()->blueprint;
     const size_t steps = r.steps(), sent = p.sent().size();
     CHECK_FALSE(p.add_selected());
     CHECK(p.error().code == "program.bad_target");
-    CHECK(p.primitive_plan(spec::Primitive::scene).refusal.code == "program.bad_target");
+    CHECK(p.primitive_plan(blueprint::Primitive::scene).refusal.code == "program.bad_target");
     CHECK_FALSE(p.drop(source(glow), at(DropZone::edge, "world", "below")));
     CHECK(p.error().code == "program.bad_target");
     CHECK_FALSE(p.drop(source(norms), at(DropZone::centre, "world", "")));
@@ -1224,16 +1224,16 @@ TEST_CASE("builder pane: pieces in Sources, and a piece dropped on a scene panel
     CHECK(p.error().message.rfind("The piece row_norms@1 reads the input w, which its program binds", 0) == 0);
     CHECK(p.sent().size() == sent);
     CHECK(r.steps() == steps);
-    CHECK(p.open_spec()->spec == before);
+    CHECK(p.open_blueprint()->blueprint == before);
 
     // Dropped in the scene panel's centre: one program.create from the
     // builder origin, one undo step, pinned with the hash the session wrote.
     REQUIRE_MESSAGE(p.drop(source(glow), at(DropZone::centre, "world", "")), p.error().message);
-    const spec::Program* prog = p.open_spec()->spec.find_program("glow");
+    const blueprint::Program* prog = p.open_blueprint()->blueprint.find_program("glow");
     REQUIRE(prog);
     REQUIRE(prog->piece);
     CHECK(prog->piece->name == "glow");
-    CHECK(prog->piece->from == spec::PieceFrom::workspace);
+    CHECK(prog->piece->from == blueprint::PieceFrom::workspace);
     CHECK(prog->piece->hash.rfind("sha256:", 0) == 0);
     REQUIRE(prog->panel);
     CHECK(*prog->panel == "world");
@@ -1244,10 +1244,10 @@ TEST_CASE("builder pane: pieces in Sources, and a piece dropped on a scene panel
     // Selected, then Add with the scene panel focused: the next id.
     p.select(glow);
     REQUIRE_MESSAGE(p.add_selected(), p.error().message);
-    CHECK(p.open_spec()->spec.find_program("glow-2"));
+    CHECK(p.open_blueprint()->blueprint.find_program("glow-2"));
     REQUIRE(p.undo());
     REQUIRE(p.undo());
-    CHECK(p.open_spec()->spec == before);
+    CHECK(p.open_blueprint()->blueprint == before);
 }
 
 TEST_CASE("builder pane: non-closable panels and Lock Layout refuse close and layout edits") {
@@ -1258,14 +1258,14 @@ TEST_CASE("builder pane: non-closable panels and Lock Layout refuse close and la
     // Marking a panel non-closable refuses both remove_panel and remove_focused without sending a command.
     p.focus_panel("curves");
     REQUIRE_MESSAGE(p.set_closable(false), p.error().message);
-    CHECK(p.open_spec()->spec.find_panel("curves")->closable == std::optional<bool>(false));
+    CHECK(p.open_blueprint()->blueprint.find_panel("curves")->closable == std::optional<bool>(false));
     const size_t sent_before_refusal = p.sent().size();
     CHECK_FALSE(p.remove_panel("curves"));
     CHECK(p.error().code == "panel.not_closable");
     CHECK_FALSE(p.remove_focused());
     CHECK(p.error().code == "panel.not_closable");
     CHECK(p.sent().size() == sent_before_refusal);
-    CHECK(p.open_spec()->spec.find_panel("curves") != nullptr);
+    CHECK(p.open_blueprint()->blueprint.find_panel("curves") != nullptr);
 
     // Lock Layout prevents closing any panel, resizing dividers, moving panels, or adding panels.
     REQUIRE_MESSAGE(p.set_layout_locked(true), p.error().message);
@@ -1281,21 +1281,21 @@ TEST_CASE("builder pane: non-closable panels and Lock Layout refuse close and la
     CHECK_FALSE(p.drop(move, at(DropZone::edge, "curves", "below")));
     CHECK(p.error().code == "layout.locked");
     p.select("table:run42_metrics");
-    CHECK_FALSE(p.add_primitive(spec::Primitive::text));
+    CHECK_FALSE(p.add_primitive(blueprint::Primitive::text));
     CHECK(p.error().code == "layout.locked");
     CHECK(p.sent().size() == sent_locked);
 
     // Editing a panel's title still works while the layout is locked.
     p.focus_panel("rows");
     REQUIRE_MESSAGE(p.set_title("Metrics table"), p.error().message);
-    CHECK(p.open_spec()->spec.find_panel("rows")->title == std::optional<std::string>("Metrics table"));
+    CHECK(p.open_blueprint()->blueprint.find_panel("rows")->title == std::optional<std::string>("Metrics table"));
 
     // Unlocking restores layout edits and removal of closable panels; non-closable panels stay protected.
     REQUIRE_MESSAGE(p.set_layout_locked(false), p.error().message);
     CHECK_FALSE(p.layout_locked());
     REQUIRE_MESSAGE(p.set_ratio("", 0.4), p.error().message);
     REQUIRE_MESSAGE(p.remove_panel("rows"), p.error().message);
-    CHECK(p.open_spec()->spec.find_panel("rows") == nullptr);
+    CHECK(p.open_blueprint()->blueprint.find_panel("rows") == nullptr);
     CHECK_FALSE(p.remove_panel("curves"));
     CHECK(p.error().code == "panel.not_closable");
 
@@ -1303,5 +1303,5 @@ TEST_CASE("builder pane: non-closable panels and Lock Layout refuse close and la
     p.focus_panel("curves");
     REQUIRE_MESSAGE(p.set_closable(true), p.error().message);
     REQUIRE_MESSAGE(p.remove_panel("curves"), p.error().message);
-    CHECK(p.open_spec()->spec.find_panel("curves") == nullptr);
+    CHECK(p.open_blueprint()->blueprint.find_panel("curves") == nullptr);
 }

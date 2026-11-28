@@ -44,7 +44,7 @@ struct Fixture {
         REQUIRE(opened.error.ok());
         s = std::move(opened.session);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv", "data/acts.safetensors"}}});
-        ok(*s, "spec.new", {{"id", "r"}});
+        ok(*s, "blueprint.new", {{"id", "r"}});
     }
 };
 
@@ -158,27 +158,27 @@ TEST_CASE("sources the session cannot read answer clearly") {
     CHECK(f.s->resolve("b").error.code == "catalog.not_found");
     CHECK(f.s->resolve("c").error.code == "resolve.query_failed");
 
-    // Without an open spec there is nothing to resolve.
+    // Without an open blueprint there is nothing to resolve.
     ok(*f.s, "history.undo", {{"steps", 7}});
-    CHECK(!f.s->open_spec());
-    CHECK(f.s->resolve("a").error.code == "spec.no_open_spec");
+    CHECK(!f.s->open_blueprint());
+    CHECK(f.s->resolve("a").error.code == "blueprint.no_open_blueprint");
 }
 
-TEST_CASE("resolve_panel follows a spec that the validator would refuse without looping") {
+TEST_CASE("resolve_panel follows a blueprint that the validator would refuse without looping") {
     Fixture f("cycle");
-    spec::Spec s;
+    blueprint::Blueprint s;
     s.instrument.id = "c";
-    spec::Source a;
+    blueprint::Source a;
     a.id = "a";
     a.from = "b";
-    spec::Source b;
+    blueprint::Source b;
     b.id = "b";
     b.from = "a";
     s.sources = {a, b};
-    spec::Panel p;
+    blueprint::Panel p;
     p.id = "p";
-    p.primitive = spec::Primitive::heatmap;
-    p.bind["values"] = spec::SlotValue{{"a"}, false};
+    p.primitive = blueprint::Primitive::heatmap;
+    p.bind["values"] = blueprint::SlotValue{{"a"}, false};
     s.panels = {p};
     CHECK(resolve_panel(s, "p", f.s->store()).error.code == "resolve.cycle");
     s.sources[1].from = "zz";
@@ -220,7 +220,7 @@ TensorData row(float v, std::int64_t n = 2) {
     return r.tensor;
 }
 
-const char* kCursorSpec = R"(caliper_spec = 2
+const char* kCursorBlueprint = R"(caliper_blueprint = 3
 [instrument]
 id = "cursor"
 
@@ -275,10 +275,10 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     StoreOpen opened = LoaderStore::open(ws);
     REQUIRE(opened.error.ok());
     LoaderStore& store = *opened.store;
-    spec::ParseResult parsed = spec::parse_toml(kCursorSpec);
+    blueprint::ParseResult parsed = blueprint::parse_toml(kCursorBlueprint);
     INFO((parsed.diagnostics.empty() ? std::string() : parsed.diagnostics.front().message));
     REQUIRE(parsed.ok());
-    const spec::Spec& s = parsed.spec;
+    const blueprint::Blueprint& s = parsed.blueprint;
     auto live = std::make_shared<LiveFake>();
     DataSources sources;
     sources.set(CatalogKind::live, live);
@@ -329,9 +329,9 @@ TEST_CASE("a window stacks the kept steps up to the cursor with the step of each
     const std::string ws = fresh_dir("resolve-window");
     StoreOpen opened = LoaderStore::open(ws);
     REQUIRE(opened.error.ok());
-    spec::ParseResult parsed = spec::parse_toml(kCursorSpec);
+    blueprint::ParseResult parsed = blueprint::parse_toml(kCursorBlueprint);
     REQUIRE(parsed.ok());
-    const spec::Spec& s = parsed.spec;
+    const blueprint::Blueprint& s = parsed.blueprint;
     auto live = std::make_shared<LiveFake>();
     DataSources sources;
     sources.set(CatalogKind::live, live);
@@ -381,7 +381,7 @@ TEST_CASE("a window whose steps read a state refuses a value outside the range o
     const std::string ws = fresh_dir("resolve-window-range");
     StoreOpen opened = LoaderStore::open(ws);
     REQUIRE(opened.error.ok());
-    spec::ParseResult parsed = spec::parse_toml(R"(caliper_spec = 2
+    blueprint::ParseResult parsed = blueprint::parse_toml(R"(caliper_blueprint = 3
 [instrument]
 id = "steps"
 
@@ -405,7 +405,7 @@ bind = { y = "recent" }
 )");
     INFO((parsed.diagnostics.empty() ? std::string() : parsed.diagnostics.front().message));
     REQUIRE(parsed.ok());
-    const spec::Spec& s = parsed.spec;
+    const blueprint::Blueprint& s = parsed.blueprint;
     auto live = std::make_shared<LiveFake>();
     DataSources sources;
     sources.set(CatalogKind::live, live);
@@ -443,24 +443,24 @@ TEST_CASE("the arrays of one panel stop at 64 MiB, at the entity that passes the
     const std::string ws = fresh_dir("resolve-panel-arrays");
     StoreOpen opened = LoaderStore::open(ws);
     REQUIRE(opened.error.ok());
-    std::string text = "caliper_spec = 2\n[instrument]\nid = \"big\"\n[[source]]\nid = \"cloud\"\ncatalog = \"live:act\"\n"
+    std::string text = "caliper_blueprint = 3\n[instrument]\nid = \"big\"\n[[source]]\nid = \"cloud\"\ncatalog = \"live:act\"\n"
                        "[[panel]]\nid = \"world\"\nprimitive = \"scene\"\n";
     for (int k = 1; k <= 6; ++k)
         text += "[[panel.entity]]\npath = \"e" + std::to_string(k) +
                 "\"\ndraw = \"points\"\nbind = { positions = \"cloud\" }\n";
-    spec::ParseResult parsed = spec::parse_toml(text);
+    blueprint::ParseResult parsed = blueprint::parse_toml(text);
     INFO((parsed.diagnostics.empty() ? std::string() : parsed.diagnostics.front().message));
     REQUIRE(parsed.ok());
     auto live = std::make_shared<LiveFake>();
     DataSources sources;
     sources.set(CatalogKind::live, live);
     // 1,048,576 points of 3 values: 12 MiB as float32, one block shared by the six entities.
-    TensorResult cloud = TensorData::allocate(DType::f32, {spec::limits::kEntityItems, 3});
+    TensorResult cloud = TensorData::allocate(DType::f32, {blueprint::limits::kEntityItems, 3});
     REQUIRE(cloud.error.ok());
     std::memset(cloud.tensor.mutable_data(), 0, cloud.tensor.nbytes());
     live->put(cloud.tensor);
 
-    const PanelData d = resolve_panel(parsed.spec, "world", *opened.store, {}, &sources);
+    const PanelData d = resolve_panel(parsed.blueprint, "world", *opened.store, {}, &sources);
     REQUIRE(d.error.ok());
     REQUIRE(d.entities.size() == 6);
     for (int k = 0; k < 5; ++k) {

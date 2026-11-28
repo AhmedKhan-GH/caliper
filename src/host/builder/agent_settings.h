@@ -79,7 +79,7 @@
 
 namespace caliper_host {
 
-struct SpecLook;
+struct BlueprintLook;
 
 // ---- what is stored: widget-agent.json, never a key -------------------------------------
 
@@ -301,7 +301,7 @@ public:
     // Grows with every change of the choice or of a key, and with a probe's
     // answer for the current choice, so that the widget agent is made again
     // with it. `on_change` runs on the frame thread after each change (the
-    // spec page drops its widget agent then); one listener, null for none.
+    // blueprint page drops its widget agent then); one listener, null for none.
     int revision() const { return revision_; }
     void set_on_change(std::function<void()> on_change) { on_change_ = std::move(on_change); }
     // The Permissions section's hooks; the app sets them once its session is open.
@@ -366,7 +366,7 @@ public:
     // ---- per frame (frame thread)
     void frame();   // takes the probe's answer when it has come, if it is still the current choice's
     // The popup in the work area `x, y, w, h`, while open; Escape closes it.
-    void draw(float x, float y, float w, float h, const SpecLook& look);
+    void draw(float x, float y, float w, float h, const BlueprintLook& look);
     // ⌘, (Ctrl+, elsewhere) opens it; inside a frame.
     void read_keys();
     // Ends a probe's child at once and forgets the probe; never waits for it.

@@ -2,14 +2,14 @@
 // (design/widget-agent.md, The provider conformance suite).
 //
 // It builds the fixture workspace (a Parquet table run42_metrics, a
-// safetensors tensor attn_weights and the spec dashboard.spec.toml open),
+// safetensors tensor attn_weights and the blueprint dashboard.blueprint.toml open),
 // opens a builder session on it behind the stand-in's command server, and runs
 // each task of tasks.json (embedded at build time) as the app would: it begins
 // a stacked preview of the target, builds the context bundle with
 // build_context_bundle(), starts caliper-agent through the real AcpClient,
 // opens a widget session with the bundle's _meta, sends the bundle and the
 // request in one prompt, and then checks the preview structurally against the
-// open spec (the spec as JSON, and the resolved data of a new panel) with the
+// open blueprint (the blueprint as JSON, and the resolved data of a new panel) with the
 // task's check, before it discards the preview.
 //
 // Modes:
@@ -45,7 +45,7 @@
 #include <caliper_builder/session/command_server.h>
 #include <caliper_builder/session/context_bundle.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <duckdb.hpp>
 #include <nlohmann/json.hpp>
@@ -231,17 +231,17 @@ std::string hardware() {
 #endif
 }
 
-// ---- the spec as JSON, by id ----------------------------------------------------------------------
+// ---- the blueprint as JSON, by id ----------------------------------------------------------------------
 
-json normal(const json& spec) {
+json normal(const json& blueprint) {
     json out = json::object();
-    out["instrument"] = spec.value("instrument", json::object());
+    out["instrument"] = blueprint.value("instrument", json::object());
     json panels = json::object(), sources = json::object();
-    for (const auto& p : spec.value("panel", json::array())) panels[p.value("id", "")] = p;
-    for (const auto& s : spec.value("source", json::array())) sources[s.value("id", "")] = s;
+    for (const auto& p : blueprint.value("panel", json::array())) panels[p.value("id", "")] = p;
+    for (const auto& s : blueprint.value("source", json::array())) sources[s.value("id", "")] = s;
     out["panel"] = panels;
     out["source"] = sources;
-    out["layout"] = spec.contains("layout") ? spec["layout"] : json(nullptr);
+    out["layout"] = blueprint.contains("layout") ? blueprint["layout"] : json(nullptr);
     return out;
 }
 
@@ -500,7 +500,7 @@ public:
     CommandOutput capture_frame() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
     // The suite's stand-in for drawing a panel: a small picture of one colour,
     // which the vision task asks the model to name.
-    CommandOutput render_panel(const spec::Spec&, const PanelData&, int, int) override {
+    CommandOutput render_panel(const blueprint::Blueprint&, const PanelData&, int, int) override {
         const Colour& c = kColours[colour.load() % 4];
         return CommandOutput::ok({{"png_base64", base64(solid_png(c.rgb, 64, 40))}, {"width", 64}, {"height", 40}});
     }
@@ -565,8 +565,8 @@ bool build_workspace(const std::string& root, Workspace* w, std::string* problem
         bytes.append(reinterpret_cast<const char*>(v.data()), n * 4);
         if (!write_file(w->ws + "/data/attn.safetensors", bytes)) return *problem = "the safetensors fixture", false;
     }
-    const std::string fixture = std::string(CALIPER_BUILDER_SOURCE_DIR) + "/spec/tests/fixtures/dashboard.spec.toml";
-    if (!write_file(w->ws + "/dashboard.spec.toml", read_file(fixture))) return *problem = "the spec fixture", false;
+    const std::string fixture = std::string(CALIPER_BUILDER_SOURCE_DIR) + "/blueprint/tests/fixtures/dashboard.blueprint.toml";
+    if (!write_file(w->ws + "/dashboard.blueprint.toml", read_file(fixture))) return *problem = "the blueprint fixture", false;
     auto opened = Session::open(w->ws);
     if (!opened.error.ok()) return *problem = opened.error.message, false;
     w->session = std::move(opened.session);
@@ -577,8 +577,8 @@ bool build_workspace(const std::string& root, Workspace* w, std::string* problem
         const std::string path = l.value("path", "");
         w->loaders[path.find("run42") != std::string::npos ? "run42_metrics" : "attn_weights"] = l;
     }
-    CommandResult open = w->invoke("spec.open", {{"path", "dashboard.spec.toml"}});
-    if (!open.ok) return *problem = "spec.open: " + open.error.message, false;
+    CommandResult open = w->invoke("blueprint.open", {{"path", "dashboard.blueprint.toml"}});
+    if (!open.ok) return *problem = "blueprint.open: " + open.error.message, false;
     CommandServerOptions options;
     options.token = generate_session_token();
     options.origin = CommandOrigin::agent;  // the token is the sidecar's
@@ -642,7 +642,7 @@ std::string tool_name(const std::string& command) {
     return s;
 }
 
-// The task's check of the preview against the open spec.
+// The task's check of the preview against the open blueprint.
 std::string check(Workspace& w, const json& task, const std::string& preview, const json& before, const json& after,
                   const std::string& reply, const json& handoff, const std::string& colour) {
     const json c = task["check"];
@@ -844,7 +844,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
     {
         std::lock_guard<std::mutex> lock(w.mutex);
         bundle = build_context_bundle(*w.session, target, options);
-        before = normal(spec::to_json(w.session->open_spec()->spec));
+        before = normal(blueprint::to_json(w.session->open_blueprint()->blueprint));
     }
     if (!bundle.error.ok()) {
         w.invoke("preview.discard", {{"id", preview}});
@@ -942,7 +942,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
     {
         std::lock_guard<std::mutex> lock(w.mutex);
         const PreviewState st = w.session->preview(preview);
-        after = st.error.ok() ? normal(spec::to_json(st.spec.spec)) : before;
+        after = st.error.ok() ? normal(blueprint::to_json(st.blueprint.blueprint)) : before;
     }
     if (widget_meta.is_object()) {
         r.edits = widget_meta.value("edits", 0);

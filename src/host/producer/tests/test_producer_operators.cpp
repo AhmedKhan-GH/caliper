@@ -314,7 +314,7 @@ TEST_CASE("operators: the runtime refuses params that differ from struct Params"
 TEST_CASE("operators: a path whose params name more rows than its tensor holds reads zero past the tensor") {
     // The app derives an operator's params from the catalog's shape, which can be older than the
     // tensor. Here they name 16 rows of a tensor of 8, and the storage goes on after the tensor
-    // with values of 9. An operator is a program of a spec, translated with bounds checks, thus a
+    // with values of 9. An operator is a program of a blueprint, translated with bounds checks, thus a
     // row past the import reads zero and never the storage after it.
     const int64_t rows = 8, cols = 4;
     void* contents = nullptr;

@@ -28,7 +28,7 @@ endif()
 set(_settings_dir ${CMAKE_SOURCE_DIR}/src/host/builder)
 add_library(caliper_agent_settings STATIC ${_settings_dir}/agent_settings.cpp)
 target_include_directories(caliper_agent_settings PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_agent_settings PUBLIC caliper_spec_runtime caliper_builder_session caliper_builder_acp
+target_link_libraries(caliper_agent_settings PUBLIC caliper_blueprint_runtime caliper_builder_session caliper_builder_acp
     caliper_builder_agent)
 set_target_properties(caliper_agent_settings PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
@@ -40,7 +40,7 @@ if(NOT WIN32)
     add_executable(caliper-agent-settings-shot ${_settings_dir}/agent_settings_shot_main.cpp)
     target_link_libraries(caliper-agent-settings-shot PRIVATE caliper_widget_surface)
     set_target_properties(caliper-agent-settings-shot PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    caliper_spec_runtime_fonts(caliper-agent-settings-shot)
+    caliper_blueprint_runtime_fonts(caliper-agent-settings-shot)
 endif()
 
 if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
@@ -51,10 +51,10 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     target_link_libraries(caliper_agent_settings_tests PRIVATE caliper_widget_surface doctest::doctest
         caliper_builder_duckdb)
     target_include_directories(caliper_agent_settings_tests PRIVATE ${THIRD_PARTY_DIR}/stb
-        ${CMAKE_SOURCE_DIR}/src/host/spec_runtime/tests)
+        ${CMAKE_SOURCE_DIR}/src/host/blueprint_runtime/tests)
     target_compile_definitions(caliper_agent_settings_tests PRIVATE
-        CALIPER_SPEC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/agent-settings-test-tmp"
-        CALIPER_SPEC_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/spec/tests/fixtures"
+        CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/agent-settings-test-tmp"
+        CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
         CALIPER_BUILDER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/builder"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}"
         CALIPER_AGENT_SETTINGS_SHOT_EXE="$<TARGET_FILE:caliper-agent-settings-shot>")

@@ -1,6 +1,6 @@
 # The widget agent's inline surface (src/host/builder/widget_surface.h,
 # design/widget-agent.md), included from the top-level CMakeLists.txt after
-# the spec runtime. Built only with CALIPER_WITH_BUILDER.
+# the blueprint runtime. Built only with CALIPER_WITH_BUILDER.
 #
 #   caliper_widget_surface   the surface's state machine, its layout and its
 #                            ImGui side, the WidgetAgent interface with the
@@ -8,11 +8,11 @@
 #                            diff card it shares with the approval cards
 #   caliper-widget-shot      a development tool, not installed: the surface
 #                            driven through a scripted scenario on one panel of
-#                            a spec, a PNG at each state
+#                            a blueprint, a PNG at each state
 #   caliper_widget_surface_tests   ctest caliper_widget_surface (headless) and
 #                            caliper_widget_surface_gpu (the offscreen canvas
 #                            and caliper-widget-shot as a process)
-if(NOT TARGET caliper_spec_runtime)
+if(NOT TARGET caliper_blueprint_runtime)
     return()
 endif()
 
@@ -28,14 +28,14 @@ add_library(caliper_widget_surface STATIC
 set_source_files_properties(${_widget_dir}/widget_app.cpp PROPERTIES
     COMPILE_DEFINITIONS "CALIPER_WIDGET_AGENT_SOURCE=\"${CMAKE_SOURCE_DIR}/src/builder\"")
 target_include_directories(caliper_widget_surface PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_widget_surface PUBLIC caliper_spec_runtime caliper_builder_session caliper_builder_acp
+target_link_libraries(caliper_widget_surface PUBLIC caliper_blueprint_runtime caliper_builder_session caliper_builder_acp
     caliper_builder_agent)
 set_target_properties(caliper_widget_surface PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_widget_surface PRIVATE -Wall -Wextra)
 endif()
 
-# The app's spec page owns an InlineWidget (spec_page.cpp).
+# The app's blueprint page owns an InlineWidget (blueprint_page.cpp).
 if(TARGET caliper)
     target_link_libraries(caliper PRIVATE caliper_widget_surface)
 endif()
@@ -43,7 +43,7 @@ endif()
 add_executable(caliper-widget-shot ${_widget_dir}/widget_shot_main.cpp)
 target_link_libraries(caliper-widget-shot PRIVATE caliper_widget_surface)
 set_target_properties(caliper-widget-shot PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-caliper_spec_runtime_fonts(caliper-widget-shot)
+caliper_blueprint_runtime_fonts(caliper-widget-shot)
 
 if(BUILD_TESTS AND TARGET doctest::doctest)
     add_executable(caliper_widget_surface_tests
@@ -57,10 +57,10 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     target_link_libraries(caliper_widget_surface_tests PRIVATE caliper_widget_surface doctest::doctest
         caliper_builder_duckdb caliper_builder_session_host)
     target_include_directories(caliper_widget_surface_tests PRIVATE ${THIRD_PARTY_DIR}/stb
-        ${CMAKE_SOURCE_DIR}/src/host/spec_runtime/tests)
+        ${CMAKE_SOURCE_DIR}/src/host/blueprint_runtime/tests)
     target_compile_definitions(caliper_widget_surface_tests PRIVATE
-        CALIPER_SPEC_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/spec/tests/fixtures"
-        CALIPER_SPEC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/widget-test-tmp"
+        CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
+        CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/widget-test-tmp"
         CALIPER_WIDGET_SHOT_EXE="$<TARGET_FILE:caliper-widget-shot>"
         CALIPER_BUILDER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/builder"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}"

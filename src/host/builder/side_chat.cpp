@@ -11,7 +11,7 @@
 #include <caliper_builder/error.h>
 #include <caliper_builder/session/context_bundle.h>
 #include <caliper_builder/session/line_diff.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -130,7 +130,7 @@ std::string chat_permission_label(const ChatItem& item) {
 // ---- the handoff --------------------------------------------------------------------------
 
 ChatDraft chat_handoff_draft(const WidgetChatRequest& request, const caliper_builder::ContextBundle& bundle,
-                             const caliper_builder::spec::Spec* open_spec) {
+                             const caliper_builder::blueprint::Blueprint* open_blueprint) {
     ChatDraft d;
     d.text = request.request;
     for (const json& b : bundle.blocks) {
@@ -150,13 +150,13 @@ ChatDraft chat_handoff_draft(const WidgetChatRequest& request, const caliper_bui
     }
     if (!request.diff.empty()) {
         d.blocks.push_back(for_assistant(text_block(
-            "The widget agent's preview, NOT APPLIED: nothing of it is in the spec. Its diff of the spec's canonical "
+            "The widget agent's preview, NOT APPLIED: nothing of it is in the blueprint. Its diff of the blueprint's canonical "
             "TOML:\n" + request.diff)));
         d.chips.push_back("preview diff");
     }
     json ids = {{"target", request.target.to_json()}};
-    if (open_spec && !request.target.panel.empty()) {
-        if (const caliper_builder::spec::Panel* p = open_spec->find_panel(request.target.panel)) {
+    if (open_blueprint && !request.target.panel.empty()) {
+        if (const caliper_builder::blueprint::Panel* p = open_blueprint->find_panel(request.target.panel)) {
             json sources = json::array();
             std::set<std::string> seen;
             for (const auto& kv : p->bind) {
@@ -164,7 +164,7 @@ ChatDraft chat_handoff_draft(const WidgetChatRequest& request, const caliper_bui
                     const std::string sid = ref.substr(0, ref.find('.'));
                     if (!seen.insert(sid).second) continue;
                     json one = {{"id", sid}};
-                    if (const auto* src = open_spec->find_source(sid)) {
+                    if (const auto* src = open_blueprint->find_source(sid)) {
                         if (src->catalog) one["catalog"] = *src->catalog;
                         if (src->from) one["from"] = *src->from;
                     }
@@ -205,9 +205,9 @@ json chat_prompt_blocks(const std::string& text, const ChatDraft* draft, const a
 json chat_opening_block() {
     return for_assistant(text_block(
         "You are working in the side chat of Caliper, an app that shows machine learning data in panels. The MCP "
-        "server named caliper gives you Caliper's commands as tools: change the open spec, its sources, panels and "
+        "server named caliper gives you Caliper's commands as tools: change the open blueprint, its sources, panels and "
         "layout, and the workspace's loaders through them, since they are validated, journaled and undoable, rather "
-        "than by editing spec files with your own tools. Caliper shows the person each spec edit and each "
+        "than by editing blueprint files with your own tools. Caliper shows the person each blueprint edit and each "
         "destructive command for approval itself, so do not ask for permission before you call a caliper tool."));
 }
 

@@ -41,7 +41,7 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientInfo": {"name": "gpu-programs-check", "version": "1"}}
 # The decisions the person gives at the cards, through the app's test seam. Each line decides the oldest
 # waiting card of its command. A line that finds no card waits for one and does no harm.
-APPROVALS = (["approve spec.new mcp", "approve run.start mcp", "approve run.stop mcp",
+APPROVALS = (["approve blueprint.new mcp", "approve run.start mcp", "approve run.stop mcp",
               "approve control.create mcp"]
              + ["approve panel.create mcp"] * 3 + ["approve source.add mcp"] * 2
              + ["approve piece.update mcp"] * 2 + ["approve program.create mcp"] * 5)
@@ -598,7 +598,7 @@ def run(a):
     own = set()
     check = None
     try:
-        app_env = dict(env, CALIPER_TEST_APPROVALS=str(decisions), CALIPER_TEST_SPEC_UI=ui)
+        app_env = dict(env, CALIPER_TEST_APPROVALS=str(decisions), CALIPER_TEST_BLUEPRINT_UI=ui)
         alog = open(work / "app.log", "w")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

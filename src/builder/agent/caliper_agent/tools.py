@@ -98,7 +98,7 @@ class Command:
     frame_thread: bool
     agents: bool = True   # false: the person's own command, which no agent runs
     # What it does, by which the app's mode for an agent decides it: "read",
-    # "edit" (of the open spec), "run" (script control) or "change". An absent effect reads as change.
+    # "edit" (of the open blueprint), "run" (script control) or "change". An absent effect reads as change.
     effect: str = "change"
 
     @property
@@ -113,7 +113,7 @@ class Command:
     def previewable(self) -> bool:
         """The command changes something and can preview the change: its args
         schema has a boolean `dry_run`. Read from the schema, so the set of such
-        commands follows the table (today, every edit of the open spec)."""
+        commands follows the table (today, every edit of the open blueprint)."""
         props = self.args.get("properties")
         arg = props.get(PREVIEW_ARG) if isinstance(props, dict) else None
         if not self.mutates or not isinstance(arg, dict):
@@ -406,7 +406,7 @@ def derive_tools(commands: list[Command], include: Callable[[Command], bool] | N
 
 def name_filter(patterns: str) -> Callable[[Command], bool]:
     """A filter from a comma-separated list of command names and groups
-    (`catalog,spec.get`): a command is kept when its name or its group is listed."""
+    (`catalog,blueprint.get`): a command is kept when its name or its group is listed."""
     wanted = {p.strip() for p in patterns.split(",") if p.strip()}
     return lambda c: c.name in wanted or c.group in wanted
 

@@ -7,7 +7,7 @@ builds an MNIST probe dashboard from the workspace pieces under tests/programmab
 per-digit accuracy ring (digit_ring@1) in one scene panel and a 10x10 row-normalized confusion matrix
 (confusion_grid@1) in another, with no built-in primitive in either frame, a multi-line chart of per-class
 probe log-probabilities with a legend, a two-tab loss/accuracy strip, and a toggle bound to an intervention
-point. The driver checks foreign-spec piece review, piece_check and piece_update, cursor scrubbing between an
+point. The driver checks foreign-blueprint piece review, piece_check and piece_update, cursor scrubbing between an
 early kept step and trained step, selection_set picking with linked state and panel update, intervention
 shifting accuracy/loss, run_fork divergence under ablation, an over-time draw warning while training continues,
 overhead_share within target, unchanged file hashes, and zero leftover child processes.
@@ -61,12 +61,12 @@ STALL_S = 120
 TRAIN_WAIT_S = 600
 LOG = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
 # The commands that wait on a card of the person; the driver approves each as the person would.
-CARDS = {"spec_new", "spec_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop", "piece_update",
+CARDS = {"blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop", "piece_update",
          "state_create", "state_set", "panel_create", "panel_patch", "program_create", "source_add", "layout_place",
          "layout_set", "control_create", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
          "program_remove", "panel_remove"}
 
-FOREIGN = '''caliper_spec = 2
+FOREIGN = '''caliper_blueprint = 3
 
 [instrument]
 id = "shared"
@@ -109,7 +109,7 @@ bind = { w = "live:fc1.weight" }
 
 [provenance]
 foreign = true
-from = "a spec shared by a colleague"
+from = "a blueprint shared by a colleague"
 reviewed = []
 '''
 
@@ -239,21 +239,21 @@ def steps(r):
     before = {str(f): gp.sha256(f) for f in [Path(c.app), Path(c.mcp_path)] + gp.package_files()}
     (c.work / "before.json").write_text(json.dumps(before, indent=1))
 
-    # 2. A foreign spec's piece waits in review: no card exists yet that reviews it.
-    r.step("a piece of a foreign spec waits in review")
+    # 2. A foreign blueprint's piece waits in review: no card exists yet that reviews it.
+    r.step("a piece of a foreign blueprint waits in review")
     shared = c.ws / "shared"
     shared.mkdir()
     foreign_hash = r.call("piece_check", {"piece": tomllib.loads(FOREIGN)["piece"][0], "headers": False})["hash"]
-    (shared / "foreign.spec.toml").write_text(FOREIGN.replace("@HASH@", foreign_hash))
-    r.call("spec_open", {"path": "shared/foreign.spec.toml"})
+    (shared / "foreign.blueprint.toml").write_text(FOREIGN.replace("@HASH@", foreign_hash))
+    r.call("blueprint_open", {"path": "shared/foreign.blueprint.toml"})
     st = c.status("shared_vals")
     if not st or st.get("state") != "review":
-        raise Fail(f"the program of a foreign spec's piece is not in review: {st}")
+        raise Fail(f"the program of a foreign blueprint's piece is not in review: {st}")
     r.result["foreign"] = {k: st.get(k) for k in ("state", "kind", "host")}
 
     # 3. Start the canonical MNIST training script as a managed run and pause while building.
     r.step("start the MNIST run and pause it")
-    r.call("spec_new", {"id": "mnist_dashboard", "title": "MNIST Probe Dashboard"})
+    r.call("blueprint_new", {"id": "mnist_dashboard", "title": "MNIST Probe Dashboard"})
     r.call("run_start", {
         "script": SCRIPT,
         "args": ["--log-every", "5", "--probe-every", "1", "--probe-size", "512",
@@ -354,8 +354,8 @@ def steps(r):
         {"id": "charts", "split": "vertical", "children": ["class_scores", "curves"], "ratio": 0.55},
         {"id": "curves", "split": "tabs", "children": ["loss_curve", "acc_curve"], "ratio": None},
     ]}})
-    if "[[panel.entity]]" in r.call("spec_get", {}).get("text", ""):
-        raise Fail("the spec holds an entity: a primitive of the scene is in the frame")
+    if "[[panel.entity]]" in r.call("blueprint_get", {}).get("text", ""):
+        raise Fail("the blueprint holds an entity: a primitive of the scene is in the frame")
     cap("empty")
 
     # 7. Both halves of both programs compile; the run resumes.
@@ -382,7 +382,7 @@ def steps(r):
     cap("digits-early")
     n = c.differs("digits-early", "empty", 2000)
     r.result["ring_pixels"] = n
-    if "[[panel.entity]]" in r.call("spec_get", {}).get("text", ""):
+    if "[[panel.entity]]" in r.call("blueprint_get", {}).get("text", ""):
         raise Fail("the panel has an entity")
 
     # 9. Training improves probe accuracy and drops loss; cursor_set scrubs between early and trained steps.

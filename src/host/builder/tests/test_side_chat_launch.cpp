@@ -22,7 +22,7 @@ using nlohmann::json;
 namespace {
 
 fs::path fresh(const std::string& name) {
-    const fs::path dir = fs::path(CALIPER_SPEC_TEST_TMP) / name;
+    const fs::path dir = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / name;
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -236,19 +236,19 @@ TEST_CASE("side chat: a Caliper tool's call names its command, as each agent nam
         return t;
     };
     CHECK(caliper_command_of(call("mcp__caliper__panel_create")) == "panel.create");
-    CHECK(caliper_command_of(call("caliper__spec_get")) == "spec.get");
+    CHECK(caliper_command_of(call("caliper__blueprint_get")) == "blueprint.get");
     CHECK(caliper_command_of(call("caliper.catalog_describe")) == "catalog.describe");
     CHECK(caliper_command_of(call("caliper/layout_set")) == "layout.set");
     CHECK(caliper_command_of(call("caliper_review_status")) == "review.status");
     CHECK(caliper_command_of(call("panel_patch (caliper MCP Server)")) == "panel.patch");
     CHECK(caliper_command_of(call("Tool: `mcp__caliper__instrument_save`")) == "instrument.save");
-    CHECK(caliper_command_of(call("MCP", {{"server", "caliper"}, {"tool", "spec_validate"}})) == "spec.validate");
+    CHECK(caliper_command_of(call("MCP", {{"server", "caliper"}, {"tool", "blueprint_validate"}})) == "blueprint.validate");
     // Another server's tool, a tool the table does not have, or no prefix.
     CHECK(caliper_command_of(call("mcp__github__create_issue")).empty());
     CHECK(caliper_command_of(call("mcp__caliper__no_such")).empty());
     CHECK(caliper_command_of(call("panel_create")).empty());
-    CHECK(caliper_command_of(call("Edit demo.spec.toml")).empty());
-    CHECK(caliper_command_of(call("MCP", {{"server", "other"}, {"tool", "spec_get"}})).empty());
+    CHECK(caliper_command_of(call("Edit demo.blueprint.toml")).empty());
+    CHECK(caliper_command_of(call("MCP", {{"server", "other"}, {"tool", "blueprint_get"}})).empty());
     // caliper-agent names the command in the call's _meta, whatever the title.
     acp::ToolCallInfo own = call("panel_create");
     own.caliper_command = "panel.create";
@@ -274,12 +274,12 @@ TEST_CASE("side chat: a permission card shows the agent's own title, never a com
     ChatItem p;
     p.kind = ChatItem::Kind::permission;
     p.tool.title = "Edit notes.txt";
-    p.tool.caliper_command = "spec.get";
+    p.tool.caliper_command = "blueprint.get";
     p.command = caliper_command_of(p.tool);
-    REQUIRE(p.command == "spec.get");   // the tool row may show it; the card does not
+    REQUIRE(p.command == "blueprint.get");   // the tool row may show it; the card does not
     CHECK(chat_permission_label(p) == "Edit notes.txt");
-    p.tool.title = "mcp__caliper__spec_get";
-    CHECK(chat_permission_label(p) == "mcp__caliper__spec_get");
+    p.tool.title = "mcp__caliper__blueprint_get";
+    CHECK(chat_permission_label(p) == "mcp__caliper__blueprint_get");
     p.tool.title.clear();
     p.diff_path = "notes.txt";
     CHECK(chat_permission_label(p) == "notes.txt");

@@ -1,17 +1,17 @@
 #pragma once
 // caliper_builder: the recent steps that the app keeps for the sources of
-// the open spec, and the time cursor over them
+// the open blueprint, and the time cursor over them
 // (design/instrument-interface.md, section Time Transport).
 //
 // The app keeps each source's value after its longest reference-free prefix
 // of steps, one value for each step, up to the source's depth (`history`,
 // or 64 for a live tensor source without `from`). All kept steps of the open
-// spec share a budget, and the largest rings shorten first. A new
-// attachment, a change of a source's chain and the opening of a spec clear
+// blueprint share a budget, and the largest rings shorten first. A new
+// attachment, a change of a source's chain and the opening of a blueprint clear
 // the source's kept steps.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
-// live when a spec opens and then moves to each new step; held, it stays.
+// live when a blueprint opens and then moves to each new step; held, it stays.
 //
 // Threads: the live catalog appends on the frame thread, commands read and
 // move the cursor on the command thread; every member function takes its own
@@ -19,7 +19,7 @@
 // history.cpp defines it.
 //
 // The step history also keeps the versions of each published resource of
-// the open spec's programs, under "<program>/<resource>"
+// the open blueprint's programs, under "<program>/<resource>"
 // (design/programmable-graphics.md, Kept Versions), beside the sources'
 // kept steps, so that the step cursor scrubs them too.
 #include <cstdint>
@@ -32,7 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include <caliper_builder/loaders/tensor.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 namespace caliper_builder {
 
@@ -52,11 +52,11 @@ inline constexpr std::uint32_t kResourceKeepMax = 4096;
 // remaining 256 MiB. Over the resource limit, the
 // largest rings thin first, then rings drop their oldest versions down to
 // one each, and a version that still does not fit is not kept.
-inline constexpr std::uint64_t kHistoryResourceBytes = spec::piece_limits::kPublishedBytesMax;
+inline constexpr std::uint64_t kHistoryResourceBytes = blueprint::piece_limits::kPublishedBytesMax;
 // The resources that the history keeps for one program, as many as a piece
 // has, and for all programs together, as many as 16 programs of a producer
 // (CALIPER_NET_MAX_PROGRAMS) publish. A version of another resource is not kept.
-inline constexpr std::size_t kResourceRingsPerProgram = spec::piece_limits::kResources;
+inline constexpr std::size_t kResourceRingsPerProgram = blueprint::piece_limits::kResources;
 inline constexpr std::size_t kResourceRingsMax = 16 * kResourceRingsPerProgram;
 
 // One field of a resource's element as program.read gives it: its WGSL type
@@ -125,11 +125,11 @@ public:
     StepHistory(const StepHistory&) = delete;
     StepHistory& operator=(const StepHistory&) = delete;
 
-    // Sets each source's depth and history point from the spec, keeps what
+    // Sets each source's depth and history point from the blueprint, keeps what
     // still fits and clears what changed. The versions of a resource of a
-    // program that the spec no longer has, or that pins another piece, are
+    // program that the blueprint no longer has, or that pins another piece, are
     // dropped.
-    void configure(const spec::Spec& spec);
+    void configure(const blueprint::Blueprint& blueprint);
     // Clears every source, for a new attachment.
     void clear();
 
@@ -147,7 +147,7 @@ public:
     void append_series(const std::string& catalog_id, std::int64_t step, double value);
 
     // A new version of the resource `resource` of the program `program`, an
-    // instance of a piece in the open spec (else the version is not kept), up
+    // instance of a piece in the open blueprint (else the version is not kept), up
     // to kResourceRingsPerProgram resources of a program and kResourceRingsMax
     // of all programs; the version gets a new serial.
     // `keep` is the piece's `keep` for it (0: kResourceKeepDefault), and

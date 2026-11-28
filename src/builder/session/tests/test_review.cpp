@@ -1,8 +1,8 @@
-// Tests of the review of spec edits in the command layer: for each origin
-// through the session and its registry, an edit that changes the open spec is
+// Tests of the review of blueprint edits in the command layer: for each origin
+// through the session and its registry, an edit that changes the open blueprint is
 // parked with its diff and the validator's warnings, then approved or denied,
 // while a dry run, an edit of a preview, an edit that changes nothing and one
-// that fails run at once; an approval after the open spec changed applies only
+// that fails run at once; an approval after the open blueprint changed applies only
 // the change that was shown; the queue and the stand-in's server hold a
 // reviewed call until it is approved, denied or timed out; and the stand-in
 // host reviews the origins its --review option names and prints each pending
@@ -34,7 +34,7 @@ const CommandOrigin kAgent = CommandOrigin::agent;
 const CommandOrigin kMcp = CommandOrigin::mcp;
 const CommandOrigin kApi = CommandOrigin::api;
 
-// A workspace with a metrics table and an open spec of one series panel.
+// A workspace with a metrics table and an open blueprint of one series panel.
 struct Fixture {
     std::string ws;
     std::unique_ptr<Session> s;
@@ -44,7 +44,7 @@ struct Fixture {
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n2,0.25\n");
         s = open_session(ws);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-        ok(*s, "spec.new", {{"id", "dash"}});
+        ok(*s, "blueprint.new", {{"id", "dash"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
     }
@@ -52,8 +52,8 @@ struct Fixture {
     JournalRead journal() const { return read_journal(ws + "/journal/commands.jsonl"); }
     std::size_t lines() const { return journal().events.size(); }
     std::size_t steps() const { return s->registry().history_state().undo.size(); }
-    std::string text() const { return s->open_spec()->text; }
-    std::optional<std::string> title() const { return s->open_spec()->spec.find_panel("loss")->title; }
+    std::string text() const { return s->open_blueprint()->text; }
+    std::optional<std::string> title() const { return s->open_blueprint()->blueprint.find_panel("loss")->title; }
 
     json title_patch(const std::string& title) const { return {{"id", "loss"}, {"patch", {{"title", title}}}}; }
 };
@@ -82,7 +82,7 @@ std::string read_line(acp::Process& p, std::string& pending, int timeout_ms) {
 
 }  // namespace
 
-TEST_CASE("an agent's spec edit waits for the person's review with its diff, and the person decides") {
+TEST_CASE("an agent's blueprint edit waits for the person's review with its diff, and the person decides") {
     Fixture f("review-decide");
     CHECK(f.s->review().agent);
     CHECK(f.s->review().mcp);
@@ -108,7 +108,7 @@ TEST_CASE("an agent's spec edit waits for the person's review with its diff, and
     const json review = pending[0].review;
     REQUIRE(review.is_object());
     const std::string diff = review["diff"].get<std::string>();
-    CHECK(diff.rfind("--- a/dash.spec.toml\n+++ b/dash.spec.toml\n", 0) == 0);
+    CHECK(diff.rfind("--- a/dash.blueprint.toml\n+++ b/dash.blueprint.toml\n", 0) == 0);
     CHECK(diff.find("-title = \"By program\"") != std::string::npos);
     CHECK(diff.find("+title = \"From the agent\"") != std::string::npos);
     CHECK(review["warnings"].is_array());
@@ -162,7 +162,7 @@ TEST_CASE("an agent's call with null optional arguments is reviewed and runs as 
     CHECK(diff.find("+id = \"lr\"") != std::string::npos);
     CHECK(diff.find("null") == std::string::npos);
     REQUIRE(f.s->registry().approve(parked.approval).ok);
-    CHECK(f.s->open_spec()->spec.find_source("lr") != nullptr);
+    CHECK(f.s->open_blueprint()->blueprint.find_source("lr") != nullptr);
     const JournalRead read = f.journal();
     REQUIRE(read.events.size() == lines + 1);
     CHECK(read.events.back().name == "source.add");
@@ -179,10 +179,10 @@ TEST_CASE("a dry run, an edit of a preview, an edit that changes nothing and one
     const json dry = ok(*f.s, "panel.patch", {{"id", "loss"}, {"patch", {{"title", "Dry"}}}, {"dry_run", true}}, kAgent);
     CHECK(dry["applied"] == false);
     CHECK(dry["diff"].get<std::string>().find("+title = \"Dry\"") != std::string::npos);
-    // An edit that leaves the open spec as it is: an empty diff, run at once.
+    // An edit that leaves the open blueprint as it is: an empty diff, run at once.
     ok(*f.s, "panel.patch", {{"id", "loss"}, {"patch", {{"title", nullptr}}}}, kMcp);
     CHECK(err(*f.s, "panel.patch", {{"id", "nope"}, {"patch", {{"title", "X"}}}}, kAgent) == "panel.not_found");
-    CHECK(err(*f.s, "source.add", {{"id", "bad"}, {"from", "missing"}}, kAgent) == "spec.unknown_source");
+    CHECK(err(*f.s, "source.add", {{"id", "bad"}, {"from", "missing"}}, kAgent) == "blueprint.unknown_source");
     CommandInvocation in_preview;
     ok(*f.s, "preview.begin", {{"id", "p"}});
     in_preview.name = "panel.patch";
@@ -206,12 +206,12 @@ TEST_CASE("review is set per origin and review.status tells each caller") {
     for (CommandOrigin o : {CommandOrigin::ui, CommandOrigin::builder, kAgent, kMcp, kApi}) {
         const json status = ok(*f.s, "review.status", json::object(), o);
         CHECK(status["origin"] == command_origin_name(o));
-        CHECK(status["spec_edits"] == (o == kAgent || o == kMcp));
+        CHECK(status["blueprint_edits"] == (o == kAgent || o == kMcp));
         CHECK(status["destructive"] == (o == kAgent || o == kMcp || o == kApi));
     }
     f.s->set_review(kAgent, false);
     f.s->set_review(kApi, true);
-    CHECK(ok(*f.s, "review.status", json::object(), kAgent)["spec_edits"] == false);
+    CHECK(ok(*f.s, "review.status", json::object(), kAgent)["blueprint_edits"] == false);
     ok(*f.s, "panel.patch", f.title_patch("Unreviewed"), kAgent);
     CHECK(invoke(*f.s, "panel.patch", f.title_patch("Reviewed"), kApi).error.code == "command.needs_approval");
     CHECK(f.s->review().api);
@@ -222,11 +222,11 @@ TEST_CASE("review is set per origin and review.status tells each caller") {
     options.review = ReviewSettings{false, false, false, false, false};
     auto opened = Session::open(fresh_dir("review-settings-off") + "/workspace", options);
     REQUIRE(opened.error.ok());
-    ok(*opened.session, "spec.new", {{"id", "x"}}, kMcp);
+    ok(*opened.session, "blueprint.new", {{"id", "x"}}, kMcp);
     ok(*opened.session, "source.add", {{"id", "one"}, {"sql", "SELECT 1 AS one"}}, kMcp);
 }
 
-TEST_CASE("an approval after the open spec changed applies only the change that was shown") {
+TEST_CASE("an approval after the open blueprint changed applies only the change that was shown") {
     Fixture f("review-changed");
     // A change elsewhere: the shown change still applies, and both stay.
     const CommandResult a = invoke(*f.s, "panel.patch", f.title_patch("Shown"), kAgent);
@@ -234,7 +234,7 @@ TEST_CASE("an approval after the open spec changed applies only the change that 
     ok(*f.s, "source.add", {{"id", "q"}, {"sql", "SELECT 1 AS one"}}, kUi);
     REQUIRE(f.s->registry().approve(a.approval).ok);
     CHECK(f.title() == std::optional<std::string>("Shown"));
-    CHECK(f.s->open_spec()->spec.find_source("q") != nullptr);
+    CHECK(f.s->open_blueprint()->blueprint.find_source("q") != nullptr);
 
     // The same value changed meanwhile: the change would differ from the one
     // shown, so it is refused, journaled as a failure, and files no step.
@@ -255,19 +255,19 @@ TEST_CASE("an approval after the open spec changed applies only the change that 
     ok(*f.s, "panel.remove", {{"id", "loss"}}, kUi);
     CHECK(f.s->registry().approve(c.approval).error.code == "history.conflict");
 
-    // Another spec opened meanwhile: refused.
+    // Another blueprint opened meanwhile: refused.
     const CommandResult d = invoke(*f.s, "source.add", {{"id", "z"}, {"sql", "SELECT 2 AS two"}}, kMcp);
     REQUIRE(d.error.code == "command.needs_approval");
-    ok(*f.s, "spec.new", {{"id", "other"}}, kUi);
+    ok(*f.s, "blueprint.new", {{"id", "other"}}, kUi);
     CHECK(f.s->registry().approve(d.approval).error.code == "history.conflict");
-    CHECK(f.s->open_spec()->spec.sources.empty());
+    CHECK(f.s->open_blueprint()->blueprint.sources.empty());
 }
 
 #ifndef _WIN32
 TEST_CASE("the stand-in's server holds a reviewed call until it is approved, denied or timed out") {
     const std::string ws = fresh_dir("review-http") + "/workspace";
     auto s = open_session(ws);
-    ok(*s, "spec.new", {{"id", "web"}});
+    ok(*s, "blueprint.new", {{"id", "web"}});
     // One session behind a server for each origin a token can have; the
     // decisions are made when the call is parked, and only the "late" server
     // has a short wait, for the call that nobody decides.
@@ -320,7 +320,7 @@ TEST_CASE("the stand-in's server holds a reviewed call until it is approved, den
     approver.join();
     CHECK(reply["ok"] == true);
     CHECK(reply["result"]["applied"] == true);
-    CHECK(s->open_spec()->spec.sources.size() == 1);
+    CHECK(s->open_blueprint()->blueprint.sources.size() == 1);
 
     std::thread denier([&] { decide_when_pending(false); });
     reply = post("mcp", "source.add", {{"id", "two"}, {"sql", "SELECT 2 AS two"}});
@@ -331,7 +331,7 @@ TEST_CASE("the stand-in's server holds a reviewed call until it is approved, den
     reply = post("late", "source.add", {{"id", "three"}, {"sql", "SELECT 3 AS three"}});
     CHECK(reply["error"]["code"] == "command.approval_timeout");
     CHECK(s->registry().pending_approvals().empty());
-    CHECK(s->open_spec()->spec.sources.size() == 1);
+    CHECK(s->open_blueprint()->blueprint.sources.size() == 1);
 
     // A program gets the approval id at once; a dry run is answered at once.
     reply = post("api", "source.add", {{"id", "four"}, {"sql", "SELECT 4 AS four"}});
@@ -394,14 +394,14 @@ TEST_CASE("the stand-in host reviews the origins --review names and prints each 
         caller.join();
         return reply;
     };
-    CHECK(post("spec.new", {{"id", "hosted"}}, "mcp")["ok"] == true);  // replaces the document; no diff to review
+    CHECK(post("blueprint.new", {{"id", "hosted"}}, "mcp")["ok"] == true);  // replaces the document; no diff to review
     CHECK(call_and_decide("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS one"}}, "allow")["ok"] == true);
     CHECK(call_and_decide("source.add", {{"id", "two"}, {"sql", "SELECT 2 AS two"}}, "deny")["error"]["code"] ==
           "command.denied");
-    CHECK(post("review.status", json::object(), "mcp")["result"]["spec_edits"] == true);
+    CHECK(post("review.status", json::object(), "mcp")["result"]["blueprint_edits"] == true);
     // The token is for mcp: a request cannot become agent or api.
-    CHECK(http(port, "POST", "/v0/commands/spec.get", token, "{}", {"X-Caliper-Origin: agent"}).status == 400);
-    CHECK(http(port, "POST", "/v0/commands/spec.get", token, "{}", {"X-Caliper-Origin: api"}).status == 400);
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", token, "{}", {"X-Caliper-Origin: agent"}).status == 400);
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", token, "{}", {"X-Caliper-Origin: api"}).status == 400);
     const acp::ExitStatus status = host->terminate(10000);
     CHECK(status.exited);
     CHECK(status.code == 0);
@@ -424,10 +424,10 @@ TEST_CASE("the stand-in host reviews the origins --review names and prints each 
                         args.dump(), {}, 30000)
                 .json_body();
         };
-        CHECK(post2("spec.new", {{"id", "hosted"}})["ok"] == true);
+        CHECK(post2("blueprint.new", {{"id", "hosted"}})["ok"] == true);
         CHECK(post2("source.add", {{"id", "three"}, {"sql", "SELECT 3 AS three"}})["ok"] == true);
         CHECK(post2("review.status", json::object())["result"]["origin"] == "agent");
-        CHECK(post2("review.status", json::object())["result"]["spec_edits"] == false);
+        CHECK(post2("review.status", json::object())["result"]["blueprint_edits"] == false);
         CHECK(agent_host->terminate(10000).code == 0);
         CHECK(read_journal(root2 + "/workspace/journal/commands.jsonl").events.back().origin == CommandOrigin::agent);
     }

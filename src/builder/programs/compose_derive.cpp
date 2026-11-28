@@ -12,7 +12,7 @@
 // here first, because the manifest can come from the wire: a name is a WGSL
 // identifier without "__" and without a host prefix, and a type is one of the
 // field types of the plan. This file needs only the standard library and
-// spec/piece.h, because the browser module compiles it too.
+// blueprint/piece.h, because the browser module compiles it too.
 #include <caliper_builder/programs/pieces.h>
 
 #include <algorithm>
@@ -25,7 +25,7 @@ namespace caliper_builder::programs {
 
 namespace {
 
-namespace pl = spec::piece_limits;
+namespace pl = blueprint::piece_limits;
 
 constexpr std::size_t kIdentifierMax = 63;
 
@@ -84,8 +84,8 @@ std::string typed_accessor(const std::string& name, const std::string& bound, co
            read + "(0);\n    }\n    return " + value + ";\n}\n";
 }
 
-const char* param_type(spec::ParamType t) {
-    return t == spec::ParamType::i32 ? "i32" : t == spec::ParamType::u32 ? "u32" : "f32";
+const char* param_type(blueprint::ParamType t) {
+    return t == blueprint::ParamType::i32 ? "i32" : t == blueprint::ParamType::u32 ? "u32" : "f32";
 }
 
 std::uint32_t count_lines(const std::string& text) {
@@ -99,16 +99,16 @@ std::string with_final_newline(std::string text) {
 }
 
 // The element type of a buffer resource, and the struct it needs, if any.
-Verdict element_of(const spec::Resource& r, std::string* type, std::string* struct_text) {
-    if (r.kind == spec::ResourceKind::texture) {
+Verdict element_of(const blueprint::Resource& r, std::string* type, std::string* struct_text) {
+    if (r.kind == blueprint::ResourceKind::texture) {
         *type = "u32";
         return {};
     }
-    const spec::Layout& l = r.layout;
+    const blueprint::Layout& l = r.layout;
     if (l.element && (l.type_name || !l.fields.empty()))
         return refuse(kProgramBadLayout, "The resource " + r.id + " has both `element` and a struct.");
     if (l.element) {
-        if (spec::narrow_per_word(*l.element) > 1) {   // u8 or u16, four or two to a word
+        if (blueprint::narrow_per_word(*l.element) > 1) {   // u8 or u16, four or two to a word
             *type = "u32";
             return {};
         }
@@ -129,7 +129,7 @@ Verdict element_of(const spec::Resource& r, std::string* type, std::string* stru
     std::set<std::string> names;
     std::string text = "struct " + *l.type_name + " { ";
     for (std::size_t i = 0; i < l.fields.size(); ++i) {
-        const spec::Field& f = l.fields[i];
+        const blueprint::Field& f = l.fields[i];
         if (!piece_identifier(f.name) || !names.insert(f.name).second)
             return refuse(kProgramBadLayout, "The field " + f.name + " of the struct " + *l.type_name +
                                                  " is not a WGSL name of a piece, or it repeats.");
@@ -204,7 +204,7 @@ Resolved split_common(std::string_view common) {
     return r;
 }
 
-Composed compose_derive(const spec::Piece& piece, const Resolved& resolved,
+Composed compose_derive(const blueprint::Piece& piece, const Resolved& resolved,
                         const std::map<std::string, std::string>& bound) {
     Composed c;
     auto fail = [&](Verdict v) {
@@ -231,10 +231,10 @@ Composed compose_derive(const spec::Piece& piece, const Resolved& resolved,
         if (!taken.insert(name).second) return refuse(code, "The name " + name + " of a " + what + " repeats.");
         return {};
     };
-    for (const spec::PieceInput& in : piece.inputs) {
+    for (const blueprint::PieceInput& in : piece.inputs) {
         if (Verdict v = claim(in.name, kPieceBadManifest, "input"); !v.ok()) return fail(v);
-        if (in.kind != spec::InputKind::tensor) continue;
-        const std::vector<std::string> types = spec::tensor_dtypes(in.dtype);
+        if (in.kind != blueprint::InputKind::tensor) continue;
+        const std::vector<std::string> types = blueprint::tensor_dtypes(in.dtype);
         if (types.empty())
             return fail(refuse(kPieceBadManifest, "The tensor input " + in.name + " has the dtype " + in.dtype +
                                                       ", which is not f32, i32, u32, u8 or u16, or several of them "
@@ -243,33 +243,33 @@ Composed compose_derive(const spec::Piece& piece, const Resolved& resolved,
         if (b != bound.end() && std::find(types.begin(), types.end(), b->second) == types.end())
             return fail(refuse(kPieceBadBinding, "The input " + in.name + " reads " + in.dtype +
                                                      ", and the bound tensor holds " + b->second + "."));
-        if (spec::typed_tensor_input(in.dtype))
+        if (blueprint::typed_tensor_input(in.dtype))
             for (const char* suffix : {"_at", "_type"})
                 if (Verdict v = claim(in.name + suffix, kPieceBadManifest, "accessor of an input"); !v.ok())
                     return fail(v);
     }
     std::set<std::string> param_names;
-    for (const spec::PieceParam& p : piece.params)
+    for (const blueprint::PieceParam& p : piece.params)
         if (!piece_identifier(p.name) || !param_names.insert(p.name).second)
             return fail(refuse(kPieceBadManifest, "The param " + p.name + " is not a WGSL name of a piece, or it repeats."));
 
     std::string structs, resources;
     std::map<std::string, std::string> struct_of;   // name -> its declaration
     for (std::size_t i = 0; i < piece.resources.size(); ++i) {
-        const spec::Resource& r = piece.resources[i];
+        const blueprint::Resource& r = piece.resources[i];
         if (Verdict v = claim(r.id, kProgramBadResource, "resource"); !v.ok()) return fail(v);
         const std::uint64_t most = std::uint64_t(pl::kCountMax) *
-                                   (r.layout.element ? spec::narrow_per_word(*r.layout.element) : 1u);
-        if (r.kind == spec::ResourceKind::buffer && (r.count == 0 || r.count > most))
+                                   (r.layout.element ? blueprint::narrow_per_word(*r.layout.element) : 1u);
+        if (r.kind == blueprint::ResourceKind::buffer && (r.count == 0 || r.count > most))
             return fail(refuse(kProgramBadResource, "The buffer " + r.id + " has a count outside 1 to " +
                                                         std::to_string(most) + "."));
-        if (r.kind == spec::ResourceKind::texture &&
+        if (r.kind == blueprint::ResourceKind::texture &&
             (r.width == 0 || r.height == 0 || r.width > pl::kTextureSideMax || r.height > pl::kTextureSideMax))
             return fail(refuse(kProgramBadResource, "The texture " + r.id + " has a side outside 1 to 8,192."));
-        if (r.kind == spec::ResourceKind::texture && r.format && !spec::texture_format_ok(*r.format))
+        if (r.kind == blueprint::ResourceKind::texture && r.format && !blueprint::texture_format_ok(*r.format))
             return fail(refuse(kProgramBadResource, "The texture " + r.id + " has the format " + *r.format +
                                                         ", which is not rgba8unorm, r8unorm or r32uint."));
-        if (r.kind == spec::ResourceKind::texture && r.counted)
+        if (r.kind == blueprint::ResourceKind::texture && r.counted)
             return fail(refuse(kProgramBadResource, "The texture " + r.id + " cannot be counted."));
         std::string type, decl;
         if (Verdict v = element_of(r, &type, &decl); !v.ok()) return fail(v);
@@ -291,7 +291,7 @@ Composed compose_derive(const spec::Piece& piece, const Resolved& resolved,
                          "_count: atomic<u32>;\n";
         }
         // A texture's size in this version, which the runtime sets to the largest sides before each run.
-        if (r.kind == spec::ResourceKind::texture) {
+        if (r.kind == blueprint::ResourceKind::texture) {
             if (Verdict v = claim(r.id + "_size", kProgramBadResource, "texture size"); !v.ok()) return fail(v);
             resources += "@group(2) @binding(" + std::to_string(2 * i + 1) + ") var<storage, read_write> " + r.id +
                          "_size: vec2<u32>;\n";
@@ -314,20 +314,20 @@ Composed compose_derive(const spec::Piece& piece, const Resolved& resolved,
     // <name>__len of `shapes`, after the shapes of all tensor inputs.
     std::string shapes, lens, tensors, accessors;
     for (std::size_t i = 0; i < piece.inputs.size(); ++i) {
-        const spec::PieceInput& in = piece.inputs[i];
-        if (in.kind != spec::InputKind::tensor) continue;   // the draw half reads a buffer input
+        const blueprint::PieceInput& in = piece.inputs[i];
+        if (in.kind != blueprint::InputKind::tensor) continue;   // the draw half reads a buffer input
         shapes += (shapes.empty() ? "" : ", ") + in.name + ": vec4<u32>";
-        if (!spec::typed_tensor_input(in.dtype)) {
+        if (!blueprint::typed_tensor_input(in.dtype)) {
             tensors += "@group(1) @binding(" + std::to_string(i) + ") var<storage, read> " + in.name + ": array<" +
                        in.dtype + ">;\n";
             continue;
         }
         const auto b = bound.find(in.name);
-        const std::string type = b != bound.end() ? b->second : spec::tensor_dtypes(in.dtype).front();
+        const std::string type = b != bound.end() ? b->second : blueprint::tensor_dtypes(in.dtype).front();
         lens += ", " + in.name + "__len: u32";
         tensors += "@group(1) @binding(" + std::to_string(i) + ") var<storage, read> " + in.name + ": array<u32>;\n";
         accessors += "const " + in.name + "_type: u32 = " + dtype_constant(type) + ";\n";
-        accessors += typed_accessor(in.name, type, spec::tensor_read_type(in.dtype));
+        accessors += typed_accessor(in.name, type, blueprint::tensor_read_type(in.dtype));
     }
     if (!shapes.empty())
         h += "struct CaliperShapes { " + shapes + lens +

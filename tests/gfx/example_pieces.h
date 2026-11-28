@@ -9,7 +9,7 @@
 #pragma once
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/piece.h>
+#include <caliper_builder/blueprint/piece.h>
 
 #include <algorithm>
 #include <array>
@@ -22,7 +22,7 @@
 
 namespace caliper_test_pieces {
 
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace cp = caliper_builder::programs;
 
 inline constexpr std::uint32_t kLayers = 2, kHeads = 4, kTokens = 32, kRepeat = 11;

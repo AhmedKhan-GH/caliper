@@ -30,7 +30,7 @@ std::string_view embedded_wgsl(std::string_view op) {
 
 add_library(caliper_builder_operators STATIC operators.cpp "${_operator_embed}")
 target_include_directories(caliper_builder_operators PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
-target_link_libraries(caliper_builder_operators PUBLIC caliper_builder_spec nlohmann_json::nlohmann_json)
+target_link_libraries(caliper_builder_operators PUBLIC caliper_builder_blueprint nlohmann_json::nlohmann_json)
 target_compile_features(caliper_builder_operators PUBLIC cxx_std_17)
 set_target_properties(caliper_builder_operators PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NOT MSVC)

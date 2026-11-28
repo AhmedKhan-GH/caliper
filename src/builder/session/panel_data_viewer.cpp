@@ -1,4 +1,4 @@
-// panel_data_viewer.cpp: what panel.data gives the browser's spec page for
+// panel_data_viewer.cpp: what panel.data gives the browser's blueprint page for
 // the instances of pieces on a scene panel and for a control of the layout
 // (panel_data.h). Both are reads: the page draws the programs with its
 // WebAssembly views and shows each control with its state, and nothing here
@@ -11,7 +11,7 @@
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/state.h>
+#include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/text/bound_text.h>
 
 #include <algorithm>
@@ -70,12 +70,12 @@ std::uint32_t line_count(const std::string& t) {
 
 // The value of a reference now: the cursor's fields from the history, else
 // the session's values, else its default.
-json read_reference(const spec::Reference& r, const ViewerInputs& in,
-                    const spec::Spec* shown = nullptr, const RunState* run = nullptr) {
-    if (r.kind == spec::Reference::Kind::control && shown) {
-        const spec::Control* control = shown->find_control(r.target);
-        const auto target = control ? spec::parse_control_target(control->bind) : std::nullopt;
-        if (target && target->kind == spec::ControlTarget::Kind::param) {
+json read_reference(const blueprint::Reference& r, const ViewerInputs& in,
+                    const blueprint::Blueprint* shown = nullptr, const RunState* run = nullptr) {
+    if (r.kind == blueprint::Reference::Kind::control && shown) {
+        const blueprint::Control* control = shown->find_control(r.target);
+        const auto target = control ? blueprint::parse_control_target(control->bind) : std::nullopt;
+        if (target && target->kind == blueprint::ControlTarget::Kind::param) {
             if (!run || !run->attached || r.field) return r.fallback;
             for (const auto& param : run->params)
                 if (param.name == target->name)
@@ -83,7 +83,7 @@ json read_reference(const spec::Reference& r, const ViewerInputs& in,
             return r.fallback;
         }
     }
-    if (r.kind == spec::Reference::Kind::state && r.target == spec::kCursorState && in.history) {
+    if (r.kind == blueprint::Reference::Kind::state && r.target == blueprint::kCursorState && in.history) {
         const CursorState cur = in.history->cursor();
         const std::string f = r.field.value_or("step");
         if (f == "first") return cur.first;
@@ -99,7 +99,7 @@ json error_json(const std::string& code, const std::string& message) {
 
 }  // namespace
 
-json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const ViewerInputs& in, std::string* digest) {
+json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& panel_id, const ViewerInputs& in, std::string* digest) {
     namespace pg = programs;
     json out = json::array();
     std::uint64_t h = 1469598103934665603ull;
@@ -111,12 +111,12 @@ json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const 
         const CursorState cur = in.history->cursor();
         if (!cur.live) step = cur.step;
     }
-    for (const spec::Program& p : spec.programs) {
+    for (const blueprint::Program& p : blueprint.programs) {
         if (!p.piece || p.panel.value_or("") != panel_id) continue;
-        const spec::PieceRef& ref = *p.piece;
+        const blueprint::PieceRef& ref = *p.piece;
         json item = {{"id", p.id},
                      {"title", p.title ? json(*p.title) : json(nullptr)},
-                     {"piece", {{"name", ref.name}, {"version", ref.version}, {"from", spec::piece_from_name(ref.from)}}},
+                     {"piece", {{"name", ref.name}, {"version", ref.version}, {"from", blueprint::piece_from_name(ref.from)}}},
                      {"state", "ready"},
                      {"error", nullptr},
                      {"instance", nullptr},
@@ -130,12 +130,12 @@ json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const 
         if (out.size() >= kViewerProgramsMax) break;
         const std::string pin = ref.name + "@" + std::to_string(ref.version);
         if (ref.hash.empty()) {
-            refuse("refused", "spec.missing_key", pin_without_hash_message(ref));
+            refuse("refused", "blueprint.missing_key", pin_without_hash_message(ref));
             continue;
         }
-        // The pinned piece from the library, this workspace or the spec, by
+        // The pinned piece from the library, this workspace or the blueprint, by
         // its name and version only: the page never names a file.
-        const FoundPiece f = in.library ? resolve_spec_pin(*in.library, in.workspace, spec, ref) : FoundPiece{};
+        const FoundPiece f = in.library ? resolve_blueprint_pin(*in.library, in.workspace, blueprint, ref) : FoundPiece{};
         if (!in.library || f.error) {
             refuse("refused", f.error ? f.error.code : std::string(pg::kPieceMissing),
                    f.error ? f.error.message : "The piece " + pin + " is not available here.");
@@ -149,11 +149,11 @@ json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const 
                    "The piece " + pin + " has the hash " + hash + ", and the program " + p.id + " pins " + ref.hash + ".");
             continue;
         }
-        // A program of a foreign spec stays in review in the browser too: its
+        // A program of a foreign blueprint stays in review in the browser too: its
         // files never leave the app until a person reviews its hash.
-        if (spec.provenance.foreign) {
+        if (blueprint.provenance.foreign) {
             const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
-            const pg::Verdict v = pg::check_provenance(spec.provenance, spec::program_target(p), hex);
+            const pg::Verdict v = pg::check_provenance(blueprint.provenance, blueprint::program_target(p), hex);
             if (!v.ok()) {
                 refuse("review", "program.needs_review", v.message);
                 continue;
@@ -183,10 +183,10 @@ json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const 
         json params = json::object();
         for (const auto& [name, place] : p.params) {
             double v = 0;
-            if (!spec::is_reference(place)) {
+            if (!blueprint::is_reference(place)) {
                 v = std::get<double>(place);
             } else {
-                const spec::Reference& r = std::get<spec::Reference>(place);
+                const blueprint::Reference& r = std::get<blueprint::Reference>(place);
                 const json now = read_reference(r, in);
                 if (now.is_number() && std::isfinite(now.get<double>())) v = now.get<double>();
                 else if (r.fallback.is_number()) v = r.fallback.get<double>();
@@ -221,7 +221,7 @@ json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const 
         mix(&h, p.id + " " + hash + " " + params.dump());
         // The newest kept version of each published resource at the step.
         if (in.history)
-            for (const spec::Resource& r : f.piece.resources) {
+            for (const blueprint::Resource& r : f.piece.resources) {
                 if (!r.publish) continue;
                 const std::optional<ResourceVersion> v = in.history->resource_at(p.id + "/" + r.id, step);
                 if (!v || !v->bytes) continue;
@@ -253,12 +253,12 @@ json viewer_programs(const spec::Spec& spec, const std::string& panel_id, const 
     return out;
 }
 
-json control_data_result(const spec::Spec& spec, const spec::Control& c, const ViewerInputs& in, RunControl* run,
+json control_data_result(const blueprint::Blueprint& blueprint, const blueprint::Control& c, const ViewerInputs& in, RunControl* run,
                          const std::string& version) {
-    using T = spec::ControlTarget::Kind;
-    const std::optional<spec::ControlTarget> t = spec::parse_control_target(c.bind);
+    using T = blueprint::ControlTarget::Kind;
+    const std::optional<blueprint::ControlTarget> t = blueprint::parse_control_target(c.bind);
     json d = {{"id", c.id},
-              {"kind", spec::control_kind_name(c.kind)},
+              {"kind", blueprint::control_kind_name(c.kind)},
               {"title", c.title.value_or(c.id)},
               {"bind", c.bind},
               {"value", nullptr},
@@ -296,15 +296,15 @@ json control_data_result(const spec::Spec& spec, const spec::Control& c, const V
             const CursorState cur = in.history->cursor();
             d["value"] = {{"step", cur.step}, {"first", cur.first}, {"latest", cur.latest}, {"live", cur.live}};
         }
-    } else if (c.kind == spec::ControlKind::readout) {
+    } else if (c.kind == blueprint::ControlKind::readout) {
         if (c.options.bound_text) {
-            const spec::BoundText& bt = *c.options.bound_text;
+            const blueprint::BoundText& bt = *c.options.bound_text;
             std::vector<std::string> names;
             std::map<std::string, json> values;
             for (const auto& [name, field] : bt.fields) {
                 names.push_back(name);
-                values[name] = std::holds_alternative<spec::Reference>(field)
-                                   ? read_reference(std::get<spec::Reference>(field), in, &spec, &st)
+                values[name] = std::holds_alternative<blueprint::Reference>(field)
+                                   ? read_reference(std::get<blueprint::Reference>(field), in, &blueprint, &st)
                                    : json(std::get<std::string>(field));
             }
             text::ParsedText parsed;
@@ -324,11 +324,11 @@ json control_data_result(const spec::Spec& spec, const spec::Control& c, const V
         // A control bound to `value` or to a state: the session's value, else its start.
         json v = in.values ? in.values->control_value(c.id) : json();
         if (v.is_null() && t && t->kind == T::state)
-            for (const spec::StateVar& s : spec.states)
-                if (s.id == t->name) v = spec::state_initial_value(s);
+            for (const blueprint::StateVar& s : blueprint.states)
+                if (s.id == t->name) v = blueprint::state_initial_value(s);
         if (v.is_null()) v = c.options.value ? json(*c.options.value) : c.options.value_other;
-        if (v.is_null() && c.kind == spec::ControlKind::toggle) v = false;
-        if (v.is_null() && (c.kind == spec::ControlKind::picker || c.kind == spec::ControlKind::segmented) &&
+        if (v.is_null() && c.kind == blueprint::ControlKind::toggle) v = false;
+        if (v.is_null() && (c.kind == blueprint::ControlKind::picker || c.kind == blueprint::ControlKind::segmented) &&
             !c.options.choices.empty())
             v = c.options.choices.front().value;
         d["value"] = v;
@@ -337,7 +337,7 @@ json control_data_result(const spec::Spec& spec, const spec::Control& c, const V
     if (c.options.max) d["max"] = *c.options.max;
     if (!c.options.choices.empty()) {
         json choices = json::array();
-        for (const spec::Choice& ch : c.options.choices)
+        for (const blueprint::Choice& ch : c.options.choices)
             choices.push_back({{"value", ch.value}, {"label", ch.label ? json(*ch.label) : json(nullptr)}});
         d["choices"] = std::move(choices);
     }

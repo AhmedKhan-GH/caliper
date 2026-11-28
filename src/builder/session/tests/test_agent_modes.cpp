@@ -30,7 +30,7 @@ CommandResult chat(Session& s, const std::string& name, json args = json::object
     return send(s, name, std::move(args), CommandOrigin::agent, "chat");
 }
 
-// A workspace with a loader and an open spec of one panel, saved as dash.
+// A workspace with a loader and an open blueprint of one panel, saved as dash.
 struct Fixture {
     std::string ws;
     std::string perms;
@@ -45,7 +45,7 @@ struct Fixture {
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
         reopen();
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-        ok(*s, "spec.new", {{"id", "dash"}});
+        ok(*s, "blueprint.new", {{"id", "dash"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
         ok(*s, "instrument.save");
@@ -60,7 +60,7 @@ struct Fixture {
         s = std::move(opened.session);
         s->set_chat_agent("claude");
     }
-    std::string title() const { return s->open_spec()->spec.panels.at(0).title.value_or(""); }
+    std::string title() const { return s->open_blueprint()->blueprint.panels.at(0).title.value_or(""); }
     std::string loader() { return ok(*s, "loader.list")["loaders"][0]["id"].get<std::string>(); }
     JournalEvent last_event() const {
         const auto read = read_journal(ws + "/journal/commands.jsonl");
@@ -96,7 +96,7 @@ TEST_CASE("Accept edits: an edit applies at once, journaled with its mode, and t
     CHECK(state.undo.front().seqs == std::vector<std::uint64_t>{e.seq});
     ok(*f.s, "history.undo");
     CHECK(f.title() != "Applied");
-    // What is not an edit of the open spec still asks.
+    // What is not an edit of the open blueprint still asks.
     CHECK(chat(*f.s, "loader.delete", {{"id", f.loader()}}).error.code == "command.needs_approval");
 }
 
@@ -107,7 +107,7 @@ TEST_CASE("Read only: reads and proposals run, every change is refused with a pl
     CHECK(r.error.code == "command.denied");
     CHECK(r.error.message.find("Read only") != std::string::npos);
     CHECK(chat(*f.s, "panel.patch", {{"id", "loss"}, {"patch", {{"title", "Dry"}}}, {"dry_run", true}}).ok);
-    CHECK(chat(*f.s, "spec.get").ok);
+    CHECK(chat(*f.s, "blueprint.get").ok);
     CHECK(chat(*f.s, "preview.begin", {{"id", "p1"}}).ok);
     CHECK(chat(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}}).error.code == "command.denied");
     CHECK(f.title() != "Refused");
@@ -122,9 +122,9 @@ TEST_CASE("Allow all: saved for each principal, loaded at launch, no card but a 
     // An edit that review would show runs at once, journaled as Allow all's.
     REQUIRE(chat(*f.s, "panel.patch", retitle("Agent")).ok);
     CHECK(f.last_event().allowed_by == "allow_all");
-    // The replacement of an open spec with unsaved changes still asks.
+    // The replacement of an open blueprint with unsaved changes still asks.
     ok(*f.s, "panel.patch", retitle("Unsaved"));
-    CHECK(chat(*f.s, "spec.new", {{"id", "other"}}).error.code == "command.needs_approval");
+    CHECK(chat(*f.s, "blueprint.new", {{"id", "other"}}).error.code == "command.needs_approval");
     CHECK(chat(*f.s, "instrument.open", {{"id", "dash"}}).error.code == "command.needs_approval");
     CHECK(f.title() == "Unsaved");
     // So does an overwrite of a saved instrument, and undo stays the person's.
@@ -314,17 +314,17 @@ TEST_CASE("no command reads or sets a mode or a rule, from any origin") {
     // No argument of a real command sets it either: the schemas refuse what they do not name.
     CHECK(chat(*f.s, "panel.patch", {{"id", "loss"}, {"patch", {{"title", "X"}}}, {"mode", "allow_all"}}).error.code ==
           "command.invalid_args");
-    // Nor does a spec that names it, opened by the person or written by an agent.
-    const std::string named = read_text(f.ws + "/instruments/dash/dash.spec.toml") +
+    // Nor does a blueprint that names it, opened by the person or written by an agent.
+    const std::string named = read_text(f.ws + "/instruments/dash/dash.blueprint.toml") +
                               "\n[permissions]\nchat = \"allow_all\"\nmcp = \"allow_all\"\n";
-    write_text(f.ws + "/named.spec.toml", named);
-    invoke(*f.s, "spec.open", {{"path", "named.spec.toml"}});
-    chat(*f.s, "spec.set_text", {{"text", named}});
-    send(*f.s, "spec.set_text", {{"text", named}}, CommandOrigin::mcp, "");
+    write_text(f.ws + "/named.blueprint.toml", named);
+    invoke(*f.s, "blueprint.open", {{"path", "named.blueprint.toml"}});
+    chat(*f.s, "blueprint.set_text", {{"text", named}});
+    send(*f.s, "blueprint.set_text", {{"text", named}}, CommandOrigin::mcp, "");
     CHECK(f.s->agent_mode(AgentPrincipal::mcp) == AgentMode::ask);
     CHECK(read_text(f.perms).find("allow_all") == std::string::npos);
     // A malformed client is refused, and one that is not "chat" is not governed.
-    CHECK(send(*f.s, "spec.get", json::object(), CommandOrigin::agent, "Chat!").error.code ==
+    CHECK(send(*f.s, "blueprint.get", json::object(), CommandOrigin::agent, "Chat!").error.code ==
           "command.invalid_invocation");
     CHECK(f.s->agent_mode(AgentPrincipal::chat) == AgentMode::ask);
 }
@@ -345,7 +345,7 @@ TEST_CASE("a workspace in the settings folder, or that is the settings folder, w
         REQUIRE(s.set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
         const std::string before = read_text(o.permissions_file);
         REQUIRE(send(s, "data.import", {{"paths", {"data/metrics.csv"}}}, CommandOrigin::agent, "chat").ok);
-        REQUIRE(send(s, "spec.new", {{"id", "dash"}}, CommandOrigin::mcp, "").ok);
+        REQUIRE(send(s, "blueprint.new", {{"id", "dash"}}, CommandOrigin::mcp, "").ok);
         REQUIRE(send(s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}}, CommandOrigin::mcp, "").ok);
         REQUIRE(send(s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}},
                      CommandOrigin::agent, "chat")
@@ -353,7 +353,7 @@ TEST_CASE("a workspace in the settings folder, or that is the settings folder, w
         const CommandResult saved = send(s, "instrument.save", json::object(), CommandOrigin::agent, "chat");
         INFO(saved.error.code << ": " << saved.error.message);
         CHECK(saved.ok);
-        CHECK(fs::exists(ws + "/instruments/dash/dash.spec.toml"));
+        CHECK(fs::exists(ws + "/instruments/dash/dash.blueprint.toml"));
         CHECK(read_text(o.permissions_file) == before);
     }
 }
@@ -380,10 +380,10 @@ TEST_CASE("no command writes a protected file, by its name, a relative path, a l
         CHECK(read_text(chat_file) == chat_text);
     };
     ok(s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(s, "spec.new", {{"id", "dash"}});
+    ok(s, "blueprint.new", {{"id", "dash"}});
     // Under the protected names: every write has its own folder and suffix.
     CHECK(chat(s, "instrument.save", {{"id", "agent-permissions"}}).ok);
-    CHECK(fs::exists(settings + "/instruments/agent-permissions/agent-permissions.spec.toml"));
+    CHECK(fs::exists(settings + "/instruments/agent-permissions/agent-permissions.blueprint.toml"));
     unchanged();
     // A relative path or ".." in an id is refused before anything is written.
     for (const char* id : {"../agent-permissions", "../../app-data/side-chat", "instruments/../agent-permissions"})
@@ -393,7 +393,7 @@ TEST_CASE("no command writes a protected file, by its name, a relative path, a l
               .error.code == "loader.invalid");
     unchanged();
 #ifndef _WIN32
-    // A link from an instrument's spec file to each protected file, by its name
+    // A link from an instrument's blueprint file to each protected file, by its name
     // and by a case variant: the save is refused even after the person
     // approved the overwrite.
     auto approve_save = [&](const std::string& id) {
@@ -406,16 +406,16 @@ TEST_CASE("no command writes a protected file, by its name, a relative path, a l
     for (const auto& link : links) {
         INFO(link.first);
         fs::create_directories(settings + "/instruments/" + link.first);
-        fs::create_symlink(link.second, settings + "/instruments/" + link.first + "/" + link.first + ".spec.toml");
+        fs::create_symlink(link.second, settings + "/instruments/" + link.first + "/" + link.first + ".blueprint.toml");
         const CommandResult r = approve_save(link.first);
         CHECK(r.error.code == "instrument.write_failed");
         CHECK(r.error.message.find("protected") != std::string::npos);
-        CHECK(fs::is_symlink(settings + "/instruments/" + link.first + "/" + link.first + ".spec.toml"));
+        CHECK(fs::is_symlink(settings + "/instruments/" + link.first + "/" + link.first + ".blueprint.toml"));
         unchanged();
     }
     // A hard link to the permissions file under an instrument's name.
     fs::create_directories(settings + "/instruments/hard");
-    fs::create_hard_link(perms, settings + "/instruments/hard/hard.spec.toml");
+    fs::create_hard_link(perms, settings + "/instruments/hard/hard.blueprint.toml");
     CHECK(approve_save("hard").error.code == "instrument.write_failed");
     unchanged();
     // A loader file that is a link to the permissions file.

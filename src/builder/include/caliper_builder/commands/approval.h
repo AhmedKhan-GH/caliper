@@ -12,7 +12,7 @@
 //
 // An ApprovalReview, when the registry has one, is asked once for each
 // invocation it parks, and what it returns is kept with the pending approval:
-// the session gives the review of a spec edit, {"diff", "warnings"}, so that
+// the session gives the review of a blueprint edit, {"diff", "warnings"}, so that
 // the card shows the change before the person decides. Null means none; a
 // review that throws gives none.
 #include <caliper_builder/commands/command.h>
@@ -34,7 +34,7 @@ using ApprovalReview = std::function<nlohmann::json(const CommandDescriptor&, co
 // invocation runs: false when what the person approved no longer holds,
 // because the content its review showed changed while the card waited (the
 // session binds an overwrite of a saved instrument, and the replacement of an
-// open spec with unsaved changes, to the content shown). The approval is then
+// open blueprint with unsaved changes, to the content shown). The approval is then
 // void (CommandRegistry::approve()). A check that throws gives false.
 using ApprovalCheck = std::function<bool(const CommandDescriptor&, const CommandInvocation&)>;
 
@@ -56,7 +56,7 @@ struct PendingApproval {
     CommandInvocation invocation;
     std::string summary;  // the command's summary
     std::string requested_at;  // UTC
-    nlohmann::json review;     // what the ApprovalReview gave, such as a spec edit's diff; null when none
+    nlohmann::json review;     // what the ApprovalReview gave, such as a blueprint edit's diff; null when none
 };
 
 // {"approval", "invocation", "summary", "requested_at", "review"}.

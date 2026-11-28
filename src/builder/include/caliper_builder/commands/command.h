@@ -32,7 +32,7 @@ namespace caliper_builder {
 
 // Who sent an invocation: the app's UI, the WYSIWYG builder, the agent pane,
 // an outside agent through caliper-mcp, a program through Caliper API, or the
-// browser's spec page, which the registry lets run reads only.
+// browser's blueprint page, which the registry lets run reads only.
 enum class CommandOrigin { ui, builder, agent, mcp, api, viewer };
 
 const char* command_origin_name(CommandOrigin origin);
@@ -40,10 +40,10 @@ std::optional<CommandOrigin> command_origin_from_name(std::string_view name);
 
 // What a command does, by which an agent's mode decides it (permissions.h):
 // `read` reads, or proposes without changing the workspace (a stacked
-// preview's begin, diff and discard); `edit` edits the open spec in memory,
+// preview's begin, diff and discard); `edit` edits the open blueprint in memory,
 // which undo reverses exactly; `change` does anything else that changes
 // something: it writes or deletes saved data, runs a loader, replaces the open
-// spec or the page the app shows, or moves the history; `run` acts on the
+// blueprint or the page the app shows, or moves the history; `run` acts on the
 // running script that the app is attached to (a parameter, an action, a
 // pause), which changes no workspace state and has no undo
 // (design/instruments.md, Run Effect Class). Accept edits applies only `edit`
@@ -95,10 +95,10 @@ struct CommandInvocation {
     CommandOrigin origin = CommandOrigin::ui;
     std::string group;      // empty: none
     std::string merge_key;  // empty: none
-    // The id of a stacked preview of the open spec (Session, preview.begin):
-    // an edit of the open spec applies to the preview instead, and spec.get,
-    // spec.validate and panel.render read it. Commands that do not read or
-    // edit the open spec ignore it. Over Caliper API it is the header
+    // The id of a stacked preview of the open blueprint (Session, preview.begin):
+    // an edit of the open blueprint applies to the preview instead, and blueprint.get,
+    // blueprint.validate and panel.render read it. Commands that do not read or
+    // edit the open blueprint ignore it. Over Caliper API it is the header
     // X-Caliper-Preview. Empty: none.
     std::string preview;
     // Which agent the app started sent it, from the token of the request,

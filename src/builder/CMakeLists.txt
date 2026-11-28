@@ -1,4 +1,4 @@
-# The builder libraries of sprint 3: the spec format, the catalog, the loaders,
+# The builder libraries of sprint 3: the blueprint format, the catalog, the loaders,
 # the command layer, the session that binds them, caliper-mcp, the ACP client
 # and the caliper-agent sidecar (design/builder-overview.md).
 #
@@ -47,7 +47,7 @@ endif()
 caliper_fetch_tomlplusplus()
 
 # nlohmann/json (MIT) carries every JSON value of the builder: the JSON form of
-# a spec, command arguments, the journal, MCP and ACP messages.
+# a blueprint, command arguments, the journal, MCP and ACP messages.
 caliper_fetch_nlohmann_json()
 
 # DuckDB, as one target the modules link: caliper_builder_duckdb.
@@ -195,7 +195,7 @@ if(BUILD_TESTS)
     endif()
 endif()
 
-foreach(_module spec programs text operators catalog commands loaders acp session mcp agent)
+foreach(_module blueprint programs text operators catalog commands loaders acp session mcp agent)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_module}/CMakeLists.txt")
         add_subdirectory(${_module})
     endif()

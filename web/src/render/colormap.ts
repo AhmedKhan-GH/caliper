@@ -5,7 +5,7 @@
 // the same colour in the browser and in the app.
 
 import type { ColormapName } from '../protocol/messages.js';
-import { isSpecColormapName, specColormapLut } from './colormaps.gen.js';
+import { isBlueprintColormapName, blueprintColormapLut } from './colormaps.gen.js';
 import { CATEGORICAL } from './palette.gen.js';
 
 const f = Math.fround;
@@ -20,7 +20,7 @@ const cache = new Map<string, Uint8Array>();
 
 /** The 256-entry RGBA table of any of the 16 built-in colormaps (4 bytes per entry). */
 export function colormapLut(name: ColormapName): Uint8Array {
-  return specColormapLut(isSpecColormapName(name) ? name : 'viridis');
+  return blueprintColormapLut(isBlueprintColormapName(name) ? name : 'viridis');
 }
 
 /**

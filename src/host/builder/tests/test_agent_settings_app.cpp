@@ -1,5 +1,5 @@
 // The widget agent's settings in the hidden app (suite "app"), with the
-// person's input played by CALIPER_TEST_SPEC_UI:
+// person's input played by CALIPER_TEST_BLUEPRINT_UI:
 //   - ⌘K on a panel with no provider set up offers Setup, and Setup opens the
 //     settings, which then show "No provider"; nothing starts an agent and no
 //     key store but the hidden app's in-memory one is used;
@@ -14,7 +14,7 @@
 #include "builder/agent_settings.h"
 #include "builder/tests/fake_model_server.h"
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/acp/subprocess.h>
 
@@ -26,7 +26,7 @@
 #include <filesystem>
 #include <string>
 
-using namespace spec_test;
+using namespace blueprint_test;
 using nlohmann::json;
 namespace acp = caliper_builder::acp;
 
@@ -64,10 +64,10 @@ TEST_CASE("agent settings app: Setup in ⌘K's no-provider state opens the setti
              {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
              {"CALIPER_AGENT_OFFLINE", "1"},
              {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-             {"CALIPER_TEST_SPEC_UI",
+             {"CALIPER_TEST_BLUEPRINT_UI",
               "wait 60; focus curves; wait 3; key cmd+k; until unavailable; wait 5; widget Setup; settings until open; "
               "settings until state No provider; wait 5; shot setup; key escape; wait 5; settings close; quit"},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", root + "/shots"},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", root + "/shots"},
              {"CALIPER_EXIT_AFTER", "100"}};
     o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
@@ -131,7 +131,7 @@ TEST_CASE("agent settings app: a changed setting ends the widget agent at once, 
              {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
              {"CALIPER_AGENT_OFFLINE", "1"},
              {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-             {"CALIPER_TEST_SPEC_UI",
+             {"CALIPER_TEST_BLUEPRINT_UI",
               "wait 60; focus curves; wait 3; key cmd+k; until unavailable; " + files + "0; widget Setup; "
               "settings until open; settings preset ollama; until idle; settings model local-model; settings close; "
               "wait 3; key cmd+k; until prompt; " + files + "1; settings model other-model; until idle; " + files +
@@ -206,7 +206,7 @@ TEST_CASE("agent settings app: List and Probe from the input driver, and a wait 
              {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
              {"CALIPER_AGENT_OFFLINE", "1"},
              {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-             {"CALIPER_TEST_SPEC_UI",
+             {"CALIPER_TEST_BLUEPRINT_UI",
               "wait 60; settings open; settings list; settings until done 60; settings probe; settings until done 60; "
               "settings close; focus curves; wait 3; key cmd+k; until prompt 600"},
              {"CALIPER_EXIT_AFTER", "100"}};
@@ -286,10 +286,10 @@ TEST_CASE("agent settings app: the Shared GPU note while a live run is attached"
              {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
              {"CALIPER_WINDOW_SIZE", "960x600"},
              {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_SPEC_UI",
+             {"CALIPER_TEST_BLUEPRINT_UI",
               "page live; settings until note Shared GPU; settings open; wait 5; shot live; settings close; "
               "key cmd+d; page landing; settings until note none; quit"},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", root},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", root},
              {"CALIPER_EXIT_AFTER", "100"}};
     o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;

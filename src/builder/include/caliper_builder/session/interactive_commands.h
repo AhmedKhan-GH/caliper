@@ -4,8 +4,8 @@
 //
 // The edits (state.create, state.patch, state.remove, entity.set,
 // entity.remove, annotation.set, annotation.remove and camera.save) are
-// pure functions of a spec and the arguments, like apply_control_edit();
-// apply_spec_edit() hands them over, and they follow the rules of the panel
+// pure functions of a blueprint and the arguments, like apply_control_edit();
+// apply_blueprint_edit() hands them over, and they follow the rules of the panel
 // edits. The session gives camera.save the argument `orbit`, which it reads
 // from the app with SessionHost::camera_command("camera.get") before the
 // edit runs, so that a replay of the journal makes the same edit.
@@ -25,10 +25,10 @@
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
-#include <caliper_builder/session/spec_edit.h>
+#include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/spec.h>
-#include <caliper_builder/spec/validate.h>
+#include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/blueprint/validate.h>
 
 namespace caliper_builder {
 
@@ -36,23 +36,23 @@ namespace caliper_builder {
 Error not_implemented(std::string_view name);
 
 // state_commands.cpp: state.create, state.patch and state.remove.
-SpecEdit apply_state_edit(const spec::Spec& spec, std::string_view name, const nlohmann::json& args,
-                          const spec::SourceResolver& resolver);
+BlueprintEdit apply_state_edit(const blueprint::Blueprint& blueprint, std::string_view name, const nlohmann::json& args,
+                          const blueprint::SourceResolver& resolver);
 // entity_commands.cpp: entity.set and entity.remove.
-SpecEdit apply_entity_edit(const spec::Spec& spec, std::string_view name, const nlohmann::json& args,
-                           const spec::SourceResolver& resolver);
+BlueprintEdit apply_entity_edit(const blueprint::Blueprint& blueprint, std::string_view name, const nlohmann::json& args,
+                           const blueprint::SourceResolver& resolver);
 // camera_commands.cpp: camera.save, with `orbit` from the app.
-SpecEdit apply_camera_edit(const spec::Spec& spec, std::string_view name, const nlohmann::json& args,
-                           const spec::SourceResolver& resolver);
+BlueprintEdit apply_camera_edit(const blueprint::Blueprint& blueprint, std::string_view name, const nlohmann::json& args,
+                           const blueprint::SourceResolver& resolver);
 // annotation_commands.cpp: annotation.set and annotation.remove.
-SpecEdit apply_annotation_edit(const spec::Spec& spec, std::string_view name, const nlohmann::json& args,
-                               const spec::SourceResolver& resolver);
+BlueprintEdit apply_annotation_edit(const blueprint::Blueprint& blueprint, std::string_view name, const nlohmann::json& args,
+                               const blueprint::SourceResolver& resolver);
 
-// What the session commands read and change. `spec` is a copy of the open
-// spec taken under the document's lock; it is empty when no spec is open.
+// What the session commands read and change. `blueprint` is a copy of the open
+// blueprint taken under the document's lock; it is empty when no blueprint is open.
 struct InteractiveContext {
-    const spec::Spec& spec;
-    bool spec_open = false;
+    const blueprint::Blueprint& blueprint;
+    bool blueprint_open = false;
     ValueStore& values;
     StepHistory& history;
     EventSink* events = nullptr;

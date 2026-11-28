@@ -9,8 +9,8 @@
 // They run in this order, and the first failure stops the program:
 //
 //   1. check_declaration(): ids, counts, sizes
-//      and limits inside their maximums (spec/program.h, program_limits)
-//   2. check_provenance(): a source of a foreign spec has its hash in
+//      and limits inside their maximums (blueprint/program.h, program_limits)
+//   2. check_provenance(): a source of a foreign blueprint has its hash in
 //      provenance.reviewed, else the program waits for a review
 //   3. check_source(): the size limit, and no enable, requires or diagnostic
 //      directive
@@ -23,7 +23,7 @@
 //      budget, and the frame validation of the graphics layer
 //
 // The library caliper_builder_programs has no dependency beyond the standard
-// library and the header-only value types of spec/program.h. Without the
+// library and the header-only value types of blueprint/program.h. Without the
 // caliper-wgsl library (an imported target that a build may lack),
 // compiler_available() is false and compile_and_reflect() answers
 // program.compiler_unavailable; the editor then applies an edit with the
@@ -31,7 +31,7 @@
 // sees the program. The functions are defined in src/builder/programs/.
 // Nothing here throws. Every function is safe from any thread.
 #include <caliper_builder/programs/reflection.h>
-#include <caliper_builder/spec/program.h>
+#include <caliper_builder/blueprint/program.h>
 
 #include <array>
 #include <cstddef>
@@ -81,13 +81,13 @@ bool compiler_available();
 // 1. The declaration of a program: the id, the input count and names, the
 // output's kind, target, part, arrays (positions among them, radii only for
 // points), max_count, size and format, the limits and the workgroup counts.
-// The editor also checks the target panel against the spec; this check does
-// not see the spec.
-Verdict check_declaration(const spec::Program& program);
+// The editor also checks the target panel against the blueprint; this check does
+// not see the blueprint.
+Verdict check_declaration(const blueprint::Program& program);
 
-// 2. Whether a program may run under `provenance`: ok for a spec
-// that is not foreign, or when `target` (spec::program_target()) is reviewed with this hash; else program.needs_review.
-Verdict check_provenance(const spec::Provenance& provenance, std::string_view target, std::string_view sha256);
+// 2. Whether a program may run under `provenance`: ok for a blueprint
+// that is not foreign, or when `target` (blueprint::program_target()) is reviewed with this hash; else program.needs_review.
+Verdict check_provenance(const blueprint::Provenance& provenance, std::string_view target, std::string_view sha256);
 
 // 3. The source before the compiler: at most `max_bytes`
 // (program_limits::kProgramSourceBytes), and no
@@ -112,7 +112,7 @@ Compiled compile_and_reflect_entry(std::string_view wgsl, std::string_view entry
 // `caliper` of kFrameUniformBytes; any other binding is
 // program.binding_undeclared, and a missing or mismatched output is
 // program.output_mismatch.
-Verdict check_program(const spec::Program& program, const Reflection& reflection);
+Verdict check_program(const blueprint::Program& program, const Reflection& reflection);
 
 // ---- helpers the hosts share
 // The SHA-256 of a source, in lowercase hex: provenance, status and the
@@ -122,14 +122,14 @@ std::string sha256_hex(std::string_view text);
 // ceil(max_count / x) for geometry, ceil(width / x), ceil(height / y) for
 // pixels and ceil(elements / x) for a tensor, with the entry's workgroup size
 // from the reflection.
-std::array<std::uint32_t, 3> dispatch_size(const spec::Program& program, const Reflection& reflection);
+std::array<std::uint32_t, 3> dispatch_size(const blueprint::Program& program, const Reflection& reflection);
 // The bytes of a program's output buffers: each array for max_count items and
 // the counter, width * height * 4 for pixels, or 4 for each element of a
 // tensor output.
-std::uint64_t output_bytes(const spec::Program& program);
+std::uint64_t output_bytes(const blueprint::Program& program);
 // The elements of a tensor output: the product of its shape; 0 for another
 // kind or an empty shape.
-std::uint64_t tensor_elements(const spec::ProgramOutput& output);
+std::uint64_t tensor_elements(const blueprint::ProgramOutput& output);
 
 // ---- params (design/instrument-interface.md, Program Parameters)
 // The WGSL name of a program's tensor output: var<storage, read_write> out: array<f32>.
@@ -149,7 +149,7 @@ bool params_fields(std::string_view wgsl, std::vector<ParamField>* fields, Verdi
 // A program's params against its source: the names of `params` and the
 // fields of its struct Params are the same set, and the source declares the
 // struct exactly when the program has params; else program.params_mismatch.
-Verdict check_params(const spec::Program& program);
+Verdict check_params(const blueprint::Program& program);
 // Whether `value` is inside the declared range of a field of struct Params:
 // a finite number of float range for f32, and after rounding a whole number
 // of the type's range for i32 and u32. A value outside it is refused, not

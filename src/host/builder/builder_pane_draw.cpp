@@ -1,13 +1,13 @@
 // builder_pane_draw.cpp: the builder pane's ImGui side (builder_pane.h), on
 // the frame thread in the house style: the Sources and Primitives palettes,
-// Properties, the spec text strip and the canvas's overlays, with the mouse
+// Properties, the blueprint text strip and the canvas's overlays, with the mouse
 // and the keys turned into the pane's gestures.
 #include "builder/builder_pane.h"
 
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
-#include <caliper_builder/session/spec_edit.h>
+#include <caliper_builder/session/blueprint_edit.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -22,15 +22,15 @@
 namespace caliper_host {
 
 namespace cb = caliper_builder;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 using nlohmann::json;
-using spec::Primitive;
+using blueprint::Primitive;
 
 namespace {
 
 ImVec2 v2(float x, float y) { return ImVec2(x, y); }
-ImRect rr(const SpecRect& r) { return ImRect(v2(r.x, r.y), v2(r.right(), r.bottom())); }
-SpecRect sr(const ImRect& r) { return {r.Min.x, r.Min.y, r.GetWidth(), r.GetHeight()}; }
+ImRect rr(const BlueprintRect& r) { return ImRect(v2(r.x, r.y), v2(r.right(), r.bottom())); }
+BlueprintRect sr(const ImRect& r) { return {r.Min.x, r.Min.y, r.GetWidth(), r.GetHeight()}; }
 
 ImVec2 extent(ImFont* f, float size, const std::string& s) {
     if (!f) f = ImGui::GetFont();
@@ -98,9 +98,9 @@ bool parse_int(const std::string& s, int64_t* out) {
 // ---- the ImGui side's state ---------------------------------------------------------------
 
 struct BuilderPane::Draw {
-    SpecLook look;
+    BlueprintLook look;
     BuilderPaneMetrics m;
-    std::map<std::string, SpecRect> items;
+    std::map<std::string, BlueprintRect> items;
     std::map<std::string, std::string> bufs;   // text fields' buffers while they are edited
     // A press in a palette or on a panel's strip, which becomes a drag once
     // the pointer moves.
@@ -137,7 +137,7 @@ BuilderPane::BuilderPane(std::unique_ptr<BuilderPort> port, Options options)
 
 BuilderPane::~BuilderPane() = default;
 
-bool BuilderPane::item_rect(const std::string& name, SpecRect* out) const {
+bool BuilderPane::item_rect(const std::string& name, BlueprintRect* out) const {
     if (!draw_) return false;
     const auto it = draw_->items.find(name);
     if (it == draw_->items.end()) return false;
@@ -162,7 +162,7 @@ BuilderPaneLayout BuilderPane::layout(const ImRect& area, float text_scale) cons
     return compute_builder_pane_layout(in, BuilderPaneMetrics::for_text_scale(text_scale));
 }
 
-void BuilderPane::set_chat(bool open, std::function<void(const SpecRect&)> draw) {
+void BuilderPane::set_chat(bool open, std::function<void(const BlueprintRect&)> draw) {
     chat_open_ = open;
     chat_draw_ = std::move(draw);
 }
@@ -173,7 +173,7 @@ namespace {
 
 // A section's header strip: the title in tracked capitals on the plate, a
 // subtitle in secondary, closed by a rule.
-void header_strip(const SpecLook& L, ImDrawList* dl, const ImRect& r, const std::string& title,
+void header_strip(const BlueprintLook& L, ImDrawList* dl, const ImRect& r, const std::string& title,
                   const std::string& subtitle) {
     dl->AddRectFilled(r.Min, r.Max, L.plate);
     dl->AddRectFilled(v2(r.Min.x, r.Max.y - 1.0f), r.Max, L.rule);
@@ -193,7 +193,7 @@ void header_strip(const SpecLook& L, ImDrawList* dl, const ImRect& r, const std:
 
 // A label in tracked capitals, for the groups of a list and the sections
 // of Properties.
-void caps(const SpecLook& L, ImDrawList* dl, ImVec2 p, ImU32 c, const std::string& s) {
+void caps(const BlueprintLook& L, ImDrawList* dl, ImVec2 p, ImU32 c, const std::string& s) {
     const std::string t = upper(s);
     sternbild::text_tracked(dl, L.ui, L.small_size, v2(std::round(p.x), std::round(p.y)), c, t.c_str(),
                             std::round(L.small_size * 0.08f));
@@ -201,7 +201,7 @@ void caps(const SpecLook& L, ImDrawList* dl, ImVec2 p, ImU32 c, const std::strin
 
 // A key button drawn at `r`: the key in mono, then the action, a 1 px
 // outline; bronze outline when `on`. True when clicked.
-bool key_button_at(const SpecLook& L, const char* id, const ImRect& r, const std::string& key, const std::string& label,
+bool key_button_at(const BlueprintLook& L, const char* id, const ImRect& r, const std::string& key, const std::string& label,
                    bool enabled, bool on, const std::string& tip = {}) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(r.Min);
@@ -230,7 +230,7 @@ bool key_button_at(const SpecLook& L, const char* id, const ImRect& r, const std
     return clicked && enabled;
 }
 
-float key_button_width(const SpecLook& L, const std::string& key, const std::string& label) {
+float key_button_width(const BlueprintLook& L, const std::string& key, const std::string& label) {
     const float s = L.text_scale;
     float w = 2.0f * std::round(7.0f * s);
     if (!key.empty()) w += extent(L.mono, L.mono_size, key).x;
@@ -246,7 +246,7 @@ struct Field {
     std::string value;
 };
 
-Field text_field(std::map<std::string, std::string>& bufs, const SpecLook& L, const std::string& id, const ImRect& r,
+Field text_field(std::map<std::string, std::string>& bufs, const BlueprintLook& L, const std::string& id, const ImRect& r,
                  const std::string& current, const std::string& hint, bool mono, bool multiline = false,
                  ImGuiInputTextFlags extra = 0) {
     Field out;
@@ -299,7 +299,7 @@ Field text_field(std::map<std::string, std::string>& bufs, const SpecLook& L, co
 }
 
 // A flag: a square of the text's height, filled while on.
-bool flag_box(const SpecLook& L, const char* id, const ImRect& r, bool on) {
+bool flag_box(const BlueprintLook& L, const char* id, const ImRect& r, bool on) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float side = std::round(11.0f * L.text_scale);
     const ImVec2 a(std::round(r.Min.x), std::round(r.Min.y + (r.GetHeight() - side) * 0.5f));
@@ -453,14 +453,14 @@ bool BuilderPane::keys(bool escape) {
 
 namespace {
 
-// The rectangle where a plan's panel lands: the layout of the spec it
+// The rectangle where a plan's panel lands: the layout of the blueprint it
 // makes, laid out on the canvas.
-bool landing_rect(const PanePlan& plan, const SpecRect& canvas, const BuilderPaneMetrics&, float scale, SpecRect* out) {
+bool landing_rect(const PanePlan& plan, const BlueprintRect& canvas, const BuilderPaneMetrics&, float scale, BlueprintRect* out) {
     if (!plan.after || plan.placed.empty()) return false;
     const auto root = cb::effective_layout(*plan.after);
     if (!root) return false;
-    const SpecLayout l = compute_spec_layout(*root, *plan.after, canvas, SpecLayoutMetrics::for_text_scale(scale));
-    const SpecLayoutPanel* p = l.find(plan.placed);
+    const BlueprintLayout l = compute_blueprint_layout(*root, *plan.after, canvas, BlueprintLayoutMetrics::for_text_scale(scale));
+    const BlueprintLayoutPanel* p = l.find(plan.placed);
     if (!p) return false;
     *out = p->rect;
     return true;
@@ -484,19 +484,19 @@ std::string payload_label(const BuilderPane& pane, const DragPayload& d) {
 }
 
 std::string plan_key(const DragPayload& d, const DropHit& h) {
-    return std::to_string((int)d.kind) + "|" + d.source + "|" + d.column + "|" + spec::to_string(d.primitive) + "|" +
+    return std::to_string((int)d.kind) + "|" + d.source + "|" + d.column + "|" + blueprint::to_string(d.primitive) + "|" +
            d.panel + "|" + std::to_string((int)h.zone) + "|" + h.panel + "|" + h.where + "|" + std::to_string(h.slot);
 }
 
 }  // namespace
 
-void BuilderPane::draw(const ImRect& area, SpecRuntime& runtime, const SpecLook& look, std::string* focus) {
+void BuilderPane::draw(const ImRect& area, BlueprintRuntime& runtime, const BlueprintLook& look, std::string* focus) {
     if (focus && *focus != synced_focus_) focus_panel(*focus);   // the page changed it
     draw_body(area, runtime, look);
     if (focus) *focus = synced_focus_ = focus_panel_;
 }
 
-void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const SpecLook& look) {
+void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const BlueprintLook& look) {
     if (!draw_) draw_ = std::make_unique<Draw>();
     Draw& d = *draw_;
     d.look = look;
@@ -510,7 +510,7 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
         d.plans.clear();
         d.plans_text = open_->text;
     }
-    if (open_) runtime.set_spec(open_->spec);
+    if (open_) runtime.set_blueprint(open_->blueprint);
     // An empty canvas says how to start in build mode (canvas_hint()).
     runtime.set_empty_hint(canvas_hint());
     if (!build_) {
@@ -520,8 +520,8 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
     const BuilderPaneLayout L = layout(area, look.text_scale);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     for (const auto& r : L.rules) dl->AddRectFilled(v2(r.x, r.y), v2(r.right(), r.bottom()), look.rule);
-    const SpecRect canvas = L.canvas;
-    const float strip = spec_panel_strip_height(look, true, 1000.0f);
+    const BlueprintRect canvas = L.canvas;
+    const float strip = blueprint_panel_strip_height(look, true, 1000.0f);
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 mouse = io.MousePos;
 
@@ -529,7 +529,7 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
     // its panels claim their rectangles while it draws (claim_canvas()).
     claims_.clear();
     runtime.draw(rr(canvas), look);
-    const SpecLayout& lay = runtime.layout();
+    const BlueprintLayout& lay = runtime.layout();
     for (const auto& p : lay.panels) {
         d.item("panel:" + p.id, rr(p.rect));
         if (!p.tab) d.item("header:" + p.id, ImRect(v2(p.rect.x, p.rect.y), v2(p.rect.right(), p.rect.y + strip)));
@@ -539,7 +539,7 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
     d.item("canvas", rr(canvas));
     // Focus follows a panel that went away.
     if (!focus_panel_.empty() && !lay.find(focus_panel_)) {
-        if (!open_ || !open_->spec.find_panel(focus_panel_)) focus_panel_.clear();
+        if (!open_ || !open_->blueprint.find_panel(focus_panel_)) focus_panel_.clear();
     }
 
     // ---- the canvas's input: focus, a strip's drag, a divider's drag.
@@ -556,14 +556,14 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
         }
         if (d.pressed.kind == DragPayload::Kind::panel) d.pressed = {};
     }
-    const bool over_canvas = spec_rect_contains(canvas, mouse.x, mouse.y) &&
+    const bool over_canvas = blueprint_rect_contains(canvas, mouse.x, mouse.y) &&
                              ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                              !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    const SpecLayoutSplit* grip = !locked && over_canvas && !d.dividing && drag_.kind == DragPayload::Kind::none
+    const BlueprintLayoutSplit* grip = !locked && over_canvas && !d.dividing && drag_.kind == DragPayload::Kind::none
                                       ? hit_divider(lay, mouse.x, mouse.y, d.m)
                                       : nullptr;
     bool claimed = false;
-    for (const auto& c : claims_) claimed |= spec_rect_contains(c, mouse.x, mouse.y);
+    for (const auto& c : claims_) claimed |= blueprint_rect_contains(c, mouse.x, mouse.y);
     const std::string header =
         !locked && over_canvas && !grip && !claimed ? hit_header(lay, mouse.x, mouse.y, strip) : std::string();
     if (grip) ImGui::SetMouseCursor(grip->horizontal ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
@@ -586,7 +586,7 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
         }
     }
     if (d.dividing) {
-        const SpecLayoutSplit* s = nullptr;
+        const BlueprintLayoutSplit* s = nullptr;
         for (const auto& x : lay.splits)
             if (x.path == d.divider) s = &x;
         if (!s || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -640,16 +640,16 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
         ImDrawList* ol = ImGui::GetWindowDrawList();
         const float s = look.text_scale;
         // The focused panel's frame.
-        if (const SpecLayoutPanel* fp = focus_panel_.empty() ? nullptr : lay.find(focus_panel_))
+        if (const BlueprintLayoutPanel* fp = focus_panel_.empty() ? nullptr : lay.find(focus_panel_))
             ol->AddRect(v2(fp->rect.x, fp->rect.y), v2(fp->rect.right(), fp->rect.bottom()), look.accent, 0.0f, 0, 1.0f);
         // A strip that can be dragged, under the pointer.
         if (!header.empty() && drag_.kind == DragPayload::Kind::none && !d.dividing) {
-            if (const SpecLayoutPanel* hp = lay.find(header))
+            if (const BlueprintLayoutPanel* hp = lay.find(header))
                 ol->AddRectFilled(v2(hp->rect.x, hp->rect.y + strip - 1.0f), v2(hp->rect.right(), hp->rect.y + strip),
                                   look.secondary);
         }
         // The divider under the pointer or being dragged, with its ratio.
-        const SpecLayoutSplit* shown = grip;
+        const BlueprintLayoutSplit* shown = grip;
         if (d.dividing)
             for (const auto& x : lay.splits)
                 if (x.path == d.divider) shown = &x;
@@ -657,7 +657,7 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
             // The divider, three pixels wide while it is held or under the
             // pointer, and the ratio beside the pointer on the first child's
             // side, clear of the strips.
-            const SpecRect g = shown->divider;
+            const BlueprintRect g = shown->divider;
             const float grow = 1.0f;
             ol->AddRectFilled(v2(g.x - (shown->horizontal ? grow : 0.0f), g.y - (shown->horizontal ? 0.0f : grow)),
                               v2(g.right() + (shown->horizontal ? grow : 0.0f), g.bottom() + (shown->horizontal ? 0.0f : grow)),
@@ -687,10 +687,10 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
             // parchment, the hovered one outlined.
             if (source && !hit_.panel.empty() && (hit_.zone == DropZone::slot || hit_.zone == DropZone::centre ||
                                                    hit_.zone == DropZone::edge)) {
-                const SpecLayoutPanel* hp = lay.find(hit_.panel);
+                const BlueprintLayoutPanel* hp = lay.find(hit_.panel);
                 const std::vector<PaneSlot> slots = drop_slots(hit_.panel);
                 if (hp) {
-                    const std::vector<SpecRect> rows = drop_slot_rows(hp->rect, hp->tab ? 0.0f : strip, (int)slots.size(), d.m);
+                    const std::vector<BlueprintRect> rows = drop_slot_rows(hp->rect, hp->tab ? 0.0f : strip, (int)slots.size(), d.m);
                     for (size_t i = 0; i < rows.size(); ++i) {
                         DropHit sh = hit_;
                         sh.zone = DropZone::slot;
@@ -714,7 +714,7 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
                     }
                 }
             }
-            SpecRect land;
+            BlueprintRect land;
             if (hit_.zone == DropZone::slot) {
                 // The slot row is the target; nothing moves.
             } else if (landing_rect(plan, canvas, d.m, look.text_scale, &land)) {
@@ -770,9 +770,9 @@ void BuilderPane::draw_body(const ImRect& area, SpecRuntime& runtime, const Spec
 
 // ---- Sources ------------------------------------------------------------------------------
 
-void BuilderPane::draw_sources(const SpecRect& rect) {
+void BuilderPane::draw_sources(const BlueprintRect& rect) {
     Draw& d = *draw_;
-    const SpecLook& L = d.look;
+    const BlueprintLook& L = d.look;
     const float s = L.text_scale;
     ImGui::SetCursorScreenPos(v2(rect.x, rect.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
@@ -784,7 +784,7 @@ void BuilderPane::draw_sources(const SpecRect& rect) {
         const ImRect head(v2(rect.x, rect.y), v2(rect.right(), rect.y + d.m.header));
         int count = 0;
         for (const auto& r : rows_)
-            if (r.group != PaneSource::Group::spec) ++count;
+            if (r.group != PaneSource::Group::blueprint) ++count;
         header_strip(L, dl, head, "Sources", std::to_string(count));
         // Add: the selection as a panel of its default primitive.
         {
@@ -794,7 +794,7 @@ void BuilderPane::draw_sources(const SpecRect& rect) {
                            v2(head.Max.x - std::round(6.0f * s), head.Min.y + std::round(3.0f * s) + h));
             const PanePlan* plan = nullptr;
             if (!selected_.empty()) {
-                // Kept with the primitives' plans until the spec or the selection change.
+                // Kept with the primitives' plans until the blueprint or the selection change.
                 const std::string k = "add|" + selected_ + "|" + selected_column_ + "|" + focus_panel_;
                 auto it = primitive_plans_.find(k);
                 if (it == primitive_plans_.end())
@@ -1049,9 +1049,9 @@ void BuilderPane::draw_sources(const SpecRect& rect) {
 
 // ---- Primitives ---------------------------------------------------------------------------
 
-void BuilderPane::draw_primitives(const SpecRect& rect) {
+void BuilderPane::draw_primitives(const BlueprintRect& rect) {
     Draw& d = *draw_;
-    const SpecLook& L = d.look;
+    const BlueprintLook& L = d.look;
     const float s = L.text_scale;
     ImGui::SetCursorScreenPos(v2(rect.x, rect.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
@@ -1075,7 +1075,7 @@ void BuilderPane::draw_primitives(const SpecRect& rect) {
             const PanePlan& plan = primitive_plan(p);
             const bool fits = !plan.refusal;
             ImGui::SetCursorScreenPos(r.Min);
-            ImGui::PushID(spec::to_string(p));
+            ImGui::PushID(blueprint::to_string(p));
             const bool clicked = ImGui::InvisibleButton("##prim", r.GetSize());
             const bool hovered = ImGui::IsItemHovered();
             if (ImGui::IsItemActivated()) {
@@ -1085,7 +1085,7 @@ void BuilderPane::draw_primitives(const SpecRect& rect) {
                 d.press_at = io.MousePos;
             }
             ImGui::PopID();
-            d.item(std::string("primitive:") + spec::to_string(p), r);
+            d.item(std::string("primitive:") + blueprint::to_string(p), r);
             if (hovered && fits) dl->AddRectFilled(r.Min, r.Max, L.plate_hover);
             const std::string noun = pane_primitive_noun(p);
             put(dl, L.ui, L.ui_size, v2(r.Min.x + pad + std::round(18.0f * s), r.Min.y + (row - d.ui_h()) * 0.5f),
@@ -1108,7 +1108,7 @@ void BuilderPane::draw_primitives(const SpecRect& rect) {
 
 // Properties' rows: a label column and a value column.
 struct BuilderPane::Rows {
-    const SpecLook& L;
+    const BlueprintLook& L;
     BuilderPaneMetrics m;
     float x0, x1, label_w;
     ImDrawList* dl;
@@ -1141,7 +1141,7 @@ struct BuilderPane::Rows {
 
 bool BuilderPane::widget_key(const std::string& id, const ImRect& r, bool shown) {
     if (!shown) return false;
-    const SpecLook& L = draw_->look;
+    const BlueprintLook& L = draw_->look;
     return key_button_at(L, id.c_str(), r, "\xE2\x8C\x98K", "", true, false);
 }
 
@@ -1151,19 +1151,19 @@ void BuilderPane::widget_under(const std::string& anchor, float x, float w) {
     if (h <= 0.0f) return;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::Dummy(v2(w, h));
-    widget_.draw(anchor, SpecRect{x, p.y, w, h});
+    widget_.draw(anchor, BlueprintRect{x, p.y, w, h});
     ImGui::SetCursorScreenPos(v2(p.x, p.y + h));
     ImGui::Dummy(v2(0.0f, 0.0f));
 }
 
 // A property row's ⌘K: at the right end of its label, shown while the row is
 // under the pointer or its prompt is open; then the prompt under the row. The
-// property is the panel's, or with `source` given the spec source's.
+// property is the panel's, or with `source` given the blueprint source's.
 void BuilderPane::property_key(Rows& rows, const ImRect& r, const std::string& panel, const std::string& path,
                                const std::string& source) {
     if (!widget_.open_property) return;
     const std::string anchor = "prop:" + path;
-    const SpecLook& L = draw_->look;
+    const BlueprintLook& L = draw_->look;
     const float kw = key_button_width(L, "\xE2\x8C\x98K", "");
     const float rh = std::min(r.GetHeight(), draw_->m.row);
     const ImRect kr(v2(r.Min.x + rows.label_w - kw - std::round(4.0f * L.text_scale), r.Min.y + std::round(2.0f * L.text_scale)),
@@ -1181,9 +1181,9 @@ void BuilderPane::property_key(Rows& rows, const ImRect& r, const std::string& p
     widget_under(anchor, r.Min.x, r.GetWidth());
 }
 
-void BuilderPane::draw_properties(const SpecRect& rect, SpecRuntime& runtime) {
+void BuilderPane::draw_properties(const BlueprintRect& rect, BlueprintRuntime& runtime) {
     Draw& d = *draw_;
-    const SpecLook& L = d.look;
+    const BlueprintLook& L = d.look;
     const float s = L.text_scale;
     ImGui::SetCursorScreenPos(v2(rect.x, rect.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
@@ -1206,7 +1206,7 @@ void BuilderPane::draw_properties(const SpecRect& rect, SpecRuntime& runtime) {
             dl->AddRectFilled(t.Min, v2(t.Max.x, t.Min.y + 1.0f), L.accent);
             dl->AddRectFilled(v2(t.Max.x, t.Min.y), v2(t.Max.x + 1.0f, t.Max.y), L.rule);
             put(dl, L.ui, L.ui_size, v2(t.Min.x + pad, t.Min.y + (bar.GetHeight() - ts.y) * 0.5f), L.text, tab);
-            std::string what = !focus_panel_.empty() ? focus_panel_ : !focus_source_.empty() ? source_id() : open_ ? open_->spec.instrument.id : "";
+            std::string what = !focus_panel_.empty() ? focus_panel_ : !focus_source_.empty() ? source_id() : open_ ? open_->blueprint.instrument.id : "";
             const float right = bar.Max.x - std::round(8.0f * s);
             const std::string w = fit(L.mono, L.mono_size, what, right - t.Max.x - pad);
             put(dl, L.mono, L.mono_size, v2(right - extent(L.mono, L.mono_size, w).x, bar.Min.y + (bar.GetHeight() - d.mono_h()) * 0.5f),
@@ -1217,9 +1217,9 @@ void BuilderPane::draw_properties(const SpecRect& rect, SpecRuntime& runtime) {
                               ImGuiWindowFlags_NoBackground)) {
             Rows rows{L, d.m, rect.x, rect.right() - (ImGui::GetScrollMaxY() > 0.0f ? ImGui::GetStyle().ScrollbarSize : 0.0f),
                       std::round(std::min(rect.w * 0.36f, 8.0f * d.m.line)), ImGui::GetWindowDrawList()};
-            if (const spec::Panel* p = panel()) draw_panel_properties(rows, *p, runtime);
+            if (const blueprint::Panel* p = panel()) draw_panel_properties(rows, *p, runtime);
             else if (!focus_source_.empty()) draw_source_properties(rows);
-            else draw_spec_properties(rows);
+            else draw_blueprint_properties(rows);
             ImGui::Dummy(v2(1.0f, d.m.pad));
         }
         ImGui::EndChild();
@@ -1229,12 +1229,12 @@ void BuilderPane::draw_properties(const SpecRect& rect, SpecRuntime& runtime) {
     ImGui::PopStyleVar(2);
 }
 
-void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in, SpecRuntime& runtime) {
+void BuilderPane::draw_panel_properties(Rows& rows, const blueprint::Panel& panel_in, BlueprintRuntime& runtime) {
     Draw& d = *draw_;
-    // A copy: a gesture below reads the open spec again, which frees the
+    // A copy: a gesture below reads the open blueprint again, which frees the
     // panel it was drawn from.
-    const spec::Panel p = panel_in;
-    const SpecLook& L = d.look;
+    const blueprint::Panel p = panel_in;
+    const BlueprintLook& L = d.look;
     const float s = L.text_scale;
     const std::string pid = p.id;
     rows.section("Panel");
@@ -1258,12 +1258,12 @@ void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in,
         if (open_it) ImGui::OpenPopup("##prop.primitive.popup");
         if (ImGui::BeginPopup("##prop.primitive.popup")) {
             for (Primitive q : pane_primitives()) {
-                ImGui::PushID(spec::to_string(q));
+                ImGui::PushID(blueprint::to_string(q));
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 const float w = std::max(v.GetWidth(), std::round(160.0f * s));
                 const bool click = ImGui::InvisibleButton("##q", v2(w, d.m.row));
                 const ImRect qr(at, v2(at.x + w, at.y + d.m.row));
-                d.item(std::string("choice:primitive:") + spec::to_string(q), qr);
+                d.item(std::string("choice:primitive:") + blueprint::to_string(q), qr);
                 if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(qr.Min, qr.Max, L.plate_hover);
                 put(ImGui::GetWindowDrawList(), L.ui, L.ui_size, v2(at.x + d.m.pad, at.y + (d.m.row - d.ui_h()) * 0.5f),
                      q == p.primitive ? L.accent : L.text, pane_primitive_noun(q));
@@ -1280,7 +1280,7 @@ void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in,
         const ImRect r = rows.next();
         const ImRect v = rows.label(r, "Title");
         const std::string shown = p.title.value_or("");
-        const Field f = text_field(d.bufs, L, "##prop.title." + pid, v, shown, spec_panel_title(open_->spec, p), false);
+        const Field f = text_field(d.bufs, L, "##prop.title." + pid, v, shown, blueprint_panel_title(open_->blueprint, p), false);
         if (f.activated) begin_gesture("title." + pid);
         if (f.changed) set_title(f.value);
         if (f.deactivated) end_gesture();
@@ -1380,7 +1380,7 @@ void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in,
         const std::string oname = o.name;
         const float option_top = ImGui::GetCursorScreenPos().y;
         const json current = [&]() -> json {
-            const json all = spec::to_json(p).value("options", json::object());
+            const json all = blueprint::to_json(p).value("options", json::object());
             return all.contains(oname) ? all[oname] : json(nullptr);
         }();
         switch (o.kind) {
@@ -1434,7 +1434,7 @@ void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in,
                     ImGui::PopID();
                     d.item("colormap:" + name, c);
                     // A ramp of the colormap under its name.
-                    const uint32_t* lut = spec_colormap_lut(spec_colormap(name, 0));
+                    const uint32_t* lut = blueprint_colormap_lut(blueprint_colormap(name, 0));
                     const float ramp_h = std::round(3.0f * s);
                     const int steps = 24;
                     for (int i = 0; i < steps; ++i) {
@@ -1533,8 +1533,8 @@ void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in,
                 std::vector<std::string> all;
                 const auto rb = p.bind.find("rows");
                 if (rb != p.bind.end() && !rb->second.bindings.empty()) {
-                    const auto sh = spec_shapes_.find(rb->second.bindings.front());
-                    if (sh != spec_shapes_.end())
+                    const auto sh = blueprint_shapes_.find(rb->second.bindings.front());
+                    if (sh != blueprint_shapes_.end())
                         for (const auto& c : sh->second.columns) all.push_back(c.name);
                 }
                 std::vector<std::string> shown;
@@ -1580,12 +1580,12 @@ void BuilderPane::draw_panel_properties(Rows& rows, const spec::Panel& panel_in,
 
 void BuilderPane::draw_source_properties(Rows& rows) {
     Draw& d = *draw_;
-    const SpecLook& L = d.look;
+    const BlueprintLook& L = d.look;
     const float s = L.text_scale;
-    // Copies: a gesture below reads the open spec and the rows again.
-    std::optional<spec::Source> src_copy;
-    if (const spec::Source* x = spec_source()) src_copy = *x;
-    const spec::Source* src = src_copy ? &*src_copy : nullptr;
+    // Copies: a gesture below reads the open blueprint and the rows again.
+    std::optional<blueprint::Source> src_copy;
+    if (const blueprint::Source* x = blueprint_source()) src_copy = *x;
+    const blueprint::Source* src = src_copy ? &*src_copy : nullptr;
     std::optional<PaneSource> row_copy;
     if (const PaneSource* x = find_source(focus_source_)) row_copy = *x;
     const PaneSource* row = row_copy ? &*row_copy : nullptr;
@@ -1605,7 +1605,7 @@ void BuilderPane::draw_source_properties(Rows& rows) {
         const ImRect v = rows.label(r, src && src->from ? "From" : "Catalog");
         put(rows.dl, L.mono, L.mono_size, v2(v.Min.x, v.Min.y + (v.GetHeight() - d.mono_h()) * 0.5f), L.text,
              fit(L.mono, L.mono_size, reads, v.GetWidth()));
-        // ⌘K beside what a spec source reads: its catalog, from or SQL.
+        // ⌘K beside what a blueprint source reads: its catalog, from or SQL.
         if (src) property_key(rows, r, "", src->catalog ? "catalog" : src->from ? "from" : "sql", src->id);
     }
     const std::vector<PaneShape> shapes = transform_shapes();
@@ -1630,7 +1630,7 @@ void BuilderPane::draw_source_properties(Rows& rows) {
     const float transforms_top = ImGui::GetCursorScreenPos().y;
     const size_t n = src ? src->transforms.size() : 0;
     for (size_t i = 0; i < n; ++i) {
-        const spec::Transform& t = src->transforms[i];
+        const blueprint::Transform& t = src->transforms[i];
         const std::string base = "transform:" + std::to_string(i);
         // The step's head: its number and op, the shape after it at the right, ×.
         const ImRect r = rows.next(d.m.row);
@@ -1639,7 +1639,7 @@ void BuilderPane::draw_source_properties(Rows& rows) {
             std::snprintf(num, sizeof num, "%zu", i + 1);
             put(rows.dl, L.mono, L.mono_size, v2(r.Min.x + d.m.pad, r.Min.y + (r.GetHeight() - d.mono_h()) * 0.5f), L.faint, num);
             put(rows.dl, L.ui, L.ui_size, v2(r.Min.x + d.m.pad + std::round(18.0f * s), r.Min.y + (r.GetHeight() - d.ui_h()) * 0.5f),
-                 L.text, spec::to_string(t.op));
+                 L.text, blueprint::to_string(t.op));
             const float xw = std::round(18.0f * s);
             const std::string after = i + 1 < shapes.size() ? pane_shape_text(shapes[i + 1]) : std::string();
             const std::string shown = "\xE2\x86\x92 " + (after.empty() ? std::string("?") : after);
@@ -1661,7 +1661,7 @@ void BuilderPane::draw_source_properties(Rows& rows) {
             if (rm) remove_transform(i);
         }
         // Its fields.
-        json tj = {{"op", spec::to_string(t.op)}};
+        json tj = {{"op", blueprint::to_string(t.op)}};
         // A number field; `right` is drawn at the row's right end, in the
         // accent colour when `marked` (a slice's index range, or the note that
         // an index was set to the end of its range).
@@ -1686,19 +1686,19 @@ void BuilderPane::draw_source_properties(Rows& rows) {
             if (!f.changed) return;
             int64_t x = 0;
             // A slice's index stays within its axis's range (set_slice_index()).
-            if (t.op == spec::TransformOp::slice && std::string(key) == "index" && parse_int(f.value, &x)) {
+            if (t.op == blueprint::TransformOp::slice && std::string(key) == "index" && parse_int(f.value, &x)) {
                 set_slice_index(i, x);
                 return;
             }
-            json next = json::parse(spec::to_json(*src)["transform"][i].dump());
+            json next = json::parse(blueprint::to_json(*src)["transform"][i].dump());
             if (f.value.empty() && !required) next.erase(key);
             else if (parse_int(f.value, &x)) next[key] = x;
             else return;
             // A slice takes index or a range, never both.
-            if (t.op == spec::TransformOp::slice && std::string(key) == "index" && next.contains("index")) {
+            if (t.op == blueprint::TransformOp::slice && std::string(key) == "index" && next.contains("index")) {
                 next.erase("start"); next.erase("stop"); next.erase("step");
             }
-            if (t.op == spec::TransformOp::slice && std::string(key) != "index" && std::string(key) != "axis" && next.contains(key))
+            if (t.op == blueprint::TransformOp::slice && std::string(key) != "index" && std::string(key) != "axis" && next.contains(key))
                 next.erase("index");
             set_transform(i, next);
         };
@@ -1741,7 +1741,7 @@ void BuilderPane::draw_source_properties(Rows& rows) {
                 put(rows.dl, L.mono, L.mono_size, v2(c.Min.x + std::round(5.0f * s), c.Min.y + (c.GetHeight() - d.mono_h()) * 0.5f),
                     on ? L.text : L.secondary, o);
                 if (click && !on) {
-                    json next = spec::to_json(*src)["transform"][i];
+                    json next = blueprint::to_json(*src)["transform"][i];
                     next[key] = o;
                     set_transform(i, next);
                 }
@@ -1799,13 +1799,13 @@ void BuilderPane::draw_source_properties(Rows& rows) {
                 put(rows.dl, L.mono, L.mono_size, v2(c.Min.x + std::round(5.0f * s), c.Min.y + (c.GetHeight() - d.mono_h()) * 0.5f),
                     on ? L.text : L.secondary, fit(L.mono, L.mono_size, o, c.GetWidth() - std::round(5.0f * s)));
                 // A click on a reduce's chosen axis takes it out of the list.
-                if (click && (!on || t.op == spec::TransformOp::reduce)) set_transform_axis(i, k);
+                if (click && (!on || t.op == blueprint::TransformOp::reduce)) set_transform_axis(i, k);
                 x += w + gap;
             }
         };
         const std::optional<int64_t> axis = t.axis.empty() ? std::nullopt : std::optional<int64_t>(t.axis.front());
         switch (t.op) {
-            case spec::TransformOp::slice: {
+            case blueprint::TransformOp::slice: {
                 field_axis(axis);
                 const bool noted = !transform_note().empty() && transform_note_step() == i;
                 if (t.index || !(t.start || t.stop || t.step))
@@ -1817,20 +1817,20 @@ void BuilderPane::draw_source_properties(Rows& rows) {
                 }
                 break;
             }
-            case spec::TransformOp::reduce:
+            case blueprint::TransformOp::reduce:
                 field_axis(axis);
                 field_choice("fn", {"mean", "sum", "min", "max", "std", "var", "norm", "argmax", "argmin", "entropy"},
                              t.fn.value_or("mean"));
                 break;
-            case spec::TransformOp::normalise:
+            case blueprint::TransformOp::normalise:
                 field_choice("mode", {"minmax", "zscore", "softmax", "l2"}, t.mode.value_or("minmax"));
                 field_int("axis", axis, false);
                 break;
             // A window, a surface or a path: each parameter as text, read-only,
             // because commands add these steps and the pane does not edit them.
-            case spec::TransformOp::window:
-            case spec::TransformOp::surface:
-            case spec::TransformOp::path:
+            case blueprint::TransformOp::window:
+            case blueprint::TransformOp::surface:
+            case blueprint::TransformOp::path:
                 for (const auto& field : pane_step_fields(t)) {
                     const ImRect fr = rows.next(d.m.row);
                     const ImRect v = rows.label(fr, "  " + field.first);
@@ -1848,19 +1848,19 @@ void BuilderPane::draw_source_properties(Rows& rows) {
         const ImRect r = rows.next(d.m.row + std::round(6.0f * s));
         const ImRect v = rows.label(r, "Add");
         float x = v.Min.x;
-        const struct { spec::TransformOp op; const char* label; } ops[] = {
-            {spec::TransformOp::slice, "Slice"}, {spec::TransformOp::reduce, "Reduce"}, {spec::TransformOp::normalise, "Normalise"}};
+        const struct { blueprint::TransformOp op; const char* label; } ops[] = {
+            {blueprint::TransformOp::slice, "Slice"}, {blueprint::TransformOp::reduce, "Reduce"}, {blueprint::TransformOp::normalise, "Normalise"}};
         for (const auto& o : ops) {
             const float w = key_button_width(L, "", o.label);
             if (x + w > v.Max.x + 1.0f) break;
             const ImRect b(v2(x, r.Min.y + std::round(3.0f * s)), v2(x + w, r.Max.y - std::round(3.0f * s)));
             if (key_button_at(L, (std::string("##add.") + o.label).c_str(), b, "", o.label, true, false))
                 add_transform(o.op);
-            d.item(std::string("transform:add:") + spec::to_string(o.op), b);
+            d.item(std::string("transform:add:") + blueprint::to_string(o.op), b);
             x += w + std::round(6.0f * s);
         }
     }
-    // ⌘K beside a spec source's transforms, as one property, and the prompt
+    // ⌘K beside a blueprint source's transforms, as one property, and the prompt
     // under them.
     if (src) property_key(rows, ImRect(v2(rows.x0, transforms_top), v2(rows.x1, ImGui::GetCursorScreenPos().y)), "",
                           "transform", src->id);
@@ -1875,28 +1875,28 @@ void BuilderPane::draw_source_properties(Rows& rows) {
     }
 }
 
-void BuilderPane::draw_spec_properties(Rows& rows) {
+void BuilderPane::draw_blueprint_properties(Rows& rows) {
     Draw& d = *draw_;
-    const SpecLook& L = d.look;
+    const BlueprintLook& L = d.look;
     if (!open_) return;
-    const spec::Spec s = open_->spec;   // a copy: the fields below change the open spec
+    const blueprint::Blueprint s = open_->blueprint;   // a copy: the fields below change the open blueprint
     const std::optional<std::string> path = open_->path;
-    rows.section("Spec");
-    {   // The instrument's id: a rename of the whole spec on Enter or when left.
+    rows.section("Blueprint");
+    {   // The instrument's id: a rename of the whole blueprint on Enter or when left.
         const ImRect r = rows.next();
         const ImRect v = rows.label(r, "Id");
-        const Field f = text_field(d.bufs, L, "##spec.id", v, s.instrument.id, "", true, false, ImGuiInputTextFlags_AutoSelectAll);
-        if ((f.entered || f.deactivated) && f.value != s.instrument.id && !f.value.empty()) set_spec_id(f.value);
-        d.item("prop:spec.id", v);
+        const Field f = text_field(d.bufs, L, "##blueprint.id", v, s.instrument.id, "", true, false, ImGuiInputTextFlags_AutoSelectAll);
+        if ((f.entered || f.deactivated) && f.value != s.instrument.id && !f.value.empty()) set_blueprint_id(f.value);
+        d.item("prop:blueprint.id", v);
     }
     {
         const ImRect r = rows.next();
         const ImRect v = rows.label(r, "Title");
-        const Field f = text_field(d.bufs, L, "##spec.title", v, s.instrument.title.value_or(""), s.instrument.id, false);
-        if (f.activated) begin_gesture("spec.title");
-        if (f.changed) set_spec_title(f.value);
+        const Field f = text_field(d.bufs, L, "##blueprint.title", v, s.instrument.title.value_or(""), s.instrument.id, false);
+        if (f.activated) begin_gesture("blueprint.title");
+        if (f.changed) set_blueprint_title(f.value);
         if (f.deactivated) end_gesture();
-        d.item("prop:spec.title", v);
+        d.item("prop:blueprint.title", v);
     }
     {
         const ImRect r = rows.next(std::round(4.0f * d.m.row));
@@ -1904,19 +1904,19 @@ void BuilderPane::draw_spec_properties(Rows& rows) {
         rows.dl->AddRectFilled(v.Min, v.Max, L.deep);
         rows.dl->AddRect(v.Min, v.Max, L.rule, 0.0f, 0, 1.0f);
         const float in = std::round(4.0f * L.text_scale);
-        const Field f = text_field(d.bufs, L, "##spec.description", ImRect(v2(v.Min.x + in, v.Min.y + 2.0f), v2(v.Max.x - in, v.Max.y - 2.0f)),
+        const Field f = text_field(d.bufs, L, "##blueprint.description", ImRect(v2(v.Min.x + in, v.Min.y + 2.0f), v2(v.Max.x - in, v.Max.y - 2.0f)),
                                    s.instrument.description.value_or(""), "", false, true);
-        if (f.activated) begin_gesture("spec.description");
-        if (f.changed) set_spec_description(f.value);
+        if (f.activated) begin_gesture("blueprint.description");
+        if (f.changed) set_blueprint_description(f.value);
         if (f.deactivated) end_gesture();
-        d.item("prop:spec.description", v);
+        d.item("prop:blueprint.description", v);
     }
     {
         const ImRect r = rows.next();
         const ImRect v = rows.label(r, "Lock layout");
         const bool on = s.instrument.layout_locked.value_or(false);
-        if (flag_box(L, "##spec.layout_locked", v, on)) set_layout_locked(!on);
-        d.item("prop:spec.layout_locked", ImRect(v.Min, v2(v.Min.x + std::round(17.0f * L.text_scale), v.Max.y)));
+        if (flag_box(L, "##blueprint.layout_locked", v, on)) set_layout_locked(!on);
+        d.item("prop:blueprint.layout_locked", ImRect(v.Min, v2(v.Min.x + std::round(17.0f * L.text_scale), v.Max.y)));
     }
     {
         const ImRect r = rows.next();
@@ -1938,11 +1938,11 @@ void BuilderPane::draw_spec_properties(Rows& rows) {
     }
 }
 
-// ---- the spec text --------------------------------------------------------------------------
+// ---- the blueprint text --------------------------------------------------------------------------
 
-void BuilderPane::draw_text_strip(const SpecRect& rect) {
+void BuilderPane::draw_text_strip(const BlueprintRect& rect) {
     Draw& d = *draw_;
-    const SpecLook& L = d.look;
+    const BlueprintLook& L = d.look;
     const float s = L.text_scale;
     ImGui::SetCursorScreenPos(v2(rect.x, rect.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
@@ -1953,10 +1953,10 @@ void BuilderPane::draw_text_strip(const SpecRect& rect) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImRect head(v2(rect.x, rect.y), v2(rect.right(), rect.y + d.m.header));
         std::string sub;
-        if (open_) sub = open_->path.value_or(open_->spec.instrument.id + ".spec.toml");
+        if (open_) sub = open_->path.value_or(open_->blueprint.instrument.id + ".blueprint.toml");
         if (editing_ && draft_pending_)
             sub = std::to_string(diagnostics_.size()) + (diagnostics_.size() == 1 ? " error" : " errors");
-        header_strip(L, dl, head, "Spec text", sub);
+        header_strip(L, dl, head, "Blueprint text", sub);
         {
             const std::string key = editing_ ? "esc" : "\xE2\x8C\x98" "E";
             const std::string label = editing_ ? "Done" : "Edit";
@@ -1970,7 +1970,7 @@ void BuilderPane::draw_text_strip(const SpecRect& rect) {
         const float gutter = std::round(extent(L.mono, L.mono_size, "000").x + 18.0f * s);
         const ImRect body(v2(rect.x, head.Max.y), v2(rect.right(), rect.bottom()));
         const float line_h = std::round(extent(L.mono, L.mono_size, "Ag").y + 2.0f * s);
-        std::map<int, const spec::Diagnostic*> marks;
+        std::map<int, const blueprint::Diagnostic*> marks;
         for (const auto& g : diagnostics_)
             if (g.line > 0 && !marks.count(g.line)) marks[g.line] = &g;
         d.item("text:body", body);
@@ -2019,7 +2019,7 @@ void BuilderPane::draw_text_strip(const SpecRect& rect) {
             }
             ImGui::PopClipRect();
         } else {
-            // The open spec's canonical text, read-only, scrolling.
+            // The open blueprint's canonical text, read-only, scrolling.
             ImGui::SetCursorScreenPos(body.Min);
             if (ImGui::BeginChild("##text.view", body.GetSize(), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
                 ImDrawList* vdl = ImGui::GetWindowDrawList();

@@ -1,14 +1,14 @@
 // The acceptance tests of the session phase, headless. A Parquet file written
 // through DuckDB and a safetensors file are imported, their loaders run, and
-// the three-panel dashboard of the spec fixture dashboard.spec.toml is built
+// the three-panel dashboard of the blueprint fixture dashboard.blueprint.toml is built
 // command by command, undone and redone in part, resolved, saved, reopened
 // and replayed: first in process from the ui origin, then over HTTP through
 // caliper-builder-host from the mcp origin, with destructive commands that wait
 // for the person's approval.
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -41,13 +41,13 @@ void write_data(const std::string& dir) {
     write_safetensors_f32(dir + "/attn.safetensors", "weights", {2, 3, 4, 4}, w);
 }
 
-// The commands that build a spec from nothing, item by item.
-std::vector<std::pair<std::string, json>> build_commands(const spec::Spec& s) {
+// The commands that build a blueprint from nothing, item by item.
+std::vector<std::pair<std::string, json>> build_commands(const blueprint::Blueprint& s) {
     std::vector<std::pair<std::string, json>> out;
     json instrument{{"id", s.instrument.id}};
     if (s.instrument.title) instrument["title"] = *s.instrument.title;
     if (s.instrument.description) instrument["description"] = *s.instrument.description;
-    out.emplace_back("spec.new", instrument);
+    out.emplace_back("blueprint.new", instrument);
     for (const auto& src : s.sources) out.emplace_back("source.add", source_command_args(src));
     for (const auto& p : s.panels) out.emplace_back("panel.create", panel_command_args(p));
     if (s.layout) out.emplace_back("layout.set", json{{"layout", layout_to_flat(*s.layout, s)}});
@@ -99,7 +99,7 @@ TEST_CASE("acceptance in process: import, build the dashboard, undo, resolve, sa
     const std::string ws = root + "/workspace";
     const std::string outside = root + "/outside";
     write_data(outside);
-    const spec::Spec dashboard = parse_fixture("dashboard.spec.toml");
+    const blueprint::Blueprint dashboard = parse_fixture("dashboard.blueprint.toml");
 
     json summaries;
     {
@@ -124,52 +124,52 @@ TEST_CASE("acceptance in process: import, build the dashboard, undo, resolve, sa
             const json r = ok(*s, name, args);
             if (r.contains("diff")) CHECK(!r["diff"].get<std::string>().empty());
         }
-        CHECK(s->open_spec()->spec == dashboard);
-        CHECK(s->open_spec()->text == spec::to_toml(dashboard));
+        CHECK(s->open_blueprint()->blueprint == dashboard);
+        CHECK(s->open_blueprint()->text == blueprint::to_toml(dashboard));
 
         // Undo the layout and the last panel, redo one, then the other.
         const json undone = ok(*s, "history.undo", {{"steps", 2}});
         CHECK(undone["steps"][0]["label"] == "layout.set");
         CHECK(undone["steps"][1]["label"] == "panel.create");
-        CHECK(s->open_spec()->spec.panels.size() == 2);
+        CHECK(s->open_blueprint()->blueprint.panels.size() == 2);
         CHECK(ok(*s, "history.list")["redo"].size() == 2);
         ok(*s, "history.redo");
-        CHECK(s->open_spec()->spec.panels.size() == 3);
-        CHECK(s->open_spec()->spec.layout != dashboard.layout);
+        CHECK(s->open_blueprint()->blueprint.panels.size() == 3);
+        CHECK(s->open_blueprint()->blueprint.layout != dashboard.layout);
         ok(*s, "history.redo");
-        CHECK(s->open_spec()->spec == dashboard);
+        CHECK(s->open_blueprint()->blueprint == dashboard);
         CHECK(err(*s, "history.redo") == "history.nothing_to_redo");
 
         summaries = check_dashboard_data([&](const std::string& id) { return s->resolve(id); });
 
         const json saved = ok(*s, "instrument.save");
-        CHECK(saved["spec"] == "instruments/run42-dashboard/run42-dashboard.spec.toml");
+        CHECK(saved["blueprint"] == "instruments/run42-dashboard/run42-dashboard.blueprint.toml");
         const std::string manifest = read_text(ws + "/" + saved["manifest"].get<std::string>());
-        CHECK(manifest.find("kind = \"spec\"") != std::string::npos);
-        CHECK(manifest.find("spec = \"run42-dashboard.spec.toml\"") != std::string::npos);
+        CHECK(manifest.find("kind = \"blueprint\"") != std::string::npos);
+        CHECK(manifest.find("blueprint = \"run42-dashboard.blueprint.toml\"") != std::string::npos);
         CHECK(manifest.find("id = \"local.run42-dashboard\"") != std::string::npos);
-        CHECK(s->open_spec()->dirty == false);
+        CHECK(s->open_blueprint()->dirty == false);
         s->close();
     }
 
     // A new session over the same workspace finds the instrument and its data.
     {
         auto s = open_session(ws);
-        CHECK(!s->open_spec());
+        CHECK(!s->open_blueprint());
         CHECK(ok(*s, "instrument.list")["instruments"][0]["id"] == "run42-dashboard");
         const json opened = ok(*s, "instrument.open", {{"id", "run42-dashboard"}});
         CHECK(opened["title"] == "Run 42");
-        CHECK(s->open_spec()->spec == dashboard);
-        CHECK(s->open_spec()->dirty == false);
+        CHECK(s->open_blueprint()->blueprint == dashboard);
+        CHECK(s->open_blueprint()->dirty == false);
         const json again = check_dashboard_data([&](const std::string& id) { return s->resolve(id); });
         CHECK(again == summaries);
     }
 
-    // The journal replays to the same spec.
-    const SpecReplay replay = replay_spec_journal(ws);
+    // The journal replays to the same blueprint.
+    const BlueprintReplay replay = replay_blueprint_journal(ws);
     REQUIRE_MESSAGE(replay.error.ok(), replay.error.code << ": " << replay.error.message);
-    REQUIRE(replay.spec);
-    CHECK(*replay.spec == dashboard);
+    REQUIRE(replay.blueprint);
+    CHECK(*replay.blueprint == dashboard);
     CHECK(replay.problems.empty());
 }
 
@@ -262,7 +262,7 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
     const std::string ws = root + "/workspace";
     write_data(ws + "/data");
     write_text(root + "/outside/other.csv", "a\n1\n");
-    const spec::Spec dashboard = parse_fixture("dashboard.spec.toml");
+    const blueprint::Blueprint dashboard = parse_fixture("dashboard.blueprint.toml");
 
     {
         Host host(ws, root + "/api");
@@ -306,11 +306,11 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
             host.ok_call(name, args);
         }
         // Undo and redo are the person's: an agent's call is refused, and
-        // the spec stays as the agent built it.
+        // the blueprint stays as the agent built it.
         CHECK(host.call("history.undo", {{"steps", 2}})["error"]["code"] == "command.not_allowed");
         CHECK(host.call("history.redo", {{"steps", 2}})["error"]["code"] == "command.not_allowed");
-        const json got = host.ok_call("spec.get", json::object());
-        CHECK(got["text"] == spec::to_toml(dashboard));
+        const json got = host.ok_call("blueprint.get", json::object());
+        CHECK(got["text"] == blueprint::to_toml(dashboard));
         CHECK(got["dirty"] == true);
 
         // A new instrument is saved without approval; overwriting it waits.
@@ -334,7 +334,7 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
     // lookups and the dry runs write no journal line.
     std::vector<std::string> names;
     for (const auto& e : read.events) names.push_back(e.name);
-    CHECK(names == std::vector<std::string>{"data.import", "loader.run", "loader.run", "loader.delete", "spec.new",
+    CHECK(names == std::vector<std::string>{"data.import", "loader.run", "loader.run", "loader.delete", "blueprint.new",
                                             "source.add", "source.add", "panel.create", "panel.create", "panel.create",
                                             "layout.set", "instrument.save", "instrument.save", "panel.patch",
                                             "panel.patch", "instrument.save"});
@@ -346,13 +346,13 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
     {
         auto s = open_session(ws);
         ok(*s, "instrument.open", {{"id", "run42-dashboard"}});
-        CHECK(s->open_spec()->spec == dashboard);
+        CHECK(s->open_blueprint()->blueprint == dashboard);
         check_dashboard_data([&](const std::string& id) { return s->resolve(id); });
     }
-    const SpecReplay replay = replay_spec_journal(ws);
+    const BlueprintReplay replay = replay_blueprint_journal(ws);
     REQUIRE_MESSAGE(replay.error.ok(), replay.error.code << ": " << replay.error.message);
-    REQUIRE(replay.spec);
-    CHECK(*replay.spec == dashboard);
+    REQUIRE(replay.blueprint);
+    CHECK(*replay.blueprint == dashboard);
 }
 
 #endif

@@ -5,7 +5,7 @@ from the command descriptor table (tools.py): each tool's definition is the
 command's name, summary and stripped JSON schema, `strict` as `choose_strict()`
 decided (and off for the whole session after the API refused strict mode), and
 `sequential`, so the calls of one reply run one at a time, in order, as the
-approval of spec edits needs.
+approval of blueprint edits needs.
 
 Pydantic AI parses a call's arguments with the tool's `args_validator`; this
 one only turns the JSON text into an object, and a text that is not a JSON

@@ -1,4 +1,4 @@
-// The kept steps of the open spec and the time cursor
+// The kept steps of the open blueprint and the time cursor
 // (caliper_builder/session/history.h, design/instrument-interface.md,
 // section Time Transport).
 //
@@ -18,7 +18,7 @@
 
 #include <caliper_builder/loaders/tensor_ops.h>
 #include <caliper_builder/session/resolve.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <algorithm>
 #include <cmath>
@@ -44,16 +44,16 @@ bool is_live_catalog(const std::optional<std::string>& catalog) {
 
 // The sources from the root down to `source`, through `from`; empty when the
 // chain has a missing source or a cycle.
-std::vector<const spec::Source*> chain_path(const spec::Spec& s, const spec::Source& source) {
-    std::vector<const spec::Source*> path;
+std::vector<const blueprint::Source*> chain_path(const blueprint::Blueprint& s, const blueprint::Source& source) {
+    std::vector<const blueprint::Source*> path;
     std::set<std::string> seen;
-    const spec::Source* at = &source;
+    const blueprint::Source* at = &source;
     while (at) {
         if (!seen.insert(at->id).second) return {};
         path.push_back(at);
         if (!at->from) break;
-        const spec::Source* next = nullptr;
-        for (const spec::Source& c : s.sources)
+        const blueprint::Source* next = nullptr;
+        for (const blueprint::Source& c : s.sources)
             if (c.id == *at->from) next = &c;
         if (!next) return {};
         at = next;
@@ -62,11 +62,11 @@ std::vector<const spec::Source*> chain_path(const spec::Spec& s, const spec::Sou
     return path;
 }
 
-bool is_shipped(spec::TransformOp op) {
-    return op == spec::TransformOp::slice || op == spec::TransformOp::reduce || op == spec::TransformOp::normalise;
+bool is_shipped(blueprint::TransformOp op) {
+    return op == blueprint::TransformOp::slice || op == blueprint::TransformOp::reduce || op == blueprint::TransformOp::normalise;
 }
 
-// What one source keeps, from the spec.
+// What one source keeps, from the blueprint.
 struct RingPlan {
     std::string catalog;          // the root's catalog id
     std::int64_t requested = 0;   // the depth before the budget
@@ -75,8 +75,8 @@ struct RingPlan {
     bool declared = false;        // the source states `history`, so it keeps the steps of a series too
 };
 
-std::optional<RingPlan> plan_of(const spec::Spec& s, const spec::Source& source) {
-    const std::vector<const spec::Source*> path = chain_path(s, source);
+std::optional<RingPlan> plan_of(const blueprint::Blueprint& s, const blueprint::Source& source) {
+    const std::vector<const blueprint::Source*> path = chain_path(s, source);
     if (path.empty() || !is_live_catalog(path.front()->catalog)) return std::nullopt;
     RingPlan plan;
     plan.catalog = *path.front()->catalog;
@@ -85,8 +85,8 @@ std::optional<RingPlan> plan_of(const spec::Spec& s, const spec::Source& source)
     plan.declared = source.history.has_value();
     if (plan.requested <= 0) return std::nullopt;
     std::size_t k = 0;
-    for (const spec::Source* p : path) {
-        json records = spec::to_json(*p).value("transform", json::array());
+    for (const blueprint::Source* p : path) {
+        json records = blueprint::to_json(*p).value("transform", json::array());
         for (auto& r : records) {
             if (k++ >= plan.point) break;
             if (r.is_object()) r.erase("x");
@@ -161,13 +161,13 @@ std::map<const StepHistory*, std::shared_ptr<CatalogIds>>& registry() {
 
 }  // namespace
 
-std::int64_t history_depth(const spec::Spec& s, const spec::Source& source) {
-    const std::vector<const spec::Source*> path = chain_path(s, source);
+std::int64_t history_depth(const blueprint::Blueprint& s, const blueprint::Source& source) {
+    const std::vector<const blueprint::Source*> path = chain_path(s, source);
     if (path.empty() || !is_live_catalog(path.front()->catalog)) return 0;
     // A chain that holds a window reads kept steps itself and keeps none.
-    for (const spec::Source* p : path)
-        for (const spec::Transform& t : p->transforms)
-            if (t.op == spec::TransformOp::window) return 0;
+    for (const blueprint::Source* p : path)
+        for (const blueprint::Transform& t : p->transforms)
+            if (t.op == blueprint::TransformOp::window) return 0;
     if (source.history) return std::max<std::int64_t>(0, *source.history);
     if (source.from) return 0;
     // The first step of a live root that is an operator runs in the script and
@@ -176,10 +176,10 @@ std::int64_t history_depth(const spec::Spec& s, const spec::Source& source) {
     return kDefaultLiveDepth;
 }
 
-std::size_t history_point(const spec::Spec& s, const spec::Source& source) {
+std::size_t history_point(const blueprint::Blueprint& s, const blueprint::Source& source) {
     std::size_t point = 0;
-    for (const spec::Source* p : chain_path(s, source))
-        for (const spec::Transform& t : p->transforms) {
+    for (const blueprint::Source* p : chain_path(s, source))
+        for (const blueprint::Transform& t : p->transforms) {
             if (!is_shipped(t.op) || !t.references.empty()) return point;
             ++point;
         }
@@ -227,11 +227,11 @@ struct StepHistory::Impl {
     mutable std::mutex mutex;
     std::map<std::string, Ring> rings;        // by source id
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
-    std::map<std::string, std::string> pins;  // the open spec's instances of pieces: id to piece hash
+    std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
-    std::optional<double> spec_speed;         // the transport's speed at the last configure
+    std::optional<double> blueprint_speed;         // the transport's speed at the last configure
     double play = 0;                          // the fraction of a step that play has moved
     // The newest step of each live view in this epoch, by catalog id.
     std::map<std::string, std::int64_t> newest;
@@ -474,11 +474,11 @@ StepHistory::~StepHistory() {
     registry().erase(this);
 }
 
-void StepHistory::configure(const spec::Spec& spec) {
+void StepHistory::configure(const blueprint::Blueprint& blueprint) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::map<std::string, Impl::Ring> next;
-    for (const spec::Source& source : spec.sources) {
-        std::optional<RingPlan> plan = plan_of(spec, source);
+    for (const blueprint::Source& source : blueprint.sources) {
+        std::optional<RingPlan> plan = plan_of(blueprint, source);
         if (!plan) continue;
         Impl::Ring ring;
         const auto old = impl_->rings.find(source.id);
@@ -496,10 +496,10 @@ void StepHistory::configure(const spec::Spec& spec) {
         next[source.id] = std::move(ring);
     }
     impl_->rings = std::move(next);
-    // The open spec's instances of pieces, and the resource rings that still
+    // The open blueprint's instances of pieces, and the resource rings that still
     // belong to them: a removed program or another pinned piece drops a ring.
     impl_->pins.clear();
-    for (const spec::Program& program : spec.programs)
+    for (const blueprint::Program& program : blueprint.programs)
         if (program.piece) impl_->pins[program.id] = program.piece->hash;
     for (auto it = impl_->resources.begin(); it != impl_->resources.end();) {
         const auto pin = impl_->pins.find(it->second.program);
@@ -508,15 +508,15 @@ void StepHistory::configure(const spec::Spec& spec) {
         it = next;
     }
     impl_->apply_budget();
-    // The transport's speed applies when the spec opens or the option changes.
+    // The transport's speed applies when the blueprint opens or the option changes.
     std::optional<double> speed;
-    for (const spec::Control& c : spec.controls)
-        if (c.kind == spec::ControlKind::transport) speed = c.options.speed.value_or(10.0);
+    for (const blueprint::Control& c : blueprint.controls)
+        if (c.kind == blueprint::ControlKind::transport) speed = c.options.speed.value_or(10.0);
     // Steps a second, 0.1 to 1,000 (design/instrument-interface.md, the transport's `speed`); not the
     // playback factor of a wire CURSOR, which is 1/16 to 64.
-    if (speed && speed != impl_->spec_speed) impl_->cursor.speed = std::clamp(*speed, 0.1, 1000.0);
-    impl_->spec_speed = speed;
-    // A spec whose sources and resources keep nothing any more starts live.
+    if (speed && speed != impl_->blueprint_speed) impl_->cursor.speed = std::clamp(*speed, 0.1, 1000.0);
+    impl_->blueprint_speed = speed;
+    // A blueprint whose sources and resources keep nothing any more starts live.
     bool any = false;
     for (const auto& [id, r] : impl_->rings) any = any || !r.values.empty();
     for (const auto& [key, r] : impl_->resources) any = any || !r.versions.empty();
@@ -595,7 +595,7 @@ void StepHistory::append_resource(const std::string& program, const std::string&
     if (!version.bytes) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto pin = impl_->pins.find(program);
-    if (pin == impl_->pins.end()) return;   // not an instance of a piece in the open spec
+    if (pin == impl_->pins.end()) return;   // not an instance of a piece in the open blueprint
     const std::string key = program + "/" + resource;
     auto it = impl_->resources.find(key);
     if (it != impl_->resources.end() && it->second.pin != pin->second) {

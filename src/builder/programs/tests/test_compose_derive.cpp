@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 
 namespace {
 

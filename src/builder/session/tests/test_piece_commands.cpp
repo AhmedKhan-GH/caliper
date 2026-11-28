@@ -61,7 +61,7 @@ std::unique_ptr<Session> piece_session(const std::string& name, std::string* wor
     const std::string ws = fresh_dir(name) + "/workspace";
     if (workspace) *workspace = ws;
     auto s = open_session(ws);
-    ok(*s, "spec.new", {{"id", "pieces"}});
+    ok(*s, "blueprint.new", {{"id", "pieces"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     return s;
 }
@@ -85,7 +85,7 @@ const PieceLibrary& test_library() {
     return library;
 }
 
-CommandOutput with_library(const std::string& name, const json& args, const spec::Spec& spec,
+CommandOutput with_library(const std::string& name, const json& args, const blueprint::Blueprint& blueprint,
                            const std::string& workspace) {
     CommandInvocation inv;
     inv.name = name;
@@ -93,7 +93,7 @@ CommandOutput with_library(const std::string& name, const json& args, const spec
     const CommandDescriptor* d = find_command_descriptor(name);
     REQUIRE(d);
     CommandContext ctx{inv, *d};
-    return piece_command(ctx, spec, workspace, test_library());
+    return piece_command(ctx, blueprint, workspace, test_library());
 }
 
 bool has_code(const json& messages, const std::string& code) {
@@ -314,13 +314,13 @@ TEST_CASE("pieces: names and versions that would leave the pieces folder are ref
         p["name"] = name;
         CHECK(err(*s, "piece.update", {{"piece", p}}) == "command.invalid_args");
     }
-    const spec::Spec empty;
+    const blueprint::Blueprint empty;
     for (const char* name : {"../x", "..", "a/../../b", "x\\y"}) {
         CAPTURE(name);
-        CHECK(find_piece(test_library(), ws, empty, spec::PieceFrom::workspace, name, std::nullopt).error.code ==
+        CHECK(find_piece(test_library(), ws, empty, blueprint::PieceFrom::workspace, name, std::nullopt).error.code ==
               "piece.bad_name");
     }
-    CHECK(find_piece(test_library(), ws, empty, spec::PieceFrom::workspace, "uv", 0).error.code == "piece.bad_name");
+    CHECK(find_piece(test_library(), ws, empty, blueprint::PieceFrom::workspace, "uv", 0).error.code == "piece.bad_name");
     CHECK(!fs::exists(ws + "/x"));
 }
 
@@ -335,12 +335,12 @@ TEST_CASE("pieces: a link anywhere in the pieces folder is refused, and nothing 
     fs::create_directories(outside + "/copy");
     fs::copy(ws + "/pieces/uv_field/1", outside + "/copy/1", fs::copy_options::recursive);
     fs::create_directory_symlink(outside + "/copy", ws + "/pieces/linked");
-    const spec::Spec empty;
-    CHECK(find_piece(test_library(), ws, empty, spec::PieceFrom::workspace, "linked", 1).error.code ==
+    const blueprint::Blueprint empty;
+    CHECK(find_piece(test_library(), ws, empty, blueprint::PieceFrom::workspace, "linked", 1).error.code ==
           "piece.bad_path");
     // A version folder that is a link.
     fs::create_directory_symlink(outside + "/copy/1", ws + "/pieces/uv_field/7");
-    CHECK(find_piece(test_library(), ws, empty, spec::PieceFrom::workspace, "uv_field", 7).error.code ==
+    CHECK(find_piece(test_library(), ws, empty, blueprint::PieceFrom::workspace, "uv_field", 7).error.code ==
           "piece.bad_path");
     CHECK(err(*s, "piece.show", {{"name", "uv_field"}, {"version", 7}}) == "piece.bad_path");
     // A file of a version that is a link to a file outside.
@@ -392,7 +392,7 @@ TEST_CASE("pieces: a saved version whose manifest, size or hash changed is refus
 TEST_CASE("pieces: the library is read-only; piece.copy forks it into the workspace as version 1") {
     std::string ws;
     auto s = piece_session("piece_copy", &ws);
-    const spec::Spec open = s->open_spec()->spec;
+    const blueprint::Blueprint open = s->open_blueprint()->blueprint;
     REQUIRE(test_library().pieces().size() == 2);  // the stray manifest names another folder
     CommandOutput r = with_library("piece.show", {{"name", "glow"}}, open, ws);
     REQUIRE(r.error.ok());
@@ -422,8 +422,8 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     ok(*s, "program.create",
        {{"id", "field"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"},
         {"params", {{"gain", 2.0}}}});
-    const spec::Spec created = s->open_spec()->spec;
-    const spec::Program* p = created.find_program("field");
+    const blueprint::Blueprint created = s->open_blueprint()->blueprint;
+    const blueprint::Program* p = created.find_program("field");
     REQUIRE(p);
     REQUIRE(p->piece);
     CHECK(p->piece->hash == hash);
@@ -438,7 +438,7 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
               {{"id", "a"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}, {"hash", "sha256:" + std::string(64, 'a')}}},
                {"panel", "world"}}) == "piece.hash_mismatch");
     CHECK(err(*s, "program.create", {{"id", "a"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}}) ==
-          "spec.missing_key");
+          "blueprint.missing_key");
     CHECK(err(*s, "program.create",
               {{"id", "a"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"},
                {"params", {{"brightness", 1.0}}}}) == "program.params_mismatch");
@@ -474,7 +474,7 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     ok(*s, "piece.update", {{"piece", strict}});
     ok(*s, "program.create",
        {{"id", "loose"}, {"piece", {{"name", "loose_rows"}, {"from", "workspace"}}}, {"bind", {{"w", "live:w"}}}});
-    CHECK(s->open_spec()->spec.find_program("loose")->piece->hash == loose_hash);
+    CHECK(s->open_blueprint()->blueprint.find_program("loose")->piece->hash == loose_hash);
     CHECK(err(*s, "program.create",
               {{"id", "strict"}, {"piece", {{"name", "strict_rows"}, {"from", "workspace"}}}, {"bind", {{"w", "live:w"}}}}) ==
           "piece.bad_binding");
@@ -486,16 +486,16 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     json next = uv_field();
     next["params"][0]["default"] = 3.0;
     const std::string hash2 = ok(*s, "piece.update", {{"piece", next}})["hash"];
-    CHECK(s->open_spec()->spec.programs[0].piece->hash == hash);
+    CHECK(s->open_blueprint()->blueprint.programs[0].piece->hash == hash);
     ok(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 2}, {"from", "workspace"}}}}}});
-    CHECK(s->open_spec()->spec.programs[0].piece->hash == hash2);
+    CHECK(s->open_blueprint()->blueprint.programs[0].piece->hash == hash2);
     CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 2}}) == "piece.in_use");
     ok(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}});
     CHECK(err(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 1}, {"from", "workspace"}}}}}}) ==
           "piece.missing");
 }
 
-TEST_CASE("pieces: two cameras in one panel are refused by the editor and named by spec.validate") {
+TEST_CASE("pieces: two cameras in one panel are refused by the editor and named by blueprint.validate") {
     std::string ws;
     auto s = piece_session("piece_cameras", &ws);
     ok(*s, "piece.update", {{"piece", uv_field()}});   // camera none
@@ -510,16 +510,16 @@ TEST_CASE("pieces: two cameras in one panel are refused by the editor and named 
     ok(*s, "program.create", {{"id", "flat"}, {"piece", flat_pin}, {"panel", "world"}});
     ok(*s, "program.create", {{"id", "flat_too"}, {"piece", flat_pin}, {"panel", "world"}});
     ok(*s, "program.create", {{"id", "round"}, {"piece", orbit_pin}, {"panel", "side"}});
-    CHECK(ok(*s, "spec.validate")["valid"] == true);
+    CHECK(ok(*s, "blueprint.validate")["valid"] == true);
 
     // Another camera in the same panel is refused before it applies, by create and by patch.
     CHECK(err(*s, "program.create", {{"id", "round_too"}, {"piece", orbit_pin}, {"panel", "world"}}) ==
           "program.camera_conflict");
     CHECK(err(*s, "program.patch", {{"id", "round"}, {"patch", {{"panel", "world"}}}}) == "program.camera_conflict");
-    CHECK(s->open_spec()->spec.programs.size() == 3);
+    CHECK(s->open_blueprint()->blueprint.programs.size() == 3);
 
-    // spec.validate names the later program of a conflict in a text and in the open spec.
-    std::string text = ok(*s, "spec.get")["text"];
+    // blueprint.validate names the later program of a conflict in a text and in the open blueprint.
+    std::string text = ok(*s, "blueprint.get")["text"];
     const std::string side = "panel = \"side\"";
     REQUIRE(text.find(side) != std::string::npos);
     REQUIRE(text.find(side) == text.rfind(side));
@@ -530,20 +530,20 @@ TEST_CASE("pieces: two cameras in one panel are refused by the editor and named 
         CHECK(result["errors"][0]["code"] == "program.camera_conflict");
         CHECK(result["errors"][0]["where"] == "program[2].piece");
     };
-    conflict(ok(*s, "spec.validate", {{"text", text}}));
-    ok(*s, "spec.set_text", {{"text", text}});
-    conflict(ok(*s, "spec.validate"));
+    conflict(ok(*s, "blueprint.validate", {{"text", text}}));
+    ok(*s, "blueprint.set_text", {{"text", text}});
+    conflict(ok(*s, "blueprint.validate"));
 }
 
 TEST_CASE("pieces: program.create with inline adds the piece, and piece.save extracts it in one undo step") {
     std::string ws;
     auto s = piece_session("piece_inline", &ws);
     ok(*s, "program.create", {{"id", "field"}, {"inline", uv_field("inline_field")}, {"panel", "world"}});
-    spec::Spec open = s->open_spec()->spec;  // a copy
+    blueprint::Blueprint open = s->open_blueprint()->blueprint;  // a copy
     REQUIRE(open.pieces.size() == 1);
-    const spec::Program* p = open.find_program("field");
+    const blueprint::Program* p = open.find_program("field");
     REQUIRE(p);
-    CHECK(p->piece->from == spec::PieceFrom::inline_piece);
+    CHECK(p->piece->from == blueprint::PieceFrom::inline_piece);
     CHECK(!p->piece->hash.empty());
     json r = ok(*s, "piece.list", {{"from", "inline"}});
     REQUIRE(r["pieces"].size() == 1);
@@ -561,29 +561,29 @@ TEST_CASE("pieces: program.create with inline adds the piece, and piece.save ext
     CHECK(r["programs"] == json::array({"field"}));
     CHECK(r["path"] == "pieces/inline_field/1");
     CHECK(fs::exists(ws + "/pieces/inline_field/1/draw.wgsl"));
-    open = s->open_spec()->spec;
+    open = s->open_blueprint()->blueprint;
     CHECK(open.pieces.empty());
-    CHECK(open.find_program("field")->piece->from == spec::PieceFrom::workspace);
+    CHECK(open.find_program("field")->piece->from == blueprint::PieceFrom::workspace);
     CHECK(open.find_program("field")->piece->hash == r["hash"]);
     ok(*s, "history.undo");
-    open = s->open_spec()->spec;
+    open = s->open_blueprint()->blueprint;
     CHECK(open.pieces.size() == 1);
-    CHECK(open.find_program("field")->piece->from == spec::PieceFrom::inline_piece);
+    CHECK(open.find_program("field")->piece->from == blueprint::PieceFrom::inline_piece);
     CHECK(err(*s, "piece.save", {{"name", "inline_field"}}) == "piece.exists");
     CHECK(err(*s, "piece.save", {{"name", "nothing"}}) == "piece.not_found");
 }
 
-TEST_CASE("pieces: a spec that pins a missing or changed piece opens, and its program is refused") {
+TEST_CASE("pieces: a blueprint that pins a missing or changed piece opens, and its program is refused") {
     std::string ws;
     auto s = piece_session("piece_refused", &ws);
     const std::string hash = ok(*s, "piece.update", {{"piece", uv_field()}})["hash"];
     ok(*s, "program.create",
        {{"id", "field"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"}});
-    write_text(ws + "/pinned.spec.toml", spec::to_toml(s->open_spec()->spec));
+    write_text(ws + "/pinned.blueprint.toml", blueprint::to_toml(s->open_blueprint()->blueprint));
     write_text(ws + "/pieces/uv_field/1/draw.wgsl", std::string(kFieldDraw) + "// changed\n");
     const std::uint64_t cursor = s->events().latest();
-    ok(*s, "spec.open", {{"path", "pinned.spec.toml"}});
-    REQUIRE(s->open_spec());
+    ok(*s, "blueprint.open", {{"path", "pinned.blueprint.toml"}});
+    REQUIRE(s->open_blueprint());
     const EventRead read = s->events().read(cursor, EventFilter{}, 64);
     bool refused = false;
     for (const Event& e : read.events)
@@ -602,38 +602,38 @@ TEST_CASE("pieces: a spec that pins a missing or changed piece opens, and its pr
 
 // A pin needs its hash. The editor writes it only into the pins of
 // program.create and program.patch, thus a hand-written pin without one opens
-// and refuses its program with spec.missing_key, which is no hash mismatch;
+// and refuses its program with blueprint.missing_key, which is no hash mismatch;
 // program.patch with the same pin writes the hash.
-TEST_CASE("pieces: a spec file whose pin has no hash opens, and its program is refused as a missing key") {
+TEST_CASE("pieces: a blueprint file whose pin has no hash opens, and its program is refused as a missing key") {
     std::string ws;
     auto s = piece_session("piece_no_hash", &ws);
     ok(*s, "piece.update", {{"piece", uv_field()}});
     ok(*s, "program.create",
        {{"id", "field"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"}});
-    spec::Spec saved = s->open_spec()->spec;
+    blueprint::Blueprint saved = s->open_blueprint()->blueprint;
     REQUIRE(saved.programs.size() == 1);
     REQUIRE(saved.programs[0].piece);
     CHECK(!saved.programs[0].piece->hash.empty());
     saved.programs[0].piece->hash.clear();
-    const std::string text = spec::to_toml(saved);
+    const std::string text = blueprint::to_toml(saved);
     CHECK(text.find("sha256:") == std::string::npos);
-    write_text(ws + "/unhashed.spec.toml", text);
+    write_text(ws + "/unhashed.blueprint.toml", text);
     const std::uint64_t cursor = s->events().latest();
-    ok(*s, "spec.open", {{"path", "unhashed.spec.toml"}});
-    REQUIRE(s->open_spec());
+    ok(*s, "blueprint.open", {{"path", "unhashed.blueprint.toml"}});
+    REQUIRE(s->open_blueprint());
     std::string code;
     for (const Event& e : s->events().read(cursor, EventFilter{}, 64).events)
         if (e.kind == EventKind::program && e.fields.value("change", "") == "refused" &&
             e.fields.value("program", "") == "field")
             code = e.fields.value("code", "");
-    CHECK(code == "spec.missing_key");
+    CHECK(code == "blueprint.missing_key");
     json status = ok(*s, "program.status", {{"id", "field"}});
     CHECK(status["programs"][0]["state"] == "refused");
-    CHECK(status["programs"][0]["error"]["code"] == "spec.missing_key");
+    CHECK(status["programs"][0]["error"]["code"] == "blueprint.missing_key");
     ok(*s, "program.patch",
        {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 1}, {"from", "workspace"}}}}}});
-    REQUIRE(s->open_spec()->spec.programs[0].piece);
-    CHECK(s->open_spec()->spec.programs[0].piece->hash.size() == 71);
+    REQUIRE(s->open_blueprint()->blueprint.programs[0].piece);
+    CHECK(s->open_blueprint()->blueprint.programs[0].piece->hash.size() == 71);
     status = ok(*s, "program.status", {{"id", "field"}});
     CHECK(status["programs"][0]["state"] != "refused");
 }
@@ -765,7 +765,7 @@ TEST_CASE("pieces: selection.set picks an item of a program that pins a workspac
 TEST_CASE("pieces: every piece of the built-in library passes piece.check, each pass composed and compiled") {
     const PieceLibrary& lib = PieceLibrary::builtin();
     REQUIRE(!lib.pieces().empty());
-    for (const spec::Piece& p : lib.pieces()) {
+    for (const blueprint::Piece& p : lib.pieces()) {
         CAPTURE(p.name);
         json j = json::parse(programs::canonical_manifest(p));
         json files = json::object();

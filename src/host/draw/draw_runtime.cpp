@@ -24,8 +24,8 @@
 namespace caliper_draw {
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
-namespace pl = caliper_builder::spec::piece_limits;
+namespace cs = caliper_builder::blueprint;
+namespace pl = caliper_builder::blueprint::piece_limits;
 namespace gfx = caliper_gfx;
 
 namespace {
@@ -1035,7 +1035,7 @@ gfx::Buffer make_buffer(gfx::Backend& g, std::uint64_t size, std::uint32_t usage
 // ---- decode ------------------------------------------------------------------------------
 
 Verdict DrawRuntime::decode(std::string_view declaration_json, std::string_view common_wgsl, std::string_view draw_wgsl,
-                            caliper_builder::spec::Piece* piece, Instance* instance, const DrawChecks& checks,
+                            caliper_builder::blueprint::Piece* piece, Instance* instance, const DrawChecks& checks,
                             std::string_view derive_wgsl) {
     cs::Piece p;
     Instance in;
@@ -1108,7 +1108,7 @@ Verdict DrawRuntime::decode(std::string_view declaration_json, std::string_view 
 
 // ---- install and remove ------------------------------------------------------------------
 
-Verdict DrawRuntime::install(const caliper_builder::spec::Piece& piece, const Instance& instance,
+Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, const Instance& instance,
                              std::uint32_t pick_id) {
     remove();
     Impl& m = *impl_;
@@ -1893,7 +1893,7 @@ std::int64_t DrawRuntime::resource_step(const std::string& resource) const {
     return -1;
 }
 
-caliper_builder::spec::CameraMode DrawRuntime::camera() const {
+caliper_builder::blueprint::CameraMode DrawRuntime::camera() const {
     return impl_->piece.draw ? impl_->piece.draw->camera : cs::CameraMode::none;
 }
 

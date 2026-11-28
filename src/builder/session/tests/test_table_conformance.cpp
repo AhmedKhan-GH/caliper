@@ -1,15 +1,15 @@
-// Keeps the command table in line with the spec format: every source, panel
-// and layout of every valid spec fixture, turned into the arguments of
+// Keeps the command table in line with the blueprint format: every source, panel
+// and layout of every valid blueprint fixture, turned into the arguments of
 // source.add, panel.create, panel.patch and layout.set, passes the table's
-// schemas, and the result forms pass the result schemas. Values that the spec
+// schemas, and the result forms pass the result schemas. Values that the blueprint
 // library refuses and that the schema subset can express are refused by the
 // table too.
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/colormaps.h>
-#include <caliper_builder/spec/format.h>
-#include <caliper_builder/spec/validate.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/colormaps.h>
+#include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/blueprint/validate.h>
 
 #include <doctest/doctest.h>
 
@@ -23,8 +23,8 @@ using session_test::parse_fixture;
 
 namespace {
 
-const char* const kFixtures[] = {"attention-entropy.spec.toml", "dashboard.spec.toml", "every-primitive.spec.toml",
-                                 "minimal.spec.toml"};
+const char* const kFixtures[] = {"attention-entropy.blueprint.toml", "dashboard.blueprint.toml", "every-primitive.blueprint.toml",
+                                 "minimal.blueprint.toml"};
 
 const json& args_schema(const char* name) {
     const CommandDescriptor* d = find_command_descriptor(name);
@@ -63,8 +63,8 @@ TEST_CASE("every source, panel and layout of every valid fixture passes the tabl
     for (const char* fixture : kFixtures) {
         const std::string name = fixture;
         CAPTURE(name);
-        const spec::Spec s = parse_fixture(name);
-        REQUIRE(spec::validate(s).ok());
+        const blueprint::Blueprint s = parse_fixture(name);
+        REQUIRE(blueprint::validate(s).ok());
         for (const auto& src : s.sources) {
             CAPTURE(src.id);
             const json args = source_command_args(src);
@@ -80,9 +80,9 @@ TEST_CASE("every source, panel and layout of every valid fixture passes the tabl
                                          "result.source")
                       .ok());
             // The arguments decode back to the same source, apart from `x`.
-            auto back = spec::source_from_json(args);
+            auto back = blueprint::source_from_json(args);
             REQUIRE(back.ok());
-            spec::Source plain = src;
+            blueprint::Source plain = src;
             plain.x = nullptr;
             for (auto& t : plain.transforms) t.x = nullptr;
             CHECK(back.value == plain);
@@ -97,9 +97,9 @@ TEST_CASE("every source, panel and layout of every valid fixture passes the tabl
             const Error r = validate_command_value(result_schema("panel.patch")["properties"]["panel"],
                                                    panel_result_json(panel), "result.panel");
             CHECK_MESSAGE(r.ok(), r.where << ": " << r.message);
-            auto back = spec::panel_from_json(args);
+            auto back = blueprint::panel_from_json(args);
             REQUIRE(back.ok());
-            spec::Panel plain = panel;
+            blueprint::Panel plain = panel;
             plain.x = nullptr;
             plain.options.x = nullptr;
             CHECK(back.value == plain);
@@ -111,11 +111,11 @@ TEST_CASE("every source, panel and layout of every valid fixture passes the tabl
             // The flat form gives back the same tree, apart from `x`.
             FlatLayoutParse back = layout_from_flat(flat, s);
             REQUIRE_MESSAGE(back.error.ok(), back.error.message);
-            spec::Spec a = s;
-            spec::Spec b = s;
+            blueprint::Blueprint a = s;
+            blueprint::Blueprint b = s;
             b.layout = back.root;
             // Layout extension tables are not carried by the flat form.
-            std::function<void(spec::LayoutNode&)> strip = [&](spec::LayoutNode& n) {
+            std::function<void(blueprint::LayoutNode&)> strip = [&](blueprint::LayoutNode& n) {
                 n.x = nullptr;
                 for (auto& c : n.children) strip(c);
             };
@@ -125,14 +125,14 @@ TEST_CASE("every source, panel and layout of every valid fixture passes the tabl
     }
 }
 
-TEST_CASE("spec.new and spec.set_text take what a spec's instrument and text may hold") {
-    const spec::Spec s = parse_fixture("dashboard.spec.toml");
+TEST_CASE("blueprint.new and blueprint.set_text take what a blueprint's instrument and text may hold") {
+    const blueprint::Blueprint s = parse_fixture("dashboard.blueprint.toml");
     json a{{"id", s.instrument.id}, {"title", *s.instrument.title}, {"description", *s.instrument.description}};
-    check_passes("spec.new", a);
-    check_passes("spec.set_text", json{{"text", spec::to_toml(s)}, {"dry_run", true}});
-    check_refused("spec.new", json{{"id", "Bad"}}, "args.id");
-    check_refused("spec.new", json{{"id", "ok"}, {"title", ""}}, "args.title");
-    check_refused("spec.new", json{{"id", "ok"}, {"description", std::string(4097, 'a')}}, "args.description");
+    check_passes("blueprint.new", a);
+    check_passes("blueprint.set_text", json{{"text", blueprint::to_toml(s)}, {"dry_run", true}});
+    check_refused("blueprint.new", json{{"id", "Bad"}}, "args.id");
+    check_refused("blueprint.new", json{{"id", "ok"}, {"title", ""}}, "args.title");
+    check_refused("blueprint.new", json{{"id", "ok"}, {"description", std::string(4097, 'a')}}, "args.description");
 }
 
 TEST_CASE("the panel schemas take every slot and option of the format") {
@@ -155,7 +155,7 @@ TEST_CASE("the panel schemas take every slot and option of the format") {
         check_passes("panel.create", panel_args({{"values", "h"}}, {{"colormap", cmap}}, "heatmap"));
 }
 
-TEST_CASE("the table refuses what the spec refuses where the schema subset can say so") {
+TEST_CASE("the table refuses what the blueprint refuses where the schema subset can say so") {
     check_refused("panel.create", panel_args({{"values", "h"}}, {{"colormap", "jet"}}, "heatmap"), "args.options.colormap");
     check_refused("panel.create", panel_args({{"values", "h"}}, {{"bins", 0}}, "histogram"), "args.options.bins");
     check_refused("panel.create", panel_args({{"values", "h"}}, {{"bins", 65537}}, "histogram"), "args.options.bins");
@@ -180,7 +180,7 @@ TEST_CASE("the table refuses what the spec refuses where the schema subset can s
     check_refused("panel.create", panel_args({{"rows", "q.step"}}, nullptr, "table"), "args.bind.rows");
     check_refused("panel.create", panel_args({{"x", std::string(321, 'a')}, {"y", "m.loss"}}, nullptr), "args.bind.x");
     check_refused("panel.create", panel_args({{"wheel", "m.loss"}}, nullptr), "args.bind.wheel");
-    // scene is a primitive of spec version 1 (design/instruments.md); a name outside the eight is refused.
+    // scene is a primitive of blueprint version 1 (design/instruments.md); a name outside the eight is refused.
     check_refused("panel.create", panel_args({{"values", "h"}}, nullptr, "pie"), "args.primitive");
     check_refused("panel.create", panel_args({{"scene", "model"}}, nullptr, "scene"), "args.bind.scene");
     json titled = panel_args({{"y", "m.loss"}}, nullptr);
@@ -224,11 +224,11 @@ TEST_CASE("command_table.json carries the aligned schemas") {
     REQUIRE(create);
     const json& options = (*create)["args"]["properties"]["options"]["properties"];
     // The table names the sixteen colormaps of the format; the library reads
-    // those whose color tables are built (spec/colormaps.h), all of them in the table.
+    // those whose color tables are built (blueprint/colormaps.h), all of them in the table.
     CHECK(options["colormap"]["enum"] ==
           json({"viridis", "magma", "rdbu", "greys", "cividis", "inferno", "plasma", "turbo", "twilight", "coolwarm",
                 "batlow", "vik", "roma", "oslo", "lajolla", "berlin"}));
-    for (const std::string& name : caliper_builder::spec::colormap_names())
+    for (const std::string& name : caliper_builder::blueprint::colormap_names())
         CHECK(std::find(options["colormap"]["enum"].begin(), options["colormap"]["enum"].end(), json(name)) !=
               options["colormap"]["enum"].end());
     CHECK(options["bins"]["maximum"] == 65536);
@@ -239,12 +239,12 @@ TEST_CASE("command_table.json carries the aligned schemas") {
 }
 
 TEST_CASE("every program of the programs fixture passes the table's schemas") {
-    const spec::Spec s = parse_fixture("programs.spec.toml");
-    REQUIRE(spec::validate(s).ok());
+    const blueprint::Blueprint s = parse_fixture("programs.blueprint.toml");
+    REQUIRE(blueprint::validate(s).ok());
     REQUIRE_FALSE(s.programs.empty());
-    for (const spec::Program& p : s.programs) {
+    for (const blueprint::Program& p : s.programs) {
         CAPTURE(p.id);
-        json args = spec::to_json(p);
+        json args = blueprint::to_json(p);
         args.erase("x");
         check_passes("program.create", args);
         const Error r = validate_command_value(result_schema("program.patch")["properties"]["program"], args,
@@ -254,13 +254,13 @@ TEST_CASE("every program of the programs fixture passes the table's schemas") {
         patch.erase("id");
         check_passes("program.patch", json{{"id", p.id}, {"patch", patch}});
         // The arguments decode back to the same program, apart from `x`.
-        auto back = spec::program_from_json(args);
+        auto back = blueprint::program_from_json(args);
         REQUIRE(back.ok());
-        spec::Program plain = p;
+        blueprint::Program plain = p;
         plain.x = nullptr;
         CHECK(back.value == plain);
     }
-    // What the program table refuses, the spec refuses too.
+    // What the program table refuses, the blueprint refuses too.
     check_refused("program.create",
                   json::parse(R"({"id": "p", "wgsl": "x", "inputs": [], "output": {"kind": "geometry", "panel": "w", "max_count": 0, "arrays": ["positions"]}})"),
                   "args.output.max_count");

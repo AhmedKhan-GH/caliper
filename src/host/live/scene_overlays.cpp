@@ -2,7 +2,7 @@
 // Label Placement).
 //
 // The item labels of the scene go through the label placement
-// (spec_runtime/label_layout.h) inside the view's clip rectangle, nearest
+// (blueprint_runtime/label_layout.h) inside the view's clip rectangle, nearest
 // first, so that no two overlap: each tries eight places around its anchor,
 // then eight farther ones with a leader line. A label with no free place
 // shows a dot at its anchor, and a hover over the dot shows its text. The

@@ -26,7 +26,7 @@ inline void add_frustum_piece(std::vector<std::uint8_t>* frames, Plan* plan, std
     namespace ex = caliper_test_pieces;
     using caliper_net::Json;
     std::string why;
-    caliper_builder::spec::Piece piece;
+    caliper_builder::blueprint::Piece piece;
     caliper_net::wire::Program m;
     Json values = Json::object();
     values.set("width", 3.0);

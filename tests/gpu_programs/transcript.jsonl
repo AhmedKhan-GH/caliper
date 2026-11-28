@@ -1,5 +1,5 @@
 {"step": "hash_before", "hash": "before"}
-{"step": "spec", "tool": "spec_new", "arguments": {"id": "gpu_programs", "title": "GPU Programs Check"}}
+{"step": "blueprint", "tool": "blueprint_new", "arguments": {"id": "gpu_programs", "title": "GPU Programs Check"}}
 {"step": "start", "tool": "run_start", "arguments": {"script": "train.py", "args": ["--log-every", "5", "--probe-every", "50", "--pace", "0.005"]}, "expect_run": {"id": "train-1"}}
 {"step": "running", "wait_attached": {"run": "train-1"}}
 {"step": "grows", "steps_grow": {"run": "train-1"}}

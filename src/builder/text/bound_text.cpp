@@ -6,7 +6,7 @@
 // no expressions, no attribute or index access, no nested fields and no
 // width or alignment, so that a format cannot run code or grow without bound.
 //
-// The parser refuses everything outside the grammar with spec.bad_format and
+// The parser refuses everything outside the grammar with blueprint.bad_format and
 // a message that names the character position. The formatter never fails:
 // a null value gives a dash, a value that the format does not fit gives "?",
 // and an array of more than one element gives its shape. A value may also be
@@ -41,7 +41,7 @@ std::size_t code_points(std::string_view s) {
     return n;
 }
 
-Error bad(const std::string& message) { return Error("spec.bad_format", message); }
+Error bad(const std::string& message) { return Error("blueprint.bad_format", message); }
 
 std::string at(std::size_t pos) { return " at character " + std::to_string(pos + 1); }
 

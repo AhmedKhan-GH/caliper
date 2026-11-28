@@ -75,32 +75,32 @@ json read_element(const std::uint8_t* element, std::uint32_t stride, const std::
 
 // The inline piece that a program pins, or null when the piece lives in the
 // library or the workspace.
-const spec::Piece* inline_piece(const spec::Spec& s, const spec::PieceRef& ref) {
-    if (ref.from != spec::PieceFrom::inline_piece) return nullptr;
-    for (const spec::Piece& p : s.pieces)
+const blueprint::Piece* inline_piece(const blueprint::Blueprint& s, const blueprint::PieceRef& ref) {
+    if (ref.from != blueprint::PieceFrom::inline_piece) return nullptr;
+    for (const blueprint::Piece& p : s.pieces)
         if (p.name == ref.name && p.version == ref.version) return &p;
     return nullptr;
 }
 
 }  // namespace
 
-CommandOutput resource_command(const CommandContext& context, const spec::Spec& spec, const StepHistory& history) {
+CommandOutput resource_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const StepHistory& history) {
     const json& args = context.invocation.args;
     const std::string id = args.value("id", std::string());
     const std::string resource = args.value("resource", std::string());
-    const spec::Program* program = nullptr;
-    for (const spec::Program& p : spec.programs)
+    const blueprint::Program* program = nullptr;
+    for (const blueprint::Program& p : blueprint.programs)
         if (p.id == id) program = &p;
     if (!program)
-        return CommandOutput::fail(Error(programs::kProgramNotFound, "The open spec has no program " + id + ".", "args.id"));
+        return CommandOutput::fail(Error(programs::kProgramNotFound, "The open blueprint has no program " + id + ".", "args.id"));
     if (!program->piece)
         return CommandOutput::fail(Error(programs::kProgramUnknownResource,
                                          "The program " + id +
                                              " is not an instance of a piece, thus it publishes no resource.",
                                          "args.id"));
-    if (const spec::Piece* piece = inline_piece(spec, *program->piece)) {
+    if (const blueprint::Piece* piece = inline_piece(blueprint, *program->piece)) {
         const bool published = std::any_of(piece->resources.begin(), piece->resources.end(),
-                                           [&](const spec::Resource& r) { return r.id == resource && r.publish; });
+                                           [&](const blueprint::Resource& r) { return r.id == resource && r.publish; });
         if (!published)
             return CommandOutput::fail(Error(programs::kProgramUnknownResource,
                                              "The piece " + piece->name + " of the program " + id +

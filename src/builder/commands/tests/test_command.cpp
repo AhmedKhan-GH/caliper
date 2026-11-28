@@ -15,7 +15,7 @@ using nlohmann::json;
 namespace cb = caliper_builder;
 
 TEST_CASE("command names are group.verb, and tool names map both ways") {
-    for (const char* good : {"panel.create", "spec.set_text", "history.undo", "app2.x9", "a.b"})
+    for (const char* good : {"panel.create", "blueprint.set_text", "history.undo", "app2.x9", "a.b"})
         CHECK(cb::check_command_name(good).ok());
     for (const char* bad : {"", "panel", "panel.", ".create", "Panel.create", "panel.Create", "pa_nel.create",
                             "panel.create.now", "panel.9x", "9p.x", "panel.cre-ate", "panel create"})
@@ -24,8 +24,8 @@ TEST_CASE("command names are group.verb, and tool names map both ways") {
     CHECK(cb::check_command_name("a." + std::string(63, 'b')).code == "command.invalid_invocation");
 
     CHECK(cb::command_tool_name("panel.create") == "panel_create");
-    CHECK(cb::command_tool_name("spec.set_text") == "spec_set_text");
-    CHECK(cb::command_name_from_tool("spec_set_text") == "spec.set_text");
+    CHECK(cb::command_tool_name("blueprint.set_text") == "blueprint_set_text");
+    CHECK(cb::command_name_from_tool("blueprint_set_text") == "blueprint.set_text");
     CHECK(cb::command_name_from_tool("panel_create") == "panel.create");
     CHECK(cb::command_tool_name("bad name").empty());
     CHECK(cb::command_name_from_tool("nounderscore").empty());

@@ -5,9 +5,9 @@
 //
 //   caliper://docs/<path>      a Markdown page (.md) under the --docs folder
 //   caliper://sdk/<path>       a header (.h, .hpp) under the --sdk folder
-//   caliper://schema/caliper-spec-v2.schema.json
-//                              the JSON Schema of a spec's canonical JSON,
-//                              format version 2, compiled into caliper-mcp
+//   caliper://schema/caliper-blueprint-v3.schema.json
+//                              the JSON Schema of a blueprint's canonical JSON,
+//                              format version 3, compiled into caliper-mcp
 //   caliper://commands/command_table.json
 //                              the command table the tools come from; the
 //                              server adds it, since it depends on the app
@@ -45,7 +45,7 @@ namespace caliper_builder::mcp {
 
 constexpr const char* kDocsUriPrefix = "caliper://docs/";
 constexpr const char* kSdkUriPrefix = "caliper://sdk/";
-constexpr const char* kSpecSchemaUri = "caliper://schema/caliper-spec-v2.schema.json";
+constexpr const char* kBlueprintSchemaUri = "caliper://schema/caliper-blueprint-v3.schema.json";
 constexpr const char* kCommandTableUri = "caliper://commands/command_table.json";
 constexpr const char* kLibraryUriPrefix = "caliper://library/";
 
@@ -70,7 +70,7 @@ struct ResourceContent {
 struct ResourceOptions {
     std::string docs_dir;           // empty: no docs resources
     std::string sdk_dir;            // empty: no SDK resources
-    std::string spec_schema_text;   // empty: no schema resource
+    std::string blueprint_schema_text;   // empty: no schema resource
     bool library = false;           // serve the built-in library of pieces; caliper-mcp's server does
     std::size_t max_files = 5000;   // per folder
     int max_depth = 16;

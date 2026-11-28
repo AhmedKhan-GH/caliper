@@ -236,7 +236,7 @@ TEST_CASE("side chat layout: a longer input grows the row up to its maximum, and
     CHECK(three.send.bottom() <= three.input_row.bottom());
 
     in.input_lines = 1;
-    in.chips = {"context", "spec curves", "source 1", "render", "conversation", "preview diff", "ids"};
+    in.chips = {"context", "blueprint curves", "source 1", "render", "conversation", "preview diff", "ids"};
     const ChatPaneLayout chips = layout_chat_pane(in, m, fake_measure());
     CHECK_FALSE(chips.chips.empty());
     CHECK(chips.chips.bottom() <= chips.input_row.y);

@@ -24,7 +24,7 @@ struct LabelRect {
 };
 
 // One label to place: its anchor, its size, its priority (lower first:
-// picks and state, then annotations in spec order, then item labels nearest
+// picks and state, then annotations in blueprint order, then item labels nearest
 // first) and whether it is pinned at its anchor.
 struct LabelBox {
     float anchor_x = 0, anchor_y = 0;

@@ -14,7 +14,7 @@
 
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/tensor.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 namespace caliper_builder {
 
@@ -36,26 +36,26 @@ using GeometryArrays = std::map<std::string, TensorData>;
 
 // references.cpp: `step` with each reference replaced by the literal it
 // reads now. resolve.waiting when a reference has no value and no default.
-Error substitute_references(const spec::Transform& step, const ChainContext& ctx, spec::Transform* out);
+Error substitute_references(const blueprint::Transform& step, const ChainContext& ctx, blueprint::Transform* out);
 
 // references.cpp: the values that the references of the chain's steps read
 // now, as text for the chain's cache key; empty when the chain reads none.
-std::string references_key(const std::vector<const spec::Source*>& chain, const ChainContext& ctx);
+std::string references_key(const std::vector<const blueprint::Source*>& chain, const ChainContext& ctx);
 
 // steps_window.cpp: the step `window` of `source`, which stacks the kept
 // steps of the source that `from` names into a tensor (W, ...) and gives the
 // step of each row in `steps` (W).
-Error apply_window(const spec::Transform& step, const spec::Source& source, const ChainContext& ctx,
+Error apply_window(const blueprint::Transform& step, const blueprint::Source& source, const ChainContext& ctx,
                    TensorData* out, TensorData* steps);
 
 // operator_steps.cpp: an operator step in the app, through its CPU
 // reference (operators.h).
-Error apply_operator(const spec::Transform& step, const TensorData& input, const TensorData* row_steps,
+Error apply_operator(const blueprint::Transform& step, const TensorData& input, const TensorData* row_steps,
                      GeometryArrays* out);
 
 // operator_steps.cpp: whether step `index` of `source` runs in the script:
 // the first step of a source whose root is a live tensor, when it is an
 // operator.
-bool operator_runs_in_script(const spec::Spec& spec, const spec::Source& source, std::size_t index);
+bool operator_runs_in_script(const blueprint::Blueprint& blueprint, const blueprint::Source& source, std::size_t index);
 
 }  // namespace caliper_builder

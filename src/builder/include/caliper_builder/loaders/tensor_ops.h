@@ -3,7 +3,7 @@
 // normalise) and the statistics that catalog.sample gives for a tensor.
 //
 // A transform is a record of the contracts' fixed vocabulary, the same in a
-// loader and in a spec. Its JSON form is {"op": "slice", "axis": 1, "start": 0,
+// loader and in a blueprint. Its JSON form is {"op": "slice", "axis": 1, "start": 0,
 // "stop": 4}, {"op": "reduce", "axis": [2, 3], "fn": "mean", "keepdims": false}
 // or {"op": "normalise", "mode": "softmax", "axis": -1}. The rules, which a GPU
 // version must match, are in design/loaders.md ("Tensor outputs and

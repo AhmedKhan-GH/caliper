@@ -12,7 +12,7 @@
 //
 // The modes:
 //   - Ask: the session's policy as it was, with a card for what asks.
-//   - Accept edits: an edit of the open spec (CommandEffect::edit) that would
+//   - Accept edits: an edit of the open blueprint (CommandEffect::edit) that would
 //     ask runs at once; it is still journaled, with "allowed_by", and undone
 //     like any step. Everything else that asks still asks.
 //   - Read only: reads and proposals run (a dry run, an edit into a stacked
@@ -36,7 +36,7 @@
 // viewer's change and history.undo or history.redo from an agent; a data-loss
 // card always asks, Allow all included: an approval bound to the content it
 // would lose (an overwrite of a saved instrument, the replacement of an open
-// spec with unsaved changes), since the card shows what is lost. A command
+// blueprint with unsaved changes), since the card shows what is lost. A command
 // that deletes or overwrites saved work keeps its card under Allow all by
 // binding its approval to that content in the session, as instrument.save does. A rule
 // never covers running Python code (a Python loader, a managed run's start or

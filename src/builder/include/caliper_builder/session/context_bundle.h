@@ -20,7 +20,7 @@
 //   preview.
 //
 // The parts:
-// - the spec fragment: the target panel and the sources it binds, through
+// - the blueprint fragment: the target panel and the sources it binds, through
 //   their `from` chains (at most 64 hops), as canonical TOML, the layout with
 //   the panel marked, and the ids, primitives and titles of the other panels
 //   (at most 64); 16 KiB;
@@ -31,7 +31,7 @@
 //   reads images and the session has a host that renders; at most 1 MiB;
 // - the selection, when the caller gives one; 1,000 rows and 32 KiB;
 // - for a dropped file, the loader (loader.describe) and the entry and sample
-//   of each of its outputs, in place of the spec fragment and the render;
+//   of each of its outputs, in place of the blueprint fragment and the render;
 // - for a property, its path, its current value and its part of the edit
 //   command's arguments schema, beside the panel's or the source's fragment.
 //
@@ -40,15 +40,15 @@
 // together (an image counted as width * height / 750 tokens) take at most a
 // quarter of it, at four characters a token. When it does not fit, the parts
 // are cut in this order: the sample rows (to 5, then none), the list of the
-// other panels, the render, the sources of the spec fragment, the catalog
+// other panels, the render, the sources of the blueprint fragment, the catalog
 // entries, and last the selection's rows. The target itself is never cut.
 // Each cut is named in `cuts` and in the first block.
 //
 // The reads run through Session::invoke() from `origin` (the app's, `ui`), so
 // call it on the thread that drains the session's queue: panel.render runs
-// the host. With `preview`, the spec is read from that stacked preview, as the
+// the host. With `preview`, the blueprint is read from that stacked preview, as the
 // model will see it. Nothing here throws; an unknown target or an unusable
-// argument is an Error (bundle.bad_target, spec.no_open_spec,
+// argument is an Error (bundle.bad_target, blueprint.no_open_blueprint,
 // panel.not_found, source.not_found, loader.not_found).
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/error.h>
@@ -87,7 +87,7 @@ struct WidgetSelection {
 };
 
 struct ContextBundleOptions {
-    std::string preview;                    // read the spec of this stacked preview; empty: the open spec
+    std::string preview;                    // read the blueprint of this stacked preview; empty: the open blueprint
     std::size_t max_text_bytes = 64 * 1024;
     std::uint64_t context_tokens = 0;       // the model's context length; 0: unknown, only max_text_bytes holds
     bool vision = true;                     // the model reads images; false leaves the render out

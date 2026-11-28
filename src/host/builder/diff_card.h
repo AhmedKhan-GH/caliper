@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// diff_card.h: the compact diff of a change to a spec and its drawing in the
+// diff_card.h: the compact diff of a change to a blueprint and its drawing in the
 // house style, shared by the widget agent's inline surface (widget_surface.h,
 // design/widget-agent.md, The inline prompt and the preview) and the approval
 // cards (approval_cards.h, design/acp-integration.md, Approvals and diffs for
@@ -17,7 +17,7 @@
 // Built only with CALIPER_WITH_BUILDER. The drawing runs on the frame thread
 // inside an ImGui frame; widget_compact_diff() needs no window.
 // ============================================================================
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -30,9 +30,9 @@
 
 namespace caliper_host {
 
-struct SpecLook;   // spec_runtime/spec_runtime.h
+struct BlueprintLook;   // blueprint_runtime/blueprint_runtime.h
 
-// One changed key between two versions of a spec: a key of the target panel
+// One changed key between two versions of a blueprint: a key of the target panel
 // relative to it (options without their "options." prefix: y_log, title,
 // bind.y), or of another item ("panel rows", "source metrics.catalog",
 // "layout").
@@ -44,12 +44,12 @@ struct WidgetDiffLine {
     std::string after;    // the new value, compact; empty when removed
 };
 
-// The changed keys of `panel` and of the rest of the spec, the panel's first.
+// The changed keys of `panel` and of the rest of the blueprint, the panel's first.
 // Values are compact JSON, cut at `max_value` characters. With `panel` empty
-// or in neither spec, each changed key carries its item's name
+// or in neither blueprint, each changed key carries its item's name
 // ("panel curves.options.y_log").
-std::vector<WidgetDiffLine> widget_compact_diff(const caliper_builder::spec::Spec& before,
-                                                const caliper_builder::spec::Spec& after, const std::string& panel,
+std::vector<WidgetDiffLine> widget_compact_diff(const caliper_builder::blueprint::Blueprint& before,
+                                                const caliper_builder::blueprint::Blueprint& after, const std::string& panel,
                                                 size_t max_value = 40);
 
 // The keys of one new item, such as the panel of panel.create, as added
@@ -67,12 +67,12 @@ void card_draw_text(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 
 
 // The compact diff in `area`: the first `shown` lines, each area.height /
 // (shown + folded) tall, then "+N" for the rest when `folded`.
-void draw_compact_diff(ImDrawList* dl, const SpecLook& look, const ImRect& area,
+void draw_compact_diff(ImDrawList* dl, const BlueprintLook& look, const ImRect& area,
                        const std::vector<WidgetDiffLine>& lines, int shown, bool folded);
 
 // The unified diff `diff`, one line of `line_height` each, at the cursor of
 // the current window, which is a child that scrolls past what fits; each
 // line advances the cursor.
-void draw_unified_diff(const SpecLook& look, const std::string& diff, float line_height);
+void draw_unified_diff(const BlueprintLook& look, const std::string& diff, float line_height);
 
 }  // namespace caliper_host

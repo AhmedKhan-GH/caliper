@@ -57,7 +57,7 @@ struct ServerOptions {
     std::size_t max_subscriptions = 16;
     int shutdown_grace_ms = 2000;   // how long shutdown() lets running calls finish
     std::vector<CommandDescriptor> builtin_table;   // empty: command_table()
-    std::string spec_schema_text;   // empty: the schema compiled in, when there is one
+    std::string blueprint_schema_text;   // empty: the schema compiled in, when there is one
 };
 
 // The version of caliper-mcp that serverInfo names.

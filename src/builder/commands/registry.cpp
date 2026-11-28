@@ -128,7 +128,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
         "history.undo",
         "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, "
         "several commands sent with the same group, or a run of commands merged by a merge key, such as a slider "
-        "drag. Undo restores the open spec and the saved loader recipes; it does not undo saving an instrument or "
+        "drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or "
         "running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API "
         "may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the "
         "steps first.",
@@ -395,7 +395,7 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
         err.code = "command.invalid_args";
         return CommandResult::failure(inv.id, err);
     }
-    // The browser's spec page reads. Every command whose effect is not
+    // The browser's blueprint page reads. Every command whose effect is not
     // `read` is refused to it before any policy sees it, so it is never
     // journaled: one that changes the workspace, one that changes the app's
     // state without a workspace change (the effect change, such as state.set,
@@ -465,7 +465,7 @@ CommandResult CommandRegistry::park(const CommandInvocation& inv, const Entry& e
         : inv.name == "instrument.save"
             ? " overwrites a saved instrument, and the person reviews the content it writes in Caliper first. It runs "
               "once they approve it."
-            : " changes the open spec, and the person reviews such changes in Caliper before they apply. It runs "
+            : " changes the open blueprint, and the person reviews such changes in Caliper before they apply. It runs "
               "once they approve it.";
     CommandResult r = CommandResult::failure(inv.id, Error("command.needs_approval", inv.name + why, ""));
     r.approval = parked.approval;

@@ -26,7 +26,7 @@ namespace caliper_builder::programs {
 
 namespace {
 
-namespace lim = spec::program_limits;
+namespace lim = blueprint::program_limits;
 
 Verdict fail(const char* code, std::string message, std::string where = {}, std::uint32_t line = 0,
              std::uint32_t column = 0) {
@@ -41,7 +41,7 @@ Verdict fail(const char* code, std::string message, std::string where = {}, std:
 
 // ---- names
 
-// A spec id: a lower-case letter, then at most 63 lower-case letters, digits, _ or -.
+// A blueprint id: a lower-case letter, then at most 63 lower-case letters, digits, _ or -.
 bool valid_id(std::string_view s) {
     if (s.empty() || s.size() > 64 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
     for (char c : s)
@@ -49,9 +49,9 @@ bool valid_id(std::string_view s) {
     return true;
 }
 
-// A program's id: a spec id, or the id "operator.<source>.<step>" that the
+// A program's id: a blueprint id, or the id "operator.<source>.<step>" that the
 // app gives the program of an operator (design/instrument-interface.md,
-// Operator Programs), which no spec id can match because it holds dots.
+// Operator Programs), which no blueprint id can match because it holds dots.
 bool valid_program_id(std::string_view s) {
     if (valid_id(s)) return true;
     const std::string_view prefix = "operator.";
@@ -96,7 +96,7 @@ bool valid_entity_path(std::string_view s) {
 // The source of an input: "live:" and a name of 1 to 63 bytes without a
 // control character.
 bool valid_live_source(std::string_view s) {
-    const std::string_view prefix = spec::kLiveInputPrefix;
+    const std::string_view prefix = blueprint::kLiveInputPrefix;
     if (s.substr(0, prefix.size()) != prefix) return false;
     const std::string_view name = s.substr(prefix.size());
     if (name.empty() || name.size() > 63) return false;
@@ -219,7 +219,7 @@ bool is_read_write_storage(const ReflectedBinding& b) {
 
 // The compute entry point a program runs: the named one, or the one compute
 // entry point. Null with a verdict when there is none.
-const ReflectedEntry* program_entry(const spec::Program& p, const Reflection& r, Verdict* why) {
+const ReflectedEntry* program_entry(const blueprint::Program& p, const Reflection& r, Verdict* why) {
     std::vector<const ReflectedEntry*> compute;
     for (const ReflectedEntry& e : r.entries)
         if (e.stage == EntryStage::compute) compute.push_back(&e);
@@ -341,7 +341,7 @@ bool compiler_available() {
 
 // ---- 1. declarations
 
-Verdict check_declaration(const spec::Program& p) {
+Verdict check_declaration(const blueprint::Program& p) {
     if (!valid_program_id(p.id))
         return fail(kProgramOverLimits,
                     quote_text(p.id) + " is not a program id; an id is a lower-case letter followed by at most 63 "
@@ -362,19 +362,19 @@ Verdict check_declaration(const spec::Program& p) {
                     "inputs");
 
     // The names the output and the frame uniform take.
-    const spec::ProgramOutput& o = p.output;
-    std::set<std::string> fixed = {spec::kFrameVar, spec::kParamsVar};
-    if (o.kind == spec::OutputKind::geometry) {
-        fixed.insert(spec::kCountVar);
-        for (spec::GeometryArray a : o.arrays) fixed.insert(spec::geometry_array_name(a));
-    } else if (o.kind == spec::OutputKind::tensor) {
+    const blueprint::ProgramOutput& o = p.output;
+    std::set<std::string> fixed = {blueprint::kFrameVar, blueprint::kParamsVar};
+    if (o.kind == blueprint::OutputKind::geometry) {
+        fixed.insert(blueprint::kCountVar);
+        for (blueprint::GeometryArray a : o.arrays) fixed.insert(blueprint::geometry_array_name(a));
+    } else if (o.kind == blueprint::OutputKind::tensor) {
         fixed.insert(kTensorVar);
     } else {
-        fixed.insert(spec::kPixelsVar);
+        fixed.insert(blueprint::kPixelsVar);
     }
     std::set<std::string> vars;
     for (std::size_t i = 0; i < p.inputs.size(); ++i) {
-        const spec::ProgramInput& in = p.inputs[i];
+        const blueprint::ProgramInput& in = p.inputs[i];
         const std::string where = "inputs[" + std::to_string(i) + "]";
         if (!valid_identifier(in.var))
             return fail(kProgramOverLimits, quote_text(in.var) + " is not a WGSL name of at most 63 bytes.", where + ".var");
@@ -392,20 +392,20 @@ Verdict check_declaration(const spec::Program& p) {
             return fail(kProgramOverLimits, "Two inputs bind the var " + quote_text(in.var) + ".", where + ".var");
     }
 
-    if (p.params.size() > spec::kParams)
+    if (p.params.size() > blueprint::kParams)
         return fail(kProgramOverLimits,
                     "The program has " + std::to_string(p.params.size()) + " params; the limit is " +
-                        std::to_string(spec::kParams) + ".",
+                        std::to_string(blueprint::kParams) + ".",
                     "params");
     for (const auto& [name, value] : p.params) {
         if (!valid_identifier(name) || name.substr(0, 2) == "__")
             return fail(kProgramOverLimits, quote_text(name) + " is not a WGSL field name of at most 63 bytes.",
                         "params." + name);
-        if (!spec::is_reference(value) && !std::isfinite(std::get<double>(value)))
+        if (!blueprint::is_reference(value) && !std::isfinite(std::get<double>(value)))
             return fail(kProgramOverLimits, "The param " + name + " is not a finite number.", "params." + name);
     }
 
-    if (o.kind == spec::OutputKind::tensor) {
+    if (o.kind == blueprint::OutputKind::tensor) {
         if (o.shape.empty() || o.shape.size() > 4)
             return fail(kProgramOverLimits,
                         "A tensor output has 1 to 4 axes, not " + std::to_string(o.shape.size()) + ".", "output.shape");
@@ -418,12 +418,12 @@ Verdict check_declaration(const spec::Program& p) {
                             ".",
                         "output.shape");
         if (!o.panel.empty() || o.entity || o.max_count != 0 || !o.arrays.empty() || o.width != 0 || o.height != 0 ||
-            !(o.style == spec::GeometryStyle{}))
+            !(o.style == blueprint::GeometryStyle{}))
             return fail(kProgramOutputMismatch,
                         "A tensor output takes its shape only; panel, entity, part, max_count, arrays, style, width "
                         "and height are for geometry and pixels.",
                         "output");
-    } else if (o.kind == spec::OutputKind::geometry) {
+    } else if (o.kind == blueprint::OutputKind::geometry) {
         if (!valid_id(o.panel))
             return fail(kProgramBadTarget,
                         o.panel.empty() ? std::string("A geometry output needs the panel of a scene to draw in.")
@@ -442,15 +442,15 @@ Verdict check_declaration(const spec::Program& p) {
         if (o.width != 0 || o.height != 0)
             return fail(kProgramOutputMismatch, "A geometry output takes no width or height; they are for pixels.",
                         "output.width");
-        std::set<spec::GeometryArray> seen;
-        for (spec::GeometryArray a : o.arrays)
+        std::set<blueprint::GeometryArray> seen;
+        for (blueprint::GeometryArray a : o.arrays)
             if (!seen.insert(a).second)
                 return fail(kProgramOutputMismatch,
-                            "The output names the array " + std::string(spec::geometry_array_name(a)) + " twice.",
+                            "The output names the array " + std::string(blueprint::geometry_array_name(a)) + " twice.",
                             "output.arrays");
-        if (!seen.count(spec::GeometryArray::positions))
+        if (!seen.count(blueprint::GeometryArray::positions))
             return fail(kProgramOutputMismatch, "A geometry output needs the array positions.", "output.arrays");
-        if (seen.count(spec::GeometryArray::radii) && o.part != spec::GeometryPart::points)
+        if (seen.count(blueprint::GeometryArray::radii) && o.part != blueprint::GeometryPart::points)
             return fail(kProgramOutputMismatch, "The array radii is for points only; lines take no radii.",
                         "output.arrays");
         if (o.style.vmin && o.style.vmax && !(*o.style.vmin < *o.style.vmax))
@@ -462,14 +462,14 @@ Verdict check_declaration(const spec::Program& p) {
                             std::to_string(o.width) + " by " + std::to_string(o.height) + ".",
                         o.width < 1 || o.width > lim::kPixelsSide ? "output.width" : "output.height");
         if (!o.panel.empty() || o.entity || o.max_count != 0 || !o.arrays.empty() || !o.shape.empty() ||
-            !(o.style == spec::GeometryStyle{}))
+            !(o.style == blueprint::GeometryStyle{}))
             return fail(kProgramOutputMismatch,
                         "A pixels output takes width, height and format only; panel, entity, part, max_count, arrays "
                         "and style are for geometry.",
                         "output");
     }
 
-    const spec::ProgramLimits& l = p.limits;
+    const blueprint::ProgramLimits& l = p.limits;
     if (l.time_ms && !(std::isfinite(*l.time_ms) && *l.time_ms >= 0.01 && *l.time_ms <= lim::kTimeMsMax))
         return fail(kProgramOverLimits, "limits.time_ms must be from 0.01 to 50 milliseconds.", "limits.time_ms");
     if (l.memory_mb && (*l.memory_mb < 1 || *l.memory_mb > lim::kMemoryMbMax))
@@ -492,13 +492,13 @@ Verdict check_declaration(const spec::Program& p) {
 
 // ---- 2. provenance
 
-Verdict check_provenance(const spec::Provenance& provenance, std::string_view target, std::string_view sha256) {
+Verdict check_provenance(const blueprint::Provenance& provenance, std::string_view target, std::string_view sha256) {
     if (!provenance.foreign) return {};
-    for (const spec::ReviewedSource& r : provenance.reviewed)
+    for (const blueprint::ReviewedSource& r : provenance.reviewed)
         if (r.target == target && r.sha256 == sha256) return {};
     std::string origin = provenance.from ? " from " + *provenance.from : std::string();
     return fail(kProgramNeedsReview,
-                "This spec came" + origin + " from outside the workspace, and nobody reviewed this source of " +
+                "This blueprint came" + origin + " from outside the workspace, and nobody reviewed this source of " +
                     std::string(target) + " yet; it runs after a person reviews it.",
                 std::string(target));
 }
@@ -603,7 +603,7 @@ Compiled compile_and_reflect_entry(std::string_view wgsl, std::string_view entry
 
 // ---- 5. and 6. bindings
 
-Verdict check_program(const spec::Program& p, const Reflection& r) {
+Verdict check_program(const blueprint::Program& p, const Reflection& r) {
     const std::vector<Token> toks = tokens(p.wgsl);
     Verdict why;
     const ReflectedEntry* entry = program_entry(p, r, &why);
@@ -650,14 +650,14 @@ Verdict check_program(const spec::Program& p, const Reflection& r) {
     }
 
     if (Verdict v = check_params(p); !v.ok()) return v;
-    const spec::ProgramOutput& o = p.output;
-    const bool geometry = o.kind == spec::OutputKind::geometry;
-    const bool tensor = o.kind == spec::OutputKind::tensor;
+    const blueprint::ProgramOutput& o = p.output;
+    const bool geometry = o.kind == blueprint::OutputKind::geometry;
+    const bool tensor = o.kind == blueprint::OutputKind::tensor;
     std::set<std::string> bound;
     for (const ReflectedBinding& b : r.bindings) {
         bound.insert(b.name);
         const auto input = std::find_if(p.inputs.begin(), p.inputs.end(),
-                                         [&](const spec::ProgramInput& in) { return in.var == b.name; });
+                                         [&](const blueprint::ProgramInput& in) { return in.var == b.name; });
         if (input != p.inputs.end()) {
             if (b.kind != BindingKind::storage_buffer || b.write || !b.read)
                 return at_declaration(fail(kProgramWritesInput,
@@ -668,7 +668,7 @@ Verdict check_program(const spec::Program& p, const Reflection& r) {
                                       toks, b.name);
             continue;
         }
-        if (b.name == spec::kFrameVar) {
+        if (b.name == blueprint::kFrameVar) {
             if (b.kind != BindingKind::uniform_buffer || b.size != lim::kFrameUniformBytes)
                 return at_declaration(fail(kProgramOutputMismatch,
                                            "caliper must be var<uniform> of the 32-byte struct CaliperFrame, not " +
@@ -677,14 +677,14 @@ Verdict check_program(const spec::Program& p, const Reflection& r) {
                                       toks, b.name);
             continue;
         }
-        if (geometry && b.name == spec::kCountVar) {
+        if (geometry && b.name == blueprint::kCountVar) {
             if (!is_read_write_storage(b) || b.size != 4)
                 return at_declaration(fail(kProgramOutputMismatch,
                                            "count must be var<storage, read_write> count: atomic<u32>.", b.name),
                                       toks, b.name);
             continue;
         }
-        if (b.name == spec::kParamsVar && !p.params.empty()) {
+        if (b.name == blueprint::kParamsVar && !p.params.empty()) {
             if (b.kind != BindingKind::uniform_buffer)
                 return at_declaration(fail(kProgramParamsMismatch,
                                            "params must be var<uniform> params: Params, not " + binding_kind_text(b) +
@@ -700,7 +700,7 @@ Verdict check_program(const spec::Program& p, const Reflection& r) {
                                       toks, b.name);
             continue;
         }
-        if (!geometry && !tensor && b.name == spec::kPixelsVar) {
+        if (!geometry && !tensor && b.name == blueprint::kPixelsVar) {
             if (!is_read_write_storage(b))
                 return at_declaration(fail(kProgramOutputMismatch,
                                            "pixels must be var<storage, read_write> pixels: array<u32>.", b.name),
@@ -708,13 +708,13 @@ Verdict check_program(const spec::Program& p, const Reflection& r) {
             continue;
         }
         if (geometry) {
-            const auto a = spec::geometry_array_from_name(b.name);
+            const auto a = blueprint::geometry_array_from_name(b.name);
             if (a && std::find(o.arrays.begin(), o.arrays.end(), *a) != o.arrays.end()) {
                 if (!is_read_write_storage(b))
                     return at_declaration(fail(kProgramOutputMismatch,
                                                "The output array " + b.name + " must be var<storage, read_write> " +
                                                    b.name + ": array<" +
-                                                   (*a == spec::GeometryArray::colors ? "u32" : "f32") + ">.",
+                                                   (*a == blueprint::GeometryArray::colors ? "u32" : "f32") + ">.",
                                                b.name),
                                           toks, b.name);
                 continue;
@@ -729,29 +729,29 @@ Verdict check_program(const spec::Program& p, const Reflection& r) {
     }
     // The necessary outputs, and every declared array, are bound.
     if (geometry) {
-        if (!bound.count(spec::kCountVar))
+        if (!bound.count(blueprint::kCountVar))
             return fail(kProgramOutputMismatch,
                         "A geometry program must add its items to count, a var<storage, read_write> atomic<u32>, and "
                         "the entry point does not use it.",
-                        spec::kCountVar);
-        for (spec::GeometryArray a : o.arrays)
-            if (!bound.count(spec::geometry_array_name(a)))
+                        blueprint::kCountVar);
+        for (blueprint::GeometryArray a : o.arrays)
+            if (!bound.count(blueprint::geometry_array_name(a)))
                 return fail(kProgramOutputMismatch,
-                            "The output array " + std::string(spec::geometry_array_name(a)) +
+                            "The output array " + std::string(blueprint::geometry_array_name(a)) +
                                 " is declared, and the entry point does not write it; use it or remove it from "
                                 "arrays.",
-                            spec::geometry_array_name(a));
+                            blueprint::geometry_array_name(a));
     } else if (tensor) {
         if (!bound.count(kTensorVar))
             return fail(kProgramOutputMismatch,
                         "A tensor program must write out, a var<storage, read_write> array<f32>, and the entry point "
                         "does not use it.",
                         kTensorVar);
-    } else if (!bound.count(spec::kPixelsVar)) {
+    } else if (!bound.count(blueprint::kPixelsVar)) {
         return fail(kProgramOutputMismatch,
                     "A pixels program must write pixels, a var<storage, read_write> array<u32>, and the entry point "
                     "does not use it.",
-                    spec::kPixelsVar);
+                    blueprint::kPixelsVar);
     }
     return {};
 }
@@ -764,18 +764,18 @@ std::string sha256_hex(std::string_view text) {
     return h.hex();
 }
 
-std::array<std::uint32_t, 3> dispatch_size(const spec::Program& p, const Reflection& r) {
+std::array<std::uint32_t, 3> dispatch_size(const blueprint::Program& p, const Reflection& r) {
     if (p.workgroups) return *p.workgroups;
     const ReflectedEntry* e = program_entry(p, r, nullptr);
     if (!e) return {0, 0, 0};
     const auto& ws = e->workgroup_size;
-    if (p.output.kind == spec::OutputKind::geometry) return {ceil_div(p.output.max_count, ws[0]), 1, 1};
-    if (p.output.kind == spec::OutputKind::tensor) return {ceil_div(tensor_elements(p.output), ws[0]), 1, 1};
+    if (p.output.kind == blueprint::OutputKind::geometry) return {ceil_div(p.output.max_count, ws[0]), 1, 1};
+    if (p.output.kind == blueprint::OutputKind::tensor) return {ceil_div(tensor_elements(p.output), ws[0]), 1, 1};
     return {ceil_div(p.output.width, ws[0]), ceil_div(p.output.height, ws[1]), 1};
 }
 
-std::uint64_t tensor_elements(const spec::ProgramOutput& o) {
-    if (o.kind != spec::OutputKind::tensor || o.shape.empty()) return 0;
+std::uint64_t tensor_elements(const blueprint::ProgramOutput& o) {
+    if (o.kind != blueprint::OutputKind::tensor || o.shape.empty()) return 0;
     std::uint64_t n = 1;
     for (std::int64_t d : o.shape) {
         if (d < 1) return 0;
@@ -826,7 +826,7 @@ bool params_fields(std::string_view wgsl, std::vector<ParamField>* fields, Verdi
     return false;
 }
 
-Verdict check_params(const spec::Program& p) {
+Verdict check_params(const blueprint::Program& p) {
     std::vector<ParamField> fields;
     Verdict why;
     const bool has = params_fields(p.wgsl, &fields, &why);
@@ -834,7 +834,7 @@ Verdict check_params(const spec::Program& p) {
     const std::vector<Token> toks = tokens(p.wgsl);
     if (!has) {
         if (p.params.empty()) {
-            if (auto t = var_declaration(toks, spec::kParamsVar))
+            if (auto t = var_declaration(toks, blueprint::kParamsVar))
                 return fail(kProgramParamsMismatch,
                             "The source declares params, and the program has no params; declare them or remove the "
                             "variable.",
@@ -916,12 +916,12 @@ std::vector<std::uint8_t> pack_params(const std::vector<ParamField>& fields,
     return out;
 }
 
-std::uint64_t output_bytes(const spec::Program& p) {
-    const spec::ProgramOutput& o = p.output;
-    if (o.kind == spec::OutputKind::tensor) return tensor_elements(o) * 4;
-    if (o.kind == spec::OutputKind::pixels) return std::uint64_t(o.width) * o.height * 4;
+std::uint64_t output_bytes(const blueprint::Program& p) {
+    const blueprint::ProgramOutput& o = p.output;
+    if (o.kind == blueprint::OutputKind::tensor) return tensor_elements(o) * 4;
+    if (o.kind == blueprint::OutputKind::pixels) return std::uint64_t(o.width) * o.height * 4;
     std::uint64_t bytes = 4;   // count
-    for (spec::GeometryArray a : o.arrays) bytes += std::uint64_t(o.max_count) * spec::geometry_array_words(a) * 4;
+    for (blueprint::GeometryArray a : o.arrays) bytes += std::uint64_t(o.max_count) * blueprint::geometry_array_words(a) * 4;
     return bytes;
 }
 

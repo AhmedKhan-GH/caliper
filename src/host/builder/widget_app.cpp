@@ -1,4 +1,4 @@
-// widget_app.cpp: the widget agent the app gives the spec page's inline
+// widget_app.cpp: the widget agent the app gives the blueprint page's inline
 // surface (widget_app.h).
 #include "builder/widget_app.h"
 

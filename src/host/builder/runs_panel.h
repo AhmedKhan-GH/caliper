@@ -48,7 +48,7 @@ class Session;
 
 namespace caliper_host {
 
-struct SpecLook;
+struct BlueprintLook;
 
 // A rectangle of the layout, in the window's coordinates.
 struct RunsRect {
@@ -170,7 +170,7 @@ public:
     // registry is free, and the answer of that command.
     void frame(caliper_builder::Session* session, caliper_builder::ModelRunner* runner, bool busy = false);
     // The popup in the work area (x, y, w, h), while open.
-    void draw(float x, float y, float w, float h, const SpecLook& look);
+    void draw(float x, float y, float w, float h, const BlueprintLook& look);
 
     // ---- the actions of the clicks, for draw() and for tests
     void set_script(const std::string& script);    // also suggests a new id

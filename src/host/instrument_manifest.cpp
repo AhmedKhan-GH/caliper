@@ -44,7 +44,7 @@ bool is_plain_file_name(const std::string& name) {
 }
 
 const char* instrument_kind_word(InstrumentKind kind) {
-    return kind == InstrumentKind::Spec ? "spec" : "library";
+    return kind == InstrumentKind::Blueprint ? "blueprint" : "library";
 }
 
 namespace {
@@ -64,29 +64,29 @@ std::vector<std::string> read_array(const toml::table& t, const char* key) {
             if (auto s = e.value<std::string>()) out.push_back(*s);
     return out;
 }
-// The rest of a kind = "spec" instrument manifest, after [instrument]'s id, name,
-// version, summary and tag (docs/instruments/manifest.md): instrument.spec
+// The rest of a kind = "blueprint" instrument manifest, after [instrument]'s id, name,
+// version, summary and tag (docs/instruments/manifest.md): instrument.blueprint
 // is required and is a plain file name; [compat].min_host keeps its meaning;
 // the keys that only a library can honour are errors rather than ignored, so
-// that a manifest meant for a library is never taken for a kind = "spec" instrument.
+// that a manifest meant for a library is never taken for a kind = "blueprint" instrument.
 template <class Fail>
-ManifestResult parse_spec_kind(const toml::table& root, const toml::table& instrument,
+ManifestResult parse_blueprint_kind(const toml::table& root, const toml::table& instrument,
                                ManifestResult& r, const Fail& fail) {
-    auto spec = instrument["spec"];
-    if (!spec) return fail("manifest missing instrument.spec, the spec file of a kind = \"spec\" instrument");
-    const auto file = spec.value<std::string>();
-    if (!spec.is_string() || !file || !is_plain_file_name(*file))
-        return fail("instrument.spec is not a plain file name in the instrument's folder: " +
+    auto blueprint = instrument["blueprint"];
+    if (!blueprint) return fail("manifest missing instrument.blueprint, the blueprint file of a kind = \"blueprint\" instrument");
+    const auto file = blueprint.value<std::string>();
+    if (!blueprint.is_string() || !file || !is_plain_file_name(*file))
+        return fail("instrument.blueprint is not a plain file name in the instrument's folder: " +
                     (file ? *file : std::string("(not a string)")));
-    r.manifest.spec = *file;
+    r.manifest.blueprint = *file;
 
     if (auto compat_node = root["compat"]) {
         const toml::table* compat = compat_node.as_table();
         if (!compat) return fail("[compat] is not a table");
         if (compat->contains("abi_epoch"))
-            return fail("compat.abi_epoch does not apply to a kind = \"spec\" instrument, which has no library");
+            return fail("compat.abi_epoch does not apply to a kind = \"blueprint\" instrument, which has no library");
         if (compat->contains("torch"))
-            return fail("compat.torch does not apply to a kind = \"spec\" instrument, which has no library");
+            return fail("compat.torch does not apply to a kind = \"blueprint\" instrument, which has no library");
         if (auto mh = (*compat)["min_host"].value<std::string>()) {   // as for a library
             if (!is_valid_semver(*mh))
                 return fail("compat.min_host is not strict semver x.y.z: " + *mh);
@@ -94,11 +94,11 @@ ManifestResult parse_spec_kind(const toml::table& root, const toml::table& instr
         }
     }
     if (root.contains("build"))
-        return fail("[build] does not apply to a kind = \"spec\" instrument, which has no library");
+        return fail("[build] does not apply to a kind = \"blueprint\" instrument, which has no library");
     if (root.contains("services"))
-        return fail("[services] does not apply to a kind = \"spec\" instrument, which calls no service");
+        return fail("[services] does not apply to a kind = \"blueprint\" instrument, which calls no service");
     if (root.contains("data"))
-        return fail("[data] does not apply to a kind = \"spec\" instrument, which keeps no data of its own");
+        return fail("[data] does not apply to a kind = \"blueprint\" instrument, which keeps no data of its own");
     r.ok = true;
     return r;
 }
@@ -117,16 +117,16 @@ ManifestResult parse_manifest_text(const std::string& toml_text) {
     if (!instrument) return fail("manifest missing [instrument] table");
 
     // The kind first: every refusal below keeps it, so that the loader lists
-    // a broken kind = "spec" instrument with its declared kind (ManifestResult).
+    // a broken kind = "blueprint" instrument with its declared kind (ManifestResult).
     std::string kind_error;
     if (auto kind = (*instrument)["kind"]) {
         const auto word = kind.value<std::string>();
         if (!kind.is_string() || !word)
             kind_error = "instrument.kind is not a string";
-        else if (*word == "spec")
-            r.manifest.kind = InstrumentKind::Spec;
+        else if (*word == "blueprint")
+            r.manifest.kind = InstrumentKind::Blueprint;
         else if (*word != "library")
-            kind_error = "instrument.kind is not \"library\" or \"spec\": " + *word;
+            kind_error = "instrument.kind is not \"library\" or \"blueprint\": " + *word;
     }
     // From here on `fail` is this lambda, which keeps the declared kind.
     const InstrumentKind declared = r.manifest.kind;
@@ -155,7 +155,7 @@ ManifestResult parse_manifest_text(const std::string& toml_text) {
     req_str("summary", r.manifest.summary);
     req_str("tag", r.manifest.tag);
     if (!kind_error.empty()) return fail(kind_error);
-    if (r.manifest.kind == InstrumentKind::Spec) return parse_spec_kind(root, *instrument, r, fail);
+    if (r.manifest.kind == InstrumentKind::Blueprint) return parse_blueprint_kind(root, *instrument, r, fail);
 
     auto* compat = root["compat"].as_table();
     if (!compat) return fail("manifest missing [compat].abi_epoch");

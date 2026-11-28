@@ -46,13 +46,13 @@ const TensorData* array_of(const EntityData& e, const std::string& name) {
 
 // Whether the chain of the source that `e` binds starts with a window, so
 // that the rows of a surface stand for steps.
-bool windowed(const spec::Spec& s, const spec::Entity& e) {
+bool windowed(const blueprint::Blueprint& s, const blueprint::Entity& e) {
     std::string id = e.source.value_or(std::string());
     for (int depth = 0; depth < 64 && !id.empty(); ++depth) {
-        const spec::Source* src = s.find_source(id);
+        const blueprint::Source* src = s.find_source(id);
         if (!src) return false;
         for (const auto& t : src->transforms)
-            if (t.op == spec::TransformOp::window) return true;
+            if (t.op == blueprint::TransformOp::window) return true;
         id = src->from.value_or(std::string());
     }
     return false;
@@ -134,11 +134,11 @@ Error item_fields(const EntityData& e, std::int64_t index, PickFields* out) {
 CommandOutput program_pick(const CommandContext& ctx, InteractiveContext& ic, const std::string& panel_id) {
     const json& args = ctx.invocation.args;
     const std::string id = str_arg(args, "program");
-    const spec::Program* program = nullptr;
-    for (const spec::Program& p : ic.spec.programs)
+    const blueprint::Program* program = nullptr;
+    for (const blueprint::Program& p : ic.blueprint.programs)
         if (p.id == id) program = &p;
     if (!program)
-        return CommandOutput::fail(Error(programs::kProgramNotFound, "The open spec has no program " + id + ".", "args.program"));
+        return CommandOutput::fail(Error(programs::kProgramNotFound, "The open blueprint has no program " + id + ".", "args.program"));
     if (!program->piece || program->panel.value_or("") != panel_id)
         return CommandOutput::fail(bad_item("The program " + id + " draws no piece in the panel " + panel_id + "."));
     // A whole number from 0 to 2^32 - 1: a negative one, or one that would wrap, is refused.
@@ -148,17 +148,17 @@ CommandOutput program_pick(const CommandContext& ctx, InteractiveContext& ic, co
         return CommandOutput::fail(Error("selection.bad_item", "The item of a program is a whole number from 0 to 4294967295.",
                                          "args.item"));
     const std::uint64_t item = given.get<std::uint64_t>();
-    const FoundPiece found = resolve_pin(PieceLibrary::builtin(), ic.workspace, ic.spec, *program->piece);
+    const FoundPiece found = resolve_pin(PieceLibrary::builtin(), ic.workspace, ic.blueprint, *program->piece);
     if (found.error) return CommandOutput::fail(found.error);
-    const spec::Piece& piece = found.piece;
+    const blueprint::Piece& piece = found.piece;
     if (!piece.draw || !piece.draw->pick)
         return CommandOutput::fail(Error(programs::kProgramBadPick, "The piece " + piece.name + " has no item map.", "args.program"));
-    const spec::PickMap& map = *piece.draw->pick;
-    const spec::Resource* resource = nullptr;
-    for (const spec::Resource& r : piece.resources)
+    const blueprint::PickMap& map = *piece.draw->pick;
+    const blueprint::Resource* resource = nullptr;
+    for (const blueprint::Resource& r : piece.resources)
         if (r.id == map.resource) resource = &r;
     programs::ElementLayout layout;
-    if (!resource || resource->kind != spec::ResourceKind::buffer || !programs::element_layout(resource->layout, &layout).ok() ||
+    if (!resource || resource->kind != blueprint::ResourceKind::buffer || !programs::element_layout(resource->layout, &layout).ok() ||
         layout.stride == 0)
         return CommandOutput::fail(Error(programs::kProgramBadPick, "The item map of " + piece.name + " names no buffer.",
                                          "args.program"));
@@ -219,8 +219,8 @@ CommandOutput program_pick(const CommandContext& ctx, InteractiveContext& ic, co
 CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
     const json& args = ctx.invocation.args;
     const std::string panel_id = str_arg(args, "panel");
-    const spec::Panel* panel = ic.spec.find_panel(panel_id);
-    if (!panel) return CommandOutput::fail(Error("panel.not_found", "The open spec has no panel " + panel_id + ".", "args.panel"));
+    const blueprint::Panel* panel = ic.blueprint.find_panel(panel_id);
+    if (!panel) return CommandOutput::fail(Error("panel.not_found", "The open blueprint has no panel " + panel_id + ".", "args.panel"));
     if (args.value("clear", false)) {
         ic.values.clear_pick(panel_id);
         if (ic.events) {
@@ -233,9 +233,9 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
         }
         return CommandOutput::ok(json{{"fields", nullptr}});
     }
-    if (panel->primitive == spec::Primitive::scene && args.contains("program")) return program_pick(ctx, ic, panel_id);
-    if (panel->primitive != spec::Primitive::scene)
-        return CommandOutput::fail(bad_item("The panel " + panel_id + " is a " + spec::to_string(panel->primitive) +
+    if (panel->primitive == blueprint::Primitive::scene && args.contains("program")) return program_pick(ctx, ic, panel_id);
+    if (panel->primitive != blueprint::Primitive::scene)
+        return CommandOutput::fail(bad_item("The panel " + panel_id + " is a " + blueprint::to_string(panel->primitive) +
                                             " panel; only the items of a scene panel's entities are picked."));
     const std::string entity_path = str_arg(args, "entity");
     if (entity_path.empty() || !args.contains("index") || !args["index"].is_number_integer())
@@ -249,7 +249,7 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
                                          "The index of an item is a whole number from 0, and it is " + given.dump() + ".",
                                          "args.index"));
     const std::int64_t index = given.get<std::int64_t>();
-    const spec::Entity* entity = nullptr;
+    const blueprint::Entity* entity = nullptr;
     for (const auto& e : panel->entities)
         if (e.path == entity_path) entity = &e;
     if (!entity)
@@ -258,7 +258,7 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
     // The panel as it shows now: its references' values and the cursor.
     const CursorState cursor = ic.history.cursor();
     const ChainContext chain{&ic.values, &ic.history, cursor.step, cursor.live};
-    const PanelData data = resolve_panel(ic.spec, panel_id, *ic.store, ic.limits, ic.sources, &chain);
+    const PanelData data = resolve_panel(ic.blueprint, panel_id, *ic.store, ic.limits, ic.sources, &chain);
     const EntityData* resolved = nullptr;
     for (const auto& e : data.entities)
         if (e.path == entity_path) resolved = &e;
@@ -267,17 +267,17 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
                                             (resolved && resolved->error ? ": " + resolved->error.message : ".")));
     PickFields fields;
     fields.entity = entity_path;
-    Error err = entity->draw == spec::DrawKind::surface ? surface_fields(*resolved, index, windowed(ic.spec, *entity), &fields)
+    Error err = entity->draw == blueprint::DrawKind::surface ? surface_fields(*resolved, index, windowed(ic.blueprint, *entity), &fields)
                                                         : item_fields(*resolved, index, &fields);
     if (err) return CommandOutput::fail(std::move(err));
-    if (entity->draw == spec::DrawKind::surface) fields.index = index;
+    if (entity->draw == blueprint::DrawKind::surface) fields.index = index;
     const json all = pick_fields_json(fields);
     if (ic.events) {
         Event e;
         e.kind = EventKind::pick;
         e.panel = panel_id;
         e.origin = command_origin_name(ctx.invocation.origin);
-        e.fields = json{{"entity", entity_path}, {"primitive", spec::draw_kind_name(entity->draw)}, {"index", index},
+        e.fields = json{{"entity", entity_path}, {"primitive", blueprint::draw_kind_name(entity->draw)}, {"index", index},
                         {"fields", all}};
         if (fields.position) e.fields["position"] = *fields.position;
         ic.events->push(std::move(e));
@@ -288,8 +288,8 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
 
 CommandOutput selection_get(const CommandContext& ctx, InteractiveContext& ic) {
     const std::string panel_id = str_arg(ctx.invocation.args, "panel");
-    if (!ic.spec.find_panel(panel_id))
-        return CommandOutput::fail(Error("panel.not_found", "The open spec has no panel " + panel_id + ".", "args.panel"));
+    if (!ic.blueprint.find_panel(panel_id))
+        return CommandOutput::fail(Error("panel.not_found", "The open blueprint has no panel " + panel_id + ".", "args.panel"));
     const auto pick = ic.values.last_pick(panel_id);
     return CommandOutput::ok(json{{"fields", pick ? pick_fields_json(*pick) : json()}});
 }
@@ -297,7 +297,7 @@ CommandOutput selection_get(const CommandContext& ctx, InteractiveContext& ic) {
 }  // namespace
 
 CommandOutput selection_command(const CommandContext& ctx, InteractiveContext& ic) {
-    if (!ic.spec_open) return CommandOutput::fail(Error("spec.no_open_spec", "No spec is open."));
+    if (!ic.blueprint_open) return CommandOutput::fail(Error("blueprint.no_open_blueprint", "No blueprint is open."));
     if (ctx.invocation.name == "selection.set") return selection_set(ctx, ic);
     if (ctx.invocation.name == "selection.get") return selection_get(ctx, ic);
     return CommandOutput::fail(not_implemented(ctx.invocation.name));

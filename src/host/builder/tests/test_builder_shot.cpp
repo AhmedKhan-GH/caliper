@@ -1,16 +1,16 @@
 // caliper-builder-shot as a process, on an offscreen canvas: the three-panel
 // dashboard built by hand through the pane's own input over a workspace that
 // imports a Parquet table and a safetensors tensor by the pane's file drop.
-// The spec it ends with, and the instrument it saves, equal dashboard.spec.toml,
+// The blueprint it ends with, and the instrument it saves, equal dashboard.blueprint.toml,
 // as for the other three ways of building it; every command came from the
 // builder origin, the dropped files' import from ui; two undos took two steps; and the captures have the size
 // asked for.
 #include <stb_image.h>
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/acp/subprocess.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -19,9 +19,9 @@
 #include <string>
 #include <vector>
 
-using namespace spec_test;
+using namespace blueprint_test;
 using nlohmann::json;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 
 namespace {
 
@@ -66,7 +66,7 @@ TEST_CASE("caliper-builder-shot: the dashboard built by hand equals the fixture"
     caliper_builder::acp::SpawnOptions o;
     o.argv = {CALIPER_BUILDER_SHOT_EXE,
               "--workspace", ws,
-              "--instrument-from", std::string(CALIPER_SPEC_FIXTURES) + "/dashboard.spec.toml",
+              "--instrument-from", std::string(CALIPER_BLUEPRINT_FIXTURES) + "/dashboard.blueprint.toml",
               "--files", data + "/run42_metrics.parquet", data + "/attn.safetensors",
               "--out-dir", out, "--size", "1440x900", "--prefix", "t", "--suffix", "-small"};
     caliper_builder::acp::RunLimits lim;
@@ -83,19 +83,19 @@ TEST_CASE("caliper-builder-shot: the dashboard built by hand equals the fixture"
     const size_t nl = run.out.rfind('\n', run.out.size() - 2);
     const json summary = json::parse(nl == std::string::npos ? run.out : run.out.substr(nl + 1));
 
-    // The spec the pane ends with, and the instrument it saved, are the fixture.
-    const spec::Spec d = dashboard_fixture();
-    auto finished = spec::parse_toml(summary["finished_text"].get<std::string>());
+    // The blueprint the pane ends with, and the instrument it saved, are the fixture.
+    const blueprint::Blueprint d = dashboard_fixture();
+    auto finished = blueprint::parse_toml(summary["finished_text"].get<std::string>());
     REQUIRE(finished.ok());
-    CHECK(finished.spec == d);
-    auto last = spec::parse_toml(summary["final_text"].get<std::string>());
+    CHECK(finished.blueprint == d);
+    auto last = blueprint::parse_toml(summary["final_text"].get<std::string>());
     REQUIRE(last.ok());
-    CHECK(last.spec == d);
-    REQUIRE(summary["final_path"] == "instruments/run42-dashboard/run42-dashboard.spec.toml");
-    auto saved = spec::parse_toml(read_text(ws + "/" + summary["final_path"].get<std::string>()));
+    CHECK(last.blueprint == d);
+    REQUIRE(summary["final_path"] == "instruments/run42-dashboard/run42-dashboard.blueprint.toml");
+    auto saved = blueprint::parse_toml(read_text(ws + "/" + summary["final_path"].get<std::string>()));
     REQUIRE(saved.ok());
-    CHECK(saved.spec == d);
-    // The two undos took two steps and changed the spec.
+    CHECK(saved.blueprint == d);
+    // The two undos took two steps and changed the blueprint.
     CHECK(summary["undo_steps_after_undo"].get<int>() == summary["undo_steps_before_undo"].get<int>() - 2);
     CHECK(summary["undone_text"] != summary["finished_text"]);
     // Every command from the builder origin, and so every line of the journal,

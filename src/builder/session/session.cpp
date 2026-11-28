@@ -1,6 +1,6 @@
 // session.cpp: Session lifecycle, shared Impl helpers, command binding, host
 // bridges, and journal replay. Domain command groups live in
-// session_catalog.cpp, session_spec.cpp, session_preview.cpp, and
+// session_catalog.cpp, session_blueprint.cpp, session_preview.cpp, and
 // session_permissions.cpp.
 #include "session_internal.h"
 
@@ -30,16 +30,16 @@ std::shared_ptr<SessionHost> Session::Impl::current_host() const {
     return host;
 }
 
-spec::SourceResolver Session::Impl::resolver() const {
+blueprint::SourceResolver Session::Impl::resolver() const {
     const Catalog* cat = catalog.get();
-    return [cat](const std::string& id) -> std::optional<spec::ResolvedSource> {
+    return [cat](const std::string& id) -> std::optional<blueprint::ResolvedSource> {
         CatalogDescribeResult d = cat->describe(id);
         if (d.error || !d.entry) return std::nullopt;
         const CatalogEntry& e = *d.entry;
-        spec::ResolvedSource r;
+        blueprint::ResolvedSource r;
         r.kind = catalog_kind_name(e.kind);
         if (e.columns) {
-            std::vector<spec::ResolvedColumn> cols;
+            std::vector<blueprint::ResolvedColumn> cols;
             for (const auto& c : *e.columns) cols.push_back({c.name, c.type});
             r.columns = std::move(cols);
         }
@@ -59,52 +59,52 @@ std::string Session::Impl::rel(const fs::path& p) const {
 
 fs::path Session::Impl::ws() const { return fs::u8path(workspace); }
 
-std::string Session::Impl::spec_label() const {
+std::string Session::Impl::blueprint_label() const {
     if (doc && doc->path) return *doc->path;
-    return (doc ? doc->spec.instrument.id : std::string("spec")) + ".spec.toml";
+    return (doc ? doc->blueprint.instrument.id : std::string("blueprint")) + ".blueprint.toml";
 }
 
-// Reads, parses and validates a spec file given relative to the workspace.
-LoadedSpec Session::Impl::load_spec_file(const std::string& rel_path, const spec::SourceResolver& res) const {
-    LoadedSpec out;
+// Reads, parses and validates a blueprint file given relative to the workspace.
+LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res) const {
+    LoadedBlueprint out;
     const fs::path p = fs::u8path(rel_path);
     bool dotdot = false;
     for (const auto& part : p) dotdot = dotdot || part == "..";
     if (rel_path.empty() || p.is_absolute() || p.has_root_name() || p.has_root_directory() || dotdot) {
         out.error =
-            Error("spec.path_refused", "A spec path is relative to the workspace and has no .. segment.", "args.path");
+            Error("blueprint.path_refused", "A blueprint path is relative to the workspace and has no .. segment.", "args.path");
         return out;
     }
     std::error_code ec;
     const fs::path canonical = fs::canonical(ws() / p, ec);
     if (ec || !fs::is_regular_file(canonical, ec)) {
-        out.error = Error("spec.not_found", "The workspace has no spec file " + rel_path + ".", "args.path");
+        out.error = Error("blueprint.not_found", "The workspace has no blueprint file " + rel_path + ".", "args.path");
         return out;
     }
     if (!path_within(canonical.u8string(), workspace)) {
-        out.error = Error("spec.path_refused", "The spec file lies outside the workspace.", "args.path");
+        out.error = Error("blueprint.path_refused", "The blueprint file lies outside the workspace.", "args.path");
         return out;
     }
     std::string text;
-    if (Error e = read_file_bounded(canonical.u8string(), spec::limits::kTextBytes, &text, "spec.too_large")) {
+    if (Error e = read_file_bounded(canonical.u8string(), blueprint::limits::kTextBytes, &text, "blueprint.too_large")) {
         out.error =
-            e.code == "session.io" ? Error("spec.not_found", "The spec file could not be read.", "args.path") : e;
+            e.code == "session.io" ? Error("blueprint.not_found", "The blueprint file could not be read.", "args.path") : e;
         return out;
     }
-    SpecTextCheck checked = check_spec_text(text, res);
+    BlueprintTextCheck checked = check_blueprint_text(text, res);
     if (checked.error) {
         out.error = checked.error;
         return out;
     }
-    out.spec = std::move(checked.spec);
+    out.blueprint = std::move(checked.blueprint);
     out.diagnostics = std::move(checked.diagnostics);
     out.path = rel(canonical);
     return out;
 }
 
-// The spec of a saved instrument, by its folder id.
-LoadedSpec Session::Impl::load_instrument(const std::string& id, const spec::SourceResolver& res) const {
-    LoadedSpec out;
+// The blueprint of a saved instrument, by its folder id.
+LoadedBlueprint Session::Impl::load_instrument(const std::string& id, const blueprint::SourceResolver& res) const {
+    LoadedBlueprint out;
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     std::error_code ec;
@@ -120,23 +120,23 @@ LoadedSpec Session::Impl::load_instrument(const std::string& id, const spec::Sou
         out.error.where = "args.id";
         return out;
     }
-    if (m.kind != "spec" || !plain_file_name(m.spec)) {
+    if (m.kind != "blueprint" || !plain_file_name(m.blueprint)) {
         out.error =
-            Error("instrument.not_spec", "The instrument " + id + " is not written as a spec, so it cannot be edited here.",
+            Error("instrument.not_blueprint", "The instrument " + id + " is not written as a blueprint, so it cannot be edited here.",
                   "args.id");
         return out;
     }
-    return load_spec_file(rel(folder / fs::u8path(m.spec)), res);
+    return load_blueprint_file(rel(folder / fs::u8path(m.blueprint)), res);
 }
 
 // The event `refused` of each program whose pinned piece is missing from
-// its source or has another hash, or whose pin has no hash, when a spec
-// opens (design/programmable-graphics.md, Status and Events). The spec
+// its source or has another hash, or whose pin has no hash, when a blueprint
+// opens (design/programmable-graphics.md, Status and Events). The blueprint
 // opens all the same, and the host never pins another version on its own.
-void Session::Impl::refuse_unresolved_pins(const spec::Spec& s) {
-    for (const spec::Program& p : s.programs) {
+void Session::Impl::refuse_unresolved_pins(const blueprint::Blueprint& s) {
+    for (const blueprint::Program& p : s.programs) {
         if (!p.piece) continue;
-        const FoundPiece f = resolve_spec_pin(PieceLibrary::builtin(), workspace, s, *p.piece);
+        const FoundPiece f = resolve_blueprint_pin(PieceLibrary::builtin(), workspace, s, *p.piece);
         if (!f.error) continue;
         ProgramStatus st;
         st.id = p.id;
@@ -160,12 +160,12 @@ UndoRecord Session::Impl::replace_document(Document next) {
     state->previous = doc;
     state->current = next.id;
     const std::size_t bytes =
-        2 * (spec::to_toml(next.spec).size() + (doc ? spec::to_toml(doc->spec).size() : 0)) + 512;
+        2 * (blueprint::to_toml(next.blueprint).size() + (doc ? blueprint::to_toml(doc->blueprint).size() : 0)) + 512;
     doc = std::move(next);
-    refuse_unresolved_pins(doc->spec);
+    refuse_unresolved_pins(doc->blueprint);
     auto undo = [this, state]() -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc || doc->id != state->current) return conflict("restoring the spec open before");
+        if (!doc || doc->id != state->current) return conflict("restoring the blueprint open before");
         state->redo = doc;
         doc = state->previous;
         return {};
@@ -173,29 +173,29 @@ UndoRecord Session::Impl::replace_document(Document next) {
     auto redo = [this, state]() -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
         const bool same = state->previous ? (doc && doc->id == state->previous->id) : !doc;
-        if (!same || !state->redo) return conflict("opening the spec again");
+        if (!same || !state->redo) return conflict("opening the blueprint again");
         doc = state->redo;
         return {};
     };
     return UndoRecord::closures(std::move(undo), std::move(redo), bytes);
 }
 
-// Changes the open document's spec. A command meant to merge checks only
+// Changes the open document's blueprint. A command meant to merge checks only
 // that the document is the same; others also check its content.
-UndoRecord Session::Impl::change_spec(spec::Spec after, bool merging, std::size_t bytes) {
-    spec::Spec before = doc->spec;
-    doc->spec = after;
+UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes) {
+    blueprint::Blueprint before = doc->blueprint;
+    doc->blueprint = after;
     const std::uint64_t id = doc->id;
     auto undo = [this, id, before, after, merging]() -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc || doc->id != id || (!merging && doc->spec != after)) return conflict("this undo");
-        doc->spec = before;
+        if (!doc || doc->id != id || (!merging && doc->blueprint != after)) return conflict("this undo");
+        doc->blueprint = before;
         return {};
     };
     auto redo = [this, id, before, after, merging]() -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc || doc->id != id || (!merging && doc->spec != before)) return conflict("this redo");
-        doc->spec = after;
+        if (!doc || doc->id != id || (!merging && doc->blueprint != before)) return conflict("this redo");
+        doc->blueprint = after;
         return {};
     };
     return UndoRecord::closures(std::move(undo), std::move(redo), bytes);
@@ -206,7 +206,7 @@ bool Session::Impl::instrument_saved(const std::string& id) const {
     std::error_code ec;
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     return fs::exists(folder / fs::u8path(id + ".caliper.toml"), ec) ||
-           fs::exists(folder / fs::u8path(id + ".spec.toml"), ec);
+           fs::exists(folder / fs::u8path(id + ".blueprint.toml"), ec);
 }
 
 // ---- the app's commands ----------------------------------------------------
@@ -214,11 +214,11 @@ bool Session::Impl::instrument_saved(const std::string& id) const {
 CommandOutput Session::Impl::panel_render(const CommandContext& ctx) {
     std::shared_ptr<SessionHost> h = current_host();
     if (!h) return fail("command.not_bound", "panel.render needs the app.");
-    spec::Spec s;
+    blueprint::Blueprint s;
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc) return no_open_spec();
-        s = doc->spec;
+        if (!doc) return no_open_blueprint();
+        s = doc->blueprint;
         if (!ctx.invocation.preview.empty()) {
             Preview* p = nullptr;
             if (Error e = use_preview(ctx.invocation.preview, "preview", &p)) return CommandOutput::fail(e);
@@ -228,7 +228,7 @@ CommandOutput Session::Impl::panel_render(const CommandContext& ctx) {
     const std::string id = str_arg(ctx.invocation.args, "id");
     if (!s.find_panel(id))
         return fail("panel.not_found",
-                    std::string("The ") + (ctx.invocation.preview.empty() ? "open spec" : "preview") +
+                    std::string("The ") + (ctx.invocation.preview.empty() ? "open blueprint" : "preview") +
                         " has no panel " + id + ".",
                     "args.id");
     // A resolve error goes to the host with the data, which draws it as the
@@ -236,7 +236,7 @@ CommandOutput Session::Impl::panel_render(const CommandContext& ctx) {
     const ChainContext chain = chain_context();
     PanelData data = resolve_panel(s, id, *store, options.resolve, &sources, &chain);
     // The panel as it draws now: its option references applied.
-    for (spec::Panel& p : s.panels)
+    for (blueprint::Panel& p : s.panels)
         if (p.id == id) p = panel_with_values(p, &chain);
     return h->render_panel(s, data, static_cast<int>(int_arg(ctx.invocation.args, "width", 800)),
                            static_cast<int>(int_arg(ctx.invocation.args, "height", 500)));
@@ -255,15 +255,15 @@ CommandOutput Session::Impl::runner_cmd(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::events_wait(const CommandContext& ctx) { return events_wait_command(ctx, *events); }
 
-spec::Spec Session::Impl::open_copy() const {
+blueprint::Blueprint Session::Impl::open_copy() const {
     std::lock_guard<std::mutex> lock(doc_mutex);
-    return doc ? doc->spec : spec::Spec{};
+    return doc ? doc->blueprint : blueprint::Blueprint{};
 }
 
 CommandOutput Session::Impl::piece_cmd(const CommandContext& ctx) { return piece_command(ctx, open_copy(), workspace); }
 
 // piece.save writes the inline piece to the workspace and installs the
-// spec without it, its programs pinned to the copy, as one undo step.
+// blueprint without it, its programs pinned to the copy, as one undo step.
 CommandOutput Session::Impl::piece_save(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     const bool dry = bool_arg(ctx.invocation.args, "dry_run", false);
@@ -271,12 +271,12 @@ CommandOutput Session::Impl::piece_save(const CommandContext& ctx) {
         out.no_effect = dry || out.error;
         return out;
     };
-    if (!doc) return quiet(no_open_spec());
-    PieceSave saved = save_inline_piece(workspace, doc->spec, ctx.invocation.args, dry);
+    if (!doc) return quiet(no_open_blueprint());
+    PieceSave saved = save_inline_piece(workspace, doc->blueprint, ctx.invocation.args, dry);
     if (saved.error) return quiet(CommandOutput::fail(saved.error));
-    if (dry || saved.after == doc->spec) return CommandOutput::unchanged(std::move(saved.result));
-    const std::size_t bytes = 2 * (spec::to_toml(doc->spec).size() + spec::to_toml(saved.after).size()) + 512;
-    return CommandOutput::ok(std::move(saved.result), change_spec(std::move(saved.after), false, bytes));
+    if (dry || saved.after == doc->blueprint) return CommandOutput::unchanged(std::move(saved.result));
+    const std::size_t bytes = 2 * (blueprint::to_toml(doc->blueprint).size() + blueprint::to_toml(saved.after).size()) + 512;
+    return CommandOutput::ok(std::move(saved.result), change_blueprint(std::move(saved.after), false, bytes));
 }
 
 CommandOutput Session::Impl::resource_cmd(const CommandContext& ctx) {
@@ -284,24 +284,24 @@ CommandOutput Session::Impl::resource_cmd(const CommandContext& ctx) {
 }
 
 CommandOutput Session::Impl::program_cmd(const CommandContext& ctx) {
-    spec::Spec open;
+    blueprint::Blueprint open;
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
-        if (doc) open = doc->spec;
+        if (doc) open = doc->blueprint;
     }
     return program_command(ctx, open, program_host.load(), draw_host.load(), workspace);
 }
 
 // The commands of design/instrument-interface.md that change or read
 // session state (interactive_commands.h). They run on a copy of the open
-// spec, without the document's lock.
+// blueprint, without the document's lock.
 CommandOutput Session::Impl::interactive_cmd(const CommandContext& ctx) {
-    spec::Spec open;
+    blueprint::Blueprint open;
     bool is_open = false;
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (doc) {
-            open = doc->spec;
+            open = doc->blueprint;
             is_open = true;
         }
     }
@@ -319,13 +319,13 @@ ChainContext Session::Impl::chain_context() const {
     return ChainContext{&values, &history, c.step, c.live};
 }
 
-// Resets the instruments' session state when the open spec differs from
+// Resets the instruments' session state when the open blueprint differs from
 // the one it was last reset for.
 void Session::Impl::reset_instruments() {
-    spec::Spec now;
+    blueprint::Blueprint now;
     {
         std::lock_guard<std::mutex> doc_lock(doc_mutex);
-        if (doc) now = doc->spec;
+        if (doc) now = doc->blueprint;
     }
     std::lock_guard<std::mutex> lock(instrument_mutex);
     if (instrumented && *instrumented == now) return;
@@ -363,27 +363,27 @@ void Session::Impl::approval_event(const PendingApproval& p, std::string_view st
     events->push(std::move(e));
 }
 
-// The instrument id of the open spec, for the spec events of the journal.
+// The instrument id of the open blueprint, for the blueprint events of the journal.
 std::string Session::Impl::open_instrument_id() const {
     std::lock_guard<std::mutex> lock(doc_mutex);
-    return doc ? doc->spec.instrument.id : std::string();
+    return doc ? doc->blueprint.instrument.id : std::string();
 }
 
-// Makes the host of GPU programs run what the open spec holds
+// Makes the host of GPU programs run what the open blueprint holds
 // (program_host.h, design/gpu-programs.md, Attachment): after each
 // journaled command (an edit, an undo, a redo, an open), each host's
-// reconcile() gets the open spec when it differs from what the hosts got
-// last, or when a host was set since; with no spec open, an empty one.
+// reconcile() gets the open blueprint when it differs from what the hosts got
+// last, or when a host was set since; with no blueprint open, an empty one.
 // It runs on the thread that ran the command, the frame thread in the app.
 void Session::Impl::reconcile_hosts() {
     reset_instruments();
     ProgramHost* programs = program_host.load();
     std::lock_guard<std::mutex> lock(reconcile_mutex);
     if (!programs && !reconciled) return;
-    spec::Spec now;
+    blueprint::Blueprint now;
     {
         std::lock_guard<std::mutex> doc_lock(doc_mutex);
-        if (doc) now = doc->spec;
+        if (doc) now = doc->blueprint;
     }
     const bool changed = !reconciled || !(*reconciled == now);
     const bool new_hosts = programs != reconciled_program_host;
@@ -396,13 +396,13 @@ void Session::Impl::reconcile_hosts() {
 void Session::Impl::bind_all() {
     auto bind = [this](const char* name, CommandOutput (Impl::*fn)(const CommandContext&)) {
         registry->bind(name, [this, fn](const CommandContext& ctx) {
-            // In a preview only the edits of the open spec run; any other
+            // In a preview only the edits of the open blueprint run; any other
             // change of the workspace is refused, quietly.
             const std::string& n = ctx.invocation.name;
-            if (!ctx.invocation.preview.empty() && ctx.descriptor.mutates && !is_spec_edit_command(n) &&
+            if (!ctx.invocation.preview.empty() && ctx.descriptor.mutates && !is_blueprint_edit_command(n) &&
                 n != "preview.commit") {
                 CommandOutput out = fail("preview.not_previewable",
-                                         n + " changes the workspace beyond the open spec, so it cannot run in a "
+                                         n + " changes the workspace beyond the open blueprint, so it cannot run in a "
                                              "preview; send it without the preview.",
                                          "preview");
                 out.no_effect = true;
@@ -422,16 +422,16 @@ void Session::Impl::bind_all() {
     bind("loader.update", &Impl::loader_update);
     bind("loader.run", &Impl::loader_run);
     bind("loader.delete", &Impl::loader_delete);
-    bind("spec.new", &Impl::spec_new);
-    bind("spec.open", &Impl::spec_open);
-    bind("spec.get", &Impl::spec_get);
-    bind("spec.validate", &Impl::spec_validate);
-    for (const char* name : {"spec.set_text", "source.add", "source.patch", "source.remove", "panel.create",
+    bind("blueprint.new", &Impl::blueprint_new);
+    bind("blueprint.open", &Impl::blueprint_open);
+    bind("blueprint.get", &Impl::blueprint_get);
+    bind("blueprint.validate", &Impl::blueprint_validate);
+    for (const char* name : {"blueprint.set_text", "source.add", "source.patch", "source.remove", "panel.create",
                              "panel.patch", "panel.remove", "layout.place", "layout.set", "layout.lock",
                              "control.create", "control.patch", "control.remove", "program.create", "program.patch",
                              "program.remove", "state.create", "state.patch", "state.remove", "entity.set",
                              "entity.remove", "annotation.set", "annotation.remove", "camera.save"})
-        bind(name, &Impl::spec_edit);
+        bind(name, &Impl::blueprint_edit);
     // The session state of instruments (design/instrument-interface.md).
     for (const char* name : {"state.set", "state.get", "control.set", "selection.set", "selection.get", "cursor.get",
                              "cursor.set", "cursor.step"})
@@ -499,7 +499,7 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.options.journal.on_append = [ring = im.events, self = &im, app = std::move(im.options.journal.on_append)](
                                            const JournalEvent& e) {
             // The journal appends after the command's handler returned, so
-            // the open spec is not locked here.
+            // the open blueprint is not locked here.
             note_journal_event(*ring, e, self->open_instrument_id());
             // A host's reconcile() runs here, under the journal's lock: it
             // sends and compiles, and never invokes a command.
@@ -622,26 +622,26 @@ void Session::set_host(std::shared_ptr<SessionHost> host) {
     im.registry->bind("panel.render", [raw](const CommandContext& ctx) { return raw->panel_render(ctx); });
 }
 
-std::optional<OpenSpec> Session::open_spec() const {
+std::optional<OpenBlueprint> Session::open_blueprint() const {
     std::lock_guard<std::mutex> lock(impl_->doc_mutex);
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
-    return OpenSpec{d.spec, d.path, d.dirty(), spec::to_toml(d.spec)};
+    return OpenBlueprint{d.blueprint, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
 }
 
-spec::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
+blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
 
 PanelData Session::resolve(std::string_view panel_id, std::string_view preview) const {
-    spec::Spec s;
+    blueprint::Blueprint s;
     {
         std::lock_guard<std::mutex> lock(impl_->doc_mutex);
         PanelData out;
         out.panel = std::string(panel_id);
         if (!impl_->doc) {
-            out.error = Error("spec.no_open_spec", "No spec is open.");
+            out.error = Error("blueprint.no_open_blueprint", "No blueprint is open.");
             return out;
         }
-        s = impl_->doc->spec;
+        s = impl_->doc->blueprint;
         if (!preview.empty()) {
             Preview* p = nullptr;
             if (Error e = impl_->use_preview(std::string(preview), "preview", &p)) {
@@ -660,7 +660,7 @@ PreviewState Session::preview(std::string_view id) const {
     out.id = std::string(id);
     std::lock_guard<std::mutex> lock(impl_->doc_mutex);
     if (!impl_->doc) {
-        out.error = Error("spec.no_open_spec", "No spec is open.");
+        out.error = Error("blueprint.no_open_blueprint", "No blueprint is open.");
         return out;
     }
     Preview* p = nullptr;
@@ -669,8 +669,8 @@ PreviewState Session::preview(std::string_view id) const {
         return out;
     }
     const Document& d = *impl_->doc;
-    const std::string text = spec::to_toml(p->shadow);
-    out.spec = OpenSpec{p->shadow, d.path, !d.path || text != d.saved_text, text};
+    const std::string text = blueprint::to_toml(p->shadow);
+    out.blueprint = OpenBlueprint{p->shadow, d.path, !d.path || text != d.saved_text, text};
     out.edits = p->stack.size();
     out.panel = p->panel;
     out.source = p->source;
@@ -691,8 +691,8 @@ void Session::close() {
     if (impl_->journal) impl_->journal->close();
 }
 
-SpecReplay replay_spec_journal(const std::string& workspace) {
-    SpecReplay out;
+BlueprintReplay replay_blueprint_journal(const std::string& workspace) {
+    BlueprintReplay out;
     try {
         std::error_code ec;
         const fs::path canonical = fs::canonical(fs::u8path(workspace), ec);
@@ -706,35 +706,35 @@ SpecReplay replay_spec_journal(const std::string& workspace) {
             out.error = read.error;
             return out;
         }
-        // A session-less Impl serves the file reading of spec.open and instrument.open.
+        // A session-less Impl serves the file reading of blueprint.open and instrument.open.
         Session::Impl im;
         im.workspace = canonical.u8string();
-        const spec::SourceResolver none;
-        std::optional<spec::Spec> current;
+        const blueprint::SourceResolver none;
+        std::optional<blueprint::Blueprint> current;
         auto apply = [&](const JournalEvent& e) -> Error {
             const json& args = e.args;
-            if (e.name == "spec.new") {
-                current = new_spec_from_args(args);
+            if (e.name == "blueprint.new") {
+                current = new_blueprint_from_args(args);
                 return {};
             }
-            if (e.name == "spec.open" || e.name == "instrument.open") {
-                LoadedSpec loaded = e.name == "spec.open" ? im.load_spec_file(str_arg(args, "path"), none)
+            if (e.name == "blueprint.open" || e.name == "instrument.open") {
+                LoadedBlueprint loaded = e.name == "blueprint.open" ? im.load_blueprint_file(str_arg(args, "path"), none)
                                                           : im.load_instrument(str_arg(args, "id"), none);
                 if (loaded.error) return loaded.error;
-                current = std::move(loaded.spec);
+                current = std::move(loaded.blueprint);
                 return {};
             }
-            if (!is_spec_edit_command(e.name) || bool_arg(args, "dry_run", false)) return {};
-            if (!current) return Error("journal.apply_failed", e.name + " ran with no open spec.");
-            SpecEdit edit = apply_spec_edit(*current, e.name, args, none);
+            if (!is_blueprint_edit_command(e.name) || bool_arg(args, "dry_run", false)) return {};
+            if (!current) return Error("journal.apply_failed", e.name + " ran with no open blueprint.");
+            BlueprintEdit edit = apply_blueprint_edit(*current, e.name, args, none);
             if (edit.error) return edit.error;
-            current = std::move(edit.spec);
+            current = std::move(edit.blueprint);
             return {};
         };
         JournalReplay r = replay_journal(read.events, apply);
         out.applied = std::move(r.applied);
         out.error = r.error;
-        out.spec = std::move(current);
+        out.blueprint = std::move(current);
     } catch (const std::exception& e) {
         out.error = Error("journal.apply_failed", e.what());
     }

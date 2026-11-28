@@ -20,8 +20,8 @@
 // "caliper_runs_panel_shot skipped: <why>" and exits with 0.
 #include "builder/runs_panel.h"
 #include "builder/tests/runs_panel_fake_runner.h"
-#include "spec_runtime/spec_offscreen.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include "export_service.h"
 
@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
     }
 
     std::string why;
-    std::unique_ptr<SpecOffscreen> canvas = SpecOffscreen::create(width, height, 1.0f, &why);
+    std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, 1.0f, &why);
     if (!canvas) {
         session.set_model_runner(nullptr);
         std::printf("caliper_runs_panel_shot skipped: %s\n", why.c_str());

@@ -36,7 +36,7 @@ TEST_CASE("an agent cannot undo or redo, and the person's undo takes back an age
     write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
     auto s = open_session(ws);
     ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*s, "spec.new", {{"id", "dash"}});
+    ok(*s, "blueprint.new", {{"id", "dash"}});
     ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
     // The agent's edit, approved by the person.
@@ -44,7 +44,7 @@ TEST_CASE("an agent cannot undo or redo, and the person's undo takes back an age
         invoke(*s, "panel.patch", {{"id", "loss"}, {"patch", {{"title", "From the agent"}}}}, CommandOrigin::agent);
     REQUIRE(edit.error.code == "command.needs_approval");
     REQUIRE(s->registry().approve(edit.approval).ok);
-    auto title = [&] { return s->open_spec()->spec.find_panel("loss")->title; };
+    auto title = [&] { return s->open_blueprint()->blueprint.find_panel("loss")->title; };
     CHECK(title() == std::optional<std::string>("From the agent"));
     const std::size_t lines = read_journal(ws + "/journal/commands.jsonl").events.size();
     for (const char* name : {"history.undo", "history.redo"})
@@ -66,7 +66,7 @@ TEST_CASE("an agent cannot undo or redo, and the person's undo takes back an age
 #ifndef _WIN32
 TEST_CASE("over the stand-in's server an agent's token neither sees nor runs history.undo and history.redo") {
     auto s = open_session(fresh_dir("history-refusal-http") + "/workspace");
-    ok(*s, "spec.new", {{"id", "web"}});
+    ok(*s, "blueprint.new", {{"id", "web"}});
     std::atomic<bool> stop{false};
     std::thread drainer([&] {
         while (!stop.load()) {
@@ -93,8 +93,8 @@ TEST_CASE("over the stand-in's server an agent's token neither sees nor runs his
         if (agent) {
             CHECK(undo.at("error").at("code") == "command.not_allowed");
         } else {
-            CHECK(undo.at("ok") == true);  // a program's token undoes the spec.new
-            CHECK_FALSE(s->open_spec());
+            CHECK(undo.at("ok") == true);  // a program's token undoes the blueprint.new
+            CHECK_FALSE(s->open_blueprint());
         }
         server.stop();
     }

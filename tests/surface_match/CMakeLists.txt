@@ -3,7 +3,7 @@
 # A missing Metal device returns 77.
 function(caliper_surface_match_targets)
     if(NOT APPLE OR NOT TARGET caliper_draw OR NOT TARGET caliper_draw_host OR NOT TARGET caliper_net
-       OR NOT TARGET caliper_scene OR NOT TARGET caliper_spec_runtime OR NOT TARGET caliper_producer
+       OR NOT TARGET caliper_scene OR NOT TARGET caliper_blueprint_runtime OR NOT TARGET caliper_producer
        OR NOT TARGET caliper_builder_operators)
         return()
     endif()
@@ -11,7 +11,7 @@ function(caliper_surface_match_targets)
     add_executable(caliper_surface_match_tests "${_dir}/test_surface_match.mm")
     target_include_directories(caliper_surface_match_tests PRIVATE
         "${CMAKE_SOURCE_DIR}/src/host" "${CMAKE_SOURCE_DIR}/third_party/stb")
-    target_link_libraries(caliper_surface_match_tests PRIVATE caliper_spec_runtime caliper_producer
+    target_link_libraries(caliper_surface_match_tests PRIVATE caliper_blueprint_runtime caliper_producer
         caliper_builder_operators caliper_draw caliper_draw_host caliper_scene caliper_net caliper::sdk
         doctest::doctest "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation")
     set_source_files_properties("${_dir}/test_surface_match.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

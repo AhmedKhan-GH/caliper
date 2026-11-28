@@ -488,8 +488,8 @@ jobs:
             grep -q "comparison skipped: no Metal device" "$log"
             echo "Draw parity: the browser side RAN and passed; the comparison SKIPPED because the runner has no Metal device"
           fi
-          # The whole MNIST probe dashboard, app against the browser's spec page, on the recording in
-          # tests/draw_parity/dashboard: the app's spec runtime on Metal, the page with the module just built.
+          # The whole MNIST probe dashboard, app against the browser's blueprint page, on the recording in
+          # tests/draw_parity/dashboard: the app's blueprint runtime on Metal, the page with the module just built.
           cd ..
           dash="$RUNNER_TEMP/dashboard-parity"
           set +e

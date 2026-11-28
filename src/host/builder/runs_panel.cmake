@@ -12,14 +12,14 @@
 #                              without a Python that imports Caliper LIB) and
 #                              caliper_runs_panel_shot (the shot tool as a
 #                              process; skipped without a GPU)
-if(NOT TARGET caliper_spec_runtime OR NOT TARGET caliper_runner)
+if(NOT TARGET caliper_blueprint_runtime OR NOT TARGET caliper_runner)
     return()
 endif()
 
 set(_runs_dir ${CMAKE_SOURCE_DIR}/src/host/builder)
 add_library(caliper_runs_panel STATIC ${_runs_dir}/runs_panel.cpp)
 target_include_directories(caliper_runs_panel PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_runs_panel PUBLIC caliper_spec_runtime caliper_builder_session)
+target_link_libraries(caliper_runs_panel PUBLIC caliper_blueprint_runtime caliper_builder_session)
 set_target_properties(caliper_runs_panel PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_runs_panel PRIVATE -Wall -Wextra)
@@ -29,7 +29,7 @@ if(NOT WIN32)
     add_executable(caliper-runs-panel-shot ${_runs_dir}/runs_panel_shot_main.cpp)
     target_link_libraries(caliper-runs-panel-shot PRIVATE caliper_runs_panel)
     set_target_properties(caliper-runs-panel-shot PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    caliper_spec_runtime_fonts(caliper-runs-panel-shot)
+    caliper_blueprint_runtime_fonts(caliper-runs-panel-shot)
 endif()
 
 if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)

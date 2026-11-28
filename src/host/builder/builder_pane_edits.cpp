@@ -2,7 +2,7 @@
 // (builder_pane_edits.h).
 #include "builder/builder_pane_edits.h"
 
-#include <caliper_builder/session/spec_edit.h>
+#include <caliper_builder/session/blueprint_edit.h>
 
 #include <algorithm>
 #include <cctype>
@@ -12,10 +12,10 @@
 
 namespace caliper_host {
 
-namespace spec = caliper_builder::spec;
-using spec::LayoutNode;
-using spec::Primitive;
-using spec::SlotValue;
+namespace blueprint = caliper_builder::blueprint;
+using blueprint::LayoutNode;
+using blueprint::Primitive;
+using blueprint::SlotValue;
 using nlohmann::json;
 
 // ---- shapes -----------------------------------------------------------------------------
@@ -77,7 +77,7 @@ std::string pane_shape_text(const PaneShape& shape) {
     return s + pane_dims_text(shape.dims);
 }
 
-PaneShape pane_shape_from(const spec::ResolvedSource& r) {
+PaneShape pane_shape_from(const blueprint::ResolvedSource& r) {
     PaneShape s;
     s.known = true;
     s.tabular = r.columns.has_value();
@@ -89,14 +89,14 @@ PaneShape pane_shape_from(const spec::ResolvedSource& r) {
     return s;
 }
 
-PaneShape pane_shape_from(const spec::SourceInfo& info) {
+PaneShape pane_shape_from(const blueprint::SourceInfo& info) {
     PaneShape s;
-    if (info.kind == spec::DataKind::tabular) {
+    if (info.kind == blueprint::DataKind::tabular) {
         s.tabular = true;
         s.known = info.columns.has_value();
         if (info.columns)
             for (const auto& c : *info.columns) s.columns.push_back({c.name, c.type, pane_type_numeric(c.type)});
-    } else if (info.kind == spec::DataKind::tensor) {
+    } else if (info.kind == blueprint::DataKind::tensor) {
         s.known = info.shape.has_value();
         s.dtype = info.dtype;
         if (info.shape) s.dims = *info.shape;
@@ -104,15 +104,15 @@ PaneShape pane_shape_from(const spec::SourceInfo& info) {
     return s;
 }
 
-std::map<std::string, PaneShape> pane_source_shapes(const spec::Spec& s, const spec::SourceResolver& resolver) {
+std::map<std::string, PaneShape> pane_source_shapes(const blueprint::Blueprint& s, const blueprint::SourceResolver& resolver) {
     std::map<std::string, PaneShape> out;
-    const spec::ValidationReport report = spec::validate(s, resolver);
+    const blueprint::ValidationReport report = blueprint::validate(s, resolver);
     for (const auto& info : report.sources) out[info.id] = pane_shape_from(info);
     return out;
 }
 
-std::vector<PaneShape> pane_transform_shapes(const spec::Spec& s, const std::string& source_id,
-                                             const spec::SourceResolver& resolver) {
+std::vector<PaneShape> pane_transform_shapes(const blueprint::Blueprint& s, const std::string& source_id,
+                                             const blueprint::SourceResolver& resolver) {
     std::vector<PaneShape> out;
     size_t index = s.sources.size();
     for (size_t i = 0; i < s.sources.size(); ++i)
@@ -120,9 +120,9 @@ std::vector<PaneShape> pane_transform_shapes(const spec::Spec& s, const std::str
     if (index == s.sources.size()) return out;
     const size_t n = s.sources[index].transforms.size();
     for (size_t k = 0; k <= n; ++k) {
-        spec::Spec cut = s;
+        blueprint::Blueprint cut = s;
         cut.sources[index].transforms.resize(k);
-        const spec::ValidationReport report = spec::validate(cut, resolver);
+        const blueprint::ValidationReport report = blueprint::validate(cut, resolver);
         PaneShape shape;
         if (index < report.sources.size()) shape = pane_shape_from(report.sources[index]);
         // A step that the validator refuses leaves the shape unknown, so the
@@ -138,25 +138,25 @@ std::vector<PaneShape> pane_transform_shapes(const spec::Spec& s, const std::str
 
 // ---- transform axes ---------------------------------------------------------------------
 
-void pane_name_dims(std::vector<PaneShape>& shapes, const std::vector<spec::Transform>& transforms,
+void pane_name_dims(std::vector<PaneShape>& shapes, const std::vector<blueprint::Transform>& transforms,
                     const std::vector<std::string>& names) {
     auto tensor = [](const PaneShape& sh) { return sh.known && !sh.tabular; };
     if (shapes.empty() || !tensor(shapes[0]) || names.empty() || shapes[0].dims.size() != names.size()) return;
     std::vector<std::string> now = names;
     shapes[0].names = now;
     for (size_t k = 0; k < transforms.size() && k + 1 < shapes.size(); ++k) {
-        const spec::Transform& t = transforms[k];
+        const blueprint::Transform& t = transforms[k];
         const auto rank = (int64_t)now.size();
         auto axis_at = [&](int64_t a) { return a < 0 ? a + rank : a; };
         switch (t.op) {
-            case spec::TransformOp::slice: {
+            case blueprint::TransformOp::slice: {
                 if (t.axis.empty()) return;
                 const int64_t a = axis_at(t.axis.front());
                 if (a < 0 || a >= rank) return;
                 if (t.index) now.erase(now.begin() + a);
                 break;
             }
-            case spec::TransformOp::reduce: {
+            case blueprint::TransformOp::reduce: {
                 if (t.axis.empty()) return;
                 std::vector<bool> gone(now.size(), false);
                 for (const int64_t x : t.axis) {
@@ -171,12 +171,12 @@ void pane_name_dims(std::vector<PaneShape>& shapes, const std::vector<spec::Tran
                 now = std::move(kept);
                 break;
             }
-            case spec::TransformOp::normalise: break;
+            case blueprint::TransformOp::normalise: break;
             // A window stacks the kept steps in front of the value's axes.
-            case spec::TransformOp::window: now.insert(now.begin(), "step"); break;
+            case blueprint::TransformOp::window: now.insert(now.begin(), "step"); break;
             // An operator gives geometry, whose arrays have no named axes.
-            case spec::TransformOp::surface:
-            case spec::TransformOp::path: return;
+            case blueprint::TransformOp::surface:
+            case blueprint::TransformOp::path: return;
         }
         PaneShape& next = shapes[k + 1];
         if (!tensor(next) || next.dims.size() != now.size()) return;
@@ -208,11 +208,11 @@ int64_t pane_clamp_index(int64_t index, int64_t size, bool* clamped) {
     return index;
 }
 
-std::vector<std::pair<std::string, std::string>> pane_step_fields(const spec::Transform& t) {
-    // A reference as the spec text writes it: its input key, then field,
+std::vector<std::pair<std::string, std::string>> pane_step_fields(const blueprint::Transform& t) {
+    // A reference as the blueprint text writes it: its input key, then field,
     // entity and default when set.
-    auto reference_text = [](const spec::Reference& r) {
-        std::string out = std::string("{ ") + spec::reference_kind_name(r.kind) + " = " + json(r.target).dump();
+    auto reference_text = [](const blueprint::Reference& r) {
+        std::string out = std::string("{ ") + blueprint::reference_kind_name(r.kind) + " = " + json(r.target).dump();
         if (r.field) out += ", field = " + json(*r.field).dump();
         if (r.entity) out += ", entity = " + json(*r.entity).dump();
         if (!r.fallback.is_null()) out += ", default = " + r.fallback.dump();
@@ -226,10 +226,10 @@ std::vector<std::pair<std::string, std::string>> pane_step_fields(const spec::Tr
     };
     std::vector<std::pair<std::string, std::string>> out;
     switch (t.op) {
-        case spec::TransformOp::slice:
-        case spec::TransformOp::reduce:
-        case spec::TransformOp::normalise: break;
-        case spec::TransformOp::window: {
+        case blueprint::TransformOp::slice:
+        case blueprint::TransformOp::reduce:
+        case blueprint::TransformOp::normalise: break;
+        case blueprint::TransformOp::window: {
             const std::pair<const char*, const std::optional<int64_t>*> keys[] = {
                 {"start", &t.start}, {"stop", &t.stop}, {"steps", &t.steps}};
             for (const auto& key : keys)
@@ -238,11 +238,11 @@ std::vector<std::pair<std::string, std::string>> pane_step_fields(const spec::Tr
             if (out.empty()) out.emplace_back("steps", "every kept step (default)");
             break;
         }
-        case spec::TransformOp::surface:
+        case blueprint::TransformOp::surface:
             out.emplace_back("max_cells", t.max_cells ? std::to_string(*t.max_cells) : "32768 (default)");
             out.emplace_back("pool", t.pool ? *t.pool : "mean (default)");
             break;
-        case spec::TransformOp::path: {
+        case blueprint::TransformOp::path: {
             std::string columns;
             for (const int64_t c : t.columns) columns += (columns.empty() ? "" : ", ") + std::to_string(c);
             out.emplace_back("columns", columns.empty() ? "the first three (default)" : columns);
@@ -293,7 +293,7 @@ const std::vector<PaneSlot>& pane_slots(Primitive p) {
         case Primitive::points: return points;
         case Primitive::table: return table;
         case Primitive::text: return text;
-        case Primitive::scene: return scene;   // a scene panel (spec version 1): its live scene
+        case Primitive::scene: return scene;   // a scene panel (blueprint version 1): its live scene
     }
     return text;
 }
@@ -499,7 +499,7 @@ std::string pane_fit_hint(Primitive p, const std::string& source_id, const PaneS
         case Primitive::text:
         case Primitive::scene: return {};
     }
-    const std::string what = std::string("a") + (p == Primitive::image ? "n " : " ") + spec::to_string(p);
+    const std::string what = std::string("a") + (p == Primitive::image ? "n " : " ") + blueprint::to_string(p);
     if (!shape.known) return source_id + "'s data is not known yet, and " + what + " takes " + takes + ".";
     if (shape.tabular) return source_id + " is a table, and " + what + " takes " + takes + ".";
     std::string out = source_id + " is " + pane_shape_text(shape) + ", and " + what + " takes " + takes;
@@ -540,7 +540,7 @@ void rename_leaves(LayoutNode& n, const std::string& from, const std::string& to
 
 }  // namespace
 
-std::string pane_source_id(const std::string& name, const spec::Spec& s) {
+std::string pane_source_id(const std::string& name, const blueprint::Blueprint& s) {
     std::string id;
     for (char c : name) {
         const char l = (char)std::tolower((unsigned char)c);
@@ -552,7 +552,7 @@ std::string pane_source_id(const std::string& name, const spec::Spec& s) {
     return unique_id(id, [&](const std::string& c) { return s.find_source(c) != nullptr; });
 }
 
-std::string pane_new_spec_id(const std::string& title, const std::function<bool(const std::string&)>& taken) {
+std::string pane_new_blueprint_id(const std::string& title, const std::function<bool(const std::string&)>& taken) {
     std::string id;
     bool dash = false;
     for (char c : title) {
@@ -572,24 +572,24 @@ std::string pane_new_spec_id(const std::string& title, const std::function<bool(
     return unique_id(id, taken ? taken : [](const std::string&) { return false; });
 }
 
-std::string pane_panel_id(Primitive p, const spec::Spec& s) {
-    return unique_id(spec::to_string(p), [&](const std::string& c) { return s.find_panel(c) != nullptr; });
+std::string pane_panel_id(Primitive p, const blueprint::Blueprint& s) {
+    return unique_id(blueprint::to_string(p), [&](const std::string& c) { return s.find_panel(c) != nullptr; });
 }
 
-std::string pane_program_id(const std::string& piece_name, const spec::Spec& s) {
+std::string pane_program_id(const std::string& piece_name, const blueprint::Blueprint& s) {
     return unique_id(piece_name, [&](const std::string& c) { return s.find_program(c) != nullptr; });
 }
 
-spec::Spec pane_rename_panel(const spec::Spec& s, const std::string& from, const std::string& to) {
-    spec::Spec out = s;
+blueprint::Blueprint pane_rename_panel(const blueprint::Blueprint& s, const std::string& from, const std::string& to) {
+    blueprint::Blueprint out = s;
     for (auto& p : out.panels)
         if (p.id == from) p.id = to;
     if (out.layout) rename_leaves(*out.layout, from, to);
     return out;
 }
 
-spec::Spec pane_rename_source(const spec::Spec& s, const std::string& from, const std::string& to) {
-    spec::Spec out = s;
+blueprint::Blueprint pane_rename_source(const blueprint::Blueprint& s, const std::string& from, const std::string& to) {
+    blueprint::Blueprint out = s;
     for (auto& src : out.sources) {
         if (src.id == from) src.id = to;
         if (src.from && *src.from == from) src.from = to;
@@ -604,7 +604,7 @@ spec::Spec pane_rename_source(const spec::Spec& s, const std::string& from, cons
     return out;
 }
 
-// ---- the spec text ----------------------------------------------------------------------
+// ---- the blueprint text ----------------------------------------------------------------------
 
 namespace {
 
@@ -699,7 +699,7 @@ LayoutNode wrap(LayoutNode old, const std::string& panel, const std::string& whe
         return w;
     }
     w.kind = LayoutNode::Kind::split;
-    w.split = where == "beside" || where == "left" ? spec::SplitDirection::horizontal : spec::SplitDirection::vertical;
+    w.split = where == "beside" || where == "left" ? blueprint::SplitDirection::horizontal : blueprint::SplitDirection::vertical;
     if (where == "left" || where == "above") {
         w.children.push_back(LayoutNode::of_panel(panel));
         w.children.push_back(std::move(old));

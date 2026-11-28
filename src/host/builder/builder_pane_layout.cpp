@@ -35,7 +35,7 @@ BuilderPaneMetrics BuilderPaneMetrics::for_text_scale(float text_scale) {
 
 namespace {
 
-SpecRect snap(const SpecRect& r) {
+BlueprintRect snap(const BlueprintRect& r) {
     const float x0 = std::round(r.x), y0 = std::round(r.y);
     const float x1 = std::round(r.x + r.w), y1 = std::round(r.y + r.h);
     return {x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0)};
@@ -72,7 +72,7 @@ bool fit_columns(float W, bool left, bool right, const BuilderPaneMetrics& m, fl
 
 BuilderPaneLayout compute_builder_pane_layout(const BuilderPaneLayoutInput& in, const BuilderPaneMetrics& m) {
     BuilderPaneLayout out;
-    const SpecRect a = snap(in.area);
+    const BlueprintRect a = snap(in.area);
     if (!in.build) {
         out.canvas = a;
         return out;
@@ -161,12 +161,12 @@ const char* drop_zone_name(DropZone z) {
     return "none";
 }
 
-bool spec_rect_contains(const SpecRect& r, float x, float y) {
+bool blueprint_rect_contains(const BlueprintRect& r, float x, float y) {
     return x >= r.x && y >= r.y && x < r.right() && y < r.bottom();
 }
 
-std::vector<SpecRect> drop_slot_rows(const SpecRect& p, float strip, int slots, const BuilderPaneMetrics& m) {
-    std::vector<SpecRect> out;
+std::vector<BlueprintRect> drop_slot_rows(const BlueprintRect& p, float strip, int slots, const BuilderPaneMetrics& m) {
+    std::vector<BlueprintRect> out;
     if (slots <= 0) return out;
     const float gap = std::round(m.pad * 0.5f);
     const float w = std::min(m.slot_w, p.w - 2.0f * m.pad);
@@ -185,10 +185,10 @@ std::vector<SpecRect> drop_slot_rows(const SpecRect& p, float strip, int slots, 
     return out;
 }
 
-DropHit hit_drop(const SpecLayout& layout, const SpecRect& canvas, float x, float y, int slots, float strip,
+DropHit hit_drop(const BlueprintLayout& layout, const BlueprintRect& canvas, float x, float y, int slots, float strip,
                  const BuilderPaneMetrics& m) {
     DropHit hit;
-    if (!spec_rect_contains(canvas, x, y)) return hit;
+    if (!blueprint_rect_contains(canvas, x, y)) return hit;
     if (layout.panels.empty()) {
         hit.zone = DropZone::empty;
         return hit;
@@ -204,12 +204,12 @@ DropHit hit_drop(const SpecLayout& layout, const SpecRect& canvas, float x, floa
         }
     }
     for (const auto& p : layout.panels) {
-        if (!spec_rect_contains(p.rect, x, y)) continue;
+        if (!blueprint_rect_contains(p.rect, x, y)) continue;
         hit.panel = p.id;
         // A source's slots in the panel's centre.
-        const std::vector<SpecRect> rows = drop_slot_rows(p.rect, p.tab ? 0.0f : strip, slots, m);
+        const std::vector<BlueprintRect> rows = drop_slot_rows(p.rect, p.tab ? 0.0f : strip, slots, m);
         for (size_t i = 0; i < rows.size(); ++i)
-            if (spec_rect_contains(rows[i], x, y)) {
+            if (blueprint_rect_contains(rows[i], x, y)) {
                 hit.zone = DropZone::slot;
                 hit.slot = (int)i;
                 return hit;
@@ -231,11 +231,11 @@ DropHit hit_drop(const SpecLayout& layout, const SpecRect& canvas, float x, floa
     return hit;   // on a rule between panels
 }
 
-const SpecLayoutSplit* hit_divider(const SpecLayout& layout, float x, float y, const BuilderPaneMetrics& m) {
+const BlueprintLayoutSplit* hit_divider(const BlueprintLayout& layout, float x, float y, const BuilderPaneMetrics& m) {
     for (auto it = layout.splits.rbegin(); it != layout.splits.rend(); ++it) {
-        const SpecLayoutSplit& s = *it;
+        const BlueprintLayoutSplit& s = *it;
         if (s.children != 2) continue;
-        SpecRect grip = s.divider;
+        BlueprintRect grip = s.divider;
         if (s.horizontal) {
             grip.x -= m.divider_slop;
             grip.w += 2.0f * m.divider_slop;
@@ -243,30 +243,30 @@ const SpecLayoutSplit* hit_divider(const SpecLayout& layout, float x, float y, c
             grip.y -= m.divider_slop;
             grip.h += 2.0f * m.divider_slop;
         }
-        if (spec_rect_contains(grip, x, y)) return &s;
+        if (blueprint_rect_contains(grip, x, y)) return &s;
     }
     return nullptr;
 }
 
-double divider_ratio(const SpecLayoutSplit& s, float x, float y) {
+double divider_ratio(const BlueprintLayoutSplit& s, float x, float y) {
     const float along = s.horizontal ? x - s.rect.x : y - s.rect.y;
     if (s.length <= 0.0f) return 0.5;
     return pane_snap_ratio((double)along / (double)s.length);
 }
 
-std::string hit_header(const SpecLayout& layout, float x, float y, float strip) {
+std::string hit_header(const BlueprintLayout& layout, float x, float y, float strip) {
     if (strip <= 0.0f) return {};
     for (const auto& p : layout.panels) {
         if (p.tab) continue;
-        const SpecRect h{p.rect.x, p.rect.y, p.rect.w, std::min(strip, p.rect.h)};
-        if (spec_rect_contains(h, x, y)) return p.id;
+        const BlueprintRect h{p.rect.x, p.rect.y, p.rect.w, std::min(strip, p.rect.h)};
+        if (blueprint_rect_contains(h, x, y)) return p.id;
     }
     return {};
 }
 
-std::string hit_panel(const SpecLayout& layout, float x, float y) {
+std::string hit_panel(const BlueprintLayout& layout, float x, float y) {
     for (const auto& p : layout.panels)
-        if (spec_rect_contains(p.rect, x, y)) return p.id;
+        if (blueprint_rect_contains(p.rect, x, y)) return p.id;
     return {};
 }
 

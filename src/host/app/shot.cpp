@@ -1,4 +1,4 @@
-// caliper shot (shot.h): the app's instrument page, or its spec page, drawn
+// caliper shot (shot.h): the app's instrument page, or its blueprint page, drawn
 // into an offscreen canvas and written as a PNG.
 #include "app/shot.h"
 
@@ -7,7 +7,7 @@
 #include "instrument_loader.h"
 #include "background_process.h"
 #include "builder/app_hooks.h"
-#include "builder/spec_page.h"
+#include "builder/blueprint_page.h"
 #include "core_lifecycle.h"
 #include "export_service.h"
 #include "host_services.h"
@@ -78,7 +78,7 @@ struct ShotSession {
     std::unique_ptr<AppSession> session;     // closed next, before the host's stores
     std::unique_ptr<InstrumentLoader> loader;
     std::unique_ptr<InstrumentPage> page;    // the dock-hint sink points into it
-    std::unique_ptr<SpecPage> spec_page;     // its records go after the canvas
+    std::unique_ptr<BlueprintPage> blueprint_page;     // its records go after the canvas
     std::unique_ptr<HostRenderer> renderer;
     bool ui_context = false;
     bool canvas = false;
@@ -106,8 +106,8 @@ struct ShotSession {
         loader.reset();
         page.reset();
         if (canvas) renderer->canvas_shutdown();
-        if (spec_page) spec_page->shutdown();
-        spec_page.reset();
+        if (blueprint_page) blueprint_page->shutdown();
+        blueprint_page.reset();
         renderer.reset();
         if (ui_context) core_destroy_ui_context();
         if (!temp_root.empty()) {
@@ -155,7 +155,7 @@ int run_shot(const CommandLine& cl) {
     const fs::path data_root =
         own_root ? s.temp_root : fs::path(caliper::app_data_location());
 
-    // The instrument, found as the app finds it, the workspace's spec-based
+    // The instrument, found as the app finds it, the workspace's blueprint-based
     // instruments included. Scanning reads manifests only and creates nothing.
     const std::string workspace =
         workspace_choice(cl, std::getenv("CALIPER_WORKSPACE"), (data_root / "workspace").string()).dir;
@@ -169,30 +169,30 @@ int run_shot(const CommandLine& cl) {
         return fail(id + " cannot be launched (" +
                     instrument_status_word(loader.at(idx).status) +
                     "): " + loader.at(idx).status_text);
-    // An instrument written as a spec draws the spec page
-    // (builder/spec_page.h): one in the workspace's instruments/ folder opens
+    // An instrument written as a blueprint draws the blueprint page
+    // (builder/blueprint_page.h): one in the workspace's instruments/ folder opens
     // with instrument.open under its folder's name, one found elsewhere is
     // drawn from its file. An id that no search folder has, written as a
-    // workspace's instrument id (no dots), names a spec-based instrument of
+    // workspace's instrument id (no dots), names a blueprint-based instrument of
     // the workspace that a command script may still build. Either opens once
     // the workspace is open and the script, if any, is done.
-    std::string spec_id;     // instrument.open's id
-    std::string spec_file;   // a spec-based instrument's file outside the workspace
-    if (idx >= 0 && loader.at(idx).manifest.kind == InstrumentKind::Spec) {
-        if (!loader.check_spec(idx))
+    std::string blueprint_id;     // instrument.open's id
+    std::string blueprint_file;   // a blueprint-based instrument's file outside the workspace
+    if (idx >= 0 && loader.at(idx).manifest.kind == InstrumentKind::Blueprint) {
+        if (!loader.check_blueprint(idx))
             return fail(id + " failed to launch: " + loader.at(idx).status_text);
         const fs::path folder(loader.at(idx).folder);
         std::error_code wec;
         if (fs::equivalent(folder.parent_path(), fs::path(workspace) / "instruments", wec))
-            spec_id = folder.filename().string();
+            blueprint_id = folder.filename().string();
         else
-            spec_file = loader.at(idx).spec_path;
+            blueprint_file = loader.at(idx).blueprint_path;
         idx = -1;
-    } else if (idx < 0 && SpecPage::built() && std::regex_match(id, std::regex("[a-z][a-z0-9_-]{0,63}"))) {
-        spec_id = id;
+    } else if (idx < 0 && BlueprintPage::built() && std::regex_match(id, std::regex("[a-z][a-z0-9_-]{0,63}"))) {
+        blueprint_id = id;
     }
-    const bool spec_shot = !spec_id.empty() || !spec_file.empty();
-    if (idx < 0 && !spec_shot)
+    const bool blueprint_shot = !blueprint_id.empty() || !blueprint_file.empty();
+    if (idx < 0 && !blueprint_shot)
         return fail("no instrument with the id " + id +
                     " in the search folders (caliper list shows them)");
 
@@ -242,7 +242,7 @@ int run_shot(const CommandLine& cl) {
     if (const char* c = std::getenv("CALIPER_CHROMELESS")) chromeless = std::strcmp(c, "1") == 0;
 
     // Launched as CALIPER_AUTOLAUNCH launches it, before the first frame.
-    if (!spec_shot) {
+    if (!blueprint_shot) {
         const UiCheckpoint ui_checkpoint = UiCheckpoint::store();
         if (!loader.launch(idx, instrument_host_proto())) {
             ui_checkpoint.recover();
@@ -250,12 +250,12 @@ int run_shot(const CommandLine& cl) {
         }
         page.enter();
     }
-    // The instrument the page shows, -1 while the spec page shows; a launch
+    // The instrument the page shows, -1 while the blueprint page shows; a launch
     // through the API, and an instrument.open, change it.
     int current = idx;
-    s.spec_page = std::make_unique<SpecPage>();
-    SpecPage& spec_page = *s.spec_page;
-    bool on_spec = spec_shot;
+    s.blueprint_page = std::make_unique<BlueprintPage>();
+    BlueprintPage& blueprint_page = *s.blueprint_page;
+    bool on_blueprint = blueprint_shot;
 
     // A launch through the API or the session's app.launch: the page shows
     // that instrument from this frame on. The instrument shown goes first, as
@@ -281,8 +281,8 @@ int run_shot(const CommandLine& cl) {
             if (loader.launch(want, instrument_host_proto())) {
                 current = want;
                 page.enter();
-                if (on_spec) spec_page.leave();
-                on_spec = false;
+                if (on_blueprint) blueprint_page.leave();
+                on_blueprint = false;
                 return {200, launched_json(loader.at(want).manifest.id, loader.at(want).manifest.version, false),
                         ""};
             }
@@ -290,7 +290,7 @@ int run_shot(const CommandLine& cl) {
         }
         const LaunchOutcome failed{409, want_id + " failed to launch: " + loader.at(want).status_text,
                                    "app.launch_failed"};
-        if (current < 0) return failed;   // the spec page stays
+        if (current < 0) return failed;   // the blueprint page stays
         const UiCheckpoint ui_checkpoint = UiCheckpoint::store();
         if (loader.launch(current, instrument_host_proto())) {
             page.enter();
@@ -314,9 +314,9 @@ int run_shot(const CommandLine& cl) {
         h.request_capture = [&] { capture_wanted = true; };
         s.session->start(app_session_options(cl, /*scripts_allowed=*/true), std::move(h));   // no window
         // panel.render draws on a canvas that shares this canvas's font atlas.
-        s.session->set_panel_renderer(SpecPage::make_panel_renderer([&s] { return s.session->session(); }));
-        // A spec-based instrument needs the workspace, also the default one.
-        if (spec_shot) s.session->ensure_open();
+        s.session->set_panel_renderer(BlueprintPage::make_panel_renderer([&s] { return s.session->session(); }));
+        // A blueprint-based instrument needs the workspace, also the default one.
+        if (blueprint_shot) s.session->ensure_open();
     }
 
     // Caliper API (--api) while the frames are drawn. The canvas is offscreen,
@@ -348,16 +348,16 @@ int run_shot(const CommandLine& cl) {
     double last = 0.0;
     bool alive = true;
     int frames = 0;
-    // The spec page's plots fit their data over their first frames, so it is
+    // The blueprint page's plots fit their data over their first frames, so it is
     // drawn at least this many frames after it opens.
-    constexpr int kSpecSettle = 10;
-    int spec_frames = 0;
-    bool spec_asked = false;     // instrument.open of a spec shot was sent
-    bool spec_waiting = spec_shot;   // and has not opened the page yet
-    // A command script keeps the frames coming until it is done, and a spec
+    constexpr int kBlueprintSettle = 10;
+    int blueprint_frames = 0;
+    bool blueprint_asked = false;     // instrument.open of a blueprint shot was sent
+    bool blueprint_waiting = blueprint_shot;   // and has not opened the page yet
+    // A command script keeps the frames coming until it is done, and a blueprint
     // page until it has opened and settled.
-    for (int f = 0; (f < cl.frames || s.session->script_running() || spec_waiting ||
-                     (on_spec && spec_frames < kSpecSettle)) &&
+    for (int f = 0; (f < cl.frames || s.session->script_running() || blueprint_waiting ||
+                     (on_blueprint && blueprint_frames < kBlueprintSettle)) &&
                     alive && !g_stop;
          ++f) {
         // The API's calls of this frame: the instruments and launches now,
@@ -380,37 +380,37 @@ int run_shot(const CommandLine& cl) {
         if (lost)
             return fail(loader.at(current).manifest.id + " failed to launch again after a launch: " +
                         loader.at(current).status_text);
-        // A spec shot opens its instrument once the workspace is open and the
+        // A blueprint shot opens its instrument once the workspace is open and the
         // command script is done, so a script can build the instrument first.
-        if (spec_waiting) {
+        if (blueprint_waiting) {
             const std::string why = s.session->open_error();
             if (!why.empty()) return fail("cannot open the workspace for " + id + ": " + why);
-            if (!spec_file.empty() && s.session->session() && !s.session->script_running()) {
+            if (!blueprint_file.empty() && s.session->session() && !s.session->script_running()) {
                 std::string error;
-                if (!spec_page.enter_file(*s.session, spec_file, &error))
+                if (!blueprint_page.enter_file(*s.session, blueprint_file, &error))
                     return fail(id + " failed to launch: " + error);
-                spec_waiting = false;
-                spec_frames = 0;
-            } else if (!spec_id.empty() && !spec_asked && !s.session->script_running()) {
-                spec_asked = spec_page.request_open(*s.session, spec_id);
+                blueprint_waiting = false;
+                blueprint_frames = 0;
+            } else if (!blueprint_id.empty() && !blueprint_asked && !s.session->script_running()) {
+                blueprint_asked = blueprint_page.request_open(*s.session, blueprint_id);
             }
             std::string error;
-            if (spec_page.request_answered(&error) && !error.empty())
+            if (blueprint_page.request_answered(&error) && !error.empty())
                 return fail("no instrument with the id " + id + " in the search folders or the workspace (" + error +
                             ")");
         }
-        // Every instrument.open that succeeded shows the spec page, as in the
+        // Every instrument.open that succeeded shows the blueprint page, as in the
         // app: the instrument shown goes first.
-        if (spec_page.take_open(*s.session)) {
+        if (blueprint_page.take_open(*s.session)) {
             if (current >= 0) {
                 host_job_system().cancel_all_and_join();
                 loader.teardown(current);
                 current = -1;
             }
-            spec_page.enter(*s.session);
-            on_spec = true;
-            spec_waiting = false;
-            spec_frames = 0;
+            blueprint_page.enter(*s.session);
+            on_blueprint = true;
+            blueprint_waiting = false;
+            blueprint_frames = 0;
         }
         if (f > 0)
             std::this_thread::sleep_until(start + std::chrono::microseconds(
@@ -434,9 +434,9 @@ int run_shot(const CommandLine& cl) {
         auto views = host_job_system().views();
         tray.note_failures(views);
         tray.begin_frame(std::move(views), now);
-        if (on_spec) {
-            spec_page.draw(*s.session, s.renderer->name(), &tray);
-            ++spec_frames;
+        if (on_blueprint) {
+            blueprint_page.draw(*s.session, s.renderer->name(), &tray);
+            ++blueprint_frames;
         } else {
             const InstrumentPage::Result r =
                 page.draw(loader, current, fi, s.renderer->name(), chromeless, &tray);
@@ -479,7 +479,7 @@ int run_shot(const CommandLine& cl) {
         std::signal(SIGINT, old_int);
         std::signal(SIGTERM, old_term);
     }
-    const std::string shown = on_spec ? spec_page.title() : loader.at(current).manifest.id;
+    const std::string shown = on_blueprint ? blueprint_page.title() : loader.at(current).manifest.id;
     if (!alive)
         return fail(shown + " was quarantined: " + loader.at(current).status_text);
 

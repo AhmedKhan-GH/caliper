@@ -51,17 +51,17 @@ def _chunks(text: str, size: int = 24) -> list[str]:
     return [text[i:i + size] for i in range(0, len(text), size)] or [""]
 
 
-def render_events(spec: dict, request_model: str, index: int) -> list[bytes]:
+def render_events(blueprint: dict, request_model: str, index: int) -> list[bytes]:
     """The SSE events of one scripted message."""
-    model = spec.get("model", request_model)
+    model = blueprint.get("model", request_model)
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
-    usage.update(spec.get("usage", {}))
+    usage.update(blueprint.get("usage", {}))
     start_usage = dict(usage)
     start_usage["output_tokens"] = 1
     events = [_sse("message_start", {"type": "message_start", "message": {
         "id": f"msg_stub_{index}", "type": "message", "role": "assistant", "model": model, "content": [],
         "stop_reason": None, "stop_sequence": None, "usage": start_usage}})]
-    for i, block in enumerate(spec.get("content", [])):
+    for i, block in enumerate(blueprint.get("content", [])):
         kind = block.get("type")
         if kind == "text":
             events.append(_sse("content_block_start", {"type": "content_block_start", "index": i,
@@ -94,12 +94,12 @@ def render_events(spec: dict, request_model: str, index: int) -> list[bytes]:
                                                        "content_block": block}))
         events.append(_sse("content_block_stop", {"type": "content_block_stop", "index": i}))
     delta_usage = dict(usage)
-    if "iterations" in spec:
-        delta_usage["iterations"] = spec["iterations"]
+    if "iterations" in blueprint:
+        delta_usage["iterations"] = blueprint["iterations"]
     events.append(_sse("message_delta", {"type": "message_delta",
-                                         "delta": {"stop_reason": spec.get("stop_reason", "end_turn"),
+                                         "delta": {"stop_reason": blueprint.get("stop_reason", "end_turn"),
                                                    "stop_sequence": None,
-                                                   "stop_details": spec.get("stop_details")},
+                                                   "stop_details": blueprint.get("stop_details")},
                                          "usage": delta_usage}))
     events.append(_sse("message_stop", {"type": "message_stop"}))
     return events
@@ -187,11 +187,11 @@ class StubTransport(httpx2.AsyncBaseTransport):
                                                                                      "message": "stub error"}}))
         model = body.get("model", "") if isinstance(body, dict) else ""
         if "stream_error" in step:
-            spec = step["stream_error"]
+            blueprint = step["stream_error"]
             events = render_events({"content": [{"type": "text", "text": "partial"}], "stop_reason": "end_turn"},
                                    model, index)
-            events = events[: int(spec.get("after", 1))]
-            events.append(_sse("error", spec.get("body", {"type": "error", "error": {"type": "overloaded_error",
+            events = events[: int(blueprint.get("after", 1))]
+            events.append(_sse("error", blueprint.get("body", {"type": "error", "error": {"type": "overloaded_error",
                                                                                      "message": "Overloaded"}})))
             return httpx2.Response(200, headers={"content-type": "text/event-stream"},
                                    stream=_EventStream(events, None))

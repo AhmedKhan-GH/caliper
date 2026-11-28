@@ -167,7 +167,7 @@ TEST_CASE("session/new passes the widget session's _meta through unchanged and b
     const json meta = {{"caliper",
                         {{"widget",
                           {{"target", {{"kind", "panel"}, {"panel", "curves"}}},
-                           {"scope", {"spec.get", "panel.patch", "layout.place"}},
+                           {"scope", {"blueprint.get", "panel.patch", "layout.place"}},
                            {"preview", "widget-7f3a"},
                            {"note", "caf\u00e9 \u2713"},
                            {"ratio", 0.25},
@@ -234,7 +234,7 @@ TEST_CASE("a turn streams every kind of update") {
     const AcpEvent* cmds = find(events, AcpEventKind::available_commands);
     REQUIRE(cmds);
     REQUIRE(cmds->commands.size() == 2);
-    CHECK(cmds->commands[0].name == "spec");
+    CHECK(cmds->commands[0].name == "blueprint");
     CHECK(cmds->commands[0].hint == "instrument id");
     const AcpEvent* mode = find(events, AcpEventKind::current_mode);
     REQUIRE(mode);
@@ -290,13 +290,13 @@ TEST_CASE("a proposed edit arrives as a diff and waits for permission") {
     REQUIRE(call->tool_call.content.size() == 1);
     const ToolCallContent& diff = call->tool_call.content[0];
     CHECK(diff.type == "diff");
-    CHECK(diff.path == workspace() + "/demo.spec.toml");
+    CHECK(diff.path == workspace() + "/demo.blueprint.toml");
     CHECK(diff.has_old_text);
     CHECK(diff.old_text == "title = \"Old\"\n");
     CHECK(diff.new_text == "title = \"New\"\n");
     REQUIRE(call->tool_call.locations.size() == 1);
     CHECK(call->tool_call.locations[0].line == 1);
-    CHECK(call->tool_call.raw_input["file"] == "demo.spec.toml");
+    CHECK(call->tool_call.raw_input["file"] == "demo.blueprint.toml");
     REQUIRE(offered.size() == 3);
     CHECK(offered[0].kind == "allow_once");
     CHECK(offered[2].kind == "reject_once");
@@ -321,7 +321,7 @@ TEST_CASE("a refused edit leaves the file alone") {
     open_session(c);
     REQUIRE(c.prompt("edit").ok());
     auto events = run_turn(c, [](const AcpEvent&) { return std::string("reject"); });
-    CHECK(message_text(events) == "Left the spec unchanged.");
+    CHECK(message_text(events) == "Left the blueprint unchanged.");
     bool failed = false;
     for (const auto& e : events)
         failed |= e.kind == AcpEventKind::tool_call_update && e.tool_call.status == "failed";

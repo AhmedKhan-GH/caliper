@@ -30,7 +30,7 @@ std::string spans_text(const MdBlock& b) {
     return out;
 }
 
-// "plain:Done|bold:Spec|code:x" for a quick look at a block's spans.
+// "plain:Done|bold:Blueprint|code:x" for a quick look at a block's spans.
 std::string shape(const MdBlock& b) {
     std::string out;
     for (const MdSpan& s : b.spans) {
@@ -57,7 +57,7 @@ float fake(const std::string& t, MdFont f) {
 
 TEST_CASE("chat markdown: the agent's summary renders as bold, code, a list and paragraphs") {
     const std::string text = fixture();
-    REQUIRE(text.find("**Spec**") != std::string::npos);
+    REQUIRE(text.find("**Blueprint**") != std::string::npos);
     const std::vector<MdBlock> blocks = chat_markdown_blocks(text);
     REQUIRE(blocks.size() == 5);
     CHECK(blocks[0].kind == MdBlockKind::paragraph);
@@ -65,7 +65,7 @@ TEST_CASE("chat markdown: the agent's summary renders as bold, code, a list and 
     CHECK(blocks[1].kind == MdBlockKind::bullet);
     CHECK(blocks[1].indent == 0);
     REQUIRE(blocks[1].spans.size() >= 4);
-    CHECK(shape(blocks[1]).rfind("bold:Spec|plain: |code:attention-entropy-per-layer|plain: with six sources", 0) == 0);
+    CHECK(shape(blocks[1]).rfind("bold:Blueprint|plain: |code:attention-entropy-per-layer|plain: with six sources", 0) == 0);
     CHECK(shape(blocks[1]).find("code:live:entropy.l0|plain: through |code:live:entropy.l5") != std::string::npos);
     CHECK(blocks[2].kind == MdBlockKind::bullet);
     CHECK(shape(blocks[2]) == "bold:One series panel|plain: with six lines, one per layer, over training steps.");
@@ -76,7 +76,7 @@ TEST_CASE("chat markdown: the agent's summary renders as bold, code, a list and 
 
     const std::string plain = chat_markdown_plain(text);
     CHECK_FALSE(raw_marks(plain));
-    CHECK(plain.find("\xE2\x80\xA2 Spec attention-entropy-per-layer with six sources") != std::string::npos);
+    CHECK(plain.find("\xE2\x80\xA2 Blueprint attention-entropy-per-layer with six sources") != std::string::npos);
 }
 
 TEST_CASE("chat markdown: every prefix of the summary, as it streams in, shows no raw marks") {
@@ -96,12 +96,12 @@ TEST_CASE("chat markdown: every prefix of the summary, as it streams in, shows n
     CHECK(checked == characters + 1);
     // Mid-stream: an opening mark with no closing one yet, and a closing mark half there.
     CHECK(chat_markdown_plain("- **Spe") == "\xE2\x80\xA2 Spe");
-    CHECK(chat_markdown_plain("- **Spec*") == "\xE2\x80\xA2 Spec");
+    CHECK(chat_markdown_plain("- **Blueprint*") == "\xE2\x80\xA2 Blueprint");
     CHECK(chat_markdown_plain("the live `attn.ent") == "the live attn.ent");
     CHECK(chat_markdown_plain("- **") == "\xE2\x80\xA2 ");
     CHECK(chat_markdown_plain("a **") == "a ");
     CHECK(chat_markdown_plain("a **\n") == "a **");   // a finished line keeps a lone pair of marks
-    CHECK(shape(chat_markdown_blocks("**Spec**")[0]) == "bold:Spec");
+    CHECK(shape(chat_markdown_blocks("**Blueprint**")[0]) == "bold:Blueprint");
 }
 
 TEST_CASE("chat markdown: inline marks, and what shows as plain text") {

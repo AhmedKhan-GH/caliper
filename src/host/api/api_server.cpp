@@ -62,15 +62,15 @@ bool tail_after(const std::string& path, const char* head, std::string* tail) {
     return true;
 }
 
-// The bytes of the spec asset `name` (one of kSpecAssets) in `dir`, at most
-// kSpecAssetMaxBytes; false when it is missing, unreadable or larger.
-constexpr std::streamoff kSpecAssetMaxBytes = std::streamoff(64) << 20;
-bool read_spec_asset(const std::string& dir, const std::string& name, std::string* out) {
-    if (!spec_asset(name)) return false;
+// The bytes of the blueprint asset `name` (one of kBlueprintAssets) in `dir`, at most
+// kBlueprintAssetMaxBytes; false when it is missing, unreadable or larger.
+constexpr std::streamoff kBlueprintAssetMaxBytes = std::streamoff(64) << 20;
+bool read_blueprint_asset(const std::string& dir, const std::string& name, std::string* out) {
+    if (!blueprint_asset(name)) return false;
     std::ifstream f(dir + "/" + name, std::ios::binary | std::ios::ate);
     if (!f) return false;
     const std::streamoff n = f.tellg();
-    if (n < 0 || n > kSpecAssetMaxBytes) return false;
+    if (n < 0 || n > kBlueprintAssetMaxBytes) return false;
     out->assign(static_cast<size_t>(n), '\0');
     f.seekg(0);
     return static_cast<bool>(f.read(out->data(), n));
@@ -221,10 +221,10 @@ Routed route(const std::string& method, const std::string& path) {
         r.route = Route::Stream;
     } else if (path == kCommands) {
         r.route = Route::Commands;
-    } else if (path == kSpecPagePath) {
-        r.route = Route::SpecPage;
-    } else if (tail_after(path, kSpecAssetHead, &r.name) && spec_asset(r.name)) {
-        r.route = Route::SpecAsset;
+    } else if (path == kBlueprintPagePath) {
+        r.route = Route::BlueprintPage;
+    } else if (tail_after(path, kBlueprintAssetHead, &r.name) && blueprint_asset(r.name)) {
+        r.route = Route::BlueprintAsset;
     } else if (tail_after(path, kCommandHead, &r.name)) {
         r.route = Route::Command;
     } else if (tail_after(path, kApprovalHead, &r.name)) {
@@ -243,8 +243,8 @@ Routed route(const std::string& method, const std::string& path) {
     return r;
 }
 
-bool spec_asset(const std::string& name) {
-    for (const char* n : kSpecAssets)
+bool blueprint_asset(const std::string& name) {
+    for (const char* n : kBlueprintAssets)
         if (name == n) return true;
     return false;
 }
@@ -361,11 +361,11 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         return v;
     }
     if (token_origin == "viewer") {
-        // The viewer token opens the spec page and its read-only commands only.
+        // The viewer token opens the blueprint page and its read-only commands only.
         v.viewer = true;
-        if (rt != Route::SpecPage && rt != Route::SpecAsset && !(rt == Route::Command && viewer_command(v.routed.name))) {
+        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && !(rt == Route::Command && viewer_command(v.routed.name))) {
             v.status = 403;
-            v.message = "the viewer token opens only the spec page, its views' files and the commands spec.get, "
+            v.message = "the viewer token opens only the blueprint page, its views' files and the commands blueprint.get, "
                         "instrument.list and panel.data";
             return v;
         }
@@ -594,27 +594,27 @@ struct Server::Impl {
             case Route::Info:
                 answer(c, 200, "application/json", opt.info_json);
                 return;
-            case Route::SpecPage:
-                if (opt.spec_page_html.empty()) {
-                    answer_error(c, 404, "this build has no spec page");
+            case Route::BlueprintPage:
+                if (opt.blueprint_page_html.empty()) {
+                    answer_error(c, 404, "this build has no blueprint page");
                     return;
                 }
                 // The page reaches nothing but its own origin, and its address,
                 // which holds a token, is never sent as a referrer.
                 // It loads the WebAssembly views from its own origin
-                // (GET /v0/spec/<name>), which compile under wasm-unsafe-eval.
-                answer(c, 200, "text/html; charset=utf-8", opt.spec_page_html,
+                // (GET /v0/blueprint/<name>), which compile under wasm-unsafe-eval.
+                answer(c, 200, "text/html; charset=utf-8", opt.blueprint_page_html,
                        {{"Content-Security-Policy",
                          "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
                          "style-src 'unsafe-inline'; font-src data:; img-src data: blob:; connect-src 'self'; "
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
                         {"Referrer-Policy", "no-referrer"}});
                 return;
-            case Route::SpecAsset: {
+            case Route::BlueprintAsset: {
                 // One of three fixed names in one folder: the request picks the
-                // name from kSpecAssets, never a path.
+                // name from kBlueprintAssets, never a path.
                 std::string body;
-                if (opt.spec_assets_dir.empty() || !read_spec_asset(opt.spec_assets_dir, v.routed.name, &body)) {
+                if (opt.blueprint_assets_dir.empty() || !read_blueprint_asset(opt.blueprint_assets_dir, v.routed.name, &body)) {
                     answer_error(c, 404, "this build has no " + v.routed.name);
                     return;
                 }
@@ -969,9 +969,9 @@ std::string Server::stream_url() const {
     return "ws://127.0.0.1:" + std::to_string(port()) + kStreamPath;
 }
 
-std::string Server::spec_url() const {
+std::string Server::blueprint_url() const {
     if (opt_.viewer_token.empty()) return {};
-    return "http://127.0.0.1:" + std::to_string(port()) + kSpecPagePath + "?" + CALIPER_NET_TOKEN_PARAM + "=" +
+    return "http://127.0.0.1:" + std::to_string(port()) + kBlueprintPagePath + "?" + CALIPER_NET_TOKEN_PARAM + "=" +
            opt_.viewer_token;
 }
 

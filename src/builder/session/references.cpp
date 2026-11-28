@@ -27,8 +27,8 @@ namespace {
 using nlohmann::json;
 
 // The value that `ref` reads in `ctx`, or its default.
-json read(const spec::Reference& ref, const ChainContext& ctx) {
-    if (ref.kind == spec::Reference::Kind::state && ref.target == spec::kCursorState && ctx.history) {
+json read(const blueprint::Reference& ref, const ChainContext& ctx) {
+    if (ref.kind == blueprint::Reference::Kind::state && ref.target == blueprint::kCursorState && ctx.history) {
         const CursorState c = ctx.history->cursor();
         const std::string field = ref.field.value_or("step");
         if (field == "step") return c.step;
@@ -43,8 +43,8 @@ json read(const spec::Reference& ref, const ChainContext& ctx) {
     return ref.fallback;
 }
 
-std::string describe(const spec::Reference& ref) {
-    std::string out = std::string(spec::reference_kind_name(ref.kind)) + " " + ref.target;
+std::string describe(const blueprint::Reference& ref) {
+    std::string out = std::string(blueprint::reference_kind_name(ref.kind)) + " " + ref.target;
     if (ref.field) out += "." + *ref.field;
     return out;
 }
@@ -63,21 +63,21 @@ static std::optional<std::int64_t> whole_number(const nlohmann::json& v) {
     }
     if (v.is_number_integer()) return v.get<std::int64_t>();
     const double d = v.get<double>();
-    if (!std::isfinite(d) || std::fabs(d) > static_cast<double>(spec::limits::kMaxSafeInteger)) return std::nullopt;
+    if (!std::isfinite(d) || std::fabs(d) > static_cast<double>(blueprint::limits::kMaxSafeInteger)) return std::nullopt;
     return std::llround(d);
 }
 
-Error substitute_references(const spec::Transform& step, const ChainContext& ctx, spec::Transform* out) {
+Error substitute_references(const blueprint::Transform& step, const ChainContext& ctx, blueprint::Transform* out) {
     *out = step;
     out->references.clear();
     for (const auto& [key, ref] : step.references) {
         // Every value a reference substitutes passes this check: the place
         // and its range come from the table that the validator applies to a
-        // literal there (spec.h, integer_places()).
-        const spec::IntegerPlace* place = spec::integer_place(step.op, key);
+        // literal there (blueprint.h, integer_places()).
+        const blueprint::IntegerPlace* place = blueprint::integer_place(step.op, key);
         if (!place)
             return Error("resolve.reference_not_allowed",
-                         key + " of a " + std::string(spec::to_string(step.op)) + " step takes a literal only.", key);
+                         key + " of a " + std::string(blueprint::to_string(step.op)) + " step takes a literal only.", key);
         const json v = read(ref, ctx);
         if (v.is_null())
             return Error("resolve.waiting", "Waiting for input: " + key + " reads the " + describe(ref) + ".", key);
@@ -97,9 +97,9 @@ Error substitute_references(const spec::Transform& step, const ChainContext& ctx
     return {};
 }
 
-std::string references_key(const std::vector<const spec::Source*>& chain, const ChainContext& ctx) {
+std::string references_key(const std::vector<const blueprint::Source*>& chain, const ChainContext& ctx) {
     json parts = json::array();
-    for (const spec::Source* s : chain) {
+    for (const blueprint::Source* s : chain) {
         if (!s) continue;
         for (std::size_t j = 0; j < s->transforms.size(); ++j)
             for (const auto& [key, ref] : s->transforms[j].references)

@@ -26,19 +26,19 @@ enum class InstrumentStatus {
 };
 
 struct InstrumentEntry {
-    InstrumentManifest manifest;   // manifest.kind: Library or Spec
-    std::string dylib_path;        // "" when binary missing; always "" for kind = "spec"
-    // Spec file of a kind = "spec" instrument, <folder>/<manifest.spec>, once that
-    // file passed the listing checks (spec_listing_checks); "" otherwise and for
-    // a library instrument. The app reads it with read_spec_file (instrument_spec.h).
-    std::string spec_path;
-    std::string data_dir;      // per-instrument sandbox; storage for the ABI pointer ("" for kind = "spec")
+    InstrumentManifest manifest;   // manifest.kind: Library or Blueprint
+    std::string dylib_path;        // "" when binary missing; always "" for kind = "blueprint"
+    // Blueprint file of a kind = "blueprint" instrument, <folder>/<manifest.blueprint>, once that
+    // file passed the listing checks (blueprint_listing_checks); "" otherwise and for
+    // a library instrument. The app reads it with read_blueprint_file (instrument_blueprint.h).
+    std::string blueprint_path;
+    std::string data_dir;      // per-instrument sandbox; storage for the ABI pointer ("" for kind = "blueprint")
     std::string folder;        // the folder the manifest was found in
     std::string manifest_path; // <folder>/<stem>.caliper.toml
     int search_rank = 0;       // that folder's position in the search order
     InstrumentStatus status = InstrumentStatus::Failed;
-    // Card text for Refused/Failed/Quarantined/Shadowed; on a kind = "spec" instrument
-    // that stays Ready after launch(), why no page opened (kSpecPageUnavailable).
+    // Card text for Refused/Failed/Quarantined/Shadowed; on a kind = "blueprint" instrument
+    // that stays Ready after launch(), why no page opened (kBlueprintPageUnavailable).
     std::string status_text;
 
     void* handle = nullptr;
@@ -90,7 +90,7 @@ std::vector<std::string> instrument_search_dirs(
     const std::string& user_dir,             // "" to leave out
     const std::string& shipped_dir,          // "" to leave out
     const std::string& workspace_dir = "");  // the workspace's root; "" for none
-// The folder of a workspace that holds its spec-based instruments: <workspace>/instruments
+// The folder of a workspace that holds its blueprint-based instruments: <workspace>/instruments
 // (design/builder-session.md); "" for "".
 std::string workspace_instruments_dir(const std::string& workspace_dir);
 // The folder the host scans for a development folder `dir`: `dir` itself
@@ -116,71 +116,71 @@ const char* instrument_status_word(InstrumentStatus s);
 std::string shadowed_reason(const std::string& winner_version,
                             const std::string& winner_folder);
 
-// ---- spec-based instruments -----------------------------------------------
-// An instrument written as a spec (kind = "spec") is a folder with a manifest
-// and a spec and no library: data, not code. The loader lists it like a library
+// ---- blueprint-based instruments -----------------------------------------------
+// An instrument written as a blueprint (kind = "blueprint") is a folder with a manifest
+// and a blueprint and no library: data, not code. The loader lists it like a library
 // instrument, with the same statuses and the same choice among copies of one id,
 // but never maps or calls anything for it, so the crash guard and the watchdog
-// have nothing to guard. Listing checks only what is cheap (spec_listing_checks);
-// check_spec() validates the spec fully with the builder's spec library,
+// have nothing to guard. Listing checks only what is cheap (blueprint_listing_checks);
+// check_blueprint() validates the blueprint fully with the builder's blueprint library,
 // which a build without CALIPER_WITH_BUILDER does not have: there every
-// kind = "spec" instrument is Refused with no_spec_runtime_reason().
+// kind = "blueprint" instrument is Refused with no_blueprint_runtime_reason().
 
-// Where kind = "spec" instruments are looked for, besides a manifest directly in a
-// searched folder: a manifest of kind "spec" in a subfolder of a searched
+// Where kind = "blueprint" instruments are looked for, besides a manifest directly in a
+// searched folder: a manifest of kind "blueprint" in a subfolder of a searched
 // folder (<dir>/<name>/<stem>.caliper.toml), as a workspace keeps them. A
 // subfolder that is a symbolic link or whose name starts with '.' is skipped,
 // and at most this many subfolders of one folder, and this many manifests in
 // them, are looked at.
-inline constexpr std::size_t kMaxSpecSubfolders = 4096;
+inline constexpr std::size_t kMaxBlueprintSubfolders = 4096;
 // The largest manifest read from a subfolder or from the workspace's folder.
-inline constexpr std::uintmax_t kMaxSpecManifestBytes = 64 * 1024;
-// The largest spec file: the spec format's limit of 512 KiB (spec.too_large).
-inline constexpr std::uintmax_t kMaxSpecFileBytes = 512 * 1024;
+inline constexpr std::uintmax_t kMaxBlueprintManifestBytes = 64 * 1024;
+// The largest blueprint file: the blueprint format's limit of 512 KiB (blueprint.too_large).
+inline constexpr std::uintmax_t kMaxBlueprintFileBytes = 512 * 1024;
 
-// True when this build validates kind = "spec" instruments (it was built with the
-// builder's spec library); false when every kind = "spec" instrument is Refused.
-bool spec_runtime_available();
-// The oldest and newest spec format versions this build reads (caliper_spec);
-// -1 without the spec runtime.
-int64_t spec_min_format_version();
-int64_t spec_format_version();
+// True when this build validates kind = "blueprint" instruments (it was built with the
+// builder's blueprint library); false when every kind = "blueprint" instrument is Refused.
+bool blueprint_runtime_available();
+// The oldest and newest blueprint format versions this build reads (caliper_blueprint);
+// -1 without the blueprint runtime.
+int64_t blueprint_min_format_version();
+int64_t blueprint_format_version();
 
-// Refusal and failure texts of kind = "spec" instruments (docs/reference/refusal-messages.md).
-std::string no_spec_runtime_reason();
-std::string spec_version_reason(int64_t spec_version, int64_t host_version);
+// Refusal and failure texts of kind = "blueprint" instruments (docs/reference/refusal-messages.md).
+std::string no_blueprint_runtime_reason();
+std::string blueprint_version_reason(int64_t blueprint_version, int64_t host_version);
 std::string workspace_library_reason();
-// The text a Ready kind = "spec" instrument keeps after launch(): instruments
-// written as specs open as a page, which the loader does not draw. The app opens
+// The text a Ready kind = "blueprint" instrument keeps after launch(): instruments
+// written as blueprints open as a page, which the loader does not draw. The app opens
 // the page itself.
-inline constexpr const char* kSpecPageUnavailable =
-    "An instrument written as a spec opens as a page, which this version of Caliper does not draw yet.";
+inline constexpr const char* kBlueprintPageUnavailable =
+    "An instrument written as a blueprint opens as a page, which this version of Caliper does not draw yet.";
 
-// Why the file at `spec_path` cannot be an instrument's spec, or "" when it
+// Why the file at `blueprint_path` cannot be an instrument's blueprint, or "" when it
 // can: it exists, it is a regular file and not a symbolic link (wherever it
-// points), and it holds at most kMaxSpecFileBytes. `manifest_file` names the
+// points), and it holds at most kMaxBlueprintFileBytes. `manifest_file` names the
 // manifest in the text.
-std::string spec_file_problem(const std::string& spec_path, const std::string& manifest_file);
+std::string blueprint_file_problem(const std::string& blueprint_path, const std::string& manifest_file);
 
-// The caliper_spec version of a spec text, read from its first lines without
-// parsing the TOML: the line `caliper_spec = <integer>` before the first
+// The caliper_blueprint version of a blueprint text, read from its first lines without
+// parsing the TOML: the line `caliper_blueprint = <integer>` before the first
 // table header. False with `why` when there is no such line or its value is
 // not a decimal integer.
-bool read_spec_version_line(std::istream& in, int64_t& version, std::string& why);
+bool read_blueprint_version_line(std::istream& in, int64_t& version, std::string& why);
 
-// One diagnostic of the spec library, in a form that needs no builder header.
-struct SpecDiagnostic {
+// One diagnostic of the blueprint library, in a form that needs no builder header.
+struct BlueprintDiagnostic {
     bool error = true;     // false: a warning
-    std::string code;      // e.g. spec.unknown_source
+    std::string code;      // e.g. blueprint.unknown_source
     std::string message;   // one plain sentence
     std::string path;      // e.g. panel[0].bind.y; "" for the whole document
-    int line = 0;          // 1-based, in the spec file; 0 when not known
+    int line = 0;          // 1-based, in the blueprint file; 0 when not known
     int column = 0;
 };
 // "<file>:<line>:<column>: <code>: <message>", with "error " or "warning "
 // before the code when `severity`; without a line, "<file>: ..." and the
 // document path after the message.
-std::string format_spec_diagnostic(const std::string& file, const SpecDiagnostic& d,
+std::string format_blueprint_diagnostic(const std::string& file, const BlueprintDiagnostic& d,
                                    bool severity);
 
 // Manifest-first loader (docs/development/compatibility-and-epochs.md): scan() never dlopens; launch()
@@ -201,7 +201,7 @@ public:
     // The open workspace, before scanning (design/builder-session.md). Its
     // instruments/ folder (workspace_instruments_dir) is scanned as a search folder
     // like any other, at the position instrument_search_dirs gives it, but holds
-    // spec-based instruments only: a workspace is data, so a library instrument's
+    // blueprint-based instruments only: a workspace is data, so a library instrument's
     // manifest there is listed as Refused (workspace_library_reason) and its library
     // is never opened, and every manifest in it is read with the bounds of a
     // subfolder's. "" for no workspace.
@@ -213,13 +213,13 @@ public:
     int scan(const std::string& dir);
     // Scans each folder in order (instrument_search_dirs gives the host's order).
     int scan(const std::vector<std::string>& dirs);
-    // Lists the workspace's instruments/ folder again, so that a spec-based instrument
+    // Lists the workspace's instruments/ folder again, so that a blueprint-based instrument
     // saved since the last scan (instrument.save) appears and one deleted goes: the
     // entries found there are replaced by what the folder holds now, at the
     // folder's position in the search order, or at the next position when
     // it was not scanned before. Entries move, so indices taken before are
     // stale. Like scan(), it reallocates what a running library instrument
-    // holds, so it does nothing and returns -1 while one is Active; a kind = "spec"
+    // holds, so it does nothing and returns -1 while one is Active; a kind = "blueprint"
     // instrument marked Active by the app is listed again as Ready. Returns the
     // entries listed from the folder.
     int rescan_workspace();
@@ -231,32 +231,32 @@ public:
     InstrumentEntry&       at(int i)       { return entries_[i]; }
     const InstrumentEntry& at(int i) const { return entries_[i]; }
     // The entry was found in the open workspace's instruments/ folder: one of the
-    // person's dashboards when it is a kind = "spec" instrument.
+    // person's dashboards when it is a kind = "blueprint" instrument.
     bool in_workspace(int i) const {
         return workspace_rank_ >= 0 && i >= 0 && i < (int)entries_.size() && entries_[i].search_rank == workspace_rank_;
     }
 
     // host_proto: filled CaliperHost except instrument_data_dir, which the loader
     // points at this entry's sandbox dir before initialize().
-    // A kind = "spec" instrument is never loaded: launch() validates its spec
-    // (check_spec) and returns false, leaving it Ready with kSpecPageUnavailable
-    // as its text when the spec is valid, or Failed with the first error.
+    // A kind = "blueprint" instrument is never loaded: launch() validates its blueprint
+    // (check_blueprint) and returns false, leaving it Ready with kBlueprintPageUnavailable
+    // as its text when the blueprint is valid, or Failed with the first error.
     bool launch(int idx, CaliperHost host_proto);
-    // Full validation of a kind = "spec" instrument that passed the listing checks
-    // (Ready or Shadowed): its spec is read again, parsed and validated with the
-    // spec library (read_spec_file in instrument_spec.h). On an error the entry
+    // Full validation of a kind = "blueprint" instrument that passed the listing checks
+    // (Ready or Shadowed): its blueprint is read again, parsed and validated with the
+    // blueprint library (read_blueprint_file in instrument_blueprint.h). On an error the entry
     // becomes Failed with the first error, formatted by
-    // format_spec_diagnostic, as its text. `diagnostics` receives every error
+    // format_blueprint_diagnostic, as its text. `diagnostics` receives every error
     // and warning, located in the file. False, changing nothing, for a
     // library instrument, an entry that did not pass, or a build without the
-    // spec runtime.
-    bool check_spec(int idx, std::vector<SpecDiagnostic>* diagnostics = nullptr);
+    // blueprint runtime.
+    bool check_blueprint(int idx, std::vector<BlueprintDiagnostic>* diagnostics = nullptr);
     // The headless acceptance check of a Ready or Shadowed entry: dlopen,
     // descriptor sanity, the binary's required services, then a guarded
     // create() and destroy(); initialize() never runs, so the data folder and
     // its stamp are untouched. True when all of it passed. On failure the
     // entry takes the status and text that launch() would give it. For a
-    // kind = "spec" instrument, check_spec().
+    // kind = "blueprint" instrument, check_blueprint().
     bool probe(int idx);
     bool frame(int idx, const CaliperFrameInfo& info);  // false => just quarantined
     void teardown(int idx);
@@ -276,15 +276,15 @@ public:
 
 private:
     // Adds the entry of one manifest found in a searched folder at `rank`.
-    // `in_subfolder`: found in a subfolder, where only kind = "spec" instruments
+    // `in_subfolder`: found in a subfolder, where only kind = "blueprint" instruments
     // are taken; `in_workspace`: found under the workspace's instruments/ folder.
     // Returns the entries added (0 or 1).
     int add_manifest(const std::filesystem::path& manifest, int rank, bool in_subfolder,
                      bool in_workspace);
-    // The checks of a kind = "spec" instrument made at listing time, on an entry
-    // whose manifest parsed: the spec file, then min_host, the spec runtime and
-    // the spec's format version. Sets status, status_text and spec_path.
-    void spec_listing_checks(InstrumentEntry& a) const;
+    // The checks of a kind = "blueprint" instrument made at listing time, on an entry
+    // whose manifest parsed: the blueprint file, then min_host, the blueprint runtime and
+    // the blueprint's format version. Sets status, status_text and blueprint_path.
+    void blueprint_listing_checks(InstrumentEntry& a) const;
     bool is_workspace_folder(const std::string& dir) const;
     void resolve_duplicates();
     // dlopen (once) and the checks between it and create(); false with the

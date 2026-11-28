@@ -4,7 +4,7 @@
 // A producer sends an entity part's arrays as the RESOURCE versions of a scene program "scene.<n>", an
 // instance of the part's library piece, and right after them the SCENE_UPDATE in the piece form that names
 // them with their counts. ScenePieceInbox keeps the newest version of each scene program's resource that a
-// connection received, apart from the resources of spec programs, and pairs it with the update that names
+// connection received, apart from the resources of blueprint programs, and pairs it with the update that names
 // it (network thread). scene_piece_arrays() then rebuilds the part's arrays from the resource bytes on the
 // frame thread, where the dimension of the rows is known, so that the scene view stores the same batch as
 // from the per-shape part; the scene view's pieces draw the received bytes themselves.

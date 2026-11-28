@@ -82,7 +82,7 @@ void add_line_pieces(Fixture& fx, const Add& add, const Message& message) {
     namespace lf = line_fixture;
     namespace ex = caliper_test_pieces;
     using caliper_net::Json;
-    auto program = [&](const caliper_builder::spec::Piece& piece, const std::string& id, const std::string& panel,
+    auto program = [&](const caliper_builder::blueprint::Piece& piece, const std::string& id, const std::string& panel,
                        const Json& values, const std::string& pin) {
         caliper_net::wire::Program m;
         std::string why;
@@ -91,11 +91,11 @@ void add_line_pieces(Fixture& fx, const Add& add, const Message& message) {
             return;
         }
         m.bind = Json::object();
-        for (const caliper_builder::spec::PieceInput& in : piece.inputs) m.bind.set(in.name, "live:fixture." + in.name);
+        for (const caliper_builder::blueprint::PieceInput& in : piece.inputs) m.bind.set(in.name, "live:fixture." + in.name);
         add(m);
     };
     auto piece_of = [&](const char* name, std::string_view manifest, std::string_view hash,
-                        caliper_builder::spec::Piece* piece) {
+                        caliper_builder::blueprint::Piece* piece) {
         std::string why;
         if (!line_piece(name, manifest, hash, piece, &why) && fx.error.empty()) fx.error = why;
         return std::string(hash);
@@ -110,7 +110,7 @@ void add_line_pieces(Fixture& fx, const Add& add, const Message& message) {
     plan.inputs.pixel_ratio = 1.0f;
 
     {   // Two strips of 30 and 34 vertices, a value at an exact level at each vertex, width 3.
-        caliper_builder::spec::Piece piece;
+        caliper_builder::blueprint::Piece piece;
         const std::string pin = piece_of("lines", kLinesManifest, kLinesHash, &piece);
         Json values = Json::object();
         values.set("width", 3.0);
@@ -140,7 +140,7 @@ void add_line_pieces(Fixture& fx, const Add& add, const Message& message) {
         fx.plan.programs.push_back(p);
     }
     {   // A ring of 24 arrows, a packed RGBA each, width 3.
-        caliper_builder::spec::Piece piece;
+        caliper_builder::blueprint::Piece piece;
         const std::string pin = piece_of("arrows", kArrowsManifest, kArrowsHash, &piece);
         Json values = Json::object();
         values.set("width", 3.0);
@@ -161,7 +161,7 @@ void add_line_pieces(Fixture& fx, const Add& add, const Message& message) {
         fx.plan.programs.push_back(p);
     }
     {   // A path through 200 rows, the row through magma with the range of the rows, width 3.
-        caliper_builder::spec::Piece piece;
+        caliper_builder::blueprint::Piece piece;
         const std::string pin = piece_of("path", kPathManifest, kPathHash, &piece);
         Json values = Json::object();
         values.set("width", 3.0);

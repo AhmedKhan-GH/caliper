@@ -11,7 +11,7 @@
 // writes of this process.
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <algorithm>
 #include <atomic>
@@ -53,20 +53,20 @@ std::optional<std::uint32_t> version_arg(const json& args, const char* key = "ve
     const auto it = args.find(key);
     if (it == args.end() || !it->is_number_integer()) return std::nullopt;
     const auto v = it->get<std::int64_t>();
-    if (v < 1 || v > spec::piece_limits::kVersionMax) return std::nullopt;
+    if (v < 1 || v > blueprint::piece_limits::kVersionMax) return std::nullopt;
     return static_cast<std::uint32_t>(v);
 }
 
-std::optional<spec::PieceFrom> from_arg(const json& args) {
+std::optional<blueprint::PieceFrom> from_arg(const json& args) {
     const std::string f = str_arg(args, "from");
     if (f.empty()) return std::nullopt;
-    return spec::piece_from_from_name(f);
+    return blueprint::piece_from_from_name(f);
 }
 
 
 // The first error of a decode, as an error of the command.
-Error first_error(const std::vector<spec::Diagnostic>& ds, const char* code, const std::string& base) {
-    for (const spec::Diagnostic& d : ds) {
+Error first_error(const std::vector<blueprint::Diagnostic>& ds, const char* code, const std::string& base) {
+    for (const blueprint::Diagnostic& d : ds) {
         if (!d.is_error()) continue;
         std::string message = d.message;
         if (d.line > 0) message += " (line " + std::to_string(d.line) + ", column " + std::to_string(d.column) + ")";
@@ -198,7 +198,7 @@ std::optional<std::uint32_t> version_name(const std::string& s) {
         if (c < '0' || c > '9') return std::nullopt;
         v = v * 10 + static_cast<std::uint32_t>(c - '0');
     }
-    if (v < 1 || v > spec::piece_limits::kVersionMax) return std::nullopt;
+    if (v < 1 || v > blueprint::piece_limits::kVersionMax) return std::nullopt;
     return v;
 }
 
@@ -240,7 +240,7 @@ std::string workspace_path(const std::string& name, std::uint32_t version) {
 // that its manifest gives.
 FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, std::uint32_t version) {
     FoundPiece f;
-    f.from = spec::PieceFrom::workspace;
+    f.from = blueprint::PieceFrom::workspace;
     if (cp::Verdict v = cp::check_piece_name(name, version); !v.ok()) {
         f.error = fail(v.code, v.message, v.where);
         return f;
@@ -265,7 +265,7 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
         f.error = e.code == cp::kPieceNotFound ? fail(cp::kPieceBadManifest, "The piece's folder has no piece.toml.") : e;
         return f;
     }
-    spec::PieceParse parsed = spec::piece_from_toml(manifest);
+    blueprint::PieceParse parsed = blueprint::piece_from_toml(manifest);
     if (Error e = first_error(parsed.diagnostics, cp::kPieceBadManifest, "piece.toml")) {
         f.error = e;
         return f;
@@ -277,9 +277,9 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
                                                   workspace_path(name, version) + ".");
         return f;
     }
-    for (const char* file : spec::kPieceFiles) {
+    for (const char* file : blueprint::kPieceFiles) {
         std::string text;
-        Error e = read_inside(root, folder / file, spec::piece_limits::kFileBytes, &text);
+        Error e = read_inside(root, folder / file, blueprint::piece_limits::kFileBytes, &text);
         if (e.code == cp::kPieceNotFound) continue;
         if (e) {
             f.error = e;
@@ -307,7 +307,7 @@ std::mutex& write_mutex() {
 // Writes a new version of the workspace: piece.toml with the hash, the WGSL
 // files and the samples, into a hidden folder that one rename makes the
 // version's folder. A version that exists is piece.exists.
-Error write_workspace_piece(const std::string& workspace, const spec::Piece& piece,
+Error write_workspace_piece(const std::string& workspace, const blueprint::Piece& piece,
                             const std::map<std::string, std::string>& samples, std::string* path) {
     if (cp::Verdict v = cp::check_piece_name(piece.name, piece.version); !v.ok()) return fail(v.code, v.message, v.where);
     // Only the file names of a piece reach a path: the WGSL files and
@@ -354,7 +354,7 @@ Error write_workspace_piece(const std::string& workspace, const spec::Piece& pie
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         return static_cast<bool>(out);
     };
-    bool ok = write(tmp / "piece.toml", spec::piece_to_toml(piece));
+    bool ok = write(tmp / "piece.toml", blueprint::piece_to_toml(piece));
     for (const auto& [file, text] : piece.files) ok = ok && write(tmp / file, text);
     if (ok && !samples.empty()) {
         ok = fs::create_directory(tmp / "sample", ec) && !ec;
@@ -432,7 +432,7 @@ std::string header_of(const cp::Composed& c) {
 }
 
 // Composes and compiles each pass of one half, and adds its messages.
-void check_half(const spec::Piece& piece, const cp::Resolved& resolved, cp::Half half, json& messages, json& passes,
+void check_half(const blueprint::Piece& piece, const cp::Resolved& resolved, cp::Half half, json& messages, json& passes,
                 std::string* header) {
     const bool derive = half == cp::Half::derive;
     const std::size_t n = derive ? piece.derive->passes.size() : piece.draw->passes.size();
@@ -488,24 +488,24 @@ void check_half(const spec::Piece& piece, const cp::Resolved& resolved, cp::Half
 }
 
 // A piece's summary in piece.list.
-json summary(const spec::Piece& p, spec::PieceFrom from, const spec::Spec& spec) {
+json summary(const blueprint::Piece& p, blueprint::PieceFrom from, const blueprint::Blueprint& blueprint) {
     json inputs = json::array(), params = json::array(), outputs = json::array(), pinned = json::array();
     for (const auto& in : p.inputs) inputs.push_back(in.name);
     for (const auto& pa : p.params) params.push_back(pa.name);
     for (const auto& r : p.resources)
         if (r.publish) outputs.push_back(r.id);
-    for (const spec::Program& prog : spec.programs)
+    for (const blueprint::Program& prog : blueprint.programs)
         if (prog.piece && prog.piece->name == p.name && prog.piece->version == p.version && prog.piece->from == from)
             pinned.push_back(prog.id);
-    return {{"name", p.name},          {"version", p.version}, {"from", spec::piece_from_name(from)},
+    return {{"name", p.name},          {"version", p.version}, {"from", blueprint::piece_from_name(from)},
             {"description", p.description}, {"hash", p.hash}, {"draws", p.draw.has_value()},
             {"derives", p.derive.has_value()}, {"inputs", inputs}, {"params", params},
             {"outputs", outputs},       {"pinned_by", pinned}};
 }
 
-json pinned_by(const spec::Spec& spec, const std::string& name, std::uint32_t version, spec::PieceFrom from) {
+json pinned_by(const blueprint::Blueprint& blueprint, const std::string& name, std::uint32_t version, blueprint::PieceFrom from) {
     json out = json::array();
-    for (const spec::Program& p : spec.programs)
+    for (const blueprint::Program& p : blueprint.programs)
         if (p.piece && p.piece->name == name && p.piece->version == version && p.piece->from == from)
             out.push_back(p.id);
     return out;
@@ -515,7 +515,7 @@ json pinned_by(const spec::Spec& spec, const std::string& name, std::uint32_t ve
 // the rest decoded and checked as piece.check checks it.
 struct Given {
     Error error;
-    spec::Piece piece;
+    blueprint::Piece piece;
     json check;
     std::map<std::string, std::string> samples;  // input to bytes
 };
@@ -559,7 +559,7 @@ Given given_piece(const json& args) {
         std::uint64_t element = 4;
         for (const auto& in : g.piece.inputs) {
             cp::ElementLayout l;
-            if (in.name == input && in.kind == spec::InputKind::buffer && cp::element_layout(in.layout, &l).ok())
+            if (in.name == input && in.kind == blueprint::InputKind::buffer && cp::element_layout(in.layout, &l).ok())
                 element = l.stride;
         }
         std::uint64_t want = element;
@@ -585,62 +585,62 @@ json warnings_of(const json& check) {
 // ---- the commands
 
 CommandOutput piece_check(const json& args) {
-    spec::Piece piece;
+    blueprint::Piece piece;
     json result = check_piece_json(args.contains("piece") ? args["piece"] : json::object(),
                                    args.value("headers", false), &piece);
     return CommandOutput::ok(std::move(result));
 }
 
-CommandOutput piece_list(const json& args, const spec::Spec& spec, const std::string& workspace,
+CommandOutput piece_list(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
                          const PieceLibrary& library) {
-    const std::optional<spec::PieceFrom> from = from_arg(args);
+    const std::optional<blueprint::PieceFrom> from = from_arg(args);
     const std::string match = str_arg(args, "match");
-    auto wanted = [&](spec::PieceFrom f, const std::string& name) {
+    auto wanted = [&](blueprint::PieceFrom f, const std::string& name) {
         return (!from || *from == f) && (match.empty() || name.find(match) != std::string::npos);
     };
     json list = json::array();
-    for (const spec::Piece& p : library.pieces())
-        if (wanted(spec::PieceFrom::library, p.name)) list.push_back(summary(p, spec::PieceFrom::library, spec));
+    for (const blueprint::Piece& p : library.pieces())
+        if (wanted(blueprint::PieceFrom::library, p.name)) list.push_back(summary(p, blueprint::PieceFrom::library, blueprint));
     fs::path root;
-    if (!from || *from == spec::PieceFrom::workspace) {
+    if (!from || *from == blueprint::PieceFrom::workspace) {
         if (!pieces_root(workspace, false, &root)) {
             for (const std::string& name : workspace_names(root)) {
-                if (!wanted(spec::PieceFrom::workspace, name)) continue;
+                if (!wanted(blueprint::PieceFrom::workspace, name)) continue;
                 for (std::uint32_t v : workspace_versions(root, name)) {
                     FoundPiece f = read_workspace_piece(root, name, v);
-                    if (!f.error) list.push_back(summary(f.piece, spec::PieceFrom::workspace, spec));
+                    if (!f.error) list.push_back(summary(f.piece, blueprint::PieceFrom::workspace, blueprint));
                 }
             }
         }
     }
-    for (const spec::Piece& p : spec.pieces) {
-        if (!wanted(spec::PieceFrom::inline_piece, p.name)) continue;
-        spec::Piece q = p;
+    for (const blueprint::Piece& p : blueprint.pieces) {
+        if (!wanted(blueprint::PieceFrom::inline_piece, p.name)) continue;
+        blueprint::Piece q = p;
         q.hash = cp::piece_hash(p);
-        list.push_back(summary(q, spec::PieceFrom::inline_piece, spec));
+        list.push_back(summary(q, blueprint::PieceFrom::inline_piece, blueprint));
     }
     json modules = json::array();
     for (std::string_view m : cp::lib_modules()) modules.push_back(std::string(m));
     return CommandOutput::ok({{"pieces", std::move(list)}, {"modules", std::move(modules)}});
 }
 
-CommandOutput piece_show(const json& args, const spec::Spec& spec, const std::string& workspace,
+CommandOutput piece_show(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
                          const PieceLibrary& library) {
     const std::string name = str_arg(args, "name");
     const std::optional<std::uint32_t> version = version_arg(args);
-    std::vector<spec::PieceFrom> order = {spec::PieceFrom::library, spec::PieceFrom::workspace,
-                                          spec::PieceFrom::inline_piece};
+    std::vector<blueprint::PieceFrom> order = {blueprint::PieceFrom::library, blueprint::PieceFrom::workspace,
+                                          blueprint::PieceFrom::inline_piece};
     if (auto f = from_arg(args)) order = {*f};
     FoundPiece found;
-    for (spec::PieceFrom f : order) {
-        found = find_piece(library, workspace, spec, f, name, version);
+    for (blueprint::PieceFrom f : order) {
+        found = find_piece(library, workspace, blueprint, f, name, version);
         if (found.error.code != cp::kPieceNotFound) break;
     }
     if (found.error) return CommandOutput::fail(found.error);
-    return CommandOutput::ok({{"piece", spec::to_json(found.piece)},
-                              {"from", spec::piece_from_name(found.from)},
+    return CommandOutput::ok({{"piece", blueprint::to_json(found.piece)},
+                              {"from", blueprint::piece_from_name(found.from)},
                               {"path", found.path.empty() ? json(nullptr) : json(found.path)},
-                              {"pinned_by", pinned_by(spec, found.piece.name, found.piece.version, found.from)}});
+                              {"pinned_by", pinned_by(blueprint, found.piece.name, found.piece.version, found.from)}});
 }
 
 CommandOutput piece_copy(const json& args, const std::string& workspace, const PieceLibrary& library) {
@@ -648,7 +648,7 @@ CommandOutput piece_copy(const json& args, const std::string& workspace, const P
     const std::string as = args.contains("as") ? str_arg(args, "as") : name;
     if (cp::Verdict v = cp::check_piece_name(name, 1); !v.ok()) return CommandOutput::fail(fail(v.code, v.message, "args.name"));
     if (cp::Verdict v = cp::check_piece_name(as, 1); !v.ok()) return CommandOutput::fail(fail(v.code, v.message, "args.as"));
-    const spec::Piece* source = library.find(name, version_arg(args));
+    const blueprint::Piece* source = library.find(name, version_arg(args));
     if (!source)
         return CommandOutput::fail(fail(cp::kPieceNotFound, "The library has no piece " + name +
                                                                 (version_arg(args) ? " version " + std::to_string(*version_arg(args)) : "") +
@@ -661,7 +661,7 @@ CommandOutput piece_copy(const json& args, const std::string& workspace, const P
                                         "The workspace already has the piece " + as +
                                             "; copy it as another name, or write its next version with piece.update.",
                                         "args.as"));
-    spec::Piece copy = *source;
+    blueprint::Piece copy = *source;
     copy.name = as;
     copy.version = 1;
     copy.sample.clear();  // the library's samples are not embedded
@@ -674,14 +674,14 @@ CommandOutput piece_copy(const json& args, const std::string& workspace, const P
 CommandOutput piece_update(const json& args, const std::string& workspace) {
     Given g = given_piece(args);
     if (g.error) return CommandOutput::fail(g.error);
-    spec::Piece piece = std::move(g.piece);
+    blueprint::Piece piece = std::move(g.piece);
     fs::path root;
     if (Error e = pieces_root(workspace, false, &root)) return CommandOutput::fail(e);
     const std::vector<std::uint32_t> saved = workspace_versions(root, piece.name);
     const bool explicit_version = args.contains("piece") && args["piece"].is_object() && args["piece"].contains("version");
     if (!explicit_version) {
         piece.version = saved.empty() ? 1 : saved.back() + 1;
-        if (piece.version > spec::piece_limits::kVersionMax)
+        if (piece.version > blueprint::piece_limits::kVersionMax)
             return CommandOutput::fail(fail(cp::kPieceBadName, "The piece has no version left.", "args.piece.version"));
     } else if (!saved.empty() && piece.version <= saved.back()) {
         return CommandOutput::fail(fail(cp::kPieceExists,
@@ -704,17 +704,17 @@ CommandOutput piece_update(const json& args, const std::string& workspace) {
                               {"messages", warnings_of(g.check)}});
 }
 
-CommandOutput piece_remove(const json& args, const spec::Spec& spec, const std::string& workspace,
+CommandOutput piece_remove(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
                            const PieceLibrary& library) {
     const std::string name = str_arg(args, "name");
     const std::optional<std::uint32_t> version = version_arg(args);
     if (!version) return CommandOutput::fail(fail(cp::kPieceBadName, "piece.remove needs a version.", "args.version"));
     if (cp::Verdict v = cp::check_piece_name(name, *version); !v.ok())
         return CommandOutput::fail(fail(v.code, v.message, "args." + v.where));
-    const json users = pinned_by(spec, name, *version, spec::PieceFrom::workspace);
+    const json users = pinned_by(blueprint, name, *version, blueprint::PieceFrom::workspace);
     if (!users.empty())
         return CommandOutput::fail(fail(cp::kPieceInUse,
-                                        "The program " + users[0].get<std::string>() + " of the open spec pins " + name +
+                                        "The program " + users[0].get<std::string>() + " of the open blueprint pins " + name +
                                             " version " + std::to_string(*version) +
                                             "; pin another version with program.patch first.",
                                         "args.name"));
@@ -744,18 +744,18 @@ PieceLibrary::PieceLibrary(const std::vector<programs::LibraryFile>& files) : fi
     for (auto& [folder, texts] : folders) {
         auto manifest = texts.find("piece.toml");
         if (manifest == texts.end()) continue;
-        spec::PieceParse parsed = spec::piece_from_toml(manifest->second);
+        blueprint::PieceParse parsed = blueprint::piece_from_toml(manifest->second);
         if (!parsed.ok()) continue;
-        spec::Piece p = std::move(parsed.piece);
+        blueprint::Piece p = std::move(parsed.piece);
         if ("pieces/" + p.name + "/" + std::to_string(p.version) != folder) continue;
-        for (const char* file : spec::kPieceFiles)
+        for (const char* file : blueprint::kPieceFiles)
             if (auto it = texts.find(file); it != texts.end()) p.files[file] = it->second;
         const std::string hash = cp::piece_hash(p);
         if (!p.hash.empty() && p.hash != hash) continue;
         p.hash = hash;
         pieces_.push_back(std::move(p));
     }
-    std::sort(pieces_.begin(), pieces_.end(), [](const spec::Piece& a, const spec::Piece& b) {
+    std::sort(pieces_.begin(), pieces_.end(), [](const blueprint::Piece& a, const blueprint::Piece& b) {
         return a.name != b.name ? a.name < b.name : a.version < b.version;
     });
 }
@@ -765,17 +765,17 @@ const PieceLibrary& PieceLibrary::builtin() {
     return library;
 }
 
-const spec::Piece* PieceLibrary::find(std::string_view name, std::optional<std::uint32_t> version) const {
-    const spec::Piece* best = nullptr;
-    for (const spec::Piece& p : pieces_)
+const blueprint::Piece* PieceLibrary::find(std::string_view name, std::optional<std::uint32_t> version) const {
+    const blueprint::Piece* best = nullptr;
+    for (const blueprint::Piece& p : pieces_)
         if (p.name == name && (!version || p.version == *version)) best = &p;
     return best;
 }
 
 // ---- finding and resolving
 
-FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace, const spec::Spec& spec,
-                      spec::PieceFrom from, std::string_view name_view, std::optional<std::uint32_t> version) {
+FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
+                      blueprint::PieceFrom from, std::string_view name_view, std::optional<std::uint32_t> version) {
     FoundPiece f;
     f.from = from;
     const std::string name(name_view);
@@ -785,8 +785,8 @@ FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace,
     }
     const std::string which = name + (version ? " version " + std::to_string(*version) : std::string());
     switch (from) {
-        case spec::PieceFrom::library: {
-            const spec::Piece* p = library.find(name, version);
+        case blueprint::PieceFrom::library: {
+            const blueprint::Piece* p = library.find(name, version);
             if (!p) {
                 f.error = fail(cp::kPieceNotFound, "The library has no piece " + which + ".");
                 return f;
@@ -795,7 +795,7 @@ FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace,
             f.path = "caliper://library/pieces/" + p->name + "/" + std::to_string(p->version) + "/";
             return f;
         }
-        case spec::PieceFrom::workspace: {
+        case blueprint::PieceFrom::workspace: {
             fs::path root;
             if (Error e = pieces_root(workspace, false, &root)) {
                 f.error = e;
@@ -814,13 +814,13 @@ FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace,
             }
             return read_workspace_piece(root, name, v);
         }
-        case spec::PieceFrom::inline_piece: {
-            const spec::Piece* best = nullptr;
-            for (const spec::Piece& p : spec.pieces)
+        case blueprint::PieceFrom::inline_piece: {
+            const blueprint::Piece* best = nullptr;
+            for (const blueprint::Piece& p : blueprint.pieces)
                 if (p.name == name && (!version || p.version == *version) && (!best || p.version > best->version))
                     best = &p;
             if (!best) {
-                f.error = fail(cp::kPieceNotFound, "The open spec has no inline piece " + which + ".");
+                f.error = fail(cp::kPieceNotFound, "The open blueprint has no inline piece " + which + ".");
                 return f;
             }
             f.piece = *best;
@@ -835,13 +835,13 @@ FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace,
     return f;
 }
 
-FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace, const spec::Spec& spec,
-                       const spec::PieceRef& pin) {
-    FoundPiece f = find_piece(library, workspace, spec, pin.from, pin.name, pin.version);
+FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
+                       const blueprint::PieceRef& pin) {
+    FoundPiece f = find_piece(library, workspace, blueprint, pin.from, pin.name, pin.version);
     const std::string which = pin.name + " version " + std::to_string(pin.version);
     if (f.error.code == cp::kPieceNotFound) {
         f.error = fail(cp::kPieceMissing,
-                       "The program pins the piece " + which + " from " + spec::piece_from_name(pin.from) +
+                       "The program pins the piece " + which + " from " + blueprint::piece_from_name(pin.from) +
                            ", which that source lacks; restore it, or pin an existing version with program.patch.",
                        "piece");
         return f;
@@ -855,47 +855,47 @@ FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace
     return f;
 }
 
-std::string pin_without_hash_message(const spec::PieceRef& pin) {
+std::string pin_without_hash_message(const blueprint::PieceRef& pin) {
     return "The pin of " + pin.name + " version " + std::to_string(pin.version) +
-           " has no hash; a pin in a spec needs the piece's hash, which piece.check gives, and program.patch "
+           " has no hash; a pin in a blueprint needs the piece's hash, which piece.check gives, and program.patch "
            "writes it into a pin without one.";
 }
 
-FoundPiece resolve_spec_pin(const PieceLibrary& library, const std::string& workspace, const spec::Spec& spec,
-                            const spec::PieceRef& pin) {
+FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
+                            const blueprint::PieceRef& pin) {
     if (pin.hash.empty()) {
         FoundPiece f;
-        f.error = fail("spec.missing_key", pin_without_hash_message(pin), "piece.hash");
+        f.error = fail("blueprint.missing_key", pin_without_hash_message(pin), "piece.hash");
         return f;
     }
-    return resolve_pin(library, workspace, spec, pin);
+    return resolve_pin(library, workspace, blueprint, pin);
 }
 
-Error check_instance(const PieceLibrary& library, const std::string& workspace, const spec::Spec& spec,
-                     const spec::Program& program, const spec::Piece& piece, const spec::SourceResolver& resolver) {
+Error check_instance(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
+                     const blueprint::Program& program, const blueprint::Piece& piece, const blueprint::SourceResolver& resolver) {
     for (const auto& [name, target] : program.bind) {
-        const spec::PieceInput* input = nullptr;
-        for (const spec::PieceInput& in : piece.inputs)
+        const blueprint::PieceInput* input = nullptr;
+        for (const blueprint::PieceInput& in : piece.inputs)
             if (in.name == name) input = &in;
         if (!input)
             return fail(cp::kPieceBadBinding, "The piece " + piece.name + " has no input " + quote(name) + ".",
                         "bind." + name);
     }
-    for (const spec::PieceInput& in : piece.inputs) {
+    for (const blueprint::PieceInput& in : piece.inputs) {
         const std::string where = "bind." + in.name;
         auto it = program.bind.find(in.name);
         if (it == program.bind.end() && in.optional) continue;   // the piece reads it as empty
         if (it == program.bind.end())
             return fail(cp::kPieceBadBinding,
                         "The input " + quote(in.name) + " of the piece " + piece.name + " is unbound; bind it to " +
-                            (in.kind == spec::InputKind::tensor ? "live:<tensor>." : "program:<id>/<resource>."),
+                            (in.kind == blueprint::InputKind::tensor ? "live:<tensor>." : "program:<id>/<resource>."),
                         where);
         const std::string& target = it->second;
-        if (in.kind == spec::InputKind::tensor) {
+        if (in.kind == blueprint::InputKind::tensor) {
             if (target.rfind("live:", 0) != 0)
                 return fail(cp::kPieceBadBinding, "The tensor input " + quote(in.name) + " binds live:<tensor>.", where);
             if (!resolver) continue;
-            const std::optional<spec::ResolvedSource> r = resolver(target);
+            const std::optional<blueprint::ResolvedSource> r = resolver(target);
             if (!r || r->dtype.empty() || !r->shape) continue;
             const cp::Verdict v =
                 cp::check_tensor_binding(in, r->dtype, static_cast<std::uint32_t>(r->shape->size()));
@@ -908,18 +908,18 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
                         where);
         const std::string other_id = target.substr(8, slash - 8);
         const std::string resource = target.substr(slash + 1);
-        const spec::Program* other = spec.find_program(other_id);
+        const blueprint::Program* other = blueprint.find_program(other_id);
         if (!other || !other->piece)
             return fail(cp::kPieceBadBinding, "The binding names " + quote(other_id) +
-                                                  ", which is no program of a piece in the open spec.",
+                                                  ", which is no program of a piece in the open blueprint.",
                         where);
-        const FoundPiece op = resolve_pin(library, workspace, spec, *other->piece);
+        const FoundPiece op = resolve_pin(library, workspace, blueprint, *other->piece);
         if (op.error)
             return fail(cp::kPieceBadBinding, "The program " + other_id + " cannot be resolved: " + op.error.message,
                         where);
-        const spec::Resource* published = nullptr;
-        for (const spec::Resource& r : op.piece.resources)
-            if (r.id == resource && r.publish && r.kind == spec::ResourceKind::buffer) published = &r;
+        const blueprint::Resource* published = nullptr;
+        for (const blueprint::Resource& r : op.piece.resources)
+            if (r.id == resource && r.publish && r.kind == blueprint::ResourceKind::buffer) published = &r;
         if (!published)
             return fail(cp::kPieceBadBinding,
                         "The piece of " + other_id + " publishes no buffer " + quote(resource) + ".", where);
@@ -928,57 +928,57 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
     }
     for (const auto& kv : program.params) {
         bool known = false;
-        for (const spec::PieceParam& p : piece.params) known = known || p.name == kv.first;
+        for (const blueprint::PieceParam& p : piece.params) known = known || p.name == kv.first;
         if (!known)
             return fail(cp::kProgramParamsMismatch,
                         "The piece " + piece.name + " has no parameter " + quote(kv.first) + ".", "params." + kv.first);
     }
     if (piece.draw && !program.panel)
-        return fail("spec.missing_key", "The piece " + piece.name + " draws, so its program names a scene panel.",
+        return fail("blueprint.missing_key", "The piece " + piece.name + " draws, so its program names a scene panel.",
                     "panel");
     return {};
 }
 
 namespace {
 
-// The camera of each program of `spec` whose pin resolves to a piece that draws in a panel, in
-// the spec's order: the program's index and the camera.
+// The camera of each program of `blueprint` whose pin resolves to a piece that draws in a panel, in
+// the blueprint's order: the program's index and the camera.
 struct DrawnCamera {
     std::size_t index = 0;
-    spec::CameraMode camera = spec::CameraMode::orbit;
+    blueprint::CameraMode camera = blueprint::CameraMode::orbit;
 };
 std::map<std::string, std::vector<DrawnCamera>> panel_cameras(const PieceLibrary& library, const std::string& workspace,
-                                                              const spec::Spec& spec) {
+                                                              const blueprint::Blueprint& blueprint) {
     std::map<std::string, std::vector<DrawnCamera>> out;
-    for (std::size_t i = 0; i < spec.programs.size(); ++i) {
-        const spec::Program& p = spec.programs[i];
+    for (std::size_t i = 0; i < blueprint.programs.size(); ++i) {
+        const blueprint::Program& p = blueprint.programs[i];
         if (!p.piece || !p.panel || p.panel->empty()) continue;
-        const FoundPiece found = resolve_pin(library, workspace, spec, *p.piece);
+        const FoundPiece found = resolve_pin(library, workspace, blueprint, *p.piece);
         if (found.error || !found.piece.draw) continue;
         out[*p.panel].push_back({i, found.piece.draw->camera});
     }
     return out;
 }
 
-std::string camera_conflict_message(const std::string& program, spec::CameraMode camera, const std::string& other,
-                                    spec::CameraMode other_camera, const std::string& panel) {
-    return "The program " + program + " selects the camera " + spec::camera_mode_name(camera) + ", and the program " +
-           other + " of the panel " + panel + " selects " + spec::camera_mode_name(other_camera) +
+std::string camera_conflict_message(const std::string& program, blueprint::CameraMode camera, const std::string& other,
+                                    blueprint::CameraMode other_camera, const std::string& panel) {
+    return "The program " + program + " selects the camera " + blueprint::camera_mode_name(camera) + ", and the program " +
+           other + " of the panel " + panel + " selects " + blueprint::camera_mode_name(other_camera) +
            "; the programs of one panel share its camera.";
 }
 
 }  // namespace
 
-std::vector<spec::Diagnostic> check_panel_cameras(const PieceLibrary& library, const std::string& workspace,
-                                                  const spec::Spec& spec) {
-    std::vector<spec::Diagnostic> out;
-    for (const auto& [panel, drawn] : panel_cameras(library, workspace, spec)) {
+std::vector<blueprint::Diagnostic> check_panel_cameras(const PieceLibrary& library, const std::string& workspace,
+                                                  const blueprint::Blueprint& blueprint) {
+    std::vector<blueprint::Diagnostic> out;
+    for (const auto& [panel, drawn] : panel_cameras(library, workspace, blueprint)) {
         const DrawnCamera& first = drawn.front();
         for (const DrawnCamera& d : drawn) {
             if (d.camera == first.camera) continue;
-            spec::Diagnostic diag;
+            blueprint::Diagnostic diag;
             diag.code = cp::kProgramCameraConflict;
-            diag.message = camera_conflict_message(spec.programs[d.index].id, d.camera, spec.programs[first.index].id,
+            diag.message = camera_conflict_message(blueprint.programs[d.index].id, d.camera, blueprint.programs[first.index].id,
                                                    first.camera, panel);
             diag.path = "program[" + std::to_string(d.index) + "].piece";
             out.push_back(std::move(diag));
@@ -987,10 +987,10 @@ std::vector<spec::Diagnostic> check_panel_cameras(const PieceLibrary& library, c
     return out;
 }
 
-Error complete_instance(const PieceLibrary& library, const std::string& workspace, spec::Spec& after,
-                        const std::string& id, const spec::SourceResolver& resolver, json* args) {
-    spec::Program* program = nullptr;
-    for (spec::Program& p : after.programs)
+Error complete_instance(const PieceLibrary& library, const std::string& workspace, blueprint::Blueprint& after,
+                        const std::string& id, const blueprint::SourceResolver& resolver, json* args) {
+    blueprint::Program* program = nullptr;
+    for (blueprint::Program& p : after.programs)
         if (p.id == id) program = &p;
     if (!program || !program->piece) return {};
     const FoundPiece found = resolve_pin(library, workspace, after, *program->piece);
@@ -999,11 +999,11 @@ Error complete_instance(const PieceLibrary& library, const std::string& workspac
         program->piece->hash = found.piece.hash;
         if (args && args->is_object()) {
             if (args->contains("patch") && (*args)["patch"].is_object()) {
-                (*args)["patch"]["piece"] = spec::to_json(*program->piece);
+                (*args)["patch"]["piece"] = blueprint::to_json(*program->piece);
             } else if (args->contains("piece") && (*args)["piece"].is_object()) {
                 (*args)["piece"]["hash"] = found.piece.hash;
             } else if (args->contains("inline")) {
-                (*args)["piece"] = spec::to_json(*program->piece);
+                (*args)["piece"] = blueprint::to_json(*program->piece);
             }
         }
     }
@@ -1012,7 +1012,7 @@ Error complete_instance(const PieceLibrary& library, const std::string& workspac
     if (found.piece.draw && program->panel) {
         const auto cameras = panel_cameras(library, workspace, after);
         const auto it = cameras.find(*program->panel);
-        const spec::CameraMode mine = found.piece.draw->camera;
+        const blueprint::CameraMode mine = found.piece.draw->camera;
         if (it != cameras.end())
             for (const DrawnCamera& d : it->second)
                 if (d.camera != mine)
@@ -1023,24 +1023,24 @@ Error complete_instance(const PieceLibrary& library, const std::string& workspac
     return {};
 }
 
-json check_piece_json(const json& piece_json, bool headers, spec::Piece* out) {
+json check_piece_json(const json& piece_json, bool headers, blueprint::Piece* out) {
     json messages = json::array();
     json passes = json::array();
     json result = {{"ok", false}, {"hash", nullptr}, {"messages", json::array()}, {"passes", json::array()},
                    {"headers", {{"derive", ""}, {"draw", ""}}}};
-    spec::PieceParse parsed = spec::piece_from_json_value(piece_json, "");
-    for (const spec::Diagnostic& d : parsed.diagnostics)
+    blueprint::PieceParse parsed = blueprint::piece_from_json_value(piece_json, "");
+    for (const blueprint::Diagnostic& d : parsed.diagnostics)
         messages.push_back(message(d.is_error() ? "error" : "warning", d.code, d.message, "piece.toml", 0, 0, d.path));
     if (!parsed.ok()) {
         result["messages"] = std::move(messages);
         return result;
     }
-    spec::Piece piece = std::move(parsed.piece);
+    blueprint::Piece piece = std::move(parsed.piece);
     // piece.check and piece.update take the name alone: a missing version is 1.
     const cp::Verdict manifest = cp::check_piece_manifest(piece);
     if (!manifest.ok()) messages.push_back(verdict_message(manifest, "piece.toml"));
     for (const auto& [file, text] : piece.files) {
-        const cp::Verdict v = cp::check_piece_source(text, spec::piece_limits::kFileBytes);
+        const cp::Verdict v = cp::check_piece_source(text, blueprint::piece_limits::kFileBytes);
         if (!v.ok()) messages.push_back(verdict_message(v, file));
     }
     const std::string hash = cp::piece_hash(piece);
@@ -1070,18 +1070,18 @@ json check_piece_json(const json& piece_json, bool headers, spec::Piece* out) {
     return result;
 }
 
-PieceSave save_inline_piece(const std::string& workspace, const spec::Spec& spec, const json& args, bool dry) {
+PieceSave save_inline_piece(const std::string& workspace, const blueprint::Blueprint& blueprint, const json& args, bool dry) {
     PieceSave out;
     const std::string name = str_arg(args, "name");
     const std::optional<std::uint32_t> version = version_arg(args);
     const FoundPiece found =
-        find_piece(PieceLibrary::builtin(), workspace, spec, spec::PieceFrom::inline_piece, name, version);
+        find_piece(PieceLibrary::builtin(), workspace, blueprint, blueprint::PieceFrom::inline_piece, name, version);
     if (found.error) {
         out.error = fail(found.error.code, found.error.message, "args.name");
         return out;
     }
-    spec::Piece piece = found.piece;
-    const json check = check_piece_json(spec::to_json(piece), false, nullptr);
+    blueprint::Piece piece = found.piece;
+    const json check = check_piece_json(blueprint::to_json(piece), false, nullptr);
     for (const json& m : check["messages"]) {
         if (m.value("severity", "") != "error") continue;
         out.error = fail(m.value("code", "piece.bad_manifest"), m.value("message", ""), "args.name");
@@ -1107,17 +1107,17 @@ PieceSave save_inline_piece(const std::string& workspace, const spec::Spec& spec
             return out;
         }
     }
-    out.after = spec;
+    out.after = blueprint;
     auto& pieces = out.after.pieces;
     pieces.erase(std::remove_if(pieces.begin(), pieces.end(),
-                                [&](const spec::Piece& p) { return p.name == piece.name && p.version == piece.version; }),
+                                [&](const blueprint::Piece& p) { return p.name == piece.name && p.version == piece.version; }),
                  pieces.end());
     json programs = json::array();
-    for (spec::Program& p : out.after.programs) {
-        if (!p.piece || p.piece->from != spec::PieceFrom::inline_piece || p.piece->name != piece.name ||
+    for (blueprint::Program& p : out.after.programs) {
+        if (!p.piece || p.piece->from != blueprint::PieceFrom::inline_piece || p.piece->name != piece.name ||
             p.piece->version != piece.version)
             continue;
-        p.piece->from = spec::PieceFrom::workspace;
+        p.piece->from = blueprint::PieceFrom::workspace;
         p.piece->hash = piece.hash;
         programs.push_back(p.id);
     }
@@ -1127,21 +1127,21 @@ PieceSave save_inline_piece(const std::string& workspace, const spec::Spec& spec
     return out;
 }
 
-CommandOutput piece_command(const CommandContext& context, const spec::Spec& spec, const std::string& workspace) {
-    return piece_command(context, spec, workspace, PieceLibrary::builtin());
+CommandOutput piece_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const std::string& workspace) {
+    return piece_command(context, blueprint, workspace, PieceLibrary::builtin());
 }
 
-CommandOutput piece_command(const CommandContext& context, const spec::Spec& spec, const std::string& workspace,
+CommandOutput piece_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const std::string& workspace,
                             const PieceLibrary& library) {
     const std::string& name = context.invocation.name;
     const json& args = context.invocation.args;
     try {
         if (name == "piece.check") return piece_check(args);
-        if (name == "piece.list") return piece_list(args, spec, workspace, library);
-        if (name == "piece.show") return piece_show(args, spec, workspace, library);
+        if (name == "piece.list") return piece_list(args, blueprint, workspace, library);
+        if (name == "piece.show") return piece_show(args, blueprint, workspace, library);
         if (name == "piece.copy") return piece_copy(args, workspace, library);
         if (name == "piece.update") return piece_update(args, workspace);
-        if (name == "piece.remove") return piece_remove(args, spec, workspace, library);
+        if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library);
     } catch (const std::exception& e) {
         return CommandOutput::fail(fail("piece.internal", std::string("The piece command failed: ") + e.what()));
     }

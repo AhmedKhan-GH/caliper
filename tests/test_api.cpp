@@ -694,12 +694,12 @@ TEST_CASE("api: the command layer's routes and the methods they take") {
     const auto table = caliper_api::route("GET", "/v0/commands");
     CHECK(table.route == Route::Commands);
     CHECK(table.method_ok);
-    const auto cmd = caliper_api::route("POST", "/v0/commands/spec.new");
+    const auto cmd = caliper_api::route("POST", "/v0/commands/blueprint.new");
     CHECK(cmd.route == Route::Command);
     CHECK(cmd.method_ok);
-    CHECK(cmd.name == "spec.new");
-    CHECK_FALSE(caliper_api::route("GET", "/v0/commands/spec.new").method_ok);
-    CHECK(std::string(caliper_api::route("GET", "/v0/commands/spec.new").allow) == "POST");
+    CHECK(cmd.name == "blueprint.new");
+    CHECK_FALSE(caliper_api::route("GET", "/v0/commands/blueprint.new").method_ok);
+    CHECK(std::string(caliper_api::route("GET", "/v0/commands/blueprint.new").allow) == "POST");
     CHECK_FALSE(caliper_api::route("POST", "/v0/commands").method_ok);
     const auto ap = caliper_api::route("GET", "/v0/approvals/ap-3");
     CHECK(ap.route == Route::Approval);
@@ -728,7 +728,7 @@ TEST_CASE("api: a command request is checked for its headers and its body's leng
     const auto auth = std::make_pair(std::string("authorization"), "Bearer " + kToken);
     const auto json = std::make_pair(std::string("content-type"), std::string("application/json"));
     const auto len = std::make_pair(std::string("content-length"), std::string("2"));
-    const std::string path = "/v0/commands/spec.get";
+    const std::string path = "/v0/commands/blueprint.get";
     // Without a command layer the three endpoints are 404, before the token.
     CHECK(check(req("POST", path, {auth, json, len}), kToken).status == 404);
     CHECK(check(req("GET", "/v0/commands", {auth}), kToken).status == 404);
@@ -742,7 +742,7 @@ TEST_CASE("api: a command request is checked for its headers and its body's leng
     const caliper_api::Verdict ok = check(req("POST", path, {auth, json, len}), kToken, true);
     CHECK(ok.status == 0);
     CHECK(ok.origin == "api");
-    CHECK(ok.routed.name == "spec.get");
+    CHECK(ok.routed.name == "blueprint.get");
     CHECK(check(req("POST", path, {{"origin", "https://evil.example"}, auth, json, len}), kToken, true).status == 403);
     CHECK(check(req("GET", path, {auth, json, len}), kToken, true).status == 405);
     CHECK(check(req("POST", path, {json, len}), kToken, true).status == 401);
@@ -787,46 +787,46 @@ TEST_CASE("api: a command request is checked for its headers and its body's leng
                 true).status == 401);
 }
 
-TEST_CASE("api: the viewer token passes only the spec page and the page's reads, from the viewer origin") {
+TEST_CASE("api: the viewer token passes only the blueprint page and the page's reads, from the viewer origin") {
     using caliper_api::check;
     const std::string vt = "api_viewer_token-0123456789abcdefgh";
     const auto as_viewer = std::make_pair(std::string("authorization"), "Bearer " + vt);
     const auto json = std::make_pair(std::string("content-type"), std::string("application/json"));
     const auto len = std::make_pair(std::string("content-length"), std::string("2"));
-    CHECK(caliper_api::route("GET", "/v0/spec").route == Route::SpecPage);
-    CHECK_FALSE(caliper_api::route("POST", "/v0/spec").method_ok);
-    CHECK(caliper_api::route("GET", "/v0/spec/").route == Route::None);
+    CHECK(caliper_api::route("GET", "/v0/blueprint").route == Route::BlueprintPage);
+    CHECK_FALSE(caliper_api::route("POST", "/v0/blueprint").method_ok);
+    CHECK(caliper_api::route("GET", "/v0/blueprint/").route == Route::None);
     // The WebAssembly views' three files beside the page, by those names only.
-    for (const char* name : caliper_api::kSpecAssets) {
+    for (const char* name : caliper_api::kBlueprintAssets) {
         CAPTURE(name);
-        const caliper_api::Routed a = caliper_api::route("GET", std::string("/v0/spec/") + name);
-        CHECK(a.route == Route::SpecAsset);
+        const caliper_api::Routed a = caliper_api::route("GET", std::string("/v0/blueprint/") + name);
+        CHECK(a.route == Route::BlueprintAsset);
         CHECK(a.name == name);
         CHECK(a.method_ok);
-        CHECK(check(req("GET", std::string("/v0/spec/") + name + "?token=" + vt), kToken, true, vt).status == 0);
-        CHECK(check(req("GET", std::string("/v0/spec/") + name + "?token=" + vt), kToken, true, vt).viewer);
-        CHECK(check(req("GET", std::string("/v0/spec/") + name), kToken, true, vt).status == 401);
-        CHECK_FALSE(caliper_api::route("POST", std::string("/v0/spec/") + name).method_ok);
+        CHECK(check(req("GET", std::string("/v0/blueprint/") + name + "?token=" + vt), kToken, true, vt).status == 0);
+        CHECK(check(req("GET", std::string("/v0/blueprint/") + name + "?token=" + vt), kToken, true, vt).viewer);
+        CHECK(check(req("GET", std::string("/v0/blueprint/") + name), kToken, true, vt).status == 401);
+        CHECK_FALSE(caliper_api::route("POST", std::string("/v0/blueprint/") + name).method_ok);
     }
-    for (const char* bad : {"/v0/spec/../api.json", "/v0/spec/caliper-views.js/x", "/v0/spec/spec.html", "/v0/spec/api.json",
-                            "/v0/spec/caliper-views.wasm.map", "/v0/spec//caliper-views.js", "/v0/spec/%2e%2e%2fapi.json"}) {
+    for (const char* bad : {"/v0/blueprint/../api.json", "/v0/blueprint/caliper-views.js/x", "/v0/blueprint/blueprint.html", "/v0/blueprint/api.json",
+                            "/v0/blueprint/caliper-views.wasm.map", "/v0/blueprint//caliper-views.js", "/v0/blueprint/%2e%2e%2fapi.json"}) {
         CAPTURE(bad);
         CHECK(caliper_api::route("GET", bad).route == Route::None);
     }
     CHECK(caliper_api::viewer_command("panel.data"));
-    CHECK(caliper_api::viewer_command("spec.get"));
+    CHECK(caliper_api::viewer_command("blueprint.get"));
     CHECK(caliper_api::viewer_command("instrument.list"));
     CHECK_FALSE(caliper_api::viewer_command("panel.remove"));
     CHECK_FALSE(caliper_api::viewer_command("data.query"));
 
     // The page, with either token in its address; without a viewer token the
     // viewer's is just a wrong token.
-    CHECK(check(req("GET", "/v0/spec?token=" + vt), kToken, true, vt).status == 0);
-    CHECK(check(req("GET", "/v0/spec?token=" + vt), kToken, true, vt).viewer);
-    CHECK(check(req("GET", "/v0/spec?token=" + kToken), kToken, true, vt).status == 0);
-    CHECK_FALSE(check(req("GET", "/v0/spec?token=" + kToken), kToken, true, vt).viewer);
-    CHECK(check(req("GET", "/v0/spec?token=" + vt), kToken, true).status == 401);
-    CHECK(check(req("GET", "/v0/spec"), kToken, true, vt).status == 401);
+    CHECK(check(req("GET", "/v0/blueprint?token=" + vt), kToken, true, vt).status == 0);
+    CHECK(check(req("GET", "/v0/blueprint?token=" + vt), kToken, true, vt).viewer);
+    CHECK(check(req("GET", "/v0/blueprint?token=" + kToken), kToken, true, vt).status == 0);
+    CHECK_FALSE(check(req("GET", "/v0/blueprint?token=" + kToken), kToken, true, vt).viewer);
+    CHECK(check(req("GET", "/v0/blueprint?token=" + vt), kToken, true).status == 401);
+    CHECK(check(req("GET", "/v0/blueprint"), kToken, true, vt).status == 401);
 
     // Its commands come from the viewer origin; the rest is 403.
     const caliper_api::Verdict v = check(req("POST", "/v0/commands/panel.data", {as_viewer, json, len}), kToken, true, vt);
@@ -911,7 +911,7 @@ TEST_CASE("api: the command endpoints hand requests to the gateway on the frame 
     };
     // No gateway: 404, as for any path the API does not serve.
     CHECK(http(port, "GET", "/v0/commands", bearer()).status == 404);
-    CHECK(post_command(port, "spec.get", "{}").status == 404);
+    CHECK(post_command(port, "blueprint.get", "{}").status == 404);
     CHECK(http(port, "GET", "/v0/approvals/ap-1", bearer()).status == 404);
 
     auto gw = std::make_shared<FakeGateway>();
@@ -937,8 +937,8 @@ TEST_CASE("api: the command endpoints hand requests to the gateway on the frame 
     CHECK(gw->requests[0].approval_wait_ms == 4321);
     CHECK(gw->threads[0] == app.frame.get_id());
     // From api the command answers at once when it needs approval; agent waits as mcp does.
-    CHECK(post_command(port, "spec.get", "{}").status == 200);
-    CHECK(post_as(agent, "spec.get", "{}").status == 200);
+    CHECK(post_command(port, "blueprint.get", "{}").status == 200);
+    CHECK(post_as(agent, "blueprint.get", "{}").status == 200);
     REQUIRE(gw->submitted() == 3);
     CHECK(gw->requests[1].origin == "api");
     CHECK(gw->requests[1].approval_wait_ms == 0);
@@ -949,7 +949,7 @@ TEST_CASE("api: the command endpoints hand requests to the gateway on the frame 
     // A body that is JSON but not an object, or too deep, is the command layer's
     // invalid_args with 200; the gateway never sees it.
     for (const std::string& body : {std::string("[1,2]"), "{\"a\":" + std::string(70, '[') + std::string(70, ']') + "}"}) {
-        Response bad = post_command(port, "spec.get", body);
+        Response bad = post_command(port, "blueprint.get", body);
         CHECK(bad.status == 200);
         Json e = parse_json(bad.body);
         CHECK_FALSE(e.find("ok")->as_bool());
@@ -969,34 +969,34 @@ TEST_CASE("api: the command endpoints hand requests to the gateway on the frame 
     const std::string body = "{}";
     // A claim of the app's own origins is ignored: the command runs as its
     // token's, api here, and reaches the gateway as such.
-    CHECK(post_command(port, "spec.get", body, "X-Caliper-Origin: ui\r\n").status == 200);
-    CHECK(post_command(port, "spec.get", body, "X-Caliper-Origin: builder\r\n").status == 200);
+    CHECK(post_command(port, "blueprint.get", body, "X-Caliper-Origin: ui\r\n").status == 200);
+    CHECK(post_command(port, "blueprint.get", body, "X-Caliper-Origin: builder\r\n").status == 200);
     REQUIRE(gw->submitted() == 5);
     CHECK(gw->requests[3].origin == "api");
     CHECK(gw->requests[4].origin == "api");
-    CHECK(post_command(port, "spec.get", body, "X-Caliper-Preview: a\r\nX-Caliper-Preview: b\r\n").status == 400);
-    CHECK(http(port, "POST", "/v0/commands/spec.get", bearer() + "Content-Type: text/plain\r\nContent-Length: 2\r\n",
+    CHECK(post_command(port, "blueprint.get", body, "X-Caliper-Preview: a\r\nX-Caliper-Preview: b\r\n").status == 400);
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", bearer() + "Content-Type: text/plain\r\nContent-Length: 2\r\n",
                {}, body).status == 415);
-    CHECK(http(port, "POST", "/v0/commands/spec.get", "Content-Type: application/json\r\nContent-Length: 2\r\n")
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", "Content-Type: application/json\r\nContent-Length: 2\r\n")
               .status == 401);
-    CHECK(http(port, "POST", "/v0/commands/spec.get", bearer() + "Content-Type: application/json\r\n", {}, "").status ==
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", bearer() + "Content-Type: application/json\r\n", {}, "").status ==
           411);
-    CHECK(http(port, "POST", "/v0/commands/spec.get",
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get",
                bearer() + "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n", {}, "").status == 501);
     // Over 1 MiB: refused from the head, without reading the body.
-    Response big = http(port, "POST", "/v0/commands/spec.get", json_head(size_t(1) << 21));
+    Response big = http(port, "POST", "/v0/commands/blueprint.get", json_head(size_t(1) << 21));
     CHECK(big.status == 413);
     CHECK(parse_json(big.body).find("error")->as_string().find("1 MiB") != std::string::npos);
-    CHECK(post_command(port, "spec.get", "{\"a\":").status == 400);
-    CHECK(post_command(port, "spec.get", "").status == 400);
-    CHECK(http(port, "POST", "/v0/commands/spec.get", json_head(2), "evil.example:1").status == 403);
-    CHECK(http(port, "POST", "/v0/commands/spec.get", json_head(2, "Origin: https://evil.example\r\n")).status == 403);
-    CHECK(http(port, "GET", "/v0/commands/spec.get", bearer()).status == 405);
+    CHECK(post_command(port, "blueprint.get", "{\"a\":").status == 400);
+    CHECK(post_command(port, "blueprint.get", "").status == 400);
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", json_head(2), "evil.example:1").status == 403);
+    CHECK(http(port, "POST", "/v0/commands/blueprint.get", json_head(2, "Origin: https://evil.example\r\n")).status == 403);
+    CHECK(http(port, "GET", "/v0/commands/blueprint.get", bearer()).status == 405);
     CHECK(gw->submitted() == 5);
     // A body of exactly 1 MiB is read and handed over.
     std::string mib = "{\"text\":\"" + std::string((size_t(1) << 20) - 11, 'x') + "\"}";
     REQUIRE(mib.size() == size_t(1) << 20);
-    CHECK(post_command(port, "spec.set_text", mib).status == 200);
+    CHECK(post_command(port, "blueprint.set_text", mib).status == 200);
     REQUIRE(gw->submitted() == 6);
     CHECK(gw->requests[5].args == mib);
     // Other endpoints still refuse a body.
@@ -1005,7 +1005,7 @@ TEST_CASE("api: the command endpoints hand requests to the gateway on the frame 
 
     // Clearing the gateway makes the endpoints 404 again.
     app.server->set_command_gateway(nullptr);
-    CHECK(post_command(port, "spec.get", body).status == 404);
+    CHECK(post_command(port, "blueprint.get", body).status == 404);
 }
 
 TEST_CASE("api: a held command blocks neither the stream nor API v0, and held commands are bounded") {
@@ -1030,7 +1030,7 @@ TEST_CASE("api: a held command blocks neither the stream nor API v0, and held co
     CHECK_MESSAGE(viewer_handshake("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + kToken, &role, &why),
                   why);
     // A third command is refused while two are held.
-    Response busy = post_command(port, "spec.get", "{}");
+    Response busy = post_command(port, "blueprint.get", "{}");
     CHECK(busy.status == 503);
     CHECK(busy.headers["retry-after"] == "1");
     // Released, both are answered.
@@ -1046,7 +1046,7 @@ TEST_CASE("api: a held command blocks neither the stream nor API v0, and held co
     // A held command with no answer within command_timeout_ms gets 504.
     gw->release = std::make_shared<std::atomic<bool>>(false);
     const auto t0 = std::chrono::steady_clock::now();
-    Response late = post_command(port, "spec.get", "{}", "X-Caliper-Origin: mcp\r\n");
+    Response late = post_command(port, "blueprint.get", "{}", "X-Caliper-Origin: mcp\r\n");
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     CHECK(late.status == 504);
     CHECK(parse_json(late.body).find("error")->as_string().find("may still complete") != std::string::npos);
@@ -1068,7 +1068,7 @@ TEST_CASE("api: a command waits for the frame thread like every call, and stoppi
     app->server->set_command_gateway(gw);
     // The frame thread takes nothing: 504 after frame_timeout_ms, never submitted.
     app->frames_on.store(false);
-    CHECK(post_command(port, "spec.get", "{}").status == 504);
+    CHECK(post_command(port, "blueprint.get", "{}").status == 504);
     CHECK(http(port, "GET", "/v0/approvals/ap-1", bearer()).status == 504);
     CHECK(gw->submitted() == 0);
     // Taken and held past frame_timeout_ms; the server's stop answers it with 503.

@@ -23,13 +23,13 @@ constexpr uint64_t kTensorElementsMax = 1000000;
 bool lower(char c) { return c >= 'a' && c <= 'z'; }
 bool digit(char c) { return c >= '0' && c <= '9'; }
 
-// The operator form "operator.<spec id>.<n>": a spec id (a lower-case letter, then lower-case letters, digits, _ or -),
+// The operator form "operator.<blueprint id>.<n>": a blueprint id (a lower-case letter, then lower-case letters, digits, _ or -),
 // a dot, and 1 to 5 decimal digits.
 bool operator_id_ok(const std::string& s) {
     static const std::string kPrefix = "operator.";
     if (s.size() <= kPrefix.size() || s.compare(0, kPrefix.size(), kPrefix) != 0) return false;
     const size_t dot = s.rfind('.');
-    if (dot <= kPrefix.size()) return false;   // no spec id
+    if (dot <= kPrefix.size()) return false;   // no blueprint id
     const size_t n = s.size() - dot - 1;
     if (n < 1 || n > 5) return false;
     for (size_t i = dot + 1; i < s.size(); ++i)

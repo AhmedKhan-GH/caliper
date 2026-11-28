@@ -3,7 +3,7 @@
 The models come from the official ACP Python SDK (`agent-client-protocol`,
 generated from the protocol's schema), installed as a test dependency only:
 the sidecar keeps its own JSON-RPC layer (acp.py). Scenarios cover a tool turn
-with a capture, spec diffs in permission requests, statuses, a refusal, a cut-off
+with a capture, blueprint diffs in permission requests, statuses, a refusal, a cut-off
 reply, exhausted retries, a missing key, a refusal on the Claude API's wire
 format, and a widget session (its `_meta`, a prompt with an embedded resource
 and an image, scoped edits, a handoff and `session/close`). The requests the
@@ -160,7 +160,7 @@ def test_the_messages_of_a_widget_session_follow_the_protocol(tracked, caliper):
     response, _ = agent.request("session/new", {"cwd": "/tmp/ws", "mcpServers": [], "_meta": widget_meta()})
     sid = response["result"]["sessionId"]
     blocks = [{"type": "resource", "annotations": {"audience": ["assistant"]},
-               "resource": {"uri": "caliper://widget/curves/spec", "mimeType": "text/plain",
+               "resource": {"uri": "caliper://widget/curves/blueprint", "mimeType": "text/plain",
                             "text": "<caliper-data>[[panel]] id = curves</caliper-data>"}},
               {"type": "image", "mimeType": "image/png", "data": base64.b64encode(tiny_png(8, 5)).decode(),
                "annotations": {"audience": ["assistant"]}},

@@ -62,11 +62,11 @@ using caliper_builder::programs::Verdict;
 // app and the browser give pieces(); a test may give others, to reach the
 // render graph in a tree whose piece checks are not built.
 struct DrawChecks {
-    Verdict (*manifest)(const caliper_builder::spec::Piece&) = nullptr;
+    Verdict (*manifest)(const caliper_builder::blueprint::Piece&) = nullptr;
     Verdict (*source)(std::string_view, std::size_t) = nullptr;
-    caliper_builder::programs::Resolved (*resolve)(const caliper_builder::spec::Piece&) = nullptr;
-    Verdict (*layout)(const caliper_builder::spec::Layout&, caliper_builder::programs::ElementLayout*) = nullptr;
-    std::string (*hash)(const caliper_builder::spec::Piece&) = nullptr;
+    caliper_builder::programs::Resolved (*resolve)(const caliper_builder::blueprint::Piece&) = nullptr;
+    Verdict (*layout)(const caliper_builder::blueprint::Layout&, caliper_builder::programs::ElementLayout*) = nullptr;
+    std::string (*hash)(const caliper_builder::blueprint::Piece&) = nullptr;
     // The functions of programs/pieces.h.
     static DrawChecks pieces();
 };
@@ -175,16 +175,16 @@ struct PickedItem {
 };
 
 // A label of the text table: a world position, its text and its priority,
-// which the scene view places with place_labels() (spec_runtime/label_layout.h).
+// which the scene view places with place_labels() (blueprint_runtime/label_layout.h).
 struct Label {
     std::array<float, 3> position{};
     std::string text;
     float priority = 0;
-    caliper_builder::spec::TextAlign align = caliper_builder::spec::TextAlign::placed;   // the text table's
+    caliper_builder::blueprint::TextAlign align = caliper_builder::blueprint::TextAlign::placed;   // the text table's
 };
 
 // The state of the program in this view (design/programmable-graphics.md, Status).
-// review: a program of a foreign spec whose piece hash nobody reviewed yet
+// review: a program of a foreign blueprint whose piece hash nobody reviewed yet
 // (design/gpu-programs.md, Provenance); the host installs nothing for it.
 enum class DrawState { waiting, compiled, running, refused, stopped, review };
 
@@ -214,7 +214,7 @@ public:
     // Decodes the piece and the instance from the JSON metadata "declaration"
     // of a PROGRAM message and its sections "common" and "draw", and checks
     // the piece's hash against the pin (piece.hash_mismatch). The app decodes
-    // the JSON of its own spec with the same function, so that both viewers
+    // the JSON of its own blueprint with the same function, so that both viewers
     // read one form.
     //
     // The declaration holds "id" (or "program"), "piece" (the pin: name, version, hash),
@@ -224,14 +224,14 @@ public:
     // hash is the pin's. The pin's hash covers derive.wgsl too, thus a viewer checks it only
     // with that section (`derive_wgsl`); without it every hash differs.
     static Verdict decode(std::string_view declaration_json, std::string_view common_wgsl, std::string_view draw_wgsl,
-                          caliper_builder::spec::Piece* piece, Instance* instance,
+                          caliper_builder::blueprint::Piece* piece, Instance* instance,
                           const DrawChecks& checks = DrawChecks::pieces(), std::string_view derive_wgsl = {});
 
     // Checks, composes and compiles each pass, then allocates the draw
     // buffers and the targets. `pick_id` is the program's id in the ID
     // target, which the scene view gives out. A program that is installed
     // again replaces this one and starts with zeroed buffers.
-    Verdict install(const caliper_builder::spec::Piece& piece, const Instance& instance, std::uint32_t pick_id);
+    Verdict install(const caliper_builder::blueprint::Piece& piece, const Instance& instance, std::uint32_t pick_id);
     // Releases every object of the program.
     void remove();
 
@@ -277,7 +277,7 @@ public:
     // before its first version.
     std::int64_t resource_step(const std::string& resource) const;
     // The camera that the piece selects, the instance and the pick id.
-    caliper_builder::spec::CameraMode camera() const;
+    caliper_builder::blueprint::CameraMode camera() const;
     const Instance& instance() const;
     std::uint32_t pick_id() const;
 

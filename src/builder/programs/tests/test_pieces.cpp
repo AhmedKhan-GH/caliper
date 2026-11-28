@@ -5,7 +5,7 @@
 // and the checks of a piece alone, with a test for each refusal.
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/programs/sandbox.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <doctest/doctest.h>
 
@@ -16,7 +16,7 @@
 #include <string>
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 
 TEST_CASE("the draw prelude is the embedded file of version 1 with the five bindings of group 0") {
     const std::string_view text = cp::draw_prelude();

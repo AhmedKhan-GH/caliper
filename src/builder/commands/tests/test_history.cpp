@@ -64,7 +64,7 @@ TEST_CASE("each command without a group is a step, and a group joins the top ste
     CHECK(h.undo_stack()[1].at == "t4");
 
     // Another command between two commands of a group begins a second step.
-    h.record(rec("spec.set_text", t), "t5");
+    h.record(rec("blueprint.set_text", t), "t5");
     h.record(rec("panel.remove", t, "turn-1"), "t6");
     CHECK(h.undo_stack().size() == 4);
     const auto list = h.undo_summaries(10);

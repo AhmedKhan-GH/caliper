@@ -208,7 +208,7 @@ def render_colormap_tables_h(data: dict[str, Any]) -> str:
         "//",
         f"// {GEN_BANNER} Ids 0 to 2 (viridis, magma, rdbu)",
         "// come from caliper_host::colormap_lut, and id 3 (greys) is the grey ramp. Ids 4 to 15 are",
-        "// the tables below, in the order of the spec's name table: "
+        "// the tables below, in the order of the blueprint's name table: "
         + ", ".join(e["name"] for e in sampled[:6]) + ",",
         "// " + ", ".join(e["name"] for e in sampled[6:]) + ".",
         "//",
@@ -266,7 +266,7 @@ def render_colormap_tables_h(data: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_spec_colormaps_cpp(data: dict[str, Any]) -> str:
+def render_blueprint_colormaps_cpp(data: dict[str, Any]) -> str:
     names = [e["name"] for e in data["colormaps"]["entries"]]
     rows = []
     for i in range(0, len(names), 4):
@@ -274,9 +274,9 @@ def render_spec_colormaps_cpp(data: dict[str, Any]) -> str:
     lines = [
         "// The colormap names of the format (colormaps.h).",
         f"// {GEN_BANNER}",
-        "#include <caliper_builder/spec/colormaps.h>",
+        "#include <caliper_builder/blueprint/colormaps.h>",
         "",
-        "namespace caliper_builder::spec {",
+        "namespace caliper_builder::blueprint {",
         "",
         "const std::vector<std::string>& colormap_names() {",
         "    // The sixteen names, in id order. The graphics layer holds the color table",
@@ -295,7 +295,7 @@ def render_spec_colormaps_cpp(data: dict[str, Any]) -> str:
         "    return std::nullopt;",
         "}",
         "",
-        "}  // namespace caliper_builder::spec",
+        "}  // namespace caliper_builder::blueprint",
     ]
     return "\n".join(lines) + "\n"
 
@@ -483,17 +483,17 @@ def render_colormaps_gen_ts(data: dict[str, Any]) -> str:
         "/** Default colour of points without per-item colour (sternbild::col::flat_point). */",
         f"export const FLAT_POINT: Rgb = [{flat[0]}, {flat[1]}, {flat[2]}];",
         "",
-        "export const SPEC_COLORMAP_NAMES = [",
+        "export const BLUEPRINT_COLORMAP_NAMES = [",
         "  " + ", ".join(f"'{n}'" for n in names[:8]) + ",",
         "  " + ", ".join(f"'{n}'" for n in names[8:]) + ",",
         "] as const;",
         "",
-        "export type SpecColormapName = (typeof SPEC_COLORMAP_NAMES)[number];",
+        "export type BlueprintColormapName = (typeof BLUEPRINT_COLORMAP_NAMES)[number];",
         "",
-        "const SPEC_COLORMAP_SET: ReadonlySet<string> = new Set(SPEC_COLORMAP_NAMES);",
+        "const BLUEPRINT_COLORMAP_SET: ReadonlySet<string> = new Set(BLUEPRINT_COLORMAP_NAMES);",
         "",
-        "export function isSpecColormapName(name: string | undefined): name is SpecColormapName {",
-        "  return name !== undefined && SPEC_COLORMAP_SET.has(name);",
+        "export function isBlueprintColormapName(name: string | undefined): name is BlueprintColormapName {",
+        "  return name !== undefined && BLUEPRINT_COLORMAP_SET.has(name);",
         "}",
         "",
         "// Sampled 256-entry RGB tables (ids 4 to 15), base64-encoded 768 RGB bytes each.",
@@ -511,7 +511,7 @@ def render_colormaps_gen_ts(data: dict[str, Any]) -> str:
     lines += [
         "};",
         "",
-        "const specCache = new Map<string, Uint8Array>();",
+        "const blueprintCache = new Map<string, Uint8Array>();",
         "",
         "function decodeRgbB64(b64: string): Uint8Array {",
         "  const bin = atob(b64);",
@@ -528,8 +528,8 @@ def render_colormaps_gen_ts(data: dict[str, Any]) -> str:
         "}",
         "",
         "/** The 256-entry RGBA table of any of the 16 built-in colormaps. */",
-        "export function specColormapLut(name: SpecColormapName): Uint8Array {",
-        "  let table = specCache.get(name);",
+        "export function blueprintColormapLut(name: BlueprintColormapName): Uint8Array {",
+        "  let table = blueprintCache.get(name);",
         "  if (table) return table;",
         "  if (name === 'viridis') {",
         "    table = polyLut(VIRIDIS);",
@@ -543,7 +543,7 @@ def render_colormaps_gen_ts(data: dict[str, Any]) -> str:
         "  } else {",
         "    table = decodeRgbB64(SAMPLED_RGB_B64[name]);",
         "  }",
-        "  specCache.set(name, table);",
+        "  blueprintCache.set(name, table);",
         "  return table;",
         "}",
     ]
@@ -570,7 +570,7 @@ def render_page_index_html_block(data: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_spec_index_html_block(data: dict[str, Any]) -> str:
+def render_blueprint_index_html_block(data: dict[str, Any]) -> str:
     by_name = {t["name"]: t["rgb"] for t in data["theme"]["tokens"]}
     css_order = ("deep", "ground", "plate", "rule", "parchment", "secondary", "faint", "bronze")
     lines = []
@@ -661,7 +661,7 @@ def render_python_colors_gen(data: dict[str, Any]) -> str:
 FULL_TARGETS = (
     ("src/host/gfx/colormap_coeffs.h", render_colormap_coeffs_h),
     ("src/host/gfx/colormap_tables.h", render_colormap_tables_h),
-    ("src/builder/spec/colormaps.cpp", render_spec_colormaps_cpp),
+    ("src/builder/blueprint/colormaps.cpp", render_blueprint_colormaps_cpp),
     ("src/host/ui/sternbild_theme_colors.inc", render_sternbild_theme_colors_inc),
     ("src/host/scene/scene_palette.h", render_scene_palette_h),
     ("web/src/render/palette.gen.ts", render_palette_gen_ts),
@@ -677,10 +677,10 @@ BLOCK_TARGETS = (
         render_page_index_html_block,
     ),
     (
-        "web/src/spec/index.html",
+        "web/src/blueprint/index.html",
         "    /* BEGIN generated theme tokens */",
         "    /* END generated theme tokens */",
-        render_spec_index_html_block,
+        render_blueprint_index_html_block,
     ),
 )
 

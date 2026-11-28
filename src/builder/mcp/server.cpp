@@ -35,9 +35,9 @@
 namespace caliper_builder::mcp {
 
 namespace detail {
-// The JSON Schema of the spec format, compiled in by the build
-// (spec_schema_embed.cpp); empty when the build had none.
-extern const char* const kSpecSchemaText;
+// The JSON Schema of the blueprint format, compiled in by the build
+// (blueprint_schema_embed.cpp); empty when the build had none.
+extern const char* const kBlueprintSchemaText;
 }  // namespace detail
 
 using nlohmann::json;
@@ -61,10 +61,10 @@ const char* const kInstructions =
     "caliper-mcp drives the Caliper app that runs on this machine, through Caliper API. app_info and app_instruments "
     "describe the app and its instruments, app_launch opens an instrument's page, and capture_frame returns the frame the app "
     "shows as a PNG. The other tools are the commands of Caliper's command layer: they read the data catalog, make "
-    "loaders and build instruments written as specs. An app without a command layer answers them with the error "
+    "loaders and build instruments written as blueprints. An app without a command layer answers them with the error "
     "mcp.no_command_layer. A command that deletes or overwrites saved data waits until the person approves it in the "
     "app, for up to two minutes. The resources hold the Caliper documentation, the SDK headers, the JSON Schema of "
-    "the spec format and the command table.";
+    "the blueprint format and the command table.";
 
 constexpr std::size_t kResourcePage = 200;
 constexpr int kTtlStatic = 3600000;   // what changes only with caliper-mcp itself
@@ -387,7 +387,7 @@ struct Server::Impl {
                                 json{{"uri", shown}, {"reason", rc.error.message}});
         if (rc.error) return Reply::error(kInternalError, rc.error.message, json{{"uri", shown}});
         json c = {{"uri", u}, {"mimeType", rc.mime_type}, {"text", std::move(rc.text)}};
-        return Reply::ok({{"contents", json::array({std::move(c)})}}, u == kSpecSchemaUri ? kTtlStatic : kTtlFiles);
+        return Reply::ok({{"contents", json::array({std::move(c)})}}, u == kBlueprintSchemaUri ? kTtlStatic : kTtlFiles);
     }
 
     Reply templates_list(const json& params) {
@@ -635,7 +635,7 @@ Server::Server(ServerOptions options, Sink sink, Log log) : impl_(std::make_uniq
     impl_->sink = std::move(sink);
     impl_->log = std::move(log);
     if (impl_->opt.api_file.empty()) impl_->opt.api_file = default_api_file_path();
-    if (impl_->opt.spec_schema_text.empty() && detail::kSpecSchemaText) impl_->opt.spec_schema_text = detail::kSpecSchemaText;
+    if (impl_->opt.blueprint_schema_text.empty() && detail::kBlueprintSchemaText) impl_->opt.blueprint_schema_text = detail::kBlueprintSchemaText;
     AppClientOptions ao;
     ao.api_file = impl_->opt.api_file;
     ao.origin = impl_->opt.origin;
@@ -656,7 +656,7 @@ Error Server::open() {
     ResourceOptions ro;
     ro.docs_dir = impl_->opt.docs_dir;
     ro.sdk_dir = impl_->opt.sdk_dir;
-    ro.spec_schema_text = impl_->opt.spec_schema_text;
+    ro.blueprint_schema_text = impl_->opt.blueprint_schema_text;
     ro.library = true;  // the built-in library of pieces (design/programmable-graphics.md, Library Pieces)
     return impl_->resources.open(ro);
 }

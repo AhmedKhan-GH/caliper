@@ -20,7 +20,7 @@
 //                             decisions), "pending" while the registry lists
 //                             the id among its pending approvals, with the
 //                             command's name, its origin and its review (a
-//                             spec edit's diff and warnings, else null), else
+//                             blueprint edit's diff and warnings, else null), else
 //                             "unknown"
 //
 // Wiring it into the app (on the frame thread, which drains the queue):

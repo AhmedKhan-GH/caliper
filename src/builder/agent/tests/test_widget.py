@@ -29,7 +29,7 @@ from caliper_agent.widget import (HANDOFF_TOOL, MAX_META_BYTES, WIDGET_MAX_REQUE
                                   parse_widget_meta, prompt_content, widget_tools)
 
 SCOPE_FILE = COMMAND_TABLE.parent / "widget_scopes.json"
-PATCH_DIFF = "--- a/spec\n+++ b/spec\n@@ -1 +1 @@\n-old\n+new\n"
+PATCH_DIFF = "--- a/blueprint\n+++ b/blueprint\n@@ -1 +1 @@\n-old\n+new\n"
 
 
 def _rule() -> ScopeRule:
@@ -60,9 +60,9 @@ def test_the_scope_of_each_kind_of_target_follows_the_rule_on_the_real_table(key
             assert not c.mutates, name
         else:
             assert name in edits and c.mutates and c.previewable, name
-    # Never anything that commits, saves, runs code, replaces the spec or acts outside one target.
+    # Never anything that commits, saves, runs code, replaces the blueprint or acts outside one target.
     for name in ("preview.commit", "preview.begin", "instrument.save", "loader.run", "loader.create", "loader.update",
-                 "loader.delete", "data.import", "spec.set_text", "spec.new", "spec.open", "layout.set",
+                 "loader.delete", "data.import", "blueprint.set_text", "blueprint.new", "blueprint.open", "layout.set",
                  "history.undo", "app.launch", "capture.frame"):
         assert name not in scope
     without_vision = rule.scope(key, commands, vision=False)
@@ -71,17 +71,17 @@ def test_the_scope_of_each_kind_of_target_follows_the_rule_on_the_real_table(key
 
 def test_the_scopes_are_the_design_pages_table():
     rule, commands = _rule(), _table()
-    assert set(rule.scope("panel", commands)) == {"spec.get", "spec.validate", "catalog.describe", "catalog.sample",
+    assert set(rule.scope("panel", commands)) == {"blueprint.get", "blueprint.validate", "catalog.describe", "catalog.sample",
                                                   "panel.render", "panel.patch", "panel.remove", "layout.place",
                                                   "source.add", "source.patch"}
-    assert set(rule.scope("selection", commands)) == {"spec.get", "spec.validate", "catalog.describe",
+    assert set(rule.scope("selection", commands)) == {"blueprint.get", "blueprint.validate", "catalog.describe",
                                                       "catalog.sample", "panel.render", "data.query", "source.add",
                                                       "panel.create", "layout.place"}
-    assert set(rule.scope("dropped_file", commands)) == {"spec.get", "catalog.list", "catalog.describe",
+    assert set(rule.scope("dropped_file", commands)) == {"blueprint.get", "catalog.list", "catalog.describe",
                                                          "catalog.sample", "loader.describe", "data.query",
                                                          "source.add", "panel.create", "layout.place"}
-    assert rule.scope("panel_property", commands) == ["catalog.describe", "spec.get", "panel.patch"]
-    assert rule.scope("source_property", commands) == ["catalog.describe", "spec.get", "source.patch"]
+    assert rule.scope("panel_property", commands) == ["catalog.describe", "blueprint.get", "panel.patch"]
+    assert rule.scope("source_property", commands) == ["catalog.describe", "blueprint.get", "source.patch"]
     assert default_scope_file(COMMAND_TABLE) == SCOPE_FILE.resolve()
 
 
@@ -105,7 +105,7 @@ def test_the_rule_reads_the_table_and_not_a_list_of_schemas():
         by_name["catalog.sample"]["mutates"] = True
 
     def dropped(by_name, doc):
-        doc["commands"] = [c for c in doc["commands"] if c["name"] != "spec.validate"]
+        doc["commands"] = [c for c in doc["commands"] if c["name"] != "blueprint.validate"]
 
     def string_dry_run(by_name, doc):
         by_name["layout.place"]["args"]["properties"]["dry_run"] = {"type": "string"}
@@ -113,7 +113,7 @@ def test_the_rule_reads_the_table_and_not_a_list_of_schemas():
     assert "panel.patch" not in rule.scope("panel", _changed_table(no_dry_run))
     assert "source.add" not in rule.scope("panel", _changed_table(destructive))
     assert "catalog.sample" not in rule.scope("panel", _changed_table(mutating_read))
-    assert "spec.validate" not in rule.scope("panel", _changed_table(dropped))
+    assert "blueprint.validate" not in rule.scope("panel", _changed_table(dropped))
     assert "layout.place" not in rule.scope("panel", _changed_table(string_dry_run))
 
 
@@ -123,7 +123,7 @@ def test_the_scope_file_is_checked_as_hostile_input():
     with pytest.raises(WidgetError):
         ScopeRule.parse(json.dumps({"version": 1, "targets": {}}))
     with pytest.raises(WidgetError):
-        ScopeRule.parse(json.dumps({"version": 0, "targets": {"panel": {"reads": "spec.get"}}}))
+        ScopeRule.parse(json.dumps({"version": 0, "targets": {"panel": {"reads": "blueprint.get"}}}))
     with pytest.raises(WidgetError):
         ScopeRule.parse(b" " * (64 << 10) + b"{}")
     with pytest.raises(WidgetError):
@@ -152,12 +152,12 @@ def test_meta_gives_each_kind_of_target_with_its_scope():
     assert w.target["catalog"] == ["table:run42_metrics"] and "loader.describe" in w.scope
     w = parse_widget_meta(widget_meta({"kind": "property", "panel": "attention", "path": "options.colormap"}),
                           commands, rule)
-    assert w.scope_key == "panel_property" and list(w.scope) == ["catalog.describe", "spec.get", "panel.patch"]
+    assert w.scope_key == "panel_property" and list(w.scope) == ["catalog.describe", "blueprint.get", "panel.patch"]
     w = parse_widget_meta(widget_meta({"kind": "property", "source": "attn", "path": "transform"}), commands, rule)
     assert w.scope_key == "source_property" and "source.patch" in w.scope
     # The app may send a smaller scope; it is kept in the table's order.
-    w = parse_widget_meta(widget_meta(scope=["panel.patch", "spec.get"]), commands, rule)
-    assert w.scope == ("spec.get", "panel.patch")
+    w = parse_widget_meta(widget_meta(scope=["panel.patch", "blueprint.get"]), commands, rule)
+    assert w.scope == ("blueprint.get", "panel.patch")
 
 
 @pytest.mark.parametrize("meta", [
@@ -178,7 +178,7 @@ def test_meta_gives_each_kind_of_target_with_its_scope():
     widget_meta(scope=["preview.commit"]),
     widget_meta(scope=["instrument.save"]),
     widget_meta(scope=["loader.run"]),
-    widget_meta(scope=["spec.set_text"]),
+    widget_meta(scope=["blueprint.set_text"]),
     widget_meta(scope=["panel.create"]),        # an edit of another kind of target
     widget_meta(scope=["no.such"]),
     widget_meta(scope=[]),
@@ -212,14 +212,14 @@ def _image_block(png: bytes | None = None) -> dict:
 
 def test_prompt_blocks_become_text_and_images():
     blocks = [{"type": "resource", "resource": {"uri": "caliper://panel/curves", "mimeType": "text/plain",
-                                                "text": "SPEC FRAGMENT"},
+                                                "text": "BLUEPRINT FRAGMENT"},
                "annotations": {"audience": ["assistant"]}},
               _image_block(),
               {"type": "text", "text": "Shown to the person only", "annotations": {"audience": ["user"]}},
               {"type": "resource", "resource": {"uri": "caliper://blob", "blob": "AAAA"}},
               {"type": "text", "text": "Use a linear y axis"}]
     seen = prompt_content(blocks, vision=True, max_chars=10_000)
-    assert seen.images == 1 and seen.parts[0] == "SPEC FRAGMENT" and seen.parts[-1] == "Use a linear y axis"
+    assert seen.images == 1 and seen.parts[0] == "BLUEPRINT FRAGMENT" and seen.parts[-1] == "Use a linear y axis"
     assert not any(isinstance(p, str) and "person only" in p for p in seen.parts)
     assert isinstance(seen.user_prompt(), list)
     blind = prompt_content(blocks, vision=False, max_chars=10_000)
@@ -279,7 +279,7 @@ def test_session_new_with_a_widget_field_answers_its_scope_and_uses_the_widget_d
 def test_a_model_that_calls_outside_the_scope_or_commits_reaches_nothing(run_agent, caliper):
     steps = [
         message(tool_use("t1", "preview_commit", {"id": "widget-1"}), tool_use("t2", "instrument_save", {}),
-                tool_use("t3", "loader_delete", {"id": "run42_metrics"}), tool_use("t4", "spec_set_text", {"text": ""}),
+                tool_use("t3", "loader_delete", {"id": "run42_metrics"}), tool_use("t4", "blueprint_set_text", {"text": ""}),
                 stop="tool_use"),
         message(text("I cannot do that here.")),
     ]
@@ -338,7 +338,7 @@ def test_edits_stack_on_the_preview_without_dry_run_and_refine_continues_it(run_
 
 
 def test_a_render_needs_vision_and_the_image_block_follows_the_model(run_agent, caliper):
-    blocks = [{"type": "resource", "resource": {"uri": "caliper://bundle/spec", "text": "[[panel]] id = curves"}},
+    blocks = [{"type": "resource", "resource": {"uri": "caliper://bundle/blueprint", "text": "[[panel]] id = curves"}},
               _image_block(), {"type": "text", "text": "Make the lines thicker"}]
     agent, record = run_agent([message(text("Seen."))])
     sid = agent.start_session(meta=widget_meta())
@@ -382,7 +382,7 @@ def test_the_widget_request_on_the_claude_wire_is_haiku_at_low_effort_with_a_sma
 
 def test_the_turn_budget_stops_a_widget_prompt(run_agent, caliper):
     assert WIDGET_MAX_REQUESTS == 6
-    steps = [message(tool_use(f"r{i}", "spec_get", {}), stop="tool_use") for i in range(WIDGET_MAX_REQUESTS + 2)]
+    steps = [message(tool_use(f"r{i}", "blueprint_get", {}), stop="tool_use") for i in range(WIDGET_MAX_REQUESTS + 2)]
     agent, record = run_agent(steps)
     sid = agent.start_session(meta=widget_meta())
     response, updates = agent.prompt(sid, "Keep looking")
@@ -395,18 +395,18 @@ def test_the_turn_budget_stops_a_widget_prompt(run_agent, caliper):
     assert message_text(updates) == ("The agent stopped at its limit of 6 model requests, without a change. Refine "
                                      "the request to try again, or ask in the side chat.")
 
-    ran = len(caliper.commands("spec.get", dry=None))
+    ran = len(caliper.commands("blueprint.get", dry=None))
     assert ran == WIDGET_MAX_REQUESTS
-    many = [tool_use(f"g{i}", "spec_get", {}) for i in range(WIDGET_MAX_TOOL_CALLS + 1)]
+    many = [tool_use(f"g{i}", "blueprint_get", {}) for i in range(WIDGET_MAX_TOOL_CALLS + 1)]
     agent, record = run_agent([message(*many, stop="tool_use"), message(text("unused"))])
     sid = agent.start_session(meta=widget_meta())
     response, updates = agent.prompt(sid, "Read it many times")
     assert response["result"]["stopReason"] == "max_turn_requests"
-    assert len(caliper.commands("spec.get", dry=None)) == ran     # none of the nine ran
+    assert len(caliper.commands("blueprint.get", dry=None)) == ran     # none of the nine ran
     assert len(read_requests(record)) == 1
     assert {u["toolCallId"] for u in updates if u.get("status") == "failed"} == {f"g{i}" for i in range(9)}
     # The calls the model asked for and that did not run: the reply names the first.
-    assert "before spec.get" in message_text(updates)
+    assert "before blueprint.get" in message_text(updates)
 
 
 def test_a_prompt_cut_by_the_budget_says_the_change_is_not_finished_and_refine_finishes_it(run_agent, caliper):
@@ -492,7 +492,7 @@ def test_cancel_leaves_the_preview_and_close_ends_the_session(run_agent, caliper
     assert answers[901]["result"]["stopReason"] == "cancelled"
     # Neither the cancel nor the close touched the preview: the sidecar never
     # begins, commits or discards one.
-    assert [c["path"] for c in caliper.commands(dry=None)] == ["/v0/commands/spec.get", "/v0/commands/panel.patch"]
+    assert [c["path"] for c in caliper.commands(dry=None)] == ["/v0/commands/blueprint.get", "/v0/commands/panel.patch"]
     response, _ = agent.prompt(sid, "Again")
     assert response["error"]["code"] == -32602
     response, _ = agent.request("session/close", {"sessionId": sid})
@@ -541,7 +541,7 @@ def test_an_out_of_scope_command_is_refused_on_the_call_path_itself(caliper):
     from pydantic_ai.models.test import TestModel
 
     commands, rule = _table(), _rule()
-    widget = parse_widget_meta(widget_meta(scope=["spec.get"]), commands, rule)
+    widget = parse_widget_meta(widget_meta(scope=["blueprint.get"]), commands, rule)
     tools = {t.name: t for t in derive_tools(commands)}
     session = SessionState(id="w", cwd="/tmp/ws", settings=Settings(model="test", effort="low"), widget=widget)
     api = CaliperApi(caliper.api_file)

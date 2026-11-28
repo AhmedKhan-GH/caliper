@@ -224,7 +224,7 @@ struct SessionApp {
     explicit SessionApp(caliper_api::Options o = caliper_api::Options(), const std::string& permissions = {})
         : root(caliper_test::unique_temp_path("caliper-api-commands")) {
         fs::create_directories(root);
-        // Review of spec edits is off here, so that an agent's edit answers at
+        // Review of blueprint edits is off here, so that an agent's edit answers at
         // once; the review case below turns it on for one origin.
         caliper_builder::SessionOptions session_options;
         session_options.review.agent = false;
@@ -293,9 +293,9 @@ struct SessionApp {
     }
 };
 
-// A spec with one instrument id, saved once, so that saving again overwrites.
+// A blueprint with one instrument id, saved once, so that saving again overwrites.
 void save_one_instrument(uint16_t port) {
-    REQUIRE(command(port, "spec.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp")["ok"] == true);
+    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp")["ok"] == true);
     const json saved = command(port, "instrument.save", json::object(), "mcp");
     INFO(saved.dump());
     REQUIRE(saved["ok"] == true);
@@ -303,7 +303,7 @@ void save_one_instrument(uint16_t port) {
 
 }  // namespace
 
-TEST_CASE("api commands: the table, a read, spec edits and undo over a real session") {
+TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real session") {
     SessionApp app;
     const uint16_t port = app.port();
 
@@ -338,22 +338,22 @@ TEST_CASE("api commands: the table, a read, spec edits and undo over a real sess
     const json listed = command(port, "instrument.list", json::object());
     REQUIRE(listed["ok"] == true);
     CHECK(listed["result"]["instruments"] == json::array());
-    const json none = command(port, "spec.get", json::object());
+    const json none = command(port, "blueprint.get", json::object());
     CHECK(none["ok"] == true);
     CHECK(none["result"] == json({{"open", false}}));
 
-    // Spec edits, which run on the frame thread, with a group from the header.
-    CHECK(command(port, "spec.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp", "turn-1")["ok"] == true);
+    // Blueprint edits, which run on the frame thread, with a group from the header.
+    CHECK(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp", "turn-1")["ok"] == true);
     const json made = command(port, "panel.create",
                               {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}}, "agent");
     INFO(made.dump());
     REQUIRE(made["ok"] == true);
     CHECK(made["result"]["applied"] == true);
-    const json got = command(port, "spec.get", json::object());
+    const json got = command(port, "blueprint.get", json::object());
     REQUIRE(got["ok"] == true);
     CHECK(got["result"]["id"] == "dash");
-    REQUIRE(app.session->open_spec().has_value());
-    CHECK(app.session->open_spec()->spec.panels.size() == 1);
+    REQUIRE(app.session->open_blueprint().has_value());
+    CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
     const json history = command(port, "history.list", json::object());
     REQUIRE(history["ok"] == true);
     REQUIRE(history["result"]["undo"].size() == 2);
@@ -367,13 +367,13 @@ TEST_CASE("api commands: the table, a read, spec edits and undo over a real sess
     const json undone = command(port, "history.undo", json::object());
     INFO(undone.dump());
     REQUIRE(undone["ok"] == true);
-    CHECK(app.session->open_spec()->spec.panels.empty());
-    CHECK(app.session->open_spec()->spec.instrument.id == "dash");
+    CHECK(app.session->open_blueprint()->blueprint.panels.empty());
+    CHECK(app.session->open_blueprint()->blueprint.instrument.id == "dash");
     CHECK(command(port, "history.redo", json::object())["ok"] == true);
-    CHECK(app.session->open_spec()->spec.panels.size() == 1);
+    CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
 
     // An edit that names a stacked preview in X-Caliper-Preview applies to the
-    // preview, not to the open spec; only the person commits it.
+    // preview, not to the open blueprint; only the person commits it.
     const json begun = command(port, "preview.begin", {{"id", "try"}}, "agent");
     INFO(begun.dump());
     REQUIRE(begun["ok"] == true);
@@ -381,7 +381,7 @@ TEST_CASE("api commands: the table, a read, spec edits and undo over a real sess
                                  "try");
     INFO(patched.dump());
     REQUIRE(patched["ok"] == true);
-    CHECK_FALSE(app.session->open_spec()->spec.panels[0].title.has_value());
+    CHECK_FALSE(app.session->open_blueprint()->blueprint.panels[0].title.has_value());
     const json diff = command(port, "preview.diff", {{"id", "try"}}, "agent");
     REQUIRE(diff["ok"] == true);
     CHECK(diff["result"]["edits"] == 1);
@@ -393,19 +393,19 @@ TEST_CASE("api commands: the table, a read, spec edits and undo over a real sess
 
     // What the command layer refuses comes with 200.
     CHECK(error_code(command(port, "no.such", json::object())) == "command.unknown");
-    const json bad = command(port, "spec.new", {{"id", 5}});
+    const json bad = command(port, "blueprint.new", {{"id", 5}});
     CHECK(error_code(bad) == "command.invalid_args");
     CHECK(bad["error"]["where"].get<std::string>().rfind("args", 0) == 0);
-    CHECK(error_code(command(port, "spec.new", {{"id", "x"}}, "mcp", "not a group")) == "command.invalid_invocation");
+    CHECK(error_code(command(port, "blueprint.new", {{"id", "x"}}, "mcp", "not a group")) == "command.invalid_invocation");
     CHECK(error_code(command(port, "panel.create", {{"id", "note"}, {"primitive", "text"}}, "mcp")) != "");
     // An invalid group or name ran nothing.
-    CHECK(app.session->open_spec()->spec.instrument.id == "dash");
+    CHECK(app.session->open_blueprint()->blueprint.instrument.id == "dash");
 }
 
-TEST_CASE("api commands: the viewer token opens the spec page and runs its reads from the viewer origin only") {
+TEST_CASE("api commands: the viewer token opens the blueprint page and runs its reads from the viewer origin only") {
     caliper_api::Options o;
     o.viewer_token = "api_viewer_token-0123456789abcdef";
-    o.spec_page_html = "<!doctype html><title>Spec</title>";
+    o.blueprint_page_html = "<!doctype html><title>Blueprint</title>";
     SessionApp app(o);
     const uint16_t port = app.port();
     const std::string viewer = "Authorization: Bearer " + o.viewer_token + "\r\n";
@@ -416,24 +416,24 @@ TEST_CASE("api commands: the viewer token opens the spec page and runs its reads
                                               std::to_string(body.size()) + "\r\n",
                                           body));
     };
-    REQUIRE(command(port, "spec.new", {{"id", "dash"}, {"title", "Dash"}})["ok"] == true);
+    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}})["ok"] == true);
     REQUIRE(command(port, "panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}})["ok"] ==
             true);
     REQUIRE(command(port, "instrument.save", json::object())["ok"] == true);
-    CHECK(app.server->spec_url() == "http://127.0.0.1:" + std::to_string(port) + "/v0/spec?token=" + o.viewer_token);
+    CHECK(app.server->blueprint_url() == "http://127.0.0.1:" + std::to_string(port) + "/v0/blueprint?token=" + o.viewer_token);
 
     // The page, with the viewer token in its address, and with the session token.
-    const Response page = read_response(send_request(port, "GET", "/v0/spec?token=" + o.viewer_token + "&instrument=dash", ""));
+    const Response page = read_response(send_request(port, "GET", "/v0/blueprint?token=" + o.viewer_token + "&instrument=dash", ""));
     CHECK(page.status == 200);
-    CHECK(page.body == o.spec_page_html);
+    CHECK(page.body == o.blueprint_page_html);
     CHECK(page.headers.at("content-type") == "text/html; charset=utf-8");
     CHECK(page.headers.at("content-security-policy").find("connect-src 'self'") != std::string::npos);
     CHECK(page.headers.at("referrer-policy") == "no-referrer");
-    CHECK(get(port, "/v0/spec").status == 200);
-    CHECK(read_response(send_request(port, "GET", "/v0/spec", "")).status == 401);
+    CHECK(get(port, "/v0/blueprint").status == 200);
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint", "")).status == 401);
 
     // The page's three reads, from the viewer origin.
-    const Response got = as_viewer("spec.get", {{"instrument", "dash"}});
+    const Response got = as_viewer("blueprint.get", {{"instrument", "dash"}});
     REQUIRE(got.status == 200);
     CHECK(got.value()["result"]["json"]["panel"][0]["id"] == "note");
     CHECK(as_viewer("instrument.list", json::object()).value()["result"]["instruments"].size() == 1);
@@ -444,7 +444,7 @@ TEST_CASE("api commands: the viewer token opens the spec page and runs its reads
     CHECK(as_viewer("panel.data", {{"instrument", "dash"}, {"panel", "note"}}, "X-Caliper-Origin: api\r\n").status == 400);
 
     // Nothing else: other commands, other endpoints and the stream.
-    for (const char* name : {"panel.remove", "spec.set_text", "instrument.save", "data.query", "capture.frame",
+    for (const char* name : {"panel.remove", "blueprint.set_text", "instrument.save", "data.query", "capture.frame",
                              "history.undo"}) {
         CAPTURE(name);
         CHECK(as_viewer(name, json::object()).status == 403);
@@ -467,13 +467,13 @@ TEST_CASE("api commands: the viewer token opens the spec page and runs its reads
     // The session token runs from its own origin, whatever X-Caliper-Origin
     // claims: a claim of viewer neither lowers nor raises it.
     CHECK(command(port, "panel.data", {{"instrument", "dash"}, {"panel", "note"}}, "viewer")["ok"] == true);
-    REQUIRE(app.session->open_spec().has_value());
-    CHECK(app.session->open_spec()->spec.panels.size() == 1);
+    REQUIRE(app.session->open_blueprint().has_value());
+    CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
 }
 
-TEST_CASE("api commands: the spec page's WebAssembly views come from one folder, by their three names, with either token") {
+TEST_CASE("api commands: the blueprint page's WebAssembly views come from one folder, by their three names, with either token") {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::current_path() / "spec-assets-test";
+    const fs::path dir = fs::current_path() / "blueprint-assets-test";
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -484,26 +484,26 @@ TEST_CASE("api commands: the spec page's WebAssembly views come from one folder,
     std::ofstream(dir / "api.json", std::ios::binary) << "{\"token\": \"secret\"}";
     caliper_api::Options o;
     o.viewer_token = "api_viewer_token-0123456789abcdef";
-    o.spec_page_html = "<!doctype html><title>Spec</title>";
-    o.spec_assets_dir = dir.string();
+    o.blueprint_page_html = "<!doctype html><title>Blueprint</title>";
+    o.blueprint_assets_dir = dir.string();
     SessionApp app(o);
     const uint16_t port = app.port();
     const std::string q = "?token=" + o.viewer_token;
-    const Response js = read_response(send_request(port, "GET", "/v0/spec/caliper-views-loader.js" + q, ""));
+    const Response js = read_response(send_request(port, "GET", "/v0/blueprint/caliper-views-loader.js" + q, ""));
     CHECK(js.status == 200);
     CHECK(js.body == loader);
     CHECK(js.headers.at("content-type") == "text/javascript; charset=utf-8");
-    const Response w = read_response(send_request(port, "GET", "/v0/spec/caliper-views.wasm" + q, ""));
+    const Response w = read_response(send_request(port, "GET", "/v0/blueprint/caliper-views.wasm" + q, ""));
     CHECK(w.status == 200);
     CHECK(w.body == wasm);
     CHECK(w.headers.at("content-type") == "application/wasm");
     // A missing file, a file of the folder by another name, a path and no token.
-    CHECK(read_response(send_request(port, "GET", "/v0/spec/caliper-views.js" + q, "")).status == 404);
-    CHECK(read_response(send_request(port, "GET", "/v0/spec/api.json" + q, "")).status == 404);
-    CHECK(read_response(send_request(port, "GET", "/v0/spec/../caliper-views.wasm" + q, "")).status != 200);
-    CHECK(read_response(send_request(port, "GET", "/v0/spec/caliper-views.wasm", "")).status == 401);
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint/caliper-views.js" + q, "")).status == 404);
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint/api.json" + q, "")).status == 404);
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint/../caliper-views.wasm" + q, "")).status != 200);
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint/caliper-views.wasm", "")).status == 401);
     // The page may load them and compile WebAssembly, from its own origin only.
-    const Response page = read_response(send_request(port, "GET", "/v0/spec" + q, ""));
+    const Response page = read_response(send_request(port, "GET", "/v0/blueprint" + q, ""));
     const std::string& csp = page.headers.at("content-security-policy");
     CHECK(csp.find("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'") != std::string::npos);
     CHECK(csp.find("connect-src 'self'") != std::string::npos);
@@ -513,9 +513,9 @@ TEST_CASE("api commands: the spec page's WebAssembly views come from one folder,
 TEST_CASE("api commands: a build without the views' files answers 404 for them") {
     caliper_api::Options o;
     o.viewer_token = "api_viewer_token-0123456789abcdef";
-    o.spec_page_html = "<!doctype html><title>Spec</title>";
+    o.blueprint_page_html = "<!doctype html><title>Blueprint</title>";
     SessionApp app(o);
-    CHECK(read_response(send_request(app.port(), "GET", "/v0/spec/caliper-views-loader.js?token=" + o.viewer_token, "")).status ==
+    CHECK(read_response(send_request(app.port(), "GET", "/v0/blueprint/caliper-views-loader.js?token=" + o.viewer_token, "")).status ==
           404);
 }
 
@@ -562,10 +562,10 @@ TEST_CASE("api commands: a destructive command from mcp or agent is held while t
     CHECK(app.session->registry().pending_approvals().empty());
 }
 
-TEST_CASE("api commands: with review on, an agent's spec edit is held with its diff until the person approves") {
+TEST_CASE("api commands: with review on, an agent's blueprint edit is held with its diff until the person approves") {
     SessionApp app;
     const uint16_t port = app.port();
-    REQUIRE(command(port, "spec.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp")["ok"] == true);
+    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp")["ok"] == true);
     app.session->set_review(caliper_builder::CommandOrigin::mcp, true);
 
     const int held = send_command(port, "panel.create",
@@ -573,7 +573,7 @@ TEST_CASE("api commands: with review on, an agent's spec edit is held with its d
     const std::string id = app.pending_approval("panel.create", "mcp");
     REQUIRE_FALSE(id.empty());
     // The approval's state carries the change for the person's card: the
-    // command, its origin and the diff of the spec's canonical text.
+    // command, its origin and the diff of the blueprint's canonical text.
     const json look = get(port, "/v0/approvals/" + id).value();
     INFO(look.dump());
     CHECK(look["state"] == "pending");
@@ -582,13 +582,13 @@ TEST_CASE("api commands: with review on, an agent's spec edit is held with its d
     REQUIRE(look["review"].is_object());
     CHECK(look["review"]["diff"].get<std::string>().find("+id = \"note\"") != std::string::npos);
     CHECK(look["review"]["warnings"].is_array());
-    // The open spec is unchanged while the edit waits.
-    CHECK(command(port, "spec.get", json::object(), "api")["result"]["json"].value("panel", json::array()).empty());
+    // The open blueprint is unchanged while the edit waits.
+    CHECK(command(port, "blueprint.get", json::object(), "api")["result"]["json"].value("panel", json::array()).empty());
     CHECK(app.session->queue().approve(id).get().ok);
     const Response approved = read_response(held);
     REQUIRE(approved.status == 200);
     CHECK(approved.value()["ok"] == true);
-    CHECK(command(port, "spec.get", json::object(), "api")["result"]["json"]["panel"].size() == 1);
+    CHECK(command(port, "blueprint.get", json::object(), "api")["result"]["json"]["panel"].size() == 1);
 }
 
 TEST_CASE("api commands: a held command that nobody decides is withdrawn with command.approval_timeout") {
@@ -618,7 +618,7 @@ TEST_CASE("api commands: events.wait is a long poll that the server holds until 
         return read_response(send_command(port, "events.wait", {{"kinds", {"pick"}}, {"timeout_s", 30}}, "mcp", "", ""));
     });
     REQUIRE(wait_for([&] { return ring.waiting(caliper_builder::EventKind::pick) > 0; }));
-    CHECK(command(port, "spec.new", {{"id", "dash"}}, "mcp")["ok"] == true);
+    CHECK(command(port, "blueprint.new", {{"id", "dash"}}, "mcp")["ok"] == true);
     CHECK(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
     caliper_builder::Event pick;
     pick.kind = caliper_builder::EventKind::pick;
@@ -682,11 +682,11 @@ TEST_CASE("api commands: caliper-mcp drives a session through the app's API serv
     const json table = caliper_builder::command_table_to_json();
     for (const auto& c : table["commands"]) agents_may += c["agents"] == true;
     CHECK(tools["result"]["tools"].size() == agents_may);
-    const json result = child.call("new", "spec_new", {{"id", "from-mcp"}, {"title", "From MCP"}});
+    const json result = child.call("new", "blueprint_new", {{"id", "from-mcp"}, {"title", "From MCP"}});
     INFO(result.dump());
     CHECK(result["isError"] == false);
-    REQUIRE(app.session->open_spec().has_value());
-    CHECK(app.session->open_spec()->spec.instrument.id == "from-mcp");
+    REQUIRE(app.session->open_blueprint().has_value());
+    CHECK(app.session->open_blueprint()->blueprint.instrument.id == "from-mcp");
     CHECK(child.finish().success());
     CHECK(child.all_err().find("the app's command table") != std::string::npos);
     CHECK(child.all_out().find(kMcpToken) == std::string::npos);
@@ -701,7 +701,7 @@ TEST_CASE("api commands: the origin is the token's, whatever X-Caliper-Origin cl
     const uint16_t port = app.port();
     app.session->set_review(caliper_builder::CommandOrigin::mcp, true);
     app.session->set_review(caliper_builder::CommandOrigin::agent, true);
-    CHECK(command(port, "spec.new", {{"id", "dash"}, {"title", "Dash"}})["ok"] == true);
+    CHECK(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}})["ok"] == true);
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}};
     // An mcp or agent token, with no header or with a header that claims api,
     // ui or builder: the edit runs from the token's origin and waits for
@@ -728,7 +728,7 @@ TEST_CASE("api commands: the origin is the token's, whatever X-Caliper-Origin cl
         REQUIRE(r.status == 200);
         CHECK(error_code(r.value()) == "command.denied");
     }
-    CHECK(app.session->open_spec()->spec.panels.empty());
+    CHECK(app.session->open_blueprint()->blueprint.panels.empty());
     // The person's token runs the edit at once, as api.
     CHECK(command(port, "panel.create", note)["ok"] == true);
 
@@ -753,7 +753,7 @@ TEST_CASE("api commands: an agent's mode follows its token's client, and no requ
     const std::string widget = app.server->issue_token("agent", "widget");
     REQUIRE_FALSE(chat.empty());
     CHECK(app.server->issue_token("agent", "Chat!").empty());
-    REQUIRE(command(port, "spec.new", {{"id", "dash"}})["ok"] == true);   // the person's token
+    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}})["ok"] == true);   // the person's token
     auto post = [&](const std::string& token, const std::string& name, const json& args, const std::string& extra = {}) {
         const std::string body = args.dump();
         return send_request(port, "POST", "/v0/commands/" + name,

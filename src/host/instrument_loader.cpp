@@ -12,11 +12,11 @@
 #include <istream>
 #include <iterator>
 #include <map>
-// With the builder, the full validation of a kind = "spec" instrument's spec
-// (check_spec) uses the spec library through instrument_spec.h; the build defines
-// CALIPER_HOST_SPEC_RUNTIME for this library only then (CMakeLists.txt).
-#ifdef CALIPER_HOST_SPEC_RUNTIME
-#include "instrument_spec.h"
+// With the builder, the full validation of a kind = "blueprint" instrument's blueprint
+// (check_blueprint) uses the blueprint library through instrument_blueprint.h; the build defines
+// CALIPER_HOST_BLUEPRINT_RUNTIME for this library only then (CMakeLists.txt).
+#ifdef CALIPER_HOST_BLUEPRINT_RUNTIME
+#include "instrument_blueprint.h"
 #endif
 
 #ifdef _WIN32
@@ -327,58 +327,58 @@ std::string shadowed_reason(const std::string& winner_version,
            " is used instead.";
 }
 
-// ---- spec-based instruments -----------------------------------------------
+// ---- blueprint-based instruments -----------------------------------------------
 
-#ifdef CALIPER_HOST_SPEC_RUNTIME
-bool spec_runtime_available() { return true; }
-int64_t spec_min_format_version() { return spec_runtime_min_format_version(); }
-int64_t spec_format_version() { return spec_runtime_format_version(); }
+#ifdef CALIPER_HOST_BLUEPRINT_RUNTIME
+bool blueprint_runtime_available() { return true; }
+int64_t blueprint_min_format_version() { return blueprint_runtime_min_format_version(); }
+int64_t blueprint_format_version() { return blueprint_runtime_format_version(); }
 #else
-bool spec_runtime_available() { return false; }
-int64_t spec_min_format_version() { return -1; }
-int64_t spec_format_version() { return -1; }
+bool blueprint_runtime_available() { return false; }
+int64_t blueprint_min_format_version() { return -1; }
+int64_t blueprint_format_version() { return -1; }
 #endif
 
-std::string no_spec_runtime_reason() {
-    return "Requires the spec runtime, which this build of Caliper does not have.";
+std::string no_blueprint_runtime_reason() {
+    return "Requires the blueprint runtime, which this build of Caliper does not have.";
 }
 
-std::string spec_version_reason(int64_t spec_version, int64_t host_version) {
-    return "Written in spec format " + std::to_string(spec_version) +
-           "; this host reads spec format " + std::to_string(host_version) +
-           (spec_version > host_version ? " — update Caliper to open it." : ".");
+std::string blueprint_version_reason(int64_t blueprint_version, int64_t host_version) {
+    return "Written in blueprint format " + std::to_string(blueprint_version) +
+           "; this host reads blueprint format " + std::to_string(host_version) +
+           (blueprint_version > host_version ? " — update Caliper to open it." : ".");
 }
 
 std::string workspace_library_reason() {
-    return "A workspace holds spec-based instruments only; a library instrument is "
+    return "A workspace holds blueprint-based instruments only; a library instrument is "
            "installed in the user instruments folder.";
 }
 
-std::string spec_file_problem(const std::string& spec_path,
+std::string blueprint_file_problem(const std::string& blueprint_path,
                               const std::string& manifest_file) {
-    const fs::path p(spec_path);
+    const fs::path p(blueprint_path);
     const std::string name = p.filename().string();
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(p, ec);
-    if (ec || !fs::exists(st)) return "spec file " + name + " not found next to " + manifest_file;
+    if (ec || !fs::exists(st)) return "blueprint file " + name + " not found next to " + manifest_file;
     // A plain file name cannot leave the folder; a link could, so none is
     // followed, wherever it points.
     if (fs::is_symlink(st))
-        return "spec file " + name + " is a symbolic link; an instrument's spec is a "
+        return "blueprint file " + name + " is a symbolic link; an instrument's blueprint is a "
                "regular file in its folder";
-    if (!fs::is_regular_file(st)) return "spec file " + name + " is not a regular file";
+    if (!fs::is_regular_file(st)) return "blueprint file " + name + " is not a regular file";
     const std::uintmax_t size = fs::file_size(p, ec);
-    if (ec) return "spec file " + name + " could not be read";
-    if (size > kMaxSpecFileBytes) return "spec file " + name + " is larger than 512 KiB";
+    if (ec) return "blueprint file " + name + " could not be read";
+    if (size > kMaxBlueprintFileBytes) return "blueprint file " + name + " is larger than 512 KiB";
     return {};
 }
 
-bool read_spec_version_line(std::istream& in, int64_t& version, std::string& why) {
+bool read_blueprint_version_line(std::istream& in, int64_t& version, std::string& why) {
     auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
     std::string line;
     std::uintmax_t consumed = 0;
     bool first = true;
-    while (consumed <= kMaxSpecFileBytes && std::getline(in, line)) {
+    while (consumed <= kMaxBlueprintFileBytes && std::getline(in, line)) {
         consumed += line.size() + 1;
         size_t i = 0;
         if (first && line.compare(0, 3, "\xEF\xBB\xBF") == 0) i = 3;   // a UTF-8 byte order mark
@@ -386,7 +386,7 @@ bool read_spec_version_line(std::istream& in, int64_t& version, std::string& why
         while (i < line.size() && blank(line[i])) i++;
         if (i == line.size() || line[i] == '#') continue;
         if (line[i] == '[') break;   // a table header: top-level keys come before it
-        // The key, bare or quoted; "caliper_spec" has no escapes.
+        // The key, bare or quoted; "caliper_blueprint" has no escapes.
         std::string key;
         if (line[i] == '"' || line[i] == '\'') {
             const char q = line[i];
@@ -402,7 +402,7 @@ bool read_spec_version_line(std::istream& in, int64_t& version, std::string& why
             key = line.substr(start, i - start);
         }
         while (i < line.size() && blank(line[i])) i++;
-        if (key != "caliper_spec" || i == line.size() || line[i] != '=') continue;
+        if (key != "caliper_blueprint" || i == line.size() || line[i] != '=') continue;
         i++;
         while (i < line.size() && blank(line[i])) i++;
         // A TOML decimal integer: a sign, then digits with single underscores
@@ -427,17 +427,17 @@ bool read_spec_version_line(std::istream& in, int64_t& version, std::string& why
         }
         while (ok && i < line.size() && blank(line[i])) i++;
         if (!ok || (i < line.size() && line[i] != '#')) {
-            why = "has a caliper_spec that is not a decimal integer";
+            why = "has a caliper_blueprint that is not a decimal integer";
             return false;
         }
         version = negative ? -value : value;
         return true;
     }
-    why = "has no line caliper_spec = <version> before its first table";
+    why = "has no line caliper_blueprint = <version> before its first table";
     return false;
 }
 
-std::string format_spec_diagnostic(const std::string& file, const SpecDiagnostic& d,
+std::string format_blueprint_diagnostic(const std::string& file, const BlueprintDiagnostic& d,
                                    bool severity) {
     std::string s = file;
     if (d.line > 0) {
@@ -455,8 +455,8 @@ namespace {
 // The longest chain of TOML key segments joined by dots, outside strings and
 // comments, in parts. toml++ bounds the nesting of inline arrays and tables
 // but not of dotted keys, whose every part is a nested table that it builds
-// and frees recursively; the spec library makes the same check before it
-// parses a spec (src/builder/spec/toml_form.cpp). A float has one dot, so a
+// and frees recursively; the blueprint library makes the same check before it
+// parses a blueprint (src/builder/blueprint/toml_form.cpp). A float has one dot, so a
 // longer chain is always a key.
 size_t longest_dotted_key(const std::string& s) {
     auto bare = [](char c) {
@@ -510,17 +510,17 @@ ManifestResult manifest_failure(std::string why) {
 }
 
 // A manifest that may be data from anyone (in a subfolder, or in the
-// workspace's folder): at most kMaxSpecManifestBytes, with no dotted key of
+// workspace's folder): at most kMaxBlueprintManifestBytes, with no dotted key of
 // more than 32 parts, before toml++ parses it.
 ManifestResult read_bounded_manifest(const fs::path& path) {
     std::error_code ec;
     const std::uintmax_t size = fs::file_size(path, ec);
     if (ec) return manifest_failure("manifest unreadable: " + path.string());
-    if (size > kMaxSpecManifestBytes) return manifest_failure("manifest is larger than 64 KiB");
+    if (size > kMaxBlueprintManifestBytes) return manifest_failure("manifest is larger than 64 KiB");
     std::ifstream in(path, std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (!in.good() && !in.eof()) return manifest_failure("manifest unreadable: " + path.string());
-    if (text.size() > kMaxSpecManifestBytes) return manifest_failure("manifest is larger than 64 KiB");
+    if (text.size() > kMaxBlueprintManifestBytes) return manifest_failure("manifest is larger than 64 KiB");
     if (longest_dotted_key(text) > 32)
         return manifest_failure("manifest has a dotted key of more than 32 parts");
     return parse_manifest_text(text);
@@ -541,41 +541,41 @@ bool InstrumentLoader::is_workspace_folder(const std::string& dir) const {
     return !workspace_key_.empty() && folder_key(absolute_folder(dir)).string() == workspace_key_;
 }
 
-void InstrumentLoader::spec_listing_checks(InstrumentEntry& a) const {
+void InstrumentLoader::blueprint_listing_checks(InstrumentEntry& a) const {
     const fs::path manifest(a.manifest_path);
-    // instrument.spec is a plain file name (the parser checked), so this is a
+    // instrument.blueprint is a plain file name (the parser checked), so this is a
     // file directly in the instrument's folder.
-    const fs::path spec = manifest.parent_path() / a.manifest.spec;
+    const fs::path blueprint = manifest.parent_path() / a.manifest.blueprint;
     auto failed = [&](std::string why) {
         a.status = InstrumentStatus::Failed;
         a.status_text = std::move(why);
     };
-    if (std::string why = spec_file_problem(spec.string(), manifest.filename().string());
+    if (std::string why = blueprint_file_problem(blueprint.string(), manifest.filename().string());
         !why.empty())
         return failed(std::move(why));
-    std::ifstream in(spec, std::ios::binary);
+    std::ifstream in(blueprint, std::ios::binary);
     int64_t version = 0;
     std::string why;
-    if (!in) return failed("spec file " + a.manifest.spec + " could not be read");
-    if (!read_spec_version_line(in, version, why))
-        return failed("spec file " + a.manifest.spec + " " + why);
-    a.spec_path = spec.string();
+    if (!in) return failed("blueprint file " + a.manifest.blueprint + " could not be read");
+    if (!read_blueprint_version_line(in, version, why))
+        return failed("blueprint file " + a.manifest.blueprint + " " + why);
+    a.blueprint_path = blueprint.string();
 
-    // Of the checks before dlopen, only min_host applies to a kind = "spec"
+    // Of the checks before dlopen, only min_host applies to a kind = "blueprint"
     // instrument (the parser refused the keys of the others). negotiate() gives
     // its text; the epoch it compares first is the host's own here, since a
-    // kind = "spec" instrument has none.
+    // kind = "blueprint" instrument has none.
     InstrumentManifest m = a.manifest;
     m.abi_epoch = caps_.abi_epoch;
     if (auto n = negotiate(m, caps_); !n.ok) {
         a.status = InstrumentStatus::Refused;
         a.status_text = n.reason;
-    } else if (!spec_runtime_available()) {
+    } else if (!blueprint_runtime_available()) {
         a.status = InstrumentStatus::Refused;
-        a.status_text = no_spec_runtime_reason();
-    } else if (version < spec_min_format_version() || version > spec_format_version()) {
+        a.status_text = no_blueprint_runtime_reason();
+    } else if (version < blueprint_min_format_version() || version > blueprint_format_version()) {
         a.status = InstrumentStatus::Refused;
-        a.status_text = spec_version_reason(version, spec_format_version());
+        a.status_text = blueprint_version_reason(version, blueprint_format_version());
     } else {
         a.status = InstrumentStatus::Ready;
     }
@@ -596,7 +596,7 @@ int InstrumentLoader::scan(const std::string& dir) {
 int InstrumentLoader::rescan_workspace() {
     if (workspace_key_.empty()) return 0;
     for (const InstrumentEntry& a : entries_)
-        if (a.status == InstrumentStatus::Active && a.manifest.kind != InstrumentKind::Spec) return -1;
+        if (a.status == InstrumentStatus::Active && a.manifest.kind != InstrumentKind::Blueprint) return -1;
     // What the workspace's folder gave: a manifest in it, or in one of its
     // subfolders.
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
@@ -627,16 +627,16 @@ int InstrumentLoader::scan_at(const std::string& dir, int rank) {
         if (e.is_regular_file(fec)) {
             if (is_manifest_name(fname)) added += add_manifest(e.path(), rank, false, workspace);
         } else if (!fname.empty() && fname[0] != '.' && !e.is_symlink(fec) &&
-                   e.is_directory(fec) && subfolders.size() < kMaxSpecSubfolders) {
+                   e.is_directory(fec) && subfolders.size() < kMaxBlueprintSubfolders) {
             subfolders.push_back(e.path());
         }
     }
-    // Spec-based instruments are folders: one level down, a manifest of kind "spec".
+    // Blueprint-based instruments are folders: one level down, a manifest of kind "blueprint".
     size_t read_below = 0;
     for (const fs::path& sub : subfolders) {
         std::error_code sec;
         for (fs::directory_iterator it(sub, sec), end;
-             !sec && it != end && read_below < kMaxSpecSubfolders; it.increment(sec)) {
+             !sec && it != end && read_below < kMaxBlueprintSubfolders; it.increment(sec)) {
             std::error_code fec;
             if (!is_manifest_name(it->path().filename().string()) || !it->is_regular_file(fec))
                 continue;
@@ -670,8 +670,8 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
                                       ? read_bounded_manifest(path)
                                       : parse_manifest_file(path.string());
     // Library instruments are flat: outside the workspace a subfolder adds
-    // kind = "spec" instruments only, and anything else in it is not looked at, as before.
-    if (in_subfolder && !in_workspace && parsed.manifest.kind != InstrumentKind::Spec) return 0;
+    // kind = "blueprint" instruments only, and anything else in it is not looked at, as before.
+    if (in_subfolder && !in_workspace && parsed.manifest.kind != InstrumentKind::Blueprint) return 0;
 
     InstrumentEntry entry;
     entry.folder = path.parent_path().string();
@@ -696,9 +696,9 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
         entries_.push_back(std::move(entry));
         return 1;
     }
-    if (entry.manifest.kind == InstrumentKind::Spec) {
+    if (entry.manifest.kind == InstrumentKind::Blueprint) {
         // No library, no data folder: nothing of it is ever mapped or called.
-        spec_listing_checks(entry);
+        blueprint_listing_checks(entry);
         entries_.push_back(std::move(entry));
         return 1;
     }
@@ -741,9 +741,9 @@ void InstrumentLoader::resolve_duplicates() {
     // copies; among equal versions the one found first (then, within one
     // folder, the first library path, so the choice never depends on the
     // order the folder lists its files in).
-    // A kind = "spec" instrument's file is its spec; a library instrument's, its library.
+    // A kind = "blueprint" instrument's file is its blueprint; a library instrument's, its library.
     auto location = [](const InstrumentEntry& a) -> const std::string& {
-        return a.manifest.kind == InstrumentKind::Spec ? a.spec_path : a.dylib_path;
+        return a.manifest.kind == InstrumentKind::Blueprint ? a.blueprint_path : a.dylib_path;
     };
     auto better = [&](const InstrumentEntry& a, const InstrumentEntry& b) {
         if (int c = semver_cmp(a.manifest.version, b.manifest.version)) return c > 0;
@@ -836,15 +836,15 @@ bool InstrumentLoader::open_and_check(InstrumentEntry& a) {
     return true;
 }
 
-bool InstrumentLoader::check_spec(int idx, std::vector<SpecDiagnostic>* diagnostics) {
+bool InstrumentLoader::check_blueprint(int idx, std::vector<BlueprintDiagnostic>* diagnostics) {
     if (diagnostics) diagnostics->clear();
     if (idx < 0 || idx >= count()) return false;
     InstrumentEntry& a = entries_[idx];
-    if (a.manifest.kind != InstrumentKind::Spec || a.spec_path.empty() ||
+    if (a.manifest.kind != InstrumentKind::Blueprint || a.blueprint_path.empty() ||
         (a.status != InstrumentStatus::Ready && a.status != InstrumentStatus::Shadowed))
         return false;
-#ifdef CALIPER_HOST_SPEC_RUNTIME
-    SpecFile file = read_spec_file(a.spec_path);
+#ifdef CALIPER_HOST_BLUEPRINT_RUNTIME
+    BlueprintFile file = read_blueprint_file(a.blueprint_path);
     if (diagnostics) *diagnostics = file.diagnostics;
     if (!file.ok) {
         a.status = InstrumentStatus::Failed;
@@ -853,18 +853,18 @@ bool InstrumentLoader::check_spec(int idx, std::vector<SpecDiagnostic>* diagnost
     }
     return true;
 #else
-    return false;   // never reached: without the runtime a kind = "spec" instrument is Refused
+    return false;   // never reached: without the runtime a kind = "blueprint" instrument is Refused
 #endif
 }
 
 bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
     if (idx < 0 || idx >= count()) return false;
     InstrumentEntry& a = entries_[idx];
-    if (a.manifest.kind == InstrumentKind::Spec) {
+    if (a.manifest.kind == InstrumentKind::Blueprint) {
         // Data, not code: nothing is opened or called. The app opens the
-        // page of a valid spec itself; this call only says it did not.
-        if (a.status != InstrumentStatus::Ready || !check_spec(idx)) return false;
-        a.status_text = kSpecPageUnavailable;
+        // page of a valid blueprint itself; this call only says it did not.
+        if (a.status != InstrumentStatus::Ready || !check_blueprint(idx)) return false;
+        a.status_text = kBlueprintPageUnavailable;
         return false;
     }
     if (a.status == InstrumentStatus::Active) teardown(idx);
@@ -925,7 +925,7 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
 bool InstrumentLoader::probe(int idx) {
     if (idx < 0 || idx >= count()) return false;
     InstrumentEntry& a = entries_[idx];
-    if (a.manifest.kind == InstrumentKind::Spec) return check_spec(idx);
+    if (a.manifest.kind == InstrumentKind::Blueprint) return check_blueprint(idx);
     if (a.status != InstrumentStatus::Ready && a.status != InstrumentStatus::Shadowed)
         return false;
     if (!open_and_check(a)) return false;

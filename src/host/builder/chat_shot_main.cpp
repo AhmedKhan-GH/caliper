@@ -1,6 +1,6 @@
-// caliper-chat-shot: a development tool that draws a dashboard with the spec
+// caliper-chat-shot: a development tool that draws a dashboard with the blueprint
 // runtime on the left and the side chat (side_chat.h) in the right column,
-// on the spec runtime's offscreen canvas, and drives the chat through a
+// on the blueprint runtime's offscreen canvas, and drives the chat through a
 // scripted conversation with a stub agent, writing a PNG at each state. It
 // opens no window and is not installed.
 //
@@ -10,7 +10,7 @@
 // files of --inputs (run42_metrics.parquet with step, loss, accuracy and lr,
 // and attn.safetensors), or else a CSV of 200 steps and a small safetensors
 // file that the tool writes, imported and run, and the dashboard of
-// dashboard.spec.toml saved as an instrument. The tool opens it (instrument.open from the ui origin), so give it a
+// dashboard.blueprint.toml saved as an instrument. The tool opens it (instrument.open from the ui origin), so give it a
 // folder of its own. Then it runs what the app runs for the chat: the
 // session's command queue drained on this thread, Caliper API's server on
 // 127.0.0.1 with the session's command gateway and an API file, and the side
@@ -31,7 +31,7 @@
 //   --size WxH        the canvas (1440x900)
 //   --prefix NAME     the files' prefix (chat)
 //   --frames N        frames drawn for each state (4)
-//   --review on|off   whether Caliper reviews the agent's spec edits (off, so
+//   --review on|off   whether Caliper reviews the agent's blueprint edits (off, so
 //                     that the agent asks itself and the card shows its diff;
 //                     with on, the edit waits for an approval, which the tool
 //                     gives as the person would, and there is no 3-permission)
@@ -39,11 +39,11 @@
 //   --inputs DIR      the data files to import, as above
 //
 // It prints one JSON object: the files with their states, the chat's items
-// as {kind, text, command, status}, the open spec's panels, and whether the
+// as {kind, text, command, status}, the open blueprint's panels, and whether the
 // journal recorded panel.create from the origin agent.
 #include "builder/side_chat.h"
-#include "spec_runtime/spec_offscreen.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include "api/api_server.h"
 #include "api/session_gateway.h"
@@ -82,7 +82,7 @@ using caliper_builder::CommandResult;
 
 namespace {
 
-const char* const kDashboard = R"(caliper_spec = 2
+const char* const kDashboard = R"(caliper_blueprint = 3
 
 [instrument]
 id = "run42-dashboard"
@@ -188,10 +188,10 @@ std::string make_dashboard(caliper_builder::Session& s, const std::string& ws, c
     }
     if (!r.ok) return "data.import: " + r.error.code + ": " + r.error.message;
     if (!r.result.value("refused", json::array()).empty()) return "data.import refused " + r.result["refused"].dump();
-    r = invoke(s, "spec.new", {{"id", "run42-dashboard"}, {"title", "Run 42"}});
-    if (!r.ok) return "spec.new: " + r.error.code + ": " + r.error.message;
-    r = invoke(s, "spec.set_text", {{"text", kDashboard}});
-    if (!r.ok) return "spec.set_text: " + r.error.code + ": " + r.error.message;
+    r = invoke(s, "blueprint.new", {{"id", "run42-dashboard"}, {"title", "Run 42"}});
+    if (!r.ok) return "blueprint.new: " + r.error.code + ": " + r.error.message;
+    r = invoke(s, "blueprint.set_text", {{"text", kDashboard}});
+    if (!r.ok) return "blueprint.set_text: " + r.error.code + ": " + r.error.message;
     r = invoke(s, "instrument.save", {{"overwrite", true}});
     if (!r.ok) return "instrument.save: " + r.error.code + ": " + r.error.message;
     return {};
@@ -253,7 +253,7 @@ int main(int argc, char** argv) {
     agent_exe = fs::absolute(agent_exe, ec).string();
     const std::string size = std::to_string(width) + "x" + std::to_string(height);
 
-    // The session, with the review of the agent's spec edits as asked.
+    // The session, with the review of the agent's blueprint edits as asked.
     caliper_builder::SessionOptions so;
     so.review.agent = review == "on";
     auto opened = caliper_builder::Session::open(workspace, so);
@@ -311,14 +311,14 @@ int main(int argc, char** argv) {
     SideChat* shown = chat.get();
 
     std::string why;
-    std::unique_ptr<SpecOffscreen> canvas = SpecOffscreen::create(width, height, 1.0f, &why);
+    std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, 1.0f, &why);
     if (!canvas) return fail("cannot draw offscreen: " + why);
     SessionPanelSource source(*session);
-    std::unique_ptr<SpecRuntime> runtime;
+    std::unique_ptr<BlueprintRuntime> runtime;
     canvas->with_context([&] {
-        runtime = std::make_unique<SpecRuntime>(canvas->textures());
+        runtime = std::make_unique<BlueprintRuntime>(canvas->textures());
         runtime->set_source(&source);
-        runtime->set_spec(session->open_spec()->spec);
+        runtime->set_blueprint(session->open_blueprint()->blueprint);
     });
 
     // The frame thread's work between two frames, as the app does it.
@@ -352,7 +352,7 @@ int main(int argc, char** argv) {
             if (first && before) before();
             first = false;
             pump();
-            if (auto open = session->open_spec()) runtime->set_spec(open->spec);
+            if (auto open = session->open_blueprint()) runtime->set_blueprint(open->blueprint);
             ChatColumnInput ci;
             ci.window = {area.Min.x, area.Min.y, area.GetWidth(), area.GetHeight()};
             const ChatColumnLayout col = layout_chat_column(ci, ChatLayoutMetrics::for_text_scale(canvas->look().text_scale));
@@ -433,8 +433,8 @@ int main(int argc, char** argv) {
         return finish(fail(std::string("the turn did not finish: ") + chat_state_name(chat->state())));
     shoot("4-done");
     out["panels"] = json::array();
-    if (const auto open = session->open_spec())
-        for (const auto& p : open->spec.panels) out["panels"].push_back(p.id);
+    if (const auto open = session->open_blueprint())
+        for (const auto& p : open->blueprint.panels) out["panels"].push_back(p.id);
 
     // 5: an agent that exits in the middle of a turn.
     chat->set_text("Compare the attention of the first and the last layer");

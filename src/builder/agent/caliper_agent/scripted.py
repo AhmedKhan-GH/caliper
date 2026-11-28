@@ -100,11 +100,11 @@ class _ScriptedStream(FunctionStreamedResponse):
     async def _get_event_iterator(self):
         async for event in super()._get_event_iterator():
             yield event
-        spec = self._step
-        stop = spec.get("stop_reason", "end_turn")
+        blueprint = self._step
+        stop = blueprint.get("stop_reason", "end_turn")
         self.finish_reason = _FINISH.get(stop, "stop")  # type: ignore[assignment]
         details: dict[str, Any] = {"finish_reason": stop}
-        stop_details = spec.get("stop_details") or {}
+        stop_details = blueprint.get("stop_details") or {}
         if isinstance(stop_details, dict):
             if stop_details.get("explanation"):
                 details["refusal"] = stop_details["explanation"]
@@ -112,7 +112,7 @@ class _ScriptedStream(FunctionStreamedResponse):
                 details["refusal_category"] = stop_details["category"]
         self.provider_details = details
         usage = {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0,
-                 "cache_read_input_tokens": 0, **spec.get("usage", {})}
+                 "cache_read_input_tokens": 0, **blueprint.get("usage", {})}
         self._usage = RequestUsage(input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],
                                    cache_write_tokens=usage["cache_creation_input_tokens"],
                                    cache_read_tokens=usage["cache_read_input_tokens"],
@@ -158,7 +158,7 @@ class ScriptedModel(FunctionModel):
         yield ""
 
     async def _stream(self, step: dict) -> AsyncIterator[Any]:
-        spec = step.get("message", {})
+        blueprint = step.get("message", {})
         hang_after = step.get("hang_after")
         if "stream_error" in step:
             failure = step["stream_error"]
@@ -169,7 +169,7 @@ class ScriptedModel(FunctionModel):
                                                                    "message": "Overloaded"}})
             raise http_error(529, self.model_name, body, in_stream=True)
         count = 0
-        for index, block in enumerate(spec.get("content", [])):
+        for index, block in enumerate(blueprint.get("content", [])):
             kind = block.get("type")
             pieces: list[Any] = []
             if kind == "text":
@@ -208,10 +208,10 @@ class ScriptedModel(FunctionModel):
             raise http_error(int(err.get("status", 500)), self.model_name,
                              err.get("body", {"type": "error", "error": {"type": "api_error", "message": "stub"}}),
                              err.get("headers"))
-        spec = step.get("message", {})
+        blueprint = step.get("message", {})
         stream = _ScriptedStream(model_request_parameters=model_request_parameters,
-                                 _model_name=spec.get("model", self.model_name),
-                                 _iter=self._stream(step), _step=spec)
+                                 _model_name=blueprint.get("model", self.model_name),
+                                 _iter=self._stream(step), _step=blueprint)
         yield stream
 
 

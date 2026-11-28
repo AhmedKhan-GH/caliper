@@ -1,7 +1,7 @@
 # The session module (design/builder-session.md):
-#   caliper_builder_session        Session, which binds the spec, catalog,
+#   caliper_builder_session        Session, which binds the blueprint, catalog,
 #                                  commands and loaders libraries for one
-#                                  workspace, with the spec edits, the line
+#                                  workspace, with the blueprint edits, the line
 #                                  diff, the loader catalog provider, the
 #                                  resolved data of a panel and the widget
 #                                  agent's context bundle
@@ -35,10 +35,10 @@ add_library(caliper_builder_session STATIC
     runner_commands.cpp
     session.cpp
     session_catalog.cpp
-    session_spec.cpp
+    session_blueprint.cpp
     session_preview.cpp
     session_permissions.cpp
-    spec_edit.cpp
+    blueprint_edit.cpp
     util.cpp
     interactive_commands.cpp
     state_commands.cpp
@@ -55,7 +55,7 @@ add_library(caliper_builder_session STATIC
     panel_data_scene.cpp)
 target_include_directories(caliper_builder_session PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
 target_link_libraries(caliper_builder_session
-    PUBLIC caliper_builder_spec caliper_builder_programs caliper_builder_catalog caliper_builder_commands
+    PUBLIC caliper_builder_blueprint caliper_builder_programs caliper_builder_catalog caliper_builder_commands
            caliper_builder_loaders caliper_builder_operators caliper_builder_text nlohmann_json::nlohmann_json
     PRIVATE tomlplusplus::tomlplusplus)
 target_compile_features(caliper_builder_session PUBLIC cxx_std_17)
@@ -92,7 +92,7 @@ caliper_builder_add_tests(session
         tests/test_intervene_commands.cpp
         tests/test_line_diff.cpp
         tests/test_table_conformance.cpp
-        tests/test_spec_edit.cpp
+        tests/test_blueprint_edit.cpp
         tests/test_session.cpp
         tests/test_preview.cpp
         tests/test_context_bundle.cpp

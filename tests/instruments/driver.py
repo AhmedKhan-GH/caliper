@@ -29,10 +29,10 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
         "io.modelcontextprotocol/clientInfo": {"name": "instrument-check", "version": "1"}}
 # The decisions the person gives at the cards, through the app's test seam.
-APPROVALS = ["approve spec.new mcp", "approve panel.create mcp", "approve control.create mcp",
+APPROVALS = ["approve blueprint.new mcp", "approve panel.create mcp", "approve control.create mcp",
              "approve run.set_param mcp"]
 # The scripted input of the hidden app (the steps of CALIPER_TEST_UI, read only with --hidden): it
-# waits until the spec page shows the panel "world", then until a call of events.wait for picks is
+# waits until the blueprint page shows the panel "world", then until a call of events.wait for picks is
 # held, and only then clicks on the largest module box (fc1, index 4 of 6) in the upper center of the
 # fitted stack. The pick thus answers a held call.
 UI_SCRIPT = "panel world; held pick; pick_panel world 0.5 0.27"

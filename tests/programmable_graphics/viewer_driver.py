@@ -1,14 +1,14 @@
-"""The browser's dashboard viewer end to end: the real spec page of the hidden app draws the programs of a live MNIST run.
+"""The browser's dashboard viewer end to end: the real blueprint page of the hidden app draws the programs of a live MNIST run.
 
 The hidden app and caliper-mcp start as in driver.py, the model runner starts examples/mnist/train.py, and a
 dashboard gets two scene panels that hold programs alone: digit_ring@1 pinned from the WORKSPACE, and
-confusion_grid@1 written INLINE into the spec. The dashboard is saved, the run trains until metrics are
+confusion_grid@1 written INLINE into the blueprint. The dashboard is saved, the run trains until metrics are
 published, and tests/programmable_graphics/viewer_page.mjs opens the viewer link of the app's API file, which
 carries the viewer token, in headless Chromium, with a WebGPU adapter and with SwiftShader. In the page, in the same
 task as each frame of the module, it counts the pixels of each program panel that differ from the panel's background,
 and reads the page's list of programs. Each program must be running, and each panel must hold pixels of its program.
 
-Then the app opens another spec, and the page of the saved dashboard must say that the app does not have it open: the
+Then the app opens another blueprint, and the page of the saved dashboard must say that the app does not have it open: the
 banner, and the state of each panel.
 
 Waits on events and published state only. Exit 0 passes, 77 skips (no app, no torch or Metal, no Node with the web
@@ -50,7 +50,7 @@ def page(url, project, mode):
 
 def build(r, c):
     r.step("start the MNIST run and pause it")
-    r.call("spec_new", {"id": "viewer_check", "title": "Viewer Check"})
+    r.call("blueprint_new", {"id": "viewer_check", "title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
         "args": ["--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
@@ -83,8 +83,8 @@ def build(r, c):
     })
     for pid in ("digits", "matrix"):
         r.call("panel_patch", {"id": pid, "patch": {"bind": {"scene": None}, "options": {"exclude": None}}})
-    spec = r.call("spec_get", {})["json"]
-    froms = {p["id"]: p["piece"]["from"] for p in spec.get("program", [])}
+    blueprint = r.call("blueprint_get", {})["json"]
+    froms = {p["id"]: p["piece"]["from"] for p in blueprint.get("program", [])}
     if froms != {"digit_bars": "workspace", "confusion_view": "inline"}:
         raise Fail(f"the programs pin {froms}, not a workspace piece and an inline piece")
     r.call("instrument_save", {})
@@ -155,7 +155,7 @@ def run(a):
         c.app, c.mcp_path = a.app, a.mcp
         r = d.Run(c, approvals, transcript)
         build(r, c)
-        url = json.loads(api_file.read_text())["spec_url"] + "&instrument=viewer_check"
+        url = json.loads(api_file.read_text())["blueprint_url"] + "&instrument=viewer_check"
         for project in a.projects.split(","):
             r.step(f"the page draws both programs, {project}")
             got = page(url, project, "programs")
@@ -170,7 +170,7 @@ def run(a):
                 if n < MIN_PIXELS:
                     raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
         r.step("a saved dashboard that the app does not have open says so")
-        r.call("spec_new", {"id": "elsewhere", "title": "Elsewhere"})
+        r.call("blueprint_new", {"id": "elsewhere", "title": "Elsewhere"})
         got = page(url, a.projects.split(",")[0], "not-open")
         result["not_open"] = got
         if got.get("error") or got.get("banner") != NOT_OPEN:

@@ -48,7 +48,7 @@ public:
     // Runs checks 1, 2 and 4 and the resolution of imports, composes each
     // pass and starts its compilation on `device`. Not ok: a check or the
     // composer refused the piece, and nothing went to WebGPU.
-    caliper_draw::Verdict start(WGPUDevice device, const caliper_builder::spec::Piece& piece,
+    caliper_draw::Verdict start(WGPUDevice device, const caliper_builder::blueprint::Piece& piece,
                                 const caliper_draw::DrawChecks& checks = caliper_draw::DrawChecks::pieces());
     // True once every pass's compilation answered.
     bool done() const;
@@ -99,7 +99,7 @@ public:
     void set_selection(std::vector<caliper_draw::Selected> selection) { selection_ = std::move(selection); }
     std::uint32_t pick_id_of(const std::string& program) const;
 
-    static constexpr std::uint64_t kKeptBytesMax = caliper_builder::spec::piece_limits::kPublishedBytesMax;
+    static constexpr std::uint64_t kKeptBytesMax = caliper_builder::blueprint::piece_limits::kPublishedBytesMax;
 
     struct Program;
     struct Version {

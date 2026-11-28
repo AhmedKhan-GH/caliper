@@ -19,7 +19,7 @@
 
 // The live views' library (libcaliper, and the view layer of the web build)
 // holds this file, because the scene overlays place their labels with it; the
-// spec runtime links that library.
+// blueprint runtime links that library.
 namespace caliper_host {
 
 namespace {

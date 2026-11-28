@@ -125,7 +125,7 @@ def test_every_command_of_the_real_table_becomes_a_tool_strict_within_the_limits
     assert 10 <= len(strict) <= 20
     assert exceeded_limit([t.input_schema for t in strict], None) is None
     assert exceeded_limit([t.input_schema for t in tools], None) is not None
-    assert {"spec_set_text", "loader_run", "instrument_open"} <= {t.name for t in strict}
+    assert {"blueprint_set_text", "loader_run", "instrument_open"} <= {t.name for t in strict}
     # A schema that exceeds the SDK budget alone remains available without strict mode.
     for tool in tools:
         if exceeded_limit([tool.input_schema], None) is not None:
@@ -137,13 +137,13 @@ def test_every_command_of_the_real_table_becomes_a_tool_strict_within_the_limits
     previewable = sorted(t.command.name for t in tools if t.command.previewable)
     assert previewable == sorted(c["name"] for c in json.loads(COMMAND_TABLE.read_text())["commands"]
                                  if c["mutates"] and "dry_run" in c["args"].get("properties", {}))
-    assert "panel.create" in previewable and "spec.set_text" in previewable
-    assert "spec.new" not in previewable and "catalog.list" not in previewable
+    assert "panel.create" in previewable and "blueprint.set_text" in previewable
+    assert "blueprint.new" not in previewable and "catalog.list" not in previewable
 
 
 def test_names_are_reversible_and_kinds_follow_the_flags():
-    assert tool_name("spec.set_text") == "spec_set_text"
-    assert command_name("spec_set_text") == "spec.set_text"
+    assert tool_name("blueprint.set_text") == "blueprint_set_text"
+    assert command_name("blueprint_set_text") == "blueprint.set_text"
     tools = {t.name: t for t in derive_tools(load_command_table(COMMAND_TABLE))}
     assert acp_tool_kind(tools["catalog_list"].command) == "read"
     assert acp_tool_kind(tools["panel_remove"].command) == "delete"
@@ -428,8 +428,8 @@ def test_choose_strict_stays_within_the_limits():
 
 def test_the_tool_filter_keeps_names_and_groups():
     commands = load_command_table(COMMAND_TABLE)
-    tools = derive_tools(commands, name_filter("catalog, spec.get"))
-    assert sorted(t.name for t in tools) == ["catalog_describe", "catalog_list", "catalog_sample", "spec_get"]
+    tools = derive_tools(commands, name_filter("catalog, blueprint.get"))
+    assert sorted(t.name for t in tools) == ["blueprint_get", "catalog_describe", "catalog_list", "catalog_sample"]
 
 
 def test_tool_calls_without_results_are_closed():

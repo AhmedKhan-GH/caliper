@@ -81,7 +81,7 @@ std::vector<Label> DrawRuntime::labels(const PickedItem* hovered) const {
     std::vector<Label> out;
     const Impl& m = *impl_;
     if (!m.installed || !m.piece.draw || !m.piece.draw->text) return out;
-    const caliper_builder::spec::TextTable& t = *m.piece.draw->text;
+    const caliper_builder::blueprint::TextTable& t = *m.piece.draw->text;
     const Impl::Slot* s = nullptr;
     for (const Impl::Slot& slot : m.slots)
         if (slot.id == t.anchors && !slot.texture) s = &slot;
@@ -94,7 +94,7 @@ std::vector<Label> DrawRuntime::labels(const PickedItem* hovered) const {
     if (pri && !fits(pri, "f32", 4, stride)) pri = nullptr;
     const Impl::Shown& v = *s->shown;
     const std::uint64_t n = std::min<std::uint64_t>(v.count, v.bytes.size() / stride);
-    namespace pl = caliper_builder::spec::piece_limits;
+    namespace pl = caliper_builder::blueprint::piece_limits;
     // The strings of the table: the manifest's, or those of the version that this frame showed.
     std::vector<std::string_view> table;
     std::vector<bool> usable;
@@ -139,7 +139,7 @@ std::vector<Label> DrawRuntime::labels(const PickedItem* hovered) const {
             if (param.name != t.selected->param || 4 * (k + 1) > m.params_shown.size()) continue;
             std::uint32_t item;
             std::memcpy(&item, m.params_shown.data() + 4 * k, 4);
-            if (param.type == caliper_builder::spec::ParamType::i32 && item > 0x7fffffffu) break;
+            if (param.type == caliper_builder::blueprint::ParamType::i32 && item > 0x7fffffffu) break;
             const auto selected = pick(item);
             const std::uint64_t index = std::uint64_t(t.selected->string_offset) + item;
             if (selected && selected->step == v.step && (!strings_step || *strings_step == selected->step) && index < strings)
@@ -172,7 +172,7 @@ std::vector<Label> DrawRuntime::labels(const PickedItem* hovered) const {
         if (!finite) continue;
         const std::string_view text = table[index];
         // The manifest's check holds a string to kStringBytes; a longer one is cut on a whole character.
-        std::size_t cut = std::min(text.size(), caliper_builder::spec::piece_limits::kStringBytes);
+        std::size_t cut = std::min(text.size(), caliper_builder::blueprint::piece_limits::kStringBytes);
         while (cut > 0 && cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
         l.text = std::string(text.substr(0, cut));
         if (pri) {
@@ -181,9 +181,9 @@ std::vector<Label> DrawRuntime::labels(const PickedItem* hovered) const {
         }
         out.push_back(std::move(l));
     }
-    if (out.size() > caliper_builder::spec::piece_limits::kLabels) {
+    if (out.size() > caliper_builder::blueprint::piece_limits::kLabels) {
         std::stable_sort(out.begin(), out.end(), [](const Label& a, const Label& b) { return a.priority > b.priority; });
-        out.resize(caliper_builder::spec::piece_limits::kLabels);
+        out.resize(caliper_builder::blueprint::piece_limits::kLabels);
     }
     return out;
 }

@@ -3,7 +3,7 @@
 // the real command layer, and the person's Accept commits it as one undo step.
 //
 // The workspace holds the Parquet table and the safetensors tensor of the
-// dashboard, and the fixture dashboard.spec.toml is the open spec. The session
+// dashboard, and the fixture dashboard.blueprint.toml is the open blueprint. The session
 // runs in this process behind the stand-in's server (CommandServer, the
 // command endpoints of caliper-builder-host), so that the test can commit the
 // preview from the builder origin, which no HTTP origin can claim. The app's
@@ -18,7 +18,7 @@
 // - a small ACP client over the real JSON-RPC layer (acp::JsonRpcPeer, under
 //   AcpClient), for what the harness does not do: a follow-up prompt that
 //   refines the same preview, and session/close.
-// Each case checks that the open spec does not change, that no permission
+// Each case checks that the open blueprint does not change, that no permission
 // request was sent, that preview.diff holds both edits, that a commit from the
 // builder origin applies them as one undo step journaled under the agent
 // origin, and that one undo reverts both.
@@ -30,7 +30,7 @@
 #include <caliper_builder/commands/journal.h>
 #include <caliper_builder/session/command_server.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -91,15 +91,15 @@ struct WidgetWorkspace {
         std::vector<float> w(2 * 3 * 4 * 4);
         for (std::size_t i = 0; i < w.size(); ++i) w[i] = static_cast<float>(i);
         write_safetensors_f32(ws + "/data/attn.safetensors", "weights", {2, 3, 4, 4}, w);
-        write_text(ws + "/dashboard.spec.toml", read_text(fixture_path("dashboard.spec.toml")));
+        write_text(ws + "/dashboard.blueprint.toml", read_text(fixture_path("dashboard.blueprint.toml")));
         auto opened = Session::open(ws);
         REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
         session = std::move(opened.session);
         invoke("data.import", {{"paths", {"data/run42_metrics.parquet", "data/attn.safetensors"}}}, CommandOrigin::ui);
-        invoke("spec.open", {{"path", "dashboard.spec.toml"}}, CommandOrigin::ui);
+        invoke("blueprint.open", {{"path", "dashboard.blueprint.toml"}}, CommandOrigin::ui);
         // The app's side of ⌘K: a preview of the panel, opened before the session.
         invoke("preview.begin", {{"id", kPreview}, {"panel", "curves"}}, CommandOrigin::ui);
-        before = session->open_spec()->text;
+        before = session->open_blueprint()->text;
         steps_before = session->registry().history_state().undo.size();
         REQUIRE(before.find("y_log = true") != std::string::npos);
 
@@ -158,12 +158,12 @@ struct WidgetWorkspace {
                 {"CALIPER_AGENT_OFFLINE", "1"}};
     }
 
-    // After the sidecar is done: the open spec, the history and the journal
+    // After the sidecar is done: the open blueprint, the history and the journal
     // are as they were, the preview holds both edits, the person's commit is
     // one undo step of the agent's two edits, and one undo reverts both.
     void check_preview_and_commit() {
         shut();
-        CHECK(session->open_spec()->text == before);
+        CHECK(session->open_blueprint()->text == before);
         CHECK(session->registry().history_state().undo.size() == steps_before);
         const json diff = invoke("preview.diff", {{"id", kPreview}}, CommandOrigin::builder);
         CHECK(diff["edits"] == 2);
@@ -176,7 +176,7 @@ struct WidgetWorkspace {
 
         const json committed = invoke("preview.commit", {{"id", kPreview}}, CommandOrigin::builder);
         CHECK(committed["edits"] == 2);
-        const std::string after = session->open_spec()->text;
+        const std::string after = session->open_blueprint()->text;
         CHECK(after.find("y_log") == std::string::npos);
         CHECK(after.find("title = \"Training curves\"") != std::string::npos);
         CHECK(session->registry().history_state().undo.size() == steps_before + 1);
@@ -192,7 +192,7 @@ struct WidgetWorkspace {
         CHECK(agent_edits == 2);
 
         invoke("history.undo", json::object(), CommandOrigin::ui);
-        CHECK(session->open_spec()->text == before);
+        CHECK(session->open_blueprint()->text == before);
         CHECK(session->registry().history_state().undo.size() == steps_before);
 
         // Every model request saw the widget's tools and no key.
@@ -364,10 +364,10 @@ TEST_CASE("a follow-up refines the same preview, and session/close ends the widg
         CHECK(widget["handoff"].is_null());
     };
     prompt("Use a linear y axis");
-    CHECK(w.session->open_spec()->text == w.before);  // the edit is in the preview only
-    CHECK(w.session->preview(kPreview).spec.text.find("y_log") == std::string::npos);
+    CHECK(w.session->open_blueprint()->text == w.before);  // the edit is in the preview only
+    CHECK(w.session->preview(kPreview).blueprint.text.find("y_log") == std::string::npos);
     prompt("Call it Training curves");
-    CHECK(w.session->open_spec()->text == w.before);
+    CHECK(w.session->open_blueprint()->text == w.before);
 
     const acp::RpcResult closed = peer.call_sync("session/close", {{"sessionId", sid}}, 30000);
     CHECK(closed.ok());

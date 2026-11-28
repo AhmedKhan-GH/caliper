@@ -16,12 +16,12 @@
 // unless given), and every call runs under it: a request's X-Caliper-Origin
 // that names another origin is refused with 400, so a caller cannot raise its
 // origin by leaving the header out or by naming another. The main thread drains the command queue, as the app's
-// frame thread will. --review names the origins whose spec edits wait for
+// frame thread will. --review names the origins whose blueprint edits wait for
 // review, such as agent,mcp as the app has it by default; it is none unless
 // given, so that a test written before review keeps its flow. A command that
 // needs approval waits, and the host prints one JSON line per pending approval
 // on standard output, {"approval", "name", "origin", "group", "args",
-// "review"}, where review is the diff and warnings of a spec edit or null.
+// "review"}, where review is the diff and warnings of a blueprint edit or null.
 // --approve decides what it gets: allow approves it and deny denies it, and
 // the line then also carries "decided"; ask (the default) reads "allow <id>"
 // or "deny <id>" lines on standard input. SIGTERM or SIGINT stops it cleanly:

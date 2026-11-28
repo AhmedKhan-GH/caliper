@@ -1,7 +1,7 @@
-// Tests of what panel.data gives the browser's spec page for the programs of
+// Tests of what panel.data gives the browser's blueprint page for the programs of
 // a scene panel and for a control of the layout (panel_data.h,
 // panel_data_viewer.cpp): the instance form of a library, workspace-less and
-// inline piece with its newest resource, the review state of a foreign spec,
+// inline piece with its newest resource, the review state of a foreign blueprint,
 // a pin with another hash, the state of each control from the run and the
 // session's values, and panel.data of a control from the viewer origin.
 #include <caliper_builder/programs/pieces.h>
@@ -11,7 +11,7 @@
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -23,12 +23,12 @@ using nlohmann::json;
 
 namespace {
 
-namespace sp = caliper_builder::spec;
+namespace sp = caliper_builder::blueprint;
 
 // The library's points@1, pinned with its hash, drawing in the scene panel "world".
-sp::Spec points_spec(const std::string& hash) {
-    sp::Spec s;
-    s.version = 2;
+sp::Blueprint points_blueprint(const std::string& hash) {
+    sp::Blueprint s;
+    s.version = 3;
     s.instrument.id = "viewer";
     sp::Panel world;
     world.id = "world";
@@ -45,7 +45,7 @@ sp::Spec points_spec(const std::string& hash) {
 }
 
 std::string library_hash() {
-    const FoundPiece f = find_piece(PieceLibrary::builtin(), "", sp::Spec{}, sp::PieceFrom::library, "points", 1);
+    const FoundPiece f = find_piece(PieceLibrary::builtin(), "", sp::Blueprint{}, sp::PieceFrom::library, "points", 1);
     REQUIRE_FALSE(f.error);
     return programs::piece_hash(f.piece);
 }
@@ -74,9 +74,9 @@ struct FakeRun final : RunControl {
 
 TEST_CASE("a scene panel's library piece goes to the viewer in its instance form, with its newest resource") {
     const std::string hash = library_hash();
-    const sp::Spec s = points_spec(hash);
+    const sp::Blueprint s = points_blueprint(hash);
     StepHistory history;
-    history.configure(s);   // the open spec's instances, whose resources it keeps
+    history.configure(s);   // the open blueprint's instances, whose resources it keeps
     ViewerInputs in;
     in.library = &PieceLibrary::builtin();
     in.history = &history;
@@ -114,7 +114,7 @@ TEST_CASE("a scene panel's library piece goes to the viewer in its instance form
 }
 
 TEST_CASE("viewer resource versions preserve typed metadata and replacements at the same step") {
-    const FoundPiece found = find_piece(PieceLibrary::builtin(), "", sp::Spec{}, sp::PieceFrom::library, "points", 1);
+    const FoundPiece found = find_piece(PieceLibrary::builtin(), "", sp::Blueprint{}, sp::PieceFrom::library, "points", 1);
     REQUIRE_FALSE(found.error);
     sp::Piece piece = found.piece;
     piece.name = "typed_points";
@@ -133,11 +133,11 @@ TEST_CASE("viewer resource versions preserve typed metadata and replacements at 
     piece.resources.push_back(texture);
     piece.hash.clear();
     piece.hash = programs::piece_hash(piece);
-    sp::Spec spec = points_spec(piece.hash);
-    spec.pieces.push_back(piece);
-    spec.programs[0].piece = sp::PieceRef{piece.name, 1, piece.hash, sp::PieceFrom::inline_piece};
+    sp::Blueprint blueprint = points_blueprint(piece.hash);
+    blueprint.pieces.push_back(piece);
+    blueprint.programs[0].piece = sp::PieceRef{piece.name, 1, piece.hash, sp::PieceFrom::inline_piece};
     StepHistory history;
-    history.configure(spec);
+    history.configure(blueprint);
     ResourceVersion n;
     n.step = 9;
     n.count = 2;
@@ -157,7 +157,7 @@ TEST_CASE("viewer resource versions preserve typed metadata and replacements at 
     in.library = &PieceLibrary::builtin();
     in.history = &history;
     std::string first_digest;
-    json out = viewer_programs(spec, "world", in, &first_digest);
+    json out = viewer_programs(blueprint, "world", in, &first_digest);
     REQUIRE(out[0]["resources"].size() == 2);
     CHECK(out[0]["resources"][0]["elements"] == 3);
     CHECK(out[0]["resources"][1]["format"] == "r32uint");
@@ -169,17 +169,17 @@ TEST_CASE("viewer resource versions preserve typed metadata and replacements at 
     image.bytes = changed;
     history.append_resource("dots", "texture", 0, {}, image);
     std::string next_digest;
-    out = viewer_programs(spec, "world", in, &next_digest);
+    out = viewer_programs(blueprint, "world", in, &next_digest);
     CHECK(out[0]["resources"][1]["version"] != first_version);
     CHECK(next_digest != first_digest);
 }
 
-TEST_CASE("a foreign spec's program stays in review for the viewer, and a wrong pin is refused, without files") {
+TEST_CASE("a foreign blueprint's program stays in review for the viewer, and a wrong pin is refused, without files") {
     const std::string hash = library_hash();
     ViewerInputs in;
     in.library = &PieceLibrary::builtin();
 
-    sp::Spec foreign = points_spec(hash);
+    sp::Blueprint foreign = points_blueprint(hash);
     foreign.provenance.foreign = true;
     json out = viewer_programs(foreign, "world", in, nullptr);
     REQUIRE(out.size() == 1);
@@ -196,27 +196,27 @@ TEST_CASE("a foreign spec's program stays in review for the viewer, and a wrong 
     CHECK(viewer_programs(foreign, "world", in, nullptr)[0]["state"] == "ready");
 
     const std::string other = "sha256:" + std::string(64, '0');
-    out = viewer_programs(points_spec(other), "world", in, nullptr);
+    out = viewer_programs(points_blueprint(other), "world", in, nullptr);
     CHECK(out[0]["state"] == "refused");
     CHECK(out[0]["instance"].is_null());
     CHECK(out[0]["error"]["code"] == "piece.hash_mismatch");
 
-    sp::Spec missing = points_spec(hash);
+    sp::Blueprint missing = points_blueprint(hash);
     missing.programs[0].piece->name = "no_such_piece";
     out = viewer_programs(missing, "world", in, nullptr);
     CHECK(out[0]["state"] == "refused");
     CHECK(out[0]["instance"].is_null());
 }
 
-TEST_CASE("an inline piece goes to the viewer from the spec itself") {
-    const FoundPiece f = find_piece(PieceLibrary::builtin(), "", sp::Spec{}, sp::PieceFrom::library, "points", 1);
+TEST_CASE("an inline piece goes to the viewer from the blueprint itself") {
+    const FoundPiece f = find_piece(PieceLibrary::builtin(), "", sp::Blueprint{}, sp::PieceFrom::library, "points", 1);
     REQUIRE_FALSE(f.error);
     sp::Piece inline_piece = f.piece;
     inline_piece.name = "my_points";
     inline_piece.hash.clear();
     const std::string hash = programs::piece_hash(inline_piece);
     inline_piece.hash = hash;
-    sp::Spec s = points_spec(hash);
+    sp::Blueprint s = points_blueprint(hash);
     s.pieces.push_back(inline_piece);
     s.programs[0].piece = sp::PieceRef{"my_points", 1, hash, sp::PieceFrom::inline_piece};
     ViewerInputs in;
@@ -229,8 +229,8 @@ TEST_CASE("an inline piece goes to the viewer from the spec itself") {
 }
 
 TEST_CASE("a control shows the run's and the session's state to the viewer, which cannot change it") {
-    sp::Spec s;
-    s.version = 2;
+    sp::Blueprint s;
+    s.version = 3;
     s.instrument.id = "viewer";
     sp::Control ablate;
     ablate.id = "ablate";
@@ -282,8 +282,8 @@ TEST_CASE("a control shows the run's and the session's state to the viewer, whic
 TEST_CASE("panel.data answers a control of the layout to the viewer origin, versioned") {
     const std::string ws = fresh_dir("viewer-controls") + "/workspace";
     std::unique_ptr<Session> s = open_session(ws);
-    ok(*s, "spec.new", {{"id", "ctl"}});
-    ok(*s, "spec.set_text", {{"text", R"toml(caliper_spec = 2
+    ok(*s, "blueprint.new", {{"id", "ctl"}});
+    ok(*s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 3
 [instrument]
 id = "ctl"
 [[control]]
@@ -307,17 +307,17 @@ options = { min = 0.0, max = 2.0, value = 0.5 }
     const auto none = invoke(*s, "panel.data", {{"instrument", "ctl"}, {"panel", "nothing"}}, CommandOrigin::viewer);
     CHECK_FALSE(none.ok);
     CHECK(none.error.code == "panel.not_found");
-    // spec.get says whether the app has the instrument open, which a viewer cannot change.
-    CHECK(ok(*s, "spec.get", {{"instrument", "ctl"}}, CommandOrigin::viewer)["open_in_app"] == true);
-    ok(*s, "spec.new", {{"id", "other"}});
-    CHECK(ok(*s, "spec.get", {{"instrument", "ctl"}}, CommandOrigin::viewer)["open_in_app"] == false);
+    // blueprint.get says whether the app has the instrument open, which a viewer cannot change.
+    CHECK(ok(*s, "blueprint.get", {{"instrument", "ctl"}}, CommandOrigin::viewer)["open_in_app"] == true);
+    ok(*s, "blueprint.new", {{"id", "other"}});
+    CHECK(ok(*s, "blueprint.get", {{"instrument", "ctl"}}, CommandOrigin::viewer)["open_in_app"] == false);
     const auto reopen = invoke(*s, "instrument.open", {{"id", "ctl"}}, CommandOrigin::viewer);
     CHECK_FALSE(reopen.ok);
     CHECK(reopen.error.code == "command.not_allowed");
 }
 
 TEST_CASE("viewer readouts use current unplaced script parameters") {
-    sp::Spec s;
+    sp::Blueprint s;
     sp::Control source;
     source.id = "status_value";
     source.kind = sp::ControlKind::text;

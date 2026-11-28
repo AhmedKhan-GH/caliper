@@ -18,7 +18,7 @@
 #include <string_view>
 #include <vector>
 
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 namespace caliper_builder::operators {
 
@@ -66,7 +66,7 @@ std::string builtin_sha256(std::string_view op);
 // live tensor of `input_shape`: the id "operator.<source>.<step>", the
 // built-in WGSL, the input, a `tensor` output of the pooled shape, the
 // workgroups and `builtin`.
-spec::Program operator_program(const spec::Source& source, std::size_t step,
+blueprint::Program operator_program(const blueprint::Source& source, std::size_t step,
                                const std::vector<std::int64_t>& input_shape);
 
 }  // namespace caliper_builder::operators

@@ -73,7 +73,7 @@ def _turn(model, caliper, session: SessionState | None = None, tools=None):
 
 
 def test_testmodel_calls_tools_generated_from_the_table(caliper):
-    model = TestModel(call_tools=["catalog_list", "app_info", "spec_get"])
+    model = TestModel(call_tools=["catalog_list", "app_info", "blueprint_get"])
     runner, conn, api = _turn(model, caliper)
 
     async def go():
@@ -87,7 +87,7 @@ def test_testmodel_calls_tools_generated_from_the_table(caliper):
     tools = {t.name: t for t in params.function_tools}
     assert len(tools) == general_tool_count() and all(t.sequential for t in tools.values())
     assert 0 < sum(bool(t.strict) for t in tools.values()) <= 20
-    assert [c["path"] for c in caliper.calls if c["path"] != "/v0/commands/spec.get"][:2] == [
+    assert [c["path"] for c in caliper.calls if c["path"] != "/v0/commands/blueprint.get"][:2] == [
         "/v0/commands/catalog.list", "/v0/info"]
     done = [u["toolCallId"] for u in conn.updates if u.get("status") == "completed"]
     assert len(done) == 3

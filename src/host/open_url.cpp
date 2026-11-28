@@ -28,9 +28,10 @@ bool viewer_link_openable(const std::string& url) {
     const size_t digits = i;
     while (i < url.size() && std::isdigit((unsigned char)url[i])) ++i;
     if (i == digits || i - digits > 5) return false;
-    if (url.compare(i, 9, "/v0/spec?") != 0) return false;
+    static const char kPage[] = "/v0/blueprint?";
+    if (url.compare(i, sizeof kPage - 1, kPage) != 0) return false;
     // The query: the token, then at most one instrument, and nothing else.
-    std::string query = url.substr(i + 9), token, instrument;
+    std::string query = url.substr(i + sizeof kPage - 1), token, instrument;
     bool has_instrument = false;
     while (!query.empty()) {
         const size_t amp = query.find('&');
@@ -53,7 +54,7 @@ bool viewer_link_openable(const std::string& url) {
 }
 
 bool viewer_instrument_id(const std::string& id) {
-    // The workspace's rule for an instrument id, the spec format's: a lower-case
+    // The workspace's rule for an instrument id, the blueprint format's: a lower-case
     // letter, then at most 63 lower-case letters, digits, _ or -.
     if (id.empty() || id.size() > 64 || id[0] < 'a' || id[0] > 'z') return false;
     for (const char c : id)

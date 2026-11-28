@@ -3,11 +3,11 @@
 // the ImGui side in the house style.
 #include "builder/widget_surface.h"
 
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -24,7 +24,7 @@
 namespace caliper_host {
 
 using nlohmann::json;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 using caliper_builder::CommandResult;
 using caliper_builder::Error;
 
@@ -43,7 +43,7 @@ CommandResult SessionWidgetSession::run(const std::string& name, json args) {
     return session_.invoke(std::move(inv));
 }
 
-std::optional<caliper_builder::OpenSpec> SessionWidgetSession::open_spec() const { return session_.open_spec(); }
+std::optional<caliper_builder::OpenBlueprint> SessionWidgetSession::open_blueprint() const { return session_.open_blueprint(); }
 
 caliper_builder::PreviewState SessionWidgetSession::preview(const std::string& id) const { return session_.preview(id); }
 
@@ -167,16 +167,16 @@ std::string trimmed(const std::string& s) {
 // ---- the state machine ------------------------------------------------------------------
 
 struct WidgetSurface::Sink : WidgetPreviewSink {
-    explicit Sink(SpecRuntime& r) : runtime(r) {}
-    void show(const spec::Panel& panel, const caliper_builder::PanelData& data, const spec::Spec& s) override {
+    explicit Sink(BlueprintRuntime& r) : runtime(r) {}
+    void show(const blueprint::Panel& panel, const caliper_builder::PanelData& data, const blueprint::Blueprint& s) override {
         runtime.set_preview(panel, data, &s);
     }
     void clear(const std::string& panel) override { runtime.clear_preview(panel); }
-    void show_spec(const spec::Spec& s, const std::set<std::string>& added) override {
-        runtime.set_spec_preview(s, added);
+    void show_blueprint(const blueprint::Blueprint& s, const std::set<std::string>& added) override {
+        runtime.set_blueprint_preview(s, added);
     }
-    void clear_spec() override { runtime.clear_spec_preview(); }
-    SpecRuntime& runtime;
+    void clear_blueprint() override { runtime.clear_blueprint_preview(); }
+    BlueprintRuntime& runtime;
 };
 
 WidgetSurface::WidgetSurface(WidgetSession& session, WidgetAgent& agent, Hooks hooks)
@@ -188,10 +188,10 @@ WidgetSurface::WidgetSurface(WidgetSession& session, WidgetAgent& agent, Hooks h
 }
 
 WidgetSurface::~WidgetSurface() {
-    // As a discard does: the preview goes, with the spec.new it needed while
+    // As a discard does: the preview goes, with the blueprint.new it needed while
     // that is still the top step, and the agent's session ends. With the
     // session busy, the frame thread leaves it alone: the session's idle time
-    // drops the preview, and the new spec stays.
+    // drops the preview, and the new blueprint stays.
     if (state_ == WidgetState::running) agent_.cancel();
     const std::uint64_t own = created_step_ ? created_step_ : pending_undo_;
     if ((!preview_.empty() || !pending_discards_.empty() || own) && session_.ready()) {
@@ -237,8 +237,8 @@ std::string WidgetSurface::model_label() const {
 bool WidgetSurface::open(const WidgetTarget& target) {
     if (state_ != WidgetState::idle && state_ != WidgetState::applied) close();
     if (!target.panel.empty()) {
-        const auto open = session_.open_spec();
-        if (!open || !open->spec.find_panel(target.panel)) return false;
+        const auto open = session_.open_blueprint();
+        if (!open || !open->blueprint.find_panel(target.panel)) return false;
     }
     target_ = target;
     text_.clear();
@@ -270,22 +270,22 @@ bool WidgetSurface::ensure_preview() {
     json args = target_.preview_scope();
     args["id"] = id;
     CommandResult r = session_.run("preview.begin", args);
-    if (!r.ok && r.error.code == "spec.no_open_spec" && target_.kind == WidgetTarget::Kind::dropped_file) {
-        // A preview needs an open spec: a new one named after the loader,
+    if (!r.ok && r.error.code == "blueprint.no_open_blueprint" && target_.kind == WidgetTarget::Kind::dropped_file) {
+        // A preview needs an open blueprint: a new one named after the loader,
         // from the ui origin, which Reject undoes again.
         std::string sid;
         for (char c : target_.loader) {
             const char l = (char)std::tolower((unsigned char)c);
             sid += (std::isalnum((unsigned char)l) || l == '-' || l == '_') ? l : '-';
         }
-        if (sid.empty() || !std::isalpha((unsigned char)sid[0])) sid = "spec-" + sid;
+        if (sid.empty() || !std::isalpha((unsigned char)sid[0])) sid = "blueprint-" + sid;
         if (sid.size() > 64) sid.resize(64);
-        const CommandResult n = session_.run("spec.new", {{"id", sid}, {"title", target_.loader}});
+        const CommandResult n = session_.run("blueprint.new", {{"id", sid}, {"title", target_.loader}});
         if (n.ok) {
             // Its step, by the id history.list gives the top step now.
             std::string label;
             const std::uint64_t step = top_undo_step(&label);
-            created_step_ = label == "spec.new" ? step : 0;
+            created_step_ = label == "blueprint.new" ? step : 0;
             r = session_.run("preview.begin", args);
         }
     }
@@ -297,7 +297,7 @@ bool WidgetSurface::ensure_preview() {
     edits_ = 0;
     diff_.clear();
     full_diff_.clear();
-    const auto open = session_.open_spec();
+    const auto open = session_.open_blueprint();
     seen_open_text_ = open ? open->text : std::string();
     return true;
 }
@@ -418,21 +418,21 @@ bool WidgetSurface::read_preview() {
     edits_ = r.result.value("edits", 0);
     full_diff_ = r.result.value("diff", std::string());
     const caliper_builder::PreviewState ps = session_.preview(preview_);
-    const auto open = session_.open_spec();
+    const auto open = session_.open_blueprint();
     if (ps.error || !open) {
-        error_ = ps.error ? ps.error : Error("spec.no_open_spec", "No spec is open.", "");
+        error_ = ps.error ? ps.error : Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
         return false;
     }
-    diff_ = widget_compact_diff(open->spec, ps.spec.spec, target_.panel);
+    diff_ = widget_compact_diff(open->blueprint, ps.blueprint.blueprint, target_.panel);
     seen_open_text_ = open->text;
     return true;
 }
 
 void WidgetSurface::clear_shown() {
     if (sink_ && !shown_panel_.empty()) sink_->clear(shown_panel_);
-    if (sink_ && shown_spec_) sink_->clear_spec();
+    if (sink_ && shown_blueprint_) sink_->clear_blueprint();
     shown_panel_.clear();
-    shown_spec_ = false;
+    shown_blueprint_ = false;
 }
 
 void WidgetSurface::show_preview() {
@@ -442,38 +442,38 @@ void WidgetSurface::show_preview() {
         return;
     }
     const caliper_builder::PreviewState ps = session_.preview(preview_);
-    const auto open = session_.open_spec();
+    const auto open = session_.open_blueprint();
     if (ps.error || !open) return;
     // A change that adds, removes or moves panels is drawn as the whole
-    // spec's preview, the added panels in a dashed frame; a change inside
+    // blueprint's preview, the added panels in a dashed frame; a change inside
     // the target panel is drawn in that panel.
     std::set<std::string> added;
     bool whole = false;
-    for (const auto& p : ps.spec.spec.panels)
-        if (!open->spec.find_panel(p.id)) added.insert(p.id);
-    for (const auto& p : open->spec.panels)
-        if (!ps.spec.spec.find_panel(p.id)) whole = true;
+    for (const auto& p : ps.blueprint.blueprint.panels)
+        if (!open->blueprint.find_panel(p.id)) added.insert(p.id);
+    for (const auto& p : open->blueprint.panels)
+        if (!ps.blueprint.blueprint.find_panel(p.id)) whole = true;
     if (!added.empty()) whole = true;
-    if (caliper_builder::effective_layout(ps.spec.spec) != caliper_builder::effective_layout(open->spec)) whole = true;
+    if (caliper_builder::effective_layout(ps.blueprint.blueprint) != caliper_builder::effective_layout(open->blueprint)) whole = true;
     if (whole) {
         if (!shown_panel_.empty()) sink_->clear(shown_panel_);
         shown_panel_.clear();
-        sink_->show_spec(ps.spec.spec, added);
-        shown_spec_ = true;
+        sink_->show_blueprint(ps.blueprint.blueprint, added);
+        shown_blueprint_ = true;
         return;
     }
-    if (shown_spec_) {
-        sink_->clear_spec();
-        shown_spec_ = false;
+    if (shown_blueprint_) {
+        sink_->clear_blueprint();
+        shown_blueprint_ = false;
     }
     if (target_.panel.empty()) return;
-    const spec::Panel* p = ps.spec.spec.find_panel(target_.panel);
+    const blueprint::Panel* p = ps.blueprint.blueprint.find_panel(target_.panel);
     if (!p) {
         if (!shown_panel_.empty()) sink_->clear(shown_panel_);
         shown_panel_.clear();
         return;
     }
-    sink_->show(*p, session_.resolve(target_.panel, preview_), ps.spec.spec);
+    sink_->show(*p, session_.resolve(target_.panel, preview_), ps.blueprint.blueprint);
     shown_panel_ = target_.panel;
 }
 
@@ -488,7 +488,7 @@ void WidgetSurface::drop_preview() {
     full_diff_.clear();
     show_full_diff_ = false;
     clear_shown();
-    if (created_step_) {   // the spec.new it made
+    if (created_step_) {   // the blueprint.new it made
         if (session_.ready()) undo_own_step(created_step_);
         else pending_undo_ = created_step_;
     }
@@ -505,9 +505,9 @@ std::uint64_t WidgetSurface::top_undo_step(std::string* label) {
     return top.value("id", std::uint64_t(0));
 }
 
-// Undoes the preview's own spec.new only while its step is the top one: a
+// Undoes the preview's own blueprint.new only while its step is the top one: a
 // step committed after it (the person, the side chat, a program over Caliper
-// API) is never undone in its place, and the new spec then stays. The list
+// API) is never undone in its place, and the new blueprint then stays. The list
 // and the undo run on the frame thread with the session free, and every
 // other origin's commands reach the session through the queue, which the app
 // drains between two frames, so nothing commits between them.
@@ -541,10 +541,10 @@ void WidgetSurface::accept() {
         }
         return;
     }
-    // The preview ended with the commit; the panel draws the open spec again.
+    // The preview ended with the commit; the panel draws the open blueprint again.
     preview_.clear();
     edits_ = 0;
-    created_step_ = 0;   // the new spec stays, a step of its own before the change
+    created_step_ = 0;   // the new blueprint stays, a step of its own before the change
     clear_shown();
     end_session();
     enter(WidgetState::applied);
@@ -560,7 +560,7 @@ void WidgetSurface::refine() {
         text_.clear();
         enter(WidgetState::prompt);
     } else if (state_ == WidgetState::conflict) {
-        // A new preview from the spec as it is now, in a new agent session.
+        // A new preview from the blueprint as it is now, in a new agent session.
         drop_preview();
         end_session();
         conversation_.clear();
@@ -701,11 +701,11 @@ void WidgetSurface::update() {
     }
     WidgetAgentEvent e;
     while (agent_.poll(&e)) on_agent(e);
-    // The open spec changed under the preview (the side chat, the person):
-    // the preview is the open spec with its edits applied again, or a
+    // The open blueprint changed under the preview (the side chat, the person):
+    // the preview is the open blueprint with its edits applied again, or a
     // conflict when one no longer applies.
     if ((state_ == WidgetState::preview || refining()) && !preview_.empty() && session_.ready()) {
-        const auto open = session_.open_spec();
+        const auto open = session_.open_blueprint();
         if (open && open->text != seen_open_text_) {
             if (read_preview()) show_preview();
             else enter(error_.code == "history.conflict" ? WidgetState::conflict : WidgetState::failed);
@@ -986,13 +986,13 @@ WidgetLayoutInput widget_layout_input(const WidgetSurface& s, const WidgetRect& 
 
 // ---- the ImGui side ---------------------------------------------------------------------
 
-void WidgetSurface::attach(SpecRuntime& runtime) {
+void WidgetSurface::attach(BlueprintRuntime& runtime) {
     if (runtime_) detach();
     runtime_ = &runtime;
     runtime_sink_ = std::make_unique<Sink>(runtime);
     sink_ = runtime_sink_.get();
-    runtime.set_reserve([this](const SpecPanelFrame& f) { return reserve(f); });
-    runtime.set_overlay([this](const SpecPanelFrame& f) { overlay(f); });
+    runtime.set_reserve([this](const BlueprintPanelFrame& f) { return reserve(f); });
+    runtime.set_overlay([this](const BlueprintPanelFrame& f) { overlay(f); });
 }
 
 void WidgetSurface::detach() {
@@ -1032,7 +1032,7 @@ int resize_callback(ImGuiInputTextCallbackData* data) {
 
 namespace {
 
-WidgetMeasure look_measure(const SpecLook& L) {
+WidgetMeasure look_measure(const BlueprintLook& L) {
     return [&L](const std::string& s, WidgetFont font) {
         switch (font) {
             case WidgetFont::label: return text_extent(L.ui, L.ui_size, s).x;
@@ -1066,7 +1066,7 @@ int WidgetSurface::reply_lines(float card_width, bool row) const {
     // elided line.
     reply_overflow_ = false;
     if (!look_ || state_ != WidgetState::preview || (edits_ > 0 && !limit_) || reply_.empty()) return 1;
-    const SpecLook& L = *look_;
+    const BlueprintLook& L = *look_;
     const float w = std::max(40.0f, card_width);
     ImFont* f = L.ui ? L.ui : ImGui::GetFont();
     const float h = f->CalcTextSizeA(L.small_size, FLT_MAX, w, reply_.c_str(), reply_.c_str() + reply_.size()).y;
@@ -1079,7 +1079,7 @@ int WidgetSurface::reply_lines(float card_width, bool row) const {
 
 // The reply cut to `lines` lines of `width`, ending with an ellipsis.
 std::string WidgetSurface::elided_reply(float width, int lines) const {
-    const SpecLook& L = *look_;
+    const BlueprintLook& L = *look_;
     ImFont* f = L.ui ? L.ui : ImGui::GetFont();
     const float lh = f->CalcTextSizeA(L.small_size, FLT_MAX, 0.0f, "Ag").y;
     auto fits = [&](const std::string& t) {
@@ -1099,7 +1099,7 @@ std::string WidgetSurface::elided_reply(float width, int lines) const {
 }
 
 WidgetLayout WidgetSurface::layout_in(const WidgetRect& panel, float strip, bool row) const {
-    const SpecLook& L = *look_;
+    const BlueprintLook& L = *look_;
     WidgetLayoutMetrics m = WidgetLayoutMetrics::for_text_scale(L.text_scale);
     if (row) m.min_content = 0.0f;   // under a row nothing else shares the space
     const float card_w = panel.w - 4.0f * m.pad;
@@ -1107,7 +1107,7 @@ WidgetLayout WidgetSurface::layout_in(const WidgetRect& panel, float strip, bool
     return layout_widget_surface(widget_layout_input(*this, panel, strip, lines), m, look_measure(L));
 }
 
-float WidgetSurface::reserve(const SpecPanelFrame& f) const {
+float WidgetSurface::reserve(const BlueprintPanelFrame& f) const {
     if (!look_ || state_ == WidgetState::idle || state_ == WidgetState::applied) return 0.0f;
     const std::string fp = target_.frame_panel();
     if (fp.empty() || f.id != fp) return 0.0f;
@@ -1125,8 +1125,8 @@ void WidgetSurface::draw_row(const std::string& anchor, const ImRect& rect) {
     draw_block(WidgetRect{rect.Min.x, rect.Min.y, rect.GetWidth(), rect.GetHeight()}, 0.0f, rect, true);
 }
 
-void WidgetSurface::frame(const SpecLook& look, const std::string& focused, bool keys) {
-    if (!look_) look_ = std::make_unique<SpecLook>();
+void WidgetSurface::frame(const BlueprintLook& look, const std::string& focused, bool keys) {
+    if (!look_) look_ = std::make_unique<BlueprintLook>();
     *look_ = look;
     if (!focused.empty()) focused_ = focused;
     if (ImGui::GetCurrentContext()) {
@@ -1143,7 +1143,7 @@ void WidgetSurface::frame(const SpecLook& look, const std::string& focused, bool
     update();
 }
 
-void WidgetSurface::overlay(const SpecPanelFrame& f) {
+void WidgetSurface::overlay(const BlueprintPanelFrame& f) {
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(f.rect.Min, f.rect.Max, false))
         focused_ = f.id;
     if (!look_ || state_ == WidgetState::idle || state_ == WidgetState::applied) return;
@@ -1154,7 +1154,7 @@ void WidgetSurface::overlay(const SpecPanelFrame& f) {
 }
 
 void WidgetSurface::draw_block(const WidgetRect& panel, float strip, const ImRect& band, bool at_row) {
-    const SpecLook& L = *look_;
+    const BlueprintLook& L = *look_;
     const float s = L.text_scale;
     const WidgetLayoutMetrics metrics = WidgetLayoutMetrics::for_text_scale(s);
     WidgetLayoutInput in = widget_layout_input(*this, panel, strip, reply_lines(panel.w - 4.0f * metrics.pad, at_row));

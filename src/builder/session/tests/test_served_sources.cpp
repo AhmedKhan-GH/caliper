@@ -1,6 +1,6 @@
 // Tests of the sources the app serves, through the seam the session gives it:
 // a CatalogDataSource registered per kind in DataSources, a live tensor with
-// the spec's transforms on it (entropy and mean, checked by hand), the
+// the blueprint's transforms on it (entropy and mean, checked by hand), the
 // generation of a panel and the cheap probe that predicts it, the cache that
 // runs a chain's transforms once per generation, columns of a served table,
 // a source that went away, a tensor past the limit, and the registry's rules.
@@ -155,7 +155,7 @@ struct Fixture {
         live->put_tensor("live:attn.weights", {2, 2, 2, 3}, kAttention);
         feed->put_table("feed:sys.cpu.util", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
                         json{{1, 100, 0.5}, {2, 200, "nan"}, {3, 300, 0.75}});
-        ok(*s, "spec.new", {{"id", "live"}});
+        ok(*s, "blueprint.new", {{"id", "live"}});
         ok(*s, "source.add", {{"id", "attn"}, {"catalog", "live:attn.weights"}});
         ok(*s, "source.add", {{"id", "entropy"}, {"from", "attn"},
                               {"transform", {{{"op", "reduce"}, {"axis", -1}, {"fn", "entropy"}},
@@ -186,7 +186,7 @@ TEST_CASE("served sources answer resolve.unavailable until their kind has a data
     CHECK(f.s->resolve("heat").error.code == "resolve.unavailable");
 }
 
-TEST_CASE("a live tensor takes the spec's transforms: entropy over the last axis, then the mean over tokens") {
+TEST_CASE("a live tensor takes the blueprint's transforms: entropy over the last axis, then the mean over tokens") {
     Fixture f("served-entropy");
     f.s->data_sources().set(CatalogKind::live, f.live);
     const PanelData heat = f.s->resolve("heat");
@@ -208,13 +208,13 @@ TEST_CASE("the panel's generation is predicted by panel_generation and changes w
     Fixture f("served-generation");
     f.s->data_sources().set(CatalogKind::live, f.live);
     f.s->data_sources().set(CatalogKind::feed, f.feed);
-    const spec::Spec spec = f.s->open_spec()->spec;
+    const blueprint::Blueprint blueprint = f.s->open_blueprint()->blueprint;
     DataSources& sources = f.s->data_sources();
 
     const PanelData first = f.s->resolve("heat");
     REQUIRE(first.error.ok());
     CHECK(first.generation != 0);
-    CHECK(panel_generation(spec, "heat", sources) == first.generation);
+    CHECK(panel_generation(blueprint, "heat", sources) == first.generation);
     // Resolving again with nothing new reads the generation only and reuses
     // the transformed tensor.
     const int reads = f.live->reads;
@@ -230,23 +230,23 @@ TEST_CASE("the panel's generation is predicted by panel_generation and changes w
     std::vector<float> next = kAttention;
     next[0] = 9;
     f.live->put_tensor("live:attn.weights", {2, 2, 2, 3}, next);
-    CHECK(panel_generation(spec, "heat", sources) != first.generation);
+    CHECK(panel_generation(blueprint, "heat", sources) != first.generation);
     const PanelData third = f.s->resolve("heat");
     REQUIRE(third.error.ok());
-    CHECK(third.generation == panel_generation(spec, "heat", sources));
+    CHECK(third.generation == panel_generation(blueprint, "heat", sources));
     CHECK(f.live->reads == reads + 1);
     CHECK(sources.cache_stats().computed == before.computed + 1);
     CHECK(values_of(third.slots[0].tensor)[0] == doctest::Approx(expected_entropy(next)[0]).epsilon(1e-6));
 
     // An unknown panel has generation 0.
-    CHECK(panel_generation(spec, "nothing", sources) == 0);
+    CHECK(panel_generation(blueprint, "nothing", sources) == 0);
     // The table panel follows its feed's generation.
     const PanelData line = f.s->resolve("line");
     REQUIRE(line.error.ok());
-    CHECK(line.generation == panel_generation(spec, "line", sources));
+    CHECK(line.generation == panel_generation(blueprint, "line", sources));
     f.feed->put_table("feed:sys.cpu.util", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
                       json{{4, 400, 1.0}});
-    CHECK(panel_generation(spec, "line", sources) != line.generation);
+    CHECK(panel_generation(blueprint, "line", sources) != line.generation);
 }
 
 TEST_CASE("a served table gives columns like a catalog table") {
@@ -272,7 +272,7 @@ TEST_CASE("a served table gives columns like a catalog table") {
 TEST_CASE("a served source that went away reports it, and the probe follows") {
     Fixture f("served-gone");
     f.s->data_sources().set(CatalogKind::live, f.live);
-    const spec::Spec spec = f.s->open_spec()->spec;
+    const blueprint::Blueprint blueprint = f.s->open_blueprint()->blueprint;
     const PanelData before = f.s->resolve("heat");
     REQUIRE(before.error.ok());
     f.live->erase("live:attn.weights");
@@ -280,7 +280,7 @@ TEST_CASE("a served source that went away reports it, and the probe follows") {
     CHECK(gone.error.code == "resolve.unavailable");
     CHECK(gone.error.message.find("went away") != std::string::npos);
     CHECK(gone.error.where == "attn");
-    CHECK(gone.generation == panel_generation(spec, "heat", f.s->data_sources()));
+    CHECK(gone.generation == panel_generation(blueprint, "heat", f.s->data_sources()));
     CHECK(gone.generation != before.generation);
     // It comes back with a new snapshot.
     f.live->put_tensor("live:attn.weights", {2, 2, 2, 3}, kAttention);
@@ -298,7 +298,7 @@ TEST_CASE("a served tensor past the session's limit is refused, and so is a tens
     live->put_tensor("live:big", {2, 2, 2, 3}, kAttention);  // 96 bytes
     live->put_table("live:odd", {{"a", "BIGINT"}}, json{{1}});
     s.data_sources().set(CatalogKind::live, live);
-    ok(s, "spec.new", {{"id", "lim"}});
+    ok(s, "blueprint.new", {{"id", "lim"}});
     ok(s, "source.add", {{"id", "big"}, {"catalog", "live:big"}});
     ok(s, "source.add", {{"id", "odd"}, {"catalog", "live:odd"}});
     ok(s, "panel.create", {{"id", "a"}, {"primitive", "heatmap"}, {"bind", {{"values", "big"}}}});

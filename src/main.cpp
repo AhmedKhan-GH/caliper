@@ -27,7 +27,7 @@
 #include "host/live/live_attach.h"
 #include "host/live/live_controls.h"
 #include "host/live/live_ui_driver.h"
-#include "host/live/live_views_scene.h"   // scene_view, for CALIPER_TEST_UI's spec page steps
+#include "host/live/live_views_scene.h"   // scene_view, for CALIPER_TEST_UI's blueprint page steps
 #include "host/live/live_views_state.h"   // the views' header look
 #include "host/live/live_scene.h"
 #include "host/api/app_api.h"
@@ -38,7 +38,7 @@
 #include "host/builder/approval_cards.h"
 #include "host/builder/chat_pane.h"
 #include "host/builder/save_prompt.h"
-#include "host/builder/spec_page.h"
+#include "host/builder/blueprint_page.h"
 #if CALIPER_WITH_BUILDER
 #include "host/builder/agent_settings.h"
 #include "host/builder/runs_panel.h"
@@ -46,10 +46,10 @@
 #include "host/runner/model_runner.h"
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/session.h>
-#include "host/spec_runtime/spec_runtime.h"
+#include "host/blueprint_runtime/blueprint_runtime.h"
 #include "live/live_programs.h"
 #endif
-#include "host/builder/spec_ui_driver.h"
+#include "host/builder/blueprint_ui_driver.h"
 #include "app_paths.h"
 
 #include <string>
@@ -79,7 +79,7 @@ enum class AppPage {
     Landing,
     Instrument,
     Live,     // an attached training script's views (F4 Attach to process)
-    Spec,     // the builder session's open spec (host/builder/spec_page.h)
+    Blueprint,     // the builder session's open blueprint (host/builder/blueprint_page.h)
 };
 
 // The live page's run bar and selection details in the house style: key
@@ -128,7 +128,7 @@ public:
         : instrument_dirs_(std::move(instrument_dirs)), hidden_(hidden) {}
 
     // The builder session's workspace (app_session_options()), whose
-    // instruments/ folder the loader searches for spec-based instruments.
+    // instruments/ folder the loader searches for blueprint-based instruments.
     // Before initialize(); reading it creates nothing.
     void set_workspace(std::string dir) { workspace_dir_ = std::move(dir); }
 
@@ -249,7 +249,7 @@ public:
 
         // Scan for instruments in the search order: the development folders
         // (--instruments, then CALIPER_INSTRUMENT_PATH), the workspace's
-        // spec-based instruments, the user instruments folder, then the
+        // blueprint-based instruments, the user instruments folder, then the
         // instruments shipped next to the executable. Of several copies of
         // one id the loader keeps the highest version that passes. The
         // workspace's folder is only read, so a workspace that is not open
@@ -293,16 +293,16 @@ public:
         if (const char* ui = std::getenv("CALIPER_TEST_UI")) {
             if (hidden_ && *ui) {
                 ui_driver_ = std::make_unique<caliper_live::UiDriver>(ui);
-                give_ui_driver_spec_hooks();
+                give_ui_driver_blueprint_hooks();
             }
             else if (*ui) std::cerr << "[ui] CALIPER_TEST_UI needs --hidden; ignored" << std::endl;
         }
-        // The same for the spec page (builder/spec_ui_driver.h), whose shots
-        // go to CALIPER_TEST_SPEC_UI_SHOTS.
-        if (const char* su = std::getenv("CALIPER_TEST_SPEC_UI")) {
-            const char* dir = std::getenv("CALIPER_TEST_SPEC_UI_SHOTS");
-            if (hidden_ && *su) spec_ui_ = std::make_unique<caliper_host::SpecUiDriver>(su, dir ? dir : ".");
-            else if (*su) std::cerr << "[ui] CALIPER_TEST_SPEC_UI needs --hidden; ignored" << std::endl;
+        // The same for the blueprint page (builder/blueprint_ui_driver.h), whose shots
+        // go to CALIPER_TEST_BLUEPRINT_UI_SHOTS.
+        if (const char* su = std::getenv("CALIPER_TEST_BLUEPRINT_UI")) {
+            const char* dir = std::getenv("CALIPER_TEST_BLUEPRINT_UI_SHOTS");
+            if (hidden_ && *su) blueprint_ui_ = std::make_unique<caliper_host::BlueprintUiDriver>(su, dir ? dir : ".");
+            else if (*su) std::cerr << "[ui] CALIPER_TEST_BLUEPRINT_UI needs --hidden; ignored" << std::endl;
         }
         // CALIPER_FRAME_LOG=<file>: one line per frame of the visible or hidden app
         // (host/frame_log.h, log_frame()), for a person who records a stall.
@@ -366,7 +366,7 @@ public:
 #if CALIPER_WITH_BUILDER
             frame_runner();
             // GPU programs (design/gpu-programs.md, Attachment): the attached
-            // script's programs follow the open spec's, and its PROGRAM_STATE
+            // script's programs follow the open blueprint's, and its PROGRAM_STATE
             // becomes program.status and the program events.
             // The session also gives the params' values and the operators' input shapes.
             program_host_.pump(program_link_, session_.session());
@@ -374,7 +374,7 @@ public:
             save_prompt_.frame(session_);   // "Save changes to <name>?" and what waits on it
             approvals_.frame(session_.session(), session_.worker_busy(), glfwGetTime());
             chat_.frame(session_);   // the side chat polls its agent
-            note_spec_instruments();
+            note_blueprint_instruments();
             note_drops();
             captures_.before_frame(*renderer_, [this](uint64_t t, int status, const std::string& why) {
                 capture_error(t, status, why);
@@ -386,11 +386,11 @@ public:
                 glfwPollEvents();
                 if (frame_log_.on()) frame_times_.poll_ms = frame_log_.now_ms() - poll0;
                 // Hidden tests supply input at the same point as native callbacks.
-                if (ui_driver_ && (page_ == AppPage::Live || (page_ == AppPage::Spec && ui_driver_->spec_step())))
+                if (ui_driver_ && (page_ == AppPage::Live || (page_ == AppPage::Blueprint && ui_driver_->blueprint_step())))
                     feed_ui_driver();
-                if (spec_ui_ && (page_ == AppPage::Spec || page_ == AppPage::Live || page_ == AppPage::Landing ||
+                if (blueprint_ui_ && (page_ == AppPage::Blueprint || page_ == AppPage::Live || page_ == AppPage::Landing ||
                                  page_ == AppPage::Instrument))
-                    feed_spec_ui();
+                    feed_blueprint_ui();
             });
             int dw, dh;
             glfwGetFramebufferSize(window_, &dw, &dh);
@@ -428,19 +428,19 @@ public:
                     ctx.live = &live_row;
                     ctx.show_live = [this] { show_live_page(); };
                 }
-                // F6 Dashboard: the session's open spec, the way back to its
+                // F6 Dashboard: the session's open blueprint, the way back to its
                 // page, as F5 is to the live page.
-                ctx.open_spec = open_spec_title();
-                if (!ctx.open_spec.empty()) ctx.show_spec = [this] { open_spec_page(); };
-                ctx.spec_facts = [](const caliper_host::InstrumentEntry& e, SpecInstrumentFacts* f) {
-                    return caliper_host::SpecPage::facts(e.spec_path, f);
+                ctx.open_blueprint = open_blueprint_title();
+                if (!ctx.open_blueprint.empty()) ctx.show_blueprint = [this] { open_blueprint_page(); };
+                ctx.blueprint_facts = [](const caliper_host::InstrumentEntry& e, BlueprintInstrumentFacts* f) {
+                    return caliper_host::BlueprintPage::facts(e.blueprint_path, f);
                 };
                 ctx.shown_path = [this](const std::string& p) { return workspace_relative(p); };
                 // F3 New dashboard asks "Save changes to <name>?" first when
-                // the open spec has unsaved changes.
-                if (caliper_host::SpecPage::built())
-                    ctx.new_spec = [this](const std::string& title) {
-                        save_prompt_.ask("new dashboard", [this, title] { new_spec(title); });
+                // the open blueprint has unsaved changes.
+                if (caliper_host::BlueprintPage::built())
+                    ctx.new_blueprint = [this](const std::string& title) {
+                        save_prompt_.ask("new dashboard", [this, title] { new_blueprint(title); });
                     };
 #if CALIPER_WITH_BUILDER
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };
@@ -448,22 +448,22 @@ public:
                 landing_.draw(ctx);
             } else if (page_ == AppPage::Live) {
                 draw_live_page();
-            } else if (page_ == AppPage::Spec) {
-                // The open spec in the work area the strips leave; Home and
+            } else if (page_ == AppPage::Blueprint) {
+                // The open blueprint in the work area the strips leave; Home and
                 // esc go back to the landing after the frame is rendered.
                 // Escape gives a focused panel's focus up first and goes
-                // Home only when no panel has it (spec_key_action).
+                // Home only when no panel has it (blueprint_key_action).
                 bool go_back = false;
                 // Dev hook: CALIPER_HOME_AFTER=<sec>, as on the other pages:
-                // Home once, N sec after the spec page opened.
+                // Home once, N sec after the blueprint page opened.
                 if (const char* ha = std::getenv("CALIPER_HOME_AFTER")) {
                     static double page_t0 = -1.0;
-                    static bool fired = false;   // once: a spec page opened later stays
+                    static bool fired = false;   // once: a blueprint page opened later stays
                     if (page_t0 < 0) page_t0 = glfwGetTime();
                     if (!fired && glfwGetTime() - page_t0 >= std::atof(ha)) go_back = fired = true;
                 }
-                if (spec_page_.draw(session_, renderer_->name(), &jobs_tray_, esc_home_pressed()).home || go_back)
-                    pending_spec_home_ = true;
+                if (blueprint_page_.draw(session_, renderer_->name(), &jobs_tray_, esc_home_pressed()).home || go_back)
+                    pending_blueprint_home_ = true;
             } else if (page_ == AppPage::Instrument) {
                 bool go_back = esc_home_pressed();
 
@@ -525,7 +525,7 @@ public:
             if (agent_settings_.is_open()) {
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 agent_settings_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
-                                     caliper_host::house_spec_look());
+                                     caliper_host::house_blueprint_look());
             }
             // The managed runs (design/hosted-runs.md), over whatever page is
             // shown; ⌘⇧R opens them anywhere. A start or a fork shows the
@@ -535,7 +535,7 @@ public:
             if (runs_panel_.is_open()) {
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 runs_panel_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
-                                 caliper_host::house_spec_look());
+                                 caliper_host::house_blueprint_look());
             }
 #endif
 
@@ -557,7 +557,7 @@ public:
                 *renderer_,
                 [this](uint64_t t, uint32_t w, uint32_t h, std::vector<uint8_t> rgba) {
                     if (t == caliper_host::AppSession::kCaptureTicket) session_.capture_ready(w, h, std::move(rgba));
-                    else if (t == caliper_host::SpecUiDriver::kShotTicket) { if (spec_ui_) spec_ui_->write_shot(w, h, rgba); }
+                    else if (t == caliper_host::BlueprintUiDriver::kShotTicket) { if (blueprint_ui_) blueprint_ui_->write_shot(w, h, rgba); }
                     else api_.reply_capture(t, w, h, std::move(rgba));
                 },
                 [this](uint64_t t, int status, const std::string& why) { capture_error(t, status, why); });
@@ -574,10 +574,10 @@ public:
                 pending_detach_ = false;
                 detach_live();
             }
-            // The spec page's textures go after the frame that drew them too.
-            if (pending_spec_home_) {
-                pending_spec_home_ = false;
-                leave_spec_page();
+            // The blueprint page's textures go after the frame that drew them too.
+            if (pending_blueprint_home_) {
+                pending_blueprint_home_ = false;
+                leave_blueprint_page();
             }
 
             // Deferred instrument teardown — runs ONLY after this frame's draw
@@ -600,7 +600,7 @@ public:
     // renderer's wait for the window's drawable and drawable 0 a frame that got none. moves,
     // buttons, wheel and other count the input events that ImGui handled in this frame, and popup
     // is 1 while a popup is open, which takes the press that would start a drag elsewhere. The
-    // panel columns describe the spec page's scene panel that holds a drag, else the one under
+    // panel columns describe the blueprint page's scene panel that holds a drag, else the one under
     // the pointer: whether it holds a drag, whether a pick waits for its readback, its scene
     // view's frame count, whether it redrew since the last line, its programs' frame count, the
     // newest step of the resources they drew, whether its last frame drew the camera it has now,
@@ -626,7 +626,7 @@ public:
         const char* page = page_ == AppPage::Landing    ? "landing"
                            : page_ == AppPage::Instrument ? "instrument"
                            : page_ == AppPage::Live       ? "live"
-                                                          : "spec";
+                                                          : "blueprint";
         char head[512];
         std::snprintf(head, sizeof head,
                       "%llu\t%.3f\t%.3f\t%.3f\t%.3f\t%s\t%.3f\t%.3f\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%.1f\t%.1f\t%u\t%d",
@@ -639,10 +639,10 @@ public:
                       ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) ? 1 : 0);
         last_frame_top_ = frame_times_.top;
         std::string line = head;
-        caliper_host::SpecPage::ScenePanelProbe p;
+        caliper_host::BlueprintPage::ScenePanelProbe p;
         const std::string panel =
-            page_ == AppPage::Spec ? spec_page_.scene_panel_at(io.MousePos.x, io.MousePos.y) : std::string();
-        if (!panel.empty() && spec_page_.scene_probe(panel, &p)) {
+            page_ == AppPage::Blueprint ? blueprint_page_.scene_panel_at(io.MousePos.x, io.MousePos.y) : std::string();
+        if (!panel.empty() && blueprint_page_.scene_probe(panel, &p)) {
             const std::string now = p.camera.substr(0, p.camera.find(" target_px"));
             const bool redrew = panel == log_panel_ && p.scene_frames != log_scene_frames_;
             line += "\t" + panel + "\t" + (p.down ? "1" : "0") + "\t" + (p.pick_pending ? "1" : "0") + "\t" +
@@ -705,22 +705,22 @@ public:
             std::cerr << "[session] " << refused << std::endl;
             landing_.log("command script refused", "CALIPER_COMMAND_SCRIPT", "needs --hidden");
         }
-        spec_page_.set_hidden(hidden_);
+        blueprint_page_.set_hidden(hidden_);
         // The attached script's run (design/instruments.md, Run Control in
         // App): run.state and the run commands act through the attachment,
-        // and the spec page's scene panels draw its live scenes.
+        // and the blueprint page's scene panels draw its live scenes.
         session_.set_run_link(&run_link_);
 #if CALIPER_WITH_BUILDER
         // The hosts of GPU programs: the programs run in the attached script,
-        // and the spec runtime's scene panels draw the pieces.
+        // and the blueprint runtime's scene panels draw the pieces.
         session_.set_program_host(&program_host_);
         // The library's and the workspace's pieces that the programs pin. The
         // host checks the hash against the pin itself, thus the lookup takes
         // the pinned version as its source holds it.
-        program_host_.set_pieces([this](const caliper_builder::spec::PieceRef& ref)
-                                     -> std::optional<caliper_builder::spec::Piece> {
+        program_host_.set_pieces([this](const caliper_builder::blueprint::PieceRef& ref)
+                                     -> std::optional<caliper_builder::blueprint::Piece> {
             const caliper_builder::FoundPiece f =
-                caliper_builder::find_piece(caliper_builder::PieceLibrary::builtin(), session_.workspace(), caliper_builder::spec::Spec{},
+                caliper_builder::find_piece(caliper_builder::PieceLibrary::builtin(), session_.workspace(), caliper_builder::blueprint::Blueprint{},
                                             ref.from, ref.name, ref.version);
             if (f.error) return std::nullopt;
             return f.piece;
@@ -741,21 +741,21 @@ public:
             session_.set_model_runner(runner_.get());
         }
 #endif
-        spec_page_.set_live_core([this] { return live_.core(); });
+        blueprint_page_.set_live_core([this] { return live_.core(); });
         // panel.render draws on an offscreen canvas that shares this
         // window's font atlas, made on the first call between two frames.
-        session_.set_panel_renderer(caliper_host::SpecPage::make_panel_renderer([this] { return session_.session(); }));
+        session_.set_panel_renderer(caliper_host::BlueprintPage::make_panel_renderer([this] { return session_.session(); }));
         // The approval cards: a strip above the jobs tray on every page, and
-        // a mark on the spec page's panel that a waiting edit changes. A
+        // a mark on the blueprint page's panel that a waiting edit changes. A
         // test decides through CALIPER_TEST_APPROVALS, read only when hidden.
         caliper_host::ApprovalTray::Hooks ah;
         ah.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
         if (const char* d = std::getenv("CALIPER_TEST_APPROVALS"); d && hidden_) ah.decisions = d;
         approvals_.start(std::move(ah));
         jobs_tray_.set_next_strip([this] { approvals_.draw_strip(); });
-        spec_page_.set_panel_overlay([this](const std::string& id, const std::string& title, float x, float y, float w,
+        blueprint_page_.set_panel_overlay([this](const std::string& id, const std::string& title, float x, float y, float w,
                                             float h, float strip) { approvals_.mark_panel(id, title, x, y, w, h, strip); });
-        // The side chat (host/builder/chat_pane.h) on the spec page and the
+        // The side chat (host/builder/chat_pane.h) on the blueprint page and the
         // live page. Its agent's caliper-mcp needs Caliper API: when the app
         // runs without --api, the chat starts it at its first message, on a
         // free loopback port with a new token and the API file.
@@ -795,23 +795,23 @@ public:
         // Every page's status bar shows the API's address while it runs.
         set_host_status_note([this] {
             std::string note = api_.running() ? "api " + api_address() : std::string();
-            if (page_ == AppPage::Instrument && !agent_spec_note_.empty())
-                note += (note.empty() ? "" : "  \xc2\xb7  ") + ("dashboard " + agent_spec_note_ + " open");
+            if (page_ == AppPage::Instrument && !agent_blueprint_note_.empty())
+                note += (note.empty() ? "" : "  \xc2\xb7  ") + ("dashboard " + agent_blueprint_note_ + " open");
             return note;
         });
-        spec_page_.set_chat(&chat_);
-        // ⌘O Open in browser on the spec page, and the names of a live view's
+        blueprint_page_.set_chat(&chat_);
+        // ⌘O Open in browser on the blueprint page, and the names of a live view's
         // dims for the builder's Properties.
-        spec_page_.set_open_in_browser([this](const std::string& instrument) { return open_in_browser(instrument); });
-        spec_page_.set_dim_names([this](const std::string& id) { return providers_.dim_names(id); });
+        blueprint_page_.set_open_in_browser([this](const std::string& instrument) { return open_in_browser(instrument); });
+        blueprint_page_.set_dim_names([this](const std::string& id) { return providers_.dim_names(id); });
         // ⌘K's sidecar gets an API file of its own, with an agent token.
-        caliper_host::SpecPage::ApiFiles af;
+        caliper_host::BlueprintPage::ApiFiles af;
         af.issue = [this]() -> std::string {
             std::string why;
             return api_.running() ? api_.issue_agent_file(&why, "widget") : std::string();
         };
         af.revoke = [this](const std::string& file) { api_.revoke_agent_file(file); };
-        spec_page_.set_api_files(std::move(af));
+        blueprint_page_.set_api_files(std::move(af));
 #if CALIPER_WITH_BUILDER
         // The widget agent's settings (host/builder/agent_settings.h): a popup
         // from ⌘K's Setup and the landing's ⌘, Agent, kept in widget-agent.json
@@ -827,7 +827,7 @@ public:
             ao.live_attached = [this] { return live_.attached(); };
             ao.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
             agent_settings_.start(std::move(ao));
-            spec_page_.set_agent_settings(&agent_settings_);
+            blueprint_page_.set_agent_settings(&agent_settings_);
             // Its Permissions section: the modes of the side chat's agent and
             // of mcp clients, and the saved rules, through the session as the
             // person's own UI (design/command-layer.md, Agent permissions).
@@ -908,8 +908,8 @@ public:
         return api_.running();
     }
 
-    // ⌘O Open in browser on the spec page: the saved dashboard `instrument`
-    // (its workspace id) in the person's default browser, at the spec page of
+    // ⌘O Open in browser on the blueprint page: the saved dashboard `instrument`
+    // (its workspace id) in the person's default browser, at the blueprint page of
     // Caliper API with the viewer token. Without --api the API starts for
     // it as for the side chat, and stays until the app quits, since a page
     // open in a browser keeps reading. A hidden app opens no browser: it
@@ -1011,9 +1011,9 @@ public:
         caliper_host::services_shutdown();
         caliper_host::mouse_latency_stop();
         renderer_->shutdown();
-        // The spec page's textures were the renderer's to destroy; their
+        // The blueprint page's textures were the renderer's to destroy; their
         // records go while the UI context still exists.
-        spec_page_.shutdown();
+        blueprint_page_.shutdown();
         caliper_host::core_destroy_ui_context();
         if (window_) glfwDestroyWindow(window_);
         glfwTerminate();
@@ -1033,7 +1033,7 @@ private:
         caliper_host::host_job_system().cancel_all_and_join();
         loader_.teardown(idx);
         active_instrument_ = -1;
-        agent_spec_note_.clear();
+        agent_blueprint_note_.clear();
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, "Caliper");
         landing_.log("home", left);
@@ -1060,7 +1060,7 @@ private:
 
     // ⌘D Detach on the live page, after the frame that drew its views: the
     // only way the person ends an attachment, apart from attaching another
-    // session. The live page goes Home; the spec's live sources go offline.
+    // session. The live page goes Home; the blueprint's live sources go offline.
     void detach_live() {
         live_.detach();
         note_live_events();   // "detached"
@@ -1070,64 +1070,64 @@ private:
         }
     }
 
-    // The spec page, for an instrument.open that succeeded: an instrument's
+    // The blueprint page, for an instrument.open that succeeded: an instrument's
     // page goes first, as Home takes it, between two frames. An attached live
-    // session stays attached on every page, so that the spec's live sources
-    // keep their data. Opening another spec-based instrument while the page
+    // session stays attached on every page, so that the blueprint's live sources
+    // keep their data. Opening another blueprint-based instrument while the page
     // shows only changes what it shows.
-    void open_spec_page() {
+    void open_blueprint_page() {
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
-        spec_page_.enter(session_);   // reads the open spec
-        if (page_ != AppPage::Spec) landing_.log("open", spec_page_.title(), "spec");
-        page_ = AppPage::Spec;
-        glfwSetWindowTitle(window_, ("Caliper - " + spec_page_.title()).c_str());
-        // The workspace's spec-based instrument that the page shows is ACTIVE,
+        blueprint_page_.enter(session_);   // reads the open blueprint
+        if (page_ != AppPage::Blueprint) landing_.log("open", blueprint_page_.title(), "blueprint");
+        page_ = AppPage::Blueprint;
+        glfwSetWindowTitle(window_, ("Caliper - " + blueprint_page_.title()).c_str());
+        // The workspace's blueprint-based instrument that the page shows is ACTIVE,
         // also when it already was (an agent's open of the dashboard on screen).
-        mark_spec_entry(workspace_spec_entry(spec_page_.instrument_id()));
-        agent_spec_note_.clear();
+        mark_blueprint_entry(workspace_blueprint_entry(blueprint_page_.instrument_id()));
+        agent_blueprint_note_.clear();
     }
 
-    // Home from the spec page, after the frame that drew it. An attached
+    // Home from the blueprint page, after the frame that drew it. An attached
     // live session stays attached.
-    void leave_spec_page() {
-        const std::string left = spec_page_.title();
-        spec_page_.leave();
-        mark_spec_entry(-1);
+    void leave_blueprint_page() {
+        const std::string left = blueprint_page_.title();
+        blueprint_page_.leave();
+        mark_blueprint_entry(-1);
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, "Caliper");
         landing_.log("home", left);
     }
 
-    // The spec-based instrument the spec page shows is ACTIVE while it shows
+    // The blueprint-based instrument the blueprint page shows is ACTIVE while it shows
     // it, and READY again after: `idx`, or none for -1. Home returns to its
     // row.
-    void mark_spec_entry(int idx) {
+    void mark_blueprint_entry(int idx) {
         for (int i = 0; i < loader_.count(); i++) {
             caliper_host::InstrumentEntry& e = loader_.at(i);
-            if (e.manifest.kind == caliper_host::InstrumentKind::Spec &&
+            if (e.manifest.kind == caliper_host::InstrumentKind::Blueprint &&
                 e.status == caliper_host::InstrumentStatus::Active)
                 e.status = caliper_host::InstrumentStatus::Ready;
         }
-        spec_entry_.clear();
+        blueprint_entry_.clear();
         if (idx < 0 || idx >= loader_.count()) return;
         caliper_host::InstrumentEntry& e = loader_.at(idx);
         e.status = caliper_host::InstrumentStatus::Active;
         e.status_text.clear();
-        spec_entry_ = e.manifest.id;
+        blueprint_entry_ = e.manifest.id;
         landing_.select(idx);
     }
 
     // A launch from the landing screen (a row, Enter, ⏎ Launch, the command
-    // line): a dashboard of the workspace replaces the open spec, so it asks
-    // "Save changes to <name>?" first when the open spec has unsaved changes,
-    // and the open spec's own dashboard shows its page, unsaved changes and
+    // line): a dashboard of the workspace replaces the open blueprint, so it asks
+    // "Save changes to <name>?" first when the open blueprint has unsaved changes,
+    // and the open blueprint's own dashboard shows its page, unsaved changes and
     // all, instead of reading its file again. Other instruments launch at
     // once. app.launch and the API's launch never come here: an agent's
     // request is not the person's.
     void launch_from_landing(int idx) {
         if (idx < 0 || idx >= loader_.count()) return;
         const caliper_host::InstrumentEntry& a = loader_.at(idx);
-        const std::string ws_id = a.manifest.kind == caliper_host::InstrumentKind::Spec ? workspace_instrument_id(a) : "";
+        const std::string ws_id = a.manifest.kind == caliper_host::InstrumentKind::Blueprint ? workspace_instrument_id(a) : "";
         if (ws_id.empty()) {
             launch_instrument(idx);
             return;
@@ -1138,14 +1138,14 @@ private:
                 const int i = loader_.find(id);
                 if (i >= 0) launch_instrument(i);
             },
-            ws_id, [this] { open_spec_page(); });
+            ws_id, [this] { open_blueprint_page(); });
     }
 
     // The window's close request (its close button, ⌘Q, the input driver's
     // `close`), which GLFW makes after it has set the close flag: with unsaved
-    // changes in the open spec it asks first, and the window closes after
+    // changes in the open blueprint it asks first, and the window closes after
     // Save or Don't Save. While the session's worker runs a command the open
-    // spec cannot be read, so the close waits for the command, saying so with
+    // blueprint cannot be read, so the close waits for the command, saying so with
     // Cancel, and then asks if there is anything to save (save_prompt.h,
     // hold_close). A hidden app's SIGTERM, CALIPER_EXIT_AFTER and the
     // driver's `quit` set the flag without a request and never ask.
@@ -1158,7 +1158,7 @@ private:
             glfwSetWindowShouldClose(window_, GLFW_FALSE);
     }
 
-    // The workspace id of a spec-based instrument found in the workspace's
+    // The workspace id of a blueprint-based instrument found in the workspace's
     // instruments/ folder (its folder's name, which instrument.open takes), or
     // "" for one found elsewhere.
     std::string workspace_instrument_id(const caliper_host::InstrumentEntry& a) const {
@@ -1170,21 +1170,21 @@ private:
         return folder.filename().string();
     }
 
-    // A launch of a spec-based instrument (a row, Enter, CALIPER_AUTOLAUNCH,
-    // app.launch, POST /v0/instruments/{id}/launch): its spec is checked, then
+    // A launch of a blueprint-based instrument (a row, Enter, CALIPER_AUTOLAUNCH,
+    // app.launch, POST /v0/instruments/{id}/launch): its blueprint is checked, then
     // one in the workspace opens through the session's instrument.open, from
     // the origin of who asked (`origin`: "ui" for the person's own launch,
     // else the app.launch's or the API token's, so that an agent's replacement
     // of unsaved changes waits on an approval card), as soon as the session is
     // open, and the page follows that command as for any origin; one found
-    // elsewhere is drawn from its file without becoming the open spec. False,
-    // with the reason in Activity, when its spec does not validate or its file
+    // elsewhere is drawn from its file without becoming the open blueprint. False,
+    // with the reason in Activity, when its blueprint does not validate or its file
     // does not read.
-    bool launch_spec_instrument(int idx, std::string* why, const std::string& origin = "ui") {
+    bool launch_blueprint_instrument(int idx, std::string* why, const std::string& origin = "ui") {
         const std::string name = loader_.at(idx).manifest.name;
         landing_.log("launch", name);
         landing_.select(idx);
-        if (!loader_.check_spec(idx)) {
+        if (!loader_.check_blueprint(idx)) {
             *why = loader_.at(idx).status_text;
             landing_.log("launch failed", name, *why);
             return false;
@@ -1192,36 +1192,36 @@ private:
         session_.ensure_open();
         const std::string ws_id = workspace_instrument_id(loader_.at(idx));
         if (!ws_id.empty()) {
-            pending_spec_open_ = ws_id;
-            pending_spec_origin_ = origin;
+            pending_blueprint_open_ = ws_id;
+            pending_blueprint_origin_ = origin;
             return true;
         }
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
-        if (!spec_page_.enter_file(session_, loader_.at(idx).spec_path, why)) {
+        if (!blueprint_page_.enter_file(session_, loader_.at(idx).blueprint_path, why)) {
             landing_.log("launch failed", name, *why);
             return false;
         }
-        landing_.log("open", spec_page_.title(), "spec");
-        page_ = AppPage::Spec;
-        glfwSetWindowTitle(window_, ("Caliper - " + spec_page_.title()).c_str());
-        mark_spec_entry(idx);
+        landing_.log("open", blueprint_page_.title(), "blueprint");
+        page_ = AppPage::Blueprint;
+        glfwSetWindowTitle(window_, ("Caliper - " + blueprint_page_.title()).c_str());
+        mark_blueprint_entry(idx);
         return true;
     }
 
     // Once per frame, after the session's: a pending launch of a workspace
-    // spec-based instrument goes out as instrument.open, its refusal goes to
+    // blueprint-based instrument goes out as instrument.open, its refusal goes to
     // Activity, every instrument.open that succeeded, from any origin, shows
-    // the spec page, and every instrument.save lists the workspace's
+    // the blueprint page, and every instrument.save lists the workspace's
     // instruments again, while no library instrument runs (the loader moves
     // its entries).
-    void note_spec_instruments() {
-        if (!pending_spec_open_.empty()) {
+    void note_blueprint_instruments() {
+        if (!pending_blueprint_open_.empty()) {
             if (session_.session()) {
-                spec_page_.request_open(session_, pending_spec_open_, pending_spec_origin_);
-                pending_spec_open_.clear();
+                blueprint_page_.request_open(session_, pending_blueprint_open_, pending_blueprint_origin_);
+                pending_blueprint_open_.clear();
             } else if (!session_.open_error().empty()) {
-                landing_.log("launch failed", pending_spec_open_, session_.open_error());
-                pending_spec_open_.clear();
+                landing_.log("launch failed", pending_blueprint_open_, session_.open_error());
+                pending_blueprint_open_.clear();
             } else {
                 // A launch before the session started (CALIPER_AUTOLAUNCH)
                 // opens the default workspace here.
@@ -1230,79 +1230,79 @@ private:
         }
         std::string error;
         bool was_new = false;
-        while (spec_page_.request_answered(&error, &was_new)) {
+        while (blueprint_page_.request_answered(&error, &was_new)) {
             if (error.empty()) continue;
-            landing_.log(was_new ? "new failed" : "launch failed", was_new ? "spec.new" : "instrument.open", error);
+            landing_.log(was_new ? "new failed" : "launch failed", was_new ? "blueprint.new" : "instrument.open", error);
             if (was_new) {
                 new_pending_ = false;
                 drop_new_error_ = error;   // a drop that asked for it says why it goes
             }
         }
-        if (spec_page_.take_open(session_)) {
+        if (blueprint_page_.take_open(session_)) {
             // An agent never ends the person's running instrument: on a
-            // library instrument's page its spec opens in the session, and the
+            // library instrument's page its blueprint opens in the session, and the
             // page stays.
-            if (page_ == AppPage::Instrument && spec_page_.opened_by_agent()) note_agent_spec();
-            else open_spec_page();
+            if (page_ == AppPage::Instrument && blueprint_page_.opened_by_agent()) note_agent_blueprint();
+            else open_blueprint_page();
         }
-        // A new spec (F3 New dashboard, or a drop with none open): the page in build mode.
-        if (spec_page_.take_new()) {
-            open_spec_page();
-            spec_page_.set_build_mode(true);
+        // A new blueprint (F3 New dashboard, or a drop with none open): the page in build mode.
+        if (blueprint_page_.take_new()) {
+            open_blueprint_page();
+            blueprint_page_.set_build_mode(true);
             new_pending_ = false;
-            drop_new_asked_ = false;   // the drop's new spec is made: it goes into it, wherever the person is now
+            drop_new_asked_ = false;   // the drop's new blueprint is made: it goes into it, wherever the person is now
         }
         if (session_.instruments_saved() != instruments_saved_ && page_ != AppPage::Instrument) {
             instruments_saved_ = session_.instruments_saved();
             const int sel = landing_.selected_index();
             const std::string selected = sel >= 0 && sel < loader_.count() ? loader_.at(sel).manifest.id : "";
-            const std::string shown = spec_entry_;
+            const std::string shown = blueprint_entry_;
             const int listed = loader_.rescan_workspace();
             if (listed >= 0) {
                 if (!selected.empty()) landing_.select(loader_.find(selected));
-                // The spec the page shows is ACTIVE and the landing's
+                // The blueprint the page shows is ACTIVE and the landing's
                 // selection, so that Home returns to its row: also once it
                 // is saved for the first time, which lists it only now.
-                if (page_ == AppPage::Spec) {
-                    const int now = workspace_spec_entry(spec_page_.instrument_id());
-                    if (now >= 0) mark_spec_entry(now);
-                    else if (!shown.empty()) mark_spec_entry(loader_.find(shown));
+                if (page_ == AppPage::Blueprint) {
+                    const int now = workspace_blueprint_entry(blueprint_page_.instrument_id());
+                    if (now >= 0) mark_blueprint_entry(now);
+                    else if (!shown.empty()) mark_blueprint_entry(loader_.find(shown));
                 }
             }
         }
     }
 
-    // The session's open spec's title, read again only when the journal
+    // The session's open blueprint's title, read again only when the journal
     // moved and no long command holds the session; "" when none is open.
-    const std::string& open_spec_title() {
+    const std::string& open_blueprint_title() {
         const uint64_t j = session_.journaled();
-        if (j != open_spec_read_ && !session_.worker_busy()) {
-            open_spec_title_ = caliper_host::SpecPage::open_title(session_);
-            open_spec_read_ = j;
+        if (j != open_blueprint_read_ && !session_.worker_busy()) {
+            open_blueprint_title_ = caliper_host::BlueprintPage::open_title(session_);
+            open_blueprint_read_ = j;
         }
-        return open_spec_title_;
+        return open_blueprint_title_;
     }
 
-    // An agent's spec.new, spec.open or instrument.open while the person is on
+    // An agent's blueprint.new, blueprint.open or instrument.open while the person is on
     // a library instrument's page: the page stays, Activity and standard error
     // say that a dashboard was opened and how to get to it, and the page's
     // status bar names it until the person leaves the page. The person's own
-    // opens show the spec page as before.
-    void note_agent_spec() {
-        const std::string title = caliper_host::SpecPage::open_title(session_);
-        agent_spec_note_ = title.empty() ? std::string("a dashboard") : title;
-        landing_.log("agent opened", agent_spec_note_, "esc Home, then F6 Dashboard");
-        std::cerr << "[spec] an agent opened " << agent_spec_note_
+    // opens show the blueprint page as before.
+    void note_agent_blueprint() {
+        const std::string title = caliper_host::BlueprintPage::open_title(session_);
+        agent_blueprint_note_ = title.empty() ? std::string("a dashboard") : title;
+        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Dashboard");
+        std::cerr << "[blueprint] an agent opened " << agent_blueprint_note_
                   << "; the instrument's page stays (esc Home, then F6 Dashboard)" << std::endl;
     }
 
-    // The entry of the workspace's spec-based instrument `id` (its folder's
+    // The entry of the workspace's blueprint-based instrument `id` (its folder's
     // name), or -1.
-    int workspace_spec_entry(const std::string& id) const {
+    int workspace_blueprint_entry(const std::string& id) const {
         if (id.empty()) return -1;
         for (int i = 0; i < loader_.count(); i++) {
             const caliper_host::InstrumentEntry& e = loader_.at(i);
-            if (e.manifest.kind == caliper_host::InstrumentKind::Spec &&
+            if (e.manifest.kind == caliper_host::InstrumentKind::Blueprint &&
                 (e.status == caliper_host::InstrumentStatus::Ready ||
                  e.status == caliper_host::InstrumentStatus::Active) &&
                 workspace_instrument_id(e) == id)
@@ -1311,22 +1311,22 @@ private:
         return -1;
     }
 
-    // F3 New dashboard on the landing, or a drop with no open spec: spec.new
+    // F3 New dashboard on the landing, or a drop with no open blueprint: blueprint.new
     // from the ui origin once the session is open, with an id derived from
-    // the title; note_spec_instruments() shows the page in build mode when it
+    // the title; note_blueprint_instruments() shows the page in build mode when it
     // succeeds.
-    void new_spec(const std::string& title) {
+    void new_blueprint(const std::string& title) {
         session_.ensure_open();
         pending_new_title_ = title.empty() ? std::string("Untitled") : title;
         new_requested_ = true;
-        landing_.log("new", pending_new_title_, "spec");
+        landing_.log("new", pending_new_title_, "blueprint");
     }
 
     // Files dropped on the window (GLFW's drop callback, or the hidden input
     // driver's drop step, which calls this the same way).
     void on_drop(std::vector<std::string> paths) {
         if (paths.empty()) return;
-        if (!caliper_host::SpecPage::built()) {
+        if (!caliper_host::BlueprintPage::built()) {
             landing_.log("drop", std::to_string(paths.size()) + (paths.size() == 1 ? " file" : " files"),
                          "the builder is not in this build");
             return;
@@ -1334,17 +1334,17 @@ private:
         pending_drops_.push_back(std::move(paths));
     }
 
-    // Once per frame: a new spec that waits for the session, then the files
-    // dropped. On the spec page they go to its builder (build mode on); on
-    // the landing the open spec's page opens first, or a new spec when none
-    // is open; on the live page a new spec, beside the attached session's
-    // live sources in the builder's Sources, unless the open spec has
+    // Once per frame: a new blueprint that waits for the session, then the files
+    // dropped. On the blueprint page they go to its builder (build mode on); on
+    // the landing the open blueprint's page opens first, or a new blueprint when none
+    // is open; on the live page a new blueprint, beside the attached session's
+    // live sources in the builder's Sources, unless the open blueprint has
     // unsaved changes, which takes the files as on the landing; the instrument
     // page keeps its windows and says so in Activity.
     void note_drops() {
         if (new_requested_ && !new_pending_) {
             if (session_.session() && !session_.worker_busy()) {
-                if (spec_page_.request_new(session_, pending_new_title_)) new_pending_ = true;
+                if (blueprint_page_.request_new(session_, pending_new_title_)) new_pending_ = true;
                 new_requested_ = false;
             } else if (!session_.open_error().empty()) {
                 landing_.log("new failed", pending_new_title_, session_.open_error());
@@ -1355,10 +1355,10 @@ private:
         const std::vector<std::string>& paths = pending_drops_.front();
         const std::string what = paths.size() == 1 ? std::filesystem::path(paths[0]).filename().string()
                                                     : std::to_string(paths.size()) + " files";
-        if (page_ == AppPage::Spec) {
-            if (!session_.session() || session_.worker_busy() || spec_page_.importing()) return;   // wait
+        if (page_ == AppPage::Blueprint) {
+            if (!session_.session() || session_.worker_busy() || blueprint_page_.importing()) return;   // wait
             std::string why;
-            if (spec_page_.drop_files(session_, paths, &why)) landing_.log("drop", what, "import");
+            if (blueprint_page_.drop_files(session_, paths, &why)) landing_.log("drop", what, "import");
             else landing_.log("drop refused", what, why);
             pending_drops_.erase(pending_drops_.begin());
             drop_new_asked_ = false;
@@ -1372,28 +1372,28 @@ private:
                 return;
             }
             if (!session_.session() || session_.worker_busy() || new_requested_ || new_pending_) return;   // wait
-            // One new spec per drop: when its spec.new failed (said in
+            // One new blueprint per drop: when its blueprint.new failed (said in
             // Activity), the drop goes instead of asking again every frame.
             if (drop_new_asked_) {
                 landing_.log("drop refused", what,
-                             drop_new_error_.empty() ? std::string("no new spec was made") : drop_new_error_);
+                             drop_new_error_.empty() ? std::string("no new blueprint was made") : drop_new_error_);
                 pending_drops_.clear();
                 drop_new_asked_ = false;
                 drop_new_error_.clear();
                 return;
             }
-            const bool into_open = page_ == AppPage::Landing ? caliper_host::SpecPage::has_open_spec(session_)
-                                                             : caliper_host::SpecPage::has_unsaved_spec(session_);
+            const bool into_open = page_ == AppPage::Landing ? caliper_host::BlueprintPage::has_open_blueprint(session_)
+                                                             : caliper_host::BlueprintPage::has_unsaved_blueprint(session_);
             if (into_open) {
-                open_spec_page();
-                spec_page_.set_build_mode(true);
+                open_blueprint_page();
+                blueprint_page_.set_build_mode(true);
             } else {
-                new_spec("");
+                new_blueprint("");
                 drop_new_asked_ = true;
             }
             return;
         }
-        landing_.log("drop refused", what, "open a spec to import files");
+        landing_.log("drop refused", what, "open a blueprint to import files");
         pending_drops_.clear();
         drop_new_asked_ = false;
         drop_new_error_.clear();
@@ -1438,9 +1438,9 @@ private:
             const auto& a = loader_.at(i);
             return {200, caliper_host::launched_json(a.manifest.id, a.manifest.version, true), ""};
         }
-        if (loader_.at(i).manifest.kind == caliper_host::InstrumentKind::Spec) {
+        if (loader_.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint) {
             const auto& a = loader_.at(i);
-            if (page_ == AppPage::Spec && a.status == caliper_host::InstrumentStatus::Active)
+            if (page_ == AppPage::Blueprint && a.status == caliper_host::InstrumentStatus::Active)
                 return {200, caliper_host::launched_json(a.manifest.id, a.manifest.version, true), ""};
             if (a.status != caliper_host::InstrumentStatus::Ready)
                 return {409,
@@ -1452,28 +1452,28 @@ private:
             // changes from an origin under review waits for the person's
             // approval, and the answer says so rather than "launched"; it
             // reads the state now, so it claims no more than that.
-            const caliper_host::SpecPage::OpenReview review =
-                workspace_instrument_id(a).empty() ? caliper_host::SpecPage::OpenReview::opens
-                                                   : caliper_host::SpecPage::open_review(session_, origin);
+            const caliper_host::BlueprintPage::OpenReview review =
+                workspace_instrument_id(a).empty() ? caliper_host::BlueprintPage::OpenReview::opens
+                                                   : caliper_host::BlueprintPage::open_review(session_, origin);
             std::string why;
-            if (!launch_spec_instrument(i, &why, origin))
+            if (!launch_blueprint_instrument(i, &why, origin))
                 return {409, id + " failed to launch: " + why, "app.launch_failed"};
             const auto& b = loader_.at(loader_.find(id));
-            if (review == caliper_host::SpecPage::OpenReview::waits)
+            if (review == caliper_host::BlueprintPage::OpenReview::waits)
                 return {200,
                         caliper_host::launch_pending_json(
                             b.manifest.id, b.manifest.version, "PENDING_APPROVAL",
-                            "Accepted, not open yet: opening it would replace the open spec's unsaved changes, so it "
-                            "waits for the person's approval in the app. spec.get names the open spec once it has "
-                            "opened; if the person denies it, the open spec stays as it is."),
+                            "Accepted, not open yet: opening it would replace the open blueprint's unsaved changes, so it "
+                            "waits for the person's approval in the app. blueprint.get names the open blueprint once it has "
+                            "opened; if the person denies it, the open blueprint stays as it is."),
                         ""};
-            if (review == caliper_host::SpecPage::OpenReview::unknown)
+            if (review == caliper_host::BlueprintPage::OpenReview::unknown)
                 return {200,
                         caliper_host::launch_pending_json(
                             b.manifest.id, b.manifest.version, "PENDING",
                             "Accepted, not open yet: the app is running a long command, so the open waits for it, and "
-                            "then for the person's approval if the open spec has unsaved changes by then. spec.get "
-                            "names the open spec once it has opened."),
+                            "then for the person's approval if the open blueprint has unsaved changes by then. blueprint.get "
+                            "names the open blueprint once it has opened."),
                         ""};
             return {200, caliper_host::launched_json(b.manifest.id, b.manifest.version, false), ""};
         }
@@ -1486,7 +1486,7 @@ private:
         }
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         else if (page_ == AppPage::Live) leave_live_page();
-        else if (page_ == AppPage::Spec) leave_spec_page();
+        else if (page_ == AppPage::Blueprint) leave_blueprint_page();
         launch_instrument(i);
         const auto& a = loader_.at(i);
         if (page_ == AppPage::Instrument && active_instrument_ == i)
@@ -1498,15 +1498,15 @@ private:
     // session's capture.frame the reason.
     void capture_error(uint64_t t, int status, const std::string& why) {
         if (t == caliper_host::AppSession::kCaptureTicket) session_.capture_failed(why);
-        else if (t == caliper_host::SpecUiDriver::kShotTicket) { if (spec_ui_) spec_ui_->shot_failed(why); }
+        else if (t == caliper_host::BlueprintUiDriver::kShotTicket) { if (blueprint_ui_) blueprint_ui_->shot_failed(why); }
         else api_.reply_error(t, status, why);
     }
 
     void launch_instrument(int idx) {
         if (idx < 0 || idx >= loader_.count()) return;
-        if (loader_.at(idx).manifest.kind == caliper_host::InstrumentKind::Spec) {
+        if (loader_.at(idx).manifest.kind == caliper_host::InstrumentKind::Blueprint) {
             std::string why;
-            launch_spec_instrument(idx, &why);
+            launch_blueprint_instrument(idx, &why);
             return;
         }
         const std::string name = loader_.at(idx).manifest.name;
@@ -1671,13 +1671,13 @@ private:
         }
         const std::string next = runner_->frame(live_.attached(), live_.attached() ? live_url_ : std::string());
         if (next.empty()) return;
-        // The spec page stays: its panels draw the runs. From another page the
+        // The blueprint page stays: its panels draw the runs. From another page the
         // app shows the run's live page, as --url does.
-        const bool on_spec = page_ == AppPage::Spec;
+        const bool on_blueprint = page_ == AppPage::Blueprint;
         attach_stream(next);
-        if (on_spec && page_ == AppPage::Live) {
-            page_ = AppPage::Spec;
-            glfwSetWindowTitle(window_, ("Caliper - " + spec_page_.title()).c_str());
+        if (on_blueprint && page_ == AppPage::Live) {
+            page_ = AppPage::Blueprint;
+            glfwSetWindowTitle(window_, ("Caliper - " + blueprint_page_.title()).c_str());
         }
     }
 
@@ -1743,7 +1743,7 @@ private:
     }
 
     // The UI drivers' presses as the platform delivers them (CALIPER_TEST_UI's and
-    // CALIPER_TEST_SPEC_UI's `stale` drags): through ImGui's GLFW callback, which runs the app's
+    // CALIPER_TEST_BLUEPRINT_UI's `stale` drags): through ImGui's GLFW callback, which runs the app's
     // callback above, with (x, y) as the pointer's place in the window, since a hidden window's
     // real cursor is the person's and is not read here.
     void platform_button(int button, bool down, float x, float y) {
@@ -1754,43 +1754,43 @@ private:
         press_at_valid_ = false;
     }
 
-    void feed_spec_ui() {
-        spec_ui_->set_page(page_ == AppPage::Spec         ? "spec"
+    void feed_blueprint_ui() {
+        blueprint_ui_->set_page(page_ == AppPage::Blueprint         ? "blueprint"
                            : page_ == AppPage::Landing    ? "landing"
                            : page_ == AppPage::Instrument ? "instrument"
                                                           : "live");
-        spec_ui_->set_drop([this](std::vector<std::string> paths) { on_drop(std::move(paths)); });
-        spec_ui_->set_command_line(landing_.command_text());
-        spec_ui_->set_cards([this] { return approvals_.shown_waiting(); });
-        spec_ui_->set_platform_button([this](int b, bool down, float x, float y) { platform_button(b, down, x, y); });
+        blueprint_ui_->set_drop([this](std::vector<std::string> paths) { on_drop(std::move(paths)); });
+        blueprint_ui_->set_command_line(landing_.command_text());
+        blueprint_ui_->set_cards([this] { return approvals_.shown_waiting(); });
+        blueprint_ui_->set_platform_button([this](int b, bool down, float x, float y) { platform_button(b, down, x, y); });
         {
             const int sel = landing_.selected_index();
             std::vector<std::string> projects;
             for (const int i : landing_.project_rows())
                 if (i >= 0 && i < loader_.count()) projects.push_back(loader_.at(i).manifest.id);
-            spec_ui_->set_landing(sel >= 0 && sel < loader_.count() ? loader_.at(sel).manifest.id : std::string(),
+            blueprint_ui_->set_landing(sel >= 0 && sel < loader_.count() ? loader_.at(sel).manifest.id : std::string(),
                                   std::move(projects));
         }
-        spec_ui_->set_save_prompt(&save_prompt_);
-        spec_ui_->set_close([this] {   // as GLFW does: the flag, then the request
+        blueprint_ui_->set_save_prompt(&save_prompt_);
+        blueprint_ui_->set_close([this] {   // as GLFW does: the flag, then the request
             glfwSetWindowShouldClose(window_, GLFW_TRUE);
             on_close_request();
         });
 #if CALIPER_WITH_BUILDER
-        spec_ui_->set_agent_settings(&agent_settings_);
+        blueprint_ui_->set_agent_settings(&agent_settings_);
 #endif
-        spec_ui_->feed(spec_page_, session_, &chat_);
-        if (spec_ui_->take_shot_request()) captures_.add(caliper_host::SpecUiDriver::kShotTicket);
-        for (const std::string& line : spec_ui_->take_log()) std::cerr << "[ui] " << line << std::endl;
-        if (spec_ui_->quit()) glfwSetWindowShouldClose(window_, GLFW_TRUE);
-        if (spec_ui_->done() && spec_ui_->released()) {   // a last click is released first
-            std::cerr << "[ui] " << (spec_ui_->error().empty() ? "done" : "stopped: " + spec_ui_->error()) << std::endl;
-            spec_ui_.reset();
+        blueprint_ui_->feed(blueprint_page_, session_, &chat_);
+        if (blueprint_ui_->take_shot_request()) captures_.add(caliper_host::BlueprintUiDriver::kShotTicket);
+        for (const std::string& line : blueprint_ui_->take_log()) std::cerr << "[ui] " << line << std::endl;
+        if (blueprint_ui_->quit()) glfwSetWindowShouldClose(window_, GLFW_TRUE);
+        if (blueprint_ui_->done() && blueprint_ui_->released()) {   // a last click is released first
+            std::cerr << "[ui] " << (blueprint_ui_->error().empty() ? "done" : "stopped: " + blueprint_ui_->error()) << std::endl;
+            blueprint_ui_.reset();
         }
     }
 
     // The picks and selections a person makes in the live views outside a
-    // spec go to the agent's events.wait as events without a panel
+    // blueprint go to the agent's events.wait as events without a panel
     // (design/instruments.md, Event Feeds). Each attachment has a core of its
     // own, so the tap is set at each attach.
     void tap_live_events() {
@@ -1810,19 +1810,19 @@ private:
 #endif
     }
 
-    // CALIPER_TEST_UI's steps on the spec page (live_ui_driver.h): a scene
-    // panel of the open spec that draws its live scene, a pick or a drag in
+    // CALIPER_TEST_UI's steps on the blueprint page (live_ui_driver.h): a scene
+    // panel of the open blueprint that draws its live scene, a pick or a drag in
     // it, and a long poll of events.wait that waits on the event ring.
-    void give_ui_driver_spec_hooks() {
+    void give_ui_driver_blueprint_hooks() {
 #if CALIPER_WITH_BUILDER
-        caliper_live::UiDriver::SpecHooks h;
+        caliper_live::UiDriver::BlueprintHooks h;
         h.scene_ready = [this](const std::string& id) { return scene_panel_ready(id); };
         h.scene_pick = [this](const std::string& id, float u, float v) {
-            return scene_panel_ready(id) && spec_page_.pick_scene(id, u, v);
+            return scene_panel_ready(id) && blueprint_page_.pick_scene(id, u, v);
         };
         h.scene_probe = [this](const std::string& id, float rect[4], std::string* probe) {
-            caliper_host::SpecPage::ScenePanelProbe p;
-            if (!scene_panel_ready(id) || !spec_page_.scene_probe(id, &p)) return false;
+            caliper_host::BlueprintPage::ScenePanelProbe p;
+            if (!scene_panel_ready(id) || !blueprint_page_.scene_probe(id, &p)) return false;
             for (int i = 0; i < 4; ++i) rect[i] = p.rect[i];
             *probe = "scene " + std::to_string(p.scene_frames) + " programs " + std::to_string(p.program_frames) +
                      " step " + std::to_string(p.step) + " down " + (p.down ? "1" : "0") + " pick " +
@@ -1837,21 +1837,21 @@ private:
             const std::optional<caliper_builder::EventKind> k = caliper_builder::event_kind_from_name(kind);
             return k && s->events().waiting(k) > 0;
         };
-        ui_driver_->set_spec_hooks(std::move(h));
+        ui_driver_->set_blueprint_hooks(std::move(h));
 #endif
     }
 
 #if CALIPER_WITH_BUILDER
     bool scene_panel_ready(const std::string& id) {
-        namespace spec = caliper_builder::spec;
+        namespace blueprint = caliper_builder::blueprint;
         caliper_builder::Session* s = session_.session();
         CaliperCore* core = live_.core();
-        if (page_ != AppPage::Spec || !s || !core) return false;
-        const std::optional<caliper_builder::OpenSpec> open = s->open_spec();
-        const spec::Panel* p = open ? open->spec.find_panel(id) : nullptr;
-        if (!p || p->primitive != spec::Primitive::scene) return false;
+        if (page_ != AppPage::Blueprint || !s || !core) return false;
+        const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
+        const blueprint::Panel* p = open ? open->blueprint.find_panel(id) : nullptr;
+        if (!p || p->primitive != blueprint::Primitive::scene) return false;
         // A panel of entities draws its own scene, and another one the live scene that it binds.
-        return spec_page_.scene_ready(id);
+        return blueprint_page_.scene_ready(id);
     }
 #endif
 
@@ -1999,7 +1999,7 @@ private:
                 ImGui::TextUnformatted("live");
                 ImGui::PopStyleColor();
             }
-            // ⌘L Chat at the right end: the side chat, which can build a spec
+            // ⌘L Chat at the right end: the side chat, which can build a blueprint
             // over this stream's live sources.
             if (caliper_host::ChatPane::built()) {
                 const float right = ImGui::GetWindowContentRegionMax().x - caliper_host::ChatPane::toggle_width() -
@@ -2096,7 +2096,7 @@ private:
     }
 
     // `path` relative to the workspace when it is in it, such as
-    // instruments/run42-dashboard/run42-dashboard.spec.toml; otherwise as
+    // instruments/run42-dashboard/run42-dashboard.blueprint.toml; otherwise as
     // home_relative() writes it.
     std::string workspace_relative(const std::string& path) const {
         namespace fs = std::filesystem;
@@ -2146,7 +2146,7 @@ private:
         window_ = glfwCreateWindow(ww, wh, "Caliper", nullptr, nullptr);
         if (!window_) return false;
         // Files dropped on the window (the Finder, a file manager) are
-        // imported into the workspace by the spec page's builder.
+        // imported into the workspace by the blueprint page's builder.
         glfwSetWindowUserPointer(window_, this);
         glfwSetDropCallback(window_, [](GLFWwindow* w, int count, const char** paths) {
             auto* app = static_cast<CaliperApp*>(glfwGetWindowUserPointer(w));
@@ -2157,7 +2157,7 @@ private:
             app->on_drop(std::move(list));
         });
         // The close button and ⌘Q: "Save changes to <name>?" first when the
-        // open spec has unsaved changes (on_close_request).
+        // open blueprint has unsaved changes (on_close_request).
         glfwSetWindowCloseCallback(window_, [](GLFWwindow* w) {
             if (auto* app = static_cast<CaliperApp*>(glfwGetWindowUserPointer(w))) app->on_close_request();
         });
@@ -2211,18 +2211,18 @@ private:
     bool pending_live_home_ = false;  // esc Home on the live page: the landing after render
     bool pending_detach_ = false;     // ⌘D Detach on the live page: detach after render
     std::string live_url_;            // the attached stream's link (attach_stream), "" otherwise
-    caliper_host::SpecPage spec_page_;  // the session's open spec (instrument.open)
+    caliper_host::BlueprintPage blueprint_page_;  // the session's open blueprint (instrument.open)
     caliper_host::AppProviders providers_;  // live views, feed channels and metrics as catalog sources
     caliper_host::ApprovalTray approvals_;  // the agents' requests that wait for the person
     caliper_host::SavePrompt save_prompt_;  // "Save changes to <name>?" before the person's replacement or quit
     bool quit_confirmed_ = false;           // the person answered the close's question
-    caliper_host::ChatPane chat_;           // the side chat, on the spec and live pages
+    caliper_host::ChatPane chat_;           // the side chat, on the blueprint and live pages
 #if CALIPER_WITH_BUILDER
     std::unique_ptr<caliper_runner::ModelRunner> runner_;   // the managed runs (design/hosted-runs.md)
     caliper_builder::Session* runner_session_ = nullptr;    // the session that holds its run sources
     caliper_host::AgentSettings agent_settings_;   // the widget agent's settings, a popup over any page
     caliper_host::RunsPanel runs_panel_;           // the managed runs, a popup over any page
-    caliper_live::AppProgramHost program_host_;    // the open spec's programs in the attached script
+    caliper_live::AppProgramHost program_host_;    // the open blueprint's programs in the attached script
     caliper_live::AttachmentProgramLink program_link_{live_};
 #endif
     caliper_host::CommandLine cl_;          // for starting Caliper API later, for the chat
@@ -2230,12 +2230,12 @@ private:
     bool api_for_chat_ = false;             // ... and the side chat's agent uses it
     bool api_for_browser_ = false;          // ... and Open in browser gave its link out
     // The dashboard an agent opened while a library instrument's page showed,
-    // which that page's status bar names (note_agent_spec()); "" for none.
-    std::string agent_spec_note_;
-    // The open spec's title for the landing's F6 Dashboard, read again when
-    // the journal moved (open_spec_title()).
-    std::string open_spec_title_;
-    uint64_t open_spec_read_ = ~uint64_t(0);
+    // which that page's status bar names (note_agent_blueprint()); "" for none.
+    std::string agent_blueprint_note_;
+    // The open blueprint's title for the landing's F6 Dashboard, read again when
+    // the journal moved (open_blueprint_title()).
+    std::string open_blueprint_title_;
+    uint64_t open_blueprint_read_ = ~uint64_t(0);
 
     // The API's address as the status bar and Activity show it: 127.0.0.1:<port>.
     std::string api_address() const {
@@ -2245,17 +2245,17 @@ private:
         const size_t b = url.find('/', a + 3);
         return url.substr(a + 3, b == std::string::npos ? std::string::npos : b - a - 3);
     }
-    bool pending_spec_home_ = false;  // Home on the spec page: leave after render
-    std::string workspace_dir_;       // the session's workspace, whose spec-based instruments are listed
-    std::string pending_spec_open_;   // a workspace spec-based instrument to open once the session is open
-    std::string pending_spec_origin_ = "ui";   // ... from the origin of who asked for it
+    bool pending_blueprint_home_ = false;  // Home on the blueprint page: leave after render
+    std::string workspace_dir_;       // the session's workspace, whose blueprint-based instruments are listed
+    std::string pending_blueprint_open_;   // a workspace blueprint-based instrument to open once the session is open
+    std::string pending_blueprint_origin_ = "ui";   // ... from the origin of who asked for it
     std::vector<std::vector<std::string>> pending_drops_;   // files dropped on the window, in order
-    bool new_requested_ = false;      // a new spec waits for the session
-    bool new_pending_ = false;        // its spec.new is in the queue
-    bool drop_new_asked_ = false;     // the first pending drop asked for a new spec
-    std::string drop_new_error_;      // why that spec.new failed, for the drop's refusal
+    bool new_requested_ = false;      // a new blueprint waits for the session
+    bool new_pending_ = false;        // its blueprint.new is in the queue
+    bool drop_new_asked_ = false;     // the first pending drop asked for a new blueprint
+    std::string drop_new_error_;      // why that blueprint.new failed, for the drop's refusal
     std::string pending_new_title_;
-    std::string spec_entry_;          // the manifest id of the spec-based instrument the page shows, or ""
+    std::string blueprint_entry_;          // the manifest id of the blueprint-based instrument the page shows, or ""
     uint64_t instruments_saved_ = 0;  // AppSession::instruments_saved() when last listed
     caliper_host::AppApi api_;        // Caliper API (--api); not running without it
     caliper_host::WindowCaptures captures_;   // the API's and the session's captures of the window's frame
@@ -2276,7 +2276,7 @@ private:
     std::uint64_t log_scene_frames_ = 0;
     int autoattach_pid_ = 0;          // CALIPER_AUTOATTACH, until attached
     std::unique_ptr<caliper_live::UiDriver> ui_driver_;   // CALIPER_TEST_UI with --hidden
-    std::unique_ptr<caliper_host::SpecUiDriver> spec_ui_;   // CALIPER_TEST_SPEC_UI with --hidden
+    std::unique_ptr<caliper_host::BlueprintUiDriver> blueprint_ui_;   // CALIPER_TEST_BLUEPRINT_UI with --hidden
     bool chromeless_ = false;         // CALIPER_CHROMELESS=1: instrument page without bars
 };
 
@@ -2329,7 +2329,7 @@ int main(int argc, char** argv) {
                 (std::filesystem::path(caliper::app_data_location()) / "data").string();
         }
         ctx.instrument_path_env = std::getenv("CALIPER_INSTRUMENT_PATH");
-        if (cl.command == Command::List)   // the spec-based instruments the app would list
+        if (cl.command == Command::List)   // the blueprint-based instruments the app would list
             ctx.workspace_dir =
                 caliper_host::workspace_choice(cl, std::getenv("CALIPER_WORKSPACE"), caliper::default_workspace_dir()).dir;
         ctx.exe_dir = caliper::executable_dir();   // build: the SDK may be installed beside it

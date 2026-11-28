@@ -189,7 +189,7 @@ pub struct Module {
 
 // The bounds checks of a translation (include/caliper/wgsl.h, caliper_wgsl_bounds_checks).
 //
-// Checked, the default and the only choice for a program or a stage from a spec: an index into
+// Checked, the default and the only choice for a program or a stage from a blueprint: an index into
 // a uniform or storage buffer and a texel load out of range read zero, and a store out of range
 // is skipped (ReadZeroSkipWrite), because Metal has no robust buffer access and a store past a
 // binding lands in other memory of the process, such as a training tensor. A runtime-sized array

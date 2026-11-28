@@ -1,7 +1,7 @@
 // The runs panel of Hosted Runs (runs_panel.h, design/hosted-runs.md).
 #include "builder/runs_panel.h"
 
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/session.h>
@@ -783,7 +783,7 @@ void text_at(ImDrawList* dl, ImFont* font, float size, ImVec2 p, ImU32 col, cons
 }
 
 // `t` cut to `w` with an ellipsis at its end.
-std::string fit(const SpecLook& L, const std::string& t, float w) {
+std::string fit(const BlueprintLook& L, const std::string& t, float w) {
     if (extent(L.ui, L.ui_size, t).x <= w) return t;
     std::string s = t;
     while (!s.empty() && extent(L.ui, L.ui_size, s + "\xe2\x80\xa6").x > w) s.pop_back();
@@ -793,7 +793,7 @@ std::string fit(const SpecLook& L, const std::string& t, float w) {
 }
 
 // A button in the house's look: a 1 px outline, bronze when lit.
-bool house_button(const SpecLook& L, ImDrawList* dl, const RunsRect& r, const char* id, const std::string& label,
+bool house_button(const BlueprintLook& L, ImDrawList* dl, const RunsRect& r, const char* id, const std::string& label,
                   bool enabled = true, bool lit = false) {
     if (r.w < 1.0f) return false;
     ImGui::SetCursorScreenPos(ImVec2(r.x, r.y));
@@ -809,7 +809,7 @@ bool house_button(const SpecLook& L, ImDrawList* dl, const RunsRect& r, const ch
 }
 
 // A text field over `value`; true when it changed.
-bool field(const SpecLook& L, const RunsRect& r, const char* id, std::string* value) {
+bool field(const BlueprintLook& L, const RunsRect& r, const char* id, std::string* value) {
     if (r.w < 1.0f) return false;
     ImGui::SetCursorScreenPos(ImVec2(r.x, r.y));
     ImGui::PushItemWidth(r.w);
@@ -836,7 +836,7 @@ void RunsPanel::read_keys() {
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_R)) set_open(!open_);
 }
 
-void RunsPanel::draw(float x, float y, float w, float h, const SpecLook& L) {
+void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L) {
     if (!open_) return;
     const RunsPanelMetrics m = RunsPanelMetrics::for_text_scale(L.text_scale);
     const RunsMeasure measure = [&L](const std::string& t) { return extent(L.ui, L.ui_size, t).x; };

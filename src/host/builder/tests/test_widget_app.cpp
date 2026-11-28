@@ -1,8 +1,8 @@
 // ⌘K in the hidden app: `caliper --hidden --api` on a workspace that holds the
-// dashboard of dashboard.spec.toml saved as an instrument, its spec page opened
+// dashboard of dashboard.blueprint.toml saved as an instrument, its blueprint page opened
 // by CALIPER_AUTOLAUNCH, the real caliper-agent sidecar playing a test script
 // (CALIPER_AGENT_TEST_SCRIPT, a fake key, CALIPER_AGENT_OFFLINE=1, no key
-// store), and the person's input played by CALIPER_TEST_SPEC_UI: a click on
+// store), and the person's input played by CALIPER_TEST_BLUEPRINT_UI: a click on
 // the curves panel, ⌘K, the request typed, Enter, Enter on the preview. The
 // app reads four frames back, and the workspace's journal holds the agent's
 // edit committed by the person as one step.
@@ -12,7 +12,7 @@
 // it is skipped.
 #include <stb_image.h>
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/commands/journal.h>
@@ -28,12 +28,12 @@
 #include <thread>
 #include <vector>
 
-using namespace spec_test;
+using namespace blueprint_test;
 using nlohmann::json;
 
 #ifndef _WIN32
 
-TEST_CASE("widget app: ⌘K on the hidden app's spec page, through the sidecar, to one undo step" *
+TEST_CASE("widget app: ⌘K on the hidden app's blueprint page, through the sidecar, to one undo step" *
           doctest::test_suite("app")) {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     if (!exe || !*exe || std::string(CALIPER_BUILDER_TEST_PYTHON).empty()) {
@@ -77,11 +77,11 @@ TEST_CASE("widget app: ⌘K on the hidden app's spec page, through the sidecar, 
              {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
              {"CALIPER_AGENT_TEST_SCRIPT", script},
              {"ANTHROPIC_API_KEY", fake_key},
-             {"CALIPER_TEST_SPEC_UI",
+             {"CALIPER_TEST_BLUEPRINT_UI",
               "wait 60; focus curves; wait 3; leave; wait 10; shot focus; key cmd+k; until prompt; wait 3; "
               "type Use a linear y axis; wait 10; shot prompt; key enter; until preview; wait 10; shot preview; "
               "key enter; until applied; wait 10; shot accepted; quit"},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", shots},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots},
              {"CALIPER_EXIT_AFTER", "100"}};
     o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"};
     caliper_builder::acp::RunLimits lim;
@@ -179,8 +179,8 @@ AppRun run_target(const std::string& name, const json& steps, const std::string&
              {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
              {"CALIPER_AGENT_TEST_SCRIPT", script},
              {"ANTHROPIC_API_KEY", "sk-ant-api03-TESTONLY-inline-app-0123456789abcdef-fakeAA"},
-             {"CALIPER_TEST_SPEC_UI", ui},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", out.shots},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", out.shots},
              {"CALIPER_EXIT_AFTER", "100"}};
     o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"};
     caliper_builder::acp::RunLimits lim;
@@ -306,7 +306,7 @@ TEST_CASE("widget app: a source's property edit, through the sidecar, from Prope
         {tool_step(json::array({tool_use("toolu_1", "source_patch", {{"id", "attn"}, {"patch", {{"transform", transforms}}}})})),
          text_step("The attention takes the maximum over the heads.")});
     const AppRun r = run_target("source-property", steps,
-                                "wait 60; key cmd+b; wait 20; click source:spec:attn; wait 10; "
+                                "wait 60; key cmd+b; wait 20; click source:blueprint:attn; wait 10; "
                                 "click cmdk:prop:transform; until prompt; wait 3; "
                                 "type Take the maximum over the heads; wait 5; key enter; until preview; wait 10; "
                                 "shot preview; key enter; until applied; wait 5; quit");
@@ -386,7 +386,7 @@ QuitRun quit_while_open(const std::string& name, const std::string& ui, const js
              {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
              {"CALIPER_AGENT_TEST_SCRIPT", script},
              {"ANTHROPIC_API_KEY", "sk-ant-api03-TESTONLY-inline-quit-0123456789abcdef-fakeAA"},
-             {"CALIPER_TEST_SPEC_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
              {"CALIPER_EXIT_AFTER", "100"}};
     o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"};
     caliper_builder::Error error;

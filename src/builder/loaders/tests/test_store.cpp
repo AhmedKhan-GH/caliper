@@ -499,13 +499,13 @@ TEST_CASE("a protected file is found by its path resolved, by a link, a case var
     // A link to it, a link to its folder with its name, and a hard link.
     const fs::path ws = fs::path(root) / "ws";
     fs::create_directories(ws);
-    fs::create_symlink(file, ws / "link.spec.toml");
-    CHECK(touches_protected_file((ws / "link.spec.toml").string()));
+    fs::create_symlink(file, ws / "link.blueprint.toml");
+    CHECK(touches_protected_file((ws / "link.blueprint.toml").string()));
     fs::create_directory_symlink(settings, ws / "instruments");
     CHECK(touches_protected_file((ws / "instruments" / "agent-permissions.json").string()));
-    CHECK_FALSE(touches_protected_file((ws / "instruments" / "dash" / "dash.spec.toml").string()));
-    fs::create_hard_link(file, ws / "hard.spec.toml");
-    CHECK(touches_protected_file((ws / "hard.spec.toml").string()));
+    CHECK_FALSE(touches_protected_file((ws / "instruments" / "dash" / "dash.blueprint.toml").string()));
+    fs::create_hard_link(file, ws / "hard.blueprint.toml");
+    CHECK(touches_protected_file((ws / "hard.blueprint.toml").string()));
     // A link to a file that does not exist yet, under a protected name.
     const fs::path later = settings / "side-chat.json";
     protect_file(later.string());

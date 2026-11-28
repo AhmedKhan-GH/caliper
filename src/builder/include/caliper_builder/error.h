@@ -4,7 +4,7 @@
 // that carries an Error, and an empty `code` means success.
 //
 // `code` is a stable, lower-case, dotted identifier that a program can match on
-// (for example "spec.unknown_primitive" or "loader.pickle_refused"). `message`
+// (for example "blueprint.unknown_primitive" or "loader.pickle_refused"). `message`
 // is one plain sentence for a person. `where` locates the fault when that helps:
 // a path inside a document ("panel[2].bind.y"), a line and column ("12:7") or a
 // file name.

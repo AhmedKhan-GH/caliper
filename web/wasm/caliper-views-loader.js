@@ -35,7 +35,7 @@
 // width, height} and its Uint8Array); the module checks both as it checks a
 // relay of the stream. handle.select(picks) gives its programs the linked
 // selection of the page's picks, and handle.setStarting({view_camera, views})
-// the panel's starting camera when the spec changes it.
+// the panel's starting camera when the blueprint changes it.
 //
 // A selection, pick or hover goes to the producer as an EVENT on the mount's
 // own connection, with the same detail the <caliper-view> element's
@@ -223,7 +223,7 @@ export async function mountCaliperViews(container, options = {}) {
       module._free(p);
       return ok;
     },
-    // feed 'page': the panel's starting camera changed in the spec,
+    // feed 'page': the panel's starting camera changed in the blueprint,
     // {view_camera, views} as the panel's options give them.
     setStarting(scene) {
       if (destroyed || feed !== 'page') return false;

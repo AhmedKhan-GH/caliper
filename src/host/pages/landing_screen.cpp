@@ -198,11 +198,11 @@ ImU32 status_colour(InstrumentStatus s) {
 
 bool launchable(const InstrumentEntry& e) { return e.status == InstrumentStatus::Ready; }
 
-// One of the person's dashboards: a spec-based instrument of the open
+// One of the person's dashboards: a blueprint-based instrument of the open
 // workspace, listed under Projects; every other entry is an installed
 // instrument.
 bool dashboard(const InstrumentLoader& loader, int i) {
-    return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Spec && loader.in_workspace(i);
+    return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i);
 }
 
 bool any_popup_open() {
@@ -389,10 +389,10 @@ void LandingScreen::draw(const Context& ctx) {
     show_live_ = ctx.show_live;
     // F5: the attached live session's page, from anywhere on the landing.
     if (has_live_ && ImGui::IsKeyPressed(ImGuiKey_F5, false) && !any_popup_open()) pending_show_live_ = true;
-    open_spec_ = ctx.show_spec ? ctx.open_spec : std::string();
-    show_spec_ = ctx.show_spec;
+    open_blueprint_ = ctx.show_blueprint ? ctx.open_blueprint : std::string();
+    show_blueprint_ = ctx.show_blueprint;
     // F6: the open dashboard's page, from anywhere on the landing.
-    if (!open_spec_.empty() && ImGui::IsKeyPressed(ImGuiKey_F6, false) && !any_popup_open()) pending_show_spec_ = true;
+    if (!open_blueprint_.empty() && ImGui::IsKeyPressed(ImGuiKey_F6, false) && !any_popup_open()) pending_show_blueprint_ = true;
     draw_command_bar();
     draw_status_bar(ctx);
     if (ctx.after_bars) ctx.after_bars();
@@ -435,7 +435,7 @@ void LandingScreen::draw(const Context& ctx) {
         pending_restart_ = selected_;
     // F3: New dashboard, the Projects way in, titled by the command line's
     // text (without a leading "new "), from anywhere on the landing.
-    if (ctx.new_spec && ImGui::IsKeyPressed(ImGuiKey_F3, false) && !any_popup_open()) {
+    if (ctx.new_blueprint && ImGui::IsKeyPressed(ImGuiKey_F3, false) && !any_popup_open()) {
         pending_new_ = true;
         pending_new_title_ = command_.rfind("new ", 0) == 0 ? command_.substr(4) : command_;
     }
@@ -464,7 +464,7 @@ void LandingScreen::draw(const Context& ctx) {
     // says why). From the command line, focus then moves to the table with
     // the filter kept, so ↑↓ can pick another row without the mouse.
     // "new <title>" and Enter on the command line: a new dashboard.
-    if (enter_requested_ && enter_from_command_ && ctx.new_spec && command_.rfind("new ", 0) == 0) {
+    if (enter_requested_ && enter_from_command_ && ctx.new_blueprint && command_.rfind("new ", 0) == 0) {
         pending_new_ = true;
         pending_new_title_ = command_.substr(4);
         enter_requested_ = enter_from_command_ = false;
@@ -479,7 +479,7 @@ void LandingScreen::draw(const Context& ctx) {
         std::string title = pending_new_title_;
         while (!title.empty() && title.front() == ' ') title.erase(title.begin());
         while (!title.empty() && title.back() == ' ') title.pop_back();
-        ctx.new_spec(title);
+        ctx.new_blueprint(title);
     }
     if (enter_requested_) {
         const bool visible =
@@ -534,9 +534,9 @@ void LandingScreen::draw(const Context& ctx) {
         pending_show_live_ = false;
         if (has_live_ && show_live_) show_live_();
     }
-    if (pending_show_spec_) {
-        pending_show_spec_ = false;
-        if (!open_spec_.empty() && show_spec_) show_spec_();
+    if (pending_show_blueprint_) {
+        pending_show_blueprint_ = false;
+        if (!open_blueprint_.empty() && show_blueprint_) show_blueprint_();
     }
 
     if (focus_pane_) {
@@ -689,13 +689,13 @@ void LandingScreen::draw_command_bar() {
     }
     // The builder session's open dashboard: its title and F6 Dashboard, the
     // way back to its page.
-    if (!open_spec_.empty()) {
+    if (!open_blueprint_.empty()) {
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-        ImGui::TextUnformatted(open_spec_.c_str());
+        ImGui::TextUnformatted(open_blueprint_.c_str());
         ImGui::PopStyleColor();
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F6", "Dashboard")) pending_show_spec_ = true;
+        if (sternbild::key_button("F6", "Dashboard")) pending_show_blueprint_ = true;
         ImGui::SameLine(0.0f, metric::gap);
     }
     if (const int jobs = running_jobs(); jobs > 0) {
@@ -921,7 +921,7 @@ void LandingScreen::draw_dock_space() {
 // ============================================================================
 
 // Projects: the person's own work over the ways to start more. The open
-// workspace's dashboards (its spec-based instruments, which F3 New dashboard
+// workspace's dashboards (its blueprint-based instruments, which F3 New dashboard
 // makes and ⌘S saves) are a dense table like Instruments, one selection with it: ↑↓
 // walk both as one list, Enter or a double click opens. Under them, or alone
 // while there are none, the numbered menu of ways in (Bloomberg numbered
@@ -1023,7 +1023,7 @@ void LandingScreen::draw_projects(const Context& ctx) {
                                           "live sessions are not available in this build"))
                     open_sessions_ = true;
             } else if (w.make) {
-                if (sternbild::key_button(w.key, w.action, (bool)ctx.new_spec,
+                if (sternbild::key_button(w.key, w.action, (bool)ctx.new_blueprint,
                                           "the builder is not in this build")) {
                     pending_new_ = true;
                     pending_new_title_ = command_.rfind("new ", 0) == 0 ? command_.substr(4) : command_;
@@ -1580,15 +1580,15 @@ void LandingScreen::draw_inspector_rows(const caliper_host::InstrumentEntry& e, 
     field("Tag");
     if (m.tag.empty()) cell_text("none", ui, font_size::ui, col::faint);
     else cell_text(m.tag.c_str(), ui, font_size::ui, col::parchment);
-    if (m.kind == InstrumentKind::Spec) {
-        // A spec-based instrument is data: its kind, its spec's facts and its
+    if (m.kind == InstrumentKind::Blueprint) {
+        // A blueprint-based instrument is data: its kind, its blueprint's facts and its
         // file, in place of a library's epoch, services and binary.
         field("Kind");
-        cell_text("spec", mono, font_size::mono, col::parchment);
-        SpecInstrumentFacts facts;
-        const bool known = !e.spec_path.empty() && ctx.spec_facts && ctx.spec_facts(e, &facts);
+        cell_text("blueprint", mono, font_size::mono, col::parchment);
+        BlueprintInstrumentFacts facts;
+        const bool known = !e.blueprint_path.empty() && ctx.blueprint_facts && ctx.blueprint_facts(e, &facts);
         if (known && facts.error.empty()) {
-            field("Spec format");
+            field("Blueprint format");
             cell_text(std::to_string(facts.format).c_str(), mono, font_size::mono, col::parchment);
             field("Panels");
             cell_text(std::to_string(facts.panels).c_str(), mono, font_size::mono, col::parchment);
@@ -1597,11 +1597,11 @@ void LandingScreen::draw_inspector_rows(const caliper_host::InstrumentEntry& e, 
         }
         field("Min host");
         mono_value(m.min_host, "none");
-        field("Spec");
-        const std::string spec = e.spec_path.empty() ? std::string("missing")
-                                 : ctx.shown_path       ? ctx.shown_path(e.spec_path)
-                                                        : e.spec_path;
-        cell_wrapped(spec.c_str(), mono, font_size::mono, col::faint);
+        field("Blueprint");
+        const std::string blueprint = e.blueprint_path.empty() ? std::string("missing")
+                                 : ctx.shown_path       ? ctx.shown_path(e.blueprint_path)
+                                                        : e.blueprint_path;
+        cell_wrapped(blueprint.c_str(), mono, font_size::mono, col::faint);
         field("Status");
         cell_text(status_word(e.status), ui, font_size::ui, status_colour(e.status));
         if (!launchable(e) && !e.status_text.empty())

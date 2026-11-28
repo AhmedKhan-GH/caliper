@@ -7,7 +7,7 @@
 //      command.unknown, command.invalid_args, command.not_bound,
 //      command.wrong_thread);
 //   2. asks the approval policy, and on ask parks the invocation with what
-//      the approval review gives (a spec edit's diff) and answers
+//      the approval review gives (a blueprint edit's diff) and answers
 //      command.needs_approval with an approval id;
 //   3. runs the handler; an exception that escapes it becomes
 //      command.handler_failed, and a handler that invokes a command gets

@@ -78,7 +78,7 @@ public:
         std::uint64_t idle_copy_ns = 1000000000ull;                  // an unwanted view is copied this often
         std::uint64_t rate_window_ns = 5000000000ull;                // rate_hz is measured over this window
         std::function<std::uint64_t()> clock;                        // monotonic ns; empty: the steady clock
-        // The kept steps of the open spec (design/instrument-interface.md,
+        // The kept steps of the open blueprint (design/instrument-interface.md,
         // Step History): each snapshot of a view whose steps the history
         // keeps is copied and appended at its step. Null: nothing is kept.
         caliper_builder::StepHistory* history = nullptr;

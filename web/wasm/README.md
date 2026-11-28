@@ -34,7 +34,7 @@ The module compiles the native app's view code unchanged, so the views in the br
 | `src/host/live/live_views.cpp`, `live_views_draw.cpp` | Compiled unchanged. The non-Apple block of `live_views.cpp` stands in for `live_views_metal.mm` |
 | `src/host/live/live_scene.cpp`, `live_views_scene.cpp`, `src/host/scene/*.cpp` | Compiled unchanged: the scene view and the scene core it draws through |
 | `src/host/draw/scene_pieces.cpp` | Compiled unchanged: the converter of each scene batch into a program of a library piece, with which the scene view draws its shapes, as in the app |
-| `src/builder/spec/toml_form.cpp` and the spec sources it needs | Compiled unchanged, with toml++: the reader of the library pieces' manifests, which the converter calls |
+| `src/builder/blueprint/toml_form.cpp` and the blueprint sources it needs | Compiled unchanged, with toml++: the reader of the library pieces' manifests, which the converter calls |
 | `src/host/live/live_unsupported.cpp` | Compiled: the stand-in for the shared-memory attach of `live_core.cpp` and `live_attach.cpp` |
 | `src/host/embed/embed_views.cpp` | Compiled unchanged: the embed v1.2 views and the hosted core (`caliper_core_create_hosted`, `caliper_core_hosted_frame`), split out of `embed_core.cpp` |
 | `src/host/tensor_bridge.cpp` | Compiled unchanged. The heatmap and image views keep the bridge, which colormaps through the renderer's `tex_update_mapped_from_host` when the renderer offers it, as the WebGPU renderer does; native renderers keep the default `false` |

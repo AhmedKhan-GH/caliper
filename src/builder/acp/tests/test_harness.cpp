@@ -98,7 +98,7 @@ TEST_CASE("the harness runs an edit end to end and allows it") {
     const json* call = t.first("tool_call");
     REQUIRE(call);
     CHECK((*call)["tool_call"]["content"][0]["type"] == "diff");
-    CHECK((*call)["tool_call"]["content"][0]["path"] == workspace() + "/demo.spec.toml");
+    CHECK((*call)["tool_call"]["content"][0]["path"] == workspace() + "/demo.blueprint.toml");
     const json* req = t.first("permission_request");
     REQUIRE(req);
     CHECK((*req)["options"].size() == 3);
@@ -126,7 +126,7 @@ TEST_CASE("the harness passes MCP servers and denies by default") {
     t = run_harness({"--cwd", workspace(), "--prompt", "edit", "--", kStub});
     CHECK(t.run.status.code == 0);
     CHECK((*t.first("permission_answer"))["option_id"] == "reject");
-    CHECK(t.message() == "Left the spec unchanged.");
+    CHECK(t.message() == "Left the blueprint unchanged.");
 }
 
 TEST_CASE("the harness reports failures with their exit codes") {

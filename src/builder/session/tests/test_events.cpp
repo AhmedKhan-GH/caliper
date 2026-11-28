@@ -1,5 +1,5 @@
 // Tests of the event ring, events.wait, wait_for_events() and the session's
-// feeds of spec and approval events (events.h, design/instruments.md,
+// feeds of blueprint and approval events (events.h, design/instruments.md,
 // Events). Waits end on futures, the ring or the published state, never on a
 // fixed sleep; the frame thread of a test drains the queue between frames.
 #include "helpers.h"
@@ -88,7 +88,7 @@ CommandInvocation wait_call(json args) {
 }  // namespace
 
 TEST_CASE("the event kinds have stable names and the ring keeps 1024 events") {
-    for (EventKind k : {EventKind::pick, EventKind::select, EventKind::control, EventKind::run, EventKind::spec,
+    for (EventKind k : {EventKind::pick, EventKind::select, EventKind::control, EventKind::run, EventKind::blueprint,
                         EventKind::approval, EventKind::program, EventKind::state, EventKind::cursor})
         CHECK(event_kind_from_name(event_kind_name(k)) == k);
     CHECK_FALSE(event_kind_from_name("hover"));
@@ -161,8 +161,8 @@ TEST_CASE("events: a read after a cursor filters by kind and panel and moves the
     EventRing ring;
     ring.push(make(EventKind::pick, "world", "model"));   // 1
     ring.push(make(EventKind::control, "lr"));            // 2
-    ring.push(make(EventKind::pick, "", "model"));        // 3: a live view outside a spec
-    ring.push(make(EventKind::spec));                     // 4
+    ring.push(make(EventKind::pick, "", "model"));        // 3: a live view outside a blueprint
+    ring.push(make(EventKind::blueprint));                     // 4
     ring.push(make(EventKind::pick, "other", "model"));   // 5
 
     EventRead r = ring.read(0, EventFilter{{EventKind::pick}, {}}, 64);
@@ -364,11 +364,11 @@ TEST_CASE("events: wait_for_events holds at most kMaxEventWaits calls and answer
     CHECK(s->events().waiting() == 0);
 }
 
-TEST_CASE("events: the session feeds spec events from its journal") {
-    auto s = open_session(fresh_dir("events-spec") + "/workspace");
+TEST_CASE("events: the session feeds blueprint events from its journal") {
+    auto s = open_session(fresh_dir("events-blueprint") + "/workspace");
     write_text(s->workspace() + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
     ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*s, "spec.new", {{"id", "dash"}});
+    ok(*s, "blueprint.new", {{"id", "dash"}});
     ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}},
        CommandOrigin::api);
@@ -376,26 +376,26 @@ TEST_CASE("events: the session feeds spec events from its journal") {
     ok(*s, "history.undo");
     CHECK(err(*s, "panel.remove", {{"id", "none"}}) != "");   // a failed edit changes nothing
 
-    const std::vector<json> spec = ring_events(*s, EventKind::spec);
-    REQUIRE(spec.size() == 4);
-    CHECK(spec[0]["command"] == "spec.new");
-    CHECK(spec[0]["event"] == "do");
-    CHECK(spec[0]["panel"].is_null());
-    for (const json& e : spec) CHECK(e["instrument"] == "dash");   // the open spec's instrument id
-    CHECK(spec[1]["command"] == "source.add");
-    CHECK(spec[2]["command"] == "panel.create");
-    CHECK(spec[2]["panel"] == "loss");
-    CHECK(spec[2]["origin"] == "api");
-    CHECK(spec[3]["command"] == "history.undo");
-    CHECK(spec[3]["event"] == "undo");
-    CHECK(spec[3]["origin"] == "ui");
+    const std::vector<json> blueprint = ring_events(*s, EventKind::blueprint);
+    REQUIRE(blueprint.size() == 4);
+    CHECK(blueprint[0]["command"] == "blueprint.new");
+    CHECK(blueprint[0]["event"] == "do");
+    CHECK(blueprint[0]["panel"].is_null());
+    for (const json& e : blueprint) CHECK(e["instrument"] == "dash");   // the open blueprint's instrument id
+    CHECK(blueprint[1]["command"] == "source.add");
+    CHECK(blueprint[2]["command"] == "panel.create");
+    CHECK(blueprint[2]["panel"] == "loss");
+    CHECK(blueprint[2]["origin"] == "api");
+    CHECK(blueprint[3]["command"] == "history.undo");
+    CHECK(blueprint[3]["event"] == "undo");
+    CHECK(blueprint[3]["origin"] == "ui");
 }
 
 TEST_CASE("events: the session feeds approval events when a card asks and when the person decides") {
     auto s = open_session(fresh_dir("events-approval") + "/workspace");
     write_text(s->workspace() + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
     ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*s, "spec.new", {{"id", "dash"}});
+    ok(*s, "blueprint.new", {{"id", "dash"}});
     ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
 
     // A run command from caliper-mcp asks; approving it runs it (the session
@@ -417,7 +417,7 @@ TEST_CASE("events: the session feeds approval events when a card asks and when t
     CHECK(a[1]["state"] == "approved");
     CHECK(a[1]["origin"] == "ui");
 
-    // A spec edit under review: a denial and a withdrawal.
+    // A blueprint edit under review: a denial and a withdrawal.
     s->set_review(CommandOrigin::mcp, true);
     const json panel = {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}};
     r = invoke(*s, "panel.create", panel, CommandOrigin::mcp);

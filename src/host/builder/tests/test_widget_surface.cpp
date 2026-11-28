@@ -1,20 +1,20 @@
 // The widget agent's inline surface without a window and without an agent:
 // its state machine driven by input events and by the scripted agent's
 // events on a hand-moved clock, over a real builder Session that holds the
-// dashboard of dashboard.spec.toml with a Parquet table and a safetensors
+// dashboard of dashboard.blueprint.toml with a Parquet table and a safetensors
 // tensor. Every path: accept, reject, refine twice, cancel while running, a
 // refusal, a handoff, no provider, an agent that exits, a preview that
-// conflicts because the spec changed underneath, a session busy with a long
-// command; and the preview's life on the command layer: the open spec
+// conflicts because the blueprint changed underneath, a session busy with a long
+// command; and the preview's life on the command layer: the open blueprint
 // unchanged until Accept, one undo step after it, journaled under the agent
 // origin with the preview's group, and nothing left after Reject.
 #include "builder/widget_agent.h"
 #include "builder/widget_surface.h"
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/commands/journal.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -26,7 +26,7 @@
 #include <vector>
 
 using namespace caliper_host;
-using namespace spec_test;
+using namespace blueprint_test;
 using caliper_builder::CommandOrigin;
 using nlohmann::json;
 using std::chrono::milliseconds;
@@ -37,10 +37,10 @@ namespace {
 struct FakeSink : WidgetPreviewSink {
     std::vector<std::string> shown, cleared;
     json last;   // the panel last shown, as JSON
-    void show(const caliper_builder::spec::Panel& panel, const caliper_builder::PanelData& data,
-              const caliper_builder::spec::Spec&) override {
+    void show(const caliper_builder::blueprint::Panel& panel, const caliper_builder::PanelData& data,
+              const caliper_builder::blueprint::Blueprint&) override {
         shown.push_back(panel.id);
-        last = caliper_builder::spec::to_json(panel);
+        last = caliper_builder::blueprint::to_json(panel);
         CHECK(data.panel == panel.id);
         CHECK(!data.error);
     }
@@ -73,7 +73,7 @@ WidgetScriptStep patch(int ms, json p, std::string panel = "curves") {
 
 WidgetScriptTurn edit_turn(json p, std::string reply) {
     WidgetScriptTurn t;
-    t.steps = {step(100, WidgetScriptStep::Kind::progress, "spec.get"), patch(300, std::move(p)),
+    t.steps = {step(100, WidgetScriptStep::Kind::progress, "blueprint.get"), patch(300, std::move(p)),
                step(400, WidgetScriptStep::Kind::message, std::move(reply))};
     t.end_at = milliseconds(500);
     return t;
@@ -108,7 +108,7 @@ struct Rig {
         hooks.open_settings = [this] { ++settings; };
         surface = std::make_unique<WidgetSurface>(*host, *agent, hooks);
         surface->set_preview_sink(&sink);
-        before = s->open_spec()->text;
+        before = s->open_blueprint()->text;
         steps_before = undo_steps();
     }
     ~Rig() {
@@ -122,7 +122,7 @@ struct Rig {
         }
     }
     size_t undo_steps() const { return s->registry().history_state().undo.size(); }
-    std::string open_text() const { return s->open_spec()->text; }
+    std::string open_text() const { return s->open_blueprint()->text; }
     // Opens the prompt on curves, types and submits.
     void ask(const std::string& text) {
         if (surface->state() == WidgetState::idle) REQUIRE(surface->open(WidgetTarget::for_panel("curves")));
@@ -143,7 +143,7 @@ WidgetScript script_of(std::vector<WidgetScriptTurn> turns) {
 TEST_CASE("widget surface: Accept commits the preview as one undo step journaled under the agent") {
     Rig r("accept", script_of({linear_turn()}));
     CHECK(r.surface->state() == WidgetState::idle);
-    CHECK_FALSE(r.surface->open(WidgetTarget::for_panel("nope")));   // not in the open spec
+    CHECK_FALSE(r.surface->open(WidgetTarget::for_panel("nope")));   // not in the open blueprint
     REQUIRE(r.surface->open(WidgetTarget::for_panel("curves")));
     CHECK(r.surface->state() == WidgetState::prompt);
     CHECK(r.surface->row_actions() == std::vector<WidgetAction>{WidgetAction::ask_in_chat});
@@ -161,7 +161,7 @@ TEST_CASE("widget surface: Accept commits the preview as one undo step journaled
     CHECK_FALSE(r.surface->bundle_error());
     REQUIRE(r.agent->contexts().size() == 1);
     REQUIRE(r.agent->contexts()[0].is_array());
-    // The header, the panel's spec text and its one source (context_bundle.cpp).
+    // The header, the panel's blueprint text and its one source (context_bundle.cpp).
     CHECK(r.agent->contexts()[0].size() == 3);
     CHECK(r.agent->contexts()[0].dump().find("curves") != std::string::npos);
     CHECK(r.agent->contexts()[0].dump().find("run42_metrics") != std::string::npos);
@@ -170,9 +170,9 @@ TEST_CASE("widget surface: Accept commits the preview as one undo step journaled
     CHECK(std::find(scope.begin(), scope.end(), "panel.patch") != scope.end());
     CHECK(std::find(scope.begin(), scope.end(), "preview.commit") == scope.end());
 
-    r.run(250);   // started at 100 ms, spec.get at 200 ms
+    r.run(250);   // started at 100 ms, blueprint.get at 200 ms
     CHECK(r.surface->state() == WidgetState::running);
-    CHECK(r.surface->progress() == "spec.get");
+    CHECK(r.surface->progress() == "blueprint.get");
     CHECK(r.surface->model_label() == "Scripted");
     r.run(500);
     REQUIRE(r.surface->state() == WidgetState::preview);
@@ -185,7 +185,7 @@ TEST_CASE("widget surface: Accept commits the preview as one undo step journaled
     CHECK(r.surface->full_diff().find("y_log = true") != std::string::npos);
     CHECK(r.surface->card_actions() ==
           std::vector<WidgetAction>{WidgetAction::accept, WidgetAction::reject, WidgetAction::refine, WidgetAction::diff});
-    // Drawn in place from the preview; the open spec, the history and the
+    // Drawn in place from the preview; the open blueprint, the history and the
     // journal have not moved.
     REQUIRE(r.sink.shown == std::vector<std::string>{"curves"});
     CHECK(r.sink.last["options"]["y_log"] == false);
@@ -450,13 +450,13 @@ TEST_CASE("widget surface: an agent that exits fails the turn, and Retry starts 
     CHECK(r.surface->state() == WidgetState::idle);
 }
 
-TEST_CASE("widget surface: a preview conflicts when the spec changes underneath, and Refine begins anew") {
+TEST_CASE("widget surface: a preview conflicts when the blueprint changes underneath, and Refine begins anew") {
     Rig r("conflict", script_of({linear_turn(), linear_turn(), linear_turn()}));
     r.ask("Use a linear y axis");
     r.run(700);
     REQUIRE(r.surface->state() == WidgetState::preview);
 
-    // A change that leaves the edit applicable: the preview follows the open spec.
+    // A change that leaves the edit applicable: the preview follows the open blueprint.
     ok(*r.s, "panel.patch", {{"id", "attention"}, {"patch", {{"title", "Attention"}}}});
     r.surface->update();
     CHECK(r.surface->state() == WidgetState::preview);
@@ -519,17 +519,17 @@ TEST_CASE("widget surface: what needs the session waits while a long command hol
 }
 
 TEST_CASE("widget surface: the compact diff names changed, added and removed keys") {
-    const caliper_builder::spec::Spec a = dashboard_fixture();
-    caliper_builder::spec::Spec b = a;
-    caliper_builder::spec::Panel* curves = nullptr;
+    const caliper_builder::blueprint::Blueprint a = dashboard_fixture();
+    caliper_builder::blueprint::Blueprint b = a;
+    caliper_builder::blueprint::Panel* curves = nullptr;
     for (auto& p : b.panels)
         if (p.id == "curves") curves = &p;
     REQUIRE(curves);
-    auto j = caliper_builder::spec::to_json(*curves);
+    auto j = caliper_builder::blueprint::to_json(*curves);
     j["options"].erase("y_log");
     j["options"]["x_range"] = {50, 150};
     j["title"] = "Training curves";
-    auto decoded = caliper_builder::spec::panel_from_json(j);
+    auto decoded = caliper_builder::blueprint::panel_from_json(j);
     REQUIRE(decoded.ok());
     *curves = decoded.value;
     b.panels.erase(std::remove_if(b.panels.begin(), b.panels.end(), [](const auto& p) { return p.id == "rows"; }),
@@ -551,7 +551,7 @@ TEST_CASE("widget surface: the compact diff names changed, added and removed key
     CHECK(d.front().key.find(' ') == std::string::npos);   // the target's keys come first
     // Long values are cut.
     j["title"] = std::string(200, 'a');
-    *curves = caliper_builder::spec::panel_from_json(j).value;
+    *curves = caliper_builder::blueprint::panel_from_json(j).value;
     for (const auto& l : widget_compact_diff(a, b, "curves", 20))
         if (l.key == "title") CHECK(l.after.size() <= 22);
 }
@@ -559,7 +559,7 @@ TEST_CASE("widget surface: the compact diff names changed, added and removed key
 TEST_CASE("widget surface: InlineWidget, the page's one object, owns the session adapter, the agent and the surface") {
     const std::string root = fresh_dir("widget-inline");
     auto s = dashboard_workspace(root + "/ws", root + "/data");
-    const std::string before = s->open_spec()->text;
+    const std::string before = s->open_blueprint()->text;
     auto t = std::chrono::steady_clock::now();
     bool busy = false;
     InlineWidget::Options o;
@@ -588,12 +588,12 @@ TEST_CASE("widget surface: InlineWidget, the page's one object, owns the session
     }
     // Dropping the object discards its open preview.
     CHECK(s->preview(preview).error);
-    CHECK(s->open_spec()->text == before);
+    CHECK(s->open_blueprint()->text == before);
     s->close();
 }
 
 TEST_CASE("widget surface: InlineWidget sizes the context bundle to the model's context length and vision") {
-    // The app gives the widget agent's settings to the bundle (spec_page.cpp):
+    // The app gives the widget agent's settings to the bundle (blueprint_page.cpp):
     // a small context length cuts parts, and a model without vision gets no render.
     auto bundle_of = [](const std::string& name, caliper_builder::ContextBundleOptions bundle) {
         const std::string root = fresh_dir("widget-inline-" + name);
@@ -647,7 +647,7 @@ TEST_CASE("widget surface: the agent's thoughts show as the progress line, and a
     r.run(150);   // started at 100 ms, the thought at 150 ms
     REQUIRE(r.surface->state() == WidgetState::running);
     CHECK(r.surface->progress() == "The y axis is on a log scale");
-    r.run(500);   // spec.get, then the edit: a command name replaces the thought
+    r.run(500);   // blueprint.get, then the edit: a command name replaces the thought
     REQUIRE(r.surface->state() == WidgetState::preview);
     const auto choices = r.agent->models();
     REQUIRE(choices.size() == 2);

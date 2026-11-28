@@ -4,7 +4,7 @@ A widget session is asked for in `session/new` with `_meta.caliper.widget`
 (design/widget-agent.md, How it stays an ACP agent):
 
     {"target": {"kind": "panel", "panel": "curves"},
-     "scope": ["spec.get", "panel.patch"],
+     "scope": ["blueprint.get", "panel.patch"],
      "preview": "widget-7f3a"}
 
 - The **target** is a panel (`panel`), a selection with its panel
@@ -20,7 +20,7 @@ A widget session is asked for in `session/new` with `_meta.caliper.widget`
 - The **preview** is the id of the stacked preview that the app opened for the
   session (`preview.begin`). Every call the sidecar makes for the session
   carries it in `X-Caliper-Preview`, so edits stack on the preview and never
-  reach the open spec; only the person commits it, in the app.
+  reach the open blueprint; only the person commits it, in the app.
 
 Everything in `_meta` is hostile input: its size, its depth, every id and every
 name are checked, and a widget field that is malformed refuses the session
@@ -74,7 +74,7 @@ HANDOFF_KINDS = ("build_from_scratch", "loader", "project_code", "explanation", 
 HANDOFF_TOOL = "handoff"
 MAX_HANDOFF_REASON = 500
 
-_ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")              # spec ids: panels, sources, instruments
+_ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")              # blueprint ids: panels, sources, instruments
 _LOADER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CATALOG_ID = re.compile(r"^(table|tensor|live|feed|metric|run):[^\x00-\x1f]{1,256}$")
 _PREVIEW_ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")      # the command table's preview id

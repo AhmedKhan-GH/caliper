@@ -1,12 +1,12 @@
 // The approval cards in the real app (the hidden-app pattern of
 // docs/development/testing.md): `caliper --hidden --api --api-port 0
 // --workspace <dir>` runs as a child, with a command script that imports a
-// small table, builds a spec of one panel, saves it and opens it, which shows
-// the spec page. The real caliper-mcp then sends panel.create through an MCP
-// tool call. The app reviews an mcp edit of the open spec, so the call is
+// small table, builds a blueprint of one panel, saves it and opens it, which shows
+// the blueprint page. The real caliper-mcp then sends panel.create through an MCP
+// tool call. The app reviews an mcp edit of the open blueprint, so the call is
 // held and a card waits; the test approves it through CALIPER_TEST_APPROVALS,
 // the decisions file that only a hidden app's environment enables, and the
-// tool call returns ok with the panel in the open spec. A second call, a
+// tool call returns ok with the panel in the open blueprint. A second call, a
 // panel.patch, is denied the same way and answers command.denied. POSIX
 // only; without a Metal device the case says it is skipped.
 #include <doctest/doctest.h>
@@ -14,7 +14,7 @@
 #if !defined(_WIN32) && defined(CALIPER_MCP_EXE)
 
 #include "mcp_child.h"
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 #include "test_proc.h"
 
 #include <nlohmann/json.hpp>
@@ -54,13 +54,13 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
         MESSAGE("CALIPER_TEST_CALIPER_EXE is not set: run the ctest entry caliper_approval_cards_app");
         return;
     }
-    const std::string root = spec_test::fresh_dir("cards-app");
+    const std::string root = blueprint_test::fresh_dir("cards-app");
     const std::string ws = root + "/ws", data = root + "/data";
-    spec_test::write_parquet(root + "/inputs/temps.parquet",
+    blueprint_test::write_parquet(root + "/inputs/temps.parquet",
                              "SELECT range AS step, 20 + 3 * sin(range / 20.0) AS temp FROM range(300)");
     const std::vector<json> script = {
         {{"name", "data.import"}, {"args", {{"paths", {root + "/inputs/temps.parquet"}}, {"run", true}}}},
-        {{"name", "spec.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
+        {{"name", "blueprint.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
         {{"name", "source.add"}, {"args", {{"id", "t"}, {"catalog", "table:temps"}}}},
         {{"name", "panel.create"},
          {"args", {{"id", "curve"}, {"primitive", "series"}, {"title", "Temperature"},
@@ -102,8 +102,8 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
                   {{"id", "rows"}, {"primitive", "table"}, {"title", "Rows"}, {"bind", {{"rows", "t"}}}});
         REQUIRE_MESSAGE(p.read_until("panel.create (mcp) waiting", 30000), p.text);
         CHECK(child.next(500).is_null());   // still held
-        // The open spec does not have the panel yet.
-        const json before = child.call(3, "spec_get", json::object());
+        // The open blueprint does not have the panel yet.
+        const json before = child.call(3, "blueprint_get", json::object());
         INFO(before.dump());
         CHECK(before.at("structuredContent").at("json").at("panel").size() == 1);
 
@@ -116,7 +116,7 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
         CHECK(created["result"]["structuredContent"]["id"] == "rows");
         CHECK(created["result"]["structuredContent"]["applied"] == true);
         CHECK(p.read_until("panel.create (mcp) approved", 10000));
-        const json after = child.call(4, "spec_get", json::object());
+        const json after = child.call(4, "blueprint_get", json::object());
         bool found = false;
         for (const json& panel : after.at("structuredContent").at("json").at("panel"))
             found = found || panel.at("id") == "rows";

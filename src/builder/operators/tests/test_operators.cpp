@@ -12,7 +12,7 @@
 
 namespace ops = caliper_builder::operators;
 namespace sb = caliper_builder::programs;
-namespace sp = caliper_builder::spec;
+namespace sp = caliper_builder::blueprint;
 
 namespace {
 

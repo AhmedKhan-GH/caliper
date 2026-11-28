@@ -517,7 +517,7 @@ int attach_impl(CaliperCore* core, const std::string& token, const char* root = 
 
 // A wire protocol v3 stream (live_net_source.h). Waits a little for the
 // server's answer so a refusal fails the attach with its reason.
-// The host's taps on the picks and selections of live views outside a spec
+// The host's taps on the picks and selections of live views outside a blueprint
 // (caliper_live_set_event_tap), by core; frame thread only. Never destroyed,
 // so that a core shut down at exit can still look.
 std::map<const CaliperCore*, caliper_live_views::EventSink>& event_taps() {
