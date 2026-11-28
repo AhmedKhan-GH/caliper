@@ -1,34 +1,54 @@
 # Python
 
-This area is for people who train models in PyTorch and want to see them while they train. It covers Caliper LIB, the `caliper` Python package. The package opens a live session from a training script or a notebook and shows its tensors in the Caliper app, in `caliper-viewer` or in a browser.
+The `caliper` Python package adds live tensor views, run control, and model interpretability to PyTorch scripts and notebooks. A script calls `caliper` functions inside a normal training loop and keeps full speed while viewers attach and detach. Package setup is in [Installation](../introduction/installation.md), and a complete end-to-end training script is in [MNIST](../examples/mnist.md).
 
-## Live Views
+## Package Architecture
 
-A script makes views with a few calls. `show` draws a heatmap or an image, `points` draws a point cloud, `series` draws a curve and `histogram` draws a distribution. `watch` hooks a whole model. Each call makes a snapshot of a tensor and offers it to every open route. With nothing attached, a call costs one atomic load and a clock read.
-
-The script does not wait for the display, the viewer or the GPU. A rate limit of 60 snapshots per second applies to each view by default. Tensors stay on the device, and the render path does not copy them through the CPU. [Caliper LIB API](caliper-lib-api.md) lists every call, and [Scene Calls](scene-calls.md) lists the calls that send scenes of 3-D and 2-D geometry.
-
-## Viewing Routes
-
-The first way is a live session on the same computer. The first view call opens a session with shared memory, and a viewer attaches to it and detaches again. The second way is a network stream. `serve()` streams over a WebSocket on 127.0.0.1 to a browser tab or a notebook widget. `connect()` sends the same views to a hub.
+Every view call in the `caliper` Python package snapshots a tensor on its compute device and offers that snapshot to each open route. A local live session writes into POSIX shared memory on macOS Metal, while an in-process window renders on a background thread. A network stream sends reduced snapshots over a loopback WebSocket to a Browser View, a notebook widget, the Caliper app, or a `caliper serve` hub.
 
 ```mermaid
 flowchart LR
-    script[Training Script] -->|shared memory| viewer[Viewer]
-    script -->|WebSocket| tab[Browser or Widget]
-    script -->|WebSocket| hub[Hub]
-    hub -->|WebSocket| tab
-    tab -->|controls| script
+    script["Training Script"] -->|shared memory| viewer["Caliper App or Viewer"]
+    script -->|WebSocket| browser["Browser View or Widget"]
+    script -->|WebSocket| hub["Hub"]
+    hub -->|WebSocket| browser
+    browser -->|controls| script
 ```
 
-The hub is the `caliper serve` process. It holds the sessions of several scripts, and it outlives each script. A viewer can move from one run to the next, or look at a run after its script exits. [Hub Setup](hub-setup.md) shows how to start it.
+With no viewer attached, a view call performs one atomic check and returns without GPU work. A training loop never waits for the display, the socket, or the viewer. Four optional C++ and nanobind extensions accelerate in-process rendering, shared-memory transport, GIL-free network I/O, and GPU derive programs.
 
-## Run Control
+## Concepts
 
-Viewers can also reach back into the script. A viewer can pause the training loop, run it one step at a time and change a parameter that the script registered. It can also run an action and link a selection across views. All of these act at one place, the call `caliper.step()`, so the script never sees a change in the middle of a step. [Script Control](script-control.md) adds each control to a loop.
+The concept pages explain how the `caliper` Python package moves tensors, enforces non-blocking behavior, and hosts controls and interpretability:
 
-Data views let a viewer choose which slice or reduction of a tensor travels. The producer computes the result on the device, and only that result leaves it. [Data Views](data-views.md) explains the idea.
+- [Live Sessions](live-streaming.md): Session lifecycle, viewer attachment, display modes, slot rings, and rate limits.
+- [Data Views](data-views.md): View kinds and device-side slicing, reduction, tiling, and budgets.
+- [Zero-Copy Tensors](zero-copy-tensors.md): Metal and Vulkan tensor handoff, sync rungs, and imported allocations.
+- [Native Modules](native-modules.md): The four C++ extensions (`_native`, `_live`, `_netio`, and `_producer`).
+- [Network Streaming](network-streaming.md): Loopback WebSocket transport, latest-wins delivery, and hub routing.
+- [Run Control](run-control.md): Checkpoints, live parameters, actions, interventions, and control permissions.
+- [Interpretability Layer](interpretability-layer.md): Backends, sparse dictionaries, feature indexes, attribution graphs, steering, and hosted inference.
 
-## Usual Workflow
+## Guides
 
-A reader starts with [Notebook Training Runs](notebook-training-runs.md) or the [Python Quickstart](../introduction/python-quickstart.md). Then the reader attaches a viewer to a running script, as [Script Attachment](script-attachment.md) describes. [Live Streaming](live-streaming.md) and [Network Streaming](network-streaming.md) explain why the script keeps its speed.
+Each guide shows one focused task with short code snippets:
+
+- [Tensor Views](tensor-views.md): Publish heatmaps, series, 3-D point clouds, and histograms from a training step.
+- [Model Watching](model-watching.md): Attach `caliper.watch()` to a PyTorch model and optimizer.
+- [Viewer Attachment](script-attachment.md): Connect the Caliper app, `caliper-viewer`, an in-process window, or notebook widgets.
+- [Network Streams](stream-links.md): Stream from one script with `caliper.serve()` or route multiple runs through `caliper serve`.
+- [Script Control](script-control.md): Add checkpoints, live parameters, actions, pauses, and linked selections.
+- [Model Interpretability](interpretability.md): Load a transformer backend, inspect features, trace circuits, steer logits, and run patch sweeps.
+
+## Reference
+
+The reference pages list every public symbol, option, and environment variable in the `caliper` Python package:
+
+- [Python API](caliper-lib-api.md): Package constants, types, environment variables, and threading rules.
+- [View Calls](view-calls.md): `show`, `points`, `series`, `histogram`, `watch`, and rate limits.
+- [Routes and Inspection](routes-and-inspection.md): Route lifecycle, inspection helpers, and `caliper.live`.
+- [Network Streaming Calls](network-streaming-calls.md): `serve`, `connect`, and `widget`.
+- [Data View Calls](data-view-calls.md): `dims`, `data_view`, `set_data_view`, `offer`, and `update`.
+- [Run Control Calls](run-control-calls.md): `step`, `pause`, `param`, `action`, `items`, `controls`, and managed runs.
+- [Scene Calls](scene-calls.md): 3-D and 2-D geometry batches, cameras, transforms, and clears.
+- [Viewer](viewer.md): Command-line options, display layouts, pickers, and run bar behavior.

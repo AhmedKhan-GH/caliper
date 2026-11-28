@@ -4,7 +4,7 @@ kind: concept
 
 # Network Streaming
 
-Network streaming sends the live views of a script through a WebSocket to a notebook widget, a browser tab or the hub, while the script trains at full speed.
+Network streaming sends live views over a loopback WebSocket while the script trains at full speed. Viewers include notebook widgets, a Browser View, the Caliper app, and the hub.
 
 ```mermaid
 flowchart LR
@@ -16,80 +16,78 @@ flowchart LR
     viewer -->|requests and events| sender
 ```
 
-A reduced snapshot goes from the training thread through the pump and the native sender to a viewer, either directly or through the hub.
+A reduced snapshot travels from the training thread through the pump and the native sender to each subscribed viewer, either directly or through a hub.
 
 ## Components
 
 | Component | Role |
 |---|---|
-| Producer | The process that makes the view calls, such as a training script or a notebook kernel. `caliper.serve()` starts its server. |
-| Viewer | A program that connects to the stream and draws, such as a notebook widget or a browser tab with the viewer page. |
-| Hub | The `caliper serve` subcommand of the `caliper` binary. It stands between the producers and the viewers. |
-| Training Thread | The thread of the producer that makes the view calls. |
-| Pump | The Python thread `caliper.net`, which hands completed snapshots to the sender. |
-| Native Sender | The C++ module `caliper._netio`, which serves the viewer page and sends the stream. |
+| Producer | The Python process that calls live views, such as a training script or notebook kernel. `caliper.serve()` starts its loopback server. |
+| Viewer | Any client that reads the stream and draws views, such as a Browser View, a notebook widget, `caliper-viewer`, or the Caliper app. |
+| Hub | The `caliper serve` process that relays multiple producers to multiple viewers. |
+| Training Thread | The thread in the producer that executes model steps and calls `caliper` view functions. |
+| Pump | The `caliper.net` Python thread that polls GPU copy events and hands completed bytes to the sender. |
+| Native Sender | The `caliper._netio` C++ module that serves browser assets and sends wire frames without the GIL. |
 
-Any number of producers stream to the hub, and any number of viewers watch it. The hub outlives the producers. It holds one session for each producer, and a viewer chooses one. A viewer written for `caliper.serve()` works against the hub unchanged, and the [Wire Protocol](../reference/wire-protocol.md#roles-and-terms) reference gives the reason. The same reference defines version 3 of every message on the stream.
+Multiple producers can stream to one hub, and multiple viewers can watch that hub simultaneously. The hub outlives individual scripts and keeps each ended session inspectable. Any viewer built for `caliper.serve()` connects to a hub unchanged ([Roles and Terms](../reference/wire-protocol.md#roles-and-terms)). The [Wire Protocol](../reference/wire-protocol.md) reference defines every version 3 message on the wire.
 
 ## Calls and Transports
 
-A script calls `show()`, `points()`, `series()` and `histogram()` in the same way for each viewer. Each call goes to every open route, and each route with an attached viewer takes its own snapshot. The live session writes to shared memory for the Caliper app or `caliper-viewer`, and the own window uses a render thread in the same process. Both routes are zero-copy, and [Live Streaming](live-streaming.md) describes them. The third route, `caliper.serve()`, sends copies through a WebSocket.
+A script calls `show()`, `points()`, `series()`, `histogram()`, `scene()`, and `watch()` once, regardless of which viewers attach. Every open route inspects each call, and every route with an attached viewer takes its own snapshot. Local sessions write to shared memory and in-process windows use a local render thread ([Live Sessions](live-streaming.md)). The network route sends copies over a loopback WebSocket.
 
-The kinds of live view are the same on each transport: heatmap, image, points, series and histogram. The names, the arguments, the rate limit and the device-side snapshot are also the same. As a result, the same training code shows in the Caliper app, a widget and a browser tab at the same time.
+View names, arguments, rate limits, and device-side preparation remain identical across routes. As a result, the same training script displays in the Caliper app, a notebook widget, and a Browser View at the same time.
 
-What differs is where a snapshot ends. The two local transports give the viewer the memory that the snapshot was written to, with no copy ([Zero-Copy Tensors](zero-copy-tensors.md)). A socket can send only bytes, so the network transport copies each snapshot off the device and encodes it as one binary message. As a result, the zero-copy claim applies only to viewing on the same machine, through a live session or the own window. A viewer on the network receives copies.
+Only snapshot delivery differs. Local transports share physical tensor pages with zero copies ([Zero-Copy Tensors](zero-copy-tensors.md)). A WebSocket transmits raw bytes, so the network route copies reduced snapshots off the device into pinned host memory and encodes binary wire frames. The zero-copy property thus applies only to local shared-memory sessions and in-process windows.
 
-The element decides per view what draws it ([Renderer Selection](../web/browser-elements.md#renderer-selection)). Where WebGPU gives an adapter, Caliper's own views compiled to WebAssembly draw the kinds that their loader lists: heatmaps, images, points, series, histograms and scenes. They are the only WebGPU drawing in a browser. Elsewhere, views written in TypeScript draw with Canvas 2D. Both kinds select, pick and hover with the same gestures and send the producer the same events, in source indices. Thus the `selection` of a widget and the `events()` of the server do not depend on which views draw. [Browser Elements](../web/browser-elements.md) gives the details, and the [WebGPU Backend](../instruments/rendering.md#webgpu-backend) draws the WebAssembly views.
+In a browser, each `<caliper-view>` element selects its renderer per view ([Renderer Selection](../web/browser-elements.md#renderer-selection)). When WebGPU provides an adapter and the WebAssembly views are installed, Caliper's compiled views draw heatmaps, images, points, series, histograms, and scenes on the GPU. Otherwise, TypeScript views draw with Canvas 2D. Both paths share selection, picking, and hover gestures in source coordinates, so `widget.selection` and `server.events()` never depend on the browser renderer.
 
 ## Device-Side Reduction
 
-A tensor in training can be far larger than a viewer can show. A 4096 by 4096 float32 weight is 64 MiB, so at the default 60 snapshots per second it makes 3.75 GiB/s on the socket, for a widget a few hundred pixels wide. The network transport thus reduces each snapshot on the device before it copies anything, and only the result leaves the GPU. With the default budget, the transport pools a heatmap snapshot to at most 512 by 512 values, which is 1 MiB. [Data Views](data-views.md) explains how a viewer chooses which part of a tensor travels.
+Training tensors can exceed what any viewer needs to draw. A 4096 by 4096 `float32` weight occupies 64 MiB, which produces 3.75 GiB/s at 60 snapshots per second for a small widget. The network transport thus runs every index, reduction, mosaic, and budget pool directly on the compute device before copying a single byte. Under the default budget, a heatmap pools to at most 512 by 512 values, or 1 MiB ([Data Views](data-views.md)).
 
-The reduction runs where the data is, because the alternative defeats its purpose. A read-back of the full tensor to the host costs the transfer that the reduction must prevent. On MPS, a read-back also waits for the queue of torch, which stalls training, and [Platform and Memory](../development/platform-and-memory.md#live-streaming) records that wait. The viewer never needs the full tensor. Thus no computation runs in the browser, and torch stays native in the producer.
+Reduction must stay on the device because reading the full tensor back to host memory wastes bandwidth and stalls PyTorch's MPS queue ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). The browser never computes tensor reductions, and PyTorch remains native inside the producer process.
 
 ## Latest-Wins Delivery
 
-A snapshot carries the newest state of one view with a sequence number, and the newest snapshot wins. The producer gives one data message at a time to the socket of a connection. It keeps at most one pending snapshot for each subscription, and a newer snapshot replaces the pending one. As a result, a viewer that cannot keep up sees fewer frames, but not older frames. The memory of the producer does not grow with the backlog of the viewer.
+Each snapshot carries the newest state of one view together with a sequence number. The sender delivers one data frame at a time per connection and keeps at most one pending snapshot per subscription. When a newer snapshot arrives before the previous one leaves, the newer snapshot replaces the pending one. A slow viewer receives fewer frames rather than stale frames, and producer memory stays bounded.
 
-A series is the exception, because a curve needs each value. A series message is a delta. It holds the absolute index of its first value and the values that are new since the last message. The producer joins the values that are not yet sent into one pending message and does not drop them.
+Series views form the one exception because loss curves require every point. A series message transmits a delta with its starting absolute index and all new values appended after the previous send. The sender coalesces unsent values into one pending chunk and never drops them.
 
-The producer keeps the last 1,048,576 values of each series, whether or not a viewer watches, and the protocol asks for at least 4096. When a viewer subscribes, the producer sends that history first and then the deltas. Each delta has an absolute index, thus a viewer that joins late draws the same curve as a viewer that watched from the start.
+The producer retains the newest 1,048,576 values per series whether or not a viewer subscribes, exceeding the protocol minimum of 4,096. A viewer that joins late receives that retained history first and then continues with live deltas. Because every delta carries an absolute index, a late viewer draws the exact same curve.
 
-A viewer subscribes to the views that it shows. Apart from the series values that it keeps, the producer does no work for a view that no viewer subscribes to. A notebook widget that shows one view costs the producer that one view and no other.
+Outside retained series values, the producer performs no snapshot work for views that have no active subscription. A notebook displaying one view pays only for that view.
 
 ## Non-Blocking Training
 
-A view call queues its snapshot on the device and goes back to the script, as it does for the local transports. The server encodes and sends outside the training loop. As a result, the loop does not wait for a viewer, the socket or the browser. A viewer that falls behind loses intermediate snapshots, and a viewer that disconnects loses its subscriptions. Neither changes how fast the script trains. The calls do not read a value back to the host, thus the advice of the other pages stays the same: pass `loss.detach()` and not `loss.item()`.
+Every view call queues device-side reduction and a non-blocking copy into pinned host memory, then returns immediately to the training loop. Encoding and socket I/O run outside the training thread. A slow viewer or a disconnect never blocks training. Always pass `loss.detach()` or `loss` directly rather than `loss.item()`, because `.item()` synchronizes the GPU inside Python.
 
-Streaming costs the loop the work that the view calls add to its thread, and the time that other threads hold the Python global interpreter lock (the GIL). The server thus keeps as little work as possible in Python. The training thread reduces each due snapshot on the device and queues a non-blocking copy into pinned host memory. The due views take their snapshots together in a tick. While the script calls `caliper.step()` and a viewer subscribes, the ticks are the pass steps of the shared cadence of the GPU programs, a few times a second on a fast run. Every value of a watched series still arrives, in one chunk at each pass. A script that calls the views by hand without `caliper.step()` keeps its ticks on the clock, at most 60 a second. [Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence) gives the budget and the measured rates. The pump polls for the completed copies and hands each snapshot to the native sender. The native sender keeps the latest snapshot for each subscription, and it encodes and sends with the GIL released.
+To minimize GIL contention, `caliper._netio` moves HTTP serving, framing, coalescing, and socket sends onto a C++ thread ([Native Modules](native-modules.md)). Due views snapshot together on a shared tick. When a watched script calls `caliper.step()` with GPU programs active, the adaptive cadence controller sets those ticks. Fast loops typically tick a few times per second while every series value arrives in batches ([Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence)). Scripts without `caliper.step()` tick on the clock at up to 60 Hz.
 
-A view called with a lower rate, or a subscription with a lower `max_rate`, joins only the ticks that its rate lets it join. It does not go above that rate. If the native sender is not built, `caliper.serve()` uses a sender written in Python, which encodes and sends on an asyncio thread that holds the GIL, and it says so once. [Platform and Memory](../development/platform-and-memory.md#live-streaming) gives the measured cost of each part.
+Individual view rates and viewer `max_rate` settings throttle subscriptions down without raising the tick rate. When `caliper._netio` is absent or `CALIPER_NETIO=0` is set, `caliper.serve()` falls back to a pure-Python `websockets` sender on an `asyncio` thread and logs a one-time notice. Measured overhead for both senders appears in [Platform and Memory](../development/platform-and-memory.md#live-streaming).
 
 ## Limits
 
-Network streaming sends copies of reduced snapshots to a browser on the same machine, with the limits below.
+Network streaming delivers reduced snapshots over loopback on one machine with the following bounds.
 
 | Limit | Value |
 |---|---|
-| Platform | macOS only. Caliper LIB, and with it the server, is built and tested only on macOS. |
-| Machine | The browser must run on the machine of the producer. A notebook on a remote Jupyter server cannot show the widgets, because the browser connects to its own 127.0.0.1. |
-| Copies | Each snapshot on the network is a copy off the device. Data views and the budget keep it small, but do not remove it. |
-| Browser Work | The browser draws what a producer sends and computes nothing. It runs no library instrument. The producer computes the data views on its own device. |
-| WebAssembly Heap | WebAssembly in a browser is 32-bit, so the views cannot hold more than 4 GB. The module caps its heap at 512 MB, which bounds the size of the snapshots that the views accept. |
-| Browser Copy | The browser copies each snapshot a second time, from WebAssembly memory into its GPU process. Sampling and data views keep snapshots small for this reason too. |
-| Canvas | Caliper's views draw into one canvas. The pointer, the wheel, keys and text reach them while the canvas has focus. The clipboard and multi-touch gestures do not. A screen reader cannot read the canvas. |
-| Browsers | Only headless Chromium is tested, on SwiftShader and on the GPU of the Mac, at device pixel ratios 1 and 2. Chromium-based browsers ship WebGPU. Support in Safari and Firefox depends on the version and the platform, and neither is tested. Windows is not tested. Where WebGPU is absent, the TypeScript views draw with Canvas 2D. |
-| Widget Traits | The `selection` and `data_view` traits of a widget travel over the message channel of the notebook, which the kernel reads only while no cell runs. The picker of a widget works during training, because its requests go over the stream. |
-| Stream Order | One WebSocket stream delivers messages in order, so a large snapshot delays the messages behind it. |
-| Queued Requests | The native sender queues at most 256 requests of a viewer for each connection. A viewer that fills the bounded reply queue and reads nothing loses its connection. |
-| Throughput Kept | 95.4 to 99.0 % of a commit-matched control, with one or two viewers on the benchmark workload that [Platform and Memory](../development/platform-and-memory.md#live-streaming) gives. |
+| Platform | macOS only. The `caliper` Python package and server build and test on macOS. |
+| Machine | The browser must run on the producer host because widgets connect to `127.0.0.1`. |
+| Copies | Every network snapshot copies off the device after device-side reduction. |
+| Browser Work | Browsers draw snapshots and run no model code or library Instruments. |
+| WebAssembly Heap | 32-bit WebAssembly caps the view module heap at 512 MiB, bounding snapshot sizes. |
+| Browser Copy | Browsers copy snapshots from WebAssembly memory into the browser GPU process. |
+| Canvas Input | Pointer, wheel, keyboard, and text reach a focused canvas, but clipboard, multi-touch, and screen readers do not. |
+| Browsers | Headless Chromium is tested on SwiftShader and Apple GPU at DPR 1 and 2. Without WebGPU, Canvas 2D renders. |
+| Widget Traits | Notebook `selection` and `data_view` traits sync over Jupyter messages between cells, while widget pickers work live over the stream. |
+| Stream Order | One WebSocket delivers frames in order, so a large snapshot delays frames behind it. |
+| Queued Requests | The native sender queues at most 256 viewer requests per connection and closes stalled connections with code 1008. |
+| Throughput Kept | 95.4 to 99.0 % of a commit-matched control with one or two viewers ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). |
 
 ## Security
 
-The server listens only on the loopback interface, 127.0.0.1, thus only programs on the same machine can connect to it. Each server makes a random session token, and the stream requires it. The viewer page and its files hold no data, so the server sends them without the token. The page reads the token from its own link and passes it to the stream.
+The server binds exclusively to `127.0.0.1`, restricting connections to local processes. Each start generates a random session token that the WebSocket stream requires. Static viewer assets contain no run data and serve without the token, and the page reads its token from its own URL.
 
-The link that `caliper.serve()` prints carries the token. Anyone who has the link can watch the views while the server runs, thus you must keep the link like a password. The server also checks the `Host` header of each request and the `Origin` header of each stream connection. As a result, a web page from another site, opened in a browser on the same machine, cannot reach the stream, even by DNS rebinding.
+Treat the printed stream link like a password because any local client with that token can read views while the server runs. The server validates the `Host` header on HTTP requests and the `Origin` header on WebSocket upgrades, blocking cross-site requests and DNS rebinding from unrelated browser tabs.
 
-The stream carries data and nothing else. Snapshots and series go to the viewer. Subscriptions, data view requests and viewer events (`select`, `pick` and `hover`) go back. A data view request can name only a slice, selection or reduction of a source that the producer offered. An event is data that the Python code of the producer reads, through `server.on_event()` or `server.events()`. The stream does not carry host commands, and nothing that a viewer sends runs as code.
-
-The server cannot listen on another interface, and the stream is not encrypted. This is permitted because the stream does not leave the loopback interface.
+The stream carries only view data, subscriptions, data-view requests, viewer events (`select`, `pick`, `hover`), and permitted run controls. It never executes arbitrary viewer code and never carries host shell commands. Traffic stays unencrypted because sockets never leave loopback.

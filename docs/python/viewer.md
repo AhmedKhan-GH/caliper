@@ -167,7 +167,7 @@ The app stays attached to the ended session on any page until you detach or atta
 
 The run bar shows the run state, the parameters and the actions to all viewers. It changes them only when all of these conditions are true. If one is not true, all controls are off and the bar gives the reason:
 
-- The server lets this viewer control. The `caliper.serve()` of a script does, unless it refuses controls. A hub does only when it starts with `--allow-control`, either as `caliper serve --allow-control` or as the `--api` stream of the app with `--allow-control` ([Hub Setup](hub-setup.md)).
+- The server lets this viewer control. The `caliper.serve()` of a script does, unless it refuses controls. A hub does only when it starts with `--allow-control`, either as `caliper serve --allow-control` or as the `--api` stream of the app with `--allow-control` ([Hub Setup](stream-links.md#hub-setup)).
 - The script takes controls, because it announced them.
 - The session is live. The controls of an ended session stay visible and are off.
 

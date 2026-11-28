@@ -1,17 +1,18 @@
-# Caliper LIB API
+# Python API
 
-Caliper LIB is the `caliper` Python package. `import caliper` gives a PyTorch script live views of its tensors. The package version is 0.1.0, and `caliper.__version__` is `"0.1.0"`. It needs Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, and its wheel is tagged `macosx_14_0_arm64`.
+The `caliper` Python package gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. It runs on Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, with a wheel tagged `macosx_14_0_arm64`. Setup steps live in [Installation](../introduction/installation.md).
 
-The calls of the `caliper` package and of `caliper.live` are on these pages:
+The calls of the `caliper` Python package and `caliper.live` live on these pages:
 
-- [View Calls](view-calls.md): `show`, `points`, `series`, `histogram` and `watch`, with the rate limit.
-- [Routes and Inspection](routes-and-inspection.md): routing, `session`, `window`, `offscreen`, `run`, `spin`, `flush`, `close`, `remove`, the inspection helpers and `caliper.live`.
-- [Network Streaming Calls](network-streaming-calls.md): `serve`, `connect` and `widget`.
-- [Scene Calls](scene-calls.md): `scene` and its calls for points, lines, arrows, boxes, meshes, images, depth, segmentation, cameras, entity transforms, the class table and clears.
-- [Data View Calls](data-view-calls.md): `dims`, `data_view`, `set_data_view`, `offer` and `update`.
-- [Run Control Calls](run-control-calls.md): `step`, `pause`, `param`, `action`, `items` and `controls`.
+- [View Calls](view-calls.md): `show`, `points`, `series`, `histogram`, and `watch`, with the rate limit.
+- [Routes and Inspection](routes-and-inspection.md): routing, `session`, `window`, `offscreen`, `run`, `spin`, `flush`, `close`, `remove`, the inspection helpers, and `caliper.live`.
+- [Network Streaming Calls](network-streaming-calls.md): `serve`, `connect`, and `widget`.
+- [Scene Calls](scene-calls.md): `scene` and its calls for points, lines, arrows, boxes, meshes, images, depth, segmentation, cameras, entity transforms, the class table, and clears.
+- [Data View Calls](data-view-calls.md): `dims`, `data_view`, `set_data_view`, `offer`, and `update`.
+- [Run Control Calls](run-control-calls.md): `step`, `pause`, `param`, `action`, `items`, and `controls`.
+- [Interpretability Calls](interpretability-calls.md): `publish`, `load_backend`, `Tracer`, `Graph`, `FeatureIndex`, `LiveFeatureIndex`, `patch_sweep`, and test backend builders in `caliper.interp`.
 
-[Live Streaming](live-streaming.md) explains the design. [Watch a PyTorch training run live](../introduction/python-quickstart.md) walks through a script.
+[Live Sessions](live-streaming.md) explains the design, and [MNIST](../examples/mnist.md) walks through a complete training script.
 
 Importing the package does not touch GLFW, AppKit, Metal or torch. The native extension loads on first use. Tensor arguments are torch tensors, and anything else goes through `torch.as_tensor`. The calls detach tensors before use.
 
