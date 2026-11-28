@@ -12,7 +12,7 @@ To keep representations comparable across epochs, the script evaluates one fixed
 
 ## Recorded Run
 
-This live replay loads `examples/mnist/recording/recording.calrec` from a full 14-epoch training run and renders inside the browser with WebGPU. Move the replay bar to step across epochs from random weights to convergence. Browsers without WebGPU display a static fallback image automatically.
+This live replay loads `examples/mnist/recording/recording.calrec`, the first epoch of a training run recorded at every step, and renders inside the browser with WebGPU. Play advances from random weights one step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason.
 
 <div>
 <script type="module" src="../../assets/caliper-replay/caliper-replay.js"></script>

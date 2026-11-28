@@ -36,7 +36,7 @@ Readers pick one path from the table below based on their goal. Every user insta
 
 | Goal | Page | Scope |
 |---|---|---|
-| Watch a recorded run in the browser | [First Look](introduction/first-look.md) | Live 14-epoch MNIST replay with step controls |
+| Watch a recorded run in the browser | [First Look](introduction/first-look.md) | Live replay of the first MNIST training epoch with step controls |
 | Build the app and Python package | [Installation](introduction/installation.md) | Platform requirements, source builds, wheel extras, and checks |
 | Understand the layers and rules | [Architecture](introduction/architecture.md) | Downward dependency rule, frame loop, and Caliper Embed |
 | Stream tensors from PyTorch | [Python](python/index.md) | View calls, live sessions, notebooks, and Browser View |

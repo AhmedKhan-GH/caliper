@@ -1,6 +1,6 @@
 # First Look
 
-This replay displays a recorded 14-epoch MNIST run from PyTorch directly in the browser through WebGPU. Its panels show loss, accuracy, `conv1` filters, `conv1` activations, 3-D digit embeddings from `fc1`, and `fc1` weight histograms.
+This replay shows the first training epoch of the MNIST example, recorded at every step, directly in the browser through WebGPU. Its panels show loss, accuracy, `conv1` filters, `conv1` activations, 3-D digit embeddings from `fc1`, and `fc1` weight histograms.
 
 <div>
 <script type="module" src="../../assets/caliper-replay/caliper-replay.js"></script>
@@ -12,4 +12,4 @@ This replay displays a recorded 14-epoch MNIST run from PyTorch directly in the 
 ></caliper-replay>
 </div>
 
-Move the replay bar to step across epochs, while browsers without WebGPU display a static fallback image automatically. Read [Installation](installation.md) for setup, then open [Python](../python/index.md) for view calls or [MNIST](../examples/mnist.md) for the full example.
+Play advances one training step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason. Read [Installation](installation.md) for setup, then open [Python](../python/index.md) for view calls or [MNIST](../examples/mnist.md) for the full example.

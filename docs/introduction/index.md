@@ -13,7 +13,7 @@ An **Instrument** is the unified concept for anything the Caliper app opens. An 
 
 ## First Steps
 
-Readers can inspect a recorded run before any local build. [First Look](first-look.md) embeds a live replay of a 14-epoch MNIST run in the browser with step controls and a static fallback.
+Readers can inspect a recorded run before any local build. [First Look](first-look.md) embeds a live replay of the first MNIST training epoch in the browser with step controls and a static fallback.
 
 To run Caliper locally, follow [Installation](installation.md) for the Caliper app and the `caliper` Python package. Every platform requirement, build command, optional extra, and verification command lives on that page. After setup, [MNIST](../examples/mnist.md) runs the MNIST network from PyTorch across desktop, browser, notebook, and agent workflows.
 
