@@ -1,6 +1,6 @@
 # MNIST Example
 
-The **MNIST Example** (`dev.caliper.mnist`) is the canonical ML instrument written in C++ with LibTorch. It runs on ABI epoch 4 against `caliper-sdk` `0.3` and lives in `examples/mnist/instrument/`. It trains a convolutional network on a background job while the Caliper app draws live curves, textures, histograms, and 3-D embeddings.
+The **MNIST Example** (`ai.caliperapp.mnist`) is the canonical ML instrument written in C++ with LibTorch. It runs on ABI epoch 4 against `caliper-sdk` `0.3` and lives in `examples/mnist/instrument/`. It trains a convolutional network on a background job while the Caliper app draws live curves, textures, histograms, and 3-D embeddings.
 
 ```mermaid
 flowchart LR
@@ -75,11 +75,11 @@ Validate the built library and stamped manifest with `caliper check`, then launc
 `caliper check` prints `READY` when the manifest, ABI epoch, UI-stack hash, and LibTorch version match the host:
 
 ```text
-READY  dev.caliper.mnist  0.1.0  library  <instrument folder>/build/instruments
+READY  ai.caliperapp.mnist  0.1.0  library  <instrument folder>/build/instruments
 1 of 1 instruments pass the checks
 ```
 
-Set `CALIPER_AUTOLAUNCH=dev.caliper.mnist` before `caliper dev` to open **MNIST Example** directly without the landing screen.
+Set `CALIPER_AUTOLAUNCH=ai.caliperapp.mnist` before `caliper dev` to open **MNIST Example** directly without the landing screen.
 
 ## Background Training
 

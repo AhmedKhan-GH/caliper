@@ -138,7 +138,7 @@ Iterate on device rows with `caliper_gfx_tests -tc="gfx/Vulkan+CUDA*"`. When a G
 
 ### Runtime Logs, Stats, and Validation
 
-Launch `.\cmake-build-release\caliper.exe` from a terminal to inspect stderr. Open `MNIST Example` (`dev.caliper.mnist`) and start training in the window. Confirm `[renderer] vulkan`, the `sync mode: pipelined` line, and the expected `CUDA interop OK` or `import path OK` lines.
+Launch `.\cmake-build-release\caliper.exe` from a terminal to inspect stderr. Open `MNIST Example` (`ai.caliperapp.mnist`) and start training in the window. Confirm `[renderer] vulkan`, the `sync mode: pipelined` line, and the expected `CUDA interop OK` or `import path OK` lines.
 
 Compare two configurations of the same binary with `CALIPER_VULKAN_STATS=1`: default (direct path) and `CALIPER_VULKAN_NO_DIRECT=1` (buffer path). Alternate runs to isolate laptop thermal limits and compare against [Vulkan and CUDA Costs](#vulkan-and-cuda-costs). After descriptor, pipeline, or parameter-block changes, install the Vulkan SDK separately and run once with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`.
 
@@ -255,7 +255,7 @@ Benchmarks in `python/bench/` (M5 Max, 18 cores, 64 GB RAM, `TinyCNN` plus an in
 
 Measured on an RTX 500 Ada laptop GPU (driver 596.47, Release build):
 
-- **Direct versus buffer path:** On `MNIST Example` (`dev.caliper.mnist`, 20 s per run), training throughput stays flat across both paths. The direct path removes 2.5 to 3.5 s frame-thread stalls in `retire()`. Frame time p99 drops from 19.8–22.5 ms to 12.8–19.3 ms, while p50 stays at 8.3 ms under vsync.
+- **Direct versus buffer path:** On `MNIST Example` (`ai.caliperapp.mnist`, 20 s per run), training throughput stays flat across both paths. The direct path removes 2.5 to 3.5 s frame-thread stalls in `retire()`. Frame time p99 drops from 19.8–22.5 ms to 12.8–19.3 ms, while p50 stays at 8.3 ms under vsync.
 - **Double buffering:** One image per texture forces about 97 percent of kernels to wait on a frame. Thirty-second training then drops from 1,407 steps to 880–897 steps.
 - **Update cost by size (call / done):** `256 × 256` takes 57 / 265 µs on buffer and 30 / 65 µs on direct. `4096 × 4096` takes 100 / 1971 µs on buffer and 51 / 1391 µs on direct (`tests/test_torch_adapter.cpp` and `gfx/Vulkan+CUDA`).
 - **Texture lifecycle:** Texture create and release cost about 1 ms at instrument sizes, and release waits for queue idle.

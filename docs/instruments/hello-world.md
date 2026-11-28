@@ -1,6 +1,6 @@
 # Hello World
 
-An instrument written in C++ is a shared library that the Caliper app loads at runtime. This page walks through the **Hello World** instrument (`dev.caliper.hello-world`) on ABI epoch 4. It explains each library source, the `caliper new` loop, and the landing screen. For the canonical ML instrument with LibTorch, see [MNIST Example](mnist-example.md).
+An instrument written in C++ is a shared library that the Caliper app loads at runtime. This page walks through the **Hello World** instrument (`ai.caliperapp.hello-world`) on ABI epoch 4. It explains each library source, the `caliper new` loop, and the landing screen. For the canonical ML instrument with LibTorch, see [MNIST Example](mnist-example.md).
 
 The host owns the window, renderer, ImGui context, frame loop, job system, stores, docked desktop, persistence, and crash containment ([Architecture](../introduction/architecture.md)). An instrument never creates a window, a graphics context, or an ImGui context. Instead, an instrument supplies three items:
 
