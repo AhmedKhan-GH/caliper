@@ -29,6 +29,8 @@ extra:
 hooks:
   # Fills the C API reference tables (<!-- c-api ... --> placeholders) from the headers' doc comments.
   - docs-theme/hooks/c_reference.py
+  # Serves <caliper-replay>, the recorded MNIST run, fallback capture, and built WASM views under assets/caliper-replay/.
+  - docs-theme/hooks/replay_assets.py
 # A local `mkdocs serve` rebuilds when the registry, the Python package or the C headers change.
 watch:
   - roadmap

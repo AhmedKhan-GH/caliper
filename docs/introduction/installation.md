@@ -1,0 +1,102 @@
+---
+kind: procedure
+---
+
+# Installation
+
+This page holds every user installation step for Caliper. A user installs two parts from a source checkout:
+
+1. The **Caliper app** provides the native desktop application and the `caliper` CLI, which also serves Browser View through `caliper serve`.
+2. The **`caliper` Python package** provides the library that user scripts import to publish live tensors without a training stall.
+
+Every `caliper` subcommand runs through the app executable, while the Python wheel installs `caliper`, `caliper-viewer`, and `caliper-agent`.
+
+## Requirements
+
+Caliper builds on macOS and Windows with standard native toolchains. Every platform requires Git, CMake 3.25 or later, Ninja, and Python 3.12 or later. Install Rust (`cargo`) when a preset compiles the WGSL library from source, or pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` without Rust.
+
+macOS requires macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line Tools, and the Metal compiler (`xcrun --find metal`). Windows requires Visual Studio 2022 (MSVC v143) in an x64 developer prompt and a Vulkan driver. An optional CUDA Toolkit enables CUDA tensor paths on Windows, while CMake fetches Vulkan headers, `volk`, and `glslang` automatically.
+
+| Platform or Tool | Requirement | Purpose |
+|---|---|---|
+| macOS | macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line Tools, Metal compiler | Native Metal backend and PyTorch MPS |
+| Windows | Visual Studio 2022 (MSVC v143), Vulkan driver, optional CUDA Toolkit | Native Vulkan backend and optional CUDA interop |
+| Build tools | Git, CMake 3.25 or later, Ninja | Submodules, CMake presets, and native builds |
+| Python | Python 3.12 or later, `pip` or `uv` | `caliper` Python package and example scripts |
+| Rust (optional) | `cargo` and `rustc` | Source builds of the runtime WGSL compiler |
+
+## Caliper App
+
+Initialize all third-party Git submodules from the repository root before the first configure. Run `./init-submodules.sh` on macOS or Git Bash, or run `init-submodules.bat` on Windows Command Prompt. Then configure and compile the `release` preset.
+
+```sh
+./init-submodules.sh
+cmake --preset release
+cmake --build --preset release
+```
+
+The built executable lands at `cmake-build-release/caliper` on macOS and `cmake-build-release\caliper.exe` on Windows. Use the `release-notorch` preset instead when you need only the host and no LibTorch instruments or torch tests. That preset sets `CALIPER_WITH_TORCH=OFF` and skips the LibTorch download.
+
+```sh
+cmake --preset release-notorch
+cmake --build --preset release-notorch
+```
+
+Authors who build C++ instruments against `caliper-sdk` install the SDK component into a local prefix.
+
+```sh
+cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
+```
+
+## Python Package
+
+The `caliper` Python package builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
+
+To include prebuilt WebAssembly views for Browser View without Emscripten, run `scripts/fetch_wasm.py` before you build the wheel. That script uses only the Python standard library and copies three WebAssembly files into `python/caliper/_web/`.
+
+```sh
+python scripts/fetch_wasm.py
+```
+
+Build a wheel with `uv` or install the package directly with `pip` from the repository root.
+
+```sh
+uv build --wheel
+pip install dist/caliper-*.whl
+```
+
+To install directly from a source checkout, run `pip install .` or install editable with extras.
+
+```sh
+pip install .
+pip install -e ".[examples]"
+```
+
+Select optional extras with bracket syntax, such as `pip install "caliper[examples]"` or `pip install "caliper[examples,notebook]"`.
+
+## Optional Extras
+
+The root `pyproject.toml` file splits optional Python dependencies by workflow, and base installs stay small. User extras cover PyTorch, shipped examples, Jupyter notebooks, interpretability tools, and the side chat agent. The `[test]` and `[docs]` extras serve **Contributors only** and never ship as user runtime dependencies.
+
+| Extra | Audience | What It Adds | When to Install |
+|---|---|---|---|
+| `[torch]` | Users | PyTorch (`torch`) for tensor views and model hooks | Install when a script streams PyTorch tensors and PyTorch is absent |
+| `[examples]` | Users | PyTorch (`torch`) and `torchvision` | Install to run `examples/mnist/train.py` and other shipped examples |
+| `[notebook]` | Users | `anywidget` interactive notebook widgets | Install to display Caliper views inside JupyterLab or notebook cells |
+| `[interp]` | Users | PyTorch, Hugging Face libraries, `transformer-lens`, `sae-lens`, `nnsight`, and attribution packages | Install for mechanistic interpretability captures, dictionary queries, and attribution graphs |
+| `[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for `caliper-agent` | Install to run the side chat agent CLI |
+| `[test]` | **Contributors only** | `pytest`, schema validators, `pyarrow`, agent test packages, and interpretability packages | Install in a contributor environment to run repository test suites |
+| `[docs]` | **Contributors only** | Pinned MkDocs, Material theme, `mkdocstrings`, `ruff`, and `sternbild-docs` | Install in a separate contributor environment to build and check docs |
+
+## Installation Check
+
+Verify the Caliper app and the `caliper` Python package from the repository root before you run an example.
+
+```sh
+./cmake-build-release/caliper info
+python -c "import caliper; print(caliper.__version__)"
+```
+
+`caliper info` prints the host version, ABI epoch, Caliper SDK version, UI-stack hash, and available host services. The Python check prints the installed package version (`0.1.0`) and opens neither a window nor a GPU context.
+
+For the complete generated catalog of shipped deliverables and pinned dependency versions, see [Packages and Dependencies](../reference/packages-and-dependencies.md).

@@ -4,31 +4,34 @@ kind: index
 
 # Introduction
 
-This area is for a reader who meets Caliper for the first time. It explains what Caliper is, shows how to put live views on a PyTorch training loop and describes how the parts of Caliper fit together. The pages here stay short and point to the other areas for detail.
+This section introduces Caliper to a reader for the first time. Caliper has two parts for users who train models and inspect live tensors:
 
-## Platform Overview
+1. The **Caliper app** is the native desktop application, or Browser View through `caliper serve`, that displays live model runs and opens instruments.
+2. The **`caliper` Python package** is the library that user scripts import to send GPU and CPU tensors to the app without a training stall.
 
-Caliper is a desktop application that draws live graphics from tensors that stay on the GPU. A host program owns the window, the renderer and the frame loop. An instrument is anything that the Caliper app opens, written in C++ or written as a blueprint. The [Overview](../index.md) describes the whole product and its parts.
+An **Instrument** is the unified concept for anything the Caliper app opens. An instrument builds in C++ against `caliper-sdk`, or it is a TOML spec with `caliper_spec = 2`. Either form can connect to a live run or inspect saved files. [What Caliper Is](../index.md) summarizes the product, backends, and entry points.
 
 ## First Steps
 
-The quickest start is Python. The [Python Quickstart](python-quickstart.md) builds the Caliper LIB wheel from the source tree and adds five live views to a training script. The views show a weight matrix, the activations of a convolution, a hidden layer as a point cloud, the loss and a weight histogram. The script keeps its full training speed, because Caliper samples it and never makes the loop wait.
+Readers can inspect a recorded run before any local build. [First Look](first-look.md) embeds a live replay of a 14-epoch MNIST run in the browser with step controls and a static fallback.
 
-The quickstart needs Apple Silicon, macOS 14 or later, Python 3.12 and PyTorch with MPS. The first call of a script opens a live session, and no other setup is necessary. You then attach the Caliper app or `caliper-viewer` to that session and detach again while the script trains.
+To run Caliper locally, follow [Installation](installation.md) for the Caliper app and the `caliper` Python package. Every platform requirement, build command, optional extra, and verification command lives on that page. After setup, [MNIST](../examples/mnist.md) runs the MNIST network from PyTorch across desktop, browser, notebook, and agent workflows.
 
 ## Layer Structure
 
-The [Architecture](architecture.md) page explains the layering. Instruments sit on top. Library instruments depend on the SDK and on a pinned UI stack of ImGui and ImPlot. The host implements the SDK, so the SDK depends on nothing else in Caliper. Dependencies point down only.
+[Architecture](architecture.md) explains how Caliper separates instruments from the host application. Instruments sit at the top layer. An instrument written in C++ depends on Caliper SDK and a pinned UI stack of ImGui and ImPlot. The host implements Caliper SDK, and Caliper SDK depends on nothing else in Caliper. Dependencies point down only.
 
 ```mermaid
 flowchart TB
-    instruments[Instruments] -->|C ABI calls| sdk[SDK]
-    instruments -->|ImGui calls| ui[UI Stack]
-    sdk -->|implemented by| host[Host]
+    instruments["Instruments"] -->|C ABI calls| sdk["Caliper SDK"]
+    instruments -->|ImGui calls| ui["UI Stack"]
+    sdk -->|implemented by| host["Host"]
     ui -->|contexts owned by| host
-    host -->|libcaliper| embed[Embedders]
+    host -->|libcaliper| embed["Caliper Embed"]
 ```
 
-Four rules hold across all layers. Instruments with a library run in the process of the host and call it through a C ABI. The host links no ML framework. Data flows one way, from tensors to pixels. A missing capability falls back to a slower path that works, and the host says so.
+Four rules hold across every layer. An instrument written in C++ runs inside the host process through a frozen C ABI. The host links no ML framework. Data flows one way, from tensors to pixels. When an internal transfer path is absent, the host falls back to a slower path and reports that path.
 
-A reader who wants to write an instrument moves on to the Instruments area. A reader who wants more from Caliper LIB moves on to the Python area.
+## Next Areas
+
+Readers who stream tensors from PyTorch move to [Python](../python/index.md) and [MNIST](../examples/mnist.md). Developers who build C++ instruments start with [Hello World](../instruments/hello-world.md) for a minimal project or [MNIST Example](../instruments/mnist-example.md) for a LibTorch instrument.

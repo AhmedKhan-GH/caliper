@@ -9,7 +9,7 @@ on:
     paths: ['docs/**', 'design/**', 'docs-theme/**', 'mkdocs.yml',
             'sdk/include/**', 'include/caliper/**', 'python/caliper/**', 'examples/**', 'roadmap/**',
             'candidates/**', 'pyproject.toml', '.gitmodules',
-            'cmake/Dependencies.cmake', 'web/package.json',
+            'cmake/Dependencies.cmake', 'web/package.json', 'web/docs-embed/**',
             'web/wasm/emscripten-version.txt', 'CONTRIBUTING.md', 'README.md',
             'src/builder/commands/command_table.json',
             'src/builder/include/caliper_builder/blueprint/piece.h',
