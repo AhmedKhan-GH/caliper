@@ -81,15 +81,15 @@ TEST_CASE("GET /v0/commands gives the descriptor table and POST runs a command")
     CHECK(list.body.find(sv.token) == std::string::npos);
     // A GET may carry the token in its query; a POST may not.
     CHECK(http(sv.port, "GET", "/v0/commands?token=" + sv.token, "").status == 200);
-    CHECK(http(sv.port, "POST", "/v0/commands/spec.get?token=" + sv.token, "", "{}").status == 401);
+    CHECK(http(sv.port, "POST", "/v0/commands/blueprint.get?token=" + sv.token, "", "{}").status == 401);
 
-    const HttpReply made = sv.post("spec.new", {{"id", "web"}}, {"X-Caliper-Origin: mcp", "X-Caliper-Group: turn-1"});
+    const HttpReply made = sv.post("blueprint.new", {{"id", "web"}}, {"X-Caliper-Origin: mcp", "X-Caliper-Group: turn-1"});
     CHECK(made.status == 200);
     const json env = made.json_body();
     CHECK(env["ok"] == true);
     CHECK(env["id"].get<std::string>().rfind("http-", 0) == 0);
     CHECK(env["result"]["id"] == "web");
-    const HttpReply got = sv.post("spec.get", json::object());
+    const HttpReply got = sv.post("blueprint.get", json::object());
     CHECK(got.json_body()["result"]["id"] == "web");
     // A failure is still HTTP 200, with the envelope.
     const HttpReply failed = sv.post("panel.remove", {{"id", "none"}});
@@ -131,42 +131,42 @@ TEST_CASE("each check of a request answers with its status") {
     CHECK(http(sv.port, "GET", "/v0/info", sv.token).status == 404);
     CHECK(http(sv.port, "POST", "/v0/commands/a/b", sv.token, "{}").status == 404);
     CHECK(http(sv.port, "POST", "/v0/commands/", sv.token, "{}").status == 404);
-    const HttpReply wrong_method = http(sv.port, "GET", "/v0/commands/spec.get", sv.token);
+    const HttpReply wrong_method = http(sv.port, "GET", "/v0/commands/blueprint.get", sv.token);
     CHECK(wrong_method.status == 405);
     CHECK(has_header(wrong_method, "Allow: POST"));
     CHECK(http(sv.port, "POST", "/v0/commands", sv.token, "{}").status == 405);
 
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth + "Content-Type: application/json\r\n\r\n{}")
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth + "Content-Type: application/json\r\n\r\n{}")
               .status == 411);
-    CHECK(http(sv.port, "POST", "/v0/commands/spec.get", sv.token, "{}", {}).status == 200);
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth +
+    CHECK(http(sv.port, "POST", "/v0/commands/blueprint.get", sv.token, "{}", {}).status == 200);
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}")
               .status == 415);
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth +
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: Application/JSON; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}")
               .status == 200);
     CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n" + host + auth + "Content-Length: 2\r\n\r\n{}").status == 413);
     const std::string big(std::size_t(1) << 20 | 1, ' ');
-    CHECK(http(sv.port, "POST", "/v0/commands/spec.get", sv.token, big).status == 413);
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth +
+    CHECK(http(sv.port, "POST", "/v0/commands/blueprint.get", sv.token, big).status == 413);
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: application/json\r\nContent-Length: 99999999999999999999\r\n\r\n")
               .status == 413);
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth +
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: application/json\r\nContent-Length: -1\r\n\r\n")
               .status == 400);
-    CHECK(http(sv.port, "POST", "/v0/commands/spec.get", sv.token, "{nope").status == 400);
-    const HttpReply array = http(sv.port, "POST", "/v0/commands/spec.get", sv.token, "[1, 2]");
+    CHECK(http(sv.port, "POST", "/v0/commands/blueprint.get", sv.token, "{nope").status == 400);
+    const HttpReply array = http(sv.port, "POST", "/v0/commands/blueprint.get", sv.token, "[1, 2]");
     CHECK(array.status == 200);
     CHECK(array.json_body()["error"]["code"] == "command.invalid_args");
-    const HttpReply deep = http(sv.port, "POST", "/v0/commands/spec.get", sv.token,
+    const HttpReply deep = http(sv.port, "POST", "/v0/commands/blueprint.get", sv.token,
                                 "{\"a\":" + std::string(100000, '[') + std::string(100000, ']') + "}");
     CHECK(deep.status == 200);
     CHECK(deep.json_body()["error"]["code"] == "command.invalid_args");
     const HttpReply bad_args = sv.post("catalog.list", {{"limit", 5000}});
     CHECK(bad_args.json_body()["error"]["where"] == "args.limit");
-    CHECK(sv.post("spec.get", json::object(), {"X-Caliper-Origin: ui"}).status == 400);
-    CHECK(sv.post("spec.get", json::object(), {"X-Caliper-Origin: builder"}).status == 400);
-    CHECK(sv.post("spec.get", json::object(), {"X-Caliper-Group: bad group"}).json_body()["error"]["code"] ==
+    CHECK(sv.post("blueprint.get", json::object(), {"X-Caliper-Origin: ui"}).status == 400);
+    CHECK(sv.post("blueprint.get", json::object(), {"X-Caliper-Origin: builder"}).status == 400);
+    CHECK(sv.post("blueprint.get", json::object(), {"X-Caliper-Group: bad group"}).json_body()["error"]["code"] ==
           "command.invalid_invocation");
 
     // Hostile heads.
@@ -179,12 +179,12 @@ TEST_CASE("each check of a request answers with its status") {
     CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n" + host + auth + " folded\r\n\r\n").status == 400);
     CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n" + host + auth + "Bad\x01Header: x\r\n\r\n").status == 400);
     CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\n" + host + auth + "\r\n").status == 400);
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth +
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n")
               .status == 501);
     // A client that sends half a head, or half a body, gets 408.
     CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n" + host, 5000, false).status == 408);
-    CHECK(http_raw(sv.port, "POST /v0/commands/spec.get HTTP/1.1\r\n" + host + auth +
+    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: application/json\r\nContent-Length: 10\r\n\r\n{}",
                    5000, false)
               .status == 408);
@@ -270,14 +270,14 @@ TEST_CASE("the server's origin is fixed when it starts, and X-Caliper-Origin can
         }
     }
     // A call without the header runs under the server's origin, mcp by default.
-    REQUIRE(sv.post("spec.new", {{"id", "fixed"}}).json_body()["ok"] == true);
+    REQUIRE(sv.post("blueprint.new", {{"id", "fixed"}}).json_body()["ok"] == true);
     const JournalRead read = read_journal(sv.s->workspace() + "/journal/commands.jsonl");
     REQUIRE(!read.events.empty());
     CHECK(read.events.back().origin == CommandOrigin::mcp);
     // A header that names another origin is refused; the server's own is accepted.
-    CHECK(sv.post("spec.get", json::object(), {"X-Caliper-Origin: agent"}).status == 400);
-    CHECK(sv.post("spec.get", json::object(), {"X-Caliper-Origin: api"}).status == 400);
-    CHECK(sv.post("spec.get", json::object(), {"X-Caliper-Origin: mcp"}).status == 200);
+    CHECK(sv.post("blueprint.get", json::object(), {"X-Caliper-Origin: agent"}).status == 400);
+    CHECK(sv.post("blueprint.get", json::object(), {"X-Caliper-Origin: api"}).status == 400);
+    CHECK(sv.post("blueprint.get", json::object(), {"X-Caliper-Origin: mcp"}).status == 200);
 }
 
 TEST_CASE("connections beyond the bound get 503") {

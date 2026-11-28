@@ -1,6 +1,6 @@
 # Scene Entities
 
-A scene panel draws entities that Caliper builds from the sources of the spec. The script draws nothing for them. A spec thus builds a terrain from a live tensor with no scene call in the script. This page lists the keys of an entity, its draw kinds, the picks and the data box.
+A scene panel draws entities that Caliper builds from the sources of the blueprint. The script draws nothing for them. A blueprint thus builds a terrain from a live tensor with no scene call in the script. This page lists the keys of an entity, its draw kinds, the picks and the data box.
 
 ## Entity Table
 
@@ -36,7 +36,7 @@ options = { mode = "strip", y = "max", own = ["z"], width_px = 2.0 }
 | `options` | Table | No | The options of the draw kind |
 | `pose` | `{ position, rotation, scale }` | No | A translation, a quaternion `[x, y, z, w]` and a scale, all literals |
 
-The entities stand under the root `spec/` of the scene of the panel, thus the entity `terrain` has the path `spec/terrain` there. The commands `entity.set` and `entity.remove` edit one entity. `panel.create` and `panel.patch` also take the array `entity`.
+The entities stand under the root `blueprint/` of the scene of the panel, thus the entity `terrain` has the path `blueprint/terrain` there. The commands `entity.set` and `entity.remove` edit one entity. `panel.create` and `panel.patch` also take the array `entity`.
 
 ## Draw Kinds
 
@@ -76,7 +76,7 @@ A pick on an entity gives a set of fields. The `pick` event carries them in its 
 
 A wide flat scene, such as a terrain of 2,048 steps by 16 rows, is a thin strip at its true proportions. A scene panel with entities thus scales its data box on each axis. The option `box` is three positive numbers, which are the proportions of the drawn box, or `auto`. With `auto`, no side of the box is more than four times another side.
 
-The scale applies to the entities of the spec only. A live scene from the script keeps its own units. Picks report data units. With `axes = true`, the panel draws the three back walls of the box with ticks in data units and the titles `x_label`, `y_label` and `z_label`.
+The scale applies to the entities of the blueprint only. A live scene from the script keeps its own units. Picks report data units. With `axes = true`, the panel draws the three back walls of the box with ticks in data units and the titles `x_label`, `y_label` and `z_label`.
 
 ## Camera and Saved Views
 
@@ -90,4 +90,4 @@ Sixteen colormaps are available for panels and entities: `viridis`, `magma`, `rd
 
 ## Label Placement
 
-Spec scene panels place the labels of annotations and the item labels without overlap. A label takes the first free place of eight around its anchor, then of eight at three times the distance with a leader line. A label with no free place shows only its anchor dot, and a hover shows its text. Labels at a pick or a state come first, then annotation labels in spec order, then item labels nearest first. A panel places at most 512 labels. [Annotations](annotations.md) describes the kinds.
+Blueprint scene panels place the labels of annotations and the item labels without overlap. A label takes the first free place of eight around its anchor, then of eight at three times the distance with a leader line. A label with no free place shows only its anchor dot, and a hover shows its text. Labels at a pick or a state come first, then annotation labels in blueprint order, then item labels nearest first. A panel places at most 512 labels. [Annotations](annotations.md) describes the kinds.

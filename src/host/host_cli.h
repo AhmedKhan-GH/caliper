@@ -533,7 +533,7 @@ struct CliContext {
     std::string hub_file;                      // serve: where producers find the hub ("" none)
     std::string exe_dir;                       // build: the executable's folder, for the SDK search
     // list: the builder's workspace (workspace_choice), whose instruments/ folder
-    // holds spec-based instruments; "" for none. Only read.
+    // holds blueprint-based instruments; "" for none. Only read.
     std::string workspace_dir;
 };
 
@@ -566,11 +566,11 @@ inline std::string list_id(const InstrumentEntry& a) {
     return a.manifest.id.empty() ? a.manifest.name : a.manifest.id;
 }
 
-// One line per instrument: status, id, version, kind (library or spec), folder,
+// One line per instrument: status, id, version, kind (library or blueprint), folder,
 // in columns; a refused, failed or shadowed instrument's reason on the next line,
 // under the id. `notes`, when given, holds lines to print under an entry
 // after its reason, or in its place for a failed entry: check's diagnostics
-// of a kind = "spec" instrument, whose first error is the reason of a failed one.
+// of a kind = "blueprint" instrument, whose first error is the reason of a failed one.
 inline void print_entries(const InstrumentLoader& L, std::ostream& out,
                           const std::map<int, std::vector<std::string>>* notes = nullptr) {
     const std::vector<int> order = list_order(L);
@@ -599,7 +599,7 @@ inline void print_entries(const InstrumentLoader& L, std::ostream& out,
         const std::vector<std::string>* lines = nullptr;
         if (notes)
             if (auto it = notes->find(i); it != notes->end()) lines = &it->second;
-        // A failed kind = "spec" instrument's reason is its first error, which its
+        // A failed kind = "blueprint" instrument's reason is its first error, which its
         // diagnostics hold too.
         const bool reason = a.status != InstrumentStatus::Ready && !a.status_text.empty() &&
                             !(lines && a.status == InstrumentStatus::Failed);
@@ -610,8 +610,8 @@ inline void print_entries(const InstrumentLoader& L, std::ostream& out,
 }
 
 // Scans one folder and prints it; the number of instruments that do not pass.
-// A kind = "spec" instrument that passes the listing checks is then validated in full
-// (InstrumentLoader::check_spec), and its diagnostics are printed under it with
+// A kind = "blueprint" instrument that passes the listing checks is then validated in full
+// (InstrumentLoader::check_blueprint), and its diagnostics are printed under it with
 // their lines and columns; one with an error fails.
 inline int check_folder(const std::string& folder, InstrumentLoader& L,
                         std::ostream& out, std::ostream& err) {
@@ -633,12 +633,12 @@ inline int check_folder(const std::string& folder, InstrumentLoader& L,
     std::map<int, std::vector<std::string>> notes;
     for (int i = 0; i < L.count(); i++) {
         const InstrumentEntry& a = L.at(i);
-        if (a.manifest.kind != InstrumentKind::Spec || !passes(a)) continue;
-        std::vector<SpecDiagnostic> found;
-        L.check_spec(i, &found);
-        const std::string file = fs::path(a.spec_path).filename().string();
-        for (const SpecDiagnostic& d : found)
-            notes[i].push_back(format_spec_diagnostic(file, d, true));
+        if (a.manifest.kind != InstrumentKind::Blueprint || !passes(a)) continue;
+        std::vector<BlueprintDiagnostic> found;
+        L.check_blueprint(i, &found);
+        const std::string file = fs::path(a.blueprint_path).filename().string();
+        for (const BlueprintDiagnostic& d : found)
+            notes[i].push_back(format_blueprint_diagnostic(file, d, true));
     }
     print_entries(L, out, &notes);
     int failing = 0;
@@ -801,11 +801,11 @@ inline int run_install(const CommandLine& cl, const CliContext& ctx, std::ostrea
             << " instruments do not pass the checks\n";
         return 1;
     }
-    // An instrument written as a spec has no library to place; it lives in a workspace.
+    // An instrument written as a blueprint has no library to place; it lives in a workspace.
     for (int i = 0; i < L.count(); i++)
-        if (L.at(i).manifest.kind == InstrumentKind::Spec) {
+        if (L.at(i).manifest.kind == InstrumentKind::Blueprint) {
             err << "caliper: nothing installed; " << L.at(i).manifest.id
-                << " is written as a spec, which install does not take\n";
+                << " is written as a blueprint, which install does not take\n";
             return 1;
         }
     fs::create_directories(ctx.user_dir, ec);
@@ -1123,7 +1123,7 @@ inline std::string info_json(const CliContext& ctx) {
 // What `caliper list` prints for the instruments of `L`, in its order, as a JSON
 // object {"instruments": [{"status", "id", "version", "kind", "folder", "reason"}]}:
 // the status word, the version ("" when the manifest has none), the kind
-// ("library" or "spec") and the reason that list prints under the id ("" for
+// ("library" or "blueprint") and the reason that list prints under the id ("" for
 // a READY instrument).
 inline std::string instruments_json(const InstrumentLoader& L) {
     using caliper_net::Json;

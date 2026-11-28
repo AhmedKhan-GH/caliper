@@ -15,7 +15,7 @@
 #include "scene/camera.h"
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 // The derive half of a piece in the producer runtime, and the stb writer, come from the rig of the
 // boxes and mesh matches.
@@ -38,7 +38,7 @@ namespace {
 
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace dp = draw_parity;
 namespace gfx = caliper_gfx;
 namespace sc = caliper_scene;

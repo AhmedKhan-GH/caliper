@@ -19,11 +19,11 @@ struct Graph {
     std::vector<std::uint8_t> strings = std::vector<std::uint8_t>(544 * 64);
 
     Graph(unsigned anchor = 33, unsigned offset = 32,
-          std::optional<caliper_builder::spec::TextSelected> selected = {}, bool webgpu = true)
+          std::optional<caliper_builder::blueprint::TextSelected> selected = {}, bool webgpu = true)
         : runtime(backend, webgpu) {
         auto piece = interp_pieces::load("attribution_graph");
         piece.name = "hover_fixture"; // The runtime uses the declaration, not a library name.
-        piece.draw->text->hover = caliper_builder::spec::TextHover{anchor, offset};
+        piece.draw->text->hover = caliper_builder::blueprint::TextHover{anchor, offset};
         if (selected) piece.draw->text->selected = selected;
         piece.hash = cp::piece_hash(piece);
         const auto installed = runtime.install(piece, {"graph", {}, "graph"}, 7);
@@ -152,7 +152,7 @@ TEST_CASE("a hover declaration chooses its own anchor and string offset") {
 }
 
 TEST_CASE("the viewer manifest decoder preserves the hover declaration and pin") {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     const auto piece = interp_pieces::load("attribution_graph");
     const auto manifest = nlohmann::json::parse(cp::canonical_manifest(piece));
     nlohmann::json declaration = {{"id", "graph"}, {"panel", "graph"}, {"manifest", manifest},
@@ -193,7 +193,7 @@ TEST_CASE("selected text follows frame parameters without new resource versions"
 }
 
 TEST_CASE("selected text rejects absent or invalid items and mismatched shown resources") {
-    Graph graph(33, 32, caliper_builder::spec::TextSelected{32, "selected_node", 32});
+    Graph graph(33, 32, caliper_builder::blueprint::TextSelected{32, "selected_node", 32});
     SUBCASE("cleared selection") { graph.draw(-1); }
     SUBCASE("item beyond valid count") { graph.draw(2); }
     SUBCASE("maximum signed item") { graph.draw(std::numeric_limits<std::int32_t>::max()); }
@@ -227,7 +227,7 @@ TEST_CASE("selected text rejects absent or invalid items and mismatched shown re
 }
 
 TEST_CASE("selected text uses its declared anchor and string offset") {
-    Graph graph(33, 32, caliper_builder::spec::TextSelected{31, "selected_node", 0});
+    Graph graph(33, 32, caliper_builder::blueprint::TextSelected{31, "selected_node", 0});
     graph.put_text(1, "Current Item");
     graph.set("strings", graph.strings, 544, 1);
     graph.draw(1);

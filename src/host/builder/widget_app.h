@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// widget_app.h: how the app gives the spec page's inline surface its agent
+// widget_app.h: how the app gives the blueprint page's inline surface its agent
 // (widget_surface.h, widget_agent_acp.h; design/widget-agent.md). The agent is
 // caliper-agent over AcpClient when a provider is set up, and an agent that
 // is never available otherwise, which leaves the prompt with only Ask in

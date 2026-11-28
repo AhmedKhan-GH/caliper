@@ -27,7 +27,7 @@
 // microseconds; the summary's GROUP BY is the longest, a few milliseconds for
 // a million points). sample() reads at most 1001 points; read() at most the
 // request's max_rows (100,000 by default), which costs milliseconds and
-// should not run on the frame thread every frame: the spec runtime reads
+// should not run on the frame thread every frame: the blueprint runtime reads
 // again only when generation() changed. A series whose run was deleted is
 // not found by describe() and answers resolve.unavailable from read().
 //

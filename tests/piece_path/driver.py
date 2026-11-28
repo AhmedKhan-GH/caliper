@@ -126,7 +126,7 @@ def magenta(c, name):
 
 def steps(c, result):
     m = c.mcp
-    m.body("spec_new", {"id": "piece_path", "title": "Piece Path"})
+    m.body("blueprint_new", {"id": "piece_path", "title": "Piece Path"})
     m.body("run_start", {"script": "train.py", "args": ["--probe-every", "50", "--pace", "0.005"]})
     c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
     c.until("the run is running and attached",
@@ -259,7 +259,7 @@ def run(a):
                 "CALIPER_MNIST_DATA_DIR": str(mnist_data)})
     # The person's decisions at the cards; a line that finds no card waits and does no harm.
     decisions = work / "approvals.txt"
-    decisions.write_text("\n".join(f"approve {c} mcp" for c in ("spec.new", "run.start", "panel.create", "piece.update",
+    decisions.write_text("\n".join(f"approve {c} mcp" for c in ("blueprint.new", "run.start", "panel.create", "piece.update",
                                                                   "program.create", "selection.set", "run.stop")) + "\n")
     procs, own, c = [], set(), None
     result = {}

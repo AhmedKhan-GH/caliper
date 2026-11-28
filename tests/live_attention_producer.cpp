@@ -23,7 +23,7 @@
 //   attn.entropy  heatmap of the source entropy [layer, head], the mean over
 //                 the queries of each head's attention entropy, in nats,
 //                 computed here, since a heatmap data view carries at most
-//                 three dims and the spec cannot lay cells back out
+//                 three dims and the blueprint cannot lay cells back out
 //   entropy.l<k>  a series per layer: that layer's mean entropy over its
 //                 heads, one value per step, so a viewer has its history
 #include "caliper/live_net.h"

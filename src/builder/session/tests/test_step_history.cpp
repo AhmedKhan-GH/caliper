@@ -5,7 +5,7 @@
 
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -18,11 +18,11 @@ using namespace caliper_builder;
 
 namespace {
 
-spec::Spec parse(const std::string& toml) {
-    spec::ParseResult r = spec::parse_toml(toml);
+blueprint::Blueprint parse(const std::string& toml) {
+    blueprint::ParseResult r = blueprint::parse_toml(toml);
     INFO(toml);
     REQUIRE(r.ok());
-    return r.spec;
+    return r.blueprint;
 }
 
 // A f32 tensor of `shape`, every element `fill`; a fresh buffer each call.
@@ -34,12 +34,12 @@ TensorData filled(std::vector<std::int64_t> shape, float fill) {
     return r.tensor;
 }
 
-const char* kHead = "caliper_spec = 2\n[instrument]\nid = \"h\"\n";
+const char* kHead = "caliper_blueprint = 3\n[instrument]\nid = \"h\"\n";
 
 }  // namespace
 
 TEST_CASE("a live tensor source keeps 64 steps by default and its history when given") {
-    const spec::Spec s = parse(std::string(kHead) +
+    const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n"
                                "[[source]]\nid = \"deep\"\ncatalog = \"live:act\"\nhistory = 100\n"
                                "[[source]]\nid = \"none\"\ncatalog = \"live:act\"\nhistory = 0\n"
@@ -69,12 +69,12 @@ TEST_CASE("a live tensor source keeps 64 steps by default and its history when g
 }
 
 TEST_CASE("the kept value is the value after the longest reference-free run of shipped steps") {
-    const spec::Spec s = parse(std::string(kHead) +
+    const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[state]]\nid = \"token\"\ntype = \"integer\"\n"
                                "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n"
                                "transform = [{ op = \"reduce\", fn = \"sum\", axis = 1 },"
                                " { op = \"slice\", axis = 0, index = { state = \"token\" } }]\n");
-    const spec::Source& act = *s.find_source("act");
+    const blueprint::Source& act = *s.find_source("act");
     CHECK(history_point(s, act) == 1);
     StepHistory h;
     h.configure(s);
@@ -87,10 +87,10 @@ TEST_CASE("the kept value is the value after the longest reference-free run of s
 }
 
 TEST_CASE("one value per step, the newest at or before a step, and a window by step numbers") {
-    const spec::Spec s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n");
+    const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n");
     StepHistory h;
     h.configure(s);
-    h.append("live:other", 3, filled({1}, 9));   // not a root of the spec: nothing kept
+    h.append("live:other", 3, filled({1}, 9));   // not a root of the blueprint: nothing kept
     CHECK(h.kept_steps().empty());
     for (int step : {10, 20, 30}) h.append("live:act", step, filled({1}, float(step)));
     h.append("live:act", 30, filled({1}, 31));   // a later value of the newest step replaces it
@@ -140,7 +140,7 @@ TEST_CASE("the budget shortens the largest rings first") {
     std::string toml = std::string(kHead) + "[[source]]\nid = \"small\"\ncatalog = \"live:b\"\nhistory = 64\n";
     for (std::size_t i = 1; i <= rings; ++i)
         toml += "[[source]]\nid = \"big" + std::to_string(i) + "\"\ncatalog = \"live:a\"\nhistory = 2000\n";
-    const spec::Spec s = parse(toml);
+    const blueprint::Blueprint s = parse(toml);
     StepHistory h;
     h.configure(s);
     for (std::int64_t step = 0; step < large_steps; ++step) {
@@ -175,7 +175,7 @@ TEST_CASE("one raw source keeps at most 128 MiB and says which step keeps more")
     // 512 MiB, above the per-source cap. The views share one buffer, and
     // the reduced source makes 16 KiB values.
     const TensorData value = filled({512, 4096}, 1);
-    const spec::Spec s = parse(std::string(kHead) +
+    const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[source]]\nid = \"raw\"\ncatalog = \"live:mlp.act\"\n"
                                "[[source]]\nid = \"mean\"\ncatalog = \"live:mlp.act\"\n"
                                "[[source.transform]]\nop = \"reduce\"\nfn = \"mean\"\naxis = 0\n");
@@ -198,7 +198,7 @@ TEST_CASE("one raw source keeps at most 128 MiB and says which step keeps more")
 }
 
 TEST_CASE("the cursor is live, holds at the nearest kept step, steps, plays and clamps") {
-    const spec::Spec s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n"
+    const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n"
                                                     "[[control]]\nid = \"t\"\nkind = \"transport\"\nbind = \"cursor\"\n"
                                                     "options = { speed = 20 }\n");
     StepHistory h;
@@ -259,7 +259,7 @@ TEST_CASE("history memory of the default depth" * doctest::skip(std::getenv("CAL
     const std::string size = std::getenv("CALIPER_HISTORY_MEASURE");
     const std::vector<std::int64_t> shape =
         size == "medium" ? std::vector<std::int64_t>{512, 4096} : std::vector<std::int64_t>{256, 1024};
-    const spec::Spec s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n");
+    const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n");
     StepHistory h;
     h.configure(s);
     for (int step = 0; step < 80; ++step) h.append("live:act", step, filled(shape, float(step)));
@@ -269,7 +269,7 @@ TEST_CASE("history memory of the default depth" * doctest::skip(std::getenv("CAL
 }
 
 TEST_CASE("a live series keeps its newest value at each step only for a source that states history") {
-    const spec::Spec s = parse(std::string(kHead) +
+    const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\nhistory = 2048\n"
                                "[[source]]\nid = \"plain\"\ncatalog = \"live:loss\"\n");
     StepHistory h;
@@ -293,7 +293,7 @@ TEST_CASE("a live series keeps its newest value at each step only for a source t
 // steps after the new step go, so that a full ring keeps the new values, and
 // a cursor held after the new step goes live.
 TEST_CASE("a step counter that restarts starts a new epoch and keeps the new values") {
-    const spec::Spec s = parse(std::string(kHead) +
+    const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n"
                                "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 3\n");
     StepHistory h;
@@ -334,7 +334,7 @@ TEST_CASE("a step counter that restarts starts a new epoch and keeps the new val
 // A fork from step 30 of a run at step 50 keeps the shared steps up to 30 and
 // a cursor held there, and drops the old run's steps after it.
 TEST_CASE("a fork from an earlier step keeps the shared steps and a cursor held on them") {
-    const spec::Spec s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 8\n");
+    const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 8\n");
     StepHistory h;
     h.configure(s);
     for (int step : {10, 20, 30, 40, 50}) h.append("live:act", step, filled({1}, float(step)));
@@ -356,7 +356,7 @@ TEST_CASE("a fork from an earlier step keeps the shared steps and a cursor held 
 // signed 64-bit value: the step 100 between the stamps -2^63 + 10 and
 // 2^63 - 10 is nearer the upper one.
 TEST_CASE("the nearest kept step is exact for stamps far apart") {
-    const spec::Spec s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n");
+    const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n");
     StepHistory h;
     h.configure(s);
     const std::int64_t low = std::numeric_limits<std::int64_t>::min() + 10;

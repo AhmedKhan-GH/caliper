@@ -531,9 +531,9 @@ struct AppSession::Impl {
         cb::CommandOutput app_launch(const std::string& id, cb::CommandOrigin origin) override {
             return im->app_launch(id, cb::command_origin_name(origin));
         }
-        cb::CommandOutput render_panel(const cb::spec::Spec& spec, const cb::PanelData& data, int width,
+        cb::CommandOutput render_panel(const cb::blueprint::Blueprint& blueprint, const cb::PanelData& data, int width,
                                        int height) override {
-            return im->render_panel(spec, data, width, height);
+            return im->render_panel(blueprint, data, width, height);
         }
         cb::CommandOutput capture_frame() override { return im->capture_frame(); }
         cb::CommandOutput camera_command(const std::string& name, const json& args) override {
@@ -567,8 +567,8 @@ struct AppSession::Impl {
     std::vector<Line> lines;   // from the journal, any thread
     std::vector<AppSession::Applied> applied;   // under lines_m: what a mode or a rule let run, the newest 64
     std::atomic<uint64_t> journaled{0};        // every journaled command
-    std::atomic<uint64_t> specs_opened{0};       // every instrument.open, and an agent's spec.new or spec.open, that succeeded
-    std::atomic<uint64_t> agent_specs_opened{0};   // of those, the ones an agent sent
+    std::atomic<uint64_t> blueprints_opened{0};       // every instrument.open, and an agent's blueprint.new or blueprint.open, that succeeded
+    std::atomic<uint64_t> agent_blueprints_opened{0};   // of those, the ones an agent sent
     std::atomic<uint64_t> instruments_saved{0};  // every instrument.save that succeeded
 
     // Caliper API's gateway (command_gateway()), and the pending approvals as
@@ -695,9 +695,9 @@ struct AppSession::Impl {
 
     void note(const cb::JournalEvent& e) {
         const bool agent = e.origin == cb::CommandOrigin::agent || e.origin == cb::CommandOrigin::mcp;
-        if (e.ok && (e.name == "instrument.open" || (agent && (e.name == "spec.new" || e.name == "spec.open")))) {
-            if (agent) agent_specs_opened.fetch_add(1, std::memory_order_acq_rel);
-            specs_opened.fetch_add(1, std::memory_order_acq_rel);
+        if (e.ok && (e.name == "instrument.open" || (agent && (e.name == "blueprint.new" || e.name == "blueprint.open")))) {
+            if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
+            blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
         }
         if (e.ok && e.name == "instrument.save") instruments_saved.fetch_add(1, std::memory_order_acq_rel);
         journaled.fetch_add(1, std::memory_order_acq_rel);
@@ -855,7 +855,7 @@ struct AppSession::Impl {
         return failed(o.code.empty() ? "app.launch_failed" : o.code, o.body, "args.id");
     }
 
-    cb::CommandOutput render_panel(const cb::spec::Spec& spec, const cb::PanelData& data, int width, int height) {
+    cb::CommandOutput render_panel(const cb::blueprint::Blueprint& blueprint, const cb::PanelData& data, int width, int height) {
         std::shared_ptr<PanelRenderSeam> r;
         {
             std::lock_guard<std::mutex> lock(renderer_m);
@@ -863,8 +863,8 @@ struct AppSession::Impl {
         }
         if (!r)
             return failed("command.not_available",
-                          "panel.render needs the spec runtime, which this build of the app does not have yet.");
-        return r->render_panel(spec, data, width, height);
+                          "panel.render needs the blueprint runtime, which this build of the app does not have yet.");
+        return r->render_panel(blueprint, data, width, height);
     }
 
     cb::CommandOutput camera_command(const std::string& name, const json& args) {
@@ -873,7 +873,7 @@ struct AppSession::Impl {
             std::lock_guard<std::mutex> lock(renderer_m);
             seam = camera_seam;
         }
-        if (!seam) return failed("command.not_available", name + " needs the spec page of the app, which is not open.");
+        if (!seam) return failed("command.not_available", name + " needs the blueprint page of the app, which is not open.");
         return seam(name, args);
     }
 
@@ -1215,9 +1215,9 @@ void AppSession::set_draw_host(caliper_builder::DrawStatusHost* host) {
 
 uint64_t AppSession::journaled() const { return impl_->journaled.load(std::memory_order_acquire); }
 
-uint64_t AppSession::specs_opened() const { return impl_->specs_opened.load(std::memory_order_acquire); }
-uint64_t AppSession::agent_specs_opened() const {
-    return impl_->agent_specs_opened.load(std::memory_order_acquire);
+uint64_t AppSession::blueprints_opened() const { return impl_->blueprints_opened.load(std::memory_order_acquire); }
+uint64_t AppSession::agent_blueprints_opened() const {
+    return impl_->agent_blueprints_opened.load(std::memory_order_acquire);
 }
 
 uint64_t AppSession::instruments_saved() const { return impl_->instruments_saved.load(std::memory_order_acquire); }
@@ -1310,8 +1310,8 @@ void AppSession::set_model_runner(caliper_builder::ModelRunner*) {}
 void AppSession::set_program_host(caliper_builder::ProgramHost*) {}
 void AppSession::set_draw_host(caliper_builder::DrawStatusHost*) {}
 uint64_t AppSession::journaled() const { return 0; }
-uint64_t AppSession::specs_opened() const { return 0; }
-uint64_t AppSession::agent_specs_opened() const { return 0; }
+uint64_t AppSession::blueprints_opened() const { return 0; }
+uint64_t AppSession::agent_blueprints_opened() const { return 0; }
 uint64_t AppSession::instruments_saved() const { return 0; }
 std::vector<AppSession::Applied> AppSession::take_applied() { return {}; }
 std::shared_ptr<caliper_api::CommandGateway> AppSession::command_gateway() { return nullptr; }

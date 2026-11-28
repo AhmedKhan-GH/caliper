@@ -1,6 +1,6 @@
 # The WYSIWYG builder pane (src/host/builder/builder_pane.h,
 # design/builder-pane.md), included from the top-level CMakeLists.txt after
-# the spec runtime. Built only with CALIPER_WITH_BUILDER.
+# the blueprint runtime. Built only with CALIPER_WITH_BUILDER.
 #
 #   caliper_builder_pane       the pane's state and gestures over a session, its
 #                              regions and drop targets as plain rectangles,
@@ -12,7 +12,7 @@
 #   caliper_builder_pane_tests ctest caliper_builder_pane (headless) and
 #                              caliper_builder_pane_gpu (caliper-builder-shot
 #                              as a process)
-if(NOT TARGET caliper_spec_runtime)
+if(NOT TARGET caliper_blueprint_runtime)
     return()
 endif()
 
@@ -23,22 +23,22 @@ add_library(caliper_builder_pane STATIC
     ${_pane_dir}/builder_pane_edits.cpp
     ${_pane_dir}/builder_pane_layout.cpp)
 target_include_directories(caliper_builder_pane PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_builder_pane PUBLIC caliper_spec_runtime caliper_builder_session)
+target_link_libraries(caliper_builder_pane PUBLIC caliper_blueprint_runtime caliper_builder_session)
 set_target_properties(caliper_builder_pane PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_builder_pane PRIVATE -Wall -Wextra)
 endif()
 
-# The spec page's layout (spec_page_layout.h), which sizes build mode's
+# The blueprint page's layout (blueprint_page_layout.h), which sizes build mode's
 # columns as the side chat sizes its own, and the app's links: the caliper
-# target compiles spec_page.cpp itself.
+# target compiles blueprint_page.cpp itself.
 if(TARGET caliper_side_chat)
-    add_library(caliper_spec_page_layout STATIC ${_pane_dir}/spec_page_layout.cpp)
-    target_include_directories(caliper_spec_page_layout PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-    target_link_libraries(caliper_spec_page_layout PUBLIC caliper_builder_pane caliper_side_chat)
-    set_target_properties(caliper_spec_page_layout PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_library(caliper_blueprint_page_layout STATIC ${_pane_dir}/blueprint_page_layout.cpp)
+    target_include_directories(caliper_blueprint_page_layout PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
+    target_link_libraries(caliper_blueprint_page_layout PUBLIC caliper_builder_pane caliper_side_chat)
+    set_target_properties(caliper_blueprint_page_layout PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     if(TARGET caliper)
-        target_link_libraries(caliper PRIVATE caliper_spec_page_layout)
+        target_link_libraries(caliper PRIVATE caliper_blueprint_page_layout)
     endif()
 endif()
 if(TARGET caliper)
@@ -48,7 +48,7 @@ endif()
 add_executable(caliper-builder-shot ${_pane_dir}/builder_shot_main.cpp)
 target_link_libraries(caliper-builder-shot PRIVATE caliper_builder_pane)
 set_target_properties(caliper-builder-shot PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-caliper_spec_runtime_fonts(caliper-builder-shot)
+caliper_blueprint_runtime_fonts(caliper-builder-shot)
 
 if(BUILD_TESTS AND TARGET doctest::doctest)
     add_executable(caliper_builder_pane_tests
@@ -60,9 +60,9 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # the metrics of a real MetricsStore in Sources, grouped by run.
     target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_builder_pane doctest::doctest caliper_builder_duckdb
         caliper_builder_acp caliper_widget_surface caliper_catalog_providers)
-    if(TARGET caliper_spec_page_layout)
-        target_sources(caliper_builder_pane_tests PRIVATE ${_pane_dir}/tests/test_spec_page_layout.cpp)
-        target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_spec_page_layout)
+    if(TARGET caliper_blueprint_page_layout)
+        target_sources(caliper_builder_pane_tests PRIVATE ${_pane_dir}/tests/test_blueprint_page_layout.cpp)
+        target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_blueprint_page_layout)
     endif()
     if(TARGET caliper AND NOT WIN32)
         target_sources(caliper_builder_pane_tests PRIVATE ${_pane_dir}/tests/test_builder_app.cpp
@@ -70,15 +70,15 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         add_dependencies(caliper_builder_pane_tests caliper)
     endif()
     target_include_directories(caliper_builder_pane_tests PRIVATE ${THIRD_PARTY_DIR}/stb
-        ${CMAKE_SOURCE_DIR}/src/host/spec_runtime/tests)
+        ${CMAKE_SOURCE_DIR}/src/host/blueprint_runtime/tests)
     target_compile_definitions(caliper_builder_pane_tests PRIVATE
-        CALIPER_SPEC_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/spec/tests/fixtures"
-        CALIPER_SPEC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/builder-pane-test-tmp"
+        CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
+        CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/builder-pane-test-tmp"
         CALIPER_BUILDER_SHOT_EXE="$<TARGET_FILE:caliper-builder-shot>")
     set_target_properties(caliper_builder_pane_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_dependencies(caliper_builder_pane_tests caliper-builder-shot)
     # Headless: the pane's state and every gesture over a real session, the
-    # drop targets, the spec text both ways, the regions and the file drop.
+    # drop targets, the blueprint text both ways, the regions and the file drop.
     add_test(NAME caliper_builder_pane COMMAND caliper_builder_pane_tests --test-suite-exclude=gpu,app)
     # Offscreen: caliper-builder-shot builds the dashboard by hand as a process.
     add_test(NAME caliper_builder_pane_gpu COMMAND caliper_builder_pane_tests --test-suite=gpu)

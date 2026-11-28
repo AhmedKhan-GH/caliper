@@ -1,8 +1,8 @@
 // Caliper API v0 for the caliper executable (app_api.h).
 #include "api/app_api.h"
 
-#include "api/spec_page.h"
-#include "../app_paths.h"   // executable_dir, for the spec page's views
+#include "api/blueprint_page.h"
+#include "../app_paths.h"   // executable_dir, for the blueprint page's views
 #include "open_url.h"
 
 #include "export_service.h"
@@ -35,14 +35,14 @@ bool api_wanted(const CommandLine& cl) {
 
 namespace {
 
-// The folder of the WebAssembly views that the spec page loads for the
-// programs of its scene panels (api_server.h, kSpecAssets): CALIPER_WEB_DIR
+// The folder of the WebAssembly views that the blueprint page loads for the
+// programs of its scene panels (api_server.h, kBlueprintAssets): CALIPER_WEB_DIR
 // when set, else web/ in the app bundle's Resources or beside the executable,
 // else, for a build folder inside the source tree (as the CMake presets make
 // it), the Python package's _web folder of that tree, where
 // scripts/build_wasm.py puts them. The first folder that holds the loader
 // counts; "" when none does.
-std::string find_spec_assets_dir() {
+std::string find_blueprint_assets_dir() {
     namespace fs = std::filesystem;
     std::vector<fs::path> tries;
     if (const char* env = std::getenv("CALIPER_WEB_DIR"); env && *env) tries.emplace_back(fs::path(env));
@@ -54,7 +54,7 @@ std::string find_spec_assets_dir() {
     }
     for (const fs::path& d : tries) {
         std::error_code ec;
-        if (fs::is_regular_file(d / caliper_api::kSpecAssets[0], ec)) return d.lexically_normal().string();
+        if (fs::is_regular_file(d / caliper_api::kBlueprintAssets[0], ec)) return d.lexically_normal().string();
     }
     return {};
 }
@@ -71,15 +71,15 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     caliper_api::Options o;
     o.port = (uint16_t)(cl.api_port >= 0 ? cl.api_port : caliper_api::kDefaultPort);
     o.token = caliper_net::random_token();
-    // The spec page's link carries a token of its own, which opens only the
-    // page and its read-only commands (api_server.h, THE SPEC PAGE).
+    // The blueprint page's link carries a token of its own, which opens only the
+    // page and its read-only commands (api_server.h, THE BLUEPRINT PAGE).
     do o.viewer_token = caliper_net::random_token();
     while (o.viewer_token == o.token);
     // The API file's token, for outside agents: origin mcp, reviewed in the app.
     do o.mcp_token = caliper_net::random_token();
     while (o.mcp_token == o.token || o.mcp_token == o.viewer_token);
-    o.spec_page_html = caliper_api::spec_page_html();
-    o.spec_assets_dir = find_spec_assets_dir();
+    o.blueprint_page_html = caliper_api::blueprint_page_html();
+    o.blueprint_assets_dir = find_blueprint_assets_dir();
     o.info_json = info_json(ctx);
     o.software_version = ctx.caps.version;
     o.allow_control = cl.allow_control;
@@ -111,8 +111,8 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     out << "[api] Caliper API on " << server_->base_url() << " with the session token " << server_->token();
     if (!file_.empty()) out << " (agents read " << file_ << ", whose commands are reviewed)";
     out << std::endl;
-    if (!caliper_api::spec_page_html().empty())
-        out << "[api] Instruments in a browser at " << server_->spec_url() << "&instrument=<id>" << std::endl;
+    if (!caliper_api::blueprint_page_html().empty())
+        out << "[api] Instruments in a browser at " << server_->blueprint_url() << "&instrument=<id>" << std::endl;
     return true;
 }
 
@@ -129,7 +129,7 @@ std::string AppApi::file_json(const std::string& token) const {
     j.set("token", token);
     j.set("url", server_->base_url());
     j.set("stream_url", server_->stream_url());
-    if (!caliper_api::spec_page_html().empty()) j.set("spec_url", server_->spec_url());
+    if (!caliper_api::blueprint_page_html().empty()) j.set("blueprint_url", server_->blueprint_url());
     return j.dump() + "\n";
 }
 
@@ -178,7 +178,7 @@ bool AppApi::viewer_link_possible(const std::string& instrument, std::string* wh
         if (why) *why = reason;
         return false;
     };
-    if (caliper_api::spec_page_html().empty()) return refuse("this build has no browser viewer");
+    if (caliper_api::blueprint_page_html().empty()) return refuse("this build has no browser viewer");
     // A workspace id, as instrument.save names the folder: nothing to escape,
     // and never "." or "..".
     if (!viewer_instrument_id(instrument)) return refuse("the instrument's id cannot be a link");
@@ -192,7 +192,7 @@ std::string AppApi::viewer_link(const std::string& instrument, std::string* why)
     };
     if (!viewer_link_possible(instrument, why)) return {};
     if (!server_) return refuse("Caliper API is not running");
-    const std::string base = server_->spec_url();
+    const std::string base = server_->blueprint_url();
     const std::string mark = std::string("?") + CALIPER_NET_TOKEN_PARAM + "=";
     const size_t at = base.find(mark);
     if (base.empty() || at == std::string::npos) return refuse("Caliper API has no viewer token");

@@ -90,32 +90,32 @@ TEST_CASE("literals, doubled braces and several fields") {
 }
 
 TEST_CASE("each refusal of the grammar") {
-    CHECK(refusal("{w}") == "spec.bad_format");            // unknown name
-    CHECK(refusal("{}") == "spec.bad_format");             // no name
-    CHECK(refusal("{v") == "spec.bad_format");             // open brace
-    CHECK(refusal("{v {v}}") == "spec.bad_format");        // nested brace
-    CHECK(refusal("a } b") == "spec.bad_format");          // lone closing brace
-    CHECK(refusal("{v:}") == "spec.bad_format");           // empty format
-    CHECK(refusal("{v:x}") == "spec.bad_format");          // unknown type
-    CHECK(refusal("{v:.2d}") == "spec.bad_format");        // d takes no precision
-    CHECK(refusal("{v:,s}") == "spec.bad_format");         // s takes no comma
-    CHECK(refusal("{v:.3s}") == "spec.bad_format");        // s takes no precision
-    CHECK(refusal("{v:,si}") == "spec.bad_format");        // si takes no comma
-    CHECK(refusal("{v:si.0}") == "spec.bad_format");       // si needs one digit
-    CHECK(refusal("{v:.21f}") == "spec.bad_format");       // precision above 20
-    CHECK(refusal("{v:.f}") == "spec.bad_format");         // a point without digits
-    CHECK(refusal("{v:10.2f}") == "spec.bad_format");      // no width
-    CHECK(refusal("{v:>8}") == "spec.bad_format");         // no alignment
-    CHECK(refusal("{v.real}") == "spec.bad_format");       // no attributes
-    CHECK(refusal("{v[0]}") == "spec.bad_format");         // no index
-    CHECK(refusal("{v!r}") == "spec.bad_format");          // no conversion
-    CHECK(refusal("{v:.2f:.2f}") == "spec.bad_format");
+    CHECK(refusal("{w}") == "blueprint.bad_format");            // unknown name
+    CHECK(refusal("{}") == "blueprint.bad_format");             // no name
+    CHECK(refusal("{v") == "blueprint.bad_format");             // open brace
+    CHECK(refusal("{v {v}}") == "blueprint.bad_format");        // nested brace
+    CHECK(refusal("a } b") == "blueprint.bad_format");          // lone closing brace
+    CHECK(refusal("{v:}") == "blueprint.bad_format");           // empty format
+    CHECK(refusal("{v:x}") == "blueprint.bad_format");          // unknown type
+    CHECK(refusal("{v:.2d}") == "blueprint.bad_format");        // d takes no precision
+    CHECK(refusal("{v:,s}") == "blueprint.bad_format");         // s takes no comma
+    CHECK(refusal("{v:.3s}") == "blueprint.bad_format");        // s takes no precision
+    CHECK(refusal("{v:,si}") == "blueprint.bad_format");        // si takes no comma
+    CHECK(refusal("{v:si.0}") == "blueprint.bad_format");       // si needs one digit
+    CHECK(refusal("{v:.21f}") == "blueprint.bad_format");       // precision above 20
+    CHECK(refusal("{v:.f}") == "blueprint.bad_format");         // a point without digits
+    CHECK(refusal("{v:10.2f}") == "blueprint.bad_format");      // no width
+    CHECK(refusal("{v:>8}") == "blueprint.bad_format");         // no alignment
+    CHECK(refusal("{v.real}") == "blueprint.bad_format");       // no attributes
+    CHECK(refusal("{v[0]}") == "blueprint.bad_format");         // no index
+    CHECK(refusal("{v!r}") == "blueprint.bad_format");          // no conversion
+    CHECK(refusal("{v:.2f:.2f}") == "blueprint.bad_format");
     CHECK(refusal("{v:.20f}").empty());
 }
 
 TEST_CASE("the limits of a format and of its output") {
     CHECK(refusal(std::string(1024, 'a')).empty());
-    CHECK(refusal(std::string(1025, 'a')) == "spec.bad_format");
+    CHECK(refusal(std::string(1025, 'a')) == "blueprint.bad_format");
     // Characters, not bytes: 1,024 two-byte letters fit.
     std::string wide;
     for (int i = 0; i < 1024; ++i) wide += "\xC3\xA9";
@@ -124,7 +124,7 @@ TEST_CASE("the limits of a format and of its output") {
     for (int i = 0; i < 16; ++i) sixteen += "{v}";
     seventeen = sixteen + "{v}";
     CHECK(refusal(sixteen).empty());
-    CHECK(refusal(seventeen) == "spec.bad_format");
+    CHECK(refusal(seventeen) == "blueprint.bad_format");
 
     // A long output ends with an ellipsis at 1,024 characters.
     ParsedText t;
@@ -139,7 +139,7 @@ TEST_CASE("a refusal names the character position and clears the output") {
     ParsedText t;
     t.parts = {"old"};
     const caliper_builder::Error e = parse_bound_text("ab{zz}", {"v"}, &t);
-    CHECK(e.code == "spec.bad_format");
+    CHECK(e.code == "blueprint.bad_format");
     CHECK(e.message.find("character 3") != std::string::npos);
     CHECK(t.parts.empty());
     CHECK(t.fields.empty());

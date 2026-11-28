@@ -9,7 +9,7 @@
 // A format has at most 1,024 characters and 16 fields, and its output at
 // most 1,024 characters, ending with an ellipsis when longer. The language
 // has no expressions. It needs no ImGui and no platform code, so that the
-// browser's spec runtime can build it to WebAssembly.
+// browser's blueprint runtime can build it to WebAssembly.
 //
 // The functions are defined in src/builder/text/bound_text.cpp. Nothing
 // here throws.
@@ -40,7 +40,7 @@ struct ParsedText {
     std::vector<FieldFormat> fields;
 };
 
-// Parses `format` against the names of the fields table. spec.bad_format
+// Parses `format` against the names of the fields table. blueprint.bad_format
 // for an unknown name, an open or nested brace, a bad format, more than 16
 // fields or more than 1,024 characters.
 Error parse_bound_text(std::string_view format, const std::vector<std::string>& field_names, ParsedText* out);

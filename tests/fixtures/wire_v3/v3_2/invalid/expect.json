@@ -219,16 +219,16 @@
   "program_id_operator_bare.bin": {
     "error": "bad_request"
   },
+  "program_id_operator_blueprint.bin": {
+    "error": "bad_request"
+  },
   "program_id_operator_digits.bin": {
     "error": "bad_request"
   },
-  "program_id_operator_empty_spec.bin": {
+  "program_id_operator_empty_blueprint.bin": {
     "error": "bad_request"
   },
   "program_id_operator_nondigit.bin": {
-    "error": "bad_request"
-  },
-  "program_id_operator_spec.bin": {
     "error": "bad_request"
   },
   "program_id_upper.bin": {

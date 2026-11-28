@@ -1,9 +1,9 @@
 """Applies a unified diff to a text, to turn a command's preview into an ACP diff.
 
-The command layer returns a spec change as a unified diff of the canonical
+The command layer returns a blueprint change as a unified diff of the canonical
 TOML, in the format of `diff -u` (design/builder-session.md, Diffs). An ACP
 diff carries the old and the new text instead, so the sidecar applies the
-command's diff to the open spec's text from `spec.get`. Every context and
+command's diff to the open blueprint's text from `blueprint.get`. Every context and
 removed line must match the old text where the hunk says; on any mismatch, or
 on a diff it cannot read (the line diff's own "could not be computed" form
 included), `apply_unified_diff()` returns None and the caller shows the

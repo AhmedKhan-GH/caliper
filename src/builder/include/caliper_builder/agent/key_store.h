@@ -2,7 +2,7 @@
 // caliper_builder::agent::KeyStore: where Caliper keeps the API keys of the
 // widget agent's providers (bring your own key), one key per provider. A key
 // lives in the operating system's credential store and nowhere else: never in
-// a file, a spec, the journal, a log, an Error or a command line.
+// a file, a blueprint, the journal, a log, an Error or a command line.
 //
 // The interface sets a key, says whether one is set, and removes it. It has no
 // function that returns a key, for display or otherwise. The one way a key

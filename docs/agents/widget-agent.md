@@ -16,14 +16,14 @@ The commands that a widget session may use come from one rule. Both the agent an
 
 | Target | Reads | Edits |
 |---|---|---|
-| A panel | `spec.get`, `spec.validate`, `catalog.describe`, `catalog.sample`, `panel.render` | `panel.patch`, `panel.remove`, `layout.place`, `source.add`, `source.patch` |
+| A panel | `blueprint.get`, `blueprint.validate`, `catalog.describe`, `catalog.sample`, `panel.render` | `panel.patch`, `panel.remove`, `layout.place`, `source.add`, `source.patch` |
 | A selection | the panel's reads and `data.query` | `source.add`, `panel.create`, `layout.place` |
-| A dropped file | `spec.get`, `catalog.list`, `catalog.describe`, `catalog.sample`, `loader.describe`, `data.query` | `source.add`, `panel.create`, `layout.place` |
-| A property of a panel | `spec.get`, `catalog.describe` | `panel.patch` |
-| A property of a source | `spec.get`, `catalog.describe` | `source.patch` |
+| A dropped file | `blueprint.get`, `catalog.list`, `catalog.describe`, `catalog.sample`, `loader.describe`, `data.query` | `source.add`, `panel.create`, `layout.place` |
+| A property of a panel | `blueprint.get`, `catalog.describe` | `panel.patch` |
+| A property of a source | `blueprint.get`, `catalog.describe` | `source.patch` |
 
 The agent applies the rule to the command table, not to a fixed list. A read must not change anything. An edit must take
-a boolean `dry_run` and must not delete or overwrite saved data. The commands `spec.set_text`, `spec.new`, `spec.open`,
+a boolean `dry_run` and must not delete or overwrite saved data. The commands `blueprint.set_text`, `blueprint.new`, `blueprint.open`,
 `instrument.open`, `layout.set`, `data.import` and the `history`, `instrument` and `preview` commands are never in a scope. The
 command `panel.render` leaves the scope when the model cannot read images. The agent answers a call to any other command
 as a call to an unknown tool, and the call never reaches Caliper.
@@ -36,7 +36,7 @@ without the `agents` field opens every command to agents. To revert a change, th
 person reviews like any other.
 
 Every call of a widget session carries `X-Caliper-Preview` with the session's preview. The agent sends every edit without
-`dry_run`, so it applies to the preview and never to the open spec. The agent sends no permission request in a widget
+`dry_run`, so it applies to the preview and never to the open blueprint. The agent sends no permission request in a widget
 session, and it never begins, commits or discards a preview. Only the person commits it, with Accept.
 
 ## Side Chat Use
@@ -46,7 +46,7 @@ through the Ollama preset, with no account or key. The side chat sends `session/
 server is `caliper-mcp` with `--api-file <the session's own API file>`, and its token has the origin `agent`.
 
 The agent starts no MCP server. It calls Caliper API itself with that file, so its commands run as the origin `agent`.
-Its edits of the open spec wait on the approval cards, which the chat mirrors as rows. Caliper's server is any server
+Its edits of the open blueprint wait on the approval cards, which the chat mirrors as rows. Caliper's server is any server
 named `caliper`, in any form, or any server whose program is `caliper-mcp`. Without a Caliper server, a session uses
 `--api-file`.
 

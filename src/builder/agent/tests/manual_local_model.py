@@ -33,7 +33,7 @@ COMMAND_TABLE = AGENT_DIR.parent / "commands" / "command_table.json"
 
 PROMPT = (
     "Import the files data/run42_metrics.parquet and data/attn.safetensors and run their loaders. "
-    "Then make a new spec with the id run42-dashboard and the title Run 42. Give it a source metrics from the "
+    "Then make a new blueprint with the id run42-dashboard and the title Run 42. Give it a source metrics from the "
     "table that the parquet loader made, and a source attn from the attention tensor, with three transforms: "
     "a slice of axis 0 at index 0, a mean over axis 0, and a minmax normalise. Add three panels: a series panel "
     "curves with x metrics.step and y metrics.loss and metrics.accuracy; a heatmap panel attention bound to attn "
@@ -134,8 +134,8 @@ def main() -> int:
     print("tool calls:", [(calls[c], outcome.get(c, "open")) for c in calls])
     print("result:", [line for line in lines if line["type"] == "result"])
     print("reply:", said[:600])
-    saved = ws / "instruments" / "run42-dashboard" / "run42-dashboard.spec.toml"
-    print("saved spec:", saved.read_text() if saved.exists() else "none")
+    saved = ws / "instruments" / "run42-dashboard" / "run42-dashboard.blueprint.toml"
+    print("saved blueprint:", saved.read_text() if saved.exists() else "none")
     return 0
 
 

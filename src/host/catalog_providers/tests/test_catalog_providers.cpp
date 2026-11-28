@@ -9,7 +9,7 @@
 // OFFSCREEN embed core whose typed live views are fed by caliper_core_live_apply
 // with CPU payloads, as both transports feed them (the pattern of
 // caliper_live_views_tests; skipped without a GPU). Then a Session with the
-// providers registered resolves a spec with a live source and the entropy
+// providers registered resolves a blueprint with a live source and the entropy
 // transforms, a metric and a feed channel, and the values are checked against
 // a hand computation.
 #define DOCTEST_CONFIG_IMPLEMENT
@@ -819,7 +819,7 @@ TEST_CASE("session: a live source with the entropy transforms, a metric and a fe
     CHECK(sampled["stats"]["count"] == L * H * T * T);
 
     // "Plot attention entropy per layer while it trains."
-    ok(s, "spec.new", {{"id", "live"}});
+    ok(s, "blueprint.new", {{"id", "live"}});
     ok(s, "source.add", {{"id", "attn"}, {"catalog", "live:attn.weights"}});
     ok(s, "source.add", {{"id", "entropy"}, {"from", "attn"},
                          {"transform", {{{"op", "reduce"}, {"axis", -1}, {"fn", "entropy"}},
@@ -836,20 +836,20 @@ TEST_CASE("session: a live source with the entropy transforms, a metric and a fe
 
     // The generation: the probe matches, a frame with nothing new changes
     // nothing, and the next snapshot changes it and the values.
-    const spec::Spec spec = s.open_spec()->spec;
+    const blueprint::Blueprint blueprint = s.open_blueprint()->blueprint;
     CHECK(d.generation != 0);
-    CHECK(panel_generation(spec, "ent", s.data_sources()) == d.generation);
+    CHECK(panel_generation(blueprint, "ent", s.data_sources()) == d.generation);
     p.live->apply(true, "clp-1", {frame(1)});
-    CHECK(panel_generation(spec, "ent", s.data_sources()) == d.generation);
+    CHECK(panel_generation(blueprint, "ent", s.data_sources()) == d.generation);
     const auto computed = s.data_sources().cache_stats().computed;
     CHECK(s.resolve("ent").generation == d.generation);
     CHECK(s.data_sources().cache_stats().computed == computed);   // the transforms did not run again
     attn = attention(L, H, T, 3);
     p.live->apply(true, "clp-1", {frame(2)});
-    CHECK(panel_generation(spec, "ent", s.data_sources()) != d.generation);
+    CHECK(panel_generation(blueprint, "ent", s.data_sources()) != d.generation);
     const PanelData d2 = s.resolve("ent");
     REQUIRE(d2.error.ok());
-    CHECK(d2.generation == panel_generation(spec, "ent", s.data_sources()));
+    CHECK(d2.generation == panel_generation(blueprint, "ent", s.data_sources()));
     CHECK(values_of(d2.slots[0].tensor)[0] == doctest::Approx(entropy_per_head(attn, L, H, T)[0]).epsilon(1e-6));
 
     // A metric and a feed channel as columns.
@@ -872,7 +872,7 @@ TEST_CASE("session: a live source with the entropy transforms, a metric and a fe
     CHECK(cpu.slots[1].values == json{0.0, 10.0, 20.0});
     const std::uint64_t g_cpu = cpu.generation;
     feed.push("sys.cpu.util", now + 9, 5.0f);
-    CHECK(panel_generation(s.open_spec()->spec, "cpu", s.data_sources()) != g_cpu);
+    CHECK(panel_generation(s.open_blueprint()->blueprint, "cpu", s.data_sources()) != g_cpu);
 
     // A detached session: the live panel says so; the others still resolve.
     p.live->apply(false, {}, {});

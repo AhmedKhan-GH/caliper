@@ -20,7 +20,7 @@
 #include "../gfx/example_pieces.h"
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <array>
 #include <cmath>
@@ -35,7 +35,7 @@ namespace draw_parity {
 namespace boxes_mesh_detail {
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 using caliper_net::Json;
 
 // A piece of the built-in library, version 1, with its files and its hash.
@@ -209,7 +209,7 @@ inline void add_boxes_mesh(std::vector<std::uint8_t>* frames, Plan* plan, std::s
     const std::uint64_t step = std::uint64_t(plan->step);
     std::string why;
 
-    caliper_builder::spec::Piece boxes;
+    caliper_builder::blueprint::Piece boxes;
     caliper_net::wire::Program m;
     Json values = Json::object();
     values.set("width", 3.0);
@@ -230,7 +230,7 @@ inline void add_boxes_mesh(std::vector<std::uint8_t>* frames, Plan* plan, std::s
     camera(&bp, 1.5f);
     plan->programs.push_back(bp);
 
-    caliper_builder::spec::Piece mesh;
+    caliper_builder::blueprint::Piece mesh;
     Json mv = Json::object();
     mv.set("color_mode", 1);
     mv.set("shading", 1);

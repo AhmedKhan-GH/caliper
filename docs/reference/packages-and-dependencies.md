@@ -144,8 +144,8 @@ Python wheel builds set `CALIPER_WITH_BUILDER=OFF` and `CALIPER_WITH_TORCH=OFF`,
 
 | Dependency | Pin | Scope | Source | Role |
 |---|---|---|---|---|
-| `tomlplusplus` | `v3.4.0` | All builds (host, `src/builder`, `web/wasm`) | `https://github.com/marzer/tomlplusplus.git` | TOML parser for instrument manifests, piece manifests, and spec documents. |
-| `nlohmann_json` | `v3.11.3` (`SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d`) | `CALIPER_WITH_BUILDER=ON` and `web/wasm` | `https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz` | JSON parser and serializer for specs, commands, MCP messages, and WebAssembly program metadata. |
+| `tomlplusplus` | `v3.4.0` | All builds (host, `src/builder`, `web/wasm`) | `https://github.com/marzer/tomlplusplus.git` | TOML parser for instrument manifests, piece manifests, and blueprint documents. |
+| `nlohmann_json` | `v3.11.3` (`SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d`) | `CALIPER_WITH_BUILDER=ON` and `web/wasm` | `https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz` | JSON parser and serializer for blueprints, commands, MCP messages, and WebAssembly program metadata. |
 | `doctest` | `v2.4.11` | C++ tests (`BUILD_TESTS=ON`) and `caliper-sdk` | `https://github.com/doctest/doctest.git` | Header-only C++ unit test framework. |
 | `sternbild_tokens` | `design-v2.0.0` (commit `f88dc88a2223cdeb029625639d23be1ab5755f95`) | All builds (native host and `web/wasm`) | `https://github.com/AhmedKhan-GH/organization.git` (`packages/sternbild-tokens-c`) | Sternbild design tokens, theme color palette, and house font files. |
 | `zlib` | `v1.3.1` | Windows only (`WIN32`) | `https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz` | Static compression library for Windows instruments (macOS uses the system library). |

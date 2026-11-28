@@ -12,11 +12,11 @@
 // app-data folder, written as the hub file of `caliper serve` is (owner only,
 // mode 0600, through a temporary file) and removed by stop() when it still
 // holds this run's text. It is one JSON object {"version": 1, "pid", "port",
-// "token", "url", "stream_url", "spec_url"}, whose "token" is the mcp token:
+// "token", "url", "stream_url", "blueprint_url"}, whose "token" is the mcp token:
 // commands sent with it are reviewed in the app, and the person's own token is
-// in no file. spec_url is the browser viewer of spec-based instruments with the
-// viewer token (api_server.h, THE SPEC PAGE); a saved instrument opens at
-// spec_url + "&instrument=<id>", and start() prints that line too.
+// in no file. blueprint_url is the browser viewer of blueprint-based instruments with the
+// viewer token (api_server.h, THE BLUEPRINT PAGE); a saved instrument opens at
+// blueprint_url + "&instrument=<id>", and start() prints that line too.
 //
 // An agent the app starts (the side chat's agent, the widget agent's
 // sidecar) gets a token of its own, origin agent, in an API file of its own
@@ -100,11 +100,11 @@ public:
     void revoke_agent_file(const std::string& path);
 
     // The link of the browser viewer of the saved instrument `instrument` (its
-    // workspace id): spec_url + "&instrument=<id>", with the viewer token, which
-    // opens the spec page and its reads only (api_server.h, THE SPEC PAGE).
+    // workspace id): blueprint_url + "&instrument=<id>", with the viewer token, which
+    // opens the blueprint page and its reads only (api_server.h, THE BLUEPRINT PAGE).
     // Never the person's session token nor the API file's: "" with the
     // reason when the link would carry either, when the API is not running,
-    // when this build has no spec page, or when `instrument` is not an id.
+    // when this build has no blueprint page, or when `instrument` is not an id.
     std::string viewer_link(const std::string& instrument, std::string* why) const;
     // Whether viewer_link() can give a link of `instrument` once the API runs:
     // false, with the reason, for a build with no browser viewer or an id

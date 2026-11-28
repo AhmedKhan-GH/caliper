@@ -21,10 +21,10 @@ using nlohmann::json;
 
 namespace {
 
-// A session with the spec "bench", the state token (integer 0 to 63) and the state measure (norm or mean).
+// A session with the blueprint "bench", the state token (integer 0 to 63) and the state measure (norm or mean).
 std::unique_ptr<Session> bench(const std::string& name) {
     auto s = open_session(fresh_dir(name) + "/workspace");
-    ok(*s, "spec.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new", {{"id", "bench"}});
     ok(*s, "state.create", {{"id", "token"}, {"type", "integer"}, {"min", 0}, {"max", 63}, {"default", 0}});
     ok(*s, "state.create", {{"id", "measure"}, {"type", "text"}, {"choices", {"norm", "mean"}}, {"default", "norm"}});
     return s;
@@ -52,23 +52,23 @@ struct Recorder final : EventSink {
     }
 };
 
-spec::Spec parse(const std::string& body, const std::string& instrument = "a") {
-    auto parsed = spec::parse_toml("caliper_spec = 2\n[instrument]\nid = \"" + instrument + "\"\n" + body);
+blueprint::Blueprint parse(const std::string& body, const std::string& instrument = "a") {
+    auto parsed = blueprint::parse_toml("caliper_blueprint = 3\n[instrument]\nid = \"" + instrument + "\"\n" + body);
     REQUIRE_MESSAGE(parsed.ok(), body);
-    return parsed.spec;
+    return parsed.blueprint;
 }
 
-spec::Reference control_ref(const std::string& id, const char* field = nullptr) {
-    spec::Reference r;
-    r.kind = spec::Reference::Kind::control;
+blueprint::Reference control_ref(const std::string& id, const char* field = nullptr) {
+    blueprint::Reference r;
+    r.kind = blueprint::Reference::Kind::control;
     r.target = id;
     if (field) r.field = field;
     return r;
 }
 
-spec::Reference state_ref(const std::string& id) {
-    spec::Reference r;
-    r.kind = spec::Reference::Kind::state;
+blueprint::Reference state_ref(const std::string& id) {
+    blueprint::Reference r;
+    r.kind = blueprint::Reference::Kind::state;
     r.target = id;
     return r;
 }
@@ -81,7 +81,7 @@ TEST_CASE("state: create and patch") {
     CHECK(err(*s, "state.create", {{"id", "token"}, {"type", "integer"}}) == "state.exists");
     CHECK(err(*s, "state.patch", {{"id", "nope"}, {"set", {{"max", 5}}}}) == "state.not_found");
     CHECK(err(*s, "state.create", {{"id", "big"}, {"type", "integer"}, {"min", 0}, {"max", 63}, {"default", 99}}) ==
-          "spec.out_of_range");
+          "blueprint.out_of_range");
     ok(*s, "state.patch", {{"id", "token"}, {"set", {{"max", 127}}}});
     ok(*s, "state.set", {{"id", "token"}, {"value", 100}});
 }
@@ -180,7 +180,7 @@ TEST_CASE("state: remove while a control binds it") {
 
 // Each control kind fits a written value to its own rules, and a reference reads the result.
 TEST_CASE("state: control kinds write through the value store") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[control]]
 id = "slide"
 kind = "slider"
@@ -251,7 +251,7 @@ options = { min = 0, max = 10, value = [2, 4] }
 
 // A pick on the entity of a select option writes the state, and a selection reference reads the pick.
 TEST_CASE("state: picks write the select state") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[state]]
 id = "token"
 type = "integer"
@@ -278,8 +278,8 @@ options = { select = { state = "token", field = "column", entity = "terrain" } }
     CHECK(recorder.events[0].fields["writer"] == "world");
     CHECK(recorder.events[0].fields["value"] == 7);
 
-    spec::Reference column;
-    column.kind = spec::Reference::Kind::selection;
+    blueprint::Reference column;
+    column.kind = blueprint::Reference::Kind::selection;
     column.target = "world";
     column.field = "column";
     column.fallback = -1;
@@ -304,7 +304,7 @@ options = { select = { state = "token", field = "column", entity = "terrain" } }
 // A program's pick gives its item map's own field when the field's name is also a key of the pick, such as
 // index: a select and a selection reference read the item's value, not the pick's tensor indices.
 TEST_CASE("state: an item map field named as a pick key reads the item's value") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[state]]
 id = "point"
 type = "integer"
@@ -329,8 +329,8 @@ options = { select = { state = "point", field = "index" } }
     picked.tensor_index = std::array<std::int64_t, 4>{41, -1, -1, -1};
     values.record_pick("world", picked, CommandOrigin::ui, &recorder);
     CHECK(values.value(state_ref("point")) == 41);
-    spec::Reference index;
-    index.kind = spec::Reference::Kind::selection;
+    blueprint::Reference index;
+    index.kind = blueprint::Reference::Kind::selection;
     index.target = "world";
     index.field = "index";
     CHECK(values.value(index) == 41.0);
@@ -341,7 +341,7 @@ options = { select = { state = "point", field = "index" } }
 // selection.get and selection.set through the session.
 TEST_CASE("state: selection commands") {
     auto s = open_session(fresh_dir("state-selection") + "/workspace");
-    ok(*s, "spec.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new", {{"id", "bench"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     ok(*s, "source.add", {{"id", "src"}, {"catalog", "live:x"}});
     ok(*s, "panel.create", {{"id", "heat"}, {"primitive", "heatmap"}, {"bind", {{"values", "src"}}}});
@@ -366,7 +366,7 @@ TEST_CASE("state: selection.set refuses an index outside the entity's items") {
     write_safetensors_f32(ws + "/data/hills.safetensors", "h", {2, 3}, {1, 2, 3, 4, 5, 6});
     auto s = open_session(ws);
     ok(*s, "data.import", {{"paths", {"data/cloud.safetensors", "data/hills.safetensors"}}});
-    ok(*s, "spec.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new", {{"id", "bench"}});
     ok(*s, "source.add", {{"id", "cloud"}, {"catalog", "tensor:cloud_p"}});
     ok(*s, "source.add", {{"id", "hills"}, {"catalog", "tensor:hills_h"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
@@ -399,7 +399,7 @@ TEST_CASE("state: selection.set refuses an index outside the entity's items") {
 
 // A range with follow moves with its upper bound while its upper end stands on it.
 TEST_CASE("state: follow") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[control]]
 id = "window"
 kind = "range"
@@ -442,10 +442,10 @@ TEST_CASE("state: reset") {
     CHECK(values.value(state_ref("token")) == 0);
 }
 
-// A spec that did not pass the validator may hold a range whose bounds read
+// A blueprint that did not pass the validator may hold a range whose bounds read
 // itself; the store then reads that bound as absent instead of recursing.
 TEST_CASE("state: a range whose bound reads itself reads as unbounded") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[control]]
 id = "win"
 kind = "range"
@@ -464,7 +464,7 @@ options = { min = { control = "win", field = "lo" }, max = 10, value = [2, 8] }
 // event and the select state, with each refusal of a program, a panel, an item and a version.
 TEST_CASE("state: selection.set picks a program's item and refuses what the program does not draw") {
     namespace ex = caliper_test_pieces;
-    spec::Spec sp = parse(R"(
+    blueprint::Blueprint sp = parse(R"(
 [[state]]
 id = "picked_head"
 type = "integer"
@@ -482,17 +482,17 @@ id = "side"
 primitive = "scene"
 bind = { scene = "live:model" }
 )");
-    spec::Piece piece = ex::ring_arcs();
+    blueprint::Piece piece = ex::ring_arcs();
     piece.hash = programs::piece_hash(piece);
     sp.pieces.push_back(piece);
     const auto program = [&](const char* id, const char* panel, const std::string& hash) {
-        spec::Program p;
+        blueprint::Program p;
         p.id = id;
-        spec::PieceRef pin;
+        blueprint::PieceRef pin;
         pin.name = piece.name;
         pin.version = piece.version;
         pin.hash = hash;
-        pin.from = spec::PieceFrom::inline_piece;
+        pin.from = blueprint::PieceFrom::inline_piece;
         p.piece = pin;
         p.panel = panel;
         sp.programs.push_back(p);
@@ -547,7 +547,7 @@ bind = { scene = "live:model" }
     CHECK(picked);
     CHECK(run("selection.get", {{"panel", "world"}}).result["fields"] == f);
 
-    // The refusals: a program the spec lacks, one that draws in another panel, an item past the
+    // The refusals: a program the blueprint lacks, one that draws in another panel, an item past the
     // version's count or past 32 bits, and a pin whose hash the piece does not have.
     CHECK(run("selection.set", {{"panel", "world"}, {"program", "nope"}, {"item", 0}}).error.code == "program.not_found");
     CHECK(run("selection.set", {{"panel", "world"}, {"program", "side_arcs"}, {"item", 0}}).error.code ==

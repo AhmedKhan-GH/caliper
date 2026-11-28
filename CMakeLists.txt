@@ -97,7 +97,7 @@ option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanob
 # libcaliper / the caliper exe / the tests need. OFF skips its configure
 # (slang's boost_regex/mimalloc network clones).
 option(CALIPER_WITH_SLANG "Configure the vendored slang (SystemVerilog) library" OFF)
-# The builder (src/builder, design/builder-overview.md): the spec, catalog,
+# The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
 # caliper-acp-harness, caliper-builder-host and their tests. ON also links
 # DuckDB's json extension into the host's DuckDB, for the loaders' JSON and
@@ -390,21 +390,21 @@ if(NOT MSVC)
     target_compile_options(caliper_scene PRIVATE -ffp-contract=off)
 endif()
 
-# The browser viewer of instruments that GET /v0/spec answers
-# (src/host/api/spec_page.h): the checked-in build of the web package's spec
-# page, python/caliper/_web/spec.html, embedded as bytes, so the C++ build
+# The browser viewer of instruments that GET /v0/blueprint answers
+# (src/host/api/blueprint_page.h): the checked-in build of the web package's blueprint
+# page, python/caliper/_web/blueprint.html, embedded as bytes, so the C++ build
 # needs no Node. scripts/build_web.py refreshes that copy.
-set(_spec_page_html "${CMAKE_SOURCE_DIR}/python/caliper/_web/spec.html")
-set(_spec_page_cpp "${CMAKE_BINARY_DIR}/generated/caliper_spec_page.cpp")
-add_custom_command(OUTPUT "${_spec_page_cpp}"
-    COMMAND ${CMAKE_COMMAND} -DIN=${_spec_page_html} -DOUT=${_spec_page_cpp}
-            -P "${CMAKE_SOURCE_DIR}/cmake/embed_spec_page.cmake"
-    DEPENDS "${CMAKE_SOURCE_DIR}/cmake/embed_spec_page.cmake" "${_spec_page_html}"
-    COMMENT "Embedding the spec page"
+set(_blueprint_page_html "${CMAKE_SOURCE_DIR}/python/caliper/_web/blueprint.html")
+set(_blueprint_page_cpp "${CMAKE_BINARY_DIR}/generated/caliper_blueprint_page.cpp")
+add_custom_command(OUTPUT "${_blueprint_page_cpp}"
+    COMMAND ${CMAKE_COMMAND} -DIN=${_blueprint_page_html} -DOUT=${_blueprint_page_cpp}
+            -P "${CMAKE_SOURCE_DIR}/cmake/embed_blueprint_page.cmake"
+    DEPENDS "${CMAKE_SOURCE_DIR}/cmake/embed_blueprint_page.cmake" "${_blueprint_page_html}"
+    COMMENT "Embedding the blueprint page"
     VERBATIM)
-add_library(caliper_spec_page STATIC "${_spec_page_cpp}")
-target_include_directories(caliper_spec_page PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
-set_target_properties(caliper_spec_page PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_library(caliper_blueprint_page STATIC "${_blueprint_page_cpp}")
+target_include_directories(caliper_blueprint_page PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
+set_target_properties(caliper_blueprint_page PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
 # Tensor bridge and CPU colormap reference (compiled once)
@@ -649,7 +649,7 @@ endif()
 
 # Sternbild house style (SPEC-sternbild.md, workstation revision): colour
 # tokens, drawing helpers and font loading, one library that the caliper
-# executable and the spec runtime (src/host/spec_runtime) both link, so the
+# executable and the blueprint runtime (src/host/blueprint_runtime) both link, so the
 # two share one copy of the faces sternbild::fonts() points to.
 add_library(caliper_sternbild_ui STATIC
     src/host/ui/sternbild_theme.cpp
@@ -671,7 +671,7 @@ add_executable(caliper
     src/host/pages/instrument_page.cpp
     src/host/app/shot.cpp
     # Caliper API v0 for the app and for `caliper shot` (--api), and the
-    # spec page's Open in browser, which hands the viewer's link to the
+    # blueprint page's Open in browser, which hands the viewer's link to the
     # default browser.
     src/host/api/app_api.cpp
     src/host/open_url.cpp
@@ -681,11 +681,11 @@ add_executable(caliper
     src/host/cli_build.cpp
     src/host/host_cli.cpp
     # The builder session in the app (src/host/builder/app_session.h) and the
-    # spec page that draws its open spec (spec_page.h): the session and the
+    # blueprint page that draws its open blueprint (blueprint_page.h): the session and the
     # page when the builder is built (below), stubs that open nothing when it
     # is not.
     src/host/builder/app_session.cpp
-    src/host/builder/spec_page.cpp
+    src/host/builder/blueprint_page.cpp
     src/host/builder/app_providers.cpp
     # The approval cards of agents' requests that wait for the person
     # (src/host/builder/approval_cards.h); a stub without the builder.
@@ -708,7 +708,7 @@ sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/asset
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
-target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_spec_page caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_blueprint_page caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
 
 if(USE_CUDA)
     target_compile_definitions(caliper PRIVATE USE_CUDA)
@@ -885,8 +885,8 @@ endif()
 
 # The builder (src/builder) with the host's toml++, doctest and static DuckDB.
 # It comes after enable_testing(), so that its ctest entries (builder_*) are
-# registered beside the host's. The host library links its spec library for
-# spec-based instruments; it installs nothing, so the sdk and embed install
+# registered beside the host's. The host library links its blueprint library for
+# blueprint-based instruments; it installs nothing, so the sdk and embed install
 # components do not change.
 if(CALIPER_WITH_BUILDER)
     add_subdirectory(src/builder)
@@ -906,11 +906,11 @@ if(CALIPER_WITH_BUILDER)
     endif()
     set_target_properties(caliper_draw PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
-    # The app's host of draw halves (src/host/draw/draw_host.h): the programs of a spec for the
+    # The app's host of draw halves (src/host/draw/draw_host.h): the programs of a blueprint for the
     # scene views, their resources, params and events. The scene view of the live views draws
     # programs where the build has it (CALIPER_HAVE_DRAW).
     add_library(caliper_draw_host STATIC src/host/draw/draw_host.cpp src/host/draw/scene_pieces.cpp)
-    target_link_libraries(caliper_draw_host PUBLIC caliper_draw caliper_builder_spec caliper_scene caliper_net)
+    target_link_libraries(caliper_draw_host PUBLIC caliper_draw caliper_builder_blueprint caliper_scene caliper_net)
     # The scene view draws its shapes with the library pieces (draw/scene_pieces.h) wherever it is
     # compiled with the draw layer and linked with this library; the browser module compiles the same
     # converter (web/wasm/CMakeLists.txt).
@@ -934,14 +934,14 @@ if(CALIPER_WITH_BUILDER)
             target_link_libraries(caliper_gfx_tests PRIVATE caliper_draw_host)
         endif()
     endif()
-    # The spec kind in the loader (src/host/instrument_spec.h): with the
-    # builder, caliper_host_lib validates a spec-based instrument's spec with
-    # the spec library and lists it Ready; without it the loader lists every
-    # spec-based instrument as refused, and instrument_loader.cpp has no
+    # The blueprint kind in the loader (src/host/instrument_blueprint.h): with the
+    # builder, caliper_host_lib validates a blueprint-based instrument's blueprint with
+    # the blueprint library and lists it Ready; without it the loader lists every
+    # blueprint-based instrument as refused, and instrument_loader.cpp has no
     # builder dependency.
-    target_sources(caliper_host_lib PRIVATE src/host/instrument_spec.cpp)
-    target_link_libraries(caliper_host_lib PUBLIC caliper_builder_spec)
-    target_compile_definitions(caliper_host_lib PRIVATE CALIPER_HOST_SPEC_RUNTIME=1)
+    target_sources(caliper_host_lib PRIVATE src/host/instrument_blueprint.cpp)
+    target_link_libraries(caliper_host_lib PUBLIC caliper_builder_blueprint)
+    target_compile_definitions(caliper_host_lib PRIVATE CALIPER_HOST_BLUEPRINT_RUNTIME=1)
     # Caliper API's command gateway over the builder session
     # (src/host/api/session_gateway.h), which serves the session's command
     # layer at /v0/commands. caliper_api itself builds without the builder.
@@ -949,9 +949,9 @@ if(CALIPER_WITH_BUILDER)
     target_link_libraries(caliper_api_session PUBLIC caliper_api caliper_builder_session)
     set_target_properties(caliper_api_session PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
-    # The spec runtime, which draws a spec's panels from the session's data,
-    # with its harness caliper-spec-shot and its tests.
-    add_subdirectory(src/host/spec_runtime)
+    # The blueprint runtime, which draws a blueprint's panels from the session's data,
+    # with its harness caliper-blueprint-shot and its tests.
+    add_subdirectory(src/host/blueprint_runtime)
     # The widget agent's inline surface, its agents and caliper-widget-shot.
     include(src/host/builder/widget_surface.cmake)
     # The widget agent's settings, caliper-agent-settings-shot and their tests.
@@ -968,9 +968,9 @@ endif()
 add_subdirectory(src/host/producer)
 
 # The builder session in the app (src/host/builder/app_session.h): with the
-# builder, the caliper executable links the session library, the spec runtime
-# that its spec page and panel.render draw with, and Caliper API's command
-# gateway over the session, and app_session.cpp and spec_page.cpp hold the
+# builder, the caliper executable links the session library, the blueprint runtime
+# that its blueprint page and panel.render draw with, and Caliper API's command
+# gateway over the session, and app_session.cpp and blueprint_page.cpp hold the
 # session and the page instead of their stubs. Its tests drive the
 # session with a fake frame loop and the hidden app with a command script
 # (tests/test_app_session.cpp); the second is POSIX only, as the hidden app's
@@ -979,7 +979,7 @@ if(TARGET caliper_builder_session)
     # Propagate CALIPER_WITH_BUILDER=1 once from caliper_builder_session so
     # every host target and test that links the session shares one switch.
     target_compile_definitions(caliper_builder_session PUBLIC CALIPER_WITH_BUILDER=1)
-    target_link_libraries(caliper PRIVATE caliper_builder_session caliper_spec_runtime caliper_api_session
+    target_link_libraries(caliper PRIVATE caliper_builder_session caliper_blueprint_runtime caliper_api_session
         caliper_catalog_providers)
     if(BUILD_TESTS)
         add_executable(caliper_app_session_tests tests/test_app_session.cpp src/host/builder/app_session.cpp)
@@ -1014,7 +1014,7 @@ if(TARGET caliper_builder_session)
         # The acceptance case "plot attention entropy per layer while it
         # trains" (tests/test_app_live.cpp): the hidden app attached to the
         # stream of caliper_attention_producer, a test tool with a hub of its
-        # own that streams a model's sharpening attention, and a spec over the
+        # own that streams a model's sharpening attention, and a blueprint over the
         # live sources built and opened through Caliper API. macOS only, as
         # the app's network source is.
         if(APPLE AND TARGET caliper_net)
@@ -1034,7 +1034,7 @@ if(TARGET caliper_builder_session)
             endif()
             # One entry per case: the acceptance case, F4 listing a stream of
             # caliper.serve() from its stream file, the attachment kept across
-            # Home and the spec page until Detach, a second stream and a
+            # Home and the blueprint page until Detach, a second stream and a
             # stream that ends, files dropped on the live page, a pan and an orbit
             # of a scene panel read from the frame log, the slow start of each and
             # the right click's tolerance, and "Save

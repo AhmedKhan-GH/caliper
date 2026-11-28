@@ -12,7 +12,7 @@
 
 namespace caliper_builder {
 
-Error apply_window(const spec::Transform& step, const spec::Source& source, const ChainContext& ctx, TensorData* out,
+Error apply_window(const blueprint::Transform& step, const blueprint::Source& source, const ChainContext& ctx, TensorData* out,
                    TensorData* steps) {
     const std::string where = "source " + source.id;
     if (!source.from)
@@ -30,10 +30,10 @@ Error apply_window(const spec::Transform& step, const spec::Source& source, cons
     std::vector<std::pair<std::int64_t, TensorData>> values = ctx.history->window(kept_by, lo, hi);
     // substitute_references() keeps a reference's value in this range; a
     // step made elsewhere is checked here again, before the erase.
-    if (step.steps && (*step.steps < 1 || *step.steps > spec::limits::kHistorySteps))
+    if (step.steps && (*step.steps < 1 || *step.steps > blueprint::limits::kHistorySteps))
         return Error("resolve.out_of_range",
                      "steps is " + std::to_string(*step.steps) + "; it is a whole number from 1 to " +
-                         std::to_string(spec::limits::kHistorySteps) + ".",
+                         std::to_string(blueprint::limits::kHistorySteps) + ".",
                      where);
     if (step.steps && static_cast<std::int64_t>(values.size()) > *step.steps)
         values.erase(values.begin(), values.end() - static_cast<std::ptrdiff_t>(*step.steps));

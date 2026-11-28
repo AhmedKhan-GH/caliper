@@ -1,7 +1,7 @@
 #pragma once
-// The files of a saved instrument written as a spec (design/spec-format.md,
+// The files of a saved instrument written as a blueprint (design/blueprint-format.md,
 // The manifest of an instrument): instruments/<id>/<id>.caliper.toml and
-// <id>.spec.toml. Not a public header.
+// <id>.blueprint.toml. Not a public header.
 #include <caliper_builder/error.h>
 
 #include <cstddef>
@@ -18,15 +18,15 @@ struct ManifestInfo {
     std::string name;     // instrument.name
     std::string version;  // instrument.version
     std::string kind;     // instrument.kind; "library" when absent
-    std::string spec;     // instrument.spec
+    std::string blueprint;     // instrument.blueprint
 };
 
 // Reads the [instrument] table of a manifest. Other tables are not checked here.
 ManifestInfo read_manifest(const std::string& path);
 
-// The manifest of an instrument written as a spec, in the key order of the spec format page.
+// The manifest of an instrument written as a blueprint, in the key order of the blueprint format page.
 std::string manifest_text(const std::string& manifest_id, const std::string& name, const std::string& version,
-                          const std::optional<std::string>& summary, const std::string& spec_file);
+                          const std::optional<std::string>& summary, const std::string& blueprint_file);
 
 // "local.<id>" with each `_` replaced by `-`, as the manifest's grammar needs.
 std::string manifest_id_for(const std::string& workspace_id);

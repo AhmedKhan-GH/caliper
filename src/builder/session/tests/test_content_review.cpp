@@ -1,9 +1,9 @@
 // Tests of approvals bound to content: an agent's overwrite of a saved instrument
-// waits with the diff of the file against the open spec it would write; when
-// the open spec changes while the card waits, the approval is void: a held
+// waits with the diff of the file against the open blueprint it would write; when
+// the open blueprint changes while the card waits, the approval is void: a held
 // call gets a new card for the new content, and a direct approval answers
 // history.conflict, so nothing is written that the person did not see; and an
-// agent's spec.new or instrument.open over a spec with unsaved changes waits for
+// agent's blueprint.new or instrument.open over a blueprint with unsaved changes waits for
 // review with the diff of the document it would replace.
 #include <caliper_builder/session/session.h>
 
@@ -25,7 +25,7 @@ namespace {
 const CommandOrigin kUi = CommandOrigin::ui;
 const CommandOrigin kAgent = CommandOrigin::agent;
 
-// A workspace whose open spec is saved as the instrument dash.
+// A workspace whose open blueprint is saved as the instrument dash.
 struct Fixture {
     std::string ws;
     std::unique_ptr<Session> s;
@@ -35,14 +35,14 @@ struct Fixture {
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n2,0.25\n");
         s = open_session(ws);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-        ok(*s, "spec.new", {{"id", "dash"}});
+        ok(*s, "blueprint.new", {{"id", "dash"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
         ok(*s, "instrument.save");
     }
 
-    std::string saved_file() const { return read_text(ws + "/instruments/dash/dash.spec.toml"); }
-    std::string open_text() const { return s->open_spec()->text; }
+    std::string saved_file() const { return read_text(ws + "/instruments/dash/dash.blueprint.toml"); }
+    std::string open_text() const { return s->open_blueprint()->text; }
     void retitle(const std::string& title) {
         ok(*s, "panel.patch", {{"id", "loss"}, {"patch", {{"title", title}}}});
     }
@@ -64,23 +64,23 @@ TEST_CASE("an agent's overwrite of a saved instrument shows the content it would
     const PendingApproval asked = f.only_pending();
     REQUIRE(asked.review.is_object());
     const std::string diff = asked.review["diff"].get<std::string>();
-    CHECK(diff.rfind("--- a/instruments/dash/dash.spec.toml\n", 0) == 0);
+    CHECK(diff.rfind("--- a/instruments/dash/dash.blueprint.toml\n", 0) == 0);
     CHECK(diff.find("+title = \"Changed\"") != std::string::npos);
     CHECK(f.saved_file() == before);
     REQUIRE(f.s->registry().approve(r.approval).ok);
     CHECK(f.saved_file() == f.open_text());
 }
 
-TEST_CASE("an overwrite approved after the open spec changed writes nothing the person did not see") {
+TEST_CASE("an overwrite approved after the open blueprint changed writes nothing the person did not see") {
     Fixture f("content-review-race");
     f.retitle("Shown");
     const std::string before = f.saved_file();
 
-    // A direct approval after the open spec was replaced: refused, nothing written.
+    // A direct approval after the open blueprint was replaced: refused, nothing written.
     const CommandResult r = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kAgent);
     REQUIRE(r.error.code == "command.needs_approval");
-    ok(*f.s, "instrument.save", {{"overwrite", true}});  // the person saves, so the open spec is clean
-    ok(*f.s, "spec.new", {{"id", "dash"}, {"title", "Not shown"}}, kAgent);
+    ok(*f.s, "instrument.save", {{"overwrite", true}});  // the person saves, so the open blueprint is clean
+    ok(*f.s, "blueprint.new", {{"id", "dash"}, {"title", "Not shown"}}, kAgent);
     const CommandResult approved = f.s->registry().approve(r.approval);
     CHECK(approved.error.code == "history.conflict");
     CHECK(f.saved_file().find("Not shown") == std::string::npos);
@@ -90,7 +90,7 @@ TEST_CASE("an overwrite approved after the open spec changed writes nothing the 
 
     // A held call: the card is reissued for the new content, and the call
     // completes when the person approves the new card.
-    ok(*f.s, "history.undo");  // back to the spec that was saved
+    ok(*f.s, "history.undo");  // back to the blueprint that was saved
     f.retitle("First");
     CommandInvocation save;
     save.name = "instrument.save";
@@ -115,11 +115,11 @@ TEST_CASE("an overwrite approved after the open spec changed writes nothing the 
     CHECK(f.saved_file().find("title = \"Second\"") != std::string::npos);
 }
 
-TEST_CASE("an agent's spec.new or instrument.open over a spec with unsaved changes waits for review") {
+TEST_CASE("an agent's blueprint.new or instrument.open over a blueprint with unsaved changes waits for review") {
     Fixture f("content-review-replace");
     f.retitle("Unsaved");
     const std::string before = f.open_text();
-    const CommandResult made = invoke(*f.s, "spec.new", {{"id", "other"}}, kAgent);
+    const CommandResult made = invoke(*f.s, "blueprint.new", {{"id", "other"}}, kAgent);
     REQUIRE(made.error.code == "command.needs_approval");
     const PendingApproval asked = f.only_pending();
     REQUIRE(asked.review.is_object());
@@ -130,8 +130,8 @@ TEST_CASE("an agent's spec.new or instrument.open over a spec with unsaved chang
     REQUIRE(opened.error.code == "command.needs_approval");
     CHECK(f.s->registry().deny(opened.approval).error.code == "command.denied");
 
-    // A saved spec is replaced at once: its file and the undo history keep it.
+    // A saved blueprint is replaced at once: its file and the undo history keep it.
     ok(*f.s, "instrument.save", {{"overwrite", true}});
-    ok(*f.s, "spec.new", {{"id", "other"}}, kAgent);
-    CHECK(f.s->open_spec()->spec.instrument.id == "other");
+    ok(*f.s, "blueprint.new", {{"id", "other"}}, kAgent);
+    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "other");
 }

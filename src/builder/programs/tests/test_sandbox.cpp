@@ -12,7 +12,7 @@
 #include <string>
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 
 namespace {
 
@@ -175,13 +175,13 @@ TEST_CASE("the declaration check passes a geometry and a pixels program and refu
     CHECK(cp::check_declaration(mixed).code == cp::kProgramOutputMismatch);
 }
 
-TEST_CASE("a foreign spec runs a source only when its hash is reviewed") {
+TEST_CASE("a foreign blueprint runs a source only when its hash is reviewed") {
     const std::string hash = cp::sha256_hex(kRows);
     cs::Provenance own;
     CHECK(cp::check_provenance(own, "program:rows", hash).ok());
     cs::Provenance foreign;
     foreign.foreign = true;
-    foreign.from = "a shared spec";
+    foreign.from = "a shared blueprint";
     CHECK(cp::check_provenance(foreign, "program:rows", hash).code == cp::kProgramNeedsReview);
     foreign.reviewed.push_back({"program:rows", hash});
     CHECK(cp::check_provenance(foreign, "program:rows", hash).ok());
@@ -355,7 +355,7 @@ TEST_CASE("with the compiler library the sandbox checks real sources") {
 }
 
 TEST_CASE("sandbox: params of a program follow its struct Params, and pack into the uniform by name") {
-    caliper_builder::spec::Program p;
+    caliper_builder::blueprint::Program p;
     p.id = "scaled";
     p.wgsl = "struct Params { gain: f32, rows: u32, shift: i32 }\n"
              "@group(0) @binding(0) var<uniform> params: Params;\n";
@@ -388,18 +388,18 @@ TEST_CASE("sandbox: params of a program follow its struct Params, and pack into 
     // A field of another type, and a params variable without params.
     REQUIRE(caliper_builder::programs::params_fields("struct Params { v: vec2<f32> }", &fields, &why));
     CHECK(why.code == "program.params_mismatch");
-    caliper_builder::spec::Program bare;
+    caliper_builder::blueprint::Program bare;
     bare.wgsl = "@group(0) @binding(0) var<uniform> params: vec4<f32>;\n";
     CHECK(caliper_builder::programs::check_params(bare).code == "program.params_mismatch");
 }
 
 TEST_CASE("sandbox: a tensor output writes out, and an operator's id holds dots") {
-    caliper_builder::spec::Program p;
+    caliper_builder::blueprint::Program p;
     p.id = "operator.terrain.0";
     p.wgsl = "@group(0) @binding(0) var<storage, read_write> out: array<f32>;\n"
              "@compute @workgroup_size(64)\nfn run(@builtin(global_invocation_id) id: vec3<u32>) {\n"
              "  if (id.x < 16u) { out[id.x] = f32(id.x); }\n}\n";
-    p.output.kind = caliper_builder::spec::OutputKind::tensor;
+    p.output.kind = caliper_builder::blueprint::OutputKind::tensor;
     p.output.shape = {4, 4};
     CHECK(caliper_builder::programs::check_declaration(p).ok());
     CHECK(caliper_builder::programs::output_bytes(p) == 64);

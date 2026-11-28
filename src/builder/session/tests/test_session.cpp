@@ -1,13 +1,13 @@
 // Tests of Session's handlers through the command registry: the catalog and
 // data commands, the loader commands with their undo and the path rules for
-// each origin, the open spec with dry runs, diffs, undo and merging, the
+// each origin, the open blueprint with dry runs, diffs, undo and merging, the
 // instrument files and the approval policy, the SessionHost binding, and the
 // failure paths of each.
 #include <caliper_builder/session/session.h>
 
 #include <caliper_builder/commands/command_table.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -64,7 +64,7 @@ public:
         if (id != "com.example.viewer") return CommandOutput::fail(Error("app.instrument_not_found", "No such instrument."));
         return CommandOutput::ok({{"already_open", false}, {"id", id}, {"status", "ACTIVE"}, {"version", "0.1.0"}});
     }
-    CommandOutput render_panel(const spec::Spec&, const PanelData& data, int width, int height) override {
+    CommandOutput render_panel(const blueprint::Blueprint&, const PanelData& data, int width, int height) override {
         ++renders;
         last = data;
         return CommandOutput::ok({{"png_base64", "iVBORw0KGgo="}, {"width", width}, {"height", height}});
@@ -88,11 +88,11 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
         CHECK(f.s->registry().is_bound(d.name) == !app);
     }
     CHECK(err(*f.s, "app.info") == "command.not_bound");
-    // A first look with no spec open is a plain read, not a failure.
-    CHECK(ok(*f.s, "spec.get") == json({{"open", false}}));
-    CHECK(err(*f.s, "source.add", {{"id", "a"}, {"sql", "SELECT 1"}}) == "spec.no_open_spec");
-    CHECK(err(*f.s, "instrument.save") == "spec.no_open_spec");
-    CHECK(!f.s->open_spec());
+    // A first look with no blueprint open is a plain read, not a failure.
+    CHECK(ok(*f.s, "blueprint.get") == json({{"open", false}}));
+    CHECK(err(*f.s, "source.add", {{"id", "a"}, {"sql", "SELECT 1"}}) == "blueprint.no_open_blueprint");
+    CHECK(err(*f.s, "instrument.save") == "blueprint.no_open_blueprint");
+    CHECK(!f.s->open_blueprint());
 }
 
 TEST_CASE("data.import refuses an outside path from an agent and grants it from the person") {
@@ -264,13 +264,13 @@ TEST_CASE("the destructive loader commands ask an agent for approval") {
     CHECK(ok(*f.s, "loader.list")["loaders"].size() == 1);
 }
 
-TEST_CASE("the open spec is edited with dry runs, diffs, warnings and exact undo") {
-    Fixture f("spec");
+TEST_CASE("the open blueprint is edited with dry runs, diffs, warnings and exact undo") {
+    Fixture f("blueprint");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv", "data/heat.safetensors"}}});
-    CHECK(err(*f.s, "spec.new", {{"id", "Bad id"}}) == "command.invalid_args");
-    const json made = ok(*f.s, "spec.new", {{"id", "s1"}, {"title", "One"}});
-    CHECK(made["text"] == "caliper_spec = 2\n\n[instrument]\nid = \"s1\"\ntitle = \"One\"\n");
-    json got = ok(*f.s, "spec.get");
+    CHECK(err(*f.s, "blueprint.new", {{"id", "Bad id"}}) == "command.invalid_args");
+    const json made = ok(*f.s, "blueprint.new", {{"id", "s1"}, {"title", "One"}});
+    CHECK(made["text"] == "caliper_blueprint = 3\n\n[instrument]\nid = \"s1\"\ntitle = \"One\"\n");
+    json got = ok(*f.s, "blueprint.get");
     CHECK(got["path"].is_null());
     CHECK(got["dirty"] == true);
     CHECK(got["json"]["instrument"]["id"] == "s1");
@@ -279,26 +279,26 @@ TEST_CASE("the open spec is edited with dry runs, diffs, warnings and exact undo
     const json dry = ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}, {"dry_run", true}});
     CHECK(dry["applied"] == false);
     CHECK(dry["diff"].get<std::string>().find("+catalog = \"table:metrics\"") != std::string::npos);
-    CHECK(ok(*f.s, "spec.get")["json"].count("source") == 0);
+    CHECK(ok(*f.s, "blueprint.get")["json"].count("source") == 0);
 
     const json added = ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     CHECK(added["applied"] == true);
     CHECK(added["diff"] == dry["diff"]);
-    CHECK(added["warnings"][0]["code"] == "spec.unused_source");
+    CHECK(added["warnings"][0]["code"] == "blueprint.unused_source");
     // A catalog id that nothing knows is a warning, so a loader can run later.
     const json unknown = ok(*f.s, "source.add", {{"id", "later"}, {"catalog", "tensor:not_yet"}});
     bool unresolved = false;
-    for (const auto& w : unknown["warnings"]) unresolved = unresolved || w["code"] == "spec.unresolved_source";
+    for (const auto& w : unknown["warnings"]) unresolved = unresolved || w["code"] == "blueprint.unresolved_source";
     CHECK(unresolved);
     ok(*f.s, "source.remove", {{"id", "later"}});
 
     // The resolver knows the columns, so a wrong one is refused.
     CHECK(err(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"y", "m.nope"}}}}) ==
-          "spec.unknown_column");
+          "blueprint.unknown_column");
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
     ok(*f.s, "source.add", {{"id", "h"}, {"catalog", "tensor:heat_w"}});
     CHECK(err(*f.s, "panel.create", {{"id", "q"}, {"primitive", "heatmap"}, {"bind", {{"values", "m"}}}}) ==
-          "spec.slot_mismatch");
+          "blueprint.slot_mismatch");
     ok(*f.s, "panel.create",
        {{"id", "q"}, {"primitive", "heatmap"}, {"bind", {{"values", "h"}}}, {"place", {{"target", "p"}, {"where", "below"}}}});
     const json placed = ok(*f.s, "layout.place", {{"panel", "q"}, {"target", "p"}, {"where", "beside"}, {"ratio", 0.25}});
@@ -307,22 +307,22 @@ TEST_CASE("the open spec is edited with dry runs, diffs, warnings and exact undo
     CHECK(err(*f.s, "source.remove", {{"id", "m"}}) == "source.in_use");
 
     // Undo walks back one step at a time; redo comes forward again.
-    const std::string before_undo = f.s->open_spec()->text;
+    const std::string before_undo = f.s->open_blueprint()->text;
     ok(*f.s, "history.undo");
-    CHECK(f.s->open_spec()->text != before_undo);
+    CHECK(f.s->open_blueprint()->text != before_undo);
     ok(*f.s, "history.redo");
-    CHECK(f.s->open_spec()->text == before_undo);
+    CHECK(f.s->open_blueprint()->text == before_undo);
 
     // A run of edits with one merge key undoes as one step.
     for (const char* t : {"A", "AB", "ABC"}) {
         const auto r = invoke(*f.s, "panel.patch", {{"id", "p"}, {"patch", {{"title", t}}}}, kUi, {}, "title-drag");
         REQUIRE(r.ok);
     }
-    CHECK(f.s->open_spec()->spec.find_panel("p")->title == std::optional<std::string>("ABC"));
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->title == std::optional<std::string>("ABC"));
     ok(*f.s, "history.undo");
-    CHECK(!f.s->open_spec()->spec.find_panel("p")->title);
+    CHECK(!f.s->open_blueprint()->blueprint.find_panel("p")->title);
     ok(*f.s, "history.redo");
-    CHECK(f.s->open_spec()->spec.find_panel("p")->title == std::optional<std::string>("ABC"));
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->title == std::optional<std::string>("ABC"));
 
     // A group of an agent's edits, each reviewed and approved in turn, undoes
     // as one step.
@@ -334,36 +334,36 @@ TEST_CASE("the open spec is edited with dry runs, diffs, warnings and exact undo
     }
     CHECK(err(*f.s, "history.undo", json::object(), kAgent) == "command.not_allowed");  // the person's tool
     ok(*f.s, "history.undo");
-    CHECK(f.s->open_spec()->spec.find_panel("p")->options.x_label == std::nullopt);
-    CHECK(f.s->open_spec()->spec.find_panel("q")->options.colormap == std::nullopt);
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->options.x_label == std::nullopt);
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("q")->options.colormap == std::nullopt);
 
-    // spec.set_text replaces the whole spec and refuses an invalid one.
-    CHECK(err(*f.s, "spec.set_text", {{"text", "caliper_spec = 3\n[instrument]\nid = \"x\"\n"}}) == "spec.unsupported_version");
-    const json replaced = ok(*f.s, "spec.set_text", {{"text", read_text(fixture_path("minimal.spec.toml"))}});
+    // blueprint.set_text replaces the whole blueprint and refuses an invalid one.
+    CHECK(err(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 4\n[instrument]\nid = \"x\"\n"}}) == "blueprint.unsupported_version");
+    const json replaced = ok(*f.s, "blueprint.set_text", {{"text", read_text(fixture_path("minimal.blueprint.toml"))}});
     CHECK(replaced["id"] == "empty");
     ok(*f.s, "history.undo");
-    CHECK(f.s->open_spec()->spec.instrument.id == "s1");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "s1");
 
-    const json v = ok(*f.s, "spec.validate", {{"text", "caliper_spec = 2\n[instrument]\nid = \"x\"\n[[panel]]\nid = \"p\"\nprimitive = \"series\"\n"}});
+    const json v = ok(*f.s, "blueprint.validate", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"x\"\n[[panel]]\nid = \"p\"\nprimitive = \"series\"\n"}});
     CHECK(v["valid"] == false);
-    CHECK(v["errors"][0]["code"] == "spec.missing_slot");
-    CHECK(ok(*f.s, "spec.validate")["valid"] == true);
+    CHECK(v["errors"][0]["code"] == "blueprint.missing_slot");
+    CHECK(ok(*f.s, "blueprint.validate")["valid"] == true);
 
-    // Opening another spec, then undoing, returns to this one with its changes.
-    const std::string mine = f.s->open_spec()->text;
-    ok(*f.s, "spec.new", {{"id", "s2"}});
-    CHECK(f.s->open_spec()->spec.instrument.id == "s2");
+    // Opening another blueprint, then undoing, returns to this one with its changes.
+    const std::string mine = f.s->open_blueprint()->text;
+    ok(*f.s, "blueprint.new", {{"id", "s2"}});
+    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "s2");
     ok(*f.s, "history.undo");
-    CHECK(f.s->open_spec()->text == mine);
+    CHECK(f.s->open_blueprint()->text == mine);
     ok(*f.s, "history.redo");
-    CHECK(f.s->open_spec()->spec.instrument.id == "s2");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "s2");
     ok(*f.s, "history.undo");
 }
 
 TEST_CASE("instruments are saved atomically, listed, opened, and overwritten only with approval for an agent") {
     Fixture f("instruments");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*f.s, "spec.new", {{"id", "my_view"}, {"title", "My view"}, {"description", "Loss over steps."}});
+    ok(*f.s, "blueprint.new", {{"id", "my_view"}, {"title", "My view"}, {"description", "Loss over steps."}});
     ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
 
@@ -371,32 +371,32 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
     const json saved = ok(*f.s, "instrument.save", json::object(), kMcp);
     CHECK(saved == json{{"id", "my_view"},
                         {"manifest", "instruments/my_view/my_view.caliper.toml"},
-                        {"spec", "instruments/my_view/my_view.spec.toml"}});
+                        {"blueprint", "instruments/my_view/my_view.blueprint.toml"}});
     CHECK(read_text(f.ws + "/instruments/my_view/my_view.caliper.toml") ==
           "[instrument]\nid = \"local.my-view\"\nname = \"My view\"\nversion = \"0.1.0\"\nsummary = \"Loss over "
-          "steps.\"\nkind = \"spec\"\nspec = \"my_view.spec.toml\"\n");
-    CHECK(read_text(f.ws + "/instruments/my_view/my_view.spec.toml") == f.s->open_spec()->text);
-    auto state = f.s->open_spec();
+          "steps.\"\nkind = \"blueprint\"\nblueprint = \"my_view.blueprint.toml\"\n");
+    CHECK(read_text(f.ws + "/instruments/my_view/my_view.blueprint.toml") == f.s->open_blueprint()->text);
+    auto state = f.s->open_blueprint();
     CHECK(state->dirty == false);
-    CHECK(state->path == std::optional<std::string>("instruments/my_view/my_view.spec.toml"));
+    CHECK(state->path == std::optional<std::string>("instruments/my_view/my_view.blueprint.toml"));
     for (const auto& entry : fs::directory_iterator(f.ws + "/instruments/my_view"))
         CHECK(entry.path().filename().string().find(".tmp") == std::string::npos);
 
     CHECK(err(*f.s, "instrument.save", json::object(), kMcp) == "instrument.exists");
     ok(*f.s, "panel.patch", {{"id", "p"}, {"patch", {{"title", "Loss"}}}});
-    CHECK(f.s->open_spec()->dirty == true);
+    CHECK(f.s->open_blueprint()->dirty == true);
     const auto asked = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kMcp);
     CHECK(asked.error.code == "command.needs_approval");
     CHECK(f.s->registry().approve(asked.approval).ok);
-    CHECK(f.s->open_spec()->dirty == false);
+    CHECK(f.s->open_blueprint()->dirty == false);
     ok(*f.s, "instrument.save", {{"overwrite", true}}, kUi);
 
-    // Saving under another id writes a copy and leaves the open spec's home.
+    // Saving under another id writes a copy and leaves the open blueprint's home.
     ok(*f.s, "instrument.save", {{"id", "copy"}}, kUi);
-    CHECK(f.s->open_spec()->path == std::optional<std::string>("instruments/my_view/my_view.spec.toml"));
-    CHECK(read_text(f.ws + "/instruments/copy/copy.spec.toml").find("id = \"copy\"") != std::string::npos);
+    CHECK(f.s->open_blueprint()->path == std::optional<std::string>("instruments/my_view/my_view.blueprint.toml"));
+    CHECK(read_text(f.ws + "/instruments/copy/copy.blueprint.toml").find("id = \"copy\"") != std::string::npos);
     // An id that maps to a taken manifest id is refused.
-    ok(*f.s, "spec.new", {{"id", "my-view"}});
+    ok(*f.s, "blueprint.new", {{"id", "my-view"}});
     CHECK(err(*f.s, "instrument.save") == "instrument.exists");
 
     const json listed = ok(*f.s, "instrument.list");
@@ -407,29 +407,29 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
 
     const json opened = ok(*f.s, "instrument.open", {{"id", "my_view"}});
     CHECK(opened["title"] == "My view");
-    CHECK(f.s->open_spec()->spec.find_panel("p")->title == std::optional<std::string>("Loss"));
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->title == std::optional<std::string>("Loss"));
     CHECK(err(*f.s, "instrument.open", {{"id", "none"}}) == "instrument.not_found");
     write_text(f.ws + "/instruments/lib/lib.caliper.toml", "[instrument]\nid = \"local.lib\"\nname = \"Lib\"\nversion = \"1.0.0\"\n");
-    CHECK(err(*f.s, "instrument.open", {{"id", "lib"}}) == "instrument.not_spec");
-    write_text(f.ws + "/instruments/bad/bad.caliper.toml", "[instrument]\nkind = \"spec\"\nspec = \"../../x.spec.toml\"\n");
-    CHECK(err(*f.s, "instrument.open", {{"id", "bad"}}) == "instrument.not_spec");
-    write_text(f.ws + "/instruments/broken/broken.caliper.toml", "[instrument]\nkind = \"spec\"\nspec = \"broken.spec.toml\"\n");
-    write_text(f.ws + "/instruments/broken/broken.spec.toml", "caliper_spec = 2\n[instrument]\nid = \"broken\"\nnope = 1\n");
-    CHECK(err(*f.s, "instrument.open", {{"id", "broken"}}) == "spec.unknown_key");
-    CHECK(ok(*f.s, "instrument.list")["instruments"].size() == 3);  // the broken one still lists; lib is not a spec
+    CHECK(err(*f.s, "instrument.open", {{"id", "lib"}}) == "instrument.not_blueprint");
+    write_text(f.ws + "/instruments/bad/bad.caliper.toml", "[instrument]\nkind = \"blueprint\"\nblueprint = \"../../x.blueprint.toml\"\n");
+    CHECK(err(*f.s, "instrument.open", {{"id", "bad"}}) == "instrument.not_blueprint");
+    write_text(f.ws + "/instruments/broken/broken.caliper.toml", "[instrument]\nkind = \"blueprint\"\nblueprint = \"broken.blueprint.toml\"\n");
+    write_text(f.ws + "/instruments/broken/broken.blueprint.toml", "caliper_blueprint = 3\n[instrument]\nid = \"broken\"\nnope = 1\n");
+    CHECK(err(*f.s, "instrument.open", {{"id", "broken"}}) == "blueprint.unknown_key");
+    CHECK(ok(*f.s, "instrument.list")["instruments"].size() == 3);  // the broken one still lists; lib is not a blueprint
 
-    CHECK(ok(*f.s, "spec.open", {{"path", "instruments/copy/copy.spec.toml"}})["id"] == "copy");
-    CHECK(err(*f.s, "spec.open", {{"path", "../outside/x.spec.toml"}}) == "spec.path_refused");
-    CHECK(err(*f.s, "spec.open", {{"path", f.ws + "/instruments/copy/copy.spec.toml"}}) == "spec.path_refused");
-    CHECK(err(*f.s, "spec.open", {{"path", "instruments/none.spec.toml"}}) == "spec.not_found");
-    CHECK(err(*f.s, "spec.open", {{"path", "instruments/copy/copy.caliper.toml"}}) == "command.invalid_args");
+    CHECK(ok(*f.s, "blueprint.open", {{"path", "instruments/copy/copy.blueprint.toml"}})["id"] == "copy");
+    CHECK(err(*f.s, "blueprint.open", {{"path", "../outside/x.blueprint.toml"}}) == "blueprint.path_refused");
+    CHECK(err(*f.s, "blueprint.open", {{"path", f.ws + "/instruments/copy/copy.blueprint.toml"}}) == "blueprint.path_refused");
+    CHECK(err(*f.s, "blueprint.open", {{"path", "instruments/none.blueprint.toml"}}) == "blueprint.not_found");
+    CHECK(err(*f.s, "blueprint.open", {{"path", "instruments/copy/copy.caliper.toml"}}) == "command.invalid_args");
 #ifndef _WIN32
     fs::create_symlink(f.outside, f.ws + "/link");
-    write_text(f.outside + "/evil.spec.toml", "caliper_spec = 2\n[instrument]\nid = \"evil\"\n");
-    CHECK(err(*f.s, "spec.open", {{"path", "link/evil.spec.toml"}}) == "spec.path_refused");
+    write_text(f.outside + "/evil.blueprint.toml", "caliper_blueprint = 3\n[instrument]\nid = \"evil\"\n");
+    CHECK(err(*f.s, "blueprint.open", {{"path", "link/evil.blueprint.toml"}}) == "blueprint.path_refused");
 #endif
-    write_text(f.ws + "/big.spec.toml", std::string(600 * 1024, '#'));
-    CHECK(err(*f.s, "spec.open", {{"path", "big.spec.toml"}}) == "spec.too_large");
+    write_text(f.ws + "/big.blueprint.toml", std::string(600 * 1024, '#'));
+    CHECK(err(*f.s, "blueprint.open", {{"path", "big.blueprint.toml"}}) == "blueprint.too_large");
 }
 
 TEST_CASE("instrument.save writes the manifest id the caller names, and an overwrite keeps it") {
@@ -439,7 +439,7 @@ TEST_CASE("instrument.save writes the manifest id the caller names, and an overw
         const std::size_t at = text.find("id = \"");
         return at == std::string::npos ? std::string() : text.substr(at + 6, text.find('"', at + 6) - at - 6);
     };
-    ok(*f.s, "spec.new", {{"id", "circuit_trace"}, {"title", "Circuit Trace"}});
+    ok(*f.s, "blueprint.new", {{"id", "circuit_trace"}, {"title", "Circuit Trace"}});
     ok(*f.s, "instrument.save", {{"manifest_id", "ai.caliperapp.circuit-trace"}});
     CHECK(manifest_id("circuit_trace") == "ai.caliperapp.circuit-trace");
     // An overwrite without manifest_id, as the app's Save sends, keeps it.
@@ -455,7 +455,7 @@ TEST_CASE("instrument.save writes the manifest id the caller names, and an overw
     ok(*f.s, "instrument.save", {{"overwrite", true}, {"manifest_id", "ai.caliperapp.circuit-trace"}});
 
     // Another instrument may not take a manifest id in use; without one, a new instrument is local.<id>.
-    ok(*f.s, "spec.new", {{"id", "other_view"}});
+    ok(*f.s, "blueprint.new", {{"id", "other_view"}});
     CHECK(err(*f.s, "instrument.save", {{"manifest_id", "ai.caliperapp.circuit-trace"}}) == "instrument.exists");
     ok(*f.s, "instrument.save");
     CHECK(manifest_id("other_view") == "local.other-view");
@@ -471,10 +471,10 @@ TEST_CASE("a SessionHost serves the app's commands, and panel.render draws resol
     CHECK(ok(*f.s, "app.launch", {{"id", "com.example.viewer"}})["status"] == "ACTIVE");
     CHECK(err(*f.s, "app.launch", {{"id", "com.example.other"}}) == "app.instrument_not_found");
     CHECK(err(*f.s, "capture.frame") == "capture.unavailable");
-    CHECK(err(*f.s, "panel.render", {{"id", "p"}}) == "spec.no_open_spec");
+    CHECK(err(*f.s, "panel.render", {{"id", "p"}}) == "blueprint.no_open_blueprint");
 
     ok(*f.s, "data.import", {{"paths", {"data/heat.safetensors"}}});
-    ok(*f.s, "spec.new", {{"id", "r"}});
+    ok(*f.s, "blueprint.new", {{"id", "r"}});
     ok(*f.s, "source.add", {{"id", "h"}, {"catalog", "tensor:heat_w"}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "heatmap"}, {"bind", {{"values", "h"}}}});
     CHECK(err(*f.s, "panel.render", {{"id", "zz"}}) == "panel.not_found");
@@ -495,28 +495,28 @@ TEST_CASE("a SessionHost serves the app's commands, and panel.render draws resol
     CHECK(err(*f.s, "app.info") == "command.not_bound");
 }
 
-TEST_CASE("the journal records the session, and a replay rebuilds the open spec") {
+TEST_CASE("the journal records the session, and a replay rebuilds the open blueprint") {
     Fixture f("journal");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*f.s, "spec.new", {{"id", "j"}});
+    ok(*f.s, "blueprint.new", {{"id", "j"}});
     ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*f.s, "source.add", {{"id", "x"}, {"sql", "SELECT 1 AS one"}, {"dry_run", true}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "table"}, {"bind", {{"rows", "m"}}}});
     ok(*f.s, "panel.patch", {{"id", "p"}, {"patch", {{"title", "Rows"}}}});
     ok(*f.s, "history.undo");
     err(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
-    const spec::Spec expected = f.s->open_spec()->spec;
+    const blueprint::Blueprint expected = f.s->open_blueprint()->blueprint;
     const JournalRead read = read_journal(f.ws + "/journal/commands.jsonl");
     REQUIRE(read.error.ok());
     CHECK(read.problems.empty());
     CHECK(read.events.size() == 7);  // five do events, one failure, one undo; the dry run left no line
     f.s->close();
-    CHECK(invoke(*f.s, "spec.get").error.code == "command.shutdown");
+    CHECK(invoke(*f.s, "blueprint.get").error.code == "command.shutdown");
 
-    const SpecReplay replay = replay_spec_journal(f.ws);
+    const BlueprintReplay replay = replay_blueprint_journal(f.ws);
     REQUIRE_MESSAGE(replay.error.ok(), replay.error.message);
-    REQUIRE(replay.spec);
-    CHECK(*replay.spec == expected);
+    REQUIRE(replay.blueprint);
+    CHECK(*replay.blueprint == expected);
 }
 
 // camera.save asks the app for its orbit; the journal keeps that orbit, so
@@ -535,10 +535,10 @@ public:
 TEST_CASE("the journal keeps the orbit that camera.save saved, and a replay needs no app") {
     Fixture f("camera");
     f.s->set_host(std::make_shared<OrbitHost>());
-    ok(*f.s, "spec.new", {{"id", "c"}});
+    ok(*f.s, "blueprint.new", {{"id", "c"}});
     ok(*f.s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     ok(*f.s, "camera.save", {{"panel", "world"}, {"name", "side"}});
-    const spec::Spec expected = f.s->open_spec()->spec;
+    const blueprint::Blueprint expected = f.s->open_blueprint()->blueprint;
     REQUIRE(expected.find_panel("world"));
     REQUIRE(expected.find_panel("world")->options.views.size() == 1);
     CHECK(expected.find_panel("world")->options.views[0].azimuth == doctest::Approx(40.0));
@@ -554,10 +554,10 @@ TEST_CASE("the journal keeps the orbit that camera.save saved, and a replay need
     CHECK(saw);
     f.s->set_host(nullptr);
     f.s->close();
-    const SpecReplay replay = replay_spec_journal(f.ws);
+    const BlueprintReplay replay = replay_blueprint_journal(f.ws);
     REQUIRE_MESSAGE(replay.error.ok(), replay.error.message);
-    REQUIRE(replay.spec);
-    CHECK(*replay.spec == expected);
+    REQUIRE(replay.blueprint);
+    CHECK(*replay.blueprint == expected);
 }
 
 TEST_CASE("running a Python loader asks every origin but the person's own, per invocation") {
@@ -626,7 +626,7 @@ TEST_CASE("running a Python loader asks every origin but the person's own, per i
 TEST_CASE("a dry run and an edit that changes nothing leave no trace in the history or the journal") {
     Fixture f("no-effect");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*f.s, "spec.new", {{"id", "n"}});
+    ok(*f.s, "blueprint.new", {{"id", "n"}});
     ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
     ok(*f.s, "panel.patch", {{"id", "p"}, {"patch", {{"title", "A"}}}});
@@ -645,7 +645,7 @@ TEST_CASE("a dry run and an edit that changes nothing leave no trace in the hist
     CHECK(f.s->registry().history_state().can_redo);
     CHECK(f.s->registry().history_state().undo.size() == steps);
     ok(*f.s, "history.redo");
-    CHECK(f.s->open_spec()->spec.find_panel("p")->title == std::optional<std::string>("A"));
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->title == std::optional<std::string>("A"));
 
     // An edit whose diff is empty files no step and writes no line either.
     const std::size_t lines_after_redo = read_journal(journal).events.size();
@@ -659,23 +659,23 @@ TEST_CASE("a dry run and an edit that changes nothing leave no trace in the hist
     ok(*f.s, "panel.patch", {{"id", "p"}, {"patch", {{"title", "C"}}}});
     CHECK(read_journal(journal).events.size() == lines_after_redo + 1);
     ok(*f.s, "history.undo");
-    CHECK(f.s->open_spec()->spec.find_panel("p")->title == std::optional<std::string>("A"));
+    CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->title == std::optional<std::string>("A"));
 
-    // Replay still gives the open spec.
-    const spec::Spec expected = f.s->open_spec()->spec;
+    // Replay still gives the open blueprint.
+    const blueprint::Blueprint expected = f.s->open_blueprint()->blueprint;
     f.s->close();
-    const SpecReplay replay = replay_spec_journal(f.ws);
+    const BlueprintReplay replay = replay_blueprint_journal(f.ws);
     REQUIRE(replay.error.ok());
-    REQUIRE(replay.spec);
-    CHECK(*replay.spec == expected);
+    REQUIRE(replay.blueprint);
+    CHECK(*replay.blueprint == expected);
 }
 
 namespace {
 
 // A program host that records what the session gives it.
 struct RecordingProgramHost : ProgramHost {
-    std::vector<std::size_t> programs;   // the program count of each reconciled spec
-    void reconcile(const spec::Spec& s) override { programs.push_back(s.programs.size()); }
+    std::vector<std::size_t> programs;   // the program count of each reconciled blueprint
+    void reconcile(const blueprint::Blueprint& s) override { programs.push_back(s.programs.size()); }
     std::vector<ProgramStatus> status() const override { return {}; }
 };
 
@@ -687,11 +687,11 @@ const char* const kPixels =
 
 }  // namespace
 
-TEST_CASE("session: the program host reconciles after each change of the open spec, and not after a read or a refusal") {
+TEST_CASE("session: the program host reconciles after each change of the open blueprint, and not after a read or a refusal") {
     auto s = open_session(fresh_dir("session_reconcile") + "/workspace");
     RecordingProgramHost programs;
     s->set_program_host(&programs);
-    ok(*s, "spec.new", {{"id", "gpu"}});
+    ok(*s, "blueprint.new", {{"id", "gpu"}});
     CHECK(programs.programs == std::vector<std::size_t>{0});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     const json image = {{"id", "image"},
@@ -706,7 +706,7 @@ TEST_CASE("session: the program host reconciles after each change of the open sp
     dry["dry_run"] = true;
     ok(*s, "program.create", dry);
     ok(*s, "program.status");
-    ok(*s, "spec.get");
+    ok(*s, "blueprint.get");
     CHECK(err(*s, "program.create", image) == "program.exists");
     CHECK(programs.programs.size() == 3);
     // Undo and redo are changes too.

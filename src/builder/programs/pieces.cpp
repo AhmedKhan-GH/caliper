@@ -2,7 +2,7 @@
 // and the places of composed lines of pieces (programs/pieces.h,
 // design/programmable-graphics.md: Piece Files, Imports, Piece Hash and Check
 // Order 1, 4 and 5). This file needs only the standard library and
-// spec/piece.h, because the browser module compiles it too.
+// blueprint/piece.h, because the browser module compiles it too.
 #include <caliper_builder/programs/pieces.h>
 
 #include <cmath>
@@ -132,7 +132,7 @@ std::string lf(std::string_view text) {
 // name and the version from 1 to 999999 without a leading zero.
 bool split_import(std::string_view import, std::string* name) {
     const std::size_t at = import.find('@');
-    if (at == std::string_view::npos || at == 0 || at > spec::piece_limits::kNameMax) return false;
+    if (at == std::string_view::npos || at == 0 || at > blueprint::piece_limits::kNameMax) return false;
     const std::string_view n = import.substr(0, at);
     const std::string_view v = import.substr(at + 1);
     if (!lower(n[0])) return false;
@@ -350,21 +350,21 @@ std::string counts(const std::array<std::uint32_t, 3>& w) {
     return "[" + std::to_string(w[0]) + "," + std::to_string(w[1]) + "," + std::to_string(w[2]) + "]";
 }
 
-void layout_into(Object& o, const spec::Layout& l) {
+void layout_into(Object& o, const blueprint::Layout& l) {
     if (l.element) o.str("element", *l.element);
     if (l.type_name) o.str("struct", *l.type_name);
     if (!l.fields.empty()) {
         std::vector<std::string> fields;
-        for (const spec::Field& f : l.fields) fields.push_back(f.name + ": " + f.type);
+        for (const blueprint::Field& f : l.fields) fields.push_back(f.name + ": " + f.type);
         o.set("fields", strings(fields));
     }
 }
 
 bool default_workgroups(const std::array<std::uint32_t, 3>& w) { return w[0] == 1 && w[1] == 1 && w[2] == 1; }
 
-std::string pass_json(const spec::DrawPass& p) {
+std::string pass_json(const blueprint::DrawPass& p) {
     Object o;
-    o.str("kind", spec::pass_kind_name(p.kind));
+    o.str("kind", blueprint::pass_kind_name(p.kind));
     if (!p.entry.empty()) o.str("entry", p.entry);
     if (!default_workgroups(p.workgroups)) o.set("workgroups", counts(p.workgroups));
     if (!p.writes.empty()) o.set("writes", strings(p.writes));
@@ -378,9 +378,9 @@ std::string pass_json(const spec::DrawPass& p) {
         o.uint("instances", p.instances);
     }
     if (p.vertices) o.uint("vertices", *p.vertices);
-    if (p.topology != spec::DrawTopology::triangle_list) o.str("topology", spec::draw_topology_name(p.topology));
-    if (p.blend) o.str("blend", spec::draw_blend_name(*p.blend));
-    if (p.depth) o.str("depth", spec::draw_depth_name(*p.depth));
+    if (p.topology != blueprint::DrawTopology::triangle_list) o.str("topology", blueprint::draw_topology_name(p.topology));
+    if (p.blend) o.str("blend", blueprint::draw_blend_name(*p.blend));
+    if (p.depth) o.str("depth", blueprint::draw_depth_name(*p.depth));
     if (p.pick) o.flag("pick", true);
     if (p.indices) o.str("indices", *p.indices);
     return o.text();
@@ -391,7 +391,7 @@ std::string pass_json(const spec::DrawPass& p) {
 // ---- names and paths
 
 Verdict check_piece_name(std::string_view name, std::uint32_t version) {
-    bool ok = !name.empty() && name.size() <= spec::piece_limits::kNameMax && lower(name[0]);
+    bool ok = !name.empty() && name.size() <= blueprint::piece_limits::kNameMax && lower(name[0]);
     for (char c : name) ok = ok && (lower(c) || digit(c) || c == '_');
     if (!ok)
         return fail(kPieceBadName,
@@ -399,17 +399,17 @@ Verdict check_piece_name(std::string_view name, std::uint32_t version) {
                         " is not a name of a piece: a lowercase letter, then at most 31 lowercase letters, digits "
                         "and underscores.",
                     "name");
-    if (version < 1 || version > spec::piece_limits::kVersionMax)
+    if (version < 1 || version > blueprint::piece_limits::kVersionMax)
         return fail(kPieceBadName,
                     "The version " + std::to_string(version) + " of the piece " + quote(name) +
-                        " is not from 1 to " + std::to_string(spec::piece_limits::kVersionMax) + ".",
+                        " is not from 1 to " + std::to_string(blueprint::piece_limits::kVersionMax) + ".",
                     "version");
     return {};
 }
 
-Verdict check_piece_file(const spec::Piece& piece, std::string_view relative_path) {
+Verdict check_piece_file(const blueprint::Piece& piece, std::string_view relative_path) {
     if (relative_path == "piece.toml") return {};
-    for (const char* f : spec::kPieceFiles)
+    for (const char* f : blueprint::kPieceFiles)
         if (relative_path == f) return {};
     constexpr std::string_view kSample = "sample/";
     constexpr std::string_view kBin = ".bin";
@@ -418,7 +418,7 @@ Verdict check_piece_file(const spec::Piece& piece, std::string_view relative_pat
         const std::string input(
             relative_path.substr(kSample.size(), relative_path.size() - kSample.size() - kBin.size()));
         bool is_input = false;
-        for (const spec::PieceInput& in : piece.inputs) is_input = is_input || in.name == input;
+        for (const blueprint::PieceInput& in : piece.inputs) is_input = is_input || in.name == input;
         if (is_input && piece.sample.count(input) && check_piece_name(input, 1).ok()) return {};
     }
     return fail(kPieceBadPath,
@@ -430,7 +430,7 @@ Verdict check_piece_file(const spec::Piece& piece, std::string_view relative_pat
 
 // ---- imports and hash
 
-Resolved resolve_imports(const spec::Piece& piece) {
+Resolved resolve_imports(const blueprint::Piece& piece) {
     Resolved r;
     std::map<std::string, std::set<std::string>> items;  // by module name
     std::uint32_t line = 1;
@@ -506,16 +506,16 @@ Resolved resolve_imports(const spec::Piece& piece) {
     return r;
 }
 
-std::string canonical_manifest(const spec::Piece& piece) {
+std::string canonical_manifest(const blueprint::Piece& piece) {
     Object m;
     m.str("name", piece.name);
     m.uint("version", piece.version);
     if (!piece.description.empty()) m.str("description", piece.description);
     if (!piece.inputs.empty()) {
         std::vector<std::string> list;
-        for (const spec::PieceInput& in : piece.inputs) {
+        for (const blueprint::PieceInput& in : piece.inputs) {
             Object o;
-            o.str("name", in.name).str("kind", spec::input_kind_name(in.kind));
+            o.str("name", in.name).str("kind", blueprint::input_kind_name(in.kind));
             if (in.dtype != "f32") o.str("dtype", in.dtype);
             if (in.rank_min != 1) o.uint("rank_min", in.rank_min);
             if (in.rank_max != 8) o.uint("rank_max", in.rank_max);
@@ -528,10 +528,10 @@ std::string canonical_manifest(const spec::Piece& piece) {
     }
     if (!piece.params.empty()) {
         std::vector<std::string> list;
-        for (const spec::PieceParam& p : piece.params) {
+        for (const blueprint::PieceParam& p : piece.params) {
             Object o;
             o.str("name", p.name);
-            if (p.type != spec::ParamType::f32) o.str("type", spec::param_type_name(p.type));
+            if (p.type != blueprint::ParamType::f32) o.str("type", blueprint::param_type_name(p.type));
             if (p.default_value != 0) o.num("default", p.default_value);
             if (p.min) o.num("min", *p.min);
             if (p.max) o.num("max", *p.max);
@@ -542,9 +542,9 @@ std::string canonical_manifest(const spec::Piece& piece) {
     }
     if (!piece.resources.empty()) {
         std::vector<std::string> list;
-        for (const spec::Resource& r : piece.resources) {
+        for (const blueprint::Resource& r : piece.resources) {
             Object o;
-            o.str("id", r.id).str("kind", spec::resource_kind_name(r.kind));
+            o.str("id", r.id).str("kind", blueprint::resource_kind_name(r.kind));
             layout_into(o, r.layout);
             if (r.count) o.uint("count", r.count);
             if (r.counted) o.flag("counted", true);
@@ -562,14 +562,14 @@ std::string canonical_manifest(const spec::Piece& piece) {
     if (!piece.imports.empty()) m.set("imports", strings(piece.imports));
     if (!piece.depends.empty()) {
         std::vector<std::string> list;
-        for (const spec::PieceDependency& d : piece.depends)
+        for (const blueprint::PieceDependency& d : piece.depends)
             list.push_back(Object().str("name", d.name).uint("version", d.version).text());
         m.set("depends", array_of(list));
     }
     if (piece.derive) {
-        const spec::Derive& d = *piece.derive;
+        const blueprint::Derive& d = *piece.derive;
         std::vector<std::string> passes;
-        for (const spec::DerivePass& p : d.passes) {
+        for (const blueprint::DerivePass& p : d.passes) {
             Object o;
             o.str("entry", p.entry);
             if (!default_workgroups(p.workgroups)) o.set("workgroups", counts(p.workgroups));
@@ -584,24 +584,24 @@ std::string canonical_manifest(const spec::Piece& piece) {
         m.set("derive", o.text());
     }
     if (piece.draw) {
-        const spec::Draw& d = *piece.draw;
+        const blueprint::Draw& d = *piece.draw;
         Object o;
-        if (d.camera != spec::CameraMode::orbit) o.str("camera", spec::camera_mode_name(d.camera));
+        if (d.camera != blueprint::CameraMode::orbit) o.str("camera", blueprint::camera_mode_name(d.camera));
         if (!d.buffers.empty()) {
             std::vector<std::string> list;
-            for (const spec::DrawBuffer& b : d.buffers) {
+            for (const blueprint::DrawBuffer& b : d.buffers) {
                 Object bo;
                 bo.str("id", b.id);
                 layout_into(bo, b.layout);
                 bo.uint("count", b.count);
-                if (b.reset != spec::BufferReset::install) bo.str("reset", spec::buffer_reset_name(b.reset));
+                if (b.reset != blueprint::BufferReset::install) bo.str("reset", blueprint::buffer_reset_name(b.reset));
                 list.push_back(bo.text());
             }
             o.set("buffers", array_of(list));
         }
         if (!d.targets.empty()) {
             std::vector<std::string> list;
-            for (const spec::DrawTarget& t : d.targets) {
+            for (const blueprint::DrawTarget& t : d.targets) {
                 Object to;
                 to.str("id", t.id);
                 if (t.scale != 1.0f) to.num("scale", t.scale);
@@ -615,7 +615,7 @@ std::string canonical_manifest(const spec::Piece& piece) {
             o.set("targets", array_of(list));
         }
         std::vector<std::string> passes;
-        for (const spec::DrawPass& p : d.passes) passes.push_back(pass_json(p));
+        for (const blueprint::DrawPass& p : d.passes) passes.push_back(pass_json(p));
         o.set("passes", array_of(passes));
         if (d.pick) o.set("pick", Object().str("resource", d.pick->resource).set("fields", strings(d.pick->fields)).text());
         if (d.text) {
@@ -626,7 +626,7 @@ std::string canonical_manifest(const spec::Piece& piece) {
             if (d.text->priority) t.str("priority", *d.text->priority);
             t.set("strings", strings(d.text->strings));
             if (d.text->strings_from) t.str("strings_from", *d.text->strings_from);
-            if (d.text->align != spec::TextAlign::placed) t.str("align", spec::text_align_name(d.text->align));
+            if (d.text->align != blueprint::TextAlign::placed) t.str("align", blueprint::text_align_name(d.text->align));
             if (d.text->hover)
                 t.set("hover", Object().uint("anchor", d.text->hover->anchor)
                                       .uint("string_offset", d.text->hover->string_offset).text());
@@ -651,7 +651,7 @@ std::string canonical_manifest(const spec::Piece& piece) {
     return m.text();
 }
 
-std::string piece_hash(const spec::Piece& piece) {
+std::string piece_hash(const blueprint::Piece& piece) {
     Sha256 h;
     h.update("caliper-piece/1\n");
     h.update(canonical_manifest(piece));
@@ -662,7 +662,7 @@ std::string piece_hash(const spec::Piece& piece) {
         h.update(body);
     };
     for (const std::string& import : piece.imports) part("lib/" + import, lib_module(import));
-    for (const char* f : spec::kPieceFiles)
+    for (const char* f : blueprint::kPieceFiles)
         if (auto it = piece.files.find(f); it != piece.files.end()) part(f, it->second);
     return "sha256:" + h.hex();
 }

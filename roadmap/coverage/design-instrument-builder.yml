@@ -7,8 +7,8 @@ summary: The plan page design/instrument-builder.md on main, read heading by hea
   an entry or is listed as holding no feature.
 entries:
 - heading: Instrument builder
-  item: 'Earlier proposal: an agent builds instruments as data, a declarative panel spec drawn by one host
-    runtime, edited through a command layer; library instruments remain for panels that outgrow the spec.'
+  item: 'Earlier proposal: an agent builds instruments as data, a declarative panel blueprint drawn by one host
+    runtime, edited through a command layer; library instruments remain for panels that outgrow the blueprint.'
   ids:
   - SPC-01
   - SPC-05
@@ -27,7 +27,7 @@ entries:
   - SPC-04
   - SPC-16
 - heading: Three ways an agent could build an instrument
-  item: Declarative spec first, embedded script (Lua or WASM) for custom logic, generated native instrument
+  item: Declarative blueprint first, embedded script (Lua or WASM) for custom logic, generated native instrument
     as an eject to C++ step.
   ids:
   - SPC-01
@@ -49,14 +49,14 @@ entries:
   - SPC-01
   - STR-08
 - heading: Proposed design
-  item: 'Architecture diagram: builder pane, agent loop, command layer, MCP, spec files, spec runtime
+  item: 'Architecture diagram: builder pane, agent loop, command layer, MCP, blueprint files, blueprint runtime
     and data services.'
   ids:
   - SPC-05
   - SPC-07
   - AGT-02
 - heading: Proposed design
-  item: The command layer, the spec, the spec runtime, the saved instrument as manifest plus spec, and the
+  item: The command layer, the blueprint, the blueprint runtime, the saved instrument as manifest plus blueprint, and the
     browser.
   ids:
   - SPC-05
@@ -64,7 +64,7 @@ entries:
   - SPC-08
   - EMB-06
 - heading: Proposed design
-  item: An illustrative TOML spec for an attention-entropy dashboard.
+  item: An illustrative TOML blueprint for an attention-entropy dashboard.
   ids:
   - SPC-01
 - heading: What would need to change
@@ -95,7 +95,7 @@ entries:
   - AGT-03
   - AGT-05
 - heading: What would need to change
-  item: '7. A second instrument kind in the loader: a manifest that points to a spec.'
+  item: '7. A second instrument kind in the loader: a manifest that points to a blueprint.'
   ids:
   - SPC-08
 - heading: What would need to change
@@ -104,12 +104,12 @@ entries:
   ids:
   - SPC-05
 - heading: How a session would feel
-  item: 'Five-step walk-through: ask, catalog search, spec and preview, adjust, save as an instrument.'
+  item: 'Five-step walk-through: ask, catalog search, blueprint and preview, adjust, save as an instrument.'
   ids:
   - SPC-07
   - AGT-03
 - heading: A first slice
-  item: Command layer and catalog, a spec runtime with four primitives (series, heatmap, scatter, table),
+  item: Command layer and catalog, a blueprint runtime with four primitives (series, heatmap, scatter, table),
     bindings to data.v1 and live views, the capture service, all over MCP.
   ids:
   - SPC-05
@@ -158,16 +158,16 @@ entries:
   ids:
   - AGT-03
 - heading: Open decisions
-  item: 'Sharing: whether spec-based instruments are shared and installed like compiled ones, through which
+  item: 'Sharing: whether blueprint-based instruments are shared and installed like compiled ones, through which
     registry.'
   ids:
   - COR-18
 - heading: Open decisions
-  item: 'The first primitives: which visuals and controls the spec supports first.'
+  item: 'The first primitives: which visuals and controls the blueprint supports first.'
   ids:
   - SPC-01
   - SPC-12
 - heading: Open decisions
-  item: 'Scripting: Lua, WASM or a Python sidecar, or wait until specs prove limited.'
+  item: 'Scripting: Lua, WASM or a Python sidecar, or wait until blueprints prove limited.'
   ids:
   - SPC-26

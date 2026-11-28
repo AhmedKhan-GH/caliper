@@ -10,7 +10,7 @@ flowchart LR
     S[Settings] -->|provider, key and model| A[Widget agent]
     P[Panel] -->|"⌘K request"| A
     A -->|preview| P
-    P -->|Accept or Reject| W[Spec]
+    P -->|Accept or Reject| W[Blueprint]
 ```
 
 The settings choose the provider, and a ⌘K request on a panel returns a preview that you accept or reject.
@@ -50,7 +50,7 @@ their address, so a key only goes to its own service. For any other server, use 
 Under the address, a tag warns you where your data goes:
 
 - **Remote address**: An Ollama, LM Studio or Custom address on another computer. Your prompts and workspace data, such
-  as samples, spec text and pictures of panels, leave this machine.
+  as samples, blueprint text and pictures of panels, leave this machine.
 - **Unencrypted**: A remote address that starts with `http://`. The data also travel unencrypted.
 - **Invalid address**: An address that Caliper does not accept. It must start with `http://` or `https://`. It must not
   hold a user name, a password, a query or a fragment.
@@ -131,7 +131,7 @@ what is missing: **No provider**, **No key**, **No model** or **Invalid address*
 
 1. Focus a panel and press ⌘K (Ctrl+K on Windows).
 2. Type your request, for example "Use a linear y axis", and press Return. The prompt row shows the model.
-3. Read the preview on the panel, with the change to the spec beside it.
+3. Read the preview on the panel, with the change to the blueprint beside it.
 4. Choose **Accept** (Return) to apply the change as one undo step. Choose **Reject** (Escape) to discard it and leave
    nothing behind. Choose **Refine** to add to the request.
 5. If the request is bigger than one panel, choose **Ask in chat**. It sends the request, with what the widget agent
@@ -156,8 +156,8 @@ DECLINED or NO PROVIDER, and the actions that help:
   it finishes, the card shows LIMIT with the number of edits and says that the change is not finished. **Accept** applies
   those edits as they are. **Refine** lets the agent finish on the same preview. The card also shows LIMIT when a
   conversation no longer fits the context length of the model.
-- **The preview is out of date.** The spec changed while the preview was open, for example through the side chat. The
-  change no longer applies, and the prompt shows CONFLICT. Choose Refine to start again from the current spec.
+- **The preview is out of date.** The blueprint changed while the preview was open, for example through the side chat. The
+  change no longer applies, and the prompt shows CONFLICT. Choose Refine to start again from the current blueprint.
 
 ## Local Models
 

@@ -3,7 +3,7 @@
 // (design/programmable-graphics.md, Library Pieces).
 //
 // ScenePieces gives DrawRuntime one library piece for each scene batch. It receives piece
-// resources directly, or converts arrays from a saved stream. A spec can supply another
+// resources directly, or converts arrays from a saved stream. A blueprint can supply another
 // library piece for a batch, such as surface@1 or path@1. Picks map back to entity and item.
 // Invalid input and stopped pieces produce explicit scene errors.
 //
@@ -24,7 +24,7 @@
 namespace caliper_draw {
 
 // A piece that draws one batch in place of the one the converter chooses, with resources that
-// the caller writes: the spec's surface (surface@1 over its grid) and path (path@1 over its rows).
+// the caller writes: the blueprint's surface (surface@1 over its grid) and path (path@1 over its rows).
 // `piece` names a library piece of version 1; params left out take the manifest's defaults.
 struct PieceBatch {
     std::string piece;
@@ -144,7 +144,7 @@ public:
     void status(const DrawRuntime& runtime) override;
 
     // The library piece `name` of version 1, with its files and hash; null when the build has none.
-    static const caliper_builder::spec::Piece* library_piece(const std::string& name);
+    static const caliper_builder::blueprint::Piece* library_piece(const std::string& name);
 
     struct Converted;
     struct Program;

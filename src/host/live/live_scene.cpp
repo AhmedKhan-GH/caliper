@@ -537,7 +537,7 @@ bool SceneView::program_pan_zoom() const {
 #if defined(CALIPER_HAVE_DRAW)
     for (const auto& d : draws_)
         if (!d->shape && !d->marks && d->runtime)
-            return d->runtime->camera() == caliper_builder::spec::CameraMode::pan_zoom;
+            return d->runtime->camera() == caliper_builder::blueprint::CameraMode::pan_zoom;
 #endif
     return false;
 }

@@ -4,7 +4,7 @@
 #include "program_frames.h"
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/piece.h>
+#include <caliper_builder/blueprint/piece.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -16,7 +16,7 @@ namespace caliper_web {
 
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 using caliper_net::Json;
 
 namespace {

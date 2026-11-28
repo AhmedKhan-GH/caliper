@@ -1,16 +1,16 @@
 # Instrument Interface
 
-This page defines the interface layer of an instrument that an agent builds through `caliper-mcp`. A scene panel draws entities from the spec's own sources, and two built-in operators, `surface` and `path`, turn tensors into geometry. Named state values, which controls and picks write, steer what the panels show through binding references. One time cursor moves several panels over the recent steps that the app keeps. Bound texts, annotations and markers explain the values, and a layout of shares with minimums holds the panels and the controls.
+This page defines the interface layer of an instrument that an agent builds through `caliper-mcp`. A scene panel draws entities from the blueprint's own sources, and two built-in operators, `surface` and `path`, turn tensors into geometry. Named state values, which controls and picks write, steer what the panels show through binding references. One time cursor moves several panels over the recent steps that the app keeps. Bound texts, annotations and markers explain the values, and a layout of shares with minimums holds the panels and the controls.
 
-The page states the spec additions, the validator codes, the commands, the events, the place of each piece in the app or in the script, the tests and what this work leaves out. It extends `design/instruments.md`, which defines spec version 1, the controls and the events, and `design/gpu-programs.md`, which defines programs, the sandbox, the cadence and the wire path. The scene model is in `design/scenes.md`, and the runtime in the script's process is in `design/producer-runtime.md`.
+The page states the blueprint additions, the validator codes, the commands, the events, the place of each piece in the app or in the script, the tests and what this work leaves out. It extends `design/instruments.md`, which defines blueprint version 1, the controls and the events, and `design/gpu-programs.md`, which defines programs, the sandbox, the cadence and the wire path. The scene model is in `design/scenes.md`, and the runtime in the script's process is in `design/producer-runtime.md`.
 
 ## Status
 
-The features are built and joined. State and references, the step history with the cursor and the transport, the operators with their programs in the script, the scene entities with the data box, and the annotations, bound texts and layout shares work together in the app, through the eighteen commands and `caliper-mcp`. The validator still refuses a few keys with `spec.not_built`, because the code that would read them is later work: annotations on heatmap and image panels, the option `legend` set to `true` or `false` outside a series panel, the option `scale_bar` outside a scene, and the option `choices_from` of a picker.
+The features are built and joined. State and references, the step history with the cursor and the transport, the operators with their programs in the script, the scene entities with the data box, and the annotations, bound texts and layout shares work together in the app, through the eighteen commands and `caliper-mcp`. The validator still refuses a few keys with `blueprint.not_built`, because the code that would read them is later work: annotations on heatmap and image panels, the option `legend` set to `true` or `false` outside a series panel, the option `scale_bar` outside a scene, and the option `choices_from` of a picker.
 
-## Spec Additions
+## Blueprint Additions
 
-All additions join spec version 1, as the programs did, because version 1 has not reached `main` yet. Each addition raises the required version to 1. The table lists the new keys and where they stand.
+All additions join blueprint version 1, as the programs did, because version 1 has not reached `main` yet. Each addition raises the required version to 1. The table lists the new keys and where they stand.
 
 | Key | Place | Content |
 |---|---|---|
@@ -31,7 +31,7 @@ A binding reference can stand at some of these keys and at some keys that exist.
 
 ## Binding References
 
-A binding reference is a small table that stands where the spec takes a literal value. The app evaluates it, and the script never sees it. A reference thus changes what a panel shows at once, also while the run is paused.
+A binding reference is a small table that stands where the blueprint takes a literal value. The app evaluates it, and the script never sees it. A reference thus changes what a panel shows at once, also while the run is paused.
 
 ### Reference Forms
 
@@ -53,7 +53,7 @@ A reference without a value, such as a selection before the first pick, gives it
 
 ### Reference Places
 
-A reference stands only where its value changes data and never changes the shape of the spec. Thus the validator checks the spec once, and a change of a value never makes a spec invalid.
+A reference stands only where its value changes data and never changes the shape of the blueprint. Thus the validator checks the blueprint once, and a change of a value never makes a blueprint invalid.
 
 | Place | Keys | Type |
 |---|---|---|
@@ -68,7 +68,7 @@ A reference stands only where its value changes data and never changes the shape
 | Control options | `min`, `max` of a slider or a range | Number |
 | Program | Each entry of `params` | Number |
 
-Every other key takes a literal: ids, kinds, `from`, `catalog`, the axes of a step, the parameters of an operator, `history`, poses and the layout. A reference there is `spec.reference_not_allowed`.
+Every other key takes a literal: ids, kinds, `from`, `catalog`, the axes of a step, the parameters of an operator, `history`, poses and the layout. A reference there is `blueprint.reference_not_allowed`.
 
 The integer places of the steps have one table of ranges, which the validator applies to a literal and the app applies to each value that a reference gives there:
 
@@ -82,7 +82,7 @@ A reference's value is rounded to the nearest whole number first. A value that i
 
 ### Re-Evaluation
 
-The app builds a dependency index when a spec opens and after each edit. The inputs of the index are the value of each control, each state variable, the last pick of each panel, the cursor and the generation of each source. Its readers are steps, options, slots, entities, annotations, bound texts and the `params` of programs.
+The app builds a dependency index when a blueprint opens and after each edit. The inputs of the index are the value of each control, each state variable, the last pick of each panel, the cursor and the generation of each source. Its readers are steps, options, slots, entities, annotations, bound texts and the `params` of programs.
 
 A change of an input marks its readers. At the next frame, each marked reader evaluates again, at most once. A slider drag thus costs one evaluation for each frame, and the last value wins. The cache key of a source chain holds the values of the references that the chain reads, and the cursor step when the chain reads kept steps. A chain that no change touched thus hits the cache. In a chain that a change touched, the steps before the first step that reads the changed input keep their cached results.
 
@@ -90,25 +90,25 @@ A changed program parameter goes to the script in the message `PROGRAM` with `op
 
 ### Reference Rules
 
-The validator checks each reference against the spec. It refuses a reference with these codes:
+The validator checks each reference against the blueprint. It refuses a reference with these codes:
 
 | Code | Meaning |
 |---|---|
-| `spec.bad_reference` | No input key or two of them, an unknown key, a nested reference, or a `default` of the wrong type |
-| `spec.reference_not_allowed` | A reference at a key that takes only a literal |
-| `spec.unknown_control` | The control id is not a control of the spec |
-| `spec.unknown_state` | The state id is not a state variable of the spec, and not `cursor` |
-| `spec.unknown_panel` | The panel of a selection is not a panel of the spec |
-| `spec.unknown_field` | The field does not exist for that control kind, state type or pick |
-| `spec.reference_type` | The type of the value does not fit the place |
-| `spec.reference_cycle` | A control's options read, directly or through state, the value that the control writes |
-| `spec.reference_in_history` | A `window` reads a source whose own steps read a reference |
+| `blueprint.bad_reference` | No input key or two of them, an unknown key, a nested reference, or a `default` of the wrong type |
+| `blueprint.reference_not_allowed` | A reference at a key that takes only a literal |
+| `blueprint.unknown_control` | The control id is not a control of the blueprint |
+| `blueprint.unknown_state` | The state id is not a state variable of the blueprint, and not `cursor` |
+| `blueprint.unknown_panel` | The panel of a selection is not a panel of the blueprint |
+| `blueprint.unknown_field` | The field does not exist for that control kind, state type or pick |
+| `blueprint.reference_type` | The type of the value does not fit the place |
+| `blueprint.reference_cycle` | A control's options read, directly or through state, the value that the control writes |
+| `blueprint.reference_in_history` | A `window` reads a source whose own steps read a reference |
 
-Evaluation writes a value in one case only: a range control with `follow` moves its value with its bounds. Thus the validator builds a graph with an edge from each input to its readers and from each control to the value that it writes. A cycle in this graph is `spec.reference_cycle`, and its message names each item on the cycle. A pick writes state only on a person's input or a command, never during evaluation, and so a pick adds no edge.
+Evaluation writes a value in one case only: a range control with `follow` moves its value with its bounds. Thus the validator builds a graph with an edge from each input to its readers and from each control to the value that it writes. A cycle in this graph is `blueprint.reference_cycle`, and its message names each item on the cycle. A pick writes state only on a person's input or a command, never during evaluation, and so a pick adds no edge.
 
 ## Shared State
 
-A state variable is a named value of the spec. Controls and picks write it, and panels read it through references to filter, highlight, recolor or retarget. The declaration is spec content and the spec saves it. The current value is session state: it starts at the default when the spec opens, and the spec never saves it.
+A state variable is a named value of the blueprint. Controls and picks write it, and panels read it through references to filter, highlight, recolor or retarget. The declaration is blueprint content and the blueprint saves it. The current value is session state: it starts at the default when the blueprint opens, and the blueprint never saves it.
 
 ### State Table
 
@@ -138,17 +138,17 @@ choices = ["norm", "mean"]
 | `choices` | 1 to 1,024 values | No | The allowed values of a text, an integer or the items of a list |
 | `x` | Table | No | Extensions |
 
-A text value has at most 1,024 bytes, and a list has at most 256 items. A default outside the bounds or the choices is `spec.out_of_range`. Two state variables with one id are `spec.duplicate_id`.
+A text value has at most 1,024 bytes, and a list has at most 256 items. A default outside the bounds or the choices is `blueprint.out_of_range`. Two state variables with one id are `blueprint.duplicate_id`.
 
 ### State Writers
 
 Three things write a state variable:
 
-- A control with `bind = "state:<id>"`. The section Control Kinds lists which kinds write which types, and a kind that does not fit the type is `spec.control_mismatch`.
+- A control with `bind = "state:<id>"`. The section Control Kinds lists which kinds write which types, and a kind that does not fit the type is `blueprint.control_mismatch`.
 - A pick in a panel with the option `select = { state = "<id>", field = "<pick field>" [, entity = "<path>"] }`. Each pick writes that field of the pick.
 - The command `state.set`.
 
-Two controls that write one state variable give the warning `spec.state_writers`, because one setting has one control. A pick and a control may write one state variable, because a pick is a selection and every view shows the same selection.
+Two controls that write one state variable give the warning `blueprint.state_writers`, because one setting has one control. A pick and a control may write one state variable, because a pick is a selection and every view shows the same selection.
 
 ### State Readers
 
@@ -166,7 +166,7 @@ primitive = "heatmap"
 bind = { values = { state = "measure" } }
 ```
 
-A retarget state whose choices are not all source ids is `spec.reference_type`.
+A retarget state whose choices are not all source ids is `blueprint.reference_type`.
 
 ### State Events
 
@@ -174,7 +174,7 @@ A changed value adds an event of the kind `state` with the keys `state`, `value`
 
 ## Scene Entities
 
-A scene panel draws entities that it builds from spec sources. Each entity is a batch of the scene model, written by the app into a scene that belongs to the panel. The script draws nothing for it, and the spec builds a terrain from a live tensor with no scene call in the script.
+A scene panel draws entities that it builds from blueprint sources. Each entity is a batch of the scene model, written by the app into a scene that belongs to the panel. The script draws nothing for it, and the blueprint builds a terrain from a live tensor with no scene call in the script.
 
 ### Entity Table
 
@@ -209,7 +209,7 @@ options = { mode = "strip", y = "max", own = ["z"], width_px = 2.0 }
 | `pose` | `{ position, rotation, scale }` | No | A translation, a quaternion `[x, y, z, w]` and a scale, as literals |
 | `x` | Table | No | Extensions |
 
-The entities stand under the reserved root `spec/` of the panel's scene, so that a program names one as `spec/<path>`. A scene panel with at least one entity needs no `scene` slot. When it also binds a live scene, it draws both in one view with one camera.
+The entities stand under the reserved root `blueprint/` of the panel's scene, so that a program names one as `blueprint/<path>`. A scene panel with at least one entity needs no `scene` slot. When it also binds a live scene, it draws both in one view with one camera.
 
 ### Draw Kinds
 
@@ -263,7 +263,7 @@ An entity over a limit shows the state "Over limit" and draws nothing. The resol
 
 ## Operators
 
-An operator is a step of a source, like the shipped steps `slice`, `reduce` and `normalise`. Its input is a tensor, and its output is geometry: named arrays that the slots of an entity bind. Its parameters are literals. An operator thus composes after the shipped steps and after a `window`, and an entity binds its result. A shipped step after an operator is `spec.bad_transform`, because geometry is not a tensor.
+An operator is a step of a source, like the shipped steps `slice`, `reduce` and `normalise`. Its input is a tensor, and its output is geometry: named arrays that the slots of an entity bind. Its parameters are literals. An operator thus composes after the shipped steps and after a `window`, and an entity binds its result. A shipped step after an operator is `blueprint.bad_transform`, because geometry is not a tensor.
 
 ```toml
 [[source]]
@@ -285,7 +285,7 @@ When R times C is above `max_cells`, the operator pools blocks of f by f cells. 
 - `x`, (R'): The mean coordinate of the pooled rows. After a `window` it is the step, else the row index.
 - `y`, (C'): The mean column index of the pooled columns.
 
-A tensor of another rank is `spec.operator_shape` when the catalog gives its shape, and the panel state "Wrong shape" otherwise.
+A tensor of another rank is `blueprint.operator_shape` when the catalog gives its shape, and the panel state "Wrong shape" otherwise.
 
 ### Path Operator
 
@@ -307,12 +307,12 @@ The app turns a placed operator into a program declaration and sends it in the m
 
 | Aspect | Agent program | Operator |
 |---|---|---|
-| Spec | A `[[program]]` table with WGSL, inputs, an output and limits | A step `{ op = "surface", ... }` of a source, with no WGSL |
+| Blueprint | A `[[program]]` table with WGSL, inputs, an output and limits | A step `{ op = "surface", ... }` of a source, with no WGSL |
 | Id | The program's id | `operator.<source>.<step index>`, which no program id can match |
-| WGSL | From the spec | From Caliper's built-in file, the same in every spec |
+| WGSL | From the blueprint | From Caliper's built-in file, the same in every blueprint |
 | `PROGRAM` metadata | The declaration | The declaration, plus `builtin` with the operator's name and version |
 | Output | `geometry` to an entity, or `pixels` to an image view | `tensor`, published as the live view of its id, which the app reads as the source's value |
-| Review | A program of a foreign spec waits for a review of its hash | Never, because the app knows the hashes of its built-in sources |
+| Review | A program of a foreign blueprint waits for a review of its hash | Never, because the app knows the hashes of its built-in sources |
 | Edits | The program commands | The source commands |
 | Sandbox, cadence, watchdog | As designed | The same |
 | Status and events | `program.status` and the event kind `program` | The same, with `kind = "operator"` and the source's id |
@@ -394,7 +394,7 @@ A choice of a segmented group may have a key. The key selects the choice, or tur
 key = [ "shift+" ] ( "a" .. "z" | "0" .. "9" )
 ```
 
-The shortcuts of an instrument act only while its window has focus and no text field holds the keyboard. The app's own shortcuts always win. The grammar refuses chords with Command, Control or Option. The validator refuses a key that the app reserves with `spec.reserved_shortcut`. The reserved keys are Space, the arrow keys, Home, End, Escape, Tab, Return and Delete, and each single key that a view of the app uses. One list in the builder library holds them, and a test compares it with the keys that the app registers. Two choices with one key are `spec.duplicate_shortcut`.
+The shortcuts of an instrument act only while its window has focus and no text field holds the keyboard. The app's own shortcuts always win. The grammar refuses chords with Command, Control or Option. The validator refuses a key that the app reserves with `blueprint.reserved_shortcut`. The reserved keys are Space, the arrow keys, Home, End, Escape, Tab, Return and Delete, and each single key that a view of the app uses. One list in the builder library holds them, and a test compares it with the keys that the app registers. Two choices with one key are `blueprint.duplicate_shortcut`.
 
 ### Control Values
 
@@ -423,22 +423,22 @@ transform = [
 - **Steps.** The app keeps each value that it receives, with the step of the stamp of the snapshot, or else the run's step at arrival. It keeps one value for each step, and a later value of the newest step replaces the earlier one. A program's cadence of N steps gives values N steps apart. A watched view publishes at most 60 times a second, and only at the passes of the shared cadence that keeps everything viewers ask of the run inside its budget (`design/gpu-programs.md`, Views in the Cadence), so a fast run keeps steps with gaps between them. A live series keeps every step, because the script moves the values of all steps at each pass.
 - **Stamps.** No snapshot carries a step stamp today: the script's sender writes a sequence number and a time only, although the wire's `timelines` capability carries stamps. This work makes the sender stamp each snapshot with the run's step, and the live catalog keep the step of each view's newest snapshot.
 - **Depth.** `history` is from 0 to 65,536 steps. A source whose root is a live tensor and that has no `from` keeps 64 steps by default. Other sources keep none by default. A series already keeps its own ring and needs no `history`.
-- **Budget.** All kept steps of the open spec share 512 MiB, and one source keeps at most a quarter of it, 128 MiB. When the requested steps need more, the app shortens the largest rings first, and `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than it requests has a `note` in `cursor.get`, which names the source, the size of one step and the two limits, and suggests a reduce step before the kept value. A raw activation of 512 by 4096 values thus keeps 16 steps and leaves the rest of the budget to the other sources.
+- **Budget.** All kept steps of the open blueprint share 512 MiB, and one source keeps at most a quarter of it, 128 MiB. When the requested steps need more, the app shortens the largest rings first, and `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than it requests has a `note` in `cursor.get`, which names the source, the size of one step and the two limits, and suggests a reduce step before the kept value. A raw activation of 512 by 4096 values thus keeps 16 steps and leaves the rest of the budget to the other sources.
 - **Epoch.** A step below the newest step of the same view in one attachment starts a new epoch: the run's step counter restarted, as a new run on the same link or a fork from an earlier step does. Every source then forgets its kept steps after the new step, keeps the steps up to it, which a fork shares with the run it came from, and keeps the new values. A cursor held after the new step goes live. The step is the first value of a stamp only when the first timeline of VIEWS is the sequence `step`.
-- **Reset.** A new attachment, a change of the source's chain and the opening of a spec clear the source's kept steps.
+- **Reset.** A new attachment, a change of the source's chain and the opening of a blueprint clear the source's kept steps.
 
-`history` on a source whose root is not a live tensor is `spec.history_not_allowed`, and a value outside its range is `spec.out_of_range`.
+`history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside its range is `blueprint.out_of_range`.
 
 ### Window Step
 
-The step `window` stacks the kept steps of another source. It is the first step of a source, and it reads the kept steps of the source that `from` names. That source keeps all of its steps, or the validator gives `spec.no_history`. A window may also read a live series, whose ring holds its steps.
+The step `window` stacks the kept steps of another source. It is the first step of a source, and it reads the kept steps of the source that `from` names. That source keeps all of its steps, or the validator gives `blueprint.no_history`. A window may also read a live series, whose ring holds its steps.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `start`, `stop` | Integer step numbers or references | The first and last step, both included |
 | `steps` | Integer from 1 to 65,536, or a reference | The last N kept steps up to the cursor |
 
-`steps` excludes `start` and `stop`, and both together are `spec.bad_transform`. Without a key, the window holds every kept step. The window never holds a step after the cursor. A window over a tensor source gives a tensor (W, ...) in step order and the array `step`, (W). Its columns `step` and `value` bind the slots of an entity, such as `x = "loss_window.step"` and `z = "loss_window.value"`.
+`steps` excludes `start` and `stop`, and both together are `blueprint.bad_transform`. Without a key, the window holds every kept step. The window never holds a step after the cursor. A window over a tensor source gives a tensor (W, ...) in step order and the array `step`, (W). Its columns `step` and `value` bind the slots of an entity, such as `x = "loss_window.step"` and `z = "loss_window.value"`.
 
 A live series keeps its own ring of values, but the ring holds no steps. Thus a source over a live series that states `history` keeps the newest value of the series at each step, as a value of no axes, and a window over that source gives the values (W) with their steps. A source over a series without `history` keeps nothing, and the series panel draws the ring as before.
 
@@ -455,7 +455,7 @@ The cursor is the built-in state variable `cursor`. A reference reads its fields
 | `playing` | Boolean | Whether the cursor moves toward the newest step |
 | `speed` | Number | The steps for each second of play, from 0.1 to 1,000 |
 
-The cursor is live when a spec opens. When it is live, it moves to each new step. When it plays, it moves through the kept steps at its speed, and at the newest step it becomes live. When it is held, it stays at its step. A step back or forward moves it to the previous or next step that any source keeps. When its step falls out of every source, it moves to `first`.
+The cursor is live when a blueprint opens. When it is live, it moves to each new step. When it plays, it moves through the kept steps at its speed, and at the newest step it becomes live. When it is held, it stays at its step. A step back or forward moves it to the previous or next step that any source keeps. When its step falls out of every source, it moves to `first`.
 
 ### Latest at the Cursor
 
@@ -471,7 +471,7 @@ Each panel shows, for each of its sources, the newest kept value at or before th
 
 ### Transport Control
 
-The control kind `transport` binds `cursor`, and a spec has at most one, or the validator gives `spec.too_many`. It draws, from left to right, a step back, play or hold, a step forward, a live button, a speed menu and the step as text. The text reads "Live" or "Held" beside the step number. The option `speed` sets the speed at open, with a default of 10. With `keys = true`, the default, Space plays or holds, the left and right arrows step, Home goes to `first` and End goes live.
+The control kind `transport` binds `cursor`, and a blueprint has at most one, or the validator gives `blueprint.too_many`. It draws, from left to right, a step back, play or hold, a step forward, a live button, a speed menu and the step as text. The text reads "Live" or "Held" beside the step number. The option `speed` sets the speed at open, with a default of 10. With `keys = true`, the default, Space plays or holds, the left and right arrows step, Home goes to `first` and End goes live.
 
 ### Run Pause and Cursor
 
@@ -517,13 +517,13 @@ options = { format = "Step {step:,d}  Loss {loss:.3f}  Token {token:d}", fields 
 | `si.3` | `12.3k` |
 | `s` | The value as text |
 
-A field binds a source or a reference. A source gives its value at the cursor: a 0-d tensor, a tensor of one element, or the last point of a series. A larger tensor shows its shape, such as `[16]`. A field without a value shows a dash. A format that does not fit the value's type is `spec.bad_format` when the validator knows the type, and shows `?` otherwise. An unknown field name, an open brace and a nested brace are `spec.bad_format`.
+A field binds a source or a reference. A source gives its value at the cursor: a 0-d tensor, a tensor of one element, or the last point of a series. A larger tensor shows its shape, such as `[16]`. A field without a value shows a dash. A format that does not fit the value's type is `blueprint.bad_format` when the validator knows the type, and shows `?` otherwise. An unknown field name, an open brace and a nested brace are `blueprint.bad_format`.
 
 ### Text Places
 
 A bound text stands in three places:
 
-- **Text panel.** The options `format` and `fields`. They exclude the static option `text`, and both together are `spec.bad_value`. A bound `value` slot is also the field `value`.
+- **Text panel.** The options `format` and `fields`. They exclude the static option `text`, and both together are `blueprint.bad_value`. A bound `value` slot is also the field `value`.
 - **Readout.** A control of the kind `readout` in a control row, with the same two options.
 - **Annotation.** The keys `text` and `fields` of each annotation kind.
 
@@ -533,7 +533,7 @@ A format has at most 1,024 characters and at most 16 fields. The output has at m
 
 ## Annotations and Markers
 
-An annotation marks a value in a panel: a label with a leader line, a threshold line, a highlighted band or a marker on the current item. It is a spec item of its panel, because it binds a value. A legend and a scale bar bind no value, and so they are panel options.
+An annotation marks a value in a panel: a label with a leader line, a threshold line, a highlighted band or a marker on the current item. It is a blueprint item of its panel, because it binds a value. A legend and a scale bar bind no value, and so they are panel options.
 
 ### Annotation Table
 
@@ -560,7 +560,7 @@ fields = { token = { state = "token" } }
 | `band` | `axis`, `range`, `text` | A shaded span | The outline of the slab on the data box |
 | `marker` | `at`, `text`, `fields` | A ring at a point | A ring at an item or a pick, always on top |
 
-Every kind also takes `id`, which is unique in the panel, and `emphasis`, `accent` or `muted`. An annotation uses the annotation color of the theme, never a data color, so that the color key of the data stays clear. A threshold or a band in a scene takes the axis `x`, `y` or `z`, and in a 2-D panel `x` or `y`. A key that the kind does not take is `spec.unknown_option`, and a missing key is `spec.missing_key`.
+Every kind also takes `id`, which is unique in the panel, and `emphasis`, `accent` or `muted`. An annotation uses the annotation color of the theme, never a data color, so that the color key of the data stays clear. A threshold or a band in a scene takes the axis `x`, `y` or `z`, and in a 2-D panel `x` or `y`. A key that the kind does not take is `blueprint.unknown_option`, and a missing key is `blueprint.missing_key`.
 
 ### Legends and Scale Bars
 
@@ -570,7 +570,7 @@ The option `legend` is `auto`, `true` or `false`, with a default of `auto`. It a
 
 The scene view has no overlap avoidance today. One placement function, without ImGui, places the labels of annotations and the item labels of a scene. It takes rectangles and gives rectangles, and so tests check it without a window.
 
-The function places labels in order: labels at a pick or a state first, then annotation labels in spec order, then item labels nearest first. For each label it tries eight positions around the anchor, then the same eight at three times the distance with a leader line. It takes the first position that overlaps no placed label and no marker and stays inside the panel. A label with no free position shows only its anchor dot, and a hover shows its text. The function runs again only when an anchor moves or the panel's size changes, and the same input always gives the same placement. A panel places at most 512 labels.
+The function places labels in order: labels at a pick or a state first, then annotation labels in blueprint order, then item labels nearest first. For each label it tries eight positions around the anchor, then the same eight at three times the distance with a leader line. It takes the first position that overlaps no placed label and no marker and stays inside the panel. A label with no free position shows only its anchor dot, and a hover shows its text. The function runs again only when an anchor moves or the panel's size changes, and the same input always gives the same placement. A panel places at most 512 labels.
 
 ### Annotation Picking
 
@@ -582,7 +582,7 @@ The layout gains shares with minimums, and a scene panel gains a depth offset, m
 
 ### Layout Shares
 
-A split gains the key `shares`: one positive number for each child. It replaces `ratio`, and a split with both is `spec.bad_layout`. A leaf may be a table `{ panel = "<id>", min = [columns, lines] }`, whose minimum is in characters and lines of the text scale, from 4 to 400 each.
+A split gains the key `shares`: one positive number for each child. It replaces `ratio`, and a split with both is `blueprint.bad_layout`. A leaf may be a table `{ panel = "<id>", min = [columns, lines] }`, whose minimum is in characters and lines of the text scale, from 4 to 400 each.
 
 ```toml
 [layout]
@@ -603,7 +603,7 @@ An entity option `depth_offset`, an integer from -8 to 8, moves the entity's dep
 
 ### Colormaps
 
-Twelve colormaps join the four of version 0: `cividis`, `inferno`, `plasma`, `turbo`, `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla` and `berlin`. One table in the builder library holds the sixteen names, and one table in the graphics layer holds their colors. Spec panels, entities, program outputs and the scene core read the same tables. The exact color tests check each colormap at fixed values.
+Twelve colormaps join the four of version 0: `cividis`, `inferno`, `plasma`, `turbo`, `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla` and `berlin`. One table in the builder library holds the sixteen names, and one table in the graphics layer holds their colors. Blueprint panels, entities, program outputs and the scene core read the same tables. The exact color tests check each colormap at fixed values.
 
 ### Starting Camera and Saved Views
 
@@ -615,11 +615,11 @@ The option `views` holds at most 16 saved views. Each is `{ name, target, distan
 
 A wide flat scene, such as a terrain of 2,048 steps by 16 rows, is a thin strip when the camera fits its true proportions. A scene panel with entities thus scales its data box on each axis. The option `box` is three positive numbers, the proportions of the drawn box, or `auto`, the default. With `auto`, no side of the box is more than four times another side.
 
-The scale applies only to the spec's entities. A live scene from the script keeps its own units. Picks report data units, and the camera's fit frames the box. With `axes = true`, the panel draws the three back walls of the box with ticks in data units and the titles `x_label`, `y_label` and `z_label`.
+The scale applies only to the blueprint's entities. A live scene from the script keeps its own units. Picks report data units, and the camera's fit frames the box. With `axes = true`, the panel draws the three back walls of the box with ticks in data units and the titles `x_label`, `y_label` and `z_label`.
 
 ## Commands
 
-Eighteen commands join the command layer and the MCP tool table. The `edit` commands follow the rules of `design/instruments.md`: a dry run, a diff, an undo step, a journal entry and the review of each origin. The `change` commands here are not destructive. They have no undo step and no journal entry, because they change session state and not the workspace. Each mode except read-only runs them at once. The browser's spec page runs none of them: the registry refuses each command whose effect is not `read` to the viewer origin, before any policy sees it.
+Eighteen commands join the command layer and the MCP tool table. The `edit` commands follow the rules of `design/instruments.md`: a dry run, a diff, an undo step, a journal entry and the review of each origin. The `change` commands here are not destructive. They have no undo step and no journal entry, because they change session state and not the workspace. Each mode except read-only runs them at once. The browser's blueprint page runs none of them: the registry refuses each command whose effect is not `read` to the viewer origin, before any policy sees it.
 
 | Command | Arguments | Result | Effect |
 |---|---|---|---|
@@ -642,7 +642,7 @@ Eighteen commands join the command layer and the MCP tool table. The `edit` comm
 | `camera.set` | `panel`, then `view` or `orbit` | The orbit | `change` |
 | `camera.save` | `panel`, `name` | The diff | `edit` |
 
-`camera.get` and `camera.set` need the app's view, and the app answers them. `camera.save` asks the app for the current orbit first and then edits the spec, and the journal records that orbit with the arguments. `entity.set` creates an entity or replaces the entity with the same path, and `annotation.set` does the same by id. `panel.create` and `panel.patch` also accept the arrays `entity` and `annotation`. `selection.set` makes the same pick event, field values and state writes as a person's pick, with the origin of the caller.
+`camera.get` and `camera.set` need the app's view, and the app answers them. `camera.save` asks the app for the current orbit first and then edits the blueprint, and the journal records that orbit with the arguments. `entity.set` creates an entity or replaces the entity with the same path, and `annotation.set` does the same by id. `panel.create` and `panel.patch` also accept the arrays `entity` and `annotation`. `selection.set` makes the same pick event, field values and state writes as a person's pick, with the origin of the caller.
 
 ### Command Errors
 
@@ -668,16 +668,16 @@ The codes below join the validator. The sections above state when each applies.
 
 | Code | Severity |
 |---|---|
-| `spec.bad_reference`, `spec.reference_not_allowed`, `spec.unknown_control`, `spec.unknown_state`, `spec.unknown_field`, `spec.reference_type`, `spec.reference_cycle`, `spec.reference_in_history` | Error |
-| `spec.history_not_allowed`, `spec.no_history` | Error |
-| `spec.operator_shape` | Error |
-| `spec.duplicate_shortcut`, `spec.reserved_shortcut` | Error |
-| `spec.bad_format` | Error |
+| `blueprint.bad_reference`, `blueprint.reference_not_allowed`, `blueprint.unknown_control`, `blueprint.unknown_state`, `blueprint.unknown_field`, `blueprint.reference_type`, `blueprint.reference_cycle`, `blueprint.reference_in_history` | Error |
+| `blueprint.history_not_allowed`, `blueprint.no_history` | Error |
+| `blueprint.operator_shape` | Error |
+| `blueprint.duplicate_shortcut`, `blueprint.reserved_shortcut` | Error |
+| `blueprint.bad_format` | Error |
 | `program.params_mismatch` | Error |
-| `spec.state_writers` | Warning |
-| `spec.not_built` | Error, until the feature that reads the key is built |
+| `blueprint.state_writers` | Warning |
+| `blueprint.not_built` | Error, until the feature that reads the key is built |
 
-Existing codes cover the rest: `spec.duplicate_id`, `spec.out_of_range`, `spec.bad_value`, `spec.bad_transform`, `spec.bad_layout`, `spec.unknown_slot`, `spec.missing_slot`, `spec.slot_mismatch`, `spec.unknown_option`, `spec.missing_key`, `spec.control_mismatch` and `spec.too_many`. The control kinds `range`, `picker` and `text` stop giving `spec.unsupported_control`.
+Existing codes cover the rest: `blueprint.duplicate_id`, `blueprint.out_of_range`, `blueprint.bad_value`, `blueprint.bad_transform`, `blueprint.bad_layout`, `blueprint.unknown_slot`, `blueprint.missing_slot`, `blueprint.slot_mismatch`, `blueprint.unknown_option`, `blueprint.missing_key`, `blueprint.control_mismatch` and `blueprint.too_many`. The control kinds `range`, `picker` and `text` stop giving `blueprint.unsupported_control`.
 
 ## Events
 
@@ -704,18 +704,18 @@ Two event kinds are new, and two kinds gain keys. Each new key joins the list of
 
 ## Browser Position
 
-The browser is designed for and built later, with browser parity. The reference evaluator, the state, the bound text, the label placement and the layout shares live in libraries without ImGui or platform code, so that the browser's spec runtime can build them to WebAssembly. The browser will keep its own steps of the derived values that it receives, with a smaller budget. The `surface` draw kind needs its pipeline in the web viewer, and the shortcuts follow the focus of the page. The script's operators stay as they are, because the browser receives derived data only.
+The browser is designed for and built later, with browser parity. The reference evaluator, the state, the bound text, the label placement and the layout shares live in libraries without ImGui or platform code, so that the browser's blueprint runtime can build them to WebAssembly. The browser will keep its own steps of the derived values that it receives, with a smaller budget. The `surface` draw kind needs its pipeline in the web viewer, and the shortcuts follow the focus of the page. The script's operators stay as they are, because the browser receives derived data only.
 
 ## Tests
 
 The tests prove each piece without a window:
 
-- **Spec.** The spec tests read and write every new key in TOML and JSON, keep the canonical order and give each new validator code at its line and column.
-- **References.** The session tests count evaluations: a slider drag of 100 values over 10 frames gives at most 10 evaluations, and an unrelated source evaluates none. A cycle gives `spec.reference_cycle`.
+- **Blueprint.** The blueprint tests read and write every new key in TOML and JSON, keep the canonical order and give each new validator code at its line and column.
+- **References.** The session tests count evaluations: a slider drag of 100 values over 10 frames gives at most 10 evaluations, and an unrelated source evaluates none. A cycle gives `blueprint.reference_cycle`.
 - **State.** The session tests check each state command, the writes of each control kind, the `select` writes and the `state` events.
-- **Entities.** Offscreen captures of the spec runtime show points, a line strip on a wall and a surface with a hole. A pick at a known pixel gives the expected row and column.
+- **Entities.** Offscreen captures of the blueprint runtime show points, a line strip on a wall and a surface with a hole. A pick at a known pixel gives the expected row and column.
 - **Operators.** The operator tests compare the CPU references with fixed grids. The producer tests compare the device result with the reference, check the `tensor` output and the `params` op, and check that an operator shares the cadence.
-- **Controls.** The spec runtime tests draw each kind, and the session tests check the shortcut codes and that a key changes a segmented group only while no text field holds the keyboard.
+- **Controls.** The blueprint runtime tests draw each kind, and the session tests check the shortcut codes and that a key changes a segmented group only while no text field holds the keyboard.
 - **Time transport.** The session tests fill a history with stamped values and check the depth, the budget, the window, the clamp, each cursor command and the events.
 - **Bound text.** The text tests check each format and each refusal of the grammar.
 - **Annotations.** The placement tests check rectangles: no overlap, the priority order and the same placement for the same input. Captures show each kind in a series panel and a scene panel.
@@ -758,9 +758,9 @@ This work leaves these points out:
 
 Each decision below has its reason in one line.
 
-- **Version 1.** The additions join spec version 1, because version 1 has not reached `main`.
+- **Version 1.** The additions join blueprint version 1, because version 1 has not reached `main`.
 - **App evaluates references.** References run only in the app, because a view must answer a control at once, also while the run is paused.
-- **Value places only.** A reference never stands where it can change a shape or the graph, because the validator then checks a spec once.
+- **Value places only.** A reference never stands where it can change a shape or the graph, because the validator then checks a blueprint once.
 - **One grammar.** Controls, selections and state share one reference table with `default`, because an agent then learns one form.
 - **Cursor as state.** The cursor is the built-in state `cursor`, because every reference place then reads it with no new form.
 - **No computed state.** A state variable has no formula, because only a control with `follow` then writes during evaluation and cycles stay rare.
@@ -781,7 +781,7 @@ Each decision below has its reason in one line.
 - **Shortcut grammar.** A shortcut is one key with an optional Shift, because the app owns every chord.
 - **Hold, not pause.** The transport says "Hold" and the run says "Pause Run", because the two must never look like one control.
 - **Few cursor events.** Play and live moves add no events, because they would fill the ring of 1,024 events.
-- **Annotations as items.** Labels, thresholds, bands and markers are spec items, because they bind values, and legends and scale bars are options.
+- **Annotations as items.** Labels, thresholds, bands and markers are blueprint items, because they bind values, and legends and scale bars are options.
 - **Annotation color.** Annotations use the theme's annotation color only, because one color key holds across the app.
 - **Placement function.** Label placement is a pure function over rectangles, because tests then check it without a window.
 - **Shares on splits.** Shares extend the split, not a new grid node, because nested splits express every layout that the demos need.

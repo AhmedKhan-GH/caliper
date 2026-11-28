@@ -1,4 +1,4 @@
-// The app's host of the draw halves of a spec's programs (draw_host.h).
+// The app's host of the draw halves of a blueprint's programs (draw_host.h).
 #include "draw/draw_host.h"
 
 #include <caliper_builder/programs/pieces.h>
@@ -10,7 +10,7 @@
 namespace caliper_draw {
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 
 namespace {
 
@@ -34,15 +34,15 @@ Verdict refusal(const char* code, std::string message, std::string where = {}) {
     return v;
 }
 
-// Whether the program `p` of `spec` may draw its resolved `piece`: always in the person's own
-// spec, and in a foreign spec only when provenance.reviewed holds program:<id> with the 64 hex
+// Whether the program `p` of `blueprint` may draw its resolved `piece`: always in the person's own
+// blueprint, and in a foreign blueprint only when provenance.reviewed holds program:<id> with the 64 hex
 // digits of the hash of the piece that would compile, whatever its source (library, workspace
 // or inline). Else program.needs_review.
-Verdict review(const cs::Spec& spec, const cs::Program& p, const cs::Piece& piece) {
-    if (!spec.provenance.foreign) return {};
+Verdict review(const cs::Blueprint& blueprint, const cs::Program& p, const cs::Piece& piece) {
+    if (!blueprint.provenance.foreign) return {};
     const std::string hash = cp::piece_hash(piece);
     const std::string hex = hash.substr(hash.find(':') + 1);
-    const cp::Verdict v = cp::check_provenance(spec.provenance, cs::program_target(p), hex);
+    const cp::Verdict v = cp::check_provenance(blueprint.provenance, cs::program_target(p), hex);
     if (v.ok()) return {};
     return refusal(cp::kProgramNeedsReview, v.message, "piece");
 }
@@ -184,25 +184,25 @@ void DrawHost::set_selection(std::vector<Selected> selection) {
     selection_ = std::move(selection);
 }
 
-void DrawHost::reconcile(const cs::Spec& spec) {
+void DrawHost::reconcile(const cs::Blueprint& blueprint) {
     std::vector<Record> next;
     std::map<std::string, cs::CameraMode> cameras;   // the first program's camera of each panel
-    for (const cs::Program& p : spec.programs) {
+    for (const cs::Program& p : blueprint.programs) {
         if (!p.piece || !p.panel || p.panel->empty()) continue;
         Record r;
         r.program = p.id;
         r.panel = *p.panel;
-        r.spec = p;
+        r.blueprint = p;
         r.draw.instance.program = p.id;
         r.draw.instance.panel = *p.panel;
         r.draw.instance.bind = p.bind;
         if (!resolver_) {
             r.draw.refused = refusal(cp::kPieceMissing, "The app has no store of pieces to resolve " + p.piece->name + ".");
-        } else if (Verdict v = resolver_(spec, p, &r.draw.piece); !v.ok()) {
+        } else if (Verdict v = resolver_(blueprint, p, &r.draw.piece); !v.ok()) {
             r.draw.refused = v;
         } else if (!r.draw.piece.draw) {
             continue;   // a piece that only publishes draws nothing in a viewer
-        } else if (Verdict v = review(spec, p, r.draw.piece); !v.ok()) {
+        } else if (Verdict v = review(blueprint, p, r.draw.piece); !v.ok()) {
             r.draw.refused = v;   // nothing of a foreign piece compiles before a review of its hash
         } else {
             const cs::CameraMode camera = r.draw.piece.draw->camera;
@@ -314,8 +314,8 @@ std::vector<std::uint8_t> DrawHost::pack_params(const Record& r) const {
     for (std::size_t i = 0; i < params.size(); ++i) {
         const cs::PieceParam& p = params[i];
         double value = p.default_value;
-        const auto given = r.spec.params.find(p.name);
-        if (given != r.spec.params.end()) {
+        const auto given = r.blueprint.params.find(p.name);
+        if (given != r.blueprint.params.end()) {
             if (const double* d = std::get_if<double>(&given->second)) {
                 value = *d;
             } else if (evaluate_) {

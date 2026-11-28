@@ -63,7 +63,7 @@ class TorchAdapter:
         refused.
 
         Args:
-            tensor (torch.Tensor): The tensor that a spec binds.
+            tensor (torch.Tensor): The tensor that a blueprint binds.
 
         Returns:
             PyCapsule: The DLPack capsule of the tensor.

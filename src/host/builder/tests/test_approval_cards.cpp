@@ -5,7 +5,7 @@
 // one, three and eight cards, at two text scales.
 #include "builder/approval_cards.h"
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/commands/queue.h>
 #include <caliper_builder/commands/registry.h>
@@ -23,7 +23,7 @@
 #include <vector>
 
 using namespace caliper_host;
-using namespace spec_test;
+using namespace blueprint_test;
 using caliper_builder::CommandInvocation;
 using caliper_builder::CommandOrigin;
 using caliper_builder::CommandResult;
@@ -34,7 +34,7 @@ namespace {
 
 bool ready(std::future<CommandResult>& f) { return f.wait_for(0s) == std::future_status::ready; }
 
-// A workspace with one table and an open spec of one series panel, a
+// A workspace with one table and an open blueprint of one series panel, a
 // session whose queue runs on a hand-moved clock, and the cards over it.
 struct Rig {
     std::string root, ws;
@@ -58,7 +58,7 @@ struct Rig {
         REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
         s = std::move(opened.session);
         ok(*s, "data.import", {{"paths", {root + "/data/m.parquet"}}, {"run", true}});
-        ok(*s, "spec.new", {{"id", "board"}, {"title", "Board"}});
+        ok(*s, "blueprint.new", {{"id", "board"}, {"title", "Board"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:m"}});
         ok(*s, "panel.create",
            {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss and accuracy"},
@@ -94,13 +94,13 @@ struct Rig {
         if (!busy) s->queue().drain();
         cards->sync(s.get(), busy, now);
     }
-    json open_json() { return caliper_builder::spec::to_json(s->open_spec()->spec); }
+    json open_json() { return caliper_builder::blueprint::to_json(s->open_blueprint()->blueprint); }
     json y_log() {
-        const std::optional<caliper_builder::OpenSpec> open = s->open_spec();
+        const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
         REQUIRE(open);
-        const auto* p = open->spec.find_panel("curves");
+        const auto* p = open->blueprint.find_panel("curves");
         REQUIRE(p);
-        return caliper_builder::spec::to_json(*p)["options"]["y_log"];
+        return caliper_builder::blueprint::to_json(*p)["options"]["y_log"];
     }
     const ApprovalCard& only() {
         REQUIRE(cards->cards().size() == 1);
@@ -118,7 +118,7 @@ const WidgetDiffLine* line_for(const ApprovalCard& c, const std::string& key) {
 
 }  // namespace
 
-TEST_CASE("approval cards: an mcp spec edit waits as a card with its diff, and Approve applies it") {
+TEST_CASE("approval cards: an mcp blueprint edit waits as a card with its diff, and Approve applies it") {
     Rig r("approve");
     auto f = r.submit("panel.patch", y_log_patch(false));
     r.frame();
@@ -193,7 +193,7 @@ TEST_CASE("approval cards: a governed agent's card offers its rules; Always allo
     r.frame(1.5);
     REQUIRE(ready(g));
     CHECK(g.get().ok);
-    // The widget agent's card (an edit into nothing but the open spec, client
+    // The widget agent's card (an edit into nothing but the open blueprint, client
     // widget) offers none, and its rule answer is refused.
     CommandInvocation w;
     w.name = "panel.patch";
@@ -234,7 +234,7 @@ TEST_CASE("approval cards: a governed agent's card offers its rules; Always allo
     CHECK(cl.always.right() <= cl.card.right());
 }
 
-TEST_CASE("approval cards: Deny answers command.denied and leaves the spec") {
+TEST_CASE("approval cards: Deny answers command.denied and leaves the blueprint") {
     Rig r("deny");
     auto f = r.submit("panel.patch", y_log_patch(false));
     r.frame();
@@ -269,7 +269,7 @@ TEST_CASE("approval cards: a request that times out leaves the strip") {
     CHECK(r.y_log() == true);
 }
 
-TEST_CASE("approval cards: an edit that conflicts after the spec changed underneath answers history.conflict") {
+TEST_CASE("approval cards: an edit that conflicts after the blueprint changed underneath answers history.conflict") {
     Rig r("conflict");
     auto f = r.submit("panel.patch", y_log_patch(false));
     r.frame();
@@ -336,7 +336,7 @@ TEST_CASE("approval cards: an approval made void by a change of what the card sh
     auto f = r.submit("instrument.save", {{"overwrite", true}});
     r.frame();
     const std::string first = r.only().id;
-    // The open spec changes while the card waits; the person approves the card.
+    // The open blueprint changes while the card waits; the person approves the card.
     ok(*r.s, "panel.patch", {{"id", "curves"}, {"patch", {{"title", "Changed"}}}});
     CHECK(r.cards->approve(first));
     r.frame();
@@ -374,7 +374,7 @@ TEST_CASE("approval cards: a new panel's card lists its keys, and the origins re
     CHECK(p->after == "\"table\"");
     CHECK(line_for(c, "bind.rows"));
     CHECK(line_for(c, "panel rows") == nullptr);
-    CHECK(c.panels.empty());   // no panel of the open spec changes
+    CHECK(c.panels.empty());   // no panel of the open blueprint changes
     r.cards->approve(c.id);
     r.frame();
     REQUIRE(ready(f));
@@ -445,7 +445,7 @@ TEST_CASE("approval cards: the test decisions file decides the oldest matching c
 }
 
 TEST_CASE("approval cards: the compact lines of a unified diff pair a removed and an added key") {
-    const std::string diff = "--- a/x.spec.toml\n+++ b/x.spec.toml\n@@ -3,2 +3,3 @@\n [panels.options]\n"
+    const std::string diff = "--- a/x.blueprint.toml\n+++ b/x.blueprint.toml\n@@ -3,2 +3,3 @@\n [panels.options]\n"
                              "-y_log = true\n+y_log = false\n+x_label = \"Step\"\n-title = \"Old\"\n";
     const std::vector<WidgetDiffLine> lines = approval_diff_from_unified(diff);
     REQUIRE(lines.size() == 3);

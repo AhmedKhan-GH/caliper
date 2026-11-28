@@ -4,7 +4,7 @@
 // and diffs for every agent; design/command-layer.md, Approval). An agent's
 // command that needs the person's approval is parked by the command layer:
 // a destructive command from agent, mcp or api, and, with review on (the
-// default for agent and mcp), an edit of the open spec, which carries its
+// default for agent and mcp), an edit of the open blueprint, which carries its
 // diff. Caliper API holds a call from agent or mcp for up to 120 seconds
 // while it waits. The cards are where the person sees and decides it.
 //
@@ -28,7 +28,7 @@
 // tray's delays (JobsTrayPresence), so the panes do not jump; its height
 // changes while it is open only after the same delays. The cards stand side
 // by side, oldest first, since the oldest times out first; those that do not
-// fit fold into "+N" at the right end, which lists them all. On the spec
+// fit fold into "+N" at the right end, which lists them all. On the blueprint
 // page, a panel that a waiting edit changes carries a REVIEW mark in its
 // title strip. A decided card stays in the strip for a moment with its
 // outcome (APPROVED, DENIED, TIMED OUT, CONFLICT, FAILED). Approve and Deny
@@ -96,8 +96,8 @@ public:
     // The strip, from the jobs tray's draw (JobsTray::set_next_strip()), so
     // that it lands above the tray on every page.
     void draw_strip();
-    // The spec page's overlay of each shown panel, in the panel's own window
-    // after its content (SpecPage::set_panel_overlay()): the title its strip
+    // The blueprint page's overlay of each shown panel, in the panel's own window
+    // after its content (BlueprintPage::set_panel_overlay()): the title its strip
     // shows, its rectangle and its title strip's height (0 for a tab).
     // Marks the panel a waiting edit changes.
     void mark_panel(const std::string& panel_id, const std::string& title, float x, float y, float w, float h,
@@ -109,7 +109,7 @@ public:
     void close();
     // How many waiting cards the strip drew at its full height in its last
     // frame: 0 while it is closed, still opening or growing. The hidden app's
-    // input script waits on it (spec_ui_driver.h, `cards`), so that a capture
+    // input script waits on it (blueprint_ui_driver.h, `cards`), so that a capture
     // of a card does not depend on the strip's delays.
     int shown_waiting() const;
 
@@ -128,7 +128,7 @@ private:
 
 #include <caliper_builder/commands/approval.h>
 #include <caliper_builder/commands/command.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <chrono>
 #include <cstdint>
@@ -149,13 +149,13 @@ std::string approval_who(const caliper_builder::CommandInvocation& invocation);
 // The command and its target: "panel.patch · Loss and accuracy", with a
 // panel's title from `open` when it has one, a source's, loader's or
 // instrument's id, "layout", a file's name, or the number of steps.
-std::string approval_what(const caliper_builder::CommandInvocation& invocation, const caliper_builder::spec::Spec* open);
+std::string approval_what(const caliper_builder::CommandInvocation& invocation, const caliper_builder::blueprint::Blueprint* open);
 // What a destructive command loses, as a noun phrase: "Instrument
-// run42-dashboard overwritten" (the open spec's instrument when the call names
+// run42-dashboard overwritten" (the open blueprint's instrument when the call names
 // none), "Loader rows deleted", "Tables of loader rows replaced", "2 steps
 // undone"; "" for a command that loses nothing.
 std::string approval_loss(const caliper_builder::CommandInvocation& invocation,
-                          const caliper_builder::spec::Spec* open = nullptr);
+                          const caliper_builder::blueprint::Blueprint* open = nullptr);
 // The card text of a run command (design/instruments.md, Approval Card): the
 // change in one line and the running script it acts on, such as "Set
 // parameter lr to 0.001 in train.py. The change applies at the next step.";
@@ -182,7 +182,7 @@ struct ApprovalCard {
     std::vector<WidgetDiffLine> diff;     // the compact diff of the review
     std::string full_diff;                // its unified diff of the canonical TOML
     std::vector<std::string> warnings;    // the validator's warnings, "code: message"
-    std::vector<std::string> panels;      // the open spec's panels the edit changes or removes
+    std::vector<std::string> panels;      // the open blueprint's panels the edit changes or removes
     std::optional<std::chrono::milliseconds> time_left;   // none: the call waits without a limit
     ApprovalState state = ApprovalState::waiting;
     // The card offers Allow once, Allow always for this session and Always
@@ -195,7 +195,7 @@ struct ApprovalCard {
 };
 
 // The compact lines of a unified diff of canonical TOML, for a review whose
-// edit no longer applies to the open spec: a removed and an added line of the
+// edit no longer applies to the open blueprint: a removed and an added line of the
 // same key pair up as a change.
 std::vector<WidgetDiffLine> approval_diff_from_unified(const std::string& diff, size_t max_value = 40);
 

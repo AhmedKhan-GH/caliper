@@ -1,10 +1,10 @@
 #pragma once
-// The resolved data of a panel: for each bound slot, the data the spec
+// The resolved data of a panel: for each bound slot, the data the blueprint
 // runtime will draw (design/builder-session.md, Resolving a panel's data).
-// It is the data path of the future spec runtime and of panel.render.
+// It is the data path of the future blueprint runtime and of panel.render.
 //
-// resolve_panel() walks each binding of one panel of a spec:
-// - The binding names a spec source; a chain of `from` is followed to its
+// resolve_panel() walks each binding of one panel of a blueprint:
+// - The binding names a blueprint source; a chain of `from` is followed to its
 //   root, a `catalog` or `sql` source (at most limits::kSources hops, so a
 //   cycle stops).
 // - A tensor root (a `tensor:` catalog source) is mapped from its file through
@@ -47,7 +47,7 @@
 #include <caliper_builder/loaders/store.h>
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/session/chain_hooks.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -77,7 +77,7 @@ struct SlotData {
     std::string slot;        // "values", "y"
     std::size_t index = 0;   // the position in a list slot (series.y), else 0
     std::string binding;     // "metrics.loss"
-    std::string source;      // the spec source the binding names
+    std::string source;      // the blueprint source the binding names
     std::string column;      // the column of a column binding; empty otherwise
     Kind kind = Kind::tensor;
     TensorData tensor;                  // Kind::tensor
@@ -113,9 +113,9 @@ struct EntityData {
 struct PanelData {
     Error error;
     std::string panel;
-    spec::Primitive primitive = spec::Primitive::series;
+    blueprint::Primitive primitive = blueprint::Primitive::series;
     std::vector<SlotData> slots;  // in slot name order, list slots in their order
-    std::vector<EntityData> entities;  // scene panels: one per entity, in spec order
+    std::vector<EntityData> entities;  // scene panels: one per entity, in blueprint order
     // The generations of the served roots the panel binds, mixed in binding
     // order, with the cursor and the versions of the references it reads;
     // 0 when it reads neither. Equal to panel_generation() for as long as
@@ -152,7 +152,7 @@ public:
     virtual ~CatalogDataSource() = default;
     // The generation of the source's current data: it grows whenever the data
     // changes, and is 0 for an unknown source or one with no data yet. It must
-    // be cheap and never wait long, because the spec runtime may ask it once
+    // be cheap and never wait long, because the blueprint runtime may ask it once
     // per panel and frame.
     virtual std::uint64_t generation(const std::string& id) = 0;
     // The current data, within the request's bounds, with its generation. A
@@ -219,14 +219,14 @@ private:
 // `chain` gives the references their values and the cursor its kept steps
 // (chain_hooks.h); null resolves every reference to its default and reads
 // the newest values.
-PanelData resolve_panel(const spec::Spec& spec, std::string_view panel_id, LoaderStore& store,
+PanelData resolve_panel(const blueprint::Blueprint& blueprint, std::string_view panel_id, LoaderStore& store,
                         const ResolveLimits& limits = {}, DataSources* sources = nullptr,
                         const ChainContext* chain = nullptr);
 
 // The generation that resolve_panel() would give panel `panel_id` now, from
 // the sources' generation() alone: a few map lookups and one cheap call per
 // served root, with no data read. 0 when the panel binds no served source or
-// does not exist. The spec runtime calls it once per frame for a panel it
+// does not exist. The blueprint runtime calls it once per frame for a panel it
 // shows, and resolves the panel again only when it differs from the
 // generation of the data it drew.
 //
@@ -240,7 +240,7 @@ PanelData resolve_panel(const spec::Spec& spec, std::string_view panel_id, Loade
 // the steps of its chains) are mixed in too, so that a changed control,
 // state or pick changes the generation also while no source changes, and a
 // panel that reads references but no served source has a generation too.
-std::uint64_t panel_generation(const spec::Spec& spec, std::string_view panel_id, const DataSources& sources,
+std::uint64_t panel_generation(const blueprint::Blueprint& blueprint, std::string_view panel_id, const DataSources& sources,
                                const ChainContext* chain = nullptr);
 
 // The panel with the references of its options and of its entities' options
@@ -250,7 +250,7 @@ std::uint64_t panel_generation(const spec::Spec& spec, std::string_view panel_id
 // of an entity option's reference keeps its form and takes the value as its
 // `default`, which the scene reads. A null `chain` or one without a value
 // store gives each reference its default.
-spec::Panel panel_with_values(const spec::Panel& panel, const ChainContext* chain);
+blueprint::Panel panel_with_values(const blueprint::Panel& panel, const ChainContext* chain);
 
 // ---- Kept steps (history.h) -------------------------------------------------
 
@@ -259,16 +259,16 @@ spec::Panel panel_with_values(const spec::Panel& panel, const ChainContext* chai
 // (kDefaultLiveDepth) for a source whose root is a live tensor and that has
 // no `from`, else 0. A chain that holds a window keeps none, and nor does a
 // live root whose first step is an operator. Defined in history.cpp.
-std::int64_t history_depth(const spec::Spec& spec, const spec::Source& source);
+std::int64_t history_depth(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
 // The history point of `source`: how many steps of its chain, counted from
 // the root's first step down to the source's last, the kept value has
 // applied. It is the longest run of shipped steps (slice, reduce, normalise)
 // from the start that read no reference. Defined in history.cpp.
-std::size_t history_point(const spec::Spec& spec, const spec::Source& source);
+std::size_t history_point(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
 // The catalog ids of the live views whose values `history` keeps for the
-// spec it was last configured with, so that the live catalog copies each of
+// blueprint it was last configured with, so that the live catalog copies each of
 // their snapshots. Any thread. Defined in history.cpp.
 std::vector<std::string> kept_catalog_ids(const StepHistory& history);
 

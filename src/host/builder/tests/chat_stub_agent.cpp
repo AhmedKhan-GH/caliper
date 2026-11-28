@@ -6,20 +6,20 @@
 // names (the last text block that is not marked for the assistant):
 //
 //   ... learning rate ...   the scenario of the captures: a plan, a thought,
-//                  spec.get and catalog.describe through caliper-mcp as tool
+//                  blueprint.get and catalog.describe through caliper-mcp as tool
 //                  calls named as Claude Code names them, streamed text, then
 //                  review.status: when Caliper does not review the agent's
-//                  spec edits, a dry run of panel.create and a permission
+//                  blueprint edits, a dry run of panel.create and a permission
 //                  request with its diff, and on Allow the panel.create;
 //                  when Caliper reviews them, the panel.create at once, which
 //                  Caliper holds until the person decides. The panel shows
 //                  metrics.lr over metrics.step beside the table.
 //   ... while it trains ...   the acceptance case: catalog.list of the live
-//                  sources, then spec.new, a source for each live source it
+//                  sources, then blueprint.new, a source for each live source it
 //                  needs and one whose transforms take the entropy of each
 //                  layer's head-mean attention, three panels, the layout,
 //                  instrument.save and instrument.open, each through caliper-mcp, so
-//                  that each spec edit waits for the person's approval when
+//                  that each blueprint edit waits for the person's approval when
 //                  Caliper reviews them
 //   Compare ...    one chunk, a line on stderr, then exits with code 1
 //   call <tool> <json>
@@ -268,7 +268,7 @@ void tool_status(const std::string& id, const char* status) {
 
 void plan(const char* a, const char* b, const char* c) {
     update({{"sessionUpdate", "plan"},
-            {"entries", json::array({{{"content", "Read the open spec"}, {"priority", "high"}, {"status", a}},
+            {"entries", json::array({{{"content", "Read the open blueprint"}, {"priority", "high"}, {"status", a}},
                                      {{"content", "Find the learning rate in the catalog"}, {"priority", "high"}, {"status", b}},
                                      {{"content", "Add a series panel of it beside the table"}, {"priority", "medium"}, {"status", c}}})}});
 }
@@ -282,12 +282,12 @@ void learning_rate(const json& id) {
         return;
     }
     plan("in_progress", "pending", "pending");
-    chunk("The person wants the learning rate as a panel of its own. The open spec and the catalog say which source has it.",
+    chunk("The person wants the learning rate as a panel of its own. The open blueprint and the catalog say which source has it.",
           "agent_thought_chunk");
     pause(60);
-    update(tool_call("t1", "spec_get", "read", "in_progress", json::object()));
-    const json spec = mcp.call("spec_get", json::object());
-    tool_status("t1", spec.contains("error") ? "failed" : "completed");
+    update(tool_call("t1", "blueprint_get", "read", "in_progress", json::object()));
+    const json blueprint = mcp.call("blueprint_get", json::object());
+    tool_status("t1", blueprint.contains("error") ? "failed" : "completed");
     plan("completed", "in_progress", "pending");
     update(tool_call("t2", "catalog_describe", "read", "in_progress", {{"id", "table:run42_metrics"}}));
     for (const char* piece : {"The metrics table run42_metrics has an lr column ", "beside step, loss and accuracy, ",
@@ -312,21 +312,21 @@ void learning_rate(const json& id) {
                        {"options", {{"x_label", "Step"}}},
                        {"place", {{"target", "rows"}, {"where", "beside"}}}};
     const json review = mcp.call("review_status", json::object());
-    const bool reviewed = review.value("spec_edits", true);
+    const bool reviewed = review.value("blueprint_edits", true);
     update(tool_call("t3", "panel_create", "edit", "pending", args));
     if (!reviewed) {
-        // Caliper does not review this agent's spec edits: the agent asks itself, with the diff.
+        // Caliper does not review this agent's blueprint edits: the agent asks itself, with the diff.
         json dry = args;
         dry["dry_run"] = true;
         const json checked = mcp.call("panel_create", dry);
-        const std::string before = spec.value("text", std::string());
+        const std::string before = blueprint.value("text", std::string());
         const std::string after = apply_unified(before, checked.value("diff", std::string()));
         const std::string cwd = [] {
             std::lock_guard<std::mutex> lock(g_state_mutex);
             return g_session_params.value("cwd", std::string("/"));
         }();
-        const json path = spec.value("path", json());
-        const std::string file = cwd + "/" + (path.is_string() ? path.get<std::string>() : std::string("run42-dashboard.spec.toml"));
+        const json path = blueprint.value("path", json());
+        const std::string file = cwd + "/" + (path.is_string() ? path.get<std::string>() : std::string("run42-dashboard.blueprint.toml"));
         json call = {{"toolCallId", "t3"},
                      {"title", "mcp__caliper__panel_create"},
                      {"kind", "edit"},
@@ -389,7 +389,7 @@ void live_entropy(const json& id) {
     auto steps = [](const char* a, const char* b, const char* c) {
         update({{"sessionUpdate", "plan"},
                 {"entries", json::array({{{"content", "Find the stream's sources in the catalog"}, {"priority", "high"}, {"status", a}},
-                                         {{"content", "Build the spec over them"}, {"priority", "high"}, {"status", b}},
+                                         {{"content", "Build the blueprint over them"}, {"priority", "high"}, {"status", b}},
                                          {{"content", "Open it"}, {"priority", "medium"}, {"status", c}}})}});
     };
     steps("in_progress", "pending", "pending");
@@ -415,7 +415,7 @@ void live_entropy(const json& id) {
     int n = 0;
     auto row = [&n] { return "e" + std::to_string(++n); };
     auto ok = [&](const json& r) { return !r.contains("error"); };
-    bool good = ok(caliper_call(mcp, row(), "spec_new", "edit", {{"id", "attention-entropy"}, {"title", "Attention entropy"}}));
+    bool good = ok(caliper_call(mcp, row(), "blueprint_new", "edit", {{"id", "attention-entropy"}, {"title", "Attention entropy"}}));
     good = good && ok(caliper_call(mcp, row(), "source_add", "edit", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}}));
     good = good && ok(caliper_call(mcp, row(), "source_add", "edit", {{"id", "attn"}, {"catalog", "live:attn"}}));
     good = good && ok(caliper_call(mcp, row(), "source_add", "edit",
@@ -447,7 +447,7 @@ void live_entropy(const json& id) {
                                                                         {"children", json::array({"heads", "layers"})}}})}}}}));
     good = good && ok(caliper_call(mcp, row(), "instrument_save", "edit", json::object()));
     if (!good) {
-        chunk("Caliper refused a step, so the spec is not complete.");
+        chunk("Caliper refused a step, so the blueprint is not complete.");
         end_turn(id);
         return;
     }
@@ -455,7 +455,7 @@ void live_entropy(const json& id) {
     caliper_call(mcp, row(), "instrument_open", "other", {{"id", "attention-entropy"}});
     steps("completed", "completed", "completed");
     chunk("Opened Attention entropy: the entropy by layer and head as the training script computes it, the entropy of "
-          "each layer's head-mean attention computed by the spec, and each layer's mean entropy by step. They follow "
+          "each layer's head-mean attention computed by the blueprint, and each layer's mean entropy by step. They follow "
           "the stream while it trains.");
     end_turn(id);
 }

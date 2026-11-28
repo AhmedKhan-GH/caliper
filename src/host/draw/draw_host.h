@@ -1,5 +1,5 @@
 #pragma once
-// caliper_draw: the host of the draw halves of a spec's programs in the app's
+// caliper_draw: the host of the draw halves of a blueprint's programs in the app's
 // scene views (design/programmable-graphics.md, Program Instances, Render
 // Graph, Draw State and Safety of Draws).
 //
@@ -11,7 +11,7 @@
 // back to the feed.
 //
 // DrawHost is the app's feed for every scene panel: it takes the programs of
-// a spec with a pinned piece and a panel, resolves each pin to its piece
+// a blueprint with a pinned piece and a panel, resolves each pin to its piece
 // through the app's piece store, checks that the programs of one panel agree
 // on the camera, reads the resource versions of the step history and the
 // values of params' references through functions that the app gives, and
@@ -25,7 +25,7 @@
 #include "draw/draw_runtime.h"
 
 #include <caliper_builder/session/events.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -43,7 +43,7 @@ namespace caliper_draw {
 // id that the panel gives out above its entities' ids, and a revision that changes when the
 // program or its piece changes, so that the view installs it again.
 struct PanelProgram {
-    caliper_builder::spec::Piece piece;
+    caliper_builder::blueprint::Piece piece;
     Instance instance;
     std::uint32_t pick_id = 0;
     std::uint64_t revision = 0;
@@ -80,11 +80,11 @@ caliper_builder::Event draw_event(const std::string& program, const std::string&
 // The app's host of draw halves.
 class DrawHost {
 public:
-    // Resolves a program's pin to its piece (library, workspace or the spec's inline pieces);
+    // Resolves a program's pin to its piece (library, workspace or the blueprint's inline pieces);
     // a refusal is the program's state, with piece.missing or piece.hash_mismatch.
-    using Resolver = std::function<Verdict(const caliper_builder::spec::Spec& spec,
-                                           const caliper_builder::spec::Program& program,
-                                           caliper_builder::spec::Piece* piece)>;
+    using Resolver = std::function<Verdict(const caliper_builder::blueprint::Blueprint& blueprint,
+                                           const caliper_builder::blueprint::Program& program,
+                                           caliper_builder::blueprint::Piece* piece)>;
     // The newest kept version at or before `cursor` of a program's published resource, and the
     // epoch of the attachment that sent it; false when there is none. The bytes stay valid until
     // the next call. The version's serial tells a version that replaced another at the same
@@ -93,7 +93,7 @@ public:
                                          std::int64_t cursor, ResourceVersion* out, std::uint64_t* epoch)>;
     // The value of a params' reference (a control, a selection or a state), as the session's
     // values give it; null gives each reference the parameter's default.
-    using Evaluate = std::function<nlohmann::json(const caliper_builder::spec::Reference&)>;
+    using Evaluate = std::function<nlohmann::json(const caliper_builder::blueprint::Reference&)>;
     // The cursor of the step history: its step, the newest step, and whether it is live.
     struct Cursor {
         std::int64_t step = -1;
@@ -113,10 +113,10 @@ public:
     // The linked selection that every program reads (caliper_selection).
     void set_selection(std::vector<Selected> selection);
 
-    // Takes the programs of the spec that pin a piece and name a panel. A program whose pin does
+    // Takes the programs of the blueprint that pin a piece and name a panel. A program whose pin does
     // not resolve, or whose camera differs from another program's of the same panel, is refused
     // (program.camera_conflict) and pushes its event.
-    void reconcile(const caliper_builder::spec::Spec& spec);
+    void reconcile(const caliper_builder::blueprint::Blueprint& blueprint);
     // The feed of one scene panel; it lives as long as the host.
     DrawFeed* feed(const std::string& panel);
     // The last state of each program's draw half, by program id.
@@ -128,7 +128,7 @@ private:
         std::string program;
         std::string panel;
         PanelProgram draw;
-        caliper_builder::spec::Program spec;
+        caliper_builder::blueprint::Program blueprint;
     };
     void report(const std::string& program, const std::string& panel, const DrawStatus& status);
     std::vector<std::uint8_t> pack_params(const Record& r) const;

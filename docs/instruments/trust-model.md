@@ -13,7 +13,7 @@ flowchart LR
 
 The host checks the manifest before it loads an instrument, wraps every instrument call in a crash guard, and quarantines an instrument that faults.
 
-An instrument with a library runs with the privileges of the host and in its address space. Thus **in-process instruments are trusted code.** The host limits the harm when that trust is wrong, but it does not sandbox instruments. Instruments never run out of process. An instrument written as a spec is the exception, because it has no code. See [Spec-Based Instruments](#spec-based-instruments).
+An instrument with a library runs with the privileges of the host and in its address space. Thus **in-process instruments are trusted code.** The host limits the harm when that trust is wrong, but it does not sandbox instruments. Instruments never run out of process. An instrument written as a blueprint is the exception, because it has no code. See [Blueprint-Based Instruments](#blueprint-based-instruments).
 
 ## Pre-Flight Checks
 
@@ -76,11 +76,11 @@ The limits of best-effort containment apply with more force on a worker. A lock 
 
 Real isolation for worker code needs an out-of-process boundary, which Caliper does not provide.
 
-## Spec-Based Instruments
+## Blueprint-Based Instruments
 
-An [instrument written as a spec](manifest.md#spec-based-instruments) is a folder with a manifest and a spec. The spec is a text file of sources, panels, controls, state and a layout. The folder has no library. The loader lists the instrument and never maps or executes anything for it. There is no `dlopen`, no descriptor call and no instrument entry point. Thus the crash guard and the frame watchdog have nothing to guard, and the host never quarantines an instrument written as a spec. The app draws it as a page with its own code, from the data that the spec names.
+An [instrument written as a blueprint](manifest.md#blueprint-based-instruments) is a folder with a manifest and a blueprint. The blueprint is a text file of sources, panels, controls, state and a layout. The folder has no library. The loader lists the instrument and never maps or executes anything for it. There is no `dlopen`, no descriptor call and no instrument entry point. Thus the crash guard and the frame watchdog have nothing to guard, and the host never quarantines an instrument written as a blueprint. The app draws it as a page with its own code, from the data that the blueprint names.
 
-The loader checks that the data stays in place and stays small. The manifest names the spec by a plain file name, so the spec is a file in the folder of the instrument. It must be a regular file and not a symbolic link, wherever the link points. It may hold at most 512 KiB. The loader reads only the first lines of the spec, for its format version, when it lists the instrument. The spec library of the builder parses and validates the whole spec, and it bounds its own work on hostile text.
+The loader checks that the data stays in place and stays small. The manifest names the blueprint by a plain file name, so the blueprint is a file in the folder of the instrument. It must be a regular file and not a symbolic link, wherever the link points. It may hold at most 512 KiB. The loader reads only the first lines of the blueprint, for its format version, when it lists the instrument. The blueprint library of the builder parses and validates the whole blueprint, and it bounds its own work on hostile text.
 
 A person may receive a workspace from anyone, so the loader treats the `instruments/` folder of the open workspace as data too. The loader refuses the manifest of a library instrument there and never opens its library. It reads every manifest there with a size bound of 64 KiB and a bound on its dotted keys before it parses the manifest. A library instrument runs only from the folders that a person installs into or names for development.
 

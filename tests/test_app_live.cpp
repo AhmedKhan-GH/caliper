@@ -3,16 +3,16 @@
 // caliper_attention_producer (tests/live_attention_producer.cpp) stands in for
 // a training script: a hub of its own and a producer that streams a model's
 // attention as it sharpens. The app attaches to it with --url, and the test,
-// through Caliper API's command endpoints alone, builds a spec over the live
-// sources, opens it on the spec page, and checks that the frame and the
+// through Caliper API's command endpoints alone, builds a blueprint over the live
+// sources, opens it on the blueprint page, and checks that the frame and the
 // heatmap panel change from one capture to the next while the stream runs,
 // that the catalog shows the live sources with their shapes and rates, and
 // that launching another instrument keeps the stream attached. POSIX with Metal
 // only; without Metal the case is skipped.
 //
 // The other cases drive the hidden app's landing screen and live page through
-// CALIPER_TEST_SPEC_UI beside one or two producers: F4 listing a stream from
-// its stream file, the attachment kept across Home and the spec page until
+// CALIPER_TEST_BLUEPRINT_UI beside one or two producers: F4 listing a stream from
+// its stream file, the attachment kept across Home and the blueprint page until
 // ⌘D Detach, a second stream replacing the first, a stream that ends while
 // the landing shows, quitting while attached, and files dropped on the live
 // page. The "app save" cases drive "Save changes to <name>?" the same way:
@@ -184,7 +184,7 @@ std::map<std::string, json> live_entries(uint16_t port, const std::string& token
     return out;
 }
 
-// ---- the hidden app driven by CALIPER_TEST_SPEC_UI, beside a producer ----
+// ---- the hidden app driven by CALIPER_TEST_BLUEPRINT_UI, beside a producer ----
 
 struct Env {
     std::string exe, producer, instruments;
@@ -259,7 +259,7 @@ std::vector<std::string> app_env(const Env& env, const TempDir& t, const std::st
                                  const std::string& shots) {
     return {"CALIPER_DATA_DIR=" + t.str("data"), "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
             "CALIPER_WINDOW_SIZE=" + (env.window.empty() ? std::string("800x500") : env.window),
-            "CALIPER_TEST_SPEC_UI=" + script, "CALIPER_TEST_SPEC_UI_SHOTS=" + shots};
+            "CALIPER_TEST_BLUEPRINT_UI=" + script, "CALIPER_TEST_BLUEPRINT_UI_SHOTS=" + shots};
 }
 
 // Skips the case without Metal; true when it runs.
@@ -332,7 +332,7 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
     CHECK_FALSE(fs::exists(stream_file));
 }
 
-TEST_CASE("app live: the stream stays attached across Home and the spec page until Detach, and a spec over live "
+TEST_CASE("app live: the stream stays attached across Home and the blueprint page until Detach, and a blueprint over live "
           "sources keeps its data after Home and back") {
     const Env env = test_env();
     if (!env.ok) return;
@@ -346,7 +346,7 @@ TEST_CASE("app live: the stream stays attached across Home and the spec page unt
     const std::string live_shot = shot_name(env, "live-detach");
     const std::string script =
         "page live;key escape;page landing;wait 10;shot " + back_shot + ";touch " + t.str("home") +
-        ";wait-file " + t.str("spec-ready") + ";page spec;key escape;page landing;touch " + t.str("home2") +
+        ";wait-file " + t.str("blueprint-ready") + ";page blueprint;key escape;page landing;touch " + t.str("home2") +
         ";wait-file " + t.str("back") + ";key escape;page landing;key f5;page live;wait 20;shot " + live_shot + ";touch " +
         t.str("live2") + ";wait-file " + t.str("detach") + ";key cmd+d;page landing;touch " + t.str("detached");
     Proc app;
@@ -383,9 +383,9 @@ TEST_CASE("app live: the stream stays attached across Home and the spec page unt
     }));
     CHECK(app.text.find("[live] detached") == std::string::npos);
 
-    // A spec over a live source, opened on the spec page, then Home and back:
+    // A blueprint over a live source, opened on the blueprint page, then Home and back:
     // its panel follows the stream both times.
-    ok(port, token, "spec.new", {{"id", "entropy"}, {"title", "Entropy"}});
+    ok(port, token, "blueprint.new", {{"id", "entropy"}, {"title", "Entropy"}});
     ok(port, token, "source.add", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}});
     ok(port, token, "panel.create",
        {{"id", "heads"}, {"primitive", "heatmap"}, {"title", "Entropy by layer and head"}, {"bind", {{"values", "entropy"}}}});
@@ -399,7 +399,7 @@ TEST_CASE("app live: the stream stays attached across Home and the spec page unt
         });
     };
     CHECK(renders_change());
-    std::ofstream(t.str("spec-ready")).put('\n');
+    std::ofstream(t.str("blueprint-ready")).put('\n');
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("home2")); }, 60000), app.text);
     CHECK(app.text.find("[live] detached") == std::string::npos);
     CHECK(live_entries(port, token).count("live:attn.entropy") == 1);
@@ -407,7 +407,7 @@ TEST_CASE("app live: the stream stays attached across Home and the spec page unt
     CHECK(renders_change());
 
     // F5 on the landing returns to the live page of the attached stream; ⌘D
-    // Detach there ends it, and the spec's live panel goes offline.
+    // Detach there ends it, and the blueprint's live panel goes offline.
     const Image last_live = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 320}, {"height", 200}}));
     std::ofstream(t.str("back")).put('\n');
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("live2")); }, 60000), app.text);
@@ -593,8 +593,8 @@ TEST_CASE("app live: CALIPER_HOME_AFTER goes Home once, and the live page opened
     CHECK(producer.wait(10000) == 0);
 }
 
-TEST_CASE("app live: files dropped on the live page start a new spec beside the live sources, or go into an open "
-          "spec with unsaved changes") {
+TEST_CASE("app live: files dropped on the live page start a new blueprint beside the live sources, or go into an open "
+          "blueprint with unsaved changes") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("drop");
@@ -609,14 +609,14 @@ TEST_CASE("app live: files dropped on the live page start a new spec beside the 
     Proc producer;
     const std::string link = start_producer(producer, env);
     const std::string drop_shot = shot_name(env, "live-drop");
-    // A drop on the live page; then, with the new spec unsaved, a second drop
+    // A drop on the live page; then, with the new blueprint unsaved, a second drop
     // from the live page goes into it; saved, a third drop starts another.
     const std::string script =
-        "page live;drop " + t.str("runs_a.csv") + ";page spec;pane source table:runs_a;pane source live:attn.entropy;" +
+        "page live;drop " + t.str("runs_a.csv") + ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
         "wait 20;shot " + drop_shot + ";touch " + t.str("first") + ";key escape;wait 5;key escape;page landing;key f5;page live;drop " +
-        t.str("runs_b.csv") + ";page spec;pane source table:runs_b;touch " + t.str("second") + ";wait-file " +
+        t.str("runs_b.csv") + ";page blueprint;pane source table:runs_b;touch " + t.str("second") + ";wait-file " +
         t.str("saved") + ";key escape;wait 5;key escape;page landing;key f5;page live;drop " + t.str("runs_c.csv") +
-        ";page spec;pane source table:runs_c;touch " + t.str("third");
+        ";page blueprint;pane source table:runs_c;touch " + t.str("third");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -636,15 +636,15 @@ TEST_CASE("app live: files dropped on the live page start a new spec beside the 
 
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("first")); }, 90000), app.text);
     CHECK(app.text.find("drop refused") == std::string::npos);
-    const json first = ok(port, token, "spec.get");
+    const json first = ok(port, token, "blueprint.get");
     const std::string first_id = first["id"].get<std::string>();
     CHECK(first["dirty"] == true);
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("second")); }, 90000), app.text);
-    CHECK(ok(port, token, "spec.get")["id"] == first_id);   // the same, unsaved spec
+    CHECK(ok(port, token, "blueprint.get")["id"] == first_id);   // the same, unsaved blueprint
     ok(port, token, "instrument.save");
     std::ofstream(t.str("saved")).put('\n');
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("third")); }, 90000), app.text);
-    CHECK(ok(port, token, "spec.get")["id"] != first_id);   // a new spec this time
+    CHECK(ok(port, token, "blueprint.get")["id"] != first_id);   // a new blueprint this time
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     CHECK(app.text.find("[live] detached") == std::string::npos);
@@ -680,7 +680,7 @@ struct SaveApp {
         REQUIRE(token.size() >= 22);
         return true;
     }
-    json spec() { return ok(port, token, "spec.get"); }
+    json blueprint() { return ok(port, token, "blueprint.get"); }
     void reach(const TempDir& t, const std::string& file) {
         REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str(file)); }, 90000), app.text);
     }
@@ -693,19 +693,19 @@ struct SaveApp {
 
 void go_on(const TempDir& t, const std::string& file) { std::ofstream(t.str(file)).put('\n'); }
 
-// The open spec's text with its title changed, as an edit that leaves it unsaved.
+// The open blueprint's text with its title changed, as an edit that leaves it unsaved.
 void retitle(SaveApp& a, const std::string& from, const std::string& to) {
-    std::string text = a.spec()["text"].get<std::string>();
+    std::string text = a.blueprint()["text"].get<std::string>();
     const std::string old_line = "title = \"" + from + "\"";
     const size_t at = text.find(old_line);
     REQUIRE_MESSAGE(at != std::string::npos, text);
     text.replace(at, old_line.size(), "title = \"" + to + "\"");
-    ok(a.port, a.token, "spec.set_text", {{"text", text}});
+    ok(a.port, a.token, "blueprint.set_text", {{"text", text}});
 }
 
 }  // namespace
 
-TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes first; Cancel keeps the spec, Don't "
+TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes first; Cancel keeps the blueprint, Don't "
           "Save and Save go on") {
     const Env env = test_env();
     if (!env.ok) return;
@@ -715,36 +715,36 @@ TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes fir
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     const std::string shot = shot_name(env, "save-changes");
     const std::string home = "key escape;wait 5;key escape;page landing;";
-    auto new_spec = [](const std::string& title) {
+    auto new_blueprint = [](const std::string& title) {
         return "key cmd+k;wait 5;type new " + title + ";wait 5;key enter;";
     };
-    const std::string script = "page landing;wait 60;" + new_spec("Alpha") + "page spec;touch " + t.str("a1") + ";" + home +
-                               new_spec("Beta") + "save until;touch " + t.str("a2") + ";shot " + shot +
-                               ";save cancel;wait 10;touch " + t.str("a3") + ";" + new_spec("Beta") +
-                               "save dont-save;page spec;touch " + t.str("a4") + ";" + home + new_spec("Gamma") +
-                               "save save;page spec;touch " + t.str("a5");
+    const std::string script = "page landing;wait 60;" + new_blueprint("Alpha") + "page blueprint;touch " + t.str("a1") + ";" + home +
+                               new_blueprint("Beta") + "save until;touch " + t.str("a2") + ";shot " + shot +
+                               ";save cancel;wait 10;touch " + t.str("a3") + ";" + new_blueprint("Beta") +
+                               "save dont-save;page blueprint;touch " + t.str("a4") + ";" + home + new_blueprint("Gamma") +
+                               "save save;page blueprint;touch " + t.str("a5");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
 
     a.reach(t, "a1");
-    CHECK(a.spec()["id"] == "alpha");
-    CHECK(a.spec()["dirty"] == true);
-    // F3 again: the question holds the new spec back.
+    CHECK(a.blueprint()["id"] == "alpha");
+    CHECK(a.blueprint()["dirty"] == true);
+    // F3 again: the question holds the new blueprint back.
     a.reach(t, "a2");
-    CHECK(a.spec()["id"] == "alpha");
+    CHECK(a.blueprint()["id"] == "alpha");
     CHECK(app_says(a.app, "[save] Save changes to Alpha? waiting", 10000));
     // Cancel: nothing changed.
     a.reach(t, "a3");
-    CHECK(a.spec()["id"] == "alpha");
-    CHECK(a.spec()["dirty"] == true);
-    // Don't Save: the new spec, and Alpha was never written.
+    CHECK(a.blueprint()["id"] == "alpha");
+    CHECK(a.blueprint()["dirty"] == true);
+    // Don't Save: the new blueprint, and Alpha was never written.
     a.reach(t, "a4");
-    CHECK(a.spec()["id"] == "beta");
+    CHECK(a.blueprint()["id"] == "beta");
     CHECK_FALSE(fs::exists(t.str("ws/instruments/alpha")));
-    // Save: Beta is saved, then the new spec.
+    // Save: Beta is saved, then the new blueprint.
     a.reach(t, "a5");
-    CHECK(a.spec()["id"] == "gamma");
-    CHECK(fs::exists(t.str("ws/instruments/beta/beta.spec.toml")));
+    CHECK(a.blueprint()["id"] == "gamma");
+    CHECK(fs::exists(t.str("ws/instruments/beta/beta.blueprint.toml")));
     CHECK(fs::exists(fs::path(shots) / (shot + ".png")));
     REQUIRE(script_ended(a.app, 30000));
     CHECK_MESSAGE(a.app.text.find("[ui] done") != std::string::npos, a.app.text);
@@ -755,7 +755,7 @@ TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes fir
     CHECK(a.count("[save] Save changes to") == asked);
 }
 
-TEST_CASE("app save: opening another dashboard from the landing over unsaved changes asks first; the open spec's "
+TEST_CASE("app save: opening another dashboard from the landing over unsaved changes asks first; the open blueprint's "
           "own dashboard shows its changes; an agent's launch never asks") {
     const Env env = test_env();
     if (!env.ok) return;
@@ -765,29 +765,29 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     const std::string home = "key escape;wait 5;key escape;page landing;";
     const std::string open_two = "key cmd+k;wait 5;type Two;wait 5;key enter;";
-    const std::string script = "wait-file " + t.str("b0") + ";page spec;" + home + open_two + "save until;touch " +
-                               t.str("b1") + ";save save;page spec;wait 10;touch " + t.str("b2") + ";wait-file " +
-                               t.str("b2go") + ";" + home + open_two + "page spec;wait 30;touch " + t.str("b3");
+    const std::string script = "wait-file " + t.str("b0") + ";page blueprint;" + home + open_two + "save until;touch " +
+                               t.str("b1") + ";save save;page blueprint;wait 10;touch " + t.str("b2") + ";wait-file " +
+                               t.str("b2go") + ";" + home + open_two + "page blueprint;wait 30;touch " + t.str("b3");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
-    ok(a.port, a.token, "spec.new", {{"id", "one"}, {"title", "One"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
     ok(a.port, a.token, "instrument.save");
-    ok(a.port, a.token, "spec.new", {{"id", "two"}, {"title", "Two"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "two"}, {"title", "Two"}});
     ok(a.port, a.token, "instrument.save");
     CHECK(ok(a.port, a.token, "instrument.open", {{"id", "one"}})["title"] == "One");
     retitle(a, "One", "One edited");
-    CHECK(a.spec()["dirty"] == true);
+    CHECK(a.blueprint()["dirty"] == true);
     go_on(t, "b0");
 
     // Two from the landing: the question first, and One stays open meanwhile.
     a.reach(t, "b1");
-    CHECK(a.spec()["id"] == "one");
+    CHECK(a.blueprint()["id"] == "one");
     CHECK(app_says(a.app, "[save] Save changes to One edited? waiting", 10000));
     // Save: One is written with its change, then Two opens.
     a.reach(t, "b2");
-    CHECK(a.spec()["id"] == "two");
+    CHECK(a.blueprint()["id"] == "two");
     {
-        std::ifstream f(t.str("ws/instruments/one/one.spec.toml"));
+        std::ifstream f(t.str("ws/instruments/one/one.blueprint.toml"));
         const std::string saved((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         CHECK(saved.find("One edited") != std::string::npos);
     }
@@ -797,13 +797,13 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
     const size_t asked = a.count("[save] Save changes to");
     go_on(t, "b2go");
     a.reach(t, "b3");
-    CHECK(a.spec()["id"] == "two");
-    CHECK(a.spec()["dirty"] == true);
-    CHECK(a.spec()["text"].get<std::string>().find("Two edited") != std::string::npos);
+    CHECK(a.blueprint()["id"] == "two");
+    CHECK(a.blueprint()["dirty"] == true);
+    CHECK(a.blueprint()["text"].get<std::string>().find("Two edited") != std::string::npos);
     CHECK(a.count("[save] Save changes to") == asked);
     // An agent's launch (Caliper API here) is not the person's: no question.
     CHECK(ok(a.port, a.token, "app.launch", {{"id", "local.one"}})["id"] == "local.one");   // the manifest's id
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "one"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "one"; }));
     CHECK(a.count("[save] Save changes to") == asked);
     // The person's own launches asked the question and put up no card.
     CHECK(a.app.text.find("[approval]") == std::string::npos);
@@ -826,14 +826,14 @@ TEST_CASE("app save: closing the window over unsaved changes asks first; Cancel 
                                ";close;save dont-save";
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
-    ok(a.port, a.token, "spec.new", {{"id", "draft"}, {"title", "Draft"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "draft"}, {"title", "Draft"}});
     go_on(t, "c0");
     a.reach(t, "c1");
     CHECK(::kill(a.app.pid, 0) == 0);   // still running: the question holds the close back
     CHECK(app_says(a.app, "[save] Save changes to Draft? waiting", 10000));
     a.reach(t, "c2");
     CHECK(::kill(a.app.pid, 0) == 0);   // Cancel: it runs on
-    CHECK(a.spec()["id"] == "draft");
+    CHECK(a.blueprint()["id"] == "draft");
     go_on(t, "c2go");
     CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);   // Don't Save: it quits
     CHECK(a.app.text.find("[save] Don't Save") != std::string::npos);
@@ -871,7 +871,7 @@ TEST_CASE("app save: closing the window while a command runs on the session's wo
                                t.str("c3");
     SaveApp a;
     if (!a.start(env, t, script, t.str(""))) return;
-    ok(a.port, a.token, "spec.new", {{"id", "draft"}, {"title", "Draft"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "draft"}, {"title", "Draft"}});
     // A query that keeps the worker busy until its own time limit, as an
     // agent's data.query, data.import or loader.run does.
     auto query = std::async(std::launch::async, [&] {
@@ -881,21 +881,21 @@ TEST_CASE("app save: closing the window while a command runs on the session's wo
     });
     go_on(t, "c0");
     // Closed while the worker runs: the app does not quit; it waits for the
-    // command, then asks about the unsaved spec.
+    // command, then asks about the unsaved blueprint.
     a.reach(t, "c1");
     CHECK(::kill(a.app.pid, 0) == 0);
     CHECK(app_says(a.app, "[save] Save changes to Draft? waiting", 30000));
     a.reach(t, "c2");
     a.reach(t, "c3");
     CHECK(::kill(a.app.pid, 0) == 0);   // Cancel: it runs on
-    CHECK(a.spec()["id"] == "draft");
+    CHECK(a.blueprint()["id"] == "draft");
     CHECK(query.get().status == 200);
     ::kill(a.app.pid, SIGTERM);
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
 }
 
 TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved changes waits on an approval card; "
-          "over a saved spec, and with the person's own token, it opens at once") {
+          "over a saved blueprint, and with the person's own token, it opens at once") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("launch-mcp");
@@ -926,19 +926,19 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     const std::string mcp = api["token"].get<std::string>();
     REQUIRE(mcp != a.token);
-    ok(a.port, a.token, "spec.new", {{"id", "one"}, {"title", "One"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
     ok(a.port, a.token, "instrument.save");
-    ok(a.port, a.token, "spec.new", {{"id", "two"}, {"title", "Two"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "two"}, {"title", "Two"}});
     ok(a.port, a.token, "instrument.save");
     REQUIRE(lists(a, "local.one"));
     REQUIRE(lists(a, "local.two"));
     CHECK(ok(a.port, a.token, "instrument.open", {{"id", "one"}})["title"] == "One");
-    CHECK(a.spec()["dirty"] == false);
+    CHECK(a.blueprint()["dirty"] == false);
     auto cards = [&](const std::string& origin) { return a.count("instrument.open (" + origin + ") waiting"); };
 
-    // Over a saved spec: an agent's launch opens at once, with no card.
+    // Over a saved blueprint: an agent's launch opens at once, with no card.
     REQUIRE(launch_v0(a.port, mcp, "local.two").status == 200);
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "two"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "two"; }));
     CHECK(cards("mcp") == 0);
 
     // Over unsaved changes: held on a card, and nothing changes until it is
@@ -946,13 +946,13 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
     retitle(a, "Two", "Two edited");
     REQUIRE(launch_v0(a.port, mcp, "local.one").status == 200);
     REQUIRE_MESSAGE(eventually(a.app, [&] { return cards("mcp") == 1; }), a.app.text);
-    CHECK(a.spec()["id"] == "two");
-    CHECK(a.spec()["dirty"] == true);
+    CHECK(a.blueprint()["id"] == "two");
+    CHECK(a.blueprint()["dirty"] == true);
     std::ofstream(decisions, std::ios::app) << "approve instrument.open mcp\n";
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "one"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "one"; }));
 
     // The same through the command layer's app.launch (caliper-mcp's way),
-    // denied this time: the open spec stays, unsaved.
+    // denied this time: the open blueprint stays, unsaved.
     retitle(a, "One", "One edited");
     {
         const Http r = http(a.port, "POST", "/v0/commands/app.launch", mcp, json{{"id", "local.two"}}.dump());
@@ -962,13 +962,13 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
     REQUIRE_MESSAGE(eventually(a.app, [&] { return cards("mcp") == 2; }), a.app.text);
     std::ofstream(decisions, std::ios::app) << "deny instrument.open mcp\n";
     CHECK(eventually(a.app, [&] { return a.app.text.find("instrument.open (mcp) denied") != std::string::npos; }));
-    CHECK(a.spec()["id"] == "one");
-    CHECK(a.spec()["dirty"] == true);
+    CHECK(a.blueprint()["id"] == "one");
+    CHECK(a.blueprint()["dirty"] == true);
 
     // The person's own token (origin api, not under review): at once, as
-    // the design says, and ⌘Z would bring the unsaved spec back.
+    // the design says, and ⌘Z would bring the unsaved blueprint back.
     REQUIRE(launch_v0(a.port, a.token, "local.two").status == 200);
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "two"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "two"; }));
     CHECK(cards("api") == 0);
     ::kill(a.app.pid, SIGTERM);
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
@@ -1015,15 +1015,15 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         REQUIRE(a.token.size() >= 22);
     }
     const std::string mcp = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false)["token"].get<std::string>();
-    ok(a.port, a.token, "spec.new", {{"id", "one"}, {"title", "One"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
     ok(a.port, a.token, "instrument.save");
-    ok(a.port, a.token, "spec.new", {{"id", "two"}, {"title", "Two"}});
+    ok(a.port, a.token, "blueprint.new", {{"id", "two"}, {"title", "Two"}});
     ok(a.port, a.token, "instrument.save");
     REQUIRE(lists(a, "local.one"));
     REQUIRE(lists(a, "local.two"));
     CHECK(ok(a.port, a.token, "instrument.open", {{"id", "one"}})["title"] == "One");
 
-    // Not held (a saved spec): the answer is as before.
+    // Not held (a saved blueprint): the answer is as before.
     {
         const Http r = launch_v0(a.port, mcp, "local.two");
         REQUIRE(r.status == 200);
@@ -1031,10 +1031,10 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         CHECK(j["status"] == "ACTIVE");
         CHECK_FALSE(j.contains("note"));
     }
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "two"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "two"; }));
 
     // Held, through POST /v0/instruments/{id}/launch: PENDING_APPROVAL with a note,
-    // and the card's approval is pending; approved, the spec is open.
+    // and the card's approval is pending; approved, the blueprint is open.
     retitle(a, "Two", "Two edited");
     {
         const Http r = launch_v0(a.port, mcp, "local.one");
@@ -1043,7 +1043,7 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         CHECK_MESSAGE(j["status"] == "PENDING_APPROVAL", r.body);
         CHECK(j["already_open"] == false);
         CHECK(j.value("note", std::string()).find("approval") != std::string::npos);
-        CHECK(j.value("note", std::string()).find("spec.get") != std::string::npos);
+        CHECK(j.value("note", std::string()).find("blueprint.get") != std::string::npos);
     }
     std::string id;
     REQUIRE_MESSAGE(eventually(a.app, [&] { return !(id = waiting_card(a.app, "instrument.open", "mcp")).empty(); }),
@@ -1056,14 +1056,14 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         CHECK(j["name"] == "instrument.open");
         CHECK(j["origin"] == "mcp");
     }
-    CHECK(a.spec()["id"] == "two");
+    CHECK(a.blueprint()["id"] == "two");
     std::ofstream(decisions, std::ios::app) << "approve instrument.open mcp\n";
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "one"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "one"; }));
     CHECK(eventually(a.app, [&] {
         return json::parse(http(a.port, "GET", "/v0/approvals/" + id, a.token).body)["state"] == "decided";
     }));
 
-    // Held, through app.launch: the same answer; denied, the spec is unchanged.
+    // Held, through app.launch: the same answer; denied, the blueprint is unchanged.
     retitle(a, "One", "One edited");
     {
         const Http r = http(a.port, "POST", "/v0/commands/app.launch", mcp, json{{"id", "local.two"}}.dump());
@@ -1084,8 +1084,8 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         const json j = json::parse(http(a.port, "GET", "/v0/approvals/" + id2, a.token).body);
         return j["state"] == "decided" && j["result"]["ok"] == false;
     }));
-    CHECK(a.spec()["id"] == "one");
-    CHECK(a.spec()["dirty"] == true);
+    CHECK(a.blueprint()["id"] == "one");
+    CHECK(a.blueprint()["dirty"] == true);
 
     // The person's own token is not reviewed: as before.
     {
@@ -1093,7 +1093,7 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         REQUIRE(r.status == 200);
         CHECK(json::parse(r.body)["status"] == "ACTIVE");
     }
-    CHECK(eventually(a.app, [&] { return a.spec()["id"] == "two"; }));
+    CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "two"; }));
     ::kill(a.app.pid, SIGTERM);
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
 }
@@ -1108,15 +1108,15 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     {
         SaveApp first;
         if (!first.start(env, t, "wait 1", t.str(""))) return;
-        ok(first.port, first.token, "spec.new", {{"id", "one"}, {"title", "One"}});
+        ok(first.port, first.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
         ok(first.port, first.token, "instrument.save");
         ::kill(first.app.pid, SIGTERM);
         REQUIRE(first.app.wait(30000) == 0);
     }
-    // The second starts a new spec, unsaved, then launches One from the
+    // The second starts a new blueprint, unsaved, then launches One from the
     // origin agent, as the side chat's agent's app.launch arrives.
     const std::string script = t.str("script.jsonl");
-    std::ofstream(script) << R"({"name": "spec.new", "args": {"id": "draft", "title": "Draft"}})" << "\n"
+    std::ofstream(script) << R"({"name": "blueprint.new", "args": {"id": "draft", "title": "Draft"}})" << "\n"
                           << R"({"name": "app.launch", "args": {"id": "local.one"}, "origin": "agent"})" << "\n";
     const std::string decisions = t.str("decisions");
     std::ofstream(decisions).flush();
@@ -1132,14 +1132,14 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE_MESSAGE(app_says(app, "instrument.open (agent) waiting", 60000), app.text);
-    CHECK(ok(port, token, "spec.get")["id"] == "draft");
+    CHECK(ok(port, token, "blueprint.get")["id"] == "draft");
     std::ofstream(decisions, std::ios::app) << "approve instrument.open agent\n";
-    CHECK(eventually(app, [&] { return ok(port, token, "spec.get")["id"] == "one"; }));
+    CHECK(eventually(app, [&] { return ok(port, token, "blueprint.get")["id"] == "one"; }));
     ::kill(app.pid, SIGTERM);
     CHECK_MESSAGE(app.wait(30000) == 0, app.text);
 }
 
-TEST_CASE("app live: attention entropy per layer, from a live stream, on the spec page while it trains") {
+TEST_CASE("app live: attention entropy per layer, from a live stream, on the blueprint page while it trains") {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     const char* producer_exe = std::getenv("CALIPER_TEST_PRODUCER_EXE");
     const char* instruments = std::getenv("CALIPER_TEST_INSTRUMENTS");
@@ -1181,7 +1181,7 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the spe
     const json api = json::parse(std::ifstream(data + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
-    // The test builds the spec as the person's own scripting would, with the
+    // The test builds the blueprint as the person's own scripting would, with the
     // token of the app's start line, whose commands are not reviewed; the API
     // file's token is an outside agent's (mcp), whose edits wait for review.
     std::string token;
@@ -1218,10 +1218,10 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the spe
     CHECK(live["live:attn"]["rate_hz"].get<double>() > 0.0);
     CHECK(live["live:attn"]["wire"] == true);
 
-    // The spec, through commands: the entropy by layer and head, the entropy
-    // of each layer's head-mean attention computed by the spec's transforms,
+    // The blueprint, through commands: the entropy by layer and head, the entropy
+    // of each layer's head-mean attention computed by the blueprint's transforms,
     // and each layer's mean entropy over the steps.
-    ok(port, token, "spec.new", {{"id", "attention-entropy"}, {"title", "Attention entropy"}});
+    ok(port, token, "blueprint.new", {{"id", "attention-entropy"}, {"title", "Attention entropy"}});
     ok(port, token, "source.add", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}});
     ok(port, token, "source.add", {{"id", "attn"}, {"catalog", "live:attn"}});
     ok(port, token, "source.add",
@@ -1283,7 +1283,7 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the spe
 
     // Launching another instrument keeps the stream attached: only Detach on the
     // live page ends it. The catalog keeps the live sources, which keep
-    // arriving, and the spec opened again draws live data.
+    // arriving, and the blueprint opened again draws live data.
     CHECK(ok(port, token, "app.launch", {{"id", "ai.caliperapp.hello-world"}})["status"] == "ACTIVE");
     CHECK(eventually(app, [&] {
         const auto e = live_entries(port, token);
@@ -1305,7 +1305,7 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the spe
     CHECK(producer.wait(10000) == 0);
 }
 
-// ---- A pan, then an orbit, in a scene panel of the spec page ----------------------------------
+// ---- A pan, then an orbit, in a scene panel of the blueprint page ----------------------------------
 // A right-button pan of a scene panel must open no menu, so that the orbit that follows moves the
 // camera from its first move: a menu opened by the pan's press took the next press, and that whole
 // drag moved nothing. A right click without a drag still opens the panel's menu. The frames come
@@ -1386,12 +1386,12 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     Proc producer;
     const std::string link = start_producer(producer, env);
-    // Each drag moves the pointer once a frame for this many frames (spec_ui_driver.h).
+    // Each drag moves the pointer once a frame for this many frames (blueprint_ui_driver.h).
     const int drag_steps = 14;
     const std::string step_words = " steps " + std::to_string(drag_steps) + ";";
     const std::string pan = "drag panel:world 0.4 0.5 to panel:world 0.6 0.55 right" + step_words;
     const std::string orbit = "drag panel:world 0.25 0.5 to panel:world 0.75 0.6" + step_words;
-    const std::string script = "wait-file " + t.str("spec-ready") + ";page spec;wait 30;" + pan + orbit + "touch " +
+    const std::string script = "wait-file " + t.str("blueprint-ready") + ";page blueprint;wait 30;" + pan + orbit + "touch " +
                                t.str("streaming") + ";wait-file " + t.str("ended") + ";wait 30;" + pan + orbit +
                                "menu panel:world;wait 10;touch " + t.str("menu") + ";key escape;wait 5";
     std::vector<std::string> e = app_env(env, t, script, shots);
@@ -1417,7 +1417,7 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
 
     // A scene panel of its own: the first layer's head-mean attention as a surface.
-    ok(port, token, "spec.new", {{"id", "pan"}, {"title", "Pan"}});
+    ok(port, token, "blueprint.new", {{"id", "pan"}, {"title", "Pan"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
     ok(port, token, "panel.create",
@@ -1425,7 +1425,7 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
         {"entity", json::array({{{"path", "attn"}, {"draw", "surface"}, {"bind", "attn"}}})}});
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "pan"}});
-    std::ofstream(t.str("spec-ready")).put('\n');
+    std::ofstream(t.str("blueprint-ready")).put('\n');
 
     // The first pan and orbit while the stream runs, the second after it ended.
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("streaming")); }, 90000), app.text);
@@ -1467,7 +1467,7 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
 // before it (one that was not the key window) knew the pointer only where it last saw it. The app
 // gives ImGui the pointer's place with the press, so the first frame of an orbit or a pan moves
 // the camera by about as much as the frames after it, not by the whole way from the stale place.
-// The presses come through the platform's callback (the spec driver's `stale` drags).
+// The presses come through the platform's callback (the blueprint driver's `stale` drags).
 
 namespace {
 
@@ -1512,10 +1512,10 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     Proc producer;
     const std::string link = start_producer(producer, env);
-    // Each drag moves the pointer once a frame for this many frames (spec_ui_driver.h).
+    // Each drag moves the pointer once a frame for this many frames (blueprint_ui_driver.h).
     const int drag_steps = 14;
     const std::string step_words = " steps " + std::to_string(drag_steps) + ";";
-    const std::string script = "wait-file " + t.str("spec-ready") + ";page spec;wait 30;" +
+    const std::string script = "wait-file " + t.str("blueprint-ready") + ";page blueprint;wait 30;" +
                                "drag panel:world 0.25 0.5 to panel:world 0.75 0.6 stale" + step_words + "wait 10;" +
                                "drag panel:world 0.35 0.45 to panel:world 0.65 0.55 right stale" + step_words +
                                "wait 10;touch " + t.str("dragged");
@@ -1540,7 +1540,7 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
-    ok(port, token, "spec.new", {{"id", "stale"}, {"title", "Stale"}});
+    ok(port, token, "blueprint.new", {{"id", "stale"}, {"title", "Stale"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
     ok(port, token, "panel.create",
@@ -1548,7 +1548,7 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
         {"entity", json::array({{{"path", "attn"}, {"draw", "surface"}, {"bind", "attn"}}})}});
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "stale"}});
-    std::ofstream(t.str("spec-ready")).put('\n');
+    std::ofstream(t.str("blueprint-ready")).put('\n');
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("dragged")); }, 90000), app.text);
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
@@ -1644,8 +1644,8 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     // A point a frame: 30 moves of one point from 60 points right of the panel's left edge, at its
     // middle height; then right drags of 3 points, of 1 point, and of 30 points out and 29 back, a
     // right click, and a right click on the heatmap that slips 4 points.
-    const std::string script = "wait-file " + t.str("spec-ready") +
-                               ";page spec;wait 30;"
+    const std::string script = "wait-file " + t.str("blueprint-ready") +
+                               ";page blueprint;wait 30;"
                                "drag panel:world 60 0.5 to panel:world 90 0.5 steps 30;wait 10;"
                                "drag panel:world 60 0.5 to panel:world 90 0.5 right steps 30;wait 10;"
                                "drag panel:world 60 0.5 to panel:world 63 0.5 right steps 3;wait 10;"
@@ -1676,7 +1676,7 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
-    ok(port, token, "spec.new", {{"id", "slow"}, {"title", "Slow"}});
+    ok(port, token, "blueprint.new", {{"id", "slow"}, {"title", "Slow"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
     ok(port, token, "panel.create",
@@ -1689,12 +1689,12 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
                                R"({"id":"side","split":"tabs","children":["world","spare"]}]})")}});
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "slow"}});
-    std::ofstream(t.str("spec-ready")).put('\n');
+    std::ofstream(t.str("blueprint-ready")).put('\n');
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("menu")); }, 90000), app.text);
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     // The click on the tab's × removed the scene panel.
-    const std::string shown = ok(port, token, "spec.get").dump();
+    const std::string shown = ok(port, token, "blueprint.get").dump();
     CHECK(shown.find("\"id\":\"world\"") == std::string::npos);
     CHECK(shown.find("\"id\":\"heat\"") != std::string::npos);
     ::kill(app.pid, SIGTERM);

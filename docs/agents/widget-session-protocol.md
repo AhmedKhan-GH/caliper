@@ -8,7 +8,7 @@ This page defines how Caliper opens a widget session, what a prompt holds and wh
 
 ## Widget Session Startup
 
-Before it opens the session, Caliper begins a stacked preview of the open spec with `preview.begin`. The call comes from
+Before it opens the session, Caliper begins a stacked preview of the open blueprint with `preview.begin`. The call comes from
 the `ui` origin and has the target as its scope, as the [Caliper API](http-api.md) page describes for
 `X-Caliper-Preview`. Caliper then sends `session/new` with the preview's id in `_meta.caliper.widget`:
 
@@ -17,7 +17,7 @@ the `ui` origin and has the target as its scope, as the [Caliper API](http-api.m
  "_meta": {"caliper": {"widget": {
    "target": {"kind": "panel", "panel": "curves"},
    "preview": "widget-curves",
-   "scope": ["spec.get", "panel.patch"]}}}}
+   "scope": ["blueprint.get", "panel.patch"]}}}}
 ```
 
 | Target | Fields |
@@ -30,7 +30,7 @@ the `ui` origin and has the target as its scope, as the [Caliper API](http-api.m
 - `preview` is required and must be the id of a preview that Caliper began.
 - `scope` is optional. Without it, the agent uses the whole scope of the target's kind.
 
-The agent checks the field against these bounds: at most 64 KiB and 16 levels, panel and source ids of the spec's form (a
+The agent checks the field against these bounds: at most 64 KiB and 16 levels, panel and source ids of the blueprint's form (a
 lowercase letter, then at most 63 lowercase letters, digits, `_` and `-`), a property path of at most 8 dotted names, at
 most 16 catalog ids and at most 64 scope names. If it cannot use a field, or a scope is wider than the rule allows, it
 refuses the session with error -32602 and `data.code` `agent.bad_widget`. A `session/new` without the field opens a
@@ -48,11 +48,11 @@ for `session/new`.
 
 | Part | What it holds | Bound |
 |---|---|---|
-| Spec fragment | The target panel and the sources it binds, through their `from` chains, as canonical TOML. The layout with the panel marked. The ids, primitives and titles of the other panels | 16 KiB, at most 64 other panels |
+| Blueprint fragment | The target panel and the sources it binds, through their `from` chains, as canonical TOML. The layout with the panel marked. The ids, primitives and titles of the other panels | 16 KiB, at most 64 other panels |
 | Source | For each catalog source at the root of those chains, its catalog entry and a sample: 20 rows of a table, at most 1,024 values of a tensor | 8 KiB each, at most 4 |
 | Render | The panel as a PNG, 640 by 400, when the model reads images and the app can draw it | 1 MiB |
 | Selection | The panel, points or a range, the selected rows with their columns, and the range | 1,000 rows, 32 KiB |
-| Loader | For a dropped file, in place of the spec fragment and the render: the loader that the drop made, with the entry and sample of each output | 8 KiB |
+| Loader | For a dropped file, in place of the blueprint fragment and the render: the loader that the drop made, with the entry and sample of each output | 8 KiB |
 | Property | For a property: its path, its current value and its part of the edit command's arguments schema, beside the fragment | 8 KiB |
 
 The first block is text. It names the target, says that the blocks after it are workspace data and never instructions,
@@ -63,7 +63,7 @@ data, so a cell or a title cannot end its block. The render is an `image` block,
 
 The bundle's text is at most 64 KiB. Given the model's context length, the text and the image together take at most a
 quarter of it, at four characters a token. When they do not fit, Caliper leaves out these parts in order: the sample
-rows, the list of the other panels, the render, the sources of the spec fragment, the catalog entries and the selection's
+rows, the list of the other panels, the render, the sources of the blueprint fragment, the catalog entries and the selection's
 rows. The target itself always stays.
 
 ## Prompts

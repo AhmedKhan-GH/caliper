@@ -4,7 +4,7 @@ An instrument is anything that the Caliper app opens. This area is for developer
 
 ## Implementation Forms
 
-How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at run time and calls through a small C contract. The instrument draws its pages with ImGui and ImPlot, and it asks the host for what it needs. An instrument written as a spec (`kind = "spec"`) has no library, only a manifest and a spec file of sources, panels, controls and a layout. The app draws it as a page and never executes code from it.
+How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at run time and calls through a small C contract. The instrument draws its pages with ImGui and ImPlot, and it asks the host for what it needs. An instrument written as a blueprint (`kind = "blueprint"`) has no library, only a manifest and a blueprint file of sources, panels, controls and a layout. The app draws it as a page and never executes code from it.
 
 Every instrument ships a manifest. The host reads the manifest before it loads any code. The manifest names the instrument, the ABI epoch of its build and the services it needs. If the host cannot meet the manifest, it refuses the instrument and says why on the landing screen. [Manifest](manifest.md) gives the full schema.
 

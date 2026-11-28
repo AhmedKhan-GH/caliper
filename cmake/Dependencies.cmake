@@ -291,7 +291,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrappers/implot3d EXCLUDE_FRO
 list(APPEND CALIPER_DEPENDENCY_LIBS implot3d)
 message(STATUS "    ✓ ImPlot3D configured")
 
-# --- imgui-node-editor (Blueprints-style node graph editor) ---
+# --- imgui-node-editor (a node graph editor in the style of Unreal Engine Blueprints) ---
 message(STATUS "  Configuring imgui-node-editor...")
 set(IMGUI_NODE_EDITOR_SRC_DIR "${THIRD_PARTY_DIR}/imgui-node-editor")
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrappers/imgui-node-editor EXCLUDE_FROM_ALL)

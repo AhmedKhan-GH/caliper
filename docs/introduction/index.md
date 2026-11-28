@@ -8,7 +8,7 @@ This area is for a reader who meets Caliper for the first time. It explains what
 
 ## Platform Overview
 
-Caliper is a desktop application that draws live graphics from tensors that stay on the GPU. A host program owns the window, the renderer and the frame loop. An instrument is anything that the Caliper app opens, written in C++ or written as a spec. The [Overview](../index.md) describes the whole product and its parts.
+Caliper is a desktop application that draws live graphics from tensors that stay on the GPU. A host program owns the window, the renderer and the frame loop. An instrument is anything that the Caliper app opens, written in C++ or written as a blueprint. The [Overview](../index.md) describes the whole product and its parts.
 
 ## First Steps
 

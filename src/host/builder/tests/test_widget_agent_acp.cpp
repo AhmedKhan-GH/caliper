@@ -12,7 +12,7 @@
 // unless the switch is in its environment and no key store is given, and a
 // case below checks that the key store does strip the switch.
 //
-// The workspace holds the dashboard of dashboard.spec.toml over a Parquet
+// The workspace holds the dashboard of dashboard.blueprint.toml over a Parquet
 // table and a safetensors tensor; its session runs in this process behind the
 // stand-in's command server, which the sidecar reaches over Caliper API with
 // X-Caliper-Preview. The surface begins the preview from the ui origin,
@@ -23,7 +23,7 @@
 #include "builder/widget_agent_acp.h"
 #include "builder/widget_surface.h"
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/acp/acp_client.h>
 #include <caliper_builder/agent/key_store.h>
@@ -41,7 +41,7 @@
 #include <thread>
 
 using namespace caliper_host;
-using namespace spec_test;
+using namespace blueprint_test;
 using caliper_builder::CommandOrigin;
 using nlohmann::json;
 
@@ -85,7 +85,7 @@ struct AcpRig {
         root = fresh_dir("widget-acp-" + name);
         ws = root + "/ws";
         s = dashboard_workspace(ws, root + "/data");
-        before = s->open_spec()->text;
+        before = s->open_blueprint()->text;
         steps_before = s->registry().history_state().undo.size();
         caliper_builder::CommandServerOptions options;
         options.token = caliper_builder::generate_session_token();
@@ -200,7 +200,7 @@ TEST_CASE("widget agent over ACP: a prompt, a refinement and Accept through the 
     REQUIRE(r.surface->diff().size() == 1);
     CHECK(r.surface->diff()[0].key == "y_log");
     CHECK(r.surface->diff()[0].kind == WidgetDiffLine::Kind::removed);
-    CHECK(r.s->open_spec()->text == r.before);   // the edit is on the preview only
+    CHECK(r.s->open_blueprint()->text == r.before);   // the edit is on the preview only
 
     // The session offers its models; choosing one goes through
     // session/set_config_option and the row's label follows.
@@ -226,12 +226,12 @@ TEST_CASE("widget agent over ACP: a prompt, a refinement and Accept through the 
     r.wait();
     REQUIRE(r.surface->state() == WidgetState::preview);
     CHECK(r.surface->edits() == 2);
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
     const std::string preview = r.surface->preview_id();
 
     r.surface->accept();
     REQUIRE(r.surface->state() == WidgetState::applied);
-    const std::string after = r.s->open_spec()->text;
+    const std::string after = r.s->open_blueprint()->text;
     CHECK(after.find("y_log") == std::string::npos);
     CHECK(after.find("Training curves") != std::string::npos);
     CHECK(r.undo_steps() == r.steps_before + 1);
@@ -278,11 +278,11 @@ TEST_CASE("widget agent over ACP: a turn cut at its budget says the change is no
     CHECK(r.surface->preview_id() == preview);
     CHECK(r.surface->edits() == 2);
     REQUIRE(r.surface->diff().size() == 2);
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
     // Accept applies the two edits the card shows, as one undo step.
     r.surface->accept();
     REQUIRE(r.surface->state() == WidgetState::applied);
-    const std::string after = r.s->open_spec()->text;
+    const std::string after = r.s->open_blueprint()->text;
     CHECK(after.find("y_log") == std::string::npos);
     CHECK(after.find("Training curves") != std::string::npos);
     CHECK(r.undo_steps() == r.steps_before + 1);
@@ -310,7 +310,7 @@ TEST_CASE("widget agent over ACP: a refusal, a handoff and Reject" * doctest::te
     r.surface->reject();
     CHECK(r.surface->state() == WidgetState::idle);
     CHECK(r.s->preview(preview).error);
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
     CHECK(r.undo_steps() == r.steps_before);
 
     // A new ⌘K opens a new session in the same process (the old one closed).
@@ -322,7 +322,7 @@ TEST_CASE("widget agent over ACP: a refusal, a handoff and Reject" * doctest::te
     r.surface->ask_in_chat();
     REQUIRE(r.chats.size() == 1);
     CHECK(r.chats[0].request == "Write a loader for the validation logs");
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
 }
 
 TEST_CASE("widget agent over ACP: the sidecar inherits the offline switch and refuses a real provider" * doctest::test_suite("agent")) {
@@ -408,10 +408,10 @@ TEST_CASE("widget agent over ACP: the session's _meta and the label from config 
     t.kind = WidgetTarget::Kind::property;
     t.panel = "attention";
     t.path = "options.colormap";
-    const json meta = AcpWidgetAgent::session_meta(t, "widget-1", {"spec.get", "panel.patch"});
+    const json meta = AcpWidgetAgent::session_meta(t, "widget-1", {"blueprint.get", "panel.patch"});
     CHECK(meta["caliper"]["widget"]["target"] == json{{"kind", "property"}, {"panel", "attention"}, {"path", "options.colormap"}});
     CHECK(meta["caliper"]["widget"]["preview"] == "widget-1");
-    CHECK(meta["caliper"]["widget"]["scope"] == json::array({"spec.get", "panel.patch"}));
+    CHECK(meta["caliper"]["widget"]["scope"] == json::array({"blueprint.get", "panel.patch"}));
     CHECK_FALSE(AcpWidgetAgent::session_meta(t, "widget-1")["caliper"]["widget"].contains("scope"));
     const json content = AcpWidgetAgent::prompt_content("Use a linear y axis", json::array({{{"type", "text"}, {"text", "ctx"}}}));
     REQUIRE(content.size() == 2);

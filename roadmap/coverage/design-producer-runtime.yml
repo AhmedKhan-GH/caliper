@@ -70,7 +70,7 @@ entries:
   - SPC-14
   - REN-31
 - heading: On-Demand Load
-  item: caliper._producer loads only when a spec first binds agent code to a tensor of the script.
+  item: caliper._producer loads only when a blueprint first binds agent code to a tensor of the script.
   ids:
   - SPC-14
 - heading: Failure Behavior

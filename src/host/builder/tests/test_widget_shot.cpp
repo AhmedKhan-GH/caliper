@@ -1,12 +1,12 @@
 // caliper-widget-shot as a process, on an offscreen canvas: a workspace with
-// the dashboard of dashboard.spec.toml built through commands and saved as a
+// the dashboard of dashboard.blueprint.toml built through commands and saved as a
 // instrument, then the ⌘K scenario on its curves panel with the scripted
 // agent. The images say what the surface did: the preview differs from the
 // idle state inside the panel's rectangle and nowhere else, and the state
-// after Accept equals a fresh render of the changed spec.
+// after Accept equals a fresh render of the changed blueprint.
 #include <stb_image.h>
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/acp/subprocess.h>
 
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-using namespace spec_test;
+using namespace blueprint_test;
 using nlohmann::json;
 
 namespace {
@@ -84,7 +84,7 @@ TEST_CASE("caliper-widget-shot: the ⌘K scenario on a panel of the dashboard" *
     const size_t nl = run.out.rfind('\n', run.out.size() - 2);
     const json summary = json::parse(nl == std::string::npos ? run.out : run.out.substr(nl + 1));
     CHECK(summary["final_state"] == "applied");
-    CHECK(summary["open_spec_unchanged_before_accept"] == true);
+    CHECK(summary["open_blueprint_unchanged_before_accept"] == true);
     CHECK(summary["undo_steps_after_accept"].get<int>() == summary["undo_steps_before_accept"].get<int>() + 1);
     REQUIRE(summary["diff"].size() == 1);
     CHECK(summary["diff"][0] == json::array({"y_log", "true", "false"}));
@@ -106,7 +106,7 @@ TEST_CASE("caliper-widget-shot: the ⌘K scenario on a panel of the dashboard" *
     const Diff dv = diff(idle, preview, x0, y0, x1, y1);
     CHECK(dv.inside > 5000);
     CHECK(dv.outside == 0);
-    // After Accept the panel is the changed spec drawn afresh, and it is not
+    // After Accept the panel is the changed blueprint drawn afresh, and it is not
     // the idle panel.
     const Diff da = diff(accepted, fresh, 0, 0, 0, 0);
     CHECK(da.inside + da.outside == 0);

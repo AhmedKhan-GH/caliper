@@ -52,7 +52,7 @@ entries:
   ids:
   - AGT-05
 - heading: The inline prompt and the preview
-  item: A change that adds, removes or moves panels is drawn as the preview of the whole spec with dashed
+  item: A change that adds, removes or moves panels is drawn as the preview of the whole blueprint with dashed
     bronze frames for new panels.
   ids:
   - AGT-05
@@ -67,7 +67,7 @@ entries:
   ids:
   - AGT-10
 - heading: The context bundle
-  item: The app builds a context bundle of the target's spec fragment, schema and sample, render and selection,
+  item: The app builds a context bundle of the target's blueprint fragment, schema and sample, render and selection,
     sized to a quarter of the model's context, with cuts marked.
   ids:
   - AGT-05
@@ -82,7 +82,7 @@ entries:
   - AGT-05
   - SPC-05
 - heading: The tool scope
-  item: When no spec is open, a drop runs spec.new first and a reject undoes it while it is still the
+  item: When no blueprint is open, a drop runs blueprint.new first and a reject undoes it while it is still the
     top step.
   ids:
   - AGT-05
@@ -216,7 +216,7 @@ entries:
   - AGT-05
 - heading: Limits
   item: 'Limits: one target per prompt, 6 requests and 8 tool calls, 64 recorded edits per preview, 16
-    sessions, 30 minutes per preview, and no loaders, saves, undo or whole-spec replacement.'
+    sessions, 30 minutes per preview, and no loaders, saves, undo or whole-blueprint replacement.'
   ids:
   - AGT-05
 - heading: Decisions
@@ -261,5 +261,5 @@ entries:
   ids:
   - AGT-29
 - heading: Open items
-  item: 'Open: a selection outlives its spec when the spec changes or its panel goes.'
+  item: 'Open: a selection outlives its blueprint when the blueprint changes or its panel goes.'
   reason: maintenance

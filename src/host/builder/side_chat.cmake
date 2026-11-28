@@ -6,7 +6,7 @@
 #                            the state machine over AcpClient, the layout and
 #                            the ImGui side
 #   caliper-chat-shot        a development tool, not installed: the dashboard
-#                            drawn by the spec runtime beside the side chat,
+#                            drawn by the blueprint runtime beside the side chat,
 #                            driven by a scripted agent through a session, the
 #                            app's API server and caliper-mcp, a PNG at each
 #                            state
@@ -40,7 +40,7 @@ if(NOT MSVC)
 endif()
 
 # The app's pane (chat_pane.cpp, compiled by the caliper target itself as
-# spec_page.cpp is) draws this component.
+# blueprint_page.cpp is) draws this component.
 if(TARGET caliper)
     target_link_libraries(caliper PRIVATE caliper_side_chat)
 endif()
@@ -49,7 +49,7 @@ if(NOT WIN32)
     add_executable(caliper-chat-shot ${_chat_dir}/chat_shot_main.cpp)
     target_link_libraries(caliper-chat-shot PRIVATE caliper_side_chat caliper_api_session)
     set_target_properties(caliper-chat-shot PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    caliper_spec_runtime_fonts(caliper-chat-shot)
+    caliper_blueprint_runtime_fonts(caliper-chat-shot)
     target_compile_definitions(caliper-chat-shot PRIVATE CALIPER_MCP_EXE="$<TARGET_FILE:caliper-mcp>")
 endif()
 
@@ -68,11 +68,11 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     target_link_libraries(caliper_side_chat_tests PRIVATE caliper_side_chat caliper_api_session doctest::doctest
         caliper_builder_duckdb)
     target_include_directories(caliper_side_chat_tests PRIVATE ${THIRD_PARTY_DIR}/stb
-        ${CMAKE_SOURCE_DIR}/src/host/spec_runtime/tests)
+        ${CMAKE_SOURCE_DIR}/src/host/blueprint_runtime/tests)
     target_compile_definitions(caliper_side_chat_tests PRIVATE
-        CALIPER_SPEC_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/spec/tests/fixtures"
+        CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
         CALIPER_CHAT_FIXTURES="${_chat_dir}/tests/fixtures"
-        CALIPER_SPEC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/side-chat-test-tmp"
+        CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/side-chat-test-tmp"
         CALIPER_CHAT_SHOT_EXE="$<TARGET_FILE:caliper-chat-shot>"
         CALIPER_MCP_EXE="$<TARGET_FILE:caliper-mcp>"
         CALIPER_ACP_STUB_AGENT="$<TARGET_FILE:caliper_acp_stub_agent>"
@@ -102,7 +102,7 @@ endif()
 # in the hidden app with the stub agents (POSIX):
 #   ctest caliper_chat_pane       the settings, the toggle and ⌘L, the column,
 #                                 Ask in chat, the approval row, the API line
-#   ctest caliper_side_chat_app   the spec page's turn with the cards and Ask in
+#   ctest caliper_side_chat_app   the blueprint page's turn with the cards and Ask in
 #                                 chat, and the acceptance case on a live stream
 if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32 AND TARGET caliper)
     add_executable(caliper_chat_pane_tests
@@ -115,11 +115,11 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32 AND TARGET caliper)
         doctest::doctest caliper_builder_duckdb)
     target_include_directories(caliper_chat_pane_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host ${THIRD_PARTY_DIR}/stb)
     target_compile_definitions(caliper_chat_pane_tests PRIVATE
-        CALIPER_SPEC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/chat-pane-test-tmp"
+        CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/chat-pane-test-tmp"
         CALIPER_ACP_STUB_AGENT="$<TARGET_FILE:caliper_acp_stub_agent>"
         CALIPER_CHAT_STUB_AGENT="$<TARGET_FILE:caliper_chat_stub_agent>")
     set_target_properties(caliper_chat_pane_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    caliper_spec_runtime_fonts(caliper_chat_pane_tests)
+    caliper_blueprint_runtime_fonts(caliper_chat_pane_tests)
     add_dependencies(caliper_chat_pane_tests caliper caliper-mcp caliper_acp_stub_agent caliper_chat_stub_agent)
     add_test(NAME caliper_chat_pane COMMAND caliper_chat_pane_tests --test-suite-exclude=app)
     set(_chat_app_env "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>")

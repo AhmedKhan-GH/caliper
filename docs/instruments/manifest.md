@@ -2,7 +2,7 @@
 
 Every instrument ships a manifest, a TOML file named `<stem>.caliper.toml`. The host parses it before it loads any code. The manifest declares the instrument's identity, the ABI epoch of its build when it has a library, an optional minimum host version, and the framework services the instrument needs. The host is strict about required fields and their formats, and lenient about everything else.
 
-The key `[instrument].kind` declares how the instrument is built. The default, `"library"`, is an instrument written in C++ as a shared library that the host opens and calls. The value `"spec"` is an instrument written as a spec file with no library, which the app draws as a page and never executes. [Spec-Based Instruments](#spec-based-instruments) describes the manifest for `kind = "spec"`, and the rest of this page describes the manifest for `kind = "library"`.
+The key `[instrument].kind` declares how the instrument is built. The default, `"library"`, is an instrument written in C++ as a shared library that the host opens and calls. The value `"blueprint"` is an instrument written as a blueprint file with no library, which the app draws as a page and never executes. [Blueprint-Based Instruments](#blueprint-based-instruments) describes the manifest for `kind = "blueprint"`, and the rest of this page describes the manifest for `kind = "library"`.
 
 ## Search Order
 
@@ -23,7 +23,7 @@ The host scans these folders at startup, in this order:
 2. The user instruments folder, `instruments/` under the app-data root.
 3. `instruments/` next to the `caliper` executable.
 
-The host also finds spec-based instruments one folder down, as [Spec Search Order](#spec-search-order) says.
+The host also finds blueprint-based instruments one folder down, as [Blueprint Search Order](#blueprint-search-order) says.
 
 To install an instrument with a library, put its manifest and library in the user instruments folder or run `caliper install <folder>`. When several folders hold copies of one instrument id, the host loads one of them, as [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) describes. [Caliper CLI](../reference/cli.md#search-order) gives the search order in full, and [Folders and Environment](../reference/folders-and-environment.md) gives the folders on each platform.
 
@@ -36,7 +36,7 @@ To install an instrument with a library, put its manifest and library in the use
 | `[instrument]` | `version`   | string            | Yes      | Instrument version, strict semver `x.y.z` (three numeric parts).        |
 | `[instrument]` | `summary`   | string            | No       | Short one-line description shown in the landing screen's Inspector.     |
 | `[instrument]` | `tag`       | string            | No       | Free-form category label, e.g. `EDA`. Shown in the Instruments table, which sorts by it by default. |
-| `[instrument]` | `kind`      | string            | No       | `"library"`, the default, for an instrument with a library, or `"spec"` for an [instrument written as a spec](#spec-based-instruments). Any other value is a manifest error. |
+| `[instrument]` | `kind`      | string            | No       | `"library"`, the default, for an instrument with a library, or `"blueprint"` for an [instrument written as a blueprint](#blueprint-based-instruments). Any other value is a manifest error. |
 | `[compat]`     | `abi_epoch` | integer           | Yes      | ABI epoch the instrument was built against. Must be an integer ≥ 1.     |
 | `[compat]`     | `min_host`  | string            | No       | Minimum host version floor, strict semver `x.y.z`. Omit for no floor.   |
 | `[compat]`     | `torch`     | string            | No       | Exact libtorch version the instrument was built against, e.g. `"2.5.1"`. Present only for instruments that link libtorch. |
@@ -56,9 +56,9 @@ Notes:
 - **The `[build]` table is written by the build, never by hand.** `caliper_add_instrument()` adds the table to a copy of the manifest beside the built library. It refuses a source manifest that already has the table ([Stamped Manifest](sdk-package.md#stamped-manifest)). The host shows `sdk` in the Inspector and never compares it. The host refuses the instrument unless `ui_stack`, when present, is a non-empty string equal to the host's own hash. See [SDK Version](../development/compatibility-and-epochs.md#sdk-version).
 - **`[data].schema` versions the instrument's stored data.** The host refuses an instrument whose schema is lower than the highest schema that has opened its data folder. It never checks an instrument without the key. A value that is not an integer of at least 1 is a manifest error. See [Stored Data Versions](../development/compatibility-and-epochs.md#stored-data-versions).
 
-## Spec-Based Instruments
+## Blueprint-Based Instruments
 
-An instrument written as a spec is a folder that holds its manifest and its spec, and no library. The spec is a TOML file of sources, panels, controls, state and a layout, in version 2 of the spec format (`caliper_spec = 2`). The builder's `instrument.save` command writes a spec-based instrument into a workspace as `instruments/<id>/<id>.caliper.toml` and `instruments/<id>/<id>.spec.toml`:
+An instrument written as a blueprint is a folder that holds its manifest and its blueprint, and no library. The blueprint is a TOML file of sources, panels, controls, state and a layout, in version 3 of the blueprint format (`caliper_blueprint = 3`). The builder's `instrument.save` command writes a blueprint-based instrument into a workspace as `instruments/<id>/<id>.caliper.toml` and `instruments/<id>/<id>.blueprint.toml`:
 
 ```toml
 [instrument]
@@ -66,27 +66,27 @@ id = "local.attention-entropy"
 name = "Attention entropy"
 version = "0.1.0"
 summary = "Entropy of each attention head while the model trains."
-kind = "spec"
-spec = "attention-entropy.spec.toml"
+kind = "blueprint"
+blueprint = "attention-entropy.blueprint.toml"
 ```
 
 The keys have the same meaning as for a library instrument, with these differences:
 
-| Section | Key | Required | Meaning for `kind = "spec"` |
+| Section | Key | Required | Meaning for `kind = "blueprint"` |
 |---|---|---|---|
 | `[instrument]` | `id`, `name`, `version` | Yes | As for a library instrument. The id follows the same [rules](#instrument-ids). |
 | `[instrument]` | `summary`, `tag` | No | As for a library instrument. |
-| `[instrument]` | `kind` | Yes | `"spec"`. |
-| `[instrument]` | `spec` | Yes | The spec's file name, in the same folder as the manifest. It is a plain file name: not empty, not `.` or `..`, at most 255 bytes, with no `/`, `\`, `:` or control character. |
+| `[instrument]` | `kind` | Yes | `"blueprint"`. |
+| `[instrument]` | `blueprint` | Yes | The blueprint's file name, in the same folder as the manifest. It is a plain file name: not empty, not `.` or `..`, at most 255 bytes, with no `/`, `\`, `:` or control character. |
 | `[compat]` | `min_host` | No | As for a library instrument: a host older than it refuses the instrument. The `[compat]` table itself is optional. |
-| `[compat]` | `abi_epoch`, `torch` | Refused | An instrument with `kind = "spec"` has no library, so there is no binary to check. Either key is a manifest error. |
+| `[compat]` | `abi_epoch`, `torch` | Refused | An instrument with `kind = "blueprint"` has no library, so there is no binary to check. Either key is a manifest error. |
 | `[build]` | any | Refused | The build of a library writes this table. Its presence is a manifest error. |
-| `[services]` | any | Refused | An instrument with `kind = "spec"` calls no service. The table's presence is a manifest error. |
-| `[data]` | `schema` | Refused | An instrument with `kind = "spec"` keeps no data of its own, and the host gives it no data folder. The table's presence is a manifest error. |
+| `[services]` | any | Refused | An instrument with `kind = "blueprint"` calls no service. The table's presence is a manifest error. |
+| `[data]` | `schema` | Refused | An instrument with `kind = "blueprint"` keeps no data of its own, and the host gives it no data folder. The table's presence is a manifest error. |
 
-The host refuses the keys that only a library can honor instead of ignoring them. Thus a library manifest with `kind = "spec"` added by mistake is never taken for a spec-based instrument. A manifest without `kind`, or with `kind = "library"`, is an instrument with a library, and a `spec` key in it is an unknown key.
+The host refuses the keys that only a library can honor instead of ignoring them. Thus a library manifest with `kind = "blueprint"` added by mistake is never taken for a blueprint-based instrument. A manifest without `kind`, or with `kind = "library"`, is an instrument with a library, and a `blueprint` key in it is an unknown key.
 
-A spec names the version of the spec format that it needs with the key `caliper_spec`, written before its first table, as `caliper_spec = 2`. The host reads that line when it lists the instrument. It refuses a version that it cannot read (see [Refusal Messages](../reference/refusal-messages.md#spec-based-instruments)).
+A blueprint names the version of the blueprint format that it needs with the key `caliper_blueprint`, written before its first table, as `caliper_blueprint = 3`. The host reads that line when it lists the instrument. It refuses a version that it cannot read (see [Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
 
 ### Workspace Instrument IDs
 
@@ -94,18 +94,18 @@ A workspace names its instruments with workspace ids, `[a-z][a-z0-9_-]{0,63}`, w
 
 A caller can name another manifest id with the `manifest_id` argument of `instrument.save`, for example `ai.caliperapp.circuit-trace`. The argument follows the rules of [Instrument IDs](#instrument-ids), and `instrument.save` refuses a manifest id that another instrument of the workspace has. An overwrite without `manifest_id` keeps the manifest id that the saved instrument has.
 
-### Spec Search Order
+### Blueprint Search Order
 
-The loader looks for spec-based instruments in the folders of the [search order](../reference/cli.md#search-order), in two places:
+The loader looks for blueprint-based instruments in the folders of the [search order](../reference/cli.md#search-order), in two places:
 
-- A manifest of kind `"spec"` directly in a searched folder, as for a library instrument. This is how `caliper check <folder>` takes the folder of one spec-based instrument.
-- A manifest of kind `"spec"` one folder down, in `<folder>/<name>/`. This is how a workspace keeps its instruments.
+- A manifest of kind `"blueprint"` directly in a searched folder, as for a library instrument. This is how `caliper check <folder>` takes the folder of one blueprint-based instrument.
+- A manifest of kind `"blueprint"` one folder down, in `<folder>/<name>/`. This is how a workspace keeps its instruments.
 
 Outside a workspace, the loader does not look at any other manifest one folder down, because library instruments are flat. It skips folders whose names start with `.` and folders that are symbolic links. It also skips the folders after the first 4096 in one searched folder.
 
-A host with an open workspace also searches the workspace's `instruments/` folder, after the development folders and before the user instruments folder. A workspace is data that anyone may hand to the user, so that folder holds spec-based instruments only. The host lists a library instrument's manifest there, at any depth that the loader looks at, as refused and never opens its library.
+A host with an open workspace also searches the workspace's `instruments/` folder, after the development folders and before the user instruments folder. A workspace is data that anyone may hand to the user, so that folder holds blueprint-based instruments only. The host lists a library instrument's manifest there, at any depth that the loader looks at, as refused and never opens its library.
 
-Before it parses a manifest read one folder down or in the workspace's folder, the host limits the manifest to 64 KiB and each dotted key to 32 parts. The spec file must be a regular file in the manifest's folder, not a symbolic link, and at most 512 KiB, the limit of the spec format. When it lists the instrument, the host reads only the first lines of the spec, up to `caliper_spec`. It parses and validates the whole spec when the instrument is launched or checked with `caliper check`.
+Before it parses a manifest read one folder down or in the workspace's folder, the host limits the manifest to 64 KiB and each dotted key to 32 parts. The blueprint file must be a regular file in the manifest's folder, not a symbolic link, and at most 512 KiB, the limit of the blueprint format. When it lists the instrument, the host reads only the first lines of the blueprint, up to `caliper_blueprint`. It parses and validates the whole blueprint when the instrument is launched or checked with `caliper check`.
 
 ## Instrument IDs
 

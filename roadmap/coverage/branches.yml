@@ -216,7 +216,7 @@ entries:
 - branch: sprint3-int-kind
   state: on-main
   commits: 0 commits that main lacks (107 ahead of the merge base)
-  item: Work on the loader kinds in the spec format, which reached main through a pull request (patch
+  item: Work on the loader kinds in the blueprint format, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - SPC-03
@@ -232,7 +232,7 @@ entries:
 - branch: sprint3-int-page
   state: on-main
   commits: 0 commits that main lacks (168 ahead of the merge base)
-  item: Work on the spec page keeping an attached live session, which reached main through a pull request
+  item: Work on the blueprint page keeping an attached live session, which reached main through a pull request
     (patch ids and subjects match).
   ids:
   - EMB-06
@@ -268,14 +268,14 @@ entries:
 - branch: sprint3-int-review
   state: on-main
   commits: 0 commits that main lacks (94 ahead of the merge base)
-  item: Work on the review of spec edits, which reached main through a pull request (patch ids and subjects
+  item: Work on the review of blueprint edits, which reached main through a pull request (patch ids and subjects
     match).
   ids:
   - SPC-05
 - branch: sprint3-int-runtime
   state: on-main
   commits: 0 commits that main lacks (123 ahead of the merge base)
-  item: Work on the spec runtime and spec-based instruments, which reached main through a pull request (patch ids
+  item: Work on the blueprint runtime and blueprint-based instruments, which reached main through a pull request (patch ids
     and subjects match).
   ids:
   - SPC-08
@@ -289,7 +289,7 @@ entries:
 - branch: sprint3-int-web
   state: on-main
   commits: 0 commits that main lacks (184 ahead of the merge base)
-  item: Work on the spec page tests, which reached main through a pull request (patch ids and subjects
+  item: Work on the blueprint page tests, which reached main through a pull request (patch ids and subjects
     match).
   ids:
   - EMB-06
@@ -353,7 +353,7 @@ entries:
 - branch: sprint3-session
   state: on-main
   commits: 0 commits that main lacks (59 ahead of the merge base)
-  item: Work on builder sessions and dry runs of spec edits, which reached main through a pull request
+  item: Work on builder sessions and dry runs of blueprint edits, which reached main through a pull request
     (patch ids and subjects match).
   ids:
   - SPC-06
@@ -361,7 +361,7 @@ entries:
 - branch: sprint3-spec
   state: on-main
   commits: 0 commits that main lacks (15 ahead of the merge base)
-  item: Work on the order of diagnostics in the spec validator, which reached main through a pull request
+  item: Work on the order of diagnostics in the blueprint validator, which reached main through a pull request
     (patch ids and subjects match).
   ids:
   - SPC-02

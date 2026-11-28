@@ -1,13 +1,13 @@
 #pragma once
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 #include <stdexcept>
 #include <string>
 
 namespace interp_pieces {
-inline caliper_builder::spec::Piece load(const std::string& name) {
+inline caliper_builder::blueprint::Piece load(const std::string& name) {
     namespace cp = caliper_builder::programs;
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     const std::string prefix = "pieces/" + name + "/1/";
     cs::Piece piece;
     for (const auto& file : cp::library_files()) {

@@ -4,7 +4,7 @@
 #include "builder/app_session.h"
 
 #if CALIPER_WITH_BUILDER
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
 
@@ -295,7 +295,7 @@ void ChatPane::read_keys() {
 void ChatPane::draw_column() {
     Impl& im = *impl_;
     if (!im.started || !im.settings.open || !im.chat) return;
-    const SpecLook look = house_spec_look();
+    const BlueprintLook look = house_blueprint_look();
     const ImRect area = work_area();
     ChatColumnInput in;
     in.window = {area.Min.x, area.Min.y, area.GetWidth(), area.GetHeight()};
@@ -325,7 +325,7 @@ void ChatPane::draw_column() {
 void ChatPane::draw_in(float x, float y, float w, float h) {
     Impl& im = *impl_;
     if (!im.started || !im.settings.open || !im.chat || w < 1.0f || h < 1.0f) return;
-    im.chat->draw(ImRect(x, y, x + w, y + h), house_spec_look());
+    im.chat->draw(ImRect(x, y, x + w, y + h), house_blueprint_look());
 }
 
 std::string ChatPane::state() const {
@@ -388,10 +388,10 @@ void ChatPane::shutdown() {
 }
 
 void chat_pane_handoff(ChatPane& pane, const WidgetChatRequest& request, const caliper_builder::ContextBundle& bundle,
-                       const caliper_builder::spec::Spec* open_spec) {
+                       const caliper_builder::blueprint::Blueprint* open_blueprint) {
     pane.set_open(true);
     ChatPane::Impl& im = pane.impl();
-    ChatDraft d = chat_handoff_draft(request, bundle, open_spec);
+    ChatDraft d = chat_handoff_draft(request, bundle, open_blueprint);
     // A pane opened for the first time makes its chat at the next frame; the
     // draft waits for it.
     if (im.chat) im.chat->open_handoff(std::move(d));

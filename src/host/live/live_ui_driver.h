@@ -25,13 +25,13 @@
 //   state <run state>     wait until the run state is <run state> (paused, running, ...)
 //   bar [<text>]          wait until the run state the bar wrote in the last frame starts
 //                         with <text> (any text without one), and log it: bar shows '<text>'
-// Three steps act on the spec page instead, through the hooks the app gives
-// (set_spec_hooks()), and wait up to kLongPatience frames, because they wait
+// Three steps act on the blueprint page instead, through the hooks the app gives
+// (set_blueprint_hooks()), and wait up to kLongPatience frames, because they wait
 // for an agent in another process:
-//   panel <id>            wait until the open spec's scene panel <id> draws its live scene
+//   panel <id>            wait until the open blueprint's scene panel <id> draws its live scene
 //   pick_panel <id> <fx> <fy>
 //                         a pick at the fraction (fx, fy) of the scene panel's content
-//                         (SpecPage::pick_scene), once the panel draws its live scene
+//                         (BlueprintPage::pick_scene), once the panel draws its live scene
 //   held [<kind>]         wait until a call of events.wait waits on the event ring (a long
 //                         poll), with a kind one whose filter takes events of that kind
 //   drag_panel <id> <fx0> <fy0> <fx1> <fy1> <frames> [left|right|middle] [stale]
@@ -42,7 +42,7 @@
 //                         of scene_probe>". With `stale`, as a window that got no cursor moves
 //                         before the press: the pointer was last seen at (fx1, fy1), and the press
 //                         at (fx0, fy0) comes through the platform's callback (platform_button)
-// The app feeds the driver on the spec page only while the step is one of
+// The app feeds the driver on the blueprint page only while the step is one of
 // these, `wait` or `leave`.
 // A step whose target has not been drawn waits for it, up to kPatience frames,
 // then the script stops with an error.
@@ -72,11 +72,11 @@ namespace caliper_live {
 class UiDriver {
 public:
     static constexpr int kPatience = 1200;   // frames a step waits for its target (20 s at 60 Hz)
-    static constexpr int kLongPatience = 10 * kPatience;   // a spec page step waits for an agent
+    static constexpr int kLongPatience = 10 * kPatience;   // a blueprint page step waits for an agent
 
-    // What the steps on the spec page ask the app (src/main.cpp).
-    struct SpecHooks {
-        // Whether the open spec's scene panel `id` draws its live scene.
+    // What the steps on the blueprint page ask the app (src/main.cpp).
+    struct BlueprintHooks {
+        // Whether the open blueprint's scene panel `id` draws its live scene.
         std::function<bool(const std::string& id)> scene_ready;
         // Asks the scene panel `id` for a pick at (u, v) at its next draw;
         // false when it cannot take one.
@@ -85,16 +85,16 @@ public:
         // ("pick"), one whose filter takes events of that kind ("" for any).
         std::function<bool(const std::string& kind)> long_poll_held;
         // Where the scene panel `id` was drawn last (x, y, width, height in
-        // points) and what it drew in words (SpecPage::scene_probe); false
+        // points) and what it drew in words (BlueprintPage::scene_probe); false
         // before its first draw.
         std::function<bool(const std::string& id, float rect[4], std::string* probe)> scene_probe;
         // A press or a release as the platform delivers it, through the app's GLFW callbacks,
         // with (x, y) as the pointer's place: the `stale` drags' press.
         std::function<void(int button, bool down, float x, float y)> platform_button;
     };
-    void set_spec_hooks(SpecHooks hooks) { spec_ = std::move(hooks); }
-    // Whether the current step may run on the spec page.
-    bool spec_step() const {
+    void set_blueprint_hooks(BlueprintHooks hooks) { blueprint_ = std::move(hooks); }
+    // Whether the current step may run on the blueprint page.
+    bool blueprint_step() const {
         if (done()) return false;
         const std::string& v = steps_[at_].verb;
         return v == "panel" || v == "pick_panel" || v == "held" || v == "drag_panel" || v == "wait" || v == "leave";
@@ -133,7 +133,7 @@ public:
             return;
         }
         if (s.verb == "panel" || s.verb == "pick_panel") {
-            const bool ready = spec_.scene_ready && spec_.scene_ready(s.a);
+            const bool ready = blueprint_.scene_ready && blueprint_.scene_ready(s.a);
             if (ready && s.verb == "panel") {
                 next("panel " + s.a + " draws its scene");
                 return;
@@ -143,7 +143,7 @@ public:
                 fail("pick_panel needs <id> <fx> <fy>");
                 return;
             }
-            if (ready && spec_.scene_pick && spec_.scene_pick(s.a, u, v)) next("pick_panel " + s.a + " " + s.b);
+            if (ready && blueprint_.scene_pick && blueprint_.scene_pick(s.a, u, v)) next("pick_panel " + s.a + " " + s.b);
             else if (frames_ > kLongPatience) fail("the scene panel '" + s.a + "' never drew its scene");
             return;
         }
@@ -152,7 +152,7 @@ public:
             return;
         }
         if (s.verb == "held") {
-            if (spec_.long_poll_held && spec_.long_poll_held(s.a))
+            if (blueprint_.long_poll_held && blueprint_.long_poll_held(s.a))
                 next("events.wait is held" + (s.a.empty() ? std::string() : " for " + s.a));
             else if (frames_ > kLongPatience) fail("no call of events.wait was ever held");
             return;
@@ -344,13 +344,13 @@ private:
         std::string verb, a, b;
     };
 
-    // A drag across a scene panel of the spec page: phase 0 places the pointer, 1 presses,
+    // A drag across a scene panel of the blueprint page: phase 0 places the pointer, 1 presses,
     // 2 .. moves + 1 move it one step each frame, then the release and one frame after it. Each
     // frame from the press on logs the probe, which tells what the frame before drew.
     void drag_panel(ImGuiIO& io, const Step& s) {
         float rect[4];
         std::string probe;
-        const bool ready = spec_.scene_probe && spec_.scene_probe(s.a, rect, &probe);
+        const bool ready = blueprint_.scene_probe && blueprint_.scene_probe(s.a, rect, &probe);
         if (phase_ == 0) {
             float f[5] = {0, 0, 0, 0, 0};
             char which[16] = "left", how[16] = "";
@@ -363,7 +363,7 @@ private:
             button_ = std::strcmp(which, "right") == 0 ? 1 : std::strcmp(which, "middle") == 0 ? 2 : 0;
             stale_ = std::strcmp(how, "stale") == 0;
             if (n < 5 || f[4] < 1 || (button_ == 0 && std::strcmp(which, "left") != 0) ||
-                (*how && !stale_) || (stale_ && !spec_.platform_button)) {
+                (*how && !stale_) || (stale_ && !blueprint_.platform_button)) {
                 fail("drag_panel needs <id> <fx0> <fy0> <fx1> <fy1> <frames> [left|right|middle] [stale]");
                 return;
             }
@@ -393,7 +393,7 @@ private:
         }
         last_ = now;
         if (phase_ == 1) {
-            if (stale_) spec_.platform_button(button_, true, x_, y_);
+            if (stale_) blueprint_.platform_button(button_, true, x_, y_);
             else io.AddMouseButtonEvent(button_, true);
         } else if (phase_ < 2 + moves_) {
             const float t = float(phase_ - 1) / float(moves_);
@@ -433,7 +433,7 @@ private:
     float x_ = 0, y_ = 0, ax_ = 0, ay_ = 0, aw_ = 0, ah_ = 0;
     std::string error_;
     std::vector<std::string> log_;
-    SpecHooks spec_;
+    BlueprintHooks blueprint_;
 };
 
 }  // namespace caliper_live

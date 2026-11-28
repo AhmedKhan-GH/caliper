@@ -5,7 +5,7 @@
 #include "builder/chat_markdown.h"
 #include "builder/widget_surface.h"
 
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
 #include <caliper_builder/commands/command.h>
@@ -80,7 +80,7 @@ int resize_callback(ImGuiInputTextCallbackData* data) {
 
 // The house's buttons: an outlined key button on a square plate, the primary in the text colour.
 bool house_button(const char* id, ImRect b, const std::string& label, const char* key, bool primary, bool keys,
-                  const SpecLook& L, bool enabled = true) {
+                  const BlueprintLook& L, bool enabled = true) {
     const float s = L.text_scale;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(b.Min);
@@ -112,7 +112,7 @@ bool house_button(const char* id, ImRect b, const std::string& label, const char
 }
 
 // A small tracked uppercase tag; returns its width.
-float draw_tag(ImDrawList* dl, const SpecLook& L, ImVec2 p, float line_h, ImU32 c, const std::string& t) {
+float draw_tag(ImDrawList* dl, const BlueprintLook& L, ImVec2 p, float line_h, ImU32 c, const std::string& t) {
     const float tracking = std::round(L.small_size * 0.08f);
     const float h = extent(L.ui, L.small_size, "Ag").y;
     sternbild::text_tracked(dl, L.ui, L.small_size, v2(std::round(p.x), std::round(p.y + (line_h - h) * 0.5f)), c, t.c_str(),
@@ -121,7 +121,7 @@ float draw_tag(ImDrawList* dl, const SpecLook& L, ImVec2 p, float line_h, ImU32 
 }
 
 // The mark of a tool call's or a plan entry's status.
-void status_mark(ImDrawList* dl, const SpecLook& L, ImVec2 c, const std::string& status) {
+void status_mark(ImDrawList* dl, const BlueprintLook& L, ImVec2 c, const std::string& status) {
     const float half = std::round(3.5f * L.text_scale);
     if (status == "in_progress") sternbild::diamond(dl, c, half, L.accent, true);
     else if (status == "completed") sternbild::diamond(dl, c, half, L.secondary, true);
@@ -133,7 +133,7 @@ void status_mark(ImDrawList* dl, const SpecLook& L, ImVec2 c, const std::string&
 
 }  // namespace
 
-void SideChat::draw(const ImRect& pane_rect, const SpecLook& L) {
+void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     const float s = L.text_scale;
     const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(s);
     const float tracking = std::round(L.small_size * 0.08f);
@@ -436,7 +436,7 @@ void SideChat::draw(const ImRect& pane_rect, const SpecLook& L) {
                         // The tag and the command or the tool's title; while open, the
                         // file, the compact diff as the inline surface and the approval
                         // cards draw it (diff_card.h) or the unified diff on demand and
-                        // for a file that is not a spec, and the agent's options.
+                        // for a file that is not a blueprint, and the agent's options.
                         const bool open = it.answer.empty();
                         const std::string label = chat_permission_label(it);
                         const bool compact = !it.compact.empty() && !it.expanded;

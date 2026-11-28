@@ -82,14 +82,14 @@ entries:
     chat events reach the UI through the client's queue.
   ids:
   - AGT-03
-- heading: Turns, permission prompts and spec diffs
+- heading: Turns, permission prompts and blueprint diffs
   item: 'Two kinds of approval show a change the same way: the agent''s own permission requests as cards
     in the chat, and command approvals from the command layer.'
   ids:
   - AGT-03
   - AGT-06
-- heading: Turns, permission prompts and spec diffs
-  item: A spec change is shown as a diff of the canonical TOML before it is applied; commands are preferred
+- heading: Turns, permission prompts and blueprint diffs
+  item: A blueprint change is shown as a diff of the canonical TOML before it is applied; commands are preferred
     to file edits.
   ids:
   - AGT-03
@@ -111,7 +111,7 @@ entries:
   ids:
   - AGT-06
 - heading: Approvals and diffs for every agent
-  item: Diff previews and review of spec edits in the command layer, with conflict handling, on by default
+  item: Diff previews and review of blueprint edits in the command layer, with conflict handling, on by default
     for agent and mcp.
   ids:
   - SPC-05
@@ -209,7 +209,7 @@ entries:
   ids:
   - AGT-03
 - heading: The side chat in the app
-  item: The side chat on the spec page and live page with the Chat toggle, a viewport side bar column,
+  item: The side chat on the blueprint page and live page with the Chat toggle, a viewport side bar column,
     and side-chat.json settings that never hold a key.
   ids:
   - AGT-03
@@ -239,7 +239,7 @@ entries:
   ids:
   - AGT-03
 - heading: What is built and what waits
-  item: 'What is built: the subprocess helper, JSON-RPC peer, AcpClient, presets, harness, review of spec
+  item: 'What is built: the subprocess helper, JSON-RPC peer, AcpClient, presets, harness, review of blueprint
     edits, approval cards and the side chat with its tests.'
   ids:
   - AGT-03
@@ -257,7 +257,7 @@ entries:
   ids:
   - AGT-23
 - heading: What is built and what waits
-  item: 'Waits: running the spec validator on an agent''s own edit of a spec file before the person answers.'
+  item: 'Waits: running the blueprint validator on an agent''s own edit of a blueprint file before the person answers.'
   ids:
   - AGT-24
 - heading: What is built and what waits

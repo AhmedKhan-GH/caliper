@@ -72,7 +72,7 @@ entries:
     history, and cancellation with a result for every call.
   ids:
   - AGT-05
-- heading: Approval and spec diffs
+- heading: Approval and blueprint diffs
   item: The general role asks with session/request_permission for destructive commands and previewable
     edits, after a dry-run diff, unless Caliper reviews them itself.
   ids:

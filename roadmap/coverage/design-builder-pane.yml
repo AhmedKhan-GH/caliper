@@ -8,7 +8,7 @@ summary: The plan page design/builder-pane.md on main, read heading by heading; 
 entries:
 - heading: What is built and what is left
   item: 'The builder pane as built: the library caliper_builder_pane with BuilderPane, its pure edit helpers,
-    the region layout, the ImGui drawing, and the spec page layout.'
+    the region layout, the ImGui drawing, and the blueprint page layout.'
   ids:
   - SPC-07
 - heading: What is built and what is left
@@ -62,7 +62,7 @@ entries:
   - SPC-07
 - heading: The regions
   item: Build mode adds a Sources and Primitives column on the left, a Properties column on the right
-    and a spec text strip under the canvas, computed as plain rectangles with fixed shares and minimums.
+    and a blueprint text strip under the canvas, computed as plain rectangles with fixed shares and minimums.
   ids:
   - SPC-07
 - heading: The regions
@@ -77,7 +77,7 @@ entries:
   - SPC-07
   - AGT-03
 - heading: Sources
-  item: The source palette lists the spec's own sources first and then the catalog's by kind (Tables,
+  item: The source palette lists the blueprint's own sources first and then the catalog's by kind (Tables,
     Tensors, Live, Feeds, Metrics), each with its shape, a filter line, and columns for tabular rows.
   ids:
   - SPC-04
@@ -111,7 +111,7 @@ entries:
   ids:
   - SPC-07
 - heading: The canvas
-  item: The canvas is the spec runtime's own drawing, with an empty-state hint in build mode and focus
+  item: The canvas is the blueprint runtime's own drawing, with an empty-state hint in build mode and focus
     by click with the bronze frame.
   ids:
   - SPC-07
@@ -144,23 +144,23 @@ entries:
   - SPC-07
   - SPC-01
 - heading: Properties
-  item: With nothing focused, Properties edits the spec's id, title and description and shows counts and
+  item: With nothing focused, Properties edits the blueprint's id, title and description and shows counts and
     its file.
   ids:
   - SPC-07
-- heading: The spec text
-  item: The spec text strip shows the canonical TOML read-only with line numbers, and Edit turns it into
-    an editor whose valid drafts apply at once with spec.set_text.
+- heading: The blueprint text
+  item: The blueprint text strip shows the canonical TOML read-only with line numbers, and Edit turns it into
+    an editor whose valid drafts apply at once with blueprint.set_text.
   ids:
   - SPC-07
   - SPC-02
-- heading: The spec text
-  item: 'The text is the source of truth: the canvas, Properties and the strip read one OpenSpec of the
+- heading: The blueprint text
+  item: 'The text is the source of truth: the canvas, Properties and the strip read one OpenBlueprint of the
     session, and an invalid draft shows diagnostics at their lines and blocks other edits.'
   ids:
   - SPC-07
   - SPC-02
-- heading: The spec text
+- heading: The blueprint text
   item: The read-only strip scrolls to the last changed line from any origin.
   ids:
   - SPC-07
@@ -171,7 +171,7 @@ entries:
   - SPC-07
   - SPC-05
 - heading: Gestures and commands
-  item: Renames, left placements and a new panel at an edge reuse spec.set_text and layout.set instead
+  item: Renames, left placements and a new panel at an edge reuse blueprint.set_text and layout.set instead
     of new commands.
   ids:
   - SPC-07
@@ -193,13 +193,13 @@ entries:
   - SPC-07
   - SPC-03
 - heading: The file drop
-  item: 'A drop lands according to the page: build mode on the spec page, a new or open spec from the
-    landing, a new Untitled spec beside live sources on the live page, and a log line on an instrument''s
+  item: 'A drop lands according to the page: build mode on the blueprint page, a new or open blueprint from the
+    landing, a new Untitled blueprint beside live sources on the live page, and a log line on an instrument''s
     page.'
   ids:
   - SPC-07
 - heading: A new dashboard
-  item: F3 New dashboard on the landing screen makes a spec with the command line's text as its title,
+  item: F3 New dashboard on the landing screen makes a blueprint with the command line's text as its title,
     an id derived from it, in build mode.
   ids:
   - SPC-07
@@ -213,18 +213,18 @@ entries:
   item: caliper-builder-shot builds the dashboard through the pane's own input and writes six PNG steps.
   ids:
   - SPC-07
-- heading: The pane on the spec page
-  item: The spec page owns one BuilderPane with a page bar (Build, Text, Undo, Redo, Save), key routing,
+- heading: The pane on the blueprint page
+  item: The blueprint page owns one BuilderPane with a page bar (Build, Text, Undo, Redo, Save), key routing,
     and the chat drawn in the right column in build mode.
   ids:
   - SPC-07
-- heading: The pane on the spec page
+- heading: The pane on the blueprint page
   item: Open in browser hands the saved dashboard to the app, which starts Caliper API on loopback if
     needed and opens the viewer link with the viewer token.
   ids:
   - EMB-06
   - SPC-07
-- heading: The pane on the spec page
+- heading: The pane on the blueprint page
   item: An approved agent edit, a command-K Accept and a hand edit share one history, so Undo takes back
     whichever came last.
   ids:
@@ -236,7 +236,7 @@ entries:
   ids:
   - SPC-07
 - heading: Decisions
-  item: 'Decisions that fix the pane''s rules: panels made bound or not at all, renames as spec.set_text,
+  item: 'Decisions that fix the pane''s rules: panels made bound or not at all, renames as blueprint.set_text,
     one group per gesture, checks on a copy, ratio in hundredths.'
   ids:
   - SPC-07
@@ -247,7 +247,7 @@ entries:
   - SPC-07
 - heading: Decisions
   item: A drop on the live page starts a new dashboard beside the stream's live sources, and an unsaved
-    open spec takes the files instead.
+    open blueprint takes the files instead.
   ids:
   - SPC-07
 - heading: Decisions
@@ -257,8 +257,8 @@ entries:
   - EMB-06
   - AGT-01
 - heading: Decisions
-  item: 'An agent never ends the person''s running instrument: an agent''s spec.new, spec.open or instrument.open
-    opens the spec in the session, and F6 Dashboard on the landing returns to it.'
+  item: 'An agent never ends the person''s running instrument: an agent''s blueprint.new, blueprint.open or instrument.open
+    opens the blueprint in the session, and F6 Dashboard on the landing returns to it.'
   ids:
   - SPC-07
   - AGT-02
@@ -269,6 +269,6 @@ entries:
   - SPC-07
 - heading: Limits
   item: 'Limits of the pane: splits of more than two children do not drag, tabs are not dragged by their
-    tab, transforms are not reordered, no Selection tab, and bindings list only the spec''s sources.'
+    tab, transforms are not reordered, no Selection tab, and bindings list only the blueprint''s sources.'
   ids:
   - SPC-07

@@ -82,7 +82,7 @@ The fallback also draws on its canvas the scale bar that Scene Rendering (`docs/
 | The scene fallback in TypeScript: entity transforms, points only, the notice | 2 | The scene messages in the TypeScript codec |
 | The text log in DOM and the bar chart in Canvas 2D | 3 | Kinds 7 and 8 confirmed by the owners of the protocol |
 
-The three whole items come to 7 builder days, and the three remainders finish items of 2, 4 and 4 days whose other parts are built. The browser runtime of the spec format shows a `scene` panel through the same scene view and needs nothing more from this page.
+The three whole items come to 7 builder days, and the three remainders finish items of 2, 4 and 4 days whose other parts are built. The browser runtime of the blueprint format shows a `scene` panel through the same scene view and needs nothing more from this page.
 
 ## Limits
 

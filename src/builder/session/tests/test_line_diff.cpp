@@ -28,9 +28,9 @@ TEST_CASE("one changed line has three lines of context on each side") {
     const std::string a = lines(1, 10);
     std::string b = a;
     b.replace(b.find("line 5\n"), 7, "line five\n");
-    const std::string d = unified_line_diff(a, b, "a/x.spec.toml", "b/x.spec.toml");
+    const std::string d = unified_line_diff(a, b, "a/x.blueprint.toml", "b/x.blueprint.toml");
     CHECK(d ==
-          "--- a/x.spec.toml\n+++ b/x.spec.toml\n"
+          "--- a/x.blueprint.toml\n+++ b/x.blueprint.toml\n"
           "@@ -2,7 +2,7 @@\n line 2\n line 3\n line 4\n-line 5\n+line five\n line 6\n line 7\n line 8\n");
 }
 

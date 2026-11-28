@@ -21,9 +21,9 @@ Both roles change Caliper through the command layer, and the widget agent hands 
 Both roles speak the Agent Client Protocol (ACP) to Caliper. Thus Caliper shows their messages, their reasoning and each
 tool call in the same way, and a Stop control cancels either one.
 
-Both roles act on Caliper through its command layer. A change to a spec is a command. Caliper checks it against the spec
+Both roles act on Caliper through its command layer. A change to a blueprint is a command. Caliper checks it against the blueprint
 format, records it in the workspace's journal and lets you undo it from the app. Commands that delete or overwrite saved
-data, such as saving an instrument or running a loader, need your approval in the app. A change to the open spec waits for
+data, such as saving an instrument or running a loader, need your approval in the app. A change to the open blueprint waits for
 your review, with its diff, unless you turn review off. The command layer asks, so this holds for every agent, including
 an agent outside the app that uses MCP.
 
@@ -35,17 +35,17 @@ when its API starts runs commands without review, and Caliper writes it to no fi
 
 You review a waiting change on its card. The card opens in a strip at the bottom of the window, above the jobs tray, on
 any page. It shows who asks (MCP agent, Side chat, Widget agent or API), the command and its target, such as
-"panel.patch · Loss and accuracy". For a spec, it shows each changed key with its old value struck through and its new
+"panel.patch · Loss and accuracy". For a blueprint, it shows each changed key with its old value struck through and its new
 value, the validator's warnings, and the whole diff behind Diff. For saved data, it shows what would be lost, such as
 "Instrument run42-dashboard overwritten".
 
-The card also shows how long the agent still waits, two minutes at most. On the spec page, the panel that the change
-touches carries a REVIEW mark. Approve applies the change as the card showed it. It refuses the change if the spec
+The card also shows how long the agent still waits, two minutes at most. On the blueprint page, the panel that the change
+touches carries a REVIEW mark. Approve applies the change as the card showed it. It refuses the change if the blueprint
 changed so that the change would mean something else. Deny tells the agent no, and Caliper withdraws a request that
 nobody decides in time. Activity lists each request when it starts to wait and when it ends.
 
 The two roles share one journal and one undo history, and their commands run one at a time in one order. An agent builds
-data (specs and loaders), never code that runs in Caliper's process. The [Trust Model](../instruments/trust-model.md)
+data (blueprints and loaders), never code that runs in Caliper's process. The [Trust Model](../instruments/trust-model.md)
 explains why that matters.
 
 ## Side Chat
@@ -63,11 +63,11 @@ file edits, commands and web search, as its settings allow.
 
 The widget agent is for one small change or question about one target, answered in a few seconds. For example, you
 select a dozen points on a loss curve, press ⌘K (Ctrl+K on Windows) and type "Make a table of these points". A table of
-those rows appears where the layout would put it, marked as a preview, with the change to the spec beside it. Accept
+those rows appears where the layout would put it, marked as a preview, with the change to the blueprint beside it. Accept
 applies it, Reject discards it, and Refine lets you say more.
 
 The widget agent is `caliper-agent`, Caliper's own agent, which runs out of Caliper's process. Caliper gives it what it
-needs to know about the target: the target's part of the spec, the schema and a sample of its data, a picture of the
+needs to know about the target: the target's part of the blueprint, the schema and a sample of its data, a picture of the
 panel and your selection. It may use only the commands that apply to that target.
 
 ## Role Differences
@@ -114,7 +114,7 @@ its agent picker. Caliper cannot tell where your agent's model runs. The setup g
 ## Privacy
 
 Both roles send your prompts, and what the agent reads through Caliper, to a model provider. This includes catalog
-entries, samples of your data, spec text and pictures of panels. When the model runs on your machine, none of this leaves
+entries, samples of your data, blueprint text and pictures of panels. When the model runs on your machine, none of this leaves
 it. For example, Ollama's FAQ says that Ollama does not see your prompts or data when you run it locally.
 
 The side chat's agent may also read files in the workspace folder or elsewhere with its own tools and send their
@@ -143,7 +143,7 @@ The widget agent hands a request to the side chat in three cases:
   explanation. The widget agent says so and offers Ask in chat.
 - No provider is set up, or the chosen model cannot call tools. Then ⌘K offers only Ask in chat.
 
-The side chat receives your request together with what the widget agent knew. This is the target's part of the spec, the
+The side chat receives your request together with what the widget agent knew. This is the target's part of the blueprint, the
 schema and a sample of its data, your selection, and a picture of the panel when your agent accepts images. It also
 receives the conversation so far, including the change that the widget agent proposed, marked as not applied. You see the
 whole message in the chat, and the agent goes on from there.

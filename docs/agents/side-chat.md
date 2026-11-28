@@ -6,14 +6,14 @@ Code and Codex through their adapters, Gemini CLI, opencode, and any other ACP a
 
 ## Side Chat Access
 
-⌘L Chat in the page bar (Ctrl+L Chat elsewhere) opens and closes the side chat on the spec page and on the live page.
+⌘L Chat in the page bar (Ctrl+L Chat elsewhere) opens and closes the side chat on the blueprint page and on the live page.
 The button has a bronze outline while the chat is open. The chat is the right column of the window. It is 28 % of the
 window width and at least 300 points wide, and the minimum grows with the text scale. The page bar, the run bar, the
 status bar, the jobs tray and the approval cards keep their places, and the page fills the space that the column leaves.
 
-The chat stays open when the page changes. For each `spec.new`, `spec.open` and `instrument.open` of the agent, the app
-shows the spec page, so you see the spec whose edits you review beside the same conversation. A library instrument's page
-is the exception, because an agent never ends it. There the spec opens in the session, the page stays, and Activity says
+The chat stays open when the page changes. For each `blueprint.new`, `blueprint.open` and `instrument.open` of the agent, the app
+shows the blueprint page, so you see the blueprint whose edits you review beside the same conversation. A library instrument's page
+is the exception, because an agent never ends it. There the blueprint opens in the session, the page stays, and Activity says
 how to get to it ([Caliper CLI](../reference/cli.md)).
 
 The app keeps the chat settings in `side-chat.json` in the app-data folder ([Folders and environment
@@ -63,7 +63,7 @@ folder and sends these items:
 - `session/new` with the workspace as `cwd` and one MCP server named `caliper`. The server is the `caliper-mcp` of this
   build with the arguments `--origin agent --api-file <this session's API file>`.
 - Before the first message, a block for the assistant (`annotations.audience: ["assistant"]`). The block asks the agent
-  to change specs through the `caliper` tools and not to ask before it calls one, because Caliper asks the person.
+  to change blueprints through the `caliper` tools and not to ask before it calls one, because Caliper asks the person.
 
 `caliper-mcp` needs Caliper API. If the app started without `--api`, the side chat starts the API on 127.0.0.1 at a free
 port and says so in the conversation, in Activity and in the status bar. It stops the API when the agent ends, unless
@@ -76,7 +76,7 @@ can undo it. Your session token is in nothing that the agent receives.
 
 ## Pane
 
-The pane is the lower part of the right column, under Selection and Properties. In the build mode of the spec page it
+The pane is the lower part of the right column, under Selection and Properties. In the build mode of the blueprint page it
 sits under Properties ([Builder pane](../builder/builder-pane.md)). The header shows CHAT, the Caliper mode for the
 agent (see [Modes](#modes)), the name of the agent, and Shared GPU when it applies (see
 [Local models](#local-models)). It also shows the version and mode of the agent and the state as a tag. A FAULTS chip
@@ -103,11 +103,11 @@ only the first 64 KiB of a message as Markdown, and a line longer than 2,000 byt
 bytes shows as plain text. The conversation keeps the text as the agent sent it.
 
 **The agent's permission requests** are cards with the file, the change, and one button for each option that the agent
-offers. For a `*.spec.toml` file the change is the compact diff of the approval cards, and Diff shows the full diff. For
+offers. For a `*.blueprint.toml` file the change is the compact diff of the approval cards, and Diff shows the full diff. For
 any other file the change is the unified diff. The "always allow" option of an agent appears only when the setting
 allows it.
 
-**Command approvals.** A command that needs your approval, such as an edit of the open spec while review is on, waits on
+**Command approvals.** A command that needs your approval, such as an edit of the open blueprint while review is on, waits on
 the approval cards at the bottom of the window. The conversation shows one row for it, APPROVAL with the command and
 "waiting". When you decide, the row folds into the group of its call. If
 the content that a card showed changes while it waits, your approval no longer holds. Then a new card replaces the old
@@ -130,10 +130,10 @@ input has the keyboard.
 
 | Mode | What the agent's commands do |
 |---|---|
-| Ask | Edits of the open spec and commands that delete or overwrite saved data or run a Python loader wait for your card. This is the default. |
-| Accept edits | Edits of the open spec apply at once. Everything else that asked still asks. |
+| Ask | Edits of the open blueprint and commands that delete or overwrite saved data or run a Python loader wait for your card. This is the default. |
+| Accept edits | Edits of the open blueprint apply at once. Everything else that asked still asks. |
 | Read only | The agent can read and propose (dry runs, edits of a preview). Every other change is refused, and the agent is told why. |
-| Allow all | Nothing waits for a card, except an overwrite of a saved instrument or the replacement of a spec with unsaved changes. Run commands, managed runs and Python loaders run without a card. You choose it from the last item of the menu or in the settings. Caliper saves it, and it stays on after a restart until you choose another mode. While it is on, a banner, ALLOW ALL with End, stays under the header, and the status bar says "allow all for side chat". End sets Ask. If Caliper cannot save the change, the banner stays with "Still saved" and the settings say why. |
+| Allow all | Nothing waits for a card, except an overwrite of a saved instrument or the replacement of a blueprint with unsaved changes. Run commands, managed runs and Python loaders run without a card. You choose it from the last item of the menu or in the settings. Caliper saves it, and it stays on after a restart until you choose another mode. While it is on, a banner, ALLOW ALL with End, stays under the header, and the status bar says "allow all for side chat". End sets Ask. If Caliper cannot save the change, the banner stays with "Still saved" and the settings say why. |
 
 A command that runs without a card because of the mode or a rule shows as an APPLIED row with what allowed it. The row
 has Undo, which takes the command back while it is the newest change. An approval card of the chat agent offers Allow
@@ -142,7 +142,7 @@ once, Allow always for this session, Always allow `<command>` and Deny. Caliper 
 The settings (⌘,) set the saved mode of the side chat and of the clients of `caliper-mcp`, Allow all included. They
 list the saved rules under Permissions, each with Revoke. The modes and the rules are in `agent-permissions.json` in the
 app-data folder, which only you can read and write. Caliper reads Allow all only from a file without errors. No command,
-endpoint, MCP tool, environment variable, command-line flag or spec sets a mode.
+endpoint, MCP tool, environment variable, command-line flag or blueprint sets a mode.
 
 An agent with its own access to your files can change this file, so it gives no protection against such an agent. A
 Python loader or a managed run is your own code, and it can also change this file. Under Allow all, such code runs
@@ -160,8 +160,8 @@ the same GPU and memory. [Share the GPU with a training run](widget-agent-setup.
 
 ## Ask in Chat Action
 
-Ask in chat in the prompt of the widget agent on the spec page opens the side chat with a draft. The draft has your
-request in the input and, above it, one chip for each block of context that goes with it. The blocks are the spec
+Ask in chat in the prompt of the widget agent on the blueprint page opens the side chat with a draft. The draft has your
+request in the input and, above it, one chip for each block of context that goes with it. The blocks are the blueprint
 fragment of the target, its sources, the render of the panel, the widget conversation, the diff of the preview marked as
 not applied, and the ids of the target. Caliper sends nothing until you send the draft, and Clear drops the context.
 Caliper sends the blocks as embedded resources if the agent accepts them and as text if not. A handoff in the app leaves

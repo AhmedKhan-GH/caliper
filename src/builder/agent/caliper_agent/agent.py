@@ -52,7 +52,7 @@ from . import __version__
 from .acp import AUTH_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, Connection, RpcError
 from .caliper_api import CaliperApi, session_api_file
 from .keyguard import KeyStatus
-from .loop import REVIEW_DESTRUCTIVE_ONLY, REVIEW_SPEC_CHANGES, SessionState, TurnRunner, build_agent
+from .loop import REVIEW_DESTRUCTIVE_ONLY, REVIEW_BLUEPRINT_CHANGES, SessionState, TurnRunner, build_agent
 from .prompt import WIDGET_SYSTEM_PROMPT
 from .provider import AgentError, Provider, Settings
 from .tools import Command, ToolSpec
@@ -205,10 +205,10 @@ class Agent:
         if s.widget is not None:
             return options  # the preview card in the app is the review
         options.append(
-            {"id": "review", "name": "Review spec changes",
-             "description": "Ask before each change to the open spec, or only before deleting or overwriting saved data.",
+            {"id": "review", "name": "Review blueprint changes",
+             "description": "Ask before each change to the open blueprint, or only before deleting or overwriting saved data.",
              "type": "select", "currentValue": s.review,
-             "options": [{"value": REVIEW_SPEC_CHANGES, "name": "Ask before each spec change"},
+             "options": [{"value": REVIEW_BLUEPRINT_CHANGES, "name": "Ask before each blueprint change"},
                          {"value": REVIEW_DESTRUCTIVE_ONLY, "name": "Ask only before deleting or overwriting"}]})
         return options
 
@@ -279,7 +279,7 @@ class Agent:
             s.settings.model = value
         elif config_id == "effort" and self._claude and value in EFFORTS:
             s.settings.effort = value
-        elif config_id == "review" and s.widget is None and value in (REVIEW_SPEC_CHANGES, REVIEW_DESTRUCTIVE_ONLY):
+        elif config_id == "review" and s.widget is None and value in (REVIEW_BLUEPRINT_CHANGES, REVIEW_DESTRUCTIVE_ONLY):
             s.review = value
         else:
             raise RpcError(INVALID_PARAMS, f"Unknown config option or value: {config_id!s:.64}.")

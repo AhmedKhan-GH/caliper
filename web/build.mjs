@@ -3,9 +3,9 @@
 //   caliper-widget.js            the anywidget module of caliper.widget()
 //   caliper-controls-widget.js   the anywidget module of the controls panel (caliper.controls())
 //   index.html                   the viewer page, with its fonts and script inlined
-//   spec.html                    the browser viewer of instruments, one file with its fonts and
-//                                script inlined, which Caliper API serves at /v0/spec (the app
-//                                embeds the checked-in copy, python/caliper/_web/spec.html)
+//   blueprint.html                    the browser viewer of instruments, one file with its fonts and
+//                                script inlined, which Caliper API serves at /v0/blueprint (the app
+//                                embeds the checked-in copy, python/caliper/_web/blueprint.html)
 // and, with --test, the test harness bundle into test-dist/.
 //
 // The fonts are WOFF 1.0 wrappers of the unmodified IBM Plex Sans Condensed
@@ -137,15 +137,15 @@ const template = fs.readFileSync(at('src/page/index.html'), 'utf8');
 const html = template.replace('/*@FONTS@*/', () => fonts).replace('/*@SCRIPT@*/', () => script);
 fs.writeFileSync(path.join(dist, 'index.html'), html);
 
-// The spec page needs no element module: everything it runs is in the page.
-const specPage = await esbuild.build({ ...common, banner: {}, entryPoints: [at('src/spec/main.ts')], write: false });
-const specScript = specPage.outputFiles[0].text.replace(/<\/(script)/gi, '<\\/$1').trim();
-const specTemplate = fs.readFileSync(at('src/spec/index.html'), 'utf8');
-fs.writeFileSync(path.join(dist, 'spec.html'),
-  specTemplate.replace('/*@FONTS@*/', () => fonts).replace('/*@SCRIPT@*/', () => specScript));
+// The blueprint page needs no element module: everything it runs is in the page.
+const blueprintPage = await esbuild.build({ ...common, banner: {}, entryPoints: [at('src/blueprint/main.ts')], write: false });
+const blueprintScript = blueprintPage.outputFiles[0].text.replace(/<\/(script)/gi, '<\\/$1').trim();
+const blueprintTemplate = fs.readFileSync(at('src/blueprint/index.html'), 'utf8');
+fs.writeFileSync(path.join(dist, 'blueprint.html'),
+  blueprintTemplate.replace('/*@FONTS@*/', () => fonts).replace('/*@SCRIPT@*/', () => blueprintScript));
 
 if (process.argv.includes('--test')) {
-  for (const name of ['text-params', 'spec-colormaps', 'replay']) {
+  for (const name of ['text-params', 'blueprint-colormaps', 'replay']) {
     const nodeTest = at(`test-dist/${name}.mjs`);
     await esbuild.build({
       bundle: true, platform: 'node', format: 'esm', logLevel: 'warning',
@@ -160,7 +160,7 @@ if (process.argv.includes('--test')) {
 }
 
 const sizes = [
-  ...['caliper-view.js', 'caliper-widget.js', 'caliper-controls-widget.js', 'index.html', 'spec.html'].map((f) => [f, path.join(dist, f)]),
+  ...['caliper-view.js', 'caliper-widget.js', 'caliper-controls-widget.js', 'index.html', 'blueprint.html'].map((f) => [f, path.join(dist, f)]),
   ['docs-embed/caliper-replay.js', path.join(docsEmbed, 'caliper-replay.js')],
 ].map(([label, full]) => {
   const buf = fs.readFileSync(full);

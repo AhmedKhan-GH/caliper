@@ -6,7 +6,7 @@
 #include <iostream>
 
 #if CALIPER_WITH_BUILDER
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"   // JobsTrayPresence
 
@@ -15,8 +15,8 @@
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <nlohmann/json.hpp>
 
@@ -37,7 +37,7 @@ namespace caliper_host {
 #if CALIPER_WITH_BUILDER
 
 namespace cb = caliper_builder;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 using nlohmann::json;
 
 namespace {
@@ -65,9 +65,9 @@ std::string file_name(const std::string& path) {
     return cut == std::string::npos ? path : path.substr(cut + 1);
 }
 
-std::string panel_title(const spec::Spec* open, const std::string& id) {
+std::string panel_title(const blueprint::Blueprint* open, const std::string& id) {
     if (open)
-        if (const spec::Panel* p = open->find_panel(id); p && p->title && !p->title->empty()) return *p->title;
+        if (const blueprint::Panel* p = open->find_panel(id); p && p->title && !p->title->empty()) return *p->title;
     return id;
 }
 
@@ -92,7 +92,7 @@ std::string approval_who(const cb::CommandInvocation& inv) {
     return "Agent";
 }
 
-std::string approval_what(const cb::CommandInvocation& inv, const spec::Spec* open) {
+std::string approval_what(const cb::CommandInvocation& inv, const blueprint::Blueprint* open) {
     const std::string& n = inv.name;
     const json& a = inv.args;
     std::string target;
@@ -107,7 +107,7 @@ std::string approval_what(const cb::CommandInvocation& inv, const spec::Spec* op
         target = panel_title(open, str_arg(a, "panel"));
     } else if (n == "layout.set") {
         target = "layout";
-    } else if (n == "spec.set_text") {
+    } else if (n == "blueprint.set_text") {
         if (open) target = open->instrument.title && !open->instrument.title->empty() ? *open->instrument.title : open->instrument.id;
     } else if (n == "instrument.save") {
         target = str_arg(a, "id");
@@ -173,7 +173,7 @@ std::string approval_run_text(const cb::CommandInvocation& inv, const std::strin
     return "";
 }
 
-std::string approval_loss(const cb::CommandInvocation& inv, const spec::Spec* open) {
+std::string approval_loss(const cb::CommandInvocation& inv, const blueprint::Blueprint* open) {
     const std::string& n = inv.name;
     const json& a = inv.args;
     std::string id = str_arg(a, "id");
@@ -184,7 +184,7 @@ std::string approval_loss(const cb::CommandInvocation& inv, const spec::Spec* op
     if (n == "loader.delete")
         return "Loader " + id + (bool_arg(a, "keep_outputs", false) ? " deleted" : " and its tables deleted");
     if (n == "loader.create") return "Python script run";   // it asks only for a Python loader with run set
-    if (n == "instrument.save") return "Instrument " + (id.empty() ? std::string("of the open spec") : id) + " overwritten";
+    if (n == "instrument.save") return "Instrument " + (id.empty() ? std::string("of the open blueprint") : id) + " overwritten";
     if (n == "history.undo") return steps_text(steps_arg(a)) + " undone";
     if (n == "history.redo") return steps_text(steps_arg(a)) + " redone";
     return {};
@@ -349,8 +349,8 @@ ApprovalCard ApprovalCards::make_card(cb::Session& s, const cb::PendingApproval&
     c.name = inv.name;
     c.origin = cb::command_origin_name(inv.origin);
     c.who = approval_who(inv);
-    const std::optional<cb::OpenSpec> open = s.open_spec();
-    const spec::Spec* before = open ? &open->spec : nullptr;
+    const std::optional<cb::OpenBlueprint> open = s.open_blueprint();
+    const blueprint::Blueprint* before = open ? &open->blueprint : nullptr;
     c.what = approval_what(inv, before);
     c.loss = approval_loss(inv, before);
     if (inv.name.rfind("run.", 0) == 0 || inv.name == "intervene.set" || inv.name == "intervene.clear") {
@@ -380,26 +380,26 @@ ApprovalCard ApprovalCards::make_card(cb::Session& s, const cb::PendingApproval&
             const std::string code = str_arg(x, "code"), message = str_arg(x, "message");
             c.warnings.push_back(message.empty() ? code : code + ": " + message);
         }
-    // The compact diff of the edit made on the open spec as it is now; the
+    // The compact diff of the edit made on the open blueprint as it is now; the
     // review's unified diff when it no longer applies.
-    if (before && cb::is_spec_edit_command(inv.name)) {
-        const cb::SpecEdit e = cb::apply_spec_edit(*before, inv.name, inv.args, s.source_resolver());
+    if (before && cb::is_blueprint_edit_command(inv.name)) {
+        const cb::BlueprintEdit e = cb::apply_blueprint_edit(*before, inv.name, inv.args, s.source_resolver());
         if (!e.error) {
             std::string target;
             if (inv.name == "panel.patch" || inv.name == "panel.remove") target = str_arg(inv.args, "id");
             if (inv.name == "panel.create") {
                 // The new panel's keys, then whatever else changed.
-                for (const spec::Panel& q : e.spec.panels)
+                for (const blueprint::Panel& q : e.blueprint.panels)
                     if (!before->find_panel(q.id)) target = q.id;
-                if (const spec::Panel* q = e.spec.find_panel(target)) c.diff = widget_item_lines(spec::to_json(*q));
-                for (WidgetDiffLine& l : widget_compact_diff(*before, e.spec, std::string()))
+                if (const blueprint::Panel* q = e.blueprint.find_panel(target)) c.diff = widget_item_lines(blueprint::to_json(*q));
+                for (WidgetDiffLine& l : widget_compact_diff(*before, e.blueprint, std::string()))
                     if (l.key != "panel " + target) c.diff.push_back(std::move(l));
             } else {
-                c.diff = widget_compact_diff(*before, e.spec, target);
+                c.diff = widget_compact_diff(*before, e.blueprint, target);
             }
-            for (const spec::Panel& q : before->panels) {
-                const spec::Panel* after = e.spec.find_panel(q.id);
-                if (!after || spec::to_json(*after) != spec::to_json(q)) c.panels.push_back(q.id);
+            for (const blueprint::Panel& q : before->panels) {
+                const blueprint::Panel* after = e.blueprint.find_panel(q.id);
+                if (!after || blueprint::to_json(*after) != blueprint::to_json(q)) c.panels.push_back(q.id);
             }
         }
     }
@@ -799,9 +799,9 @@ namespace {
 
 ImRect rr(const WidgetRect& r, ImVec2 o) { return ImRect(ImVec2(o.x + r.x, o.y + r.y), ImVec2(o.x + r.right(), o.y + r.bottom())); }
 
-float tracking(const SpecLook& L) { return std::round(L.small_size * 0.08f); }
+float tracking(const BlueprintLook& L) { return std::round(L.small_size * 0.08f); }
 
-WidgetMeasure measure_for(const SpecLook& L) {
+WidgetMeasure measure_for(const BlueprintLook& L) {
     return [&L](const std::string& t, WidgetFont font) {
         switch (font) {
             case WidgetFont::label: return card_text_extent(L.ui, L.ui_size, t).x;
@@ -823,7 +823,7 @@ std::string time_text(const std::optional<std::chrono::milliseconds>& left) {
 
 // A button in the house's look: every button on a square plate in a
 // 1 px outline, the primary in the text colour; faint while `enabled` is false.
-bool card_button(const SpecLook& L, ImDrawList* dl, const ImRect& b, const char* label, bool primary, bool enabled,
+bool card_button(const BlueprintLook& L, ImDrawList* dl, const ImRect& b, const char* label, bool primary, bool enabled,
                  bool lit = false) {
     if (b.GetWidth() < 1.0f) return false;
     ImGui::SetCursorScreenPos(b.Min);
@@ -870,9 +870,9 @@ struct ApprovalTray::Impl {
     double pointed_until = 0.0;
     int drawn_waiting = 0;   // the waiting cards of the last frame's strip at its full height (shown_waiting())
 
-    void draw_card(const SpecLook& L, ImDrawList* dl, ImVec2 o, const ApprovalCard& c, const ApprovalCardLayout& cl);
-    void draw_diff_popup(const SpecLook& L, const ImRect& card, float strip_top);
-    void draw_more_popup(const SpecLook& L);
+    void draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec2 o, const ApprovalCard& c, const ApprovalCardLayout& cl);
+    void draw_diff_popup(const BlueprintLook& L, const ImRect& card, float strip_top);
+    void draw_more_popup(const BlueprintLook& L);
 };
 
 ApprovalTray::ApprovalTray() : impl_(std::make_unique<Impl>()) {}
@@ -903,7 +903,7 @@ void ApprovalTray::close() {
     impl_->cards.clear();
 }
 
-void ApprovalTray::Impl::draw_card(const SpecLook& L, ImDrawList* dl, ImVec2 o, const ApprovalCard& c,
+void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec2 o, const ApprovalCard& c,
                                    const ApprovalCardLayout& cl) {
     const float s = L.text_scale;
     const ImRect card = rr(cl.card, o);
@@ -981,7 +981,7 @@ void ApprovalTray::Impl::draw_card(const SpecLook& L, ImDrawList* dl, ImVec2 o, 
     }
 }
 
-void ApprovalTray::Impl::draw_diff_popup(const SpecLook& L, const ImRect& card, float strip_top) {
+void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& card, float strip_top) {
     const ApprovalCard* c = cards.find(diff_open);
     ImGui::PushID(diff_open.c_str());
     if (!c || !(c->state == ApprovalState::waiting || c->state == ApprovalState::deciding)) {
@@ -1028,13 +1028,13 @@ void ApprovalTray::Impl::draw_diff_popup(const SpecLook& L, const ImRect& card, 
     ImGui::PopID();
 }
 
-void ApprovalTray::Impl::draw_more_popup(const SpecLook& L) {
+void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
     ImGui::PushStyleColor(ImGuiCol_PopupBg, L.deep);
     ImGui::PushStyleColor(ImGuiCol_Border, L.rule);
     if (ImGui::BeginPopup("##approval.more")) {
         const float s = L.text_scale;
         const float lh = std::round(24.0f * s);
-        const SpecLook& look = L;
+        const BlueprintLook& look = L;
         for (const ApprovalCard& c : cards.cards()) {
             if (c.state != ApprovalState::waiting && c.state != ApprovalState::deciding) continue;
             ImGui::PushID(c.id.c_str());
@@ -1077,7 +1077,7 @@ void ApprovalTray::draw_strip() {
         im.height.update(im.now, false, 0.0f);
         return;
     }
-    const SpecLook L = house_spec_look();
+    const BlueprintLook L = house_blueprint_look();
     const ApprovalLayoutMetrics m = ApprovalLayoutMetrics::for_text_scale(L.text_scale);
     const WidgetMeasure measure = measure_for(L);
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1158,7 +1158,7 @@ void ApprovalTray::mark_panel(const std::string& panel_id, const std::string& ti
     if (!im.started || im.closed) return;
     const ApprovalCard* c = im.cards.card_for_panel(panel_id);
     if (!c || w < 1.0f || h < 1.0f) return;
-    const SpecLook L = house_spec_look();
+    const BlueprintLook L = house_blueprint_look();
     const float s = L.text_scale;
     // A REVIEW tag in bronze after the panel's title, where a preview's tag
     // goes, with the time left, on the strip's plate over the info string,

@@ -112,28 +112,28 @@ set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}
 # converter (src/host/draw/scene_pieces.cpp, CALIPER_HAVE_SCENE_PIECES as the app's caliper_draw_host
 # defines it). Unsupported input reports a scene error.
 #
-# The converter reads each library piece from its piece.toml with the spec library's reader
-# (piece_from_toml), thus the module compiles the sources of the spec library that the reader needs,
+# The converter reads each library piece from its piece.toml with the blueprint library's reader
+# (piece_from_toml), thus the module compiles the sources of the blueprint library that the reader needs,
 # with toml++ at the native build's pin. The linker keeps only what the reader reaches.
 caliper_fetch_tomlplusplus()
-set(_spec "${CALIPER_ROOT}/src/builder/spec")
-add_library(caliper_spec_reader STATIC
-    ${_spec}/annotation.cpp
-    ${_spec}/colormaps.cpp
-    ${_spec}/common.cpp
-    ${_spec}/control.cpp
-    ${_spec}/entity.cpp
-    ${_spec}/json_form.cpp
-    ${_spec}/reference.cpp
-    ${_spec}/spec.cpp
-    ${_spec}/state.cpp
-    ${_spec}/toml_form.cpp)
-target_include_directories(caliper_spec_reader PUBLIC ${CALIPER_ROOT}/src/builder/include)
-target_link_libraries(caliper_spec_reader PUBLIC nlohmann_json::nlohmann_json PRIVATE tomlplusplus::tomlplusplus)
+set(_blueprint "${CALIPER_ROOT}/src/builder/blueprint")
+add_library(caliper_blueprint_reader STATIC
+    ${_blueprint}/annotation.cpp
+    ${_blueprint}/colormaps.cpp
+    ${_blueprint}/common.cpp
+    ${_blueprint}/control.cpp
+    ${_blueprint}/entity.cpp
+    ${_blueprint}/json_form.cpp
+    ${_blueprint}/reference.cpp
+    ${_blueprint}/blueprint.cpp
+    ${_blueprint}/state.cpp
+    ${_blueprint}/toml_form.cpp)
+target_include_directories(caliper_blueprint_reader PUBLIC ${CALIPER_ROOT}/src/builder/include)
+target_link_libraries(caliper_blueprint_reader PUBLIC nlohmann_json::nlohmann_json PRIVATE tomlplusplus::tomlplusplus)
 target_sources(caliper_view_layer PRIVATE ${CALIPER_ROOT}/src/host/draw/scene_pieces.cpp)
 set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}/src/host/live/scene_legacy.cpp ${CALIPER_ROOT}/src/host/draw/scene_pieces.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS CALIPER_HAVE_SCENE_PIECES=1)
-target_link_libraries(caliper_view_layer PUBLIC caliper_spec_reader)
+target_link_libraries(caliper_view_layer PUBLIC caliper_blueprint_reader)
 target_compile_definitions(caliper_view_layer PUBLIC IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
 # The scene core's arithmetic without contraction, as natively (the root CMakeLists.txt's caliper_scene),
 # so that both compute the same uniform bytes; WebAssembly has no fused multiply-add, so this only
@@ -144,7 +144,7 @@ set_source_files_properties(${CALIPER_ROOT}/src/host/scene/scene_tree.cpp ${CALI
 target_compile_options(caliper_view_layer PUBLIC --use-port=emdawnwebgpu)
 # The points view draws its points with the library piece points@1 (live_points.cpp with
 # CALIPER_HAVE_DRAW and CALIPER_HAVE_LIBRARY_PIECES), as the app's points view does. The pieces come
-# from their piece.toml through src/host/draw/library_pieces.cpp and the spec library's reader above,
+# from their piece.toml through src/host/draw/library_pieces.cpp and the blueprint library's reader above,
 # which the scene view's converter also reads its pieces with.
 target_sources(caliper_view_layer PRIVATE ${CALIPER_ROOT}/src/host/draw/library_pieces.cpp)
 set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_points.cpp APPEND PROPERTY COMPILE_DEFINITIONS

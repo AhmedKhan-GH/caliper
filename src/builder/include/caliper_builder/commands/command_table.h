@@ -11,7 +11,7 @@
 // never seen Caliper. Every object schema is closed (additionalProperties
 // false), lists its required properties and describes every property, so the
 // schemas serve as strict tools; the one open object is the canonical JSON of
-// a spec in the result of spec.get. The table is built once, on first use, and
+// a blueprint in the result of blueprint.get. The table is built once, on first use, and
 // is immutable afterwards. No function here throws.
 #include <caliper_builder/commands/command.h>
 
@@ -37,7 +37,7 @@ nlohmann::json command_table_to_json();
 std::string command_table_json_text();
 
 // The result paths allowed to stay open, as check_closed_command_schema()
-// names them, keyed by command: {"spec.get", "result.json"}.
+// names them, keyed by command: {"blueprint.get", "result.json"}.
 std::vector<std::pair<std::string, std::string>> command_table_open_paths();
 
 // Faults found while building the table from its text; empty when it is

@@ -299,14 +299,14 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
         return r["result"];
     };
     // The agent saves One, then starts Draft, which it never saves: the open
-    // spec has unsaved changes. Over a saved spec nothing of this asks.
-    // No spec open yet: spec.get answers so, as a result that its output schema allows.
-    const json none = call("spec_get", json::object());
+    // blueprint has unsaved changes. Over a saved blueprint nothing of this asks.
+    // No blueprint open yet: blueprint.get answers so, as a result that its output schema allows.
+    const json none = call("blueprint_get", json::object());
     CHECK(none["isError"] == false);
     CHECK(none["structuredContent"] == json({{"open", false}}));
-    CHECK(call("spec_new", {{"id", "one"}, {"title", "One"}})["isError"] == false);
+    CHECK(call("blueprint_new", {{"id", "one"}, {"title", "One"}})["isError"] == false);
     CHECK(call("instrument_save", json::object())["isError"] == false);
-    CHECK(call("spec_new", {{"id", "draft"}, {"title", "Draft"}})["isError"] == false);
+    CHECK(call("blueprint_new", {{"id", "draft"}, {"title", "Draft"}})["isError"] == false);
     // The app lists One once it has read its workspace's instruments again.
     bool listed = false;
     for (const auto end = Clock::now() + std::chrono::seconds(30); !listed && Clock::now() < end;) {
@@ -325,15 +325,15 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     CHECK(text.find("waits for the person's approval") != std::string::npos);
     MESSAGE("app_launch: " << text);
     // Its instrument.open has been sent and waits on a card; nothing has changed
-    // meanwhile: Draft is still the open spec.
+    // meanwhile: Draft is still the open blueprint.
     bool carded = false;
     for (const auto end = Clock::now() + std::chrono::seconds(30); !carded && Clock::now() < end;) {
         carded = app_out.text().find("instrument.open (mcp) waiting") != std::string::npos;
         if (!carded) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     REQUIRE_MESSAGE(carded, app_out.text());
-    CHECK(call("spec_get", json::object())["structuredContent"]["id"] == "draft");
-    CHECK(call("spec_get", json::object())["structuredContent"]["open"] == true);
+    CHECK(call("blueprint_get", json::object())["structuredContent"]["id"] == "draft");
+    CHECK(call("blueprint_get", json::object())["structuredContent"]["open"] == true);
 
     server->close_stdin();
     ExitStatus mcp_exit;

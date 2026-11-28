@@ -1,5 +1,5 @@
 // The host's PNG writers (export_service.h: export_write_png_atomic for the
-// shot tools and the spec runtime, export_encode_png for Caliper API's capture),
+// shot tools and the blueprint runtime, export_encode_png for Caliper API's capture),
 // the service registry, and the Metal window capture. The PNG and registry cases
 // run everywhere. The live Metal cases skip honestly with no device (gpu_skip.h:
 // counted, exit code = Skipped in ctest, a failure under CALIPER_REQUIRE_GPU=1).

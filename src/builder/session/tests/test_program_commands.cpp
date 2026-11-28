@@ -12,7 +12,7 @@
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/program_commands.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -35,7 +35,7 @@ TEST_CASE("programs: the session binds the program commands and has no hosts at 
         CAPTURE(name);
         const auto r = invoke(*s, name, d->examples.front());
         CHECK((r.ok || r.error.code != "command.not_bound"));
-        CHECK(is_spec_edit_command(name) == d->mutates);
+        CHECK(is_blueprint_edit_command(name) == d->mutates);
     }
 }
 
@@ -115,11 +115,11 @@ json rows_args() {
             {"limits", {{"every", 10}}}};
 }
 
-// A session with a new spec that holds the scene panel world and the series
+// A session with a new blueprint that holds the scene panel world and the series
 // panel chart.
 std::unique_ptr<Session> scene_session(const std::string& name) {
     auto s = open_session(fresh_dir(name) + "/workspace");
-    ok(*s, "spec.new", {{"id", "gpu"}});
+    ok(*s, "blueprint.new", {{"id", "gpu"}});
     ok(*s, "source.add", {{"id", "loss"}, {"catalog", "live:loss"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     ok(*s, "panel.create", {{"id", "chart"}, {"primitive", "series"}, {"bind", {{"y", "loss"}}}});
@@ -132,13 +132,13 @@ CommandResult call(Session& s, const std::string& name, json args) { return invo
 
 TEST_CASE("programs: program.create adds a checked program with a diff and an undo step") {
     auto s = scene_session("program_create");
-    const spec::Spec before = s->open_spec()->spec;
-    CHECK(before.version == 2);
+    const blueprint::Blueprint before = s->open_blueprint()->blueprint;
+    CHECK(before.version == 3);
     json dry = rows_args();
     dry["dry_run"] = true;
     const json d = ok(*s, "program.create", dry);
     CHECK(d["applied"] == false);
-    CHECK(s->open_spec()->spec == before);
+    CHECK(s->open_blueprint()->blueprint == before);
 
     const json r = ok(*s, "program.create", rows_args());
     CHECK(r["id"] == "rows");
@@ -152,14 +152,14 @@ TEST_CASE("programs: program.create adds a checked program with a diff and an un
         CHECK(r["messages"][0]["severity"] == "warning");
         CHECK(r["warnings"][0]["code"] == cp::kProgramNotChecked);
     }
-    const spec::Spec after = s->open_spec()->spec;
+    const blueprint::Blueprint after = s->open_blueprint()->blueprint;
     REQUIRE(after.programs.size() == 1);
     CHECK(after.programs[0].limits.every == std::optional<std::uint32_t>(10));
     CHECK(err(*s, "program.create", rows_args()) == cp::kProgramExists);
     ok(*s, "history.undo");
-    CHECK(s->open_spec()->spec == before);
+    CHECK(s->open_blueprint()->blueprint == before);
     ok(*s, "history.redo");
-    CHECK(s->open_spec()->spec == after);
+    CHECK(s->open_blueprint()->blueprint == after);
 }
 
 TEST_CASE("programs: the editor refuses a target, a limit and a directive with the sandbox's codes") {
@@ -181,7 +181,7 @@ TEST_CASE("programs: the editor refuses a target, a limit and a directive with t
     CHECK(r.error.code == cp::kProgramDirectiveNotAllowed);
     CHECK(r.error.where == "args.wgsl:1:1");
     CHECK(r.error.message.find("(line 1, column 1)") != std::string::npos);
-    CHECK(s->open_spec()->spec.programs.empty());
+    CHECK(s->open_blueprint()->blueprint.programs.empty());
 }
 
 TEST_CASE("programs: with the compiler the editor refuses a write to an input, an undeclared binding and a compile error") {
@@ -211,7 +211,7 @@ TEST_CASE("programs: with the compiler the editor refuses a write to an input, a
     REQUIRE_FALSE(r.ok);
     CHECK(r.error.code == cp::kProgramCompileFailed);
     CHECK(r.error.where.rfind("args.wgsl:5:", 0) == 0);
-    CHECK(s->open_spec()->spec.programs.empty());
+    CHECK(s->open_blueprint()->blueprint.programs.empty());
 }
 
 TEST_CASE("programs: program.patch merges a patch and checks again, and program.remove removes") {
@@ -222,7 +222,7 @@ TEST_CASE("programs: program.patch merges a patch and checks again, and program.
     CHECK(r["program"]["output"]["max_count"] == 128);
     CHECK(r["program"]["output"]["panel"] == "world");
     CHECK(r["messages"].empty());
-    CHECK(s->open_spec()->spec.programs[0].output.max_count == 128);
+    CHECK(s->open_blueprint()->blueprint.programs[0].output.max_count == 128);
     CHECK(err(*s, "program.patch", {{"id", "rows"}, {"patch", {{"output", {{"panel", "chart"}}}}}}) ==
           cp::kProgramBadTarget);
     CHECK(err(*s, "program.patch", {{"id", "other"}, {"patch", {{"title", "x"}}}}) == cp::kProgramNotFound);
@@ -237,10 +237,10 @@ TEST_CASE("programs: program.patch merges a patch and checks again, and program.
             {"patch", {{"wgsl", image}, {"inputs", json::array()}, {"output", {{"kind", "pixels"}, {"width", 16}, {"height", 16}}}}}});
     CHECK(r["program"]["output"] == json::parse(R"({"kind": "pixels", "width": 16, "height": 16, "format": "rgba8unorm"})"));
     CHECK(ok(*s, "program.remove", {{"id", "rows"}})["id"] == "rows");
-    CHECK(s->open_spec()->spec.programs.empty());
+    CHECK(s->open_blueprint()->blueprint.programs.empty());
     CHECK(err(*s, "program.remove", {{"id", "rows"}}) == cp::kProgramNotFound);
     ok(*s, "history.undo");
-    CHECK(s->open_spec()->spec.programs.size() == 1);
+    CHECK(s->open_blueprint()->blueprint.programs.size() == 1);
 }
 
 namespace {
@@ -250,7 +250,7 @@ struct FakeProgramHost : ProgramHost {
     std::vector<ProgramStatus> items;
     int reconciles = 0;
     std::size_t last_programs = 0;
-    void reconcile(const spec::Spec& s) override {
+    void reconcile(const blueprint::Blueprint& s) override {
         ++reconciles;
         last_programs = s.programs.size();
     }
@@ -259,7 +259,7 @@ struct FakeProgramHost : ProgramHost {
 
 }  // namespace
 
-TEST_CASE("programs: program.status lists the spec's items with what the program host reports") {
+TEST_CASE("programs: program.status lists the blueprint's items with what the program host reports") {
     auto s = scene_session("program_status");
     ok(*s, "program.create", rows_args());
     json r = ok(*s, "program.status");
@@ -289,9 +289,9 @@ TEST_CASE("programs: program.status lists the spec's items with what the program
 }
 
 TEST_CASE("programs: program.status lists the program of an operator that runs in the script, with kind operator") {
-    // program.status reads the spec it is given, so the test parses it from TOML without a session.
-    const spec::ParseResult parsed = spec::parse_toml(
-        "caliper_spec = 2\n[instrument]\nid = \"ops\"\n[[source]]\nid = \"w\"\n"
+    // program.status reads the blueprint it is given, so the test parses it from TOML without a session.
+    const blueprint::ParseResult parsed = blueprint::parse_toml(
+        "caliper_blueprint = 3\n[instrument]\nid = \"ops\"\n[[source]]\nid = \"w\"\n"
         "catalog = \"live:blocks.0.attn.proj.weight\"\ntransform = [{ op = \"surface\", max_cells = 4096 }]\n"
         "[[source]]\nid = \"recent\"\ncatalog = \"live:blocks.0.attn.proj.act\"\n"
         "transform = [{ op = \"window\", steps = 8 }, { op = \"surface\" }]\n");
@@ -302,7 +302,7 @@ TEST_CASE("programs: program.status lists the program of an operator that runs i
     inv.name = "program.status";
     inv.args = json::object();
     const CommandContext ctx{inv, *d};
-    CommandOutput out = program_command(ctx, parsed.spec, nullptr, nullptr);
+    CommandOutput out = program_command(ctx, parsed.blueprint, nullptr, nullptr);
     REQUIRE_FALSE(out.error);
     json r = out.result;
     REQUIRE(r["programs"].size() == 1);   // the operator after a window runs in the app
@@ -320,7 +320,7 @@ TEST_CASE("programs: program.status lists the program of an operator that runs i
     running.runs = 2;
     programs.items = {running};
     inv.args = {{"id", "operator.w.0"}};
-    out = program_command(ctx, parsed.spec, &programs, nullptr);
+    out = program_command(ctx, parsed.blueprint, &programs, nullptr);
     REQUIRE_FALSE(out.error);
     r = out.result;
     REQUIRE(r["programs"].size() == 1);
@@ -328,31 +328,31 @@ TEST_CASE("programs: program.status lists the program of an operator that runs i
     CHECK(r["programs"][0]["state"] == "running");
 }
 
-TEST_CASE("programs: in a foreign spec an unreviewed source waits for a review and provenance stays as it is") {
+TEST_CASE("programs: in a foreign blueprint an unreviewed source waits for a review and provenance stays as it is") {
     const std::string ws = fresh_dir("program_foreign") + "/workspace";
     auto s = open_session(ws);
-    write_text(ws + "/foreign.spec.toml", read_text(fixture_path("programs.spec.toml")));
-    ok(*s, "spec.open", {{"path", "foreign.spec.toml"}});
+    write_text(ws + "/foreign.blueprint.toml", read_text(fixture_path("programs.blueprint.toml")));
+    ok(*s, "blueprint.open", {{"path", "foreign.blueprint.toml"}});
     const json r = ok(*s, "program.status");
     REQUIRE(r["programs"].size() == 2);
     CHECK(r["programs"][0]["state"] == "waiting");   // rows: its hash is reviewed
     CHECK(r["programs"][1]["state"] == "review");    // image: no review
     // An edit keeps the provenance table, and no text can change it.
     ok(*s, "program.patch", {{"id", "image"}, {"patch", {{"title", "Gradient"}}}});
-    CHECK(s->open_spec()->spec.provenance.foreign);
-    std::string text = read_text(fixture_path("programs.spec.toml"));
+    CHECK(s->open_blueprint()->blueprint.provenance.foreign);
+    std::string text = read_text(fixture_path("programs.blueprint.toml"));
     text = text.substr(0, text.find("[provenance]"));
-    CHECK(err(*s, "spec.set_text", {{"text", text}}) == "spec.provenance_locked");
+    CHECK(err(*s, "blueprint.set_text", {{"text", text}}) == "blueprint.provenance_locked");
 }
 
-TEST_CASE("programs: a toggle bound to an intervention point enters the spec") {
-    auto s = scene_session("toggle_spec");
-    std::string text = spec::to_toml(s->open_spec()->spec);
+TEST_CASE("programs: a toggle bound to an intervention point enters the blueprint") {
+    auto s = scene_session("toggle_blueprint");
+    std::string text = blueprint::to_toml(s->open_blueprint()->blueprint);
     text += "\n[[control]]\nid = \"ablate\"\nkind = \"toggle\"\ntitle = \"Ablate head 3\"\nbind = \"intervene:blocks.0.attn#3\"\n";
-    ok(*s, "spec.set_text", {{"text", text}});
-    REQUIRE(s->open_spec()->spec.controls.size() == 1);
-    CHECK(s->open_spec()->spec.controls[0].kind == spec::ControlKind::toggle);
-    CHECK(s->open_spec()->spec.controls[0].bind == "intervene:blocks.0.attn#3");
+    ok(*s, "blueprint.set_text", {{"text", text}});
+    REQUIRE(s->open_blueprint()->blueprint.controls.size() == 1);
+    CHECK(s->open_blueprint()->blueprint.controls[0].kind == blueprint::ControlKind::toggle);
+    CHECK(s->open_blueprint()->blueprint.controls[0].bind == "intervene:blocks.0.attn#3");
 }
 
 // ---- the operator steps in the app (chain_hooks.h, operator_steps.cpp)
@@ -383,8 +383,8 @@ TEST_CASE("operator steps: surface and path give their named arrays, with the wi
     const TensorData input = floats({4, 6}, g);
     const TensorData steps = floats({4}, {200, 201, 202, 203});
 
-    spec::Transform surface;
-    surface.op = spec::TransformOp::surface;
+    blueprint::Transform surface;
+    surface.op = blueprint::TransformOp::surface;
     surface.max_cells = 6;
     GeometryArrays out;
     REQUIRE_FALSE(apply_operator(surface, input, &steps, &out));
@@ -394,8 +394,8 @@ TEST_CASE("operator steps: surface and path give their named arrays, with the wi
     CHECK(values_of(out["x"]) == std::vector<float>{200.5f, 202.5f});
     CHECK(values_of(out["y"]) == std::vector<float>{0.5f, 2.5f, 4.5f});
 
-    spec::Transform path;
-    path.op = spec::TransformOp::path;
+    blueprint::Transform path;
+    path.op = blueprint::TransformOp::path;
     path.columns = {5, 0};
     path.max_points = 2;
     REQUIRE_FALSE(apply_operator(path, input, &steps, &out));
@@ -417,27 +417,27 @@ TEST_CASE("operator steps: surface and path give their named arrays, with the wi
 }
 
 TEST_CASE("operator steps: only the first step of a live tensor source runs in the script") {
-    spec::Spec s;
-    spec::Source live;
+    blueprint::Blueprint s;
+    blueprint::Source live;
     live.id = "w";
     live.catalog = "live:blocks.0.attn.proj.weight";
-    spec::Transform op;
-    op.op = spec::TransformOp::surface;
+    blueprint::Transform op;
+    op.op = blueprint::TransformOp::surface;
     live.transforms = {op};
-    spec::Source plain;
+    blueprint::Source plain;
     plain.id = "act";
     plain.catalog = "live:blocks.0.attn.proj.act";
-    spec::Source derived;
+    blueprint::Source derived;
     derived.id = "terrain";
     derived.from = "act";
     derived.transforms = {op};
-    spec::Source windowed = derived;
+    blueprint::Source windowed = derived;
     windowed.id = "recent";
-    spec::Transform window;
-    window.op = spec::TransformOp::window;
+    blueprint::Transform window;
+    window.op = blueprint::TransformOp::window;
     window.steps = 16;
     windowed.transforms = {window, op};
-    spec::Source file = live;
+    blueprint::Source file = live;
     file.id = "f";
     file.catalog = "tensor:acts";
     s.sources = {live, plain, derived, windowed, file};

@@ -9,7 +9,7 @@
 #include "../../../../tests/gfx/example_pieces.h"
 
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace ex = caliper_test_pieces;
 
 namespace {

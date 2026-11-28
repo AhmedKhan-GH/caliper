@@ -8,7 +8,7 @@
 TEST_CASE("graph passes piece.check with the frozen shapes and budgets") {
     namespace cp = caliper_builder::programs;
     const auto piece = interp_pieces::load("attribution_graph");
-    const auto checked = caliper_builder::check_piece_json(caliper_builder::spec::to_json(piece), false, nullptr);
+    const auto checked = caliper_builder::check_piece_json(caliper_builder::blueprint::to_json(piece), false, nullptr);
     REQUIRE_MESSAGE(checked.at("ok").get<bool>(), checked.dump(2));
     REQUIRE(piece.derive);
     REQUIRE(piece.draw);
@@ -64,7 +64,7 @@ TEST_CASE("example, output, and recovery pieces compile within their budgets") {
     for (const std::string name : {"token_strip", "logit_bars", "heat_grid"}) {
         CAPTURE(name);
         const auto piece = interp_pieces::load(name);
-        const auto checked = caliper_builder::check_piece_json(caliper_builder::spec::to_json(piece), false, nullptr);
+        const auto checked = caliper_builder::check_piece_json(caliper_builder::blueprint::to_json(piece), false, nullptr);
         REQUIRE_MESSAGE(checked.at("ok").get<bool>(), checked.dump(2));
         REQUIRE(piece.derive); REQUIRE(piece.draw);
         CHECK(piece.derive->passes.size() <= 8);
@@ -81,7 +81,7 @@ TEST_CASE("example, output, and recovery pieces compile within their budgets") {
 }
 
 TEST_CASE("hover text metadata round trips and requires bounded anchor and string indices") {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     namespace cp = caliper_builder::programs;
     auto piece = interp_pieces::load("attribution_graph");
     REQUIRE(piece.draw->text->hover);
@@ -109,7 +109,7 @@ TEST_CASE("hover text metadata round trips and requires bounded anchor and strin
 }
 
 TEST_CASE("hover text parsing rejects malformed declarations and defaults the offset to zero") {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     const auto piece = interp_pieces::load("attribution_graph");
     auto value = cs::to_json(piece);
     auto& hover = value["draw"]["text"]["hover"];
@@ -129,7 +129,7 @@ TEST_CASE("hover text parsing rejects malformed declarations and defaults the of
 }
 
 TEST_CASE("selected text metadata round trips and requires bounded integer item references") {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     namespace cp = caliper_builder::programs;
     auto piece = interp_pieces::load("attribution_graph");
     piece.draw->text->selected = cs::TextSelected{32, "selected_node", 32};
@@ -170,7 +170,7 @@ TEST_CASE("selected text metadata round trips and requires bounded integer item 
 }
 
 TEST_CASE("selected text parsing rejects malformed declarations and defaults the offset to zero") {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     auto piece = interp_pieces::load("attribution_graph");
     piece.draw->text->selected = cs::TextSelected{32, "selected_node", 32};
     auto value = cs::to_json(piece);

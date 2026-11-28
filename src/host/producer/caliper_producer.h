@@ -129,7 +129,7 @@ typedef struct caliper_producer_param {
 } caliper_producer_param;
 
 /* A program after the editor's and the facade's parse of its declaration
- * (spec/program.h). The runtime runs check_declaration(), check_source(),
+ * (blueprint/program.h). The runtime runs check_declaration(), check_source(),
  * compile_and_reflect() and check_program() of sandbox.h on it again. */
 typedef struct caliper_producer_program_desc {
     const char* id;

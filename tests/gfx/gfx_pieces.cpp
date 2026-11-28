@@ -47,7 +47,7 @@ namespace {
 
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace ex = caliper_test_pieces;
 namespace gfx = caliper_gfx;
 

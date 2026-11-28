@@ -1,11 +1,11 @@
-// diff_card.cpp: the compact diff of a change to a spec and its drawing
+// diff_card.cpp: the compact diff of a change to a blueprint and its drawing
 // (diff_card.h), shared by the inline surface and the approval cards.
 #include "builder/diff_card.h"
 
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <nlohmann/json.hpp>
 
@@ -19,7 +19,7 @@
 namespace caliper_host {
 
 using nlohmann::json;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 
 // ---- the compact diff -------------------------------------------------------------------
 
@@ -105,14 +105,14 @@ void diff_objects(const json& before, const json& after, const std::string& labe
 
 }  // namespace
 
-std::vector<WidgetDiffLine> widget_compact_diff(const spec::Spec& before, const spec::Spec& after,
+std::vector<WidgetDiffLine> widget_compact_diff(const blueprint::Blueprint& before, const blueprint::Blueprint& after,
                                                 const std::string& panel, size_t max_value) {
     std::vector<WidgetDiffLine> out;
     // The target panel first, its keys relative to it.
-    const spec::Panel* pa = panel.empty() ? nullptr : before.find_panel(panel);
-    const spec::Panel* pb = panel.empty() ? nullptr : after.find_panel(panel);
+    const blueprint::Panel* pa = panel.empty() ? nullptr : before.find_panel(panel);
+    const blueprint::Panel* pb = panel.empty() ? nullptr : after.find_panel(panel);
     if (pa && pb) {
-        json ja = spec::to_json(*pa), jb = spec::to_json(*pb);
+        json ja = blueprint::to_json(*pa), jb = blueprint::to_json(*pb);
         ja.erase("id");
         jb.erase("id");
         diff_objects(ja, jb, "", true, max_value, &out);
@@ -122,8 +122,8 @@ std::vector<WidgetDiffLine> widget_compact_diff(const spec::Spec& before, const 
     // The other panels and the sources: added, removed, or their changed keys.
     auto items = [&](const char* what, auto list_a, auto list_b) {
         std::map<std::string, json> a, b;
-        for (const auto* x : list_a) a[x->id] = spec::to_json(*x);
-        for (const auto* x : list_b) b[x->id] = spec::to_json(*x);
+        for (const auto* x : list_a) a[x->id] = blueprint::to_json(*x);
+        for (const auto* x : list_b) b[x->id] = blueprint::to_json(*x);
         for (const auto& kv : b)
             if (!a.count(kv.first)) out.push_back({WidgetDiffLine::Kind::added, std::string(what) + " " + kv.first, "", kv.first});
         for (const auto& kv : a) {
@@ -138,7 +138,7 @@ std::vector<WidgetDiffLine> widget_compact_diff(const spec::Spec& before, const 
             }
         }
     };
-    std::vector<const spec::Panel*> panels_a, panels_b;
+    std::vector<const blueprint::Panel*> panels_a, panels_b;
     for (const auto& p : before.panels)
         if (p.id != panel) panels_a.push_back(&p);
     for (const auto& p : after.panels)
@@ -146,12 +146,12 @@ std::vector<WidgetDiffLine> widget_compact_diff(const spec::Spec& before, const 
     if (!pa)
         for (auto it = panels_a.begin(); it != panels_a.end();) it = (*it)->id == panel ? panels_a.erase(it) : it + 1;
     items("panel", panels_a, panels_b);
-    std::vector<const spec::Source*> sources_a, sources_b;
+    std::vector<const blueprint::Source*> sources_a, sources_b;
     for (const auto& s : before.sources) sources_a.push_back(&s);
     for (const auto& s : after.sources) sources_b.push_back(&s);
     items("source", sources_a, sources_b);
-    const json la = before.layout ? spec::to_json(*before.layout) : json();
-    const json lb = after.layout ? spec::to_json(*after.layout) : json();
+    const json la = before.layout ? blueprint::to_json(*before.layout) : json();
+    const json lb = after.layout ? blueprint::to_json(*after.layout) : json();
     if (la != lb) out.push_back({WidgetDiffLine::Kind::changed, "layout", "", ""});
     return out;
 }
@@ -205,7 +205,7 @@ void card_draw_text(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 c, co
 
 // ---- drawing ----------------------------------------------------------------------------
 
-void draw_compact_diff(ImDrawList* dl, const SpecLook& L, const ImRect& d, const std::vector<WidgetDiffLine>& lines,
+void draw_compact_diff(ImDrawList* dl, const BlueprintLook& L, const ImRect& d, const std::vector<WidgetDiffLine>& lines,
                        int shown, bool folded) {
     const float s = L.text_scale;
     const int rows = shown + (folded ? 1 : 0);
@@ -267,7 +267,7 @@ void draw_compact_diff(ImDrawList* dl, const SpecLook& L, const ImRect& d, const
     }
 }
 
-void draw_unified_diff(const SpecLook& L, const std::string& diff, float lh) {
+void draw_unified_diff(const BlueprintLook& L, const std::string& diff, float lh) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float mono_h = card_text_extent(L.mono, L.mono_size, "Ag").y;
     const float x = ImGui::GetCursorScreenPos().x;

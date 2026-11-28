@@ -11,7 +11,7 @@
 #include "parity_fixture.h"
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <cmath>
 #include <cstdint>
@@ -47,9 +47,9 @@ inline std::vector<SurfaceCell> surface_cells(int rows = 48, int cols = 64) {
 // The piece surface@1 as its piece.toml declares it, built here because the parity binaries do not
 // link the TOML reader, with the files and hash of the built-in library. The test
 // caliper_surface_match checks that it equals the library's piece.
-inline caliper_builder::spec::Piece surface_piece() {
+inline caliper_builder::blueprint::Piece surface_piece() {
     namespace cp = caliper_builder::programs;
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     cs::Piece p;
     p.name = "surface";
     p.version = 1;
@@ -148,7 +148,7 @@ inline caliper_builder::spec::Piece surface_piece() {
 
 inline void add_surface_program(Fixture* fx) {
     if (!fx->error.empty()) return;
-    const caliper_builder::spec::Piece piece = surface_piece();
+    const caliper_builder::blueprint::Piece piece = surface_piece();
     if (piece.files.count("draw.wgsl") == 0) {
         fx->error = "the library has no piece surface@1";
         return;

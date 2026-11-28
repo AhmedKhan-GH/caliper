@@ -103,7 +103,7 @@ DOCUMENTED_DOTTED_FIELDS = frozenset(
         "instrument.summary",
         "instrument.tag",
         "instrument.kind",
-        "instrument.spec",
+        "instrument.blueprint",
         "instrument.title",
         "instrument.description",
         "instrument.layout_locked",
@@ -474,7 +474,7 @@ def check(root: pathlib.Path) -> list[str]:
                         )
                     continue
 
-                # 4. Python `caliper.*` symbols (excluding C service IDs and spec/TOML keys).
+                # 4. Python `caliper.*` symbols (excluding C service IDs and blueprint/TOML keys).
                 m_py = py_re.match(code)
                 if m_py:
                     sym = m_py.group(1)

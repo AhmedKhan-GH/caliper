@@ -154,7 +154,7 @@ class ProgramsPort:
 
     def on_attach(self, link) -> None:
         """``link`` was attached: it learns which programs run, so that the app can remove the
-        ones its spec no longer holds."""
+        ones its blueprint no longer holds."""
         if _wire.CAP_PROGRAMS in link.caps and enabled():
             self._jobs.put((link, None))
             self._start()

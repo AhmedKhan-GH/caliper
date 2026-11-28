@@ -85,7 +85,7 @@ def test_without_a_caliper_server_the_session_keeps_the_command_lines_file(tmp_p
 def test_each_session_keeps_its_own_file(tmp_path, two_apps):
     default, session = two_apps
     steps = [message(tool_use("a", "catalog_list", {}), stop="tool_use"), message(text("First.")),
-             message(tool_use("b", "spec_get", {}), stop="tool_use"), message(text("Second."))]
+             message(tool_use("b", "blueprint_get", {}), stop="tool_use"), message(text("Second."))]
     script, _ = write_script(tmp_path, steps)
     agent = AgentProcess(script=script, api_file=default.api_file)
     try:
@@ -93,9 +93,9 @@ def test_each_session_keeps_its_own_file(tmp_path, two_apps):
         second = agent.request("session/new", {"cwd": "/tmp/caliper-test-workspace", "mcpServers": []})[0]
         second = second["result"]["sessionId"]
         agent.prompt(first, "List")
-        agent.prompt(second, "Spec")
+        agent.prompt(second, "Blueprint")
         assert [c["path"] for c in session.calls] == ["/v0/commands/catalog.list"]
-        assert [c["path"] for c in default.calls] == ["/v0/commands/spec.get"]
+        assert [c["path"] for c in default.calls] == ["/v0/commands/blueprint.get"]
         # A closed session's client goes with it; the other session still works.
         assert "result" in agent.request("session/close", {"sessionId": first})[0]
     finally:

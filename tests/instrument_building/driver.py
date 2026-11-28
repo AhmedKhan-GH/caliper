@@ -42,7 +42,7 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 
 # The edit commands that the test sends, counted. Each one needs one decision at its card. The test seam of
 # the app reads one line "approve <command> <origin>" for each card. edit() refuses a send over the count.
-EDITS = {"spec.new": 1, "state.create": 3, "source.add": 9, "control.create": 9, "panel.create": 5,
+EDITS = {"blueprint.new": 1, "state.create": 3, "source.add": 9, "control.create": 9, "panel.create": 5,
          "annotation.set": 4, "layout.set": 1, "entity.set": 1, "entity.remove": 1, "source.remove": 1}
 # Commands of the effect "run". A line that finds no card waits for one and does no harm.
 RUNS = {"run.start": 1, "run.stop": 1, "run.set_param": 1, "intervene.set": 1, "intervene.clear": 1}
@@ -238,7 +238,7 @@ class Test:
         if not allow_error and body.get("applied") is False:
             raise Fail(f"step {self.cur}: {tool} did not apply: {json.dumps(body)[:1200]}")
         # A source with no panel yet is a warning while the instrument is being built.
-        warned = [w for w in body.get("warnings") or [] if w.get("code") != "spec.unused_source"]
+        warned = [w for w in body.get("warnings") or [] if w.get("code") != "blueprint.unused_source"]
         if not allow_error and warned:
             print(f"  warnings of {tool}: {json.dumps(warned)[:600]}")
         return body
@@ -359,8 +359,8 @@ class Test:
         self.res["sha256_files"] = len(self.hashes)
 
     def step_b_run(self):
-        """spec_new, run_start of train.py, the attach, a growing step and the catalog."""
-        self.edit("spec_new", {"id": "instrument_building_check", "title": "Instrument Building Check"})
+        """blueprint_new, run_start of train.py, the attach, a growing step and the catalog."""
+        self.edit("blueprint_new", {"id": "instrument_building_check", "title": "Instrument Building Check"})
         r = self.answer("run_start", {
             "script": "train.py",
             "args": ["--watch-activations", "--probe-size", "64", "--test-batch-size", "64",
@@ -824,15 +824,15 @@ class Test:
         self.answer("cursor_set", {"live": True})
 
     def step_m_annotations(self):
-        """The threshold line, the current-item marker, the band and the layout shares exist in the spec, and the
+        """The threshold line, the current-item marker, the band and the layout shares exist in the blueprint, and the
         slider level moves the threshold in the render of its series panel."""
-        spec = self.answer("spec_get", {}).get("json", {})
-        (self.work / "spec.json").write_text(json.dumps(spec, indent=1))
-        notes = {(p.get("id"), a.get("id")): a for p in spec.get("panel", []) for a in p.get("annotation", [])}
+        blueprint = self.answer("blueprint_get", {}).get("json", {})
+        (self.work / "blueprint.json").write_text(json.dumps(blueprint, indent=1))
+        notes = {(p.get("id"), a.get("id")): a for p in blueprint.get("panel", []) for a in p.get("annotation", [])}
         for key, kind in ((("trace", "level"), "threshold"), (("trace", "current"), "marker"),
                           (("loss", "window"), "band"), (("world", "picked"), "marker")):
             if notes.get(key, {}).get("kind") != kind:
-                raise Fail(f"step {self.cur}: the spec has no {kind} {key}: {json.dumps(sorted(notes))[:400]}")
+                raise Fail(f"step {self.cur}: the blueprint has no {kind} {key}: {json.dumps(sorted(notes))[:400]}")
         splits, mins = [], []
 
         def walk(node, name):
@@ -843,10 +843,10 @@ class Test:
                     walk(child, f"{name}.{i}")
             elif isinstance(node, dict) and node.get("min"):
                 mins.append((node.get("panel"), node["min"]))
-        walk(spec.get("layout") or {}, "root")
+        walk(blueprint.get("layout") or {}, "root")
         if len(splits) < 3 or ("world", [48, 20]) not in [(p, list(m)) for p, m in mins]:
             raise Fail(f"step {self.cur}: the layout holds splits with shares {splits} and minimums {mins}: "
-                       f"{json.dumps(spec.get('layout'))[:500]}")
+                       f"{json.dumps(blueprint.get('layout'))[:500]}")
         self.res["annotations"] = sorted(f"{p}/{i}:{a['kind']}" for (p, i), a in notes.items())
         self.res["layout_shares"] = dict(splits)
         self.res["layout_minimums"] = dict(mins)
@@ -965,13 +965,13 @@ class Test:
         self.res["sent_edits"] = dict(self.sent)
 
     def step_q_script_lines(self):
-        """The canonical MNIST script calls caliper.watch and contains no instrument/spec builder code."""
+        """The canonical MNIST script calls caliper.watch and contains no instrument/blueprint builder code."""
         text = (ROOT / "examples" / "mnist" / "train.py").read_text()
         lines = [l.strip() for l in text.splitlines() if re.search("caliper", l, re.I)]
         self.res["caliper_lines"] = lines
         if not any("caliper.watch(" in l for l in lines):
             raise Fail(f"step {self.cur}: examples/mnist/train.py does not call caliper.watch")
-        forbidden = [tok for tok in ("panel_create", "control_create", "spec_new", "layout_set", "caliper.scene")
+        forbidden = [tok for tok in ("panel_create", "control_create", "blueprint_new", "layout_set", "caliper.scene")
                      if tok in text]
         if forbidden:
             raise Fail(f"step {self.cur}: examples/mnist/train.py contains instrument code: {forbidden}")
@@ -1051,12 +1051,12 @@ def run(a):
     try:
         alog = open(work / "app.log", "w")
         # A person's input on the toggle and the lr slider, through the app's own input queue, each
-        # when the test writes its file (src/host/builder/spec_ui_driver.h).
+        # when the test writes its file (src/host/builder/blueprint_ui_driver.h).
         ui = (f"patience 900; wait-file {work}/lr_drag; drag panel:lr 0.62 0.5 to panel:lr 0.25 0.5; "
               f"wait-file {work}/toggle_on; click panel:ablate; wait-file {work}/toggle_off; click panel:ablate; "
               f"wait-file {work}/script_done")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
-                               env=dict(env, CALIPER_TEST_APPROVALS=str(decisions), CALIPER_TEST_SPEC_UI=ui),
+                               env=dict(env, CALIPER_TEST_APPROVALS=str(decisions), CALIPER_TEST_BLUEPRINT_UI=ui),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs["app"] = app
         lines = []

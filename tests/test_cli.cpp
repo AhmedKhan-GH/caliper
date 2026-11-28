@@ -7,7 +7,7 @@
 #include "host_cli.h"
 #include "net/wire.h"
 #include "net/ws.h"
-#include "spec_instrument_fixture.h"
+#include "blueprint_instrument_fixture.h"
 #include "test_proc.h"
 #include "test_temp.h"
 #include <chrono>
@@ -325,18 +325,18 @@ TEST_CASE("cli: list shows every copy in search order, with reasons") {
     CHECK(r.out == expected);
 }
 
-TEST_CASE("cli: list shows the spec-based instruments of the workspace, after the development folders") {
+TEST_CASE("cli: list shows the blueprint-based instruments of the workspace, after the development folders") {
     TempDir t("list-workspace");
     CliContext ctx = context(t);
     const fs::path ws = t.path / "ws";
-    caliper_test::write_spec_instrument(ws / "instruments" / "board", "board", "local.board", "0.1.0");
+    caliper_test::write_blueprint_instrument(ws / "instruments" / "board", "board", "local.board", "0.1.0");
     // Without the workspace the instrument is not listed.
     CHECK(run({"list"}, ctx).out == "no instruments found\n");
     ctx.workspace_dir = ws.string();
     const Run r = run({"list"}, ctx);
     CHECK(r.code == 0);
     INFO(r.out);
-    CHECK(r.out.find("local.board  0.1.0  spec  " + (ws / "instruments" / "board").string()) != std::string::npos);
+    CHECK(r.out.find("local.board  0.1.0  blueprint  " + (ws / "instruments" / "board").string()) != std::string::npos);
 }
 
 TEST_CASE("cli: --api and --api-port start the app, dev and shot with Caliper API") {
@@ -415,7 +415,7 @@ TEST_CASE("cli: --workspace names the builder's workspace for the app, dev and s
         args.push_back("/w");
         CHECK(parse(args).error == "--workspace applies only to starting the app, dev, shot and list");
     }
-    // list takes it, for the workspace's spec-based instruments.
+    // list takes it, for the workspace's blueprint-based instruments.
     const auto listed = parse({"list", "--workspace", "/w"});
     CHECK(listed.error.empty());
     CHECK(listed.workspace == "/w");
@@ -667,21 +667,21 @@ TEST_CASE("cli: check passes a good folder and fails a bad one") {
     CHECK(empty.err == "caliper: no instruments in " + t.str("empty") + "\n");
 }
 
-TEST_CASE("cli: list shows spec-based instruments with their kind, as JSON too") {
-    TempDir t("list-spec");
+TEST_CASE("cli: list shows blueprint-based instruments with their kind, as JSON too") {
+    TempDir t("list-blueprint");
     const CliContext ctx = context(t);
-    caliper_test::write_spec_instrument(t.path / "user" / "demo", "demo", "local.demo", "0.1.0");
+    caliper_test::write_blueprint_instrument(t.path / "user" / "demo", "demo", "local.demo", "0.1.0");
     fake_instrument(t.path / "user", "x", "x.app", "1.0.0");
     const std::string folder = (t.path / "user" / "demo").string();
     const Run r = run({"list"}, ctx);
     CHECK(r.code == 0);
-    if (spec_runtime_available()) {
-        CHECK(r.out == "READY  local.demo  0.1.0  spec     " + folder + "\n"
-                       "READY  x.app       1.0.0  library  " + t.str("user") + "\n");
+    if (blueprint_runtime_available()) {
+        CHECK(r.out == "READY  local.demo  0.1.0  blueprint  " + folder + "\n"
+                       "READY  x.app       1.0.0  library    " + t.str("user") + "\n");
     } else {
-        CHECK(r.out == "REFUSED  local.demo  0.1.0  spec     " + folder + "\n"
-                       "         " + no_spec_runtime_reason() + "\n"
-                       "READY    x.app       1.0.0  library  " + t.str("user") + "\n");
+        CHECK(r.out == "REFUSED  local.demo  0.1.0  blueprint  " + folder + "\n"
+                       "         " + no_blueprint_runtime_reason() + "\n"
+                       "READY    x.app       1.0.0  library    " + t.str("user") + "\n");
     }
 
     InstrumentLoader L(ctx.caps, ctx.data_root);
@@ -693,53 +693,53 @@ TEST_CASE("cli: list shows spec-based instruments with their kind, as JSON too")
     const caliper_net::Json* list = j.find("instruments");
     REQUIRE(list);
     REQUIRE(list->size() == 2);
-    CHECK(list->at(0).find("kind")->as_string() == "spec");
+    CHECK(list->at(0).find("kind")->as_string() == "blueprint");
     CHECK(list->at(0).find("id")->as_string() == "local.demo");
     CHECK(list->at(0).find("folder")->as_string() == folder);
     CHECK(list->at(1).find("kind")->as_string() == "library");
 }
 
-TEST_CASE("cli: check validates a kind = \"spec\" instrument fully and prints its diagnostics") {
-    if (!spec_runtime_available()) return;   // listed as refused, as list shows
-    TempDir t("check-spec");
+TEST_CASE("cli: check validates a kind = \"blueprint\" instrument fully and prints its diagnostics") {
+    if (!blueprint_runtime_available()) return;   // listed as refused, as list shows
+    TempDir t("check-blueprint");
     const CliContext ctx = context(t);
 
-    // A valid spec with a warning passes, and the warning is printed with
+    // A valid blueprint with a warning passes, and the warning is printed with
     // its line and column.
-    caliper_test::write_spec_instrument(t.path / "ws" / "instruments" / "warned", "warned",
-                                        "local.warned", "0.1.0", caliper_test::kWarningSpec);
+    caliper_test::write_blueprint_instrument(t.path / "ws" / "instruments" / "warned", "warned",
+                                        "local.warned", "0.1.0", caliper_test::kWarningBlueprint);
     const std::string warned = (t.path / "ws" / "instruments" / "warned").string();
     const Run ok = run({"check", warned.c_str()}, ctx);
     CHECK(ok.code == 0);
-    const std::string head = "READY  local.warned  0.1.0  spec  " + warned + "\n";
+    const std::string head = "READY  local.warned  0.1.0  blueprint  " + warned + "\n";
     CHECK(ok.out.rfind(head, 0) == 0);
-    CHECK(ok.out.find("       warned.spec.toml:6:") == head.size());
-    CHECK(ok.out.find(": warning spec.unused_source: ") != std::string::npos);
+    CHECK(ok.out.find("       warned.blueprint.toml:6:") == head.size());
+    CHECK(ok.out.find(": warning blueprint.unused_source: ") != std::string::npos);
     CHECK(ok.out.find("1 of 1 instruments pass the checks\n") != std::string::npos);
 
-    // A spec that fails validation fails the check, with every error under it.
-    caliper_test::write_spec_instrument(t.path / "ws" / "instruments" / "broken", "broken",
-                                        "local.broken", "0.1.0", caliper_test::kInvalidSpec);
+    // A blueprint that fails validation fails the check, with every error under it.
+    caliper_test::write_blueprint_instrument(t.path / "ws" / "instruments" / "broken", "broken",
+                                        "local.broken", "0.1.0", caliper_test::kInvalidBlueprint);
     const std::string broken = (t.path / "ws" / "instruments" / "broken").string();
     const Run bad = run({"check", broken.c_str()}, ctx);
     CHECK(bad.code == 1);
-    CHECK(bad.out.rfind("FAILED  local.broken  0.1.0  spec  " + broken + "\n"
-                        "        broken.spec.toml:9:", 0) == 0);
-    CHECK(bad.out.find(": error spec.unknown_source: ") != std::string::npos);
+    CHECK(bad.out.rfind("FAILED  local.broken  0.1.0  blueprint  " + broken + "\n"
+                        "        broken.blueprint.toml:9:", 0) == 0);
+    CHECK(bad.out.find(": error blueprint.unknown_source: ") != std::string::npos);
     CHECK(bad.out.find("0 of 1 instruments pass the checks\n") != std::string::npos);
 
     // The workspace's instruments/ folder holds its instruments one folder down.
     const std::string instruments = (t.path / "ws" / "instruments").string();
     const Run both = run({"check", instruments.c_str()}, ctx);
     CHECK(both.code == 1);
-    CHECK(both.out.find("FAILED  local.broken  0.1.0  spec  " + broken) != std::string::npos);
-    CHECK(both.out.find("READY   local.warned  0.1.0  spec  " + warned) != std::string::npos);
+    CHECK(both.out.find("FAILED  local.broken  0.1.0  blueprint  " + broken) != std::string::npos);
+    CHECK(both.out.find("READY   local.warned  0.1.0  blueprint  " + warned) != std::string::npos);
     CHECK(both.out.find("1 of 2 instruments pass the checks\n") != std::string::npos);
 
-    // install takes no kind = "spec" instrument.
+    // install takes no kind = "blueprint" instrument.
     const Run in = run({"install", warned.c_str()}, ctx);
     CHECK(in.code == 1);
-    CHECK(in.err == "caliper: nothing installed; local.warned is written as a spec, which install "
+    CHECK(in.err == "caliper: nothing installed; local.warned is written as a blueprint, which install "
                     "does not take\n");
     CHECK_FALSE(fs::exists(t.path / "user"));
 }

@@ -16,7 +16,7 @@
 // Unfinished or hostile text falls back to plain text: an unclosed fence
 // leaves its lines as paragraphs, an opening mark or backtick with no closing
 // one is taken out (so text still streaming in, "**Spe", shows "Spe"), and
-// every mark of a run that formed a pair goes ("**Spec*" shows "Spec").
+// every mark of a run that formed a pair goes ("**Blueprint*" shows "Blueprint").
 //
 // What it costs. Parsing and layout are linear in the text: one pass over
 // the lines, with whether a closing fence exists further on read from a table

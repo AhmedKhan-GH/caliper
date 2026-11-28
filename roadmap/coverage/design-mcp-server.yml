@@ -12,7 +12,7 @@ entries:
   ids:
   - AGT-02
 - heading: What is built and what is planned
-  item: The example client outside_agent.py lists the tools, reads the catalog and the open spec and adds
+  item: The example client outside_agent.py lists the tools, reads the catalog and the open blueprint and adds
     a panel that waits on an approval card.
   ids:
   - AGT-02
@@ -121,13 +121,13 @@ entries:
   ids:
   - AGT-02
 - heading: Approval
-  item: A destructive command or a reviewed spec edit waits in the app for up to 120 seconds; there is
+  item: A destructive command or a reviewed blueprint edit waits in the app for up to 120 seconds; there is
     no tool that approves; modes Ask, Accept edits and Read only apply to the mcp origin.
   ids:
   - AGT-02
   - AGT-06
 - heading: Resources
-  item: 'Read-only resources under caliper://: docs pages, SDK headers, the spec JSON Schema and the command
+  item: 'Read-only resources under caliper://: docs pages, SDK headers, the blueprint JSON Schema and the command
     table, with templates, caching hints and confined folders.'
   ids:
   - AGT-13

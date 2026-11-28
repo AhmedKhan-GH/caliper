@@ -50,12 +50,12 @@
 //      update(): it polls the agent and is cheap when nothing came.
 //   3. While the page bar's Chat toggle is on, lay out the work area that the
 //      host's strips leave with layout_chat_column() (upper_open while
-//      Selection or Properties has something to show), draw the spec runtime
+//      Selection or Properties has something to show), draw the blueprint runtime
 //      in its canvas rectangle and call draw() with its chat rectangle,
 //      inside the page's window.
 //   4. Give the inline surface's Hooks::ask_in_chat a function that turns the
 //      Chat toggle on and calls open_handoff(chat_handoff_draft(request,
-//      build_context_bundle(session, request.target.to_builder()), &spec)),
+//      build_context_bundle(session, request.target.to_builder()), &blueprint)),
 //      which puts a draft in the input for the person to send; nothing is
 //      sent by itself.
 // The chat reads Enter only while its input has the keyboard; ⌘K and Escape
@@ -102,7 +102,7 @@
 #include <caliper_builder/commands/approval.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/session/context_bundle.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -118,7 +118,7 @@ struct ImRect;
 
 namespace caliper_host {
 
-struct SpecLook;
+struct BlueprintLook;
 
 // ---- the agents ---------------------------------------------------------------------------
 
@@ -216,11 +216,11 @@ std::string find_caliper_mcp(const std::string& exe_dir);
 std::string caliper_command_of(const caliper_builder::acp::ToolCallInfo& call,
                                const std::string& server = kChatMcpServerName);
 
-// The compact diff of an edit of a spec file, as the inline surface and the
+// The compact diff of an edit of a blueprint file, as the inline surface and the
 // approval cards show a change (diff_card.h): a new panel's or source's keys
 // first (widget_item_lines(), primitive and title leading), then every other
 // changed key. Empty
-// when the file is not a *.spec.toml or a text does not parse as a spec.
+// when the file is not a *.blueprint.toml or a text does not parse as a blueprint.
 std::vector<WidgetDiffLine> chat_compact_diff(const std::string& path, const std::string& before,
                                               const std::string& after);
 
@@ -239,10 +239,10 @@ struct ChatDraft {
 // Handoff to the side chat): the context bundle's blocks as the inline
 // surface had them, the widget conversation so far, the open preview's diff
 // marked as not applied, and the target's ids (the panel, its sources and
-// their catalog ids, read from `open_spec` when given), each block with
+// their catalog ids, read from `open_blueprint` when given), each block with
 // annotations.audience ["assistant"]; the request is the draft's text.
 ChatDraft chat_handoff_draft(const WidgetChatRequest& request, const caliper_builder::ContextBundle& bundle,
-                             const caliper_builder::spec::Spec* open_spec = nullptr);
+                             const caliper_builder::blueprint::Blueprint* open_blueprint = nullptr);
 
 // The blocks of one prompt: the draft's blocks shaped for the agent (a
 // resource block becomes a text block unless the agent declared
@@ -254,7 +254,7 @@ nlohmann::json chat_prompt_blocks(const std::string& text, const ChatDraft* draf
                                   std::vector<std::string>* dropped = nullptr);
 
 // The opening context of a session, sent once before its first message as a
-// block for the assistant: change specs through the Caliper tools, and do not
+// block for the assistant: change blueprints through the Caliper tools, and do not
 // ask before a Caliper command, since Caliper reviews them itself.
 nlohmann::json chat_opening_block();
 
@@ -301,7 +301,7 @@ struct ChatItem {
                            // denied, timed out, failed) or "decided"; "" while it waits; applied: "undone" or ""
     std::string diff;      // permission, tool: the unified diff of its diff content
     std::string diff_path; // the diff's file
-    // permission: the compact diff of a spec file's edit (chat_compact_diff()),
+    // permission: the compact diff of a blueprint file's edit (chat_compact_diff()),
     // empty for any other file, whose card shows the unified diff.
     std::vector<WidgetDiffLine> compact;
     std::string approval;  // approval: its id
@@ -471,7 +471,7 @@ public:
 
     // ---- the ImGui side (frame thread)
     // Draws the pane into `pane` of the current window.
-    void draw(const ImRect& pane, const SpecLook& look);
+    void draw(const ImRect& pane, const BlueprintLook& look);
     // Opens the agent picker on the next draw (the captures show it).
     void open_picker() { picker_open_ = true; }
     void focus_input() { focus_input_ = true; }

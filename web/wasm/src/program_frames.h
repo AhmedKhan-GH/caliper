@@ -41,7 +41,7 @@ inline std::string program_declaration(const caliper_net::wire::Program& m) {
 // piece.hash_mismatch when the files that the sections bring do not have the
 // pin's hash. A message without the section draw is no draw half
 // (piece.bad_manifest).
-inline caliper_draw::Verdict decode_program(const caliper_net::wire::Program& m, caliper_builder::spec::Piece* piece,
+inline caliper_draw::Verdict decode_program(const caliper_net::wire::Program& m, caliper_builder::blueprint::Piece* piece,
                                             caliper_draw::Instance* instance,
                                             const caliper_draw::DrawChecks& checks = caliper_draw::DrawChecks::pieces()) {
     if (!m.draw || m.draw->empty()) {
@@ -57,8 +57,8 @@ inline caliper_draw::Verdict decode_program(const caliper_net::wire::Program& m,
 // The bytes of the struct Params in the manifest's order, from the values by
 // name (a number, or a boolean as 0 or 1), each clamped to its range, and the
 // default for a value that is absent, as the app's draw host packs them.
-inline std::vector<std::uint8_t> pack_params(const caliper_builder::spec::Piece& piece, const caliper_net::Json& values) {
-    namespace cs = caliper_builder::spec;
+inline std::vector<std::uint8_t> pack_params(const caliper_builder::blueprint::Piece& piece, const caliper_net::Json& values) {
+    namespace cs = caliper_builder::blueprint;
     std::vector<std::uint8_t> out(piece.params.size() * 4, 0);
     for (std::size_t i = 0; i < piece.params.size(); ++i) {
         const cs::PieceParam& p = piece.params[i];
@@ -97,9 +97,9 @@ struct PublishedSize {
 // Thus a producer cannot make a page keep more than the published resources
 // of the programs it declared, at their declared sizes.
 inline std::map<std::string, PublishedSize> published_sizes(
-    const caliper_builder::spec::Piece& piece,
+    const caliper_builder::blueprint::Piece& piece,
     const caliper_draw::DrawChecks& checks = caliper_draw::DrawChecks::pieces()) {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     std::map<std::string, PublishedSize> out;
     if (!checks.manifest || !checks.layout || !checks.manifest(piece).ok()) return out;
     for (const cs::Resource& r : piece.resources) {

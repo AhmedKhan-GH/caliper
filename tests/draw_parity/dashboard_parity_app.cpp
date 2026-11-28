@@ -1,14 +1,14 @@
 // caliper_dashboard_parity_app: the app's side of the pixel comparison of a whole dashboard
-// between the app and the browser's spec page (web/test/draw_parity_dashboard.spec.ts).
+// between the app and the browser's blueprint page (web/test/draw_parity_dashboard.spec.ts).
 //
 //   caliper_dashboard_parity_app <fixture> <pieces> <out> [--size WxH]
 //
 // The fixture is a recording of a short seeded MNIST run (examples/mnist/train.py --seed 1) in
-// tests/draw_parity/dashboard/: the saved spec (spec.toml, spec.json) and the panel.data
+// tests/draw_parity/dashboard/: the saved blueprint (blueprint.toml, blueprint.json) and the panel.data
 // answer of every leaf of its layout (panels/<id>.json), as the app gave them to a viewer:
 // the series as their lines, the scene panels' instances of pieces with the newest version of
 // each published resource, and the control's state. <pieces> holds the workspace pieces that
-// the spec pins (tests/draw_parity/pieces). The tool draws the spec with the app's spec runtime into an
+// the blueprint pins (tests/draw_parity/pieces). The tool draws the blueprint with the app's blueprint runtime into an
 // offscreen canvas on Metal, from that data only: the series through a panel source that gives
 // the recorded lines as the window sources' tensors, the programs through the app's draw host
 // with the recorded resources in a step history. No script runs and nothing trains.
@@ -19,9 +19,9 @@
 // program's state, and each scene panel's rectangle and the labels it drew with their boxes). The browser draws the same answers, served as panel.data, at the same size.
 // Without a Metal device it writes <out>/skipped.txt and exits 77, which ctest counts as
 // skipped. Exit 1 on anything else that fails.
-#include "spec_runtime/spec_layout.h"
-#include "spec_runtime/spec_offscreen.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_layout.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include <caliper_builder/session/program_host.h>
 
 #include "export_service.h"
@@ -31,7 +31,7 @@
 
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <nlohmann/json.hpp>
 
@@ -47,7 +47,7 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 using caliper_builder::PanelData;
 using caliper_builder::SlotData;
 using caliper_builder::TensorData;
@@ -117,27 +117,27 @@ TensorData f64_tensor(const std::vector<double>& v) {
     return r.error ? TensorData() : std::move(r.tensor);
 }
 
-// The spec source that a binding "source.column" names.
+// The blueprint source that a binding "source.column" names.
 std::string source_of(const std::string& binding) {
     const size_t dot = binding.find('.');
     return dot == std::string::npos ? binding : binding.substr(0, dot);
 }
 
-// The recorded series as the resolved data of the app's spec runtime: each line a window
+// The recorded series as the resolved data of the app's blueprint runtime: each line a window
 // source's tensor of its y values over the steps of its x, as the live window sources give them,
 // so that the app names each line by its source and draws the recorded points.
-class FixtureSource final : public caliper_host::SpecPanelSource {
+class FixtureSource final : public caliper_host::BlueprintPanelSource {
 public:
     explicit FixtureSource(std::map<std::string, json> answers) : answers_(std::move(answers)) {}
-    PanelData resolve(const spec::Spec& s, std::string_view panel_id) override {
+    PanelData resolve(const blueprint::Blueprint& s, std::string_view panel_id) override {
         PanelData d;
         d.panel = std::string(panel_id);
-        const spec::Panel* p = s.find_panel(d.panel);
+        const blueprint::Panel* p = s.find_panel(d.panel);
         if (p) d.primitive = p->primitive;
         auto it = answers_.find(d.panel);
         if (!p || it == answers_.end() || !it->second["data"].is_object()) return d;
         const json& data = it->second["data"];
-        if (p->primitive != spec::Primitive::series) return d;
+        if (p->primitive != blueprint::Primitive::series) return d;
         const json& lines = data["lines"];
         if (!lines.is_array() || lines.empty()) return d;
         const std::vector<double> xs = doubles(lines[0]["x"]);
@@ -170,7 +170,7 @@ private:
     bool mismatched_ = false;
 };
 
-caliper_host::SpecRuntime::SceneLayer canvas_layer(caliper_host::SpecOffscreen* c) {
+caliper_host::BlueprintRuntime::SceneLayer canvas_layer(caliper_host::BlueprintOffscreen* c) {
     return [c](std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** gfx,
                const caliper_gfx::ProgramDesc** programs, std::string* why) {
         *owned = caliper_gfx::make_metal_backend(c->native_device(), c->native_queue());
@@ -205,12 +205,12 @@ int main(int argc, char** argv) {
     fs::create_directories(out / "app", ec);
     fs::remove(out / "skipped.txt", ec);
 
-    const spec::ParseResult parsed = spec::parse_toml(read_file(fixture / "spec.toml"));
+    const blueprint::ParseResult parsed = blueprint::parse_toml(read_file(fixture / "blueprint.toml"));
     if (!parsed.ok()) {
-        std::fprintf(stderr, "spec.toml: %s\n", parsed.diagnostics.empty() ? "?" : parsed.diagnostics[0].message.c_str());
+        std::fprintf(stderr, "blueprint.toml: %s\n", parsed.diagnostics.empty() ? "?" : parsed.diagnostics[0].message.c_str());
         return 1;
     }
-    const spec::Spec& s = parsed.spec;
+    const blueprint::Blueprint& s = parsed.blueprint;
     std::map<std::string, json> answers;
     for (const auto& e : fs::directory_iterator(fixture / "panels", ec)) {
         if (e.path().extension() != ".json") continue;
@@ -222,11 +222,11 @@ int main(int argc, char** argv) {
         answers[e.path().stem().string()] = std::move(j);
     }
 
-    // The workspace: the pieces that the spec pins, as piece.update wrote them.
+    // The workspace: the pieces that the blueprint pins, as piece.update wrote them.
     const fs::path ws = out / "workspace";
     fs::remove_all(ws, ec);
-    for (const spec::Program& p : s.programs) {
-        if (!p.piece || p.piece->from != spec::PieceFrom::workspace) continue;
+    for (const blueprint::Program& p : s.programs) {
+        if (!p.piece || p.piece->from != blueprint::PieceFrom::workspace) continue;
         const fs::path to = ws / "pieces" / p.piece->name / std::to_string(p.piece->version);
         fs::create_directories(to, ec);
         for (const auto& e : fs::directory_iterator(pieces / p.piece->name, ec))
@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
 
     // The recorded resources in a step history, the cursor live; the values at their defaults.
     caliper_builder::StepHistory history;
-    history.configure(s);   // the spec's instances, whose resources it keeps
+    history.configure(s);   // the blueprint's instances, whose resources it keeps
     caliper_builder::ValueStore values;
     values.reset(s);
     std::int64_t step = -1;
@@ -268,18 +268,18 @@ int main(int argc, char** argv) {
     std::printf("fixture: %zu leaves, %zu programs, resources at step %lld\n", answers.size(), programs, (long long)step);
 
     std::string why;
-    std::unique_ptr<caliper_host::SpecOffscreen> c = caliper_host::SpecOffscreen::create(W, H, 1.0f, &why);
+    std::unique_ptr<caliper_host::BlueprintOffscreen> c = caliper_host::BlueprintOffscreen::create(W, H, 1.0f, &why);
     if (!c) return skip(out, "no Metal device (" + why + ")");
     if (!c->native_device()) return skip(out, "no Metal device (the canvas has no device)");
 
     FixtureSource source(answers);
-    caliper_host::SpecRuntime rt(c->textures());
+    caliper_host::BlueprintRuntime rt(c->textures());
     rt.set_scene_layer(canvas_layer(c.get()));
     rt.set_source(&source);
     rt.set_instrument_state(&values, &history);
     const std::string wss = ws.string();
     caliper_host::set_program_workspace([wss] { return wss; });
-    rt.set_spec(s);
+    rt.set_blueprint(s);
 
     // Frames until every program's draw half drew the recorded step, then two more.
     std::vector<std::uint8_t> px;

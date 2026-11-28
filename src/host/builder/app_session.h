@@ -30,7 +30,7 @@
 //   runs every command under one lock and the store under another, so this is
 //   what keeps a frame from waiting on a loader. Later commands wait in the
 //   queue, in order, until the worker is done. worker_busy() says so to other
-//   code of the frame thread, such as the spec runtime.
+//   code of the frame thread, such as the blueprint runtime.
 // - capture.frame arms a read-back of the frame drawn next and waits, without
 //   draining further, until the app hands the pixels over (capture_ready()) or
 //   says it could not (capture_failed()); then it runs and answers with the
@@ -45,20 +45,20 @@
 // run without a card ("allowed by accept_edits"), and one "[session]" line on
 // standard error.
 //
-// panel.render needs the spec runtime, which draws a panel off screen; until
+// panel.render needs the blueprint runtime, which draws a panel off screen; until
 // one is given to set_panel_renderer() (panel_renderer.h), it answers
 // command.not_available. The app gives it one that draws on a canvas sharing
-// the app's font atlas (spec_page.h).
+// the app's font atlas (blueprint_page.h).
 //
 // The command script, a testing and demo aid: CALIPER_COMMAND_SCRIPT names a
-// file of JSON lines, each an invocation such as {"name": "spec.new", "args":
+// file of JSON lines, each an invocation such as {"name": "blueprint.new", "args":
 // {...}} ("origin" defaults to "ui"; empty lines and lines starting with #
 // are skipped). Once the session is open, a thread of its own submits them one
 // at a time through the queue, as an outside client does, and appends each
 // result to CALIPER_COMMAND_RESULTS when it is set: one JSON line per command,
 // {"line", "name", "id", "ok", "result" | "error"}, then {"done": true,
 // "commands", "failed"}. A command that asks for the person's approval (a
-// destructive one, or an agent's spec edit under review) never holds the
+// destructive one, or an agent's blueprint edit under review) never holds the
 // script: it answers command.needs_approval with its approval id, which stays
 // pending, unless its line has "approve": true, in which case the script
 // approves it as the person would and writes the result with "approved".
@@ -299,9 +299,9 @@ public:
     bool worker_busy() const;
     bool script_running() const;
 
-    // The spec runtime's seam for panel.render; null unbinds it.
+    // The blueprint runtime's seam for panel.render; null unbinds it.
     void set_panel_renderer(std::shared_ptr<PanelRenderSeam> renderer);
-    // The spec page's answer to camera.get and camera.set (design/instrument-interface.md,
+    // The blueprint page's answer to camera.get and camera.set (design/instrument-interface.md,
     // Commands), from the scene view that a panel shows; empty unbinds it, and the commands
     // then answer command.not_available. Frame thread, as the commands run.
 #if CALIPER_WITH_BUILDER
@@ -316,8 +316,8 @@ public:
     // thread.
     void set_run_link(caliper_live::RunLink* link);
     // The app's run control, which the session holds from its adoption until
-    // close(): what the spec runtime's controls act through
-    // (SpecLiveHost::run). Null without the builder.
+    // close(): what the blueprint runtime's controls act through
+    // (BlueprintLiveHost::run). Null without the builder.
     caliper_builder::RunControl* run_control();
     // The app's model runner (src/host/runner/model_runner.h,
     // design/hosted-runs.md), which the session holds from its adoption
@@ -326,7 +326,7 @@ public:
     // gives it before the first frame and takes it back before the runner
     // goes. Frame thread.
     void set_model_runner(caliper_builder::ModelRunner* runner);
-    // The hosts of the open spec's GPU programs (in the attached script) and
+    // The hosts of the open blueprint's GPU programs (in the attached script) and
     // the draw halves of its pieces (in the viewer), which the session holds from its adoption until
     // close() for program.status and its reconciles
     // (caliper_builder/session/program_host.h, design/gpu-programs.md); null
@@ -335,22 +335,22 @@ public:
     void set_program_host(caliper_builder::ProgramHost* host);
     void set_draw_host(caliper_builder::DrawStatusHost* host);
 
-    // Counters the spec page (spec_page.h) reads on the frame thread to know
+    // Counters the blueprint page (blueprint_page.h) reads on the frame thread to know
     // when to look at the session again, without asking it every frame. Any
     // thread may read them; the journal's observer moves them on the thread
     // that ran the command.
     // Every command the journal recorded: any of them may have changed the
-    // open spec.
+    // open blueprint.
     uint64_t journaled() const;
-    // Every instrument.open that succeeded, from any origin, and every spec.new
-    // or spec.open of an agent (the origins agent and mcp) that succeeded:
-    // the app shows the spec page for each, so that the person sees the spec
-    // whose edits they review. The person's own spec.new shows the page by
-    // its own path (SpecPage::take_new()), in build mode.
-    uint64_t specs_opened() const;
+    // Every instrument.open that succeeded, from any origin, and every blueprint.new
+    // or blueprint.open of an agent (the origins agent and mcp) that succeeded:
+    // the app shows the blueprint page for each, so that the person sees the blueprint
+    // whose edits they review. The person's own blueprint.new shows the page by
+    // its own path (BlueprintPage::take_new()), in build mode.
+    uint64_t blueprints_opened() const;
     // Of those, the ones an agent sent (the origins agent and mcp): an
-    // instrument.open, a spec.new or a spec.open.
-    uint64_t agent_specs_opened() const;
+    // instrument.open, a blueprint.new or a blueprint.open.
+    uint64_t agent_blueprints_opened() const;
     // Every instrument.save that succeeded: the app lists the workspace's
     // instruments again for each.
     uint64_t instruments_saved() const;

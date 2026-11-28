@@ -16,7 +16,7 @@ function(caliper_interp_piece_targets)
     set_tests_properties(caliper_interp_layout_tests PROPERTIES LABELS "pieces;interp;cpu")
     if(TARGET caliper_draw)
         add_executable(caliper_interp_hover_tests "${_dir}/test_hover.cpp")
-        target_link_libraries(caliper_interp_hover_tests PRIVATE caliper_draw caliper_builder_spec doctest::doctest)
+        target_link_libraries(caliper_interp_hover_tests PRIVATE caliper_draw caliper_builder_blueprint doctest::doctest)
         target_compile_features(caliper_interp_hover_tests PRIVATE cxx_std_17)
         add_test(NAME caliper_interp_hover_tests COMMAND caliper_interp_hover_tests)
         set_tests_properties(caliper_interp_hover_tests PROPERTIES LABELS "pieces;interp;cpu")
@@ -25,8 +25,8 @@ function(caliper_interp_piece_targets)
         add_executable(caliper_interp_piece_gpu "${_dir}/test_gpu.mm")
         target_include_directories(caliper_interp_piece_gpu PRIVATE
             "${CMAKE_SOURCE_DIR}/src/host" "${CMAKE_SOURCE_DIR}/third_party/stb")
-        target_link_libraries(caliper_interp_piece_gpu PRIVATE caliper_draw caliper_scene caliper_net caliper_spec_runtime
-            caliper_tensor_bridge caliper_producer caliper::sdk caliper_builder_spec doctest::doctest
+        target_link_libraries(caliper_interp_piece_gpu PRIVATE caliper_draw caliper_scene caliper_net caliper_blueprint_runtime
+            caliper_tensor_bridge caliper_producer caliper::sdk caliper_builder_blueprint doctest::doctest
             "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation")
         set_source_files_properties("${_dir}/test_gpu.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set_target_properties(caliper_interp_piece_gpu PROPERTIES

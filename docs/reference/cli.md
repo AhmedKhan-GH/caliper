@@ -41,7 +41,7 @@ The app opens on the stream's live page. If the link does not attach, the app st
 
 | Option | Meaning |
 |---|---|
-| `--api` | Serve Caliper API. The process prints the address, your session token and the link of the browser viewer of spec-based instruments. Until it exits, it also writes the address, a token for outside agents and the link in `api.json` in the app-data folder, readable by its owner only. Commands from outside agents are reviewed. Your session token is in no file ([Command Origin](../agents/http-api.md#command-origin)). |
+| `--api` | Serve Caliper API. The process prints the address, your session token and the link of the browser viewer of blueprint-based instruments. Until it exits, it also writes the address, a token for outside agents and the link in `api.json` in the app-data folder, readable by its owner only. Commands from outside agents are reviewed. Your session token is in no file ([Command Origin](../agents/http-api.md#command-origin)). |
 | `--api-port <n>` | The port, from 0 to 65535. The default is 7341, and 0 takes any free port. It needs `--api`, and you may give it once. |
 | `--allow-control` | The API's stream, which is a hub, forwards viewers' controls to the scripts, as `caliper serve --allow-control` does. It needs `--api`. Off by default. `CALIPER_API=1` alone never turns it on. |
 
@@ -51,7 +51,7 @@ The app opens on the stream's live page. If the link does not attach, the app st
 
 The app, `caliper dev` and `caliper shot` hold one builder session for a workspace, a folder that the builder's commands act on. `--workspace <dir>`, or `--workspace=<dir>`, names the folder. If the option is absent, `CALIPER_WORKSPACE` names it when it is set and not empty. Otherwise the workspace is `workspace/` in the app-data folder, which `CALIPER_DATA_DIR` moves ([App-Data Folder](folders-and-environment.md#app-data-folder)). A relative path starts from the working directory.
 
-The option is accepted when starting the app and with `dev`, `shot` and `list`. It needs a value and you may give it once. With any other subcommand it is a usage error. In a build without the builder (`CALIPER_WITH_BUILDER` off, the default on Windows), the option is still accepted. The app then reports the workspace as not opened. [Workspace](../builder/workspace.md) describes the session, the spec page and the command script.
+The option is accepted when starting the app and with `dev`, `shot` and `list`. It needs a value and you may give it once. With any other subcommand it is a usage error. In a build without the builder (`CALIPER_WITH_BUILDER` off, the default on Windows), the option is still accepted. The app then reports the workspace as not opened. [Workspace](../builder/workspace.md) describes the session, the blueprint page and the command script.
 
 ### Hidden Window
 
@@ -83,7 +83,7 @@ The app, `caliper dev`, `caliper list` and `caliper shot` search these folders, 
 3. The user instruments folder: `CALIPER_USER_INSTRUMENTS_DIR` when it is set and not empty, otherwise `instruments/` under the app-data folder.
 4. The `instruments/` folder beside the executable, which holds the instruments shipped with the app.
 
-The same folders, and the folders one level down, hold [spec-based instruments](../instruments/manifest.md#spec-search-order). The app, `caliper dev`, `caliper shot` and `caliper list` also search the `instruments/` folder of the builder's workspace ([Workspace](#workspace)) between items 2 and 3. The workspace is the folder of `--workspace`, else of `CALIPER_WORKSPACE`, else `workspace/` in the app-data folder. They only read it, so a workspace that is not open yet is not created.
+The same folders, and the folders one level down, hold [blueprint-based instruments](../instruments/manifest.md#blueprint-search-order). The app, `caliper dev`, `caliper shot` and `caliper list` also search the `instruments/` folder of the builder's workspace ([Workspace](#workspace)) between items 2 and 3. The workspace is the folder of `--workspace`, else of `CALIPER_WORKSPACE`, else `workspace/` in the app-data folder. They only read it, so a workspace that is not open yet is not created.
 
 The host resolves each development folder from items 1 and 2 as [Build Folders](#build-folders) describes. It searches a folder named twice once, at its first position, and skips empty entries. When several folders hold copies of one instrument id, the host loads the highest version that passes every check. At equal versions it loads the copy found first, and the other copies that pass are `SHADOWED`. [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) states the rule, and [Folders and Environment](folders-and-environment.md) gives the folders on each platform.
 

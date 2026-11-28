@@ -109,11 +109,11 @@ SUBMODULE_ROLES = {
 FETCHCONTENT_META = {
     "tomlplusplus": (
         "All builds (host, `src/builder`, `web/wasm`)",
-        "TOML parser for instrument manifests, piece manifests, and spec documents.",
+        "TOML parser for instrument manifests, piece manifests, and blueprint documents.",
     ),
     "nlohmann_json": (
         "`CALIPER_WITH_BUILDER=ON` and `web/wasm`",
-        "JSON parser and serializer for specs, commands, MCP messages, and WebAssembly program metadata.",
+        "JSON parser and serializer for blueprints, commands, MCP messages, and WebAssembly program metadata.",
     ),
     "doctest": (
         "C++ tests (`BUILD_TESTS=ON`) and `caliper-sdk`",

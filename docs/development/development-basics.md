@@ -114,7 +114,7 @@ CALIPER_AUTOLAUNCH=dev.example.my-instrument "$CALIPER" dev build/instruments
 
 | Pane | Shows |
 |---|---|
-| **Projects** | The spec-based instruments of the open workspace, one row each, and the ways in: `F2 Open folder` (disabled), `F3 New dashboard` ([Builder Pane](../builder/builder-pane.md)) and `F4 Attach to process` (see [Training Script Attachment](#training-script-attachment)). |
+| **Projects** | The blueprint-based instruments of the open workspace, one row each, and the ways in: `F2 Open folder` (disabled), `F3 New dashboard` ([Builder Pane](../builder/builder-pane.md)) and `F4 Attach to process` (see [Training Script Attachment](#training-script-attachment)). |
 | **Instruments** | Every installed instrument, with name, id, version, tag and status: `READY`, `ACTIVE`, `REFUSED`, `FAILED` or `QUARANTINED`. Only `READY` rows launch. Click a column header to sort. |
 | **Inspector** | The manifest of the selected instrument and the `⏎ Launch` button. If the instrument cannot launch, the button is disabled and the reason is beside it. |
 | **Activity** | Running jobs, then the host log, newest first. |
@@ -131,7 +131,7 @@ The command bar filters Instruments and Projects as you type. Every space-separa
 | ⌘R | Unload and relaunch the selected instrument. Offered only for a library instrument that a C++ exception quarantined. After a signal, restart Caliper. |
 | F4 | List the live sessions and streams. In the list, Enter attaches and Esc returns. |
 | F5 | Open the live page of the attached session. |
-| F6 | Open the spec page of the instrument that the builder has open. |
+| F6 | Open the blueprint page of the instrument that the builder has open. |
 
 On Windows and Linux, use Ctrl in place of ⌘.
 
@@ -202,8 +202,8 @@ An older build folder can keep libraries from in-tree builds that predate `calip
 
 Some environment variables exist only for tests, and the user page Folders and Environment does not list them:
 
-- `CALIPER_TEST_UI` and `CALIPER_TEST_SPEC_UI` take step grammars, which `src/host/live/live_ui_driver.h` and `src/host/builder/spec_ui_driver.h` define.
-- `CALIPER_TEST_APPROVALS` takes the line forms `approve`, `deny`, `session` and `always`, which `src/host/builder/approval_cards.h` defines. `CALIPER_TEST_OPEN_URL`, `CALIPER_TEST_SPEC_UI_SHOTS` and `CALIPER_AGENT_TEST_SCRIPT` are in the same file.
+- `CALIPER_TEST_UI` and `CALIPER_TEST_BLUEPRINT_UI` take step grammars, which `src/host/live/live_ui_driver.h` and `src/host/builder/blueprint_ui_driver.h` define.
+- `CALIPER_TEST_APPROVALS` takes the line forms `approve`, `deny`, `session` and `always`, which `src/host/builder/approval_cards.h` defines. `CALIPER_TEST_OPEN_URL`, `CALIPER_TEST_BLUEPRINT_UI_SHOTS` and `CALIPER_AGENT_TEST_SCRIPT` are in the same file.
 - The Python tests read `CALIPER_TEST_NO_WINDOW`, `CALIPER_REQUIRE_WEB_VIEWS`, `CALIPER_PY_LIVE_APPLY` and `CALIPER_THROWING_WHERE`.
 - `CALIPER_FRAME_LOG=<file>` records the frames of the visible or hidden app. It appends one tab-separated line for each frame, after a header line that names the columns. The columns hold the frame number, the time, the frame and work times, the waits, the focus, the input events, the pointer, and the camera and drag state of the scene panel that holds the drag or lies under the pointer. The log stops after 20,000 lines. It is off by default, and the app opens no file and measures nothing for it when the variable is not set.
 - `scripts/fetch_wasm.py` reads `GITHUB_TOKEN` or `GH_TOKEN`.

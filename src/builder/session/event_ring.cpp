@@ -13,7 +13,7 @@
 // caller that close() wakes gets its last answer from the queue at once.
 #include <caliper_builder/session/events.h>
 
-#include <caliper_builder/session/spec_edit.h>
+#include <caliper_builder/session/blueprint_edit.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -75,8 +75,8 @@ WaitArgs wait_args(const json& args) {
     return w;
 }
 
-// A target of a spec event: the panel or the control the command names.
-std::string spec_event_panel(const JournalEvent& e) {
+// A target of a blueprint event: the panel or the control the command names.
+std::string blueprint_event_panel(const JournalEvent& e) {
     const bool names_one = e.name == "panel.create" || e.name == "panel.patch" || e.name == "panel.remove" ||
                            e.name == "control.create" || e.name == "control.patch" || e.name == "control.remove";
     if (!names_one || !e.args.is_object()) return {};
@@ -84,11 +84,11 @@ std::string spec_event_panel(const JournalEvent& e) {
     return id != e.args.end() && id->is_string() ? id->get<std::string>() : std::string();
 }
 
-// Whether a journaled do event changed the open spec: a spec edit, or a
-// command that opens another spec. A dry run is never journaled; an edit of a
+// Whether a journaled do event changed the open blueprint: a blueprint edit, or a
+// command that opens another blueprint. A dry run is never journaled; an edit of a
 // stacked preview is not journaled either.
-bool changes_open_spec(const std::string& name) {
-    return is_spec_edit_command(name) || name == "spec.new" || name == "spec.open" || name == "instrument.open";
+bool changes_open_blueprint(const std::string& name) {
+    return is_blueprint_edit_command(name) || name == "blueprint.new" || name == "blueprint.open" || name == "instrument.open";
 }
 
 // The callers inside wait_for_events(), by ring. It is never destroyed, so
@@ -112,7 +112,7 @@ const char* event_kind_name(EventKind kind) {
         case EventKind::select: return "select";
         case EventKind::control: return "control";
         case EventKind::run: return "run";
-        case EventKind::spec: return "spec";
+        case EventKind::blueprint: return "blueprint";
         case EventKind::approval: return "approval";
         case EventKind::program: return "program";
         case EventKind::state: return "state";
@@ -122,7 +122,7 @@ const char* event_kind_name(EventKind kind) {
 }
 
 std::optional<EventKind> event_kind_from_name(std::string_view name) {
-    for (EventKind k : {EventKind::pick, EventKind::select, EventKind::control, EventKind::run, EventKind::spec,
+    for (EventKind k : {EventKind::pick, EventKind::select, EventKind::control, EventKind::run, EventKind::blueprint,
                         EventKind::approval, EventKind::program, EventKind::state, EventKind::cursor})
         if (name == event_kind_name(k)) return k;
     return std::nullopt;
@@ -143,7 +143,7 @@ const std::vector<const char*>& kind_keys(EventKind kind) {
     static const std::vector<const char*> run = {"change", "state",  "step",   "name",      "value", "status", "text",
                                                  "attached", "script", "run", "parent", "exit_code", "error",
                                                  "point", "op"};
-    static const std::vector<const char*> spec = {"command", "event", "instrument"};
+    static const std::vector<const char*> blueprint = {"command", "event", "instrument"};
     static const std::vector<const char*> approval = {"approval", "command", "state", "target"};
     // design/gpu-programs.md, Program Events; an instance of a piece adds
     // half and pass (design/programmable-graphics.md, Status and Events).
@@ -157,7 +157,7 @@ const std::vector<const char*>& kind_keys(EventKind kind) {
         case EventKind::select: return select;
         case EventKind::control: return control;
         case EventKind::run: return run;
-        case EventKind::spec: return spec;
+        case EventKind::blueprint: return blueprint;
         case EventKind::approval: return approval;
         case EventKind::program: return program;
         case EventKind::state: return state;
@@ -361,11 +361,11 @@ CommandResult wait_for_events(CommandQueue& queue, EventRing& ring, CommandInvoc
 void note_journal_event(EventSink& sink, const JournalEvent& event, const std::string& instrument) {
     if (!event.ok) return;
     const bool history = event.event == "undo" || event.event == "redo";
-    if (!history && !(event.event == "do" && changes_open_spec(event.name))) return;
+    if (!history && !(event.event == "do" && changes_open_blueprint(event.name))) return;
     Event e;
-    e.kind = EventKind::spec;
+    e.kind = EventKind::blueprint;
     e.origin = command_origin_name(event.origin);
-    e.panel = history ? std::string() : spec_event_panel(event);
+    e.panel = history ? std::string() : blueprint_event_panel(event);
     e.fields = {{"command", event.name}, {"event", event.event}};
     if (!instrument.empty()) e.fields["instrument"] = instrument;
     sink.push(std::move(e));

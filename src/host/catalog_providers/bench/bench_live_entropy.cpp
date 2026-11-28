@@ -101,7 +101,7 @@ void bench(const std::filesystem::path& root, std::vector<int64_t> shape, int re
         return f;
     };
     p.live->apply(true, "bench", {frame(1)});
-    run(s, "spec.new", {{"id", "bench"}});
+    run(s, "blueprint.new", {{"id", "bench"}});
     run(s, "source.add", {{"id", "attn"}, {"catalog", "live:attn.weights"}});
     // Entropy over the keys, then the mean over the query tokens.
     run(s, "source.add", {{"id", "entropy"}, {"from", "attn"},
@@ -114,7 +114,7 @@ void bench(const std::filesystem::path& root, std::vector<int64_t> shape, int re
         std::printf("panel.create failed: %s\n", made.error.message.c_str());
         return;
     }
-    const spec::Spec spec = s.open_spec()->spec;
+    const blueprint::Blueprint blueprint = s.open_blueprint()->blueprint;
 
     std::vector<double> copy_ms, fresh_ms, cached_ms, probe_us, transforms_ms;
     std::uint64_t updates = 1;
@@ -134,7 +134,7 @@ void bench(const std::filesystem::path& root, std::vector<int64_t> shape, int re
         PanelData again = s.resolve("ent");
         cached_ms.push_back(ms_since(t0));
         t0 = Clock::now();
-        const std::uint64_t g = panel_generation(spec, "ent", s.data_sources());
+        const std::uint64_t g = panel_generation(blueprint, "ent", s.data_sources());
         probe_us.push_back(ms_since(t0) * 1000.0);
         if (g != d.generation || again.generation != d.generation) std::printf("generation mismatch\n");
     }

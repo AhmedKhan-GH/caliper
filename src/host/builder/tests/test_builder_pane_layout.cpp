@@ -7,8 +7,8 @@
 #include "builder/builder_pane_edits.h"
 #include "builder/builder_pane_layout.h"
 
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -17,36 +17,36 @@
 #include <sstream>
 
 using namespace caliper_host;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 
 namespace {
 
-spec::Spec fixture() {
-    std::ifstream in(std::string(CALIPER_SPEC_FIXTURES) + "/dashboard.spec.toml", std::ios::binary);
+blueprint::Blueprint fixture() {
+    std::ifstream in(std::string(CALIPER_BLUEPRINT_FIXTURES) + "/dashboard.blueprint.toml", std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
-    auto parsed = spec::parse_toml(ss.str());
+    auto parsed = blueprint::parse_toml(ss.str());
     REQUIRE(parsed.ok());
-    return parsed.spec;
+    return parsed.blueprint;
 }
 
-bool inside(const SpecRect& outer, const SpecRect& r) {
+bool inside(const BlueprintRect& outer, const BlueprintRect& r) {
     return r.x >= outer.x && r.y >= outer.y && r.right() <= outer.right() && r.bottom() <= outer.bottom();
 }
 
-bool apart(const SpecRect& a, const SpecRect& b) {
+bool apart(const BlueprintRect& a, const BlueprintRect& b) {
     return a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
 }
 
-bool whole(const SpecRect& r) {
+bool whole(const BlueprintRect& r) {
     return r.x == std::round(r.x) && r.y == std::round(r.y) && r.w == std::round(r.w) && r.h == std::round(r.h);
 }
 
 // The page's work area: the window less the page bar (28) and the status bar (22).
-SpecRect work(float w, float h) { return {0.0f, 28.0f, w, h - 50.0f}; }
+BlueprintRect work(float w, float h) { return {0.0f, 28.0f, w, h - 50.0f}; }
 
-void check_regions(const BuilderPaneLayout& l, const SpecRect& a) {
-    std::vector<SpecRect> regions = {l.canvas};
+void check_regions(const BuilderPaneLayout& l, const BlueprintRect& a) {
+    std::vector<BlueprintRect> regions = {l.canvas};
     if (l.left) regions.insert(regions.end(), {l.sources, l.primitives});
     if (l.right) regions.push_back(l.properties);
     if (l.strip) regions.push_back(l.strip_rect);
@@ -69,7 +69,7 @@ TEST_CASE("pane layout: the regions at 2560x1440 and 1440x900") {
     const BuilderPaneMetrics m = BuilderPaneMetrics::for_text_scale(1.0f);
     for (const auto& size : {std::pair<float, float>{2560, 1440}, {1440, 900}}) {
         CAPTURE(size.first);
-        const SpecRect a = work(size.first, size.second);
+        const BlueprintRect a = work(size.first, size.second);
         BuilderPaneLayoutInput in;
         in.area = a;
         const BuilderPaneLayout l = compute_builder_pane_layout(in, m);
@@ -187,13 +187,13 @@ TEST_CASE("pane layout: what gives way on a small window, in order") {
 }
 
 TEST_CASE("pane layout: the drop zones, dividers and strips of the dashboard") {
-    const spec::Spec s = fixture();
+    const blueprint::Blueprint s = fixture();
     const BuilderPaneMetrics m = BuilderPaneMetrics::for_text_scale(1.0f);
-    const SpecRect canvas{436, 28, 1585, 1390};
+    const BlueprintRect canvas{436, 28, 1585, 1390};
     const auto root = caliper_builder::effective_layout(s);
     REQUIRE(root);
-    const SpecLayout lay = compute_spec_layout(*root, s, canvas, SpecLayoutMetrics::for_text_scale(1.0f));
-    const SpecRect curves = lay.find("curves")->rect, attention = lay.find("attention")->rect, rows = lay.find("rows")->rect;
+    const BlueprintLayout lay = compute_blueprint_layout(*root, s, canvas, BlueprintLayoutMetrics::for_text_scale(1.0f));
+    const BlueprintRect curves = lay.find("curves")->rect, attention = lay.find("attention")->rect, rows = lay.find("rows")->rect;
     const float strip = 24.0f;
 
     // Outside the canvas: nothing.
@@ -219,7 +219,7 @@ TEST_CASE("pane layout: the drop zones, dividers and strips of the dashboard") {
     CHECK(h.zone == DropZone::centre);
     CHECK(h.where == "tabbed");
     // A source's slots in the centre: two rows, the hit row by index.
-    const std::vector<SpecRect> slots = drop_slot_rows(curves, strip, 2, m);
+    const std::vector<BlueprintRect> slots = drop_slot_rows(curves, strip, 2, m);
     REQUIRE(slots.size() == 2);
     for (const auto& r : slots) CHECK(inside(curves, r));
     CHECK(slots[0].bottom() < slots[1].y);
@@ -232,7 +232,7 @@ TEST_CASE("pane layout: the drop zones, dividers and strips of the dashboard") {
 
     // The dividers: the root's between the upper row and the table, the
     // row's between the curves and the attention, each with its slop.
-    const SpecLayoutSplit* d = hit_divider(lay, canvas.x + 100, curves.bottom() + 0.5f, m);
+    const BlueprintLayoutSplit* d = hit_divider(lay, canvas.x + 100, curves.bottom() + 0.5f, m);
     REQUIRE(d);
     CHECK(d->path == "");
     CHECK_FALSE(d->horizontal);
@@ -241,7 +241,7 @@ TEST_CASE("pane layout: the drop zones, dividers and strips of the dashboard") {
     CHECK(d->path == "0");
     CHECK(hit_divider(lay, curves.right() - 10, curves.y + 100, m) == nullptr);
     // A drag of the root divider to 65 % of its length gives 0.65.
-    const SpecLayoutSplit& rs = lay.splits[0];
+    const BlueprintLayoutSplit& rs = lay.splits[0];
     CHECK(divider_ratio(rs, 0, rs.rect.y + 0.65f * rs.length) == doctest::Approx(0.65));
     CHECK(divider_ratio(rs, 0, rs.rect.y + 2.0f) == doctest::Approx(0.05));
     CHECK(divider_ratio(rs, 0, rs.rect.bottom()) == doctest::Approx(0.95));
@@ -277,70 +277,70 @@ TEST_CASE("pane edits: the bindings a dropped source or column takes") {
     t.known = t.tabular = true;
     t.columns = {{"step", "BIGINT", true}, {"loss", "DOUBLE", true}, {"accuracy", "DOUBLE", true}};
     // A table as a series: the first column as x, the others as lines.
-    auto b = pane_auto_bind(spec::Primitive::series, "metrics", t);
+    auto b = pane_auto_bind(blueprint::Primitive::series, "metrics", t);
     REQUIRE(b);
     CHECK(b->at("x").bindings == std::vector<std::string>{"metrics.step"});
     CHECK(b->at("y").bindings == std::vector<std::string>{"metrics.loss", "metrics.accuracy"});
     CHECK(b->at("y").list);
     CHECK(pane_bind_json(*b) == nlohmann::json{{"x", "metrics.step"}, {"y", {"metrics.loss", "metrics.accuracy"}}});
     // One column as a series, over the first column.
-    b = pane_auto_bind(spec::Primitive::series, "metrics", t, "loss");
+    b = pane_auto_bind(blueprint::Primitive::series, "metrics", t, "loss");
     REQUIRE(b);
     CHECK(pane_bind_json(*b) == nlohmann::json{{"x", "metrics.step"}, {"y", "metrics.loss"}});
-    CHECK(pane_bind_json(*pane_auto_bind(spec::Primitive::table, "metrics", t)) == nlohmann::json{{"rows", "metrics"}});
-    CHECK_FALSE(pane_auto_bind(spec::Primitive::heatmap, "metrics", t));
-    CHECK(pane_default_primitive(t) == spec::Primitive::series);
-    CHECK(pane_default_primitive(t, "loss") == spec::Primitive::series);
+    CHECK(pane_bind_json(*pane_auto_bind(blueprint::Primitive::table, "metrics", t)) == nlohmann::json{{"rows", "metrics"}});
+    CHECK_FALSE(pane_auto_bind(blueprint::Primitive::heatmap, "metrics", t));
+    CHECK(pane_default_primitive(t) == blueprint::Primitive::series);
+    CHECK(pane_default_primitive(t, "loss") == blueprint::Primitive::series);
 
     PaneShape x;
     x.known = true;
     x.dtype = "f32";
     x.dims = {48, 48};
-    CHECK(pane_default_primitive(x) == spec::Primitive::heatmap);
-    CHECK(pane_bind_json(*pane_auto_bind(spec::Primitive::heatmap, "attn", x)) == nlohmann::json{{"values", "attn"}});
+    CHECK(pane_default_primitive(x) == blueprint::Primitive::heatmap);
+    CHECK(pane_bind_json(*pane_auto_bind(blueprint::Primitive::heatmap, "attn", x)) == nlohmann::json{{"values", "attn"}});
     x.dims = {4, 8, 48, 48};
-    CHECK_FALSE(pane_auto_bind(spec::Primitive::heatmap, "attn", x));
-    CHECK(pane_default_primitive(x) == spec::Primitive::histogram);
+    CHECK_FALSE(pane_auto_bind(blueprint::Primitive::heatmap, "attn", x));
+    CHECK(pane_default_primitive(x) == blueprint::Primitive::histogram);
     x.dims = {3000, 3};
-    CHECK(pane_default_primitive(x) == spec::Primitive::points);
-    CHECK(pane_bind_json(*pane_auto_bind(spec::Primitive::points, "emb", x)) == nlohmann::json{{"positions", "emb"}});
+    CHECK(pane_default_primitive(x) == blueprint::Primitive::points);
+    CHECK(pane_bind_json(*pane_auto_bind(blueprint::Primitive::points, "emb", x)) == nlohmann::json{{"positions", "emb"}});
     x.dims = {192, 256, 3};
-    CHECK(pane_default_primitive(x) == spec::Primitive::image);
+    CHECK(pane_default_primitive(x) == blueprint::Primitive::image);
 }
 
 TEST_CASE("pane edits: ids, renames and the layout tree") {
-    const spec::Spec s = fixture();
+    const blueprint::Blueprint s = fixture();
     CHECK(pane_source_id("run42_metrics", s) == "run42_metrics");
     CHECK(pane_source_id("attn.weights", s) == "attn_weights");
     CHECK(pane_source_id("metrics", s) == "metrics-2");
     CHECK(pane_source_id("7/train/loss", s) == "s7_train_loss");
-    CHECK(pane_panel_id(spec::Primitive::series, s) == "series");
+    CHECK(pane_panel_id(blueprint::Primitive::series, s) == "series");
     CHECK(pane_valid_id("curves"));
     CHECK_FALSE(pane_valid_id("Curves"));
 
     // A rename reaches the layout, and a source's rename every binding.
-    const spec::Spec p = pane_rename_panel(s, "rows", "table");
+    const blueprint::Blueprint p = pane_rename_panel(s, "rows", "table");
     CHECK(p.find_panel("table"));
     CHECK(caliper_builder::layout_to_flat(*p.layout, p).dump().find("\"table\"") != std::string::npos);
-    CHECK(spec::validate(p).ok());
-    const spec::Spec r = pane_rename_source(s, "metrics", "m");
+    CHECK(blueprint::validate(p).ok());
+    const blueprint::Blueprint r = pane_rename_source(s, "metrics", "m");
     CHECK(r.find_panel("curves")->bind.at("y").bindings == std::vector<std::string>{"m.loss", "m.accuracy"});
     CHECK(r.find_panel("rows")->bind.at("rows").bindings == std::vector<std::string>{"m"});
-    CHECK(spec::validate(r).ok());
+    CHECK(blueprint::validate(r).ok());
 
     // The layout tree: the root's ratio, a panel at the whole layout's
     // bottom, a panel on another's left.
     CHECK(pane_layout_node(*s.layout, "")->ratio == 0.65);
     CHECK(pane_layout_node(*s.layout, "0.1")->panel == "attention");
     CHECK(pane_layout_node(*s.layout, "0.5") == nullptr);
-    spec::LayoutNode half = pane_with_ratio(*s.layout, "", 0.5);
+    blueprint::LayoutNode half = pane_with_ratio(*s.layout, "", 0.5);
     CHECK_FALSE(half.ratio.has_value());
     CHECK(pane_with_ratio(half, "", 0.65) == *s.layout);
     CHECK(pane_snap_ratio(0.6473) == doctest::Approx(0.65));
     CHECK(pane_snap_ratio(0.01) == doctest::Approx(0.05));
     // The upper row, then the table below it: the fixture's layout but its ratio.
-    std::optional<spec::LayoutNode> row = *pane_layout_node(*s.layout, "0");
-    spec::LayoutNode below = pane_place_at_root(row, "rows", "below");
+    std::optional<blueprint::LayoutNode> row = *pane_layout_node(*s.layout, "0");
+    blueprint::LayoutNode below = pane_place_at_root(row, "rows", "below");
     CHECK(pane_with_ratio(below, "", 0.65) == *s.layout);
     // Moving the attention to the curves' left swaps them.
     const auto left = pane_place_next_to(s.layout, "attention", "curves", "left");

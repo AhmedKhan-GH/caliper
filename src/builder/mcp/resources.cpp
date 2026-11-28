@@ -170,15 +170,15 @@ std::vector<ResourceEntry> ResourceStore::list(bool* truncated) const {
     std::vector<ResourceEntry> out;
     if (!docs_root_.empty()) scan(docs_root_, kDocsUriPrefix, kDocsExtensions, &out, truncated);
     if (!sdk_root_.empty()) scan(sdk_root_, kSdkUriPrefix, kSdkExtensions, &out, truncated);
-    if (!options_.spec_schema_text.empty()) {
+    if (!options_.blueprint_schema_text.empty()) {
         ResourceEntry r;
-        r.uri = kSpecSchemaUri;
-        r.name = "caliper-spec-v2.schema.json";
-        r.title = "Spec format v2 JSON Schema";
-        r.description = "The JSON Schema of the canonical JSON form of a spec, format version 2: instruments, "
+        r.uri = kBlueprintSchemaUri;
+        r.name = "caliper-blueprint-v3.schema.json";
+        r.title = "Blueprint format v2 JSON Schema";
+        r.description = "The JSON Schema of the canonical JSON form of a blueprint, format version 3: instruments, "
                         "sources, panels including the scene primitive, controls, GPU programs, and provenance.";
         r.mime_type = "application/schema+json";
-        r.size = options_.spec_schema_text.size();
+        r.size = options_.blueprint_schema_text.size();
         out.push_back(std::move(r));
     }
     if (options_.library) {
@@ -260,9 +260,9 @@ ResourceContent ResourceStore::read(const std::string& uri) const {
             return out;
         }
     }
-    if (uri == kSpecSchemaUri && !options_.spec_schema_text.empty()) {
+    if (uri == kBlueprintSchemaUri && !options_.blueprint_schema_text.empty()) {
         out.mime_type = "application/schema+json";
-        out.text = options_.spec_schema_text;
+        out.text = options_.blueprint_schema_text;
         return out;
     }
     out.error = {"mcp.resource_not_found", "No such resource: this server does not serve that URI.",

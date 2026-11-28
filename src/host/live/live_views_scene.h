@@ -92,15 +92,15 @@ const SceneView* scene_view(const View& v);
 // live_views_draw.cpp: the window of a scene view.
 void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v);
 
-// ---- A scene drawn into a rectangle (a scene panel of a spec, design/instruments.md) -------------
+// ---- A scene drawn into a rectangle (a scene panel of a blueprint, design/instruments.md) -------------
 
-// The options of a scene drawn into a rectangle: those of a spec's scene panel that the scene view
+// The options of a scene drawn into a rectangle: those of a blueprint's scene panel that the scene view
 // takes. An empty `up` keeps the scene's own.
 struct SceneRectOptions {
     std::string up;          // "+x", "-x", "+y", "-y", "+z" or "-z"; empty: the scene's own
     bool labels = true;      // the entities' labels over the picture
     bool scale_bar = false;  // a scale bar in the scene's units
-    // The camera the panel opens on (the option view_camera, spec_prepare.h spec_starting_camera):
+    // The camera the panel opens on (the option view_camera, blueprint_prepare.h blueprint_starting_camera):
     // set as the view's starting camera once for each value, which `view_camera_key` names, as
     // `up` is. Absent: the scene's own.
     std::optional<caliper_scene::StartingCamera> view_camera;
@@ -205,8 +205,8 @@ SceneRectResult draw_scene_in_rect(CaliperCore* core, const std::string& name, c
                                    ImVec2 size, const SceneRectOptions& options, SceneRectState& state,
                                    const SceneRectSink& sink);
 
-// The same for a scene view that the caller owns, such as the scene of a spec panel's entities
-// (spec_entities.h), at `pixel_scale` physical pixels per logical pixel.
+// The same for a scene view that the caller owns, such as the scene of a blueprint panel's entities
+// (blueprint_entities.h), at `pixel_scale` physical pixels per logical pixel.
 SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, const char* imgui_id, ImVec2 p0,
                                         ImVec2 size, const SceneRectOptions& options, SceneRectState& state,
                                         const SceneRectSink& sink);

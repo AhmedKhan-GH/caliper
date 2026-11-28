@@ -8,7 +8,7 @@
 #include <caliper/live_views.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <optional>
 #include <string>
@@ -49,10 +49,10 @@ struct Fixture {
     std::shared_ptr<LiveCatalog> catalog;
     std::uint64_t clock = 1;
     Fixture(const std::string& depth = "") {
-        spec::ParseResult r = spec::parse_toml("caliper_spec = 2\n[instrument]\nid = \"k\"\n[[source]]\nid = \"act\"\n"
+        blueprint::ParseResult r = blueprint::parse_toml("caliper_blueprint = 3\n[instrument]\nid = \"k\"\n[[source]]\nid = \"act\"\n"
                                                "catalog = \"live:act\"\n" + depth);
         REQUIRE(r.ok());
-        history.configure(r.spec);
+        history.configure(r.blueprint);
         LiveCatalog::Options o;
         o.history = &history;
         o.events = &events;

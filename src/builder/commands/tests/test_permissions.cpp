@@ -65,7 +65,7 @@ TEST_CASE("every command of the table says what it does, and the classes agree w
         if (d.effect == CommandEffect::read) CHECK_FALSE(d.mutates);
         if (d.effect == CommandEffect::edit) {
             CHECK(d.mutates);
-            CHECK_FALSE(d.destructive);  // an edit of the open spec is never destructive
+            CHECK_FALSE(d.destructive);  // an edit of the open blueprint is never destructive
         }
         if (d.destructive) CHECK(d.effect == CommandEffect::change);
         if (d.effect == CommandEffect::run) {
@@ -83,7 +83,7 @@ TEST_CASE("every command of the table says what it does, and the classes agree w
     for (const char* name : {"run.start", "run.fork", "run.stop"}) CHECK(cmd(name).effect == CommandEffect::run);
     for (const char* name : {"run.list", "run.logs"}) CHECK(cmd(name).effect == CommandEffect::read);
     CHECK(cmd("events.wait").effect == CommandEffect::read);
-    // design/instrument-interface.md, Commands: the edits are edits of the open spec, and the
+    // design/instrument-interface.md, Commands: the edits are edits of the open blueprint, and the
     // commands that set state, a control, a pick, the cursor or the camera change the session.
     for (const char* name : {"state.create", "state.patch", "state.remove", "entity.set", "entity.remove",
                              "annotation.set", "annotation.remove", "camera.save"})
@@ -92,7 +92,7 @@ TEST_CASE("every command of the table says what it does, and the classes agree w
         CHECK(cmd(name).effect == CommandEffect::change);
     for (const char* name : {"state.get", "selection.get", "cursor.get", "camera.get"})
         CHECK(cmd(name).effect == CommandEffect::read);
-    // design/gpu-programs.md: programs are edits of the open spec,
+    // design/gpu-programs.md: programs are edits of the open blueprint,
     // and an intervention acts on the running script.
     for (const char* name : {"program.create", "program.patch", "program.remove"})
         CHECK(cmd(name).effect == CommandEffect::edit);
@@ -105,8 +105,8 @@ TEST_CASE("every command of the table says what it does, and the classes agree w
         CHECK(cmd(name).effect == CommandEffect::change);
     for (const char* name : {"intervene.set", "intervene.clear"}) CHECK(cmd(name).effect == CommandEffect::run);
     CHECK(command_effect_from_name("run") == CommandEffect::run);
-    // Replacing the open spec is not a plain edit.
-    for (const char* name : {"spec.new", "spec.open", "instrument.open", "app.launch"})
+    // Replacing the open blueprint is not a plain edit.
+    for (const char* name : {"blueprint.new", "blueprint.open", "instrument.open", "app.launch"})
         CHECK(cmd(name).effect == CommandEffect::change);
     // The JSON form of the table carries the class, and an unset one reads as change.
     CommandDescriptor bare;
@@ -134,12 +134,12 @@ TEST_CASE("Ask keeps the policy's decision, and only the chat's agent and mcp cl
     CHECK(agent_principal(mcp) == AgentPrincipal::mcp);
 }
 
-TEST_CASE("Accept edits applies an edit of the open spec and nothing else") {
+TEST_CASE("Accept edits applies an edit of the open blueprint and nothing else") {
     const auto edit = decide("panel.patch", AgentMode::accept_edits, ApprovalDecision::ask);
     CHECK(edit.decision == ApprovalDecision::allow);
     CHECK(edit.allowed_by == "accept_edits");
-    // A change, and a replacement of the open spec, still ask.
-    for (const char* name : {"loader.run", "loader.delete", "instrument.save", "spec.new", "data.import"})
+    // A change, and a replacement of the open blueprint, still ask.
+    for (const char* name : {"loader.run", "loader.delete", "instrument.save", "blueprint.new", "data.import"})
         CHECK(decide(name, AgentMode::accept_edits, ApprovalDecision::ask).decision == ApprovalDecision::ask);
     // A run command is not an edit: it still asks.
     CHECK(decide("run.set_param", AgentMode::accept_edits, ApprovalDecision::ask).decision == ApprovalDecision::ask);
@@ -224,7 +224,7 @@ TEST_CASE("rules allow their command; Read only, content binding and a Python ru
     // A rule names a command that changes something and is open to agents.
     CHECK(rule_command_allowed("loader.delete"));
     CHECK_FALSE(rule_command_allowed("history.undo"));
-    CHECK_FALSE(rule_command_allowed("spec.get"));
+    CHECK_FALSE(rule_command_allowed("blueprint.get"));
     CHECK_FALSE(rule_command_allowed("no.such"));
 }
 

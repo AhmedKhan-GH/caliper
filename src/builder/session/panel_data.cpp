@@ -1,12 +1,12 @@
 // panel_data.cpp: one panel's resolved data, compact and bounded, for the
-// browser's spec page (panel_data.h). Each primitive keeps the steps of the
-// native spec runtime's prepare_panel() that bound the data
-// (src/host/spec_runtime/spec_prepare.cpp), in the same order, so that the
+// browser's blueprint page (panel_data.h). Each primitive keeps the steps of the
+// native blueprint runtime's prepare_panel() that bound the data
+// (src/host/blueprint_runtime/blueprint_prepare.cpp), in the same order, so that the
 // page draws what the app draws.
 #include <caliper_builder/session/panel_data.h>
 
 #include <caliper_builder/commands/sha256.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <algorithm>
 #include <cctype>
@@ -90,7 +90,7 @@ std::vector<const SlotData*> slots(const PanelData& d, const char* name) {
 }
 
 // A cell as a number: numbers, booleans and the catalog's spellings of the
-// non-finite values; NaN for anything else (spec_prepare.cpp's cell_number).
+// non-finite values; NaN for anything else (blueprint_prepare.cpp's cell_number).
 double cell_number(const json& c) {
     if (c.is_number()) return c.get<double>();
     if (c.is_boolean()) return c.get<bool>() ? 1.0 : 0.0;
@@ -126,7 +126,7 @@ bool vector_of(const SlotData& s, std::vector<double>* out) {
 }
 
 // Whether a vector slot holds an integer type: an integer or boolean tensor,
-// or a column of an integer or boolean DuckDB type (spec_prepare.cpp's
+// or a column of an integer or boolean DuckDB type (blueprint_prepare.cpp's
 // integer_type), which the page's class-label rule needs.
 bool integer_slot(const SlotData& s) {
     if (s.kind == SlotData::Kind::tensor) return s.tensor.valid() && !dtype_is_float(s.tensor.dtype());
@@ -162,7 +162,7 @@ struct Line {
 };
 
 // The min/max envelope of y over index order into about 2 * buckets points
-// (spec_prepare.cpp's decimate, the live series' rule).
+// (blueprint_prepare.cpp's decimate, the live series' rule).
 void decimate(Line& l, std::size_t buckets) {
     const std::size_t n = l.y.size();
     if (buckets == 0 || n <= 2 * buckets) return;
@@ -189,10 +189,10 @@ void decimate(Line& l, std::size_t buckets) {
     l.y.swap(ys);
 }
 
-// The name a source draws under, as the app names it (spec_layout.cpp,
-// spec_binding_name): a catalog source by the name after the catalog's
+// The name a source draws under, as the app names it (blueprint_layout.cpp,
+// blueprint_binding_name): a catalog source by the name after the catalog's
 // colon, a query by the first table it reads, another source by its id.
-std::string source_name(const spec::Spec& s, const std::string& id) {
+std::string source_name(const blueprint::Blueprint& s, const std::string& id) {
     for (const auto& src : s.sources) {
         if (src.id != id) continue;
         if (src.catalog) {
@@ -220,15 +220,15 @@ std::string source_name(const spec::Spec& s, const std::string& id) {
     return id;
 }
 
-// The name a slot draws under, as the app's spec runtime names it
-// (spec_prepare.cpp, slot_name): a column by its column, a tensor (a live or
+// The name a slot draws under, as the app's blueprint runtime names it
+// (blueprint_prepare.cpp, slot_name): a column by its column, a tensor (a live or
 // window source) by its source's name.
-std::string slot_name(const spec::Spec& s, const SlotData& slot) {
+std::string slot_name(const blueprint::Blueprint& s, const SlotData& slot) {
     if (slot.kind == SlotData::Kind::column) return slot.column;
     return source_name(s, slot.source);
 }
 
-void encode_series(Encoded& e, const spec::Spec& spec, const spec::Panel& panel, const PanelData& d,
+void encode_series(Encoded& e, const blueprint::Blueprint& blueprint, const blueprint::Panel& panel, const PanelData& d,
                    const PanelDataLimits& lim) {
     const bool x_log = panel.options.x_log.value_or(false), y_log = panel.options.y_log.value_or(false);
     std::vector<double> xs;
@@ -258,7 +258,7 @@ void encode_series(Encoded& e, const spec::Spec& spec, const spec::Panel& panel,
             const TensorData& t = ys->tensor;
             const std::int64_t rows = t.shape()[0], cols = t.shape()[1];
             for (std::int64_t r = 0; r < rows && raw.size() < lim.series_rows; ++r) {
-                Raw line{ys->binding, r, {}, slot_name(spec, *ys) + "[" + std::to_string(r) + "]"};
+                Raw line{ys->binding, r, {}, slot_name(blueprint, *ys) + "[" + std::to_string(r) + "]"};
                 line.y.reserve(static_cast<std::size_t>(cols));
                 for (std::int64_t c = 0; c < cols; ++c) line.y.push_back(t.element(static_cast<std::uint64_t>(r * cols + c)));
                 raw.push_back(std::move(line));
@@ -267,7 +267,7 @@ void encode_series(Encoded& e, const spec::Spec& spec, const spec::Panel& panel,
                 e.bounds.push_back("lines cut at " + std::to_string(lim.series_rows) + " rows");
             continue;
         }
-        Raw line{ys->binding, nullptr, {}, slot_name(spec, *ys)};
+        Raw line{ys->binding, nullptr, {}, slot_name(blueprint, *ys)};
         if (!vector_of(*ys, &line.y)) return mismatch(e, ys->binding);
         raw.push_back(std::move(line));
     }
@@ -311,7 +311,7 @@ void encode_series(Encoded& e, const spec::Spec& spec, const spec::Panel& panel,
     }
     if (!any) return empty(e, raw.front().binding);
     e.data = {{"x_index", !has_x},
-              {"x_name", xslot ? slot_name(spec, *xslot) : std::string("step")},
+              {"x_name", xslot ? slot_name(blueprint, *xslot) : std::string("step")},
               {"steps", steps},
               {"lines", std::move(lines)}};
 }
@@ -348,7 +348,7 @@ std::int64_t stride_for(std::int64_t n, std::int64_t max_side) {
     return (n + max_side - 1) / max_side;
 }
 
-void encode_heatmap(Encoded& e, const spec::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
+void encode_heatmap(Encoded& e, const blueprint::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
     const SlotData* v = slot(d, "values");
     if (!v) return empty(e, panel.id);
     if (v->kind != SlotData::Kind::tensor || !v->tensor.valid() || v->tensor.rank() != 2) return mismatch(e, v->binding);
@@ -369,7 +369,7 @@ void encode_heatmap(Encoded& e, const spec::Panel& panel, const PanelData& d, co
               {"values", array_json(values, {rows, cols})}};
 }
 
-void encode_image(Encoded& e, const spec::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
+void encode_image(Encoded& e, const blueprint::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
     const SlotData* v = slot(d, "values");
     if (!v) return empty(e, panel.id);
     const TensorData& t = v->tensor;
@@ -392,7 +392,7 @@ void encode_image(Encoded& e, const spec::Panel& panel, const PanelData& d, cons
               {"float", dtype_is_float(t.dtype())}, {"values", array_json(values, {rows, cols, K})}};
 }
 
-void encode_points(Encoded& e, const spec::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
+void encode_points(Encoded& e, const blueprint::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
     std::vector<double> xs, ys, zs;
     const SlotData* pos = slot(d, "positions");
     bool three_d = false;
@@ -455,7 +455,7 @@ void encode_points(Encoded& e, const spec::Panel& panel, const PanelData& d, con
     e.data = std::move(out);
 }
 
-void encode_histogram(Encoded& e, const spec::Panel& panel, const PanelData& d) {
+void encode_histogram(Encoded& e, const blueprint::Panel& panel, const PanelData& d) {
     const SlotData* v = slot(d, "values");
     if (!v) return empty(e, panel.id);
     std::vector<double> xs;
@@ -482,7 +482,7 @@ void encode_histogram(Encoded& e, const spec::Panel& panel, const PanelData& d) 
         lo -= 0.5;
         hi += 0.5;
     }
-    const std::int64_t bins = std::clamp<std::int64_t>(panel.options.bins.value_or(64), 1, spec::limits::kMaxBins);
+    const std::int64_t bins = std::clamp<std::int64_t>(panel.options.bins.value_or(64), 1, blueprint::limits::kMaxBins);
     std::vector<double> counts(static_cast<std::size_t>(bins), 0.0);
     double total = 0.0;
     std::uint64_t outside = 0;
@@ -520,7 +520,7 @@ json table_cell(const json& c, std::size_t max_chars) {
     return s;
 }
 
-void encode_table(Encoded& e, const spec::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
+void encode_table(Encoded& e, const blueprint::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
     const SlotData* v = slot(d, "rows");
     if (!v) return empty(e, panel.id);
     if (v->kind != SlotData::Kind::table || !v->values.is_array()) return mismatch(e, v->binding);
@@ -542,7 +542,7 @@ void encode_table(Encoded& e, const spec::Panel& panel, const PanelData& d, cons
               {"truncated", v->truncated}};
 }
 
-void encode_text(Encoded& e, const spec::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
+void encode_text(Encoded& e, const blueprint::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
     const bool has_text = panel.options.text && !panel.options.text->empty();
     json value = nullptr;
     if (const SlotData* v = slot(d, "value")) {
@@ -555,7 +555,7 @@ void encode_text(Encoded& e, const spec::Panel& panel, const PanelData& d, const
             if (value.is_null() && !has_text) return empty(e, v->binding);
         } else if (v->kind == SlotData::Kind::tensor && v->tensor.valid() && v->tensor.numel() == 1) {
             const double x = v->tensor.element(0);
-            // A non-finite value as the native runtime writes it (spec_fmt4).
+            // A non-finite value as the native runtime writes it (blueprint_fmt4).
             value = std::isfinite(x) ? json(x) : json(std::isnan(x) ? "NaN" : x > 0 ? "inf" : "-inf");
         } else {
             return mismatch(e, v->binding);
@@ -567,17 +567,17 @@ void encode_text(Encoded& e, const spec::Panel& panel, const PanelData& d, const
 
 }  // namespace
 
-std::string panel_data_version(const spec::Spec& spec, const std::string& panel_id, std::uint64_t catalog_revision,
+std::string panel_data_version(const blueprint::Blueprint& blueprint, const std::string& panel_id, std::uint64_t catalog_revision,
                                std::uint64_t generation) {
-    const std::string text = spec::to_json_text(spec) + "\n" + panel_id + "\n" + std::to_string(catalog_revision) +
+    const std::string text = blueprint::to_json_text(blueprint) + "\n" + panel_id + "\n" + std::to_string(catalog_revision) +
                              "\n" + std::to_string(generation);
     return command_sha256_hex(text).substr(0, 16);
 }
 
-json panel_data_unchanged(const spec::Spec& spec, const std::string& panel_id, const std::string& version) {
-    const spec::Panel* panel = spec.find_panel(panel_id);
+json panel_data_unchanged(const blueprint::Blueprint& blueprint, const std::string& panel_id, const std::string& version) {
+    const blueprint::Panel* panel = blueprint.find_panel(panel_id);
     return {{"panel", panel_id},
-            {"primitive", panel ? spec::to_string(panel->primitive) : ""},
+            {"primitive", panel ? blueprint::to_string(panel->primitive) : ""},
             {"version", version},
             {"unchanged", true},
             {"error", nullptr},
@@ -586,39 +586,39 @@ json panel_data_unchanged(const spec::Spec& spec, const std::string& panel_id, c
             {"data", nullptr}};
 }
 
-json panel_data_result(const spec::Spec& spec, const PanelData& data, std::uint64_t catalog_revision,
+json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& data, std::uint64_t catalog_revision,
                        const PanelDataLimits& limits) {
-    const spec::Panel* panel = spec.find_panel(data.panel);
+    const blueprint::Panel* panel = blueprint.find_panel(data.panel);
     json out = {{"panel", data.panel},
-                {"primitive", panel ? spec::to_string(panel->primitive) : ""},
-                {"version", panel_data_version(spec, data.panel, catalog_revision, data.generation)},
+                {"primitive", panel ? blueprint::to_string(panel->primitive) : ""},
+                {"version", panel_data_version(blueprint, data.panel, catalog_revision, data.generation)},
                 {"unchanged", false},
                 {"error", nullptr},
                 {"state", nullptr},
                 {"bounds", json::array()},
                 {"data", nullptr}};
     if (data.error || !panel) {
-        const Error err = data.error ? data.error : Error("panel.not_found", "The spec has no panel " + data.panel + ".", "");
+        const Error err = data.error ? data.error : Error("panel.not_found", "The blueprint has no panel " + data.panel + ".", "");
         out["error"] = {{"code", err.code}, {"message", err.message}, {"where", err.where}};
         return out;
     }
     Encoded e;
     try {
         switch (panel->primitive) {
-            case spec::Primitive::series: encode_series(e, spec, *panel, data, limits); break;
-            case spec::Primitive::heatmap: encode_heatmap(e, *panel, data, limits); break;
-            case spec::Primitive::image: encode_image(e, *panel, data, limits); break;
-            case spec::Primitive::points: encode_points(e, *panel, data, limits); break;
-            case spec::Primitive::histogram: encode_histogram(e, *panel, data); break;
-            case spec::Primitive::table: encode_table(e, *panel, data, limits); break;
-            case spec::Primitive::text: encode_text(e, *panel, data, limits); break;
-            case spec::Primitive::scene: {
+            case blueprint::Primitive::series: encode_series(e, blueprint, *panel, data, limits); break;
+            case blueprint::Primitive::heatmap: encode_heatmap(e, *panel, data, limits); break;
+            case blueprint::Primitive::image: encode_image(e, *panel, data, limits); break;
+            case blueprint::Primitive::points: encode_points(e, *panel, data, limits); break;
+            case blueprint::Primitive::histogram: encode_histogram(e, *panel, data); break;
+            case blueprint::Primitive::table: encode_table(e, *panel, data, limits); break;
+            case blueprint::Primitive::text: encode_text(e, *panel, data, limits); break;
+            case blueprint::Primitive::scene: {
                 // The app draws the live scene itself; the data names it.
-                auto it = panel->bind.find(spec::kSceneSlot);
+                auto it = panel->bind.find(blueprint::kSceneSlot);
                 const std::optional<std::string> name =
                     it == panel->bind.end() || it->second.bindings.empty()
                         ? std::nullopt
-                        : spec::live_scene_name(it->second.bindings.front());
+                        : blueprint::live_scene_name(it->second.bindings.front());
                 e.data = {{"scene", name ? json(*name) : json(nullptr)}};
                 if (!panel->entities.empty()) encode_scene_entities(*panel, data, limits, &e.data);
                 break;

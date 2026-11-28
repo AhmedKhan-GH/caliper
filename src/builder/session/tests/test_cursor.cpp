@@ -27,21 +27,21 @@ TensorData one(float v) {
     return r.tensor;
 }
 
-const char* kSpec =
-    "caliper_spec = 2\n[instrument]\nid = \"c\"\n"
+const char* kBlueprint =
+    "caliper_blueprint = 3\n[instrument]\nid = \"c\"\n"
     "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n";
 
 struct Fixture {
-    spec::Spec spec;
+    blueprint::Blueprint blueprint;
     ValueStore values;
     StepHistory history;
     Recorder events;
     Fixture() {
-        spec::ParseResult r = spec::parse_toml(kSpec);
+        blueprint::ParseResult r = blueprint::parse_toml(kBlueprint);
         REQUIRE(r.ok());
-        spec = r.spec;
-        values.reset(spec);
-        history.configure(spec);
+        blueprint = r.blueprint;
+        values.reset(blueprint);
+        history.configure(blueprint);
     }
     CommandResult run(const std::string& name, json args) {
         CommandInvocation inv;
@@ -51,7 +51,7 @@ struct Fixture {
         CommandDescriptor d;
         d.name = name;
         CommandContext ctx{inv, d};
-        InteractiveContext ic{spec, true, values, history, &events, nullptr, nullptr, {}};
+        InteractiveContext ic{blueprint, true, values, history, &events, nullptr, nullptr, {}};
         CommandOutput out = cursor_command(ctx, ic);
         CommandResult r;
         r.ok = out.error.ok();
@@ -114,8 +114,8 @@ TEST_CASE("cursor.set and cursor.step move the cursor and add one cursor event e
     CHECK(changes == std::vector<std::string>{"moved", "moved", "playing", "held", "live"});
     CHECK(f.events.events[0].fields["step"] == 20);
     // The value store follows the cursor for references to the state cursor.
-    spec::Reference ref;
-    ref.kind = spec::Reference::Kind::state;
+    blueprint::Reference ref;
+    ref.kind = blueprint::Reference::Kind::state;
     ref.target = "cursor";
     ref.field = "live";
     (void)f.values.value(ref);
@@ -124,8 +124,8 @@ TEST_CASE("cursor.set and cursor.step move the cursor and add one cursor event e
 TEST_CASE("the cursor commands pass the table's schemas through the session") {
     const std::string ws = fresh_dir("cursor-commands");
     auto s = open_session(ws);
-    ok(*s, "spec.new", {{"id", "c"}});
-    ok(*s, "spec.set_text", {{"text", std::string(kSpec)}});
+    ok(*s, "blueprint.new", {{"id", "c"}});
+    ok(*s, "blueprint.set_text", {{"text", std::string(kBlueprint)}});
     for (int step : {1, 2, 3, 4}) s->history().append("live:act", step, one(float(step)));
     json got = ok(*s, "cursor.get");
     CHECK(got["cursor"]["latest"] == 4);

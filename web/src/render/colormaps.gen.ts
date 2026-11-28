@@ -75,17 +75,17 @@ function rdbuLut(): Uint8Array {
 /** Default colour of points without per-item colour (sternbild::col::flat_point). */
 export const FLAT_POINT: Rgb = [220, 220, 230];
 
-export const SPEC_COLORMAP_NAMES = [
+export const BLUEPRINT_COLORMAP_NAMES = [
   'viridis', 'magma', 'rdbu', 'greys', 'cividis', 'inferno', 'plasma', 'turbo',
   'twilight', 'coolwarm', 'batlow', 'vik', 'roma', 'oslo', 'lajolla', 'berlin',
 ] as const;
 
-export type SpecColormapName = (typeof SPEC_COLORMAP_NAMES)[number];
+export type BlueprintColormapName = (typeof BLUEPRINT_COLORMAP_NAMES)[number];
 
-const SPEC_COLORMAP_SET: ReadonlySet<string> = new Set(SPEC_COLORMAP_NAMES);
+const BLUEPRINT_COLORMAP_SET: ReadonlySet<string> = new Set(BLUEPRINT_COLORMAP_NAMES);
 
-export function isSpecColormapName(name: string | undefined): name is SpecColormapName {
-  return name !== undefined && SPEC_COLORMAP_SET.has(name);
+export function isBlueprintColormapName(name: string | undefined): name is BlueprintColormapName {
+  return name !== undefined && BLUEPRINT_COLORMAP_SET.has(name);
 }
 
 // Sampled 256-entry RGB tables (ids 4 to 15), base64-encoded 768 RGB bytes each.
@@ -104,7 +104,7 @@ const SAMPLED_RGB_B64: Readonly<Record<string, string>> = {
   berlin: 'nrD/nLD+mrD9mK/8la/7k6/6ka75jq73jK72iq71h630ha3zgq3ygKzxfqzwe6zueavtdqvsdKrrcarpb6nobKnmaqjlZ6jjZafiYqbgYKXfXaXdW6TbWKPZVqLXVKDVUZ/TT57RTZ3PS5vNSJrKRpjIRJfGQ5XDQZTBP5K+PpC8PI65O423OYu0OImyN4evNoWtNYSqM4KoMoCmMn6jMXyhMHqeL3icLnaZLXWXLHOULHGSK2+PKm2NKWuLKWmIKGiGJ2aDJ2SBJmJ/JWB8JF56JF14I1t1IllzIldxIVVuIFRsIFJqH1BoHk5lHk1jHUthHElfHEdcG0ZaGkRYGkJWGUFTGT9RGD1PFzxNFzpLFjhJFjdHFTVEFTNCFDJAFDA+Ey88Ey06Eiw4Eio2Eik0EScyESYwESQuESMsESEqESAoEB8mEB0lEBwjERshERogERkeERgcERYbERUZERQYERMXEhIVEhIUExESFBARFA8QFQ4OFg4NFw0LGAwKGQwJGgwIGwsHHAsGHQsFHgsEIAsEIQsDIgwCIwwCJAwCJQwBJg0BJw0BKA0BKg4BKw4BLA4ALQ4ALw4AMA8AMQ8AMw8ANA8ANRAANxAAOBAAOREAOxEAPBEBPhIBPxIBQRIBQhMBRBMBRRQBRxQBSBUCShUCSxYCTRYCTxcDUBgDUhgEVBkFVhoFVxsGWRwHWx0IXR4JXx8KYSALYyEMZSMOaCQPaiUQbCcRbigTcCoUcysWdS0Xdy8ZeTAbezIcfTQegDYggjcihDkkhjsmiD0oij8qjEAsjkIukEQwkkYylEg0lko2mEw5mk07nE89nlE/oFNBolVEpFdGpllIqFpKqlxMrF5PrmBRsGJTsmRVtGZYtmhauGpcumtfvG1hvm9jwHFlwnNoxHVqxndsyHlvyntxzH1zzn920IF40oN61YV914d/2YmC24uE3Y2G34+J4ZGL45OO5ZWQ55eS6pmV7JuX7p2a8J+c8qGf9KOh9qWj+aem+6mo/aur/62t',
 };
 
-const specCache = new Map<string, Uint8Array>();
+const blueprintCache = new Map<string, Uint8Array>();
 
 function decodeRgbB64(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -121,8 +121,8 @@ function decodeRgbB64(b64: string): Uint8Array {
 }
 
 /** The 256-entry RGBA table of any of the 16 built-in colormaps. */
-export function specColormapLut(name: SpecColormapName): Uint8Array {
-  let table = specCache.get(name);
+export function blueprintColormapLut(name: BlueprintColormapName): Uint8Array {
+  let table = blueprintCache.get(name);
   if (table) return table;
   if (name === 'viridis') {
     table = polyLut(VIRIDIS);
@@ -136,6 +136,6 @@ export function specColormapLut(name: SpecColormapName): Uint8Array {
   } else {
     table = decodeRgbB64(SAMPLED_RGB_B64[name]);
   }
-  specCache.set(name, table);
+  blueprintCache.set(name, table);
   return table;
 }

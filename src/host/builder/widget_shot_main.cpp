@@ -1,19 +1,19 @@
 // caliper-widget-shot: a development tool that drives the widget agent's
-// inline surface (widget_surface.h) on one panel of a spec through a
+// inline surface (widget_surface.h) on one panel of a blueprint through a
 // scripted scenario, with the scripted agent and no model, and writes a PNG
-// of the spec runtime's offscreen canvas at each named state, as
-// caliper-spec-shot does for a spec alone. It opens no window and is not
+// of the blueprint runtime's offscreen canvas at each named state, as
+// caliper-blueprint-shot does for a blueprint alone. It opens no window and is not
 // installed.
 //
 //   caliper-widget-shot --workspace <dir> --instrument <id> --panel <id>
 //                       --prompt <text> --out-dir <dir> [options]
 //
-// The instrument is opened as the workspace's open spec (instrument.open from the ui
+// The instrument is opened as the workspace's open blueprint (instrument.open from the ui
 // origin), so the workspace is changed: give it a copy. Options:
 //   --size WxH        the canvas (1440x900)
 //   --prefix NAME     the files' prefix (widget)
 //   --scenario NAME   accept (default): idle, prompt, running, preview,
-//                     accepted, and a fresh render of the changed spec;
+//                     accepted, and a fresh render of the changed blueprint;
 //                     declined: prompt, declined; handoff: prompt, handoff;
 //                     unavailable: the prompt with no provider; refine:
 //                     preview, a second prompt, its preview
@@ -23,12 +23,12 @@
 //   --frames N        frames drawn for each state (4)
 //
 // It prints one JSON object: the files written with their states, the target
-// panel's rectangle, the open spec's undo steps before and after Accept, and
-// whether the open spec changed before Accept.
+// panel's rectangle, the open blueprint's undo steps before and after Accept, and
+// whether the open blueprint changed before Accept.
 #include "builder/widget_agent.h"
 #include "builder/widget_surface.h"
-#include "spec_runtime/spec_offscreen.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include "export_service.h"
 
@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
         const CommandResult r = invoke(*session, "instrument.open", {{"id", instrument}}, CommandOrigin::ui);
         if (!r.ok) return fail("instrument.open " + instrument + ": " + r.error.code + ": " + r.error.message);
     }
-    if (!session->open_spec() || !session->open_spec()->spec.find_panel(panel))
+    if (!session->open_blueprint() || !session->open_blueprint()->blueprint.find_panel(panel))
         return fail("the instrument " + instrument + " has no panel " + panel);
 
     // The scripted agent, on a clock the scenario moves by hand.
@@ -155,11 +155,11 @@ int main(int argc, char** argv) {
         turn.end_at = milliseconds(900);
         turn.stop_reason = "refusal";
     } else if (scenario == "handoff") {
-        turn.steps = {step(300, WidgetScriptStep::Kind::progress, "spec.get")};
+        turn.steps = {step(300, WidgetScriptStep::Kind::progress, "blueprint.get")};
         turn.end_at = milliseconds(1100);
         turn.handoff = WidgetHandoff{"loader", "A loader for the validation logs is work for the side chat."};
     } else {
-        turn.steps = {step(300, WidgetScriptStep::Kind::progress, "spec.get"), edit_step(900, panel, patch),
+        turn.steps = {step(300, WidgetScriptStep::Kind::progress, "blueprint.get"), edit_step(900, panel, patch),
                       step(1200, WidgetScriptStep::Kind::message, reply)};
         turn.end_at = milliseconds(1400);
     }
@@ -185,25 +185,25 @@ int main(int argc, char** argv) {
     WidgetSurface surface(host, agent, hooks);
 
     std::string why;
-    std::unique_ptr<SpecOffscreen> canvas = SpecOffscreen::create(width, height, 1.0f, &why);
+    std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, 1.0f, &why);
     if (!canvas) return fail("cannot draw offscreen: " + why);
     SessionPanelSource source(*session);
-    std::unique_ptr<SpecRuntime> runtime;
+    std::unique_ptr<BlueprintRuntime> runtime;
     canvas->with_context([&] {
-        runtime = std::make_unique<SpecRuntime>(canvas->textures());
+        runtime = std::make_unique<BlueprintRuntime>(canvas->textures());
         runtime->set_source(&source);
-        runtime->set_spec(session->open_spec()->spec);
+        runtime->set_blueprint(session->open_blueprint()->blueprint);
         surface.attach(*runtime);
     });
 
     json out{{"files", json::array()}, {"size", {width, height}}, {"scenario", scenario}};
-    const std::string before_text = session->open_spec()->text;
+    const std::string before_text = session->open_blueprint()->text;
     int failures = 0;
     auto shoot = [&](const std::string& name) {
         std::vector<uint8_t> rgba;
         std::string err;
         const bool ok = canvas->render(frames, [&](const ImRect& area) {
-            if (auto open = session->open_spec()) runtime->set_spec(open->spec);
+            if (auto open = session->open_blueprint()) runtime->set_blueprint(open->blueprint);
             surface.frame(canvas->look());
             runtime->draw(area, canvas->look());
         }, &rgba, &err);
@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
         run_for(1000);
         if (scenario == "accept" || scenario == "refine") shoot("running");
         run_for(800);
-        out["open_spec_unchanged_before_accept"] = session->open_spec()->text == before_text;
+        out["open_blueprint_unchanged_before_accept"] = session->open_blueprint()->text == before_text;
         if (scenario == "declined") {
             shoot("declined");
         } else if (scenario == "handoff") {
@@ -285,13 +285,13 @@ int main(int argc, char** argv) {
             out["undo_steps_before_accept"] = steps_before;
             out["undo_steps_after_accept"] = session->registry().history_state().undo.size();
             shoot("accepted");
-            // A fresh render of the changed spec, for comparison.
-            std::unique_ptr<SpecRuntime> fresh;
+            // A fresh render of the changed blueprint, for comparison.
+            std::unique_ptr<BlueprintRuntime> fresh;
             canvas->with_context([&] {
                 surface.detach();
-                fresh = std::make_unique<SpecRuntime>(canvas->textures());
+                fresh = std::make_unique<BlueprintRuntime>(canvas->textures());
                 fresh->set_source(&source);
-                fresh->set_spec(session->open_spec()->spec);
+                fresh->set_blueprint(session->open_blueprint()->blueprint);
                 std::swap(runtime, fresh);
             });
             shoot("fresh");

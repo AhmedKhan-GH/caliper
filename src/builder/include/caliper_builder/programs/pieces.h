@@ -19,7 +19,7 @@
 // file. Its segments map a compiler message's line back to the file that
 // holds it, with the column unchanged.
 //
-// pieces.cpp needs only the standard library and spec/piece.h, because the
+// pieces.cpp needs only the standard library and blueprint/piece.h, because the
 // browser module compiles it beside the app and the script's native module.
 // The functions are defined in src/builder/programs/: pieces.cpp (names,
 // paths, imports, hash, the source check and places), piece_checks.cpp
@@ -28,7 +28,7 @@
 // A composer or the reflection check answers program.not_built until its
 // part is built. Nothing here throws. Every function is safe from any thread.
 #include <caliper_builder/programs/reflection.h>
-#include <caliper_builder/spec/piece.h>
+#include <caliper_builder/blueprint/piece.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -52,7 +52,7 @@ inline constexpr const char* kPieceMissing = "piece.missing";              // a 
 inline constexpr const char* kPieceHashMismatch = "piece.hash_mismatch";   // the pinned hash differs from the piece's
 inline constexpr const char* kPieceExists = "piece.exists";                // that name and version exist in the workspace
 inline constexpr const char* kPieceReadOnly = "piece.read_only";           // a library piece
-inline constexpr const char* kPieceInUse = "piece.in_use";                 // the open spec pins that version
+inline constexpr const char* kPieceInUse = "piece.in_use";                 // the open blueprint pins that version
 inline constexpr const char* kPieceBadBinding = "piece.bad_binding";       // an input unbound, or bound to another dtype, rank or layout
 inline constexpr const char* kPieceCycle = "piece.cycle";                  // buffer inputs of programs form a cycle
 // The manifest and the sources; the editor, the script and the browser give them.
@@ -122,7 +122,7 @@ Verdict check_piece_name(std::string_view name, std::uint32_t version);
 // sample/<input>.bin for an input of the manifest. Anything else, an
 // absolute path, a "..", a link or a path whose real path leaves the folder
 // is piece.bad_path; the caller checks links and real paths on disk.
-Verdict check_piece_file(const spec::Piece& piece, std::string_view relative_path);
+Verdict check_piece_file(const blueprint::Piece& piece, std::string_view relative_path);
 
 // ---- imports and hash
 // The text of one segment of a composed module: its part ("prelude",
@@ -142,16 +142,16 @@ struct Resolved {
     std::vector<Segment> lib_segments;       // within lib_text
     std::map<std::string, std::string> files;
 };
-Resolved resolve_imports(const spec::Piece& piece);
+Resolved resolve_imports(const blueprint::Piece& piece);
 
 // The manifest as RFC 8785 canonical JSON, without `hash` and without the
 // files: the bytes that the hash covers, the same on every platform.
-std::string canonical_manifest(const spec::Piece& piece);
+std::string canonical_manifest(const blueprint::Piece& piece);
 // "sha256:<64 lowercase hex>" over "caliper-piece/1\n", the canonical
 // manifest, and for each imported module and then each file of kPieceFiles
 // that the piece has, a line "--- <part> <bytes>\n" and its text with LF line
 // ends. Sample files are not covered.
-std::string piece_hash(const spec::Piece& piece);
+std::string piece_hash(const blueprint::Piece& piece);
 
 // ---- layout
 struct FieldLayout {
@@ -178,7 +178,7 @@ inline std::uint64_t layout_bytes(const ElementLayout& l, std::uint32_t count) {
 // A bad field type or a stride over kStrideMax is program.bad_layout. A plain
 // element has one field without a name. The narrow elements u8 and u16 have
 // the stride 4 of the word that holds them and per_word 4 or 2.
-Verdict element_layout(const spec::Layout& layout, ElementLayout* out);
+Verdict element_layout(const blueprint::Layout& layout, ElementLayout* out);
 
 // ---- composition
 enum class Half { derive, draw };
@@ -212,7 +212,7 @@ SourcePlace source_place(const Composed& composed, std::uint32_t line, std::uint
 // to i32 when it names i32, else as u32, and zero at or past the element count, the field <name>__len of
 // `shapes` after the shapes of all tensor inputs. `bound` gives the bound type of such an input by name,
 // the first type of its dtype when absent; a bound type that the dtype does not name is piece.bad_binding.
-Composed compose_derive(const spec::Piece& piece, const Resolved& resolved,
+Composed compose_derive(const blueprint::Piece& piece, const Resolved& resolved,
                         const std::map<std::string, std::string>& bound = {});
 // The section `common` of PROGRAM split back: its leading lib modules, which
 // the app put before common.wgsl in the order of imports, into lib_text and
@@ -225,7 +225,7 @@ Resolved split_common(std::string_view common);
 // buffer inputs, read-only; group 2 the draw buffers, read_write only in a
 // compute pass that writes them, and the targets that the pass reads), the
 // lib modules, common.wgsl, draw.wgsl.
-Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::size_t pass);
+Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, std::size_t pass);
 
 // ---- checks, in the order of Check Order
 // 2. The manifest: name and version, the kinds, layouts, counts, sizes and
@@ -233,7 +233,7 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
 //    the text table, the params' ranges, the samples, and check_web_limits().
 //    The first failure is the verdict, with `where` its key path, such as
 //    draw.passes[1].target.
-Verdict check_piece_manifest(const spec::Piece& piece);
+Verdict check_piece_manifest(const blueprint::Piece& piece);
 // 4. One file: its size limit (piece.bad_path above it, as Piece Files
 //    says), no directive, no @group or @binding, and no declaration of
 //    caliper or a caliper_, Caliper or CALIPER_ name or of a name with "__".
@@ -244,14 +244,14 @@ Verdict check_piece_source(std::string_view wgsl, std::size_t max_bytes);
 //    against the header. For the derive half, `reflection` is the module that
 //    keeps only the pass's entry point (compile_and_reflect_entry), and it
 //    binds at most 8 storage buffers.
-Verdict check_piece_reflection(const spec::Piece& piece, Half half, std::size_t pass, const Reflection& reflection);
+Verdict check_piece_reflection(const blueprint::Piece& piece, Half half, std::size_t pass, const Reflection& reflection);
 // Part of 2. The default limits of WebGPU that a pass must keep to run in a browser:
 //    storage buffers and sampled textures in one stage, bind groups,
 //    inter-stage variables, workgroup sizes and buffer binding sizes.
-Verdict check_web_limits(const spec::Piece& piece);
+Verdict check_web_limits(const blueprint::Piece& piece);
 // An instance's binding of one input: a tensor's dtype and rank, or the
 // layout of another program's published buffer.
-Verdict check_tensor_binding(const spec::PieceInput& input, std::string_view dtype, std::uint32_t rank);
-Verdict check_buffer_binding(const spec::PieceInput& input, const spec::Layout& published);
+Verdict check_tensor_binding(const blueprint::PieceInput& input, std::string_view dtype, std::uint32_t rank);
+Verdict check_buffer_binding(const blueprint::PieceInput& input, const blueprint::Layout& published);
 
 }  // namespace caliper_builder::programs

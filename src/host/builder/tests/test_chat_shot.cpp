@@ -56,7 +56,7 @@ struct Run {
 
 Run run_shot(const std::string& name, const std::string& review) {
     Run r;
-    const fs::path root = fs::path(CALIPER_SPEC_TEST_TMP) / name;
+    const fs::path root = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / name;
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root / "shots");
@@ -105,7 +105,7 @@ TEST_CASE("caliper-chat-shot: the side chat's scenario, the agent adding a panel
     CHECK(names == std::vector<std::string>{"1-empty", "2-turn", "3-permission", "4-done", "5-exited", "6-no-agent"});
     CHECK(states == std::vector<std::string>{"idle", "running", "running", "ready", "exited", "no_agent"});
 
-    // The panel reached the open spec through panel.create from the origin agent.
+    // The panel reached the open blueprint through panel.create from the origin agent.
     CHECK(s["journal_agent_panel_create"] == true);
     CHECK(s["panels"] == json::array({"curves", "attention", "rows", "lr"}));
 
@@ -113,8 +113,8 @@ TEST_CASE("caliper-chat-shot: the side chat's scenario, the agent adding a panel
     const json& items = s["items"];
     REQUIRE(item(items, "person"));
     CHECK((*item(items, "person"))["text"] == "Add a panel of the learning rate");
-    REQUIRE(item(items, "tool", "spec.get"));
-    CHECK((*item(items, "tool", "spec.get"))["status"] == "completed");
+    REQUIRE(item(items, "tool", "blueprint.get"));
+    CHECK((*item(items, "tool", "blueprint.get"))["status"] == "completed");
     REQUIRE(item(items, "tool", "catalog.describe"));
     REQUIRE(item(items, "tool", "panel.create"));
     CHECK((*item(items, "tool", "panel.create"))["status"] == "completed");
@@ -130,7 +130,7 @@ TEST_CASE("caliper-chat-shot: the side chat's scenario, the agent adding a panel
 
     // The permission card had the dry run's diff, and no allow_always by default.
     CHECK(s["permission"]["command"] == "panel.create");
-    CHECK(s["permission"]["diff_path"] == "run42-dashboard.spec.toml");
+    CHECK(s["permission"]["diff_path"] == "run42-dashboard.blueprint.toml");
     CHECK(s["permission"]["diff"].get<std::string>().find("+id = \"lr\"") != std::string::npos);
     CHECK(s["permission"]["options"] == json::array({"allow_once", "reject_once"}));
     // ... drawn as the compact diff of the inline surface and the approval cards.

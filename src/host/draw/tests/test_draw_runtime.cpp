@@ -22,7 +22,7 @@
 
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace ex = caliper_test_pieces;
 namespace gfx = caliper_gfx;
 
@@ -1235,7 +1235,7 @@ cs::Program instance_of(const char* id, const char* piece, const char* panel) {
 }  // namespace
 
 TEST_CASE("the draw host gives each panel its programs, packs params and refuses a camera conflict") {
-    cs::Spec spec;
+    cs::Blueprint blueprint;
     cs::Program field = instance_of("head_pattern", "attention_field", "pattern");
     field.params["gain"] = 2.0;
     cs::Reference layer;
@@ -1243,17 +1243,17 @@ TEST_CASE("the draw host gives each panel its programs, packs params and refuses
     layer.target = "layer";
     field.params["layer"] = layer;
     field.params["head"] = 9.0;   // above its max of 3: clamped
-    spec.programs = {field, instance_of("tower_arcs", "ring_arcs", "tower"),
+    blueprint.programs = {field, instance_of("tower_arcs", "ring_arcs", "tower"),
                      instance_of("tower_field", "attention_field", "tower")};
     cd::DrawHost host;
     Sink sink;
     host.set_events(&sink);
-    host.set_resolver([](const cs::Spec&, const cs::Program& p, cs::Piece* out) {
+    host.set_resolver([](const cs::Blueprint&, const cs::Program& p, cs::Piece* out) {
         *out = p.piece->name == "ring_arcs" ? ex::ring_arcs() : ex::attention_field();
         return cp::Verdict{};
     });
     host.set_evaluate([](const cs::Reference& r) { return r.target == "layer" ? nlohmann::json(1) : nlohmann::json(); });
-    host.reconcile(spec);
+    host.reconcile(blueprint);
 
     const std::vector<cd::PanelProgram> pattern = host.feed("pattern")->programs();
     REQUIRE(pattern.size() == 1);
@@ -1340,33 +1340,33 @@ TEST_CASE("the draw host gives each panel its programs, packs params and refuses
     CHECK(j["warning"].is_null());
     CHECK(j["frame_limit_ms"] == 4.0);
 
-    // A program that leaves the spec leaves its panel; a changed piece gets a new revision.
+    // A program that leaves the blueprint leaves its panel; a changed piece gets a new revision.
     const std::uint64_t before = host.feed("pattern")->programs()[0].revision;
-    spec.programs[0].bind["attn0"] = "live:other";
-    host.reconcile(spec);
+    blueprint.programs[0].bind["attn0"] = "live:other";
+    host.reconcile(blueprint);
     CHECK(host.feed("pattern")->programs()[0].revision != before);
-    spec.programs.erase(spec.programs.begin());
-    host.reconcile(spec);
+    blueprint.programs.erase(blueprint.programs.begin());
+    host.reconcile(blueprint);
     CHECK(host.feed("pattern")->programs().empty());
     CHECK(host.status().count("head_pattern") == 0);
 }
 
-TEST_CASE("the draw host holds a foreign spec's piece for a review of its hash, then draws it") {
-    cs::Spec spec;
-    spec.programs = {instance_of("tower_arcs", "ring_arcs", "tower"),
+TEST_CASE("the draw host holds a foreign blueprint's piece for a review of its hash, then draws it") {
+    cs::Blueprint blueprint;
+    blueprint.programs = {instance_of("tower_arcs", "ring_arcs", "tower"),
                      instance_of("tower_field", "attention_field", "tower")};
-    spec.provenance.foreign = true;
-    spec.provenance.from = std::string("a shared instrument");
+    blueprint.provenance.foreign = true;
+    blueprint.provenance.from = std::string("a shared instrument");
     cd::DrawHost host;
     Sink sink;
     host.set_events(&sink);
-    host.set_resolver([](const cs::Spec&, const cs::Program& p, cs::Piece* out) {
+    host.set_resolver([](const cs::Blueprint&, const cs::Program& p, cs::Piece* out) {
         *out = p.piece->name == "ring_arcs" ? ex::ring_arcs() : ex::attention_field();
         return cp::Verdict{};
     });
-    host.reconcile(spec);
+    host.reconcile(blueprint);
 
-    // No program of the foreign spec reaches a runtime: the view installs only what the feed
+    // No program of the foreign blueprint reaches a runtime: the view installs only what the feed
     // does not refuse, and each one waits in the state review, without an error event. A
     // program in review selects no camera, thus no conflict appears either.
     std::vector<cd::PanelProgram> tower = host.feed("tower")->programs();
@@ -1380,15 +1380,15 @@ TEST_CASE("the draw host holds a foreign spec's piece for a review of its hash, 
     // A review of another hash, or of another program's target, does not count.
     const std::string arcs = cp::piece_hash(ex::ring_arcs());
     const std::string arcs_hex = arcs.substr(arcs.find(':') + 1);
-    spec.provenance.reviewed = {{"program:tower_field", arcs_hex},
+    blueprint.provenance.reviewed = {{"program:tower_field", arcs_hex},
                                 {"program:tower_arcs", std::string(64, '0')}};
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     tower = host.feed("tower")->programs();
     for (const cd::PanelProgram& p : tower) CHECK(p.refused.code == cp::kProgramNeedsReview);
 
     // The review of the piece's hash for its program lets that program draw; the other stays.
-    spec.provenance.reviewed = {{"program:tower_arcs", arcs_hex}};
-    host.reconcile(spec);
+    blueprint.provenance.reviewed = {{"program:tower_arcs", arcs_hex}};
+    host.reconcile(blueprint);
     tower = host.feed("tower")->programs();
     REQUIRE(tower.size() == 2);
     CHECK(tower[0].refused.ok());
@@ -1397,9 +1397,9 @@ TEST_CASE("the draw host holds a foreign spec's piece for a review of its hash, 
     CHECK(host.status().at("tower_field").state == cd::DrawState::review);
     CHECK(sink.events.empty());
 
-    // The person's own spec draws at once.
-    spec.provenance = cs::Provenance{};
-    host.reconcile(spec);
+    // The person's own blueprint draws at once.
+    blueprint.provenance = cs::Provenance{};
+    host.reconcile(blueprint);
     tower = host.feed("tower")->programs();
     CHECK(tower[0].refused.ok());
     CHECK(tower[1].refused.code == cp::kProgramCameraConflict);

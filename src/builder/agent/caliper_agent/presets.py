@@ -153,7 +153,7 @@ class Choice:
                     else "This base URL")
             out.append({"code": "remote_host",
                         "message": f"{what} points at {host}, another machine: prompts and workspace data (samples, "
-                                   "spec text, renders) leave this machine."})
+                                   "blueprint text, renders) leave this machine."})
         if parts.scheme == "http" and not is_loopback_host(host):
             out.append({"code": "unencrypted",
                         "message": f"The address of {host} is plain http, so prompts and workspace data travel "

@@ -1,6 +1,6 @@
 // The composer of a piece's draw half: the prelude and the generated header
 // of each pass (programs/pieces.h, design/programmable-graphics.md, Generated
-// Header). This file needs only the standard library and spec/piece.h,
+// Header). This file needs only the standard library and blueprint/piece.h,
 // because the browser module compiles it too.
 //
 // A composed pass is, in this order: the draw prelude, the generated header,
@@ -70,16 +70,16 @@ void append_part(Composed* c, std::string part, const std::string& text, std::ui
 }
 
 // The WGSL type of one element of a layout: its plain type or its struct's name.
-std::string element_type(const spec::Layout& layout) {
+std::string element_type(const blueprint::Layout& layout) {
     if (layout.type_name) return *layout.type_name;
-    if (layout.element) return spec::narrow_per_word(*layout.element) > 1 ? "u32" : *layout.element;
+    if (layout.element) return blueprint::narrow_per_word(*layout.element) > 1 ? "u32" : *layout.element;
     return {};
 }
 
 // The checked accessor <id>_at() of a buffer of narrow elements: element i from the words, and zero at
 // or past the valid count of the frame's version.
-std::string narrow_accessor(const std::string& id, const spec::Layout& layout) {
-    if (!layout.element || spec::narrow_per_word(*layout.element) == 1) return {};
+std::string narrow_accessor(const std::string& id, const blueprint::Layout& layout) {
+    if (!layout.element || blueprint::narrow_per_word(*layout.element) == 1) return {};
     const std::string v = *layout.element == "u8" ? "(" + id + "[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu"
                                                   : "(" + id + "[i >> 1u] >> ((i & 1u) * 16u)) & 0xffffu";
     return "fn " + id + "_at(i: u32) -> u32 {\n    if (i >= counts." + id + ") {\n        return 0u;\n    }\n    return " +
@@ -88,7 +88,7 @@ std::string narrow_accessor(const std::string& id, const spec::Layout& layout) {
 
 // Declares the struct of a layout once; false with *why when a struct of the
 // same name with other fields was declared already.
-bool declare_struct(const spec::Layout& layout, std::vector<std::pair<std::string, spec::Layout>>* declared,
+bool declare_struct(const blueprint::Layout& layout, std::vector<std::pair<std::string, blueprint::Layout>>* declared,
                     std::string* out, std::string* why) {
     if (!layout.type_name) return true;
     for (const auto& d : *declared) {
@@ -193,7 +193,7 @@ std::string blank_other_entries(const std::string& text, const std::set<std::str
 
 }  // namespace
 
-Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::size_t pass) {
+Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, std::size_t pass) {
     Composed c;
     const std::string where = "draw.passes[" + std::to_string(pass) + "]";
     if (!resolved.verdict.ok()) {
@@ -204,7 +204,7 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
         c.verdict = refuse(kProgramBadPass, "The piece " + piece.name + " has no draw half.", "draw");
         return c;
     }
-    const spec::Draw& draw = *piece.draw;
+    const blueprint::Draw& draw = *piece.draw;
     if (pass >= draw.passes.size()) {
         c.verdict = refuse(kProgramBadPass,
                            "The draw half of " + piece.name + " has " + std::to_string(draw.passes.size()) +
@@ -212,7 +212,7 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
                            where);
         return c;
     }
-    const spec::DrawPass& p = draw.passes[pass];
+    const blueprint::DrawPass& p = draw.passes[pass];
     const auto draw_file = resolved.files.find("draw.wgsl");
     if (draw_file == resolved.files.end() || draw_file->second.empty()) {
         c.verdict = refuse(kProgramEntryStage, "The piece " + piece.name + " has a draw half but no draw.wgsl.", where);
@@ -222,12 +222,12 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
     // The generated header: params, the counts, the layouts' structs, then
     // the bindings of groups 1 and 2.
     std::string params, counts, structs, bindings, why;
-    std::vector<std::pair<std::string, spec::Layout>> declared;
+    std::vector<std::pair<std::string, blueprint::Layout>> declared;
     if (!piece.params.empty()) {
         params += "struct Params { ";
         for (std::size_t i = 0; i < piece.params.size(); ++i) {
             if (i) params += ", ";
-            params += piece.params[i].name + ": " + spec::param_type_name(piece.params[i].type);
+            params += piece.params[i].name + ": " + blueprint::param_type_name(piece.params[i].type);
         }
         params += " }\n";
         params += "@group(0) @binding(" + std::to_string(kBindingParams) + ") var<uniform> params: Params;\n";
@@ -237,11 +237,11 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
     std::vector<std::string> counted;
     std::string group1, accessors;
     std::uint32_t binding = 1;
-    for (const spec::Resource& r : piece.resources) {
+    for (const blueprint::Resource& r : piece.resources) {
         if (!r.publish) continue;
         counted.push_back(r.id);
-        if (r.kind == spec::ResourceKind::texture) {
-            const bool uint = spec::texture_format(r) == "r32uint";   // not filterable: textureLoad only
+        if (r.kind == blueprint::ResourceKind::texture) {
+            const bool uint = blueprint::texture_format(r) == "r32uint";   // not filterable: textureLoad only
             group1 += "@group(1) @binding(" + std::to_string(binding++) + ") var " + r.id +
                       (uint ? ": texture_2d<u32>;\n" : ": texture_2d<f32>;\n");
             continue;
@@ -254,8 +254,8 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
                   element_type(r.layout) + ">;\n";
         accessors += narrow_accessor(r.id, r.layout);
     }
-    for (const spec::PieceInput& in : piece.inputs) {
-        if (in.kind != spec::InputKind::buffer) continue;
+    for (const blueprint::PieceInput& in : piece.inputs) {
+        if (in.kind != blueprint::InputKind::buffer) continue;
         counted.push_back(in.name);
         if (!declare_struct(in.layout, &declared, &structs, &why)) {
             c.verdict = refuse(kProgramBadLayout, "The input " + in.name + ": " + why + ".", "inputs");
@@ -279,19 +279,19 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
     // Group 2: the draw buffers, then the targets that this pass reads.
     const std::set<std::string> writes(p.writes.begin(), p.writes.end());
     for (std::size_t i = 0; i < draw.buffers.size(); ++i) {
-        const spec::DrawBuffer& b = draw.buffers[i];
+        const blueprint::DrawBuffer& b = draw.buffers[i];
         if (!declare_struct(b.layout, &declared, &structs, &why)) {
             c.verdict = refuse(kProgramBadLayout, "The draw buffer " + b.id + ": " + why + ".",
                                "draw.buffers[" + std::to_string(i) + "]");
             return c;
         }
-        const bool rw = p.kind == spec::PassKind::compute && writes.count(b.id) != 0;
+        const bool rw = p.kind == blueprint::PassKind::compute && writes.count(b.id) != 0;
         bindings += "@group(2) @binding(" + std::to_string(i) + ") var<storage, " + (rw ? "read_write" : "read") +
                     "> " + b.id + ": array<" + element_type(b.layout) + ">;\n";
     }
     for (const std::string& read : p.reads) {
         bool known = false;
-        for (const spec::DrawTarget& t : draw.targets) known = known || t.id == read;
+        for (const blueprint::DrawTarget& t : draw.targets) known = known || t.id == read;
         if (!known) {
             c.verdict = refuse(kProgramUnknownResource, "The pass reads " + read + ", which is no target of the piece.",
                                where);
@@ -325,7 +325,7 @@ Composed compose_draw(const spec::Piece& piece, const Resolved& resolved, std::s
     }
     // This pass's own entry points; the prelude's caliper_fullscreen stays in every pass.
     std::set<std::string> keep;
-    if (p.kind == spec::PassKind::compute) {
+    if (p.kind == blueprint::PassKind::compute) {
         keep.insert(p.entry);
     } else {
         if (p.vertex) keep.insert(*p.vertex);

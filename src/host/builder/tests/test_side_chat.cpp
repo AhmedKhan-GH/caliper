@@ -25,7 +25,7 @@ namespace {
 struct Fixture {
     fs::path root, ws, api;
     explicit Fixture(const std::string& name) {
-        root = fs::path(CALIPER_SPEC_TEST_TMP) / name;
+        root = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / name;
         std::error_code ec;
         fs::remove_all(root, ec);
         ws = root / "workspace";
@@ -146,12 +146,12 @@ TEST_CASE("side chat: a tool call and its permission request, allowed") {
     const ChatItem* tool = find(chat, K::tool);
     REQUIRE(tool);
     CHECK(tool->tool.id == "call_1");
-    CHECK(tool->tool.title == "Edit demo.spec.toml");
+    CHECK(tool->tool.title == "Edit demo.blueprint.toml");
     CHECK(tool->tool.status == "pending");
     CHECK(tool->command.empty());   // the agent's own tool, not a Caliper command
     const ChatItem* p = find(chat, K::permission);
     CHECK(p->answer.empty());
-    CHECK(p->diff_path == "demo.spec.toml");
+    CHECK(p->diff_path == "demo.blueprint.toml");
     CHECK(p->diff.find("-title = \"Old\"") != std::string::npos);
     CHECK(p->diff.find("+title = \"New\"") != std::string::npos);
     // allow_always only when the settings allow it.
@@ -184,7 +184,7 @@ TEST_CASE("side chat: a permission request denied, and allow_always offered by t
     REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
     CHECK(find(chat, K::permission)->answer == "Reject");
     CHECK(find(chat, K::tool)->tool.status == "failed");
-    CHECK(find(chat, K::agent)->text == "Left the spec unchanged.");
+    CHECK(find(chat, K::agent)->text == "Left the blueprint unchanged.");
     CHECK(chat.items().back().text == "DONE");
 }
 
@@ -498,24 +498,24 @@ TEST_CASE("side chat: the handoff from ⌘K is a draft the person sends, shaped 
     bundle.blocks = json::array(
         {{{"type", "text"}, {"text", "Context for a widget request about the panel curves."}},
          {{"type", "resource"},
-          {"resource", {{"uri", "caliper://context/spec/curves"}, {"mimeType", "text/plain"}, {"text", "<caliper-data part=\"spec\">x</caliper-data>"}}}},
+          {"resource", {{"uri", "caliper://context/blueprint/curves"}, {"mimeType", "text/plain"}, {"text", "<caliper-data part=\"blueprint\">x</caliper-data>"}}}},
          {{"type", "text"}, {"text", "<caliper-data part=\"source\" about=\"1\">\nrows\n</caliper-data>"}},
          {{"type", "image"}, {"mimeType", "image/png"}, {"data", "iVBORw0KGgo="}}});
-    caliper_builder::spec::Spec spec;
-    spec.instrument.id = "run42-dashboard";
-    caliper_builder::spec::Source metrics;
+    caliper_builder::blueprint::Blueprint blueprint;
+    blueprint.instrument.id = "run42-dashboard";
+    caliper_builder::blueprint::Source metrics;
     metrics.id = "metrics";
     metrics.catalog = "table:run42_metrics";
-    spec.sources.push_back(metrics);
-    caliper_builder::spec::Panel curves;
+    blueprint.sources.push_back(metrics);
+    caliper_builder::blueprint::Panel curves;
     curves.id = "curves";
     curves.bind["x"].bindings = {"metrics.step"};
     curves.bind["y"].bindings = {"metrics.loss", "metrics.accuracy"};
-    spec.panels.push_back(curves);
+    blueprint.panels.push_back(curves);
 
-    const ChatDraft d = chat_handoff_draft(r, bundle, &spec);
+    const ChatDraft d = chat_handoff_draft(r, bundle, &blueprint);
     CHECK(d.text == r.request);
-    CHECK(d.chips == std::vector<std::string>{"context", "spec curves", "source 1", "render", "conversation", "preview diff", "ids"});
+    CHECK(d.chips == std::vector<std::string>{"context", "blueprint curves", "source 1", "render", "conversation", "preview diff", "ids"});
     REQUIRE(d.blocks.size() == 7);
     for (const json& b : d.blocks) CHECK(b["annotations"]["audience"] == json::array({"assistant"}));
     CHECK(d.blocks[4]["text"].get<std::string>().find("Turns off the log scale.") != std::string::npos);
@@ -533,7 +533,7 @@ TEST_CASE("side chat: the handoff from ⌘K is a draft the person sends, shaped 
     json blocks = chat_prompt_blocks(d.text, &d, plain, &dropped);
     REQUIRE(blocks.size() == 7);
     CHECK(blocks[1]["type"] == "text");
-    CHECK(blocks[1]["text"] == "<caliper-data part=\"spec\">x</caliper-data>");
+    CHECK(blocks[1]["text"] == "<caliper-data part=\"blueprint\">x</caliper-data>");
     CHECK(blocks[1]["annotations"]["audience"] == json::array({"assistant"}));
     for (const json& b : blocks) CHECK(b["type"] != "image");
     CHECK(dropped == std::vector<std::string>{"render"});
@@ -624,8 +624,8 @@ TEST_CASE("side chat: the stop words and the tool status words") {
     CHECK(std::string(chat_action_key(ChatAction::send)) == "\xE2\x8F\x8E");
 }
 
-TEST_CASE("side chat: the compact diff of a spec file's edit, as the cards show it") {
-    const std::string before = R"(caliper_spec = 2
+TEST_CASE("side chat: the compact diff of a blueprint file's edit, as the cards show it") {
+    const std::string before = R"(caliper_blueprint = 3
 [instrument]
 id = "d"
 [[source]]
@@ -646,7 +646,7 @@ primitive = "series"
 title = "Learning rate"
 bind = { x = "metrics.step", y = ["metrics.lr"] }
 )";
-    const std::vector<WidgetDiffLine> d = chat_compact_diff("/w/instruments/d/d.spec.toml", before, after);
+    const std::vector<WidgetDiffLine> d = chat_compact_diff("/w/instruments/d/d.blueprint.toml", before, after);
     REQUIRE(d.size() >= 4);
     CHECK(d[0].key == "primitive");
     CHECK(d[0].after == "\"series\"");
@@ -661,9 +661,9 @@ bind = { x = "metrics.step", y = ["metrics.lr"] }
         }
     CHECK(y_log);
     for (const WidgetDiffLine& l : d) CHECK(l.key != "panel lr");   // the new panel's keys, not one line
-    // Not a spec file, or not a spec: no compact diff, the card shows the unified diff.
+    // Not a blueprint file, or not a blueprint: no compact diff, the card shows the unified diff.
     CHECK(chat_compact_diff("/w/loader.py", before, after).empty());
-    CHECK(chat_compact_diff("/w/x.spec.toml", "title = \"Old\"\n", "title = \"New\"\n").empty());
+    CHECK(chat_compact_diff("/w/x.blueprint.toml", "title = \"Old\"\n", "title = \"New\"\n").empty());
 }
 
 namespace {
@@ -721,7 +721,7 @@ TEST_CASE("side chat rows: a run of one command folds into one group with its ap
     // The person opens it.
     CHECK(chat_rows(items, {{g.key, true}})[0].expanded);
     // A lone call without approvals stays a plain row.
-    const std::vector<ChatItem> one = {call("x", "spec.get", "completed")};
+    const std::vector<ChatItem> one = {call("x", "blueprint.get", "completed")};
     REQUIRE(chat_rows(one).size() == 1);
     CHECK(chat_rows(one)[0].kind == ChatRow::Kind::item);
     // A lone call with its approval is a group of one.
@@ -831,10 +831,10 @@ TEST_CASE("side chat: caliper-agent's turn that does not fit its context ends wi
 TEST_CASE("side chat: the agent's text is kept as it was sent, Markdown and all") {
     Fixture f("chat-markdown-kept");
     SideChat chat(f.options());
-    say(chat, "**Spec** `attention-entropy` and [a link](https://example.org)");
+    say(chat, "**Blueprint** `attention-entropy` and [a link](https://example.org)");
     REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
     const ChatItem* reply = find(chat, K::agent, 1);
     REQUIRE(reply);
-    CHECK(reply->text == "You said: **Spec** `attention-entropy` and [a link](https://example.org)");
-    CHECK(chat_markdown_plain(reply->text) == "You said: Spec attention-entropy and a link");
+    CHECK(reply->text == "You said: **Blueprint** `attention-entropy` and [a link](https://example.org)");
+    CHECK(chat_markdown_plain(reply->text) == "You said: Blueprint attention-entropy and a link");
 }

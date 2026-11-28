@@ -13,14 +13,14 @@
 //   dock space    four panes in ImGui docking, first-run layout built with
 //                 DockBuilder and persisted in the app-data imgui.ini:
 //                   Projects     (the person's own work: the open
-//                                 workspace's dashboards, its spec-based
+//                                 workspace's dashboards, its blueprint-based
 //                                 instruments, with name, id and status, one
 //                                 selection and one ↑↓ list with Instruments,
 //                                 Enter / double-click open; under them, or
 //                                 alone as the empty state, the ways in: F2
 //                                 Open folder disabled with the reason "not
 //                                 yet available"; F3 New dashboard, a new
-//                                 spec in build mode, titled by "new <title>"
+//                                 blueprint in build mode, titled by "new <title>"
 //                                 on the command line; F4 Attach to process
 //                                 opens the live sessions of training scripts
 //                                 and the streams of caliper.serve() here:
@@ -58,11 +58,11 @@
 namespace caliper_host { class InstrumentLoader; struct InstrumentEntry; }
 namespace caliper_live { class SessionList; struct SessionEntry; }
 
-// What the Inspector shows of a spec-based instrument, read from its spec by
-// the app (src/host/builder/spec_page.h): the spec's format version
-// (caliper_spec) and its numbers of panels and sources, or why the spec does
+// What the Inspector shows of a blueprint-based instrument, read from its blueprint by
+// the app (src/host/builder/blueprint_page.h): the blueprint's format version
+// (caliper_blueprint) and its numbers of panels and sources, or why the blueprint does
 // not read.
-struct SpecInstrumentFacts {
+struct BlueprintInstrumentFacts {
     long long format = -1;
     size_t panels = 0;
     size_t sources = 0;
@@ -109,19 +109,19 @@ public:
         // "attached", and Enter on it calls show_live too.
         const LiveSession* live = nullptr;
         std::function<void()> show_live;
-        // The builder session's open spec, by its title ("" for none): the
-        // command bar shows it with F6 Dashboard, which calls show_spec, as
+        // The builder session's open blueprint, by its title ("" for none): the
+        // command bar shows it with F6 Dashboard, which calls show_blueprint, as
         // F5 does for the live page, so that a dashboard left with Home, or
         // one an agent opened behind an instrument's page, has a way back.
-        std::string open_spec;
-        std::function<void()> show_spec;
-        // A spec-based instrument's facts for the Inspector, from its spec
+        std::string open_blueprint;
+        std::function<void()> show_blueprint;
+        // A blueprint-based instrument's facts for the Inspector, from its blueprint
         // file. Null, or false, leaves the rows that need them out.
-        std::function<bool(const caliper_host::InstrumentEntry&, SpecInstrumentFacts*)> spec_facts;
-        // F3 New dashboard, the Projects way in: a new spec titled `title`
+        std::function<bool(const caliper_host::InstrumentEntry&, BlueprintInstrumentFacts*)> blueprint_facts;
+        // F3 New dashboard, the Projects way in: a new blueprint titled `title`
         // ("" for one without a title), opened in build mode. The command
         // line's "new <title>" and Enter does the same. Null disables it.
-        std::function<void(const std::string& title)> new_spec;
+        std::function<void(const std::string& title)> new_blueprint;
         // A file's path as the Inspector shows it: relative to the workspace
         // for a file in it, else with the home folder written "~", as the
         // Activity pane writes paths. Null shows the path as it is.
@@ -189,9 +189,9 @@ private:
     LiveSession live_;               // ... and is this, for the command bar
     std::function<void()> show_live_;
     bool pending_show_live_ = false; // F5 / Live page: the live page after the frame
-    std::string open_spec_;          // Context::open_spec, for the command bar
-    std::function<void()> show_spec_;
-    bool pending_show_spec_ = false; // F6 / Dashboard: the spec page after the frame
+    std::string open_blueprint_;          // Context::open_blueprint, for the command bar
+    std::function<void()> show_blueprint_;
+    bool pending_show_blueprint_ = false; // F6 / Dashboard: the blueprint page after the frame
     std::string command_;            // command-line text (filters instruments)
     unsigned int command_id_ = 0;    // the command line's ImGuiID, for its edit state
     bool focus_command_ = false;     // ⌘K / Ctrl+K: focus the command line
@@ -211,7 +211,7 @@ private:
     const char* focus_pane_ = nullptr;  // ⌘1–⌘4: pane to focus after the frame
     int pending_launch_ = -1;        // activation, run after the frame is drawn
     int pending_restart_ = -1;       // Restart, run after the frame like a launch
-    bool pending_new_ = false;       // F3 / "new <title>": a new spec after the frame
+    bool pending_new_ = false;       // F3 / "new <title>": a new blueprint after the frame
     std::string pending_new_title_;
     // F4 Attach to process: Projects lists the live sessions instead of the
     // ways in. The selection is the session token, so a relist keeps it.

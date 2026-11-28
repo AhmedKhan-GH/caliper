@@ -7,7 +7,7 @@
 // as the app's frame loop does; the agents are the stub agents.
 #include "builder/app_session.h"
 #include "builder/chat_pane.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
@@ -33,7 +33,7 @@ using nlohmann::json;
 namespace {
 
 fs::path fresh(const std::string& name) {
-    const fs::path dir = fs::path(CALIPER_SPEC_TEST_TMP) / name;
+    const fs::path dir = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / name;
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -343,7 +343,7 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     pane.start(o, h);
     REQUIRE(a.run(pane, [&] { return pane.state() == "idle" && a.app.session(); }));
     caliper_builder::Session& session = *a.app.session();
-    REQUIRE(invoke(session, "spec.new", {{"id", "dash"}, {"title", "Dash"}}).ok);
+    REQUIRE(invoke(session, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}).ok);
 
     SideChat* chat = chat_pane_chat(pane);
     REQUIRE(chat != nullptr);

@@ -11,7 +11,7 @@ protocol and the agents offered on 15 November 2026, the design of the side chat
 
 **Built on this branch:** the client library `caliper_builder_acp` (a subprocess helper, a JSON-RPC peer and
 `AcpClient`), a stub agent for tests, the headless tool `caliper-acp-harness`, and their tests; and the side chat as a
-host component (`src/host/builder/side_chat.h`) with its capture tool `caliper-chat-shot`, on the app's spec page and
+host component (`src/host/builder/side_chat.h`) with its capture tool `caliper-chat-shot`, on the app's blueprint page and
 live page (`src/host/builder/chat_pane.h`, [The side chat in the app](#the-side-chat-in-the-app)). **Planned:**
 everything listed under [what waits](#what-is-built-and-what-waits).
 The earlier proposal is the "Agent integration" section of the [instrument builder](instrument-builder.md) page.
@@ -293,7 +293,7 @@ covers, and opencode's reading of the workspace's own configuration, which [Risk
 
 ACP is the session model of both roles. The side chat runs the person's own agent. The widget agent runs a
 Caliper-built ACP agent, the Python sidecar `caliper-agent`, which [Widget agent sidecar](byok-agent.md) describes.
-The app drives both with the same `AcpClient`, so messages, tool calls, spec diffs, permission requests and
+The app drives both with the same `AcpClient`, so messages, tool calls, blueprint diffs, permission requests and
 cancellation behave the same. `AcpClient` assumes nothing about the agent it runs. A key for the sidecar reaches it in
 its environment at spawn (`AcpClientOptions::agent_env`), never in its arguments, and no layer logs an environment
 value. The stub agent and the harness are the sidecar's test bed: `caliper-acp-harness --env NAME` copies a variable
@@ -322,7 +322,7 @@ side chat                    agent ── starts ──► caliper-mcp ── Ca
   that. They change no workspace state, so journaling them as commands would fill the journal with chat. The side chat reads
   them on the same thread and at the same point, which is what the proposal needed.
 
-### Turns, permission prompts and spec diffs
+### Turns, permission prompts and blueprint diffs
 
 There are two kinds of approval, and both show a change the same way: a title, the compact diff of
 `src/host/builder/diff_card.h` when there is one, and one button per option. The agent's own requests are cards in the
@@ -334,18 +334,18 @@ side chat; command approvals are cards on the approval cards' strip, which the s
    only when the user's settings allow it.
 2. **Command approvals** come from the command layer (contracts section 7). The app installs the approval policy for the
    origins `agent` and `mcp`, which covers both roles: it asks for every destructive command, and, when the user has
-   "review changes" on, for every command that changes the open spec (`spec.set_text`, `source.*`, `panel.*`,
+   "review changes" on, for every command that changes the open blueprint (`blueprint.set_text`, `source.*`, `panel.*`,
    `layout.*`, `instrument.save`). A command that needs approval gets an approval id; the side chat shows a card and calls
    `approve(id)` or `deny(id)`.
 
-A spec change is shown as a diff before it is applied. For a command, the command layer renders the canonical TOML of
-the spec before and after the change, and the card shows the difference with the validator's result. For an agent's
-own edit of a `*.spec.toml` file, the diff arrives in the permission request, and the side chat runs the spec validator on
-the new text before the user answers. After an allowed file edit, the app reloads the spec from disk, because the text
+A blueprint change is shown as a diff before it is applied. For a command, the command layer renders the canonical TOML of
+the blueprint before and after the change, and the card shows the difference with the validator's result. For an agent's
+own edit of a `*.blueprint.toml` file, the diff arrives in the permission request, and the side chat runs the blueprint validator on
+the new text before the user answers. After an allowed file edit, the app reloads the blueprint from disk, because the text
 file is the source of truth.
 
 Commands are the preferred path, since they are validated, journaled and undoable, and the session's opening prompt
-asks the agent to change specs through the Caliper tools. A file edit by the agent's own tools bypasses the journal
+asks the agent to change blueprints through the Caliper tools. A file edit by the agent's own tools bypasses the journal
 and undo, so it stays possible but is never preferred.
 
 **Considered and not chosen now:** declaring `fs.writeTextFile` for the workspace alone, so that every file write
@@ -367,7 +367,7 @@ or not the agent asks on its own. Three parts are built:
   start line and written to no file; `api.json` holds the token of outside agents (`mcp`); the side chat's agent and
   the widget agent's sidecar each get an `agent` token of their own in an API file of their own,
   `api-agent-<pid>-<n>.json` (mode 0600), which the app revokes and removes when that agent's session ends. An agent
-  that reads a file and calls the API with curl therefore runs as `mcp` or `agent`, and its spec edits wait for review
+  that reads a file and calls the API with curl therefore runs as `mcp` or `agent`, and its blueprint edits wait for review
   like those that go through `caliper-mcp` (Caliper API, `docs/agents/http-api.md`, under Who sends a command). On the
   stream, the `mcp` and `agent` tokens watch, and can neither control a run nor publish a session: the hub decides
   per connection, by the token that opened it (`HubOptions::stream_access`), so its WELCOME sets `control` false, a
@@ -378,21 +378,21 @@ or not the agent asks on its own. Three parts are built:
   command for this session or always. The command layer applies them by the token's client, so the widget agent
   (client `widget`) keeps its preview with Accept, and nothing an agent sends selects a mode or a rule
   ([Command layer](command-layer.md), Agent permissions).
-- **Diff previews of spec edits.** Every edit of the open spec takes `dry_run` and returns its change as a diff of the
+- **Diff previews of blueprint edits.** Every edit of the open blueprint takes `dry_run` and returns its change as a diff of the
   canonical TOML without any effect ([Builder session](builder-session.md)).
-- **Review of spec edits.** With review on for an origin, a session setting that is on by default for `agent` and
-  `mcp`, an edit of the open spec that would change it does not run at once: the session computes the dry run itself,
+- **Review of blueprint edits.** With review on for an origin, a session setting that is on by default for `agent` and
+  `mcp`, an edit of the open blueprint that would change it does not run at once: the session computes the dry run itself,
   parks the invocation with its review (the unified diff of the canonical TOML before and after, and the validator's
   warnings), and the call is held or answered `command.needs_approval` as a destructive command's is. Approve applies
   it, deny answers `command.denied`, and an edit with an empty diff or a failing validation needs no approval. An edit
-  approved after the open spec changed runs only when its change is still the one shown, and otherwise answers
+  approved after the open blueprint changed runs only when its change is still the one shown, and otherwise answers
   `history.conflict`. Each edit of a turn is reviewed on its own; a stacked review of several edits is a preview
   ([Command layer](command-layer.md#approval)).
 
 **One card for one change.** `caliper-agent` used to run the dry run and send `session/request_permission` before each
-spec edit and each destructive command, which was the agent being polite and, against an app that also holds the call,
+blueprint edit and each destructive command, which was the agent being polite and, against an app that also holds the call,
 a second prompt for the same change. It now reads `review.status` once per turn and asks through ACP only for what
-Caliper does not ask itself: with the app reviewing its spec edits and holding its destructive commands, it sends no
+Caliper does not ask itself: with the app reviewing its blueprint edits and holding its destructive commands, it sends no
 permission request and no dry run for them, and the call waits in Caliper until the person decides there. Against an
 app without `review.status`, it asks as before. The side chat follows the same rule: command approvals come from the
 command layer and permission requests from the agent's own tools. As built, the two are not one kind of card in the
@@ -413,7 +413,7 @@ the origin, says:
   stacked preview, which only the widget agent sends) or API;
 - what, the command and its target: "panel.patch · Loss and accuracy", with a panel's title, a source's, loader's or
   instrument's id, "layout", a file's name or a number of steps;
-- for a spec edit, its review: the compact diff of the inline surface, one line per changed key with the old value
+- for a blueprint edit, its review: the compact diff of the inline surface, one line per changed key with the old value
   struck through and the new one, folding into "+N" past four lines, a new panel's keys with its primitive and title
   first, the validator's warnings on a line of their own, and the full unified diff behind Diff, in a popup above
   the card;
@@ -432,7 +432,7 @@ first, between 340 and 620 points wide each at text scale 1, with "Approvals" an
 left; those that do not fit fold into "+N" at the right end, which lists them all with their own Approve and Deny.
 The strip takes at most 40 % of the window's height; as it shrinks, the compact lines past the first fold, then the
 warnings line goes. A decided card stays two seconds with its outcome: APPROVED, DENIED, TIMED OUT, CONFLICT (approved,
-and the change no longer applied) or FAILED. On the spec page, a panel that a waiting edit changes carries a bronze
+and the change no longer applied) or FAILED. On the blueprint page, a panel that a waiting edit changes carries a bronze
 REVIEW tag after its title, with the time left, and a bronze rule under its strip, drawn by the page's overlay like a
 preview's tag. Each request writes one Activity line when it starts waiting and one when it is decided, times out or
 is withdrawn, with its origin ("mcp approval", "panel.patch · Loss and accuracy", "waiting"), beside the line the
@@ -440,7 +440,7 @@ journal gives the command itself.
 
 The cards read the session's pending list on the frame thread at most every 100 ms and never while a long command
 holds the registry, build a card once for each new approval (its compact diff from the edit made again on the open
-spec, or from the review's unified diff when it no longer applies), and read the time left each frame. The side chat
+blueprint, or from the review's unified diff when it no longer applies), and read the time left each frame. The side chat
 will draw the same cards in its pane: the logic (`ApprovalCards`) and the layout (`layout_approval_strip()`, plain
 rectangles tested at two window sizes with one, three and eight cards) do not depend on a page.
 
@@ -449,7 +449,7 @@ Decided while building them:
 - **No Approve all for one agent's turn.** The command layer has no safe notion of a turn: a group is the agent's own
   label, which an agent could keep for ever, and a held call answers before the agent sends its next edit, so one turn
   never has two cards at once. A turn approved as a whole is a stacked preview, which the widget agent already uses.
-- **The edit is not drawn in place on the spec page in this slice.** The runtime's `set_preview()` would show it, but
+- **The edit is not drawn in place on the blueprint page in this slice.** The runtime's `set_preview()` would show it, but
   only `panel.patch` has a panel to draw it in (a new panel's dashed frame is not built, and layout and source edits
   touch several), the inline surface owns the same seam on the same page, and the card's compact diff already names
   every changed key. The REVIEW mark points at the panel instead.
@@ -579,9 +579,9 @@ repository's source). It starts no MCP server and calls Caliper API with the API
 `session/new` hands it, so its commands run as `agent` and wait on the approval cards; it refuses a session whose
 Caliper server names no file. The preset loads the model through Ollama's own chat API with a context of 32,768 tokens
 for this role. **Measured** in the hidden app on 16 November 2026, with the request "Plot attention entropy per layer
-while it trains" over `caliper_attention_producer`'s stream: the turn read the catalog, made a spec with one source
+while it trains" over `caliper_attention_producer`'s stream: the turn read the catalog, made a blueprint with one source
 per layer and a series panel of the six layers' entropy, every edit approved on its card, in about 80 seconds and 7
-model requests of 10,820 to 17,258 prompt tokens, and the app showed the spec page drawing the stream live. The
+model requests of 10,820 to 17,258 prompt tokens, and the app showed the blueprint page drawing the stream live. The
 model's tool schemas alone are about 10,000 tokens, so the role needs more than 16,384 tokens of context for a turn
 that reads the catalog first. The dry run is `examples/build_a_dashboard/dry_run/step4_side_chat.py`.
 
@@ -592,7 +592,7 @@ its current session, which the app starts first when the side chat is not open. 
 holds:
 
 - the person's request, as a text block;
-- the widget agent's context bundle: the target's spec fragment, its sources' schema and sample, and the selection, as
+- the widget agent's context bundle: the target's blueprint fragment, its sources' schema and sample, and the selection, as
   `resource` blocks with embedded text when the agent declared `promptCapabilities.embeddedContext`, and as text
   blocks otherwise, and the render of the panel as an `image` block only when it declared `promptCapabilities.image`;
 - `annotations.audience: ["assistant"]` on every block of the bundle, which opencode documents as context for the model
@@ -606,7 +606,7 @@ as the person's message. `AcpClient::prompt_blocks()` sends such blocks today, a
 prompt capabilities from `initialize`.
 
 As built, the handoff is not sent by itself: `chat_handoff_draft()` makes a draft of the request and these blocks, and
-`SideChat::open_handoff()` puts it into the input, with one chip per block (context, spec, source, render,
+`SideChat::open_handoff()` puts it into the input, with one chip per block (context, blueprint, source, render,
 conversation, preview diff, ids), for the person to send or clear. The blocks are shaped for the agent when the message
 is sent, after the agent has started and declared its capabilities, and the request goes last, since the bundle's first
 block says that only the request says what to do. **Decision:** a draft rather than a sent prompt, so that the person
@@ -634,7 +634,7 @@ claims the right column with `layout_chat_column()`, and calls `draw()` with tha
   Caliper tool (recognised from the names the agents give MCP tools, such as `mcp__caliper__panel_create`, or from
   `_meta.caliper.command`, which `caliper-agent` sets since it calls Caliper API itself), the title
   and the status in a word; its plan as rows; its permission requests as cards with the file, the compact diff for a
-  `*.spec.toml` (a new panel's primitive and title first, then its other keys and every other change) or the unified
+  `*.blueprint.toml` (a new panel's primitive and title first, then its other keys and every other change) or the unified
   diff for any other file, Diff for the full diff, and one button per option, `allow_always` only when the setting
   allows it; a row for each command approval of the turn while it waits; and the stop reason in a word (DONE,
   STOPPED, DECLINED, LIMIT, FAILED). Consecutive calls of one command, with their decided approvals, fold into one
@@ -661,21 +661,21 @@ claims the right column with `layout_chat_column()`, and calls `draw()` with tha
   header, then the picker's name, then the buttons' keys collapse as it narrows, and the FAULTS chip and then the state's
   tag give way to the header's buttons.
 - **The opening context.** Before a session's first message the chat sends `chat_opening_block()`, a block for the
-  assistant that asks the agent to change specs through the caliper tools and not to ask before a Caliper command.
+  assistant that asks the agent to change blueprints through the caliper tools and not to ask before a Caliper command.
 - **The environment.** **Decision:** detection and the launch use a PATH that the app gives
   (`ChatEnvironment::path`), the app's own when it gives none; reading the login shell's environment for an app
   started from the Finder is not built.
-- **Captures.** `caliper-chat-shot` draws a dashboard with the spec runtime beside the pane on the offscreen canvas,
+- **Captures.** `caliper-chat-shot` draws a dashboard with the blueprint runtime beside the pane on the offscreen canvas,
   runs a session, Caliper API's server with the session's command gateway and an API file, and drives the chat with
   `caliper_chat_stub_agent`, a test agent named "Stub agent" that calls Caliper through the `caliper-mcp` it is handed.
 
 ### The side chat in the app
 
-`src/host/builder/chat_pane.h` is the app's part: one `ChatPane`, which the app owns and gives to the spec page.
+`src/host/builder/chat_pane.h` is the app's part: one `ChatPane`, which the app owns and gives to the blueprint page.
 
-- **Where.** On the spec page and the live page. **Decision:** not on the landing page, whose command bar and
+- **Where.** On the blueprint page and the live page. **Decision:** not on the landing page, whose command bar and
   Inspector column are its own and which shows no workspace yet; the live page has it because the acceptance case
-  starts there, with a stream attached and nothing built. The chat stays open across the two, so a spec that the
+  starts there, with a stream attached and nothing built. The chat stays open across the two, so a blueprint that the
   agent opens from the live page shows beside the same conversation.
 - **The toggle.** ⌘L Chat (Ctrl+L elsewhere) in the page bar, to the left of ⌘K Command at the right end, outlined in
   bronze while open; the key works on the two pages. It leaves the place after the title to the builder pane's items
@@ -690,7 +690,7 @@ claims the right column with `layout_chat_column()`, and calls `draw()` with tha
   (`local_model_agents`, a list of ids), and whether the chat is open. Never a key, and no address.
 - **Caliper API.** `caliper-mcp` needs the API. **Decision, the user's:** when the app was started without `--api`, the
   chat starts the API when its agent starts, one of the two cases in which the API starts without `--api` (the other is
-  the spec page's ⌘O Open in browser, Builder pane, `design/builder-pane.md`): on 127.0.0.1 at a free port, with new
+  the blueprint page's ⌘O Open in browser, Builder pane, `design/builder-pane.md`): on 127.0.0.1 at a free port, with new
   tokens and the API file, as `--api` does, and no setting can change the address. Each agent
   session gets an API file of its own with an `agent` token (above, under approvals), so the agent is given neither
   `api.json` nor the person's token. It is
@@ -718,14 +718,14 @@ claims the right column with `layout_chat_column()`, and calls `draw()` with tha
   frame, so it leaves the panel's render out.
 - **Tests.** ctest `caliper_chat_pane`: the settings, the toggle and ⌘L, the column the canvas leaves, Ask in chat, the
   approval row, the API line and the end hook over a real `AppSession` and a headless ImGui context; ctest
-  `caliper_side_chat_app`: the hidden app's spec page (a turn whose `panel.create` waits on the cards and is approved
+  `caliper_side_chat_app`: the hidden app's blueprint page (a turn whose `panel.create` waits on the cards and is approved
   through the test-only decisions file, Ask in chat, the API started on loopback whatever the settings file says and
   stopped when the agent ends) and the acceptance case on `caliper_attention_producer`'s stream with a scripted agent
   (the app started with `--api`, which the chat leaves alone), and one case that walks the modes: a card answered for
   this session and then always, the rule listed and revoked in the settings, Shift-Tab to Accept edits with an APPLIED
   edit undone, Read only refusing an edit, and Allow all with its banner, a removal without a card and an overwrite
   that still asks; a saved `allow_all` in the file applies at launch. The hidden app's input driver
-  (`CALIPER_TEST_SPEC_UI`) gained steps for the chat.
+  (`CALIPER_TEST_BLUEPRINT_UI`) gained steps for the chat.
 
 ## The manual check with a real agent
 
@@ -768,7 +768,7 @@ Built on this branch, in `src/builder/acp/` and `src/builder/include/caliper_bui
   `caliper_acp_stub_agent` (every script and misbehaviour of the client tests; it records the `_meta` of
   `session/new`, reports it and echoes it in its answer) and `caliper_acp_test_child`.
 - The optional `_meta` of `AcpClient::new_session()`, bounded and passed through unchanged.
-- In the command layer, the review of spec edits for the origins `agent` and `mcp`, with the diff on each pending
+- In the command layer, the review of blueprint edits for the origins `agent` and `mcp`, with the diff on each pending
   approval, and `review.status`, which `caliper-agent` reads so that it does not ask twice.
 - In the app, the approval cards of every pending approval, with their tests: the logic over a real session with
   review on, the layout, and an outside agent's `panel.create` through the real `caliper-mcp` held in the hidden app,
@@ -799,8 +799,8 @@ Waiting for later work:
     `src/host/builder/tests/test_widget_app.cpp` reads;
   - revoking an agent's token refuses its next requests and upgrades, but a stream connection that the token opened
     before stays open until it closes.
-- The review setting per origin in the side chat's settings, and running the spec validator on an agent's own edit of a
-  spec file before the person answers.
+- The review setting per origin in the side chat's settings, and running the blueprint validator on an agent's own edit of a
+  blueprint file before the person answers.
 - The warning when a workspace holds an opencode configuration.
 - The packaging of `caliper-mcp` beside the app's executable; a development build finds it in its build tree.
 - `session/load`, `session/resume`, modes and config options in the side chat, images in prompts, and version 2.
@@ -838,7 +838,7 @@ Waiting for later work:
   approvals are decided on the approval cards' strip and shown as one row each.
 - **Restart in one place,** the header, for a stalled, exited, failed or logged-out agent and for a cancel that was
   never answered.
-- **The chat on the spec page and the live page,** with ⌘L Chat beside ⌘K Command and the column as a viewport side
+- **The chat on the blueprint page and the live page,** with ⌘L Chat beside ⌘K Command and the column as a viewport side
   bar after the host's strips.
 - **The chat starts Caliper API when the app runs without it,** on loopback, visibly, and stops it when its agent ends.
 - **The origin is the token's.** Each token has a fixed origin, `X-Caliper-Origin` is ignored rather than refused, so a
@@ -847,7 +847,7 @@ Waiting for later work:
 - **A command script only where no one watches.** `CALIPER_COMMAND_SCRIPT`, which may claim the `ui` origin and
   approve, runs only in the hidden app and in `caliper shot`, as `CALIPER_TEST_APPROVALS` does; a visible app refuses
   it whole and says so on standard error and in Activity.
-- **Review of spec edits in the command layer,** with the diff attached to the pending approval, so that no agent can
+- **Review of blueprint edits in the command layer,** with the diff attached to the pending approval, so that no agent can
   skip it.
 - **One kind of approval card for every agent,** in a strip above the jobs tray on every page, with the REVIEW mark on
   the panel an edit changes; no Approve all for a turn ([Approvals and diffs for every

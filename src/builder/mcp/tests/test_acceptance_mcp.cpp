@@ -4,17 +4,17 @@
 // API file it writes; and the test does through MCP alone what an outside
 // agent would: list the tools, read the docs and the command table, import the
 // two files, run their loaders (approved through the stand-in), read the
-// catalog, query the table, build the three-panel dashboard of the spec
-// fixture dashboard.spec.toml, save the instrument and read the spec back. The
-// saved spec on disk must equal the fixture. The arguments of the build come
+// catalog, query the table, build the three-panel dashboard of the blueprint
+// fixture dashboard.blueprint.toml, save the instrument and read the blueprint back. The
+// saved blueprint on disk must equal the fixture. The arguments of the build come
 // from the fixture through the session's conversions, so the test knows no
 // command's schema. POSIX only.
 #include "mcp_child.h"
 
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/commands/command_table.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -82,14 +82,14 @@ struct Host {
     }
 };
 
-// The commands that build a spec from nothing, item by item, with the
-// session's conversions from the spec's forms to the command table's.
-std::vector<std::pair<std::string, json>> build_commands(const spec::Spec& s) {
+// The commands that build a blueprint from nothing, item by item, with the
+// session's conversions from the blueprint's forms to the command table's.
+std::vector<std::pair<std::string, json>> build_commands(const blueprint::Blueprint& s) {
     std::vector<std::pair<std::string, json>> out;
     json instrument{{"id", s.instrument.id}};
     if (s.instrument.title) instrument["title"] = *s.instrument.title;
     if (s.instrument.description) instrument["description"] = *s.instrument.description;
-    out.emplace_back("spec.new", instrument);
+    out.emplace_back("blueprint.new", instrument);
     for (const auto& src : s.sources) out.emplace_back("source.add", source_command_args(src));
     for (const auto& p : s.panels) out.emplace_back("panel.create", panel_command_args(p));
     if (s.layout) out.emplace_back("layout.set", json{{"layout", layout_to_flat(*s.layout, s)}});
@@ -138,7 +138,7 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     std::vector<float> w(96);
     for (int i = 0; i < 96; ++i) w[i] = static_cast<float>(i);
     session_test::write_safetensors_f32(ws + "/data/attn.safetensors", "weights", {2, 3, 4, 4}, w);
-    const spec::Spec dashboard = session_test::parse_fixture("dashboard.spec.toml");
+    const blueprint::Blueprint dashboard = session_test::parse_fixture("dashboard.blueprint.toml");
     const std::string docs = fs::canonical(fs::path(CALIPER_BUILDER_SOURCE_DIR) / ".." / ".." / "docs").string();
 
     Host host(ws, root + "/api");
@@ -168,15 +168,15 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     CHECK(uris.count("caliper://docs/instruments/manifest.md") == 1);
     CHECK(uris.count("caliper://docs/reference/cli.md") == 1);
     CHECK(uris.count("caliper://commands/command_table.json") == 1);
-    CHECK(uris.count("caliper://schema/caliper-spec-v2.schema.json") == 1);
+    CHECK(uris.count("caliper://schema/caliper-blueprint-v3.schema.json") == 1);
     const json page = child.request("doc", "resources/read", {{"uri", "caliper://docs/reference/cli.md"}});
     CHECK(page["result"]["contents"][0]["text"].get<std::string>().rfind("# CLI", 0) == 0);
     const json from_app = child.request("table", "resources/read", {{"uri", "caliper://commands/command_table.json"}});
     CHECK(json::parse(from_app["result"]["contents"][0]["text"].get<std::string>()) == table);
-    const json schema = child.request("schema", "resources/read", {{"uri", "caliper://schema/caliper-spec-v2.schema.json"}});
+    const json schema = child.request("schema", "resources/read", {{"uri", "caliper://schema/caliper-blueprint-v3.schema.json"}});
     const json v2 = json::parse(schema["result"]["contents"][0]["text"].get<std::string>(), nullptr, false);
     REQUIRE(v2.is_object());
-    CHECK(v2["$id"] == "urn:caliper:schema:spec:v2");
+    CHECK(v2["$id"] == "urn:caliper:schema:blueprint:v3");
 
     // Import the two files of the workspace, then run their loaders, which
     // the stand-in holds until the person allows them.
@@ -215,19 +215,19 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     }
     const json saved = structured(child.call("save", "instrument_save", json::object()), "instrument.save");
     CHECK(saved["id"] == dashboard.instrument.id);
-    const json got = structured(child.call("get", "spec_get", json::object()), "spec.get");
-    CHECK(got["text"] == spec::to_toml(dashboard));
+    const json got = structured(child.call("get", "blueprint_get", json::object()), "blueprint.get");
+    CHECK(got["text"] == blueprint::to_toml(dashboard));
     CHECK(got["dirty"] == false);
 
-    // The saved instrument's spec on disk is the fixture.
-    const std::string saved_text = session_test::read_text(ws + "/" + saved["spec"].get<std::string>());
-    const auto parsed = spec::parse_toml(saved_text);
+    // The saved instrument's blueprint on disk is the fixture.
+    const std::string saved_text = session_test::read_text(ws + "/" + saved["blueprint"].get<std::string>());
+    const auto parsed = blueprint::parse_toml(saved_text);
     REQUIRE(parsed.ok());
-    CHECK(parsed.spec == dashboard);
-    CHECK(saved_text == spec::to_toml(dashboard));
+    CHECK(parsed.blueprint == dashboard);
+    CHECK(saved_text == blueprint::to_toml(dashboard));
 
     // A scene panel bound to a live scene of the attached script stays at
-    // format version 2. The stand-in attaches no script, so the scene is
+    // format version 3. The stand-in attaches no script, so the scene is
     // offline and the edit warns of it.
     const json scene = structured(child.call("scene", "panel_create",
                                              {{"id", "world"},
@@ -237,13 +237,13 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
                                               {"options", {{"up", "+z"}}}}),
                                   "panel.create");
     CHECK(scene["id"] == "world");
-    const json with_scene = structured(child.call("get-scene", "spec_get", json::object()), "spec.get");
-    const auto reread = spec::parse_toml(with_scene["text"].get<std::string>());
+    const json with_scene = structured(child.call("get-scene", "blueprint_get", json::object()), "blueprint.get");
+    const auto reread = blueprint::parse_toml(with_scene["text"].get<std::string>());
     REQUIRE(reread.ok());
-    CHECK(reread.spec.version == 2);
-    const spec::Panel* world = reread.spec.find_panel("world");
+    CHECK(reread.blueprint.version == 3);
+    const blueprint::Panel* world = reread.blueprint.find_panel("world");
     REQUIRE(world != nullptr);
-    CHECK(world->primitive == spec::Primitive::scene);
+    CHECK(world->primitive == blueprint::Primitive::scene);
     CHECK(world->options.scene.up == std::optional<std::string>("+z"));
     // The tool's schema already refuses a scene slot that is not live:<name>.
     const json refused = child.call("scene-bad", "panel_create",

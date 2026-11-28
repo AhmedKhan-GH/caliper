@@ -1,18 +1,18 @@
 // The inline surface's other targets, headless over a real Session with the
-// dashboard of dashboard.spec.toml and the scripted agent: a selection in a
+// dashboard of dashboard.blueprint.toml and the scripted agent: a selection in a
 // panel (its rows in the context bundle, a new table panel previewed as the
-// whole spec's preview, committed as one undo step or discarded without a
+// whole blueprint's preview, committed as one undo step or discarded without a
 // trace), a dropped file (an answer without a change, a proposed panel, and
-// a spec.new that a discard undoes when no spec was open) and a property
+// a blueprint.new that a discard undoes when no blueprint was open) and a property
 // (an edit of that panel, previewed in it). Each session's tool scope is the
 // one the scope rule in widget_scopes.json gives, read through the session
 // library, not written here; and the runtime's selection gives its rows.
 #include "builder/widget_agent.h"
 #include "builder/widget_surface.h"
-#include "spec_runtime/spec_prepare.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_prepare.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
-#include "spec_test_workspace.h"
+#include "blueprint_test_workspace.h"
 
 #include <caliper_builder/session/context_bundle.h>
 
@@ -27,7 +27,7 @@
 #include <vector>
 
 using namespace caliper_host;
-using namespace spec_test;
+using namespace blueprint_test;
 using caliper_builder::CommandOrigin;
 using nlohmann::json;
 using std::chrono::milliseconds;
@@ -36,17 +36,17 @@ namespace {
 
 struct Sink : WidgetPreviewSink {
     std::vector<std::string> panels;            // show()
-    std::vector<std::set<std::string>> specs;   // show_spec(): the added panels
-    int cleared = 0, cleared_specs = 0;
-    void show(const caliper_builder::spec::Panel& panel, const caliper_builder::PanelData&,
-              const caliper_builder::spec::Spec&) override {
+    std::vector<std::set<std::string>> blueprints;   // show_blueprint(): the added panels
+    int cleared = 0, cleared_blueprints = 0;
+    void show(const caliper_builder::blueprint::Panel& panel, const caliper_builder::PanelData&,
+              const caliper_builder::blueprint::Blueprint&) override {
         panels.push_back(panel.id);
     }
     void clear(const std::string&) override { ++cleared; }
-    void show_spec(const caliper_builder::spec::Spec&, const std::set<std::string>& added) override {
-        specs.push_back(added);
+    void show_blueprint(const caliper_builder::blueprint::Blueprint&, const std::set<std::string>& added) override {
+        blueprints.push_back(added);
     }
-    void clear_spec() override { ++cleared_specs; }
+    void clear_blueprint() override { ++cleared_blueprints; }
 };
 
 WidgetScriptStep edit(int ms, const std::string& name, json args) {
@@ -94,10 +94,10 @@ struct Rig {
     std::string before;
     size_t steps_before = 0;
 
-    Rig(const std::string& name, std::vector<WidgetScriptTurn> turns, bool with_spec = true) {
+    Rig(const std::string& name, std::vector<WidgetScriptTurn> turns, bool with_blueprint = true) {
         root = fresh_dir("widget-target-" + name);
         ws = root + "/ws";
-        if (with_spec) {
+        if (with_blueprint) {
             s = dashboard_workspace(ws, root + "/data");
         } else {
             write_parquet(root + "/data/validation.parquet",
@@ -119,7 +119,7 @@ struct Rig {
         hooks.now = [this] { return t; };
         surface = std::make_unique<WidgetSurface>(*host, *agent, hooks);
         surface->set_preview_sink(&sink);
-        if (auto open = s->open_spec()) before = open->text;
+        if (auto open = s->open_blueprint()) before = open->text;
         steps_before = s->registry().history_state().undo.size();
     }
     ~Rig() {
@@ -161,7 +161,7 @@ caliper_builder::WidgetSelection selected_steps() {
 
 }  // namespace
 
-TEST_CASE("widget targets: a selection's rows go to the agent, and a new table panel is the whole spec's preview") {
+TEST_CASE("widget targets: a selection's rows go to the agent, and a new table panel is the whole blueprint's preview") {
     Rig r("selection", {table_turn()});
     r.ask(WidgetTarget::for_selection("curves", selected_steps()), "Make a table of these points");
     REQUIRE_MESSAGE(r.surface->state() == WidgetState::preview, r.surface->error().code << " " << r.surface->error().message);
@@ -174,25 +174,25 @@ TEST_CASE("widget targets: a selection's rows go to the agent, and a new table p
     CHECK(bundle.find("selection") != std::string::npos);
     CHECK(bundle.find("columns") != std::string::npos);
     CHECK(bundle.find("[60,90]") != std::string::npos);
-    // Drawn as the whole spec's preview, the new panel marked as added.
-    REQUIRE(r.sink.specs.size() == 1);
-    CHECK(r.sink.specs[0] == std::set<std::string>{"selected_rows"});
+    // Drawn as the whole blueprint's preview, the new panel marked as added.
+    REQUIRE(r.sink.blueprints.size() == 1);
+    CHECK(r.sink.blueprints[0] == std::set<std::string>{"selected_rows"});
     CHECK(r.sink.panels.empty());
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
     bool added_line = false;
     for (const auto& d : r.surface->diff()) added_line = added_line || (d.key == "panel selected_rows" && d.kind == WidgetDiffLine::Kind::added);
     CHECK(added_line);
     // Accept: one undo step that adds the source, the panel and its place.
     r.surface->accept();
     CHECK(r.surface->state() == WidgetState::applied);
-    CHECK(r.sink.cleared_specs == 1);
+    CHECK(r.sink.cleared_blueprints == 1);
     CHECK(r.undo_steps() == r.steps_before + 1);
-    const auto open = r.s->open_spec();
-    REQUIRE(open->spec.find_panel("selected_rows"));
+    const auto open = r.s->open_blueprint();
+    REQUIRE(open->blueprint.find_panel("selected_rows"));
     const caliper_builder::PanelData data = r.s->resolve("selected_rows");
     CHECK(!data.error);
     ok(*r.s, "history.undo");
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
 }
 
 TEST_CASE("widget targets: Reject leaves no trace of a preview that added a panel") {
@@ -202,10 +202,10 @@ TEST_CASE("widget targets: Reject leaves no trace of a preview that added a pane
     const std::string preview = r.surface->preview_id();
     r.surface->reject();
     CHECK(r.surface->state() == WidgetState::idle);
-    CHECK(r.sink.cleared_specs == 1);
+    CHECK(r.sink.cleared_blueprints == 1);
     CHECK(r.s->preview(preview).error);
-    CHECK(r.s->open_spec()->text == r.before);
-    CHECK(!r.s->open_spec()->spec.find_panel("selected_rows"));
+    CHECK(r.s->open_blueprint()->text == r.before);
+    CHECK(!r.s->open_blueprint()->blueprint.find_panel("selected_rows"));
     CHECK(r.undo_steps() == r.steps_before);
 }
 
@@ -234,38 +234,38 @@ TEST_CASE("widget targets: a dropped file is answered in the card, and a propose
     const std::string bundle = r.agent->contexts()[0].dump();
     CHECK(bundle.find("run42_metrics") != std::string::npos);
     CHECK(bundle.find("loader") != std::string::npos);
-    CHECK(r.sink.specs.empty());
-    // A follow-up proposes a panel: the whole spec's preview.
+    CHECK(r.sink.blueprints.empty());
+    // A follow-up proposes a panel: the whole blueprint's preview.
     r.surface->refine();
     r.surface->set_text("Plot accuracy against step");
     r.surface->submit();
     r.run(600);
     REQUIRE(r.surface->state() == WidgetState::preview);
     CHECK(r.surface->edits() == 2);
-    REQUIRE(r.sink.specs.size() == 1);
-    CHECK(r.sink.specs[0] == std::set<std::string>{"accuracy"});
+    REQUIRE(r.sink.blueprints.size() == 1);
+    CHECK(r.sink.blueprints[0] == std::set<std::string>{"accuracy"});
     r.surface->accept();
     CHECK(r.undo_steps() == r.steps_before + 1);
-    CHECK(r.s->open_spec()->spec.find_panel("accuracy"));
+    CHECK(r.s->open_blueprint()->blueprint.find_panel("accuracy"));
 }
 
-TEST_CASE("widget targets: a dropped file with no open spec gets a spec.new, which Reject undoes") {
+TEST_CASE("widget targets: a dropped file with no open blueprint gets a blueprint.new, which Reject undoes") {
     WidgetScriptTurn plot;
     plot.steps = {edit(100, "source.add", {{"id", "val"}, {"catalog", "table:validation"}}),
                   edit(200, "panel.create",
                        {{"id", "val_loss"}, {"primitive", "series"}, {"bind", {{"x", "val.step"}, {"y", {"val.val_loss"}}}}}),
                   message(300, "A plot of the validation loss.")};
     plot.end_at = milliseconds(400);
-    Rig r("file-nospec", {plot}, /*with_spec=*/false);
-    REQUIRE(!r.s->open_spec());
+    Rig r("file-noblueprint", {plot}, /*with_blueprint=*/false);
+    REQUIRE(!r.s->open_blueprint());
     r.ask(WidgetTarget::for_dropped_file("validation", {"table:validation"}, "source:table:validation"),
           "Plot the validation loss");
     REQUIRE_MESSAGE(r.surface->state() == WidgetState::preview, r.surface->error().code << " " << r.surface->error().message);
-    REQUIRE(r.s->open_spec());   // the spec.new the preview needed
-    CHECK(r.s->open_spec()->spec.panels.empty());
+    REQUIRE(r.s->open_blueprint());   // the blueprint.new the preview needed
+    CHECK(r.s->open_blueprint()->blueprint.panels.empty());
     CHECK(r.surface->edits() == 2);
     r.surface->reject();
-    CHECK(!r.s->open_spec());   // undone with the preview
+    CHECK(!r.s->open_blueprint());   // undone with the preview
     CHECK(r.undo_steps() == r.steps_before);
 }
 
@@ -283,51 +283,51 @@ WidgetScriptTurn validation_plot() {
 
 }  // namespace
 
-TEST_CASE("widget targets: a discard undoes only its own spec.new, never a step committed after it") {
-    Rig r("file-nospec-later", {validation_plot()}, /*with_spec=*/false);
+TEST_CASE("widget targets: a discard undoes only its own blueprint.new, never a step committed after it") {
+    Rig r("file-noblueprint-later", {validation_plot()}, /*with_blueprint=*/false);
     r.ask(WidgetTarget::for_dropped_file("validation", {"table:validation"}, "source:table:validation"),
           "Plot the validation loss");
     REQUIRE(r.surface->state() == WidgetState::preview);
-    REQUIRE(r.s->open_spec());
-    // Another step lands on the new spec while the preview is open (the
+    REQUIRE(r.s->open_blueprint());
+    // Another step lands on the new blueprint while the preview is open (the
     // person, the side chat, a program over Caliper API).
     ok(*r.s, "source.add", {{"id", "later"}, {"catalog", "table:validation"}});
     const size_t steps = r.undo_steps();
-    REQUIRE(steps == r.steps_before + 2);   // the spec.new, then the later step
+    REQUIRE(steps == r.steps_before + 2);   // the blueprint.new, then the later step
     r.surface->reject();
     CHECK(r.surface->state() == WidgetState::idle);
-    // The later step stays, and so does the spec it needs.
-    REQUIRE(r.s->open_spec());
-    CHECK(r.s->open_spec()->spec.find_source("later") != nullptr);
+    // The later step stays, and so does the blueprint it needs.
+    REQUIRE(r.s->open_blueprint());
+    CHECK(r.s->open_blueprint()->blueprint.find_source("later") != nullptr);
     CHECK(r.undo_steps() == steps);
 }
 
-TEST_CASE("widget targets: a dropped file's preview undoes its spec.new when the surface goes, as a discard does") {
-    Rig r("file-nospec-gone", {validation_plot()}, /*with_spec=*/false);
+TEST_CASE("widget targets: a dropped file's preview undoes its blueprint.new when the surface goes, as a discard does") {
+    Rig r("file-noblueprint-gone", {validation_plot()}, /*with_blueprint=*/false);
     r.ask(WidgetTarget::for_dropped_file("validation", {"table:validation"}, "source:table:validation"),
           "Plot the validation loss");
     REQUIRE(r.surface->state() == WidgetState::preview);
-    REQUIRE(r.s->open_spec());
+    REQUIRE(r.s->open_blueprint());
     r.surface.reset();   // the page drops its widget (a settings change, a ⌘K with another agent)
-    CHECK(!r.s->open_spec());
+    CHECK(!r.s->open_blueprint());
     CHECK(r.undo_steps() == r.steps_before);
 }
 
-TEST_CASE("widget targets: Accept on a dropped file with no open spec leaves two undo steps, the spec.new and the change") {
-    Rig r("file-nospec-accept", {validation_plot()}, /*with_spec=*/false);
+TEST_CASE("widget targets: Accept on a dropped file with no open blueprint leaves two undo steps, the blueprint.new and the change") {
+    Rig r("file-noblueprint-accept", {validation_plot()}, /*with_blueprint=*/false);
     r.ask(WidgetTarget::for_dropped_file("validation", {"table:validation"}, "source:table:validation"),
           "Plot the validation loss");
     REQUIRE(r.surface->state() == WidgetState::preview);
     r.surface->accept();
     CHECK(r.surface->state() == WidgetState::applied);
     CHECK(r.undo_steps() == r.steps_before + 2);
-    REQUIRE(r.s->open_spec());
-    CHECK(r.s->open_spec()->spec.find_panel("val_loss"));
+    REQUIRE(r.s->open_blueprint());
+    CHECK(r.s->open_blueprint()->blueprint.find_panel("val_loss"));
     ok(*r.s, "history.undo");   // the change
-    REQUIRE(r.s->open_spec());
-    CHECK(r.s->open_spec()->spec.panels.empty());
-    ok(*r.s, "history.undo");   // the spec.new
-    CHECK(!r.s->open_spec());
+    REQUIRE(r.s->open_blueprint());
+    CHECK(r.s->open_blueprint()->blueprint.panels.empty());
+    ok(*r.s, "history.undo");   // the blueprint.new
+    CHECK(!r.s->open_blueprint());
 }
 
 TEST_CASE("widget targets: a property's edit is previewed in its panel") {
@@ -345,7 +345,7 @@ TEST_CASE("widget targets: a property's edit is previewed in its panel") {
     CHECK(r.agent->scopes()[0] == r.rule_scope("panel_property"));
     CHECK(r.agent->contexts()[0].dump().find("options.colormap") != std::string::npos);
     REQUIRE(r.sink.panels == std::vector<std::string>{"attention"});
-    CHECK(r.sink.specs.empty());
+    CHECK(r.sink.blueprints.empty());
     REQUIRE(r.surface->diff().size() == 1);
     CHECK(r.surface->diff()[0].key == "colormap");
     CHECK(r.surface->diff()[0].after == "\"rdbu\"");
@@ -381,16 +381,16 @@ TEST_CASE("widget targets: a source's property edit is shown as its diff under i
     CHECK(bundle.find("source.patch") != std::string::npos);
     // No panel is drawn from the preview; the diff names the source's change.
     CHECK(r.sink.panels.empty());
-    CHECK(r.sink.specs.empty());
+    CHECK(r.sink.blueprints.empty());
     REQUIRE_FALSE(r.surface->diff().empty());
     CHECK(r.surface->diff()[0].key.rfind("source attn", 0) == 0);
-    CHECK(r.s->open_spec()->text == r.before);
+    CHECK(r.s->open_blueprint()->text == r.before);
     r.surface->accept();
     CHECK(r.surface->state() == WidgetState::applied);
     CHECK(r.undo_steps() == r.steps_before + 1);
-    const auto open = r.s->open_spec();   // kept: the source points into it
+    const auto open = r.s->open_blueprint();   // kept: the source points into it
     REQUIRE(open);
-    const auto* src = open->spec.find_source("attn");
+    const auto* src = open->blueprint.find_source("attn");
     REQUIRE(src != nullptr);
     REQUIRE(src->transforms.size() == 3);
     CHECK(src->transforms[1].fn == std::optional<std::string>("max"));
@@ -399,7 +399,7 @@ TEST_CASE("widget targets: a source's property edit is shown as its diff under i
 TEST_CASE("widget targets: a line whose y is shorter than its x gives NaN in the selection's rows") {
     PreparedPanel p;
     p.id = "curves";
-    p.primitive = caliper_builder::spec::Primitive::series;
+    p.primitive = caliper_builder::blueprint::Primitive::series;
     SeriesLine full, ragged;
     full.name = "full";
     ragged.name = "ragged";
@@ -412,12 +412,12 @@ TEST_CASE("widget targets: a line whose y is shorter than its x gives NaN in the
     for (int i = 0; i < 3000; ++i) ragged.x.push_back(i);
     ragged.y = {7.0, 8.0};
     p.series.lines = {full, ragged};
-    SpecSelection sel;
-    sel.kind = SpecSelection::Kind::range;
+    BlueprintSelection sel;
+    sel.kind = BlueprintSelection::Kind::range;
     sel.panel = "curves";
     sel.x0 = 0.0;
     sel.x1 = 2999.0;
-    const SpecSelectionRows rows = spec_selection_rows(p, sel, 4000);
+    const BlueprintSelectionRows rows = blueprint_selection_rows(p, sel, 4000);
     REQUIRE(rows.rows.size() == 3000);
     CHECK(rows.rows[0][2] == 7.0);
     CHECK(rows.rows[1][2] == 8.0);
@@ -429,7 +429,7 @@ TEST_CASE("widget targets: a line whose y is shorter than its x gives NaN in the
 TEST_CASE("widget targets: the runtime's selection gives its rows from the prepared panel") {
     PreparedPanel p;
     p.id = "curves";
-    p.primitive = caliper_builder::spec::Primitive::series;
+    p.primitive = caliper_builder::blueprint::Primitive::series;
     p.series.x_name = "step";
     SeriesLine loss, acc;
     loss.name = "loss";
@@ -441,35 +441,35 @@ TEST_CASE("widget targets: the runtime's selection gives its rows from the prepa
         acc.y.push_back(i / 100.0);
     }
     p.series.lines = {loss, acc};
-    SpecSelection sel;
-    sel.kind = SpecSelection::Kind::range;
+    BlueprintSelection sel;
+    sel.kind = BlueprintSelection::Kind::range;
     sel.panel = "curves";
     sel.x0 = 10.5;
     sel.x1 = 20.0;
-    const SpecSelectionRows rows = spec_selection_rows(p, sel, 1000);
+    const BlueprintSelectionRows rows = blueprint_selection_rows(p, sel, 1000);
     CHECK(rows.columns == std::vector<std::string>{"step", "loss", "accuracy"});
     REQUIRE(rows.rows.size() == 10);   // 11 .. 20
     CHECK(rows.total == 10);
     CHECK(rows.rows[0][0] == 11.0);
     CHECK(rows.rows[0][2] == doctest::Approx(0.11));
-    CHECK(spec_selection_rows(p, sel, 3).rows.size() == 3);
-    CHECK(spec_selection_rows(p, sel, 3).total == 10);
+    CHECK(blueprint_selection_rows(p, sel, 3).rows.size() == 3);
+    CHECK(blueprint_selection_rows(p, sel, 3).total == 10);
     sel.panel = "other";
-    CHECK(spec_selection_rows(p, sel).rows.empty());
+    CHECK(blueprint_selection_rows(p, sel).rows.empty());
     // Points inside a rectangle.
     PreparedPanel q;
     q.id = "scatter";
-    q.primitive = caliper_builder::spec::Primitive::points;
+    q.primitive = caliper_builder::blueprint::Primitive::points;
     q.points.x = {0, 1, 2, 3};
     q.points.y = {0, 1, 2, 3};
-    SpecSelection box;
-    box.kind = SpecSelection::Kind::points;
+    BlueprintSelection box;
+    box.kind = BlueprintSelection::Kind::points;
     box.panel = "scatter";
     box.x0 = 0.5;
     box.x1 = 2.5;
     box.y0 = 0.5;
     box.y1 = 3.5;
-    const SpecSelectionRows pts = spec_selection_rows(q, box);
+    const BlueprintSelectionRows pts = blueprint_selection_rows(q, box);
     CHECK(pts.rows.size() == 2);
     CHECK(pts.columns.size() == 2);
 }

@@ -108,28 +108,28 @@ _PIECE_HEAD = frozenset("abcdefghijklmnopqrstuvwxyz")
 _PIECE_TAIL = _PIECE_HEAD | _DIGITS | {"_"}
 
 
-def _spec_id(v: str) -> bool:
+def _blueprint_id(v: str) -> bool:
     return bool(v) and "a" <= v[0] <= "z" and all(c in _ID_TAIL for c in v)
 
 
 def _program_id(v) -> bool:
     """A program id: 1 to 55 bytes of [a-z0-9_-], the first a letter, the id of an
-    operator, ``operator.<id>.<n>``: a spec id, a dot and 1 to 5 digits, or the id of a
+    operator, ``operator.<id>.<n>``: a blueprint id, a dot and 1 to 5 digits, or the id of a
     scene program, ``scene.<n>`` with 1 to 9 digits (:func:`scene_program_id`)."""
     if not (isinstance(v, str) and 0 < len(v) <= PROGRAM_ID_MAX and v.isascii()):
         return False
     if v.startswith(SCENE_PROGRAM_PREFIX):
         return scene_program_id(v)
     if v.startswith("operator."):
-        spec, dot, n = v[len("operator."):].rpartition(".")
-        return bool(dot) and _spec_id(spec) and 1 <= len(n) <= 5 and all(c in _DIGITS for c in n)
-    return _spec_id(v)
+        blueprint, dot, n = v[len("operator."):].rpartition(".")
+        return bool(dot) and _blueprint_id(blueprint) and 1 <= len(n) <= 5 and all(c in _DIGITS for c in n)
+    return _blueprint_id(v)
 
 
 def scene_program_id(v) -> bool:
     """The id of a scene program, ``scene.<n>`` with n of 1 to 9 digits: the program whose
     RESOURCE versions hold the arrays of one entity part of a scene in the piece form of
-    SCENE_UPDATE. No spec program takes such an id, since spec ids hold no dot."""
+    SCENE_UPDATE. No blueprint program takes such an id, since blueprint ids hold no dot."""
     if not (isinstance(v, str) and v.startswith(SCENE_PROGRAM_PREFIX)):
         return False
     n = v[len(SCENE_PROGRAM_PREFIX):]

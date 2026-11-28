@@ -32,8 +32,8 @@
 // what the surface shows (never a key).
 #include "builder/agent_settings.h"
 #include "builder/tests/fake_model_server.h"
-#include "spec_runtime/spec_offscreen.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include "export_service.h"
 
@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
     }
 
     std::string why;
-    std::unique_ptr<SpecOffscreen> canvas = SpecOffscreen::create(width, height, 1.0f, &why);
+    std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, 1.0f, &why);
     if (!canvas) return fail("cannot draw offscreen: " + why);
     std::vector<uint8_t> rgba;
     const bool ok = canvas->render(frames, [&](const ImRect& area) {

@@ -53,13 +53,13 @@ features:
     issue: null
 
   - id: EMB-06
-    title: Spec Page
+    title: Blueprint Page
     status: shipped
     scope: core
-    summary: A saved spec-based instrument opens in a browser tab at the page that Caliper API serves at /v0/spec, drawn with the spec page's layout and look from the app's panel data.
+    summary: A saved blueprint-based instrument opens in a browser tab at the page that Caliper API serves at /v0/blueprint, drawn with the blueprint page's layout and look from the app's panel data.
     depends_on: [AGT-01, SPC-08]
-    docs: docs/agents/http-api.md#get-v0spec
-    design: design/streaming-and-embedding.md#spec-based-instruments
+    docs: docs/agents/http-api.md#get-v0blueprint
+    design: design/streaming-and-embedding.md#blueprint-based-instruments
     issue: null
 
   - id: EMB-07
@@ -239,26 +239,26 @@ features:
     issue: null
 
   - id: EMB-27
-    title: Spec Page from a Hub or a Script
+    title: Blueprint Page from a Hub or a Script
     status: planned
     scope: core
-    summary: The browser page of a spec-based instrument reads its data from a hub or from a script's caliper.serve(), follows live sources over the stream and runs the tensor transforms itself.
+    summary: The browser page of a blueprint-based instrument reads its data from a hub or from a script's caliper.serve(), follows live sources over the stream and runs the tensor transforms itself.
     depends_on: [EMB-06, STR-06]
     issue: null
 
   - id: EMB-28
-    title: Spec Page Tooltips and Selection
+    title: Blueprint Page Tooltips and Selection
     status: planned
     scope: core
-    summary: The browser page of a spec-based instrument draws tooltips, selection, zoom and the grid and ticks of 3-D walls, as the app does.
+    summary: The browser page of a blueprint-based instrument draws tooltips, selection, zoom and the grid and ticks of 3-D walls, as the app does.
     depends_on: [EMB-06]
     issue: null
 
   - id: EMB-29
-    title: SQL Sources in the Spec Page
+    title: SQL Sources in the Blueprint Page
     status: idea
     scope: core
-    summary: A spec's SQL sources could run in the browser page with DuckDB's WebAssembly build over data loaded into the page.
+    summary: A blueprint's SQL sources could run in the browser page with DuckDB's WebAssembly build over data loaded into the page.
     depends_on: [EMB-06]
     issue: null
 
@@ -269,5 +269,5 @@ features:
     summary: The browser's dashboard viewer shows a dashboard as the app does, with the programs of its scene panels, the app's series colours and names, every control with its state, and the layout's control rows.
     depends_on: [EMB-06, EMB-04]
     branches: [playground-m6web]
-    docs: docs/agents/http-api.md#get-v0spec
+    docs: docs/agents/http-api.md#get-v0blueprint
     issue: null

@@ -16,7 +16,7 @@ The runtime has three parts, and each part has one owner:
 
 ### Device and Queue
 
-The runtime makes its backend on the `MTLDevice` of the first tensor that a spec binds. The device comes from the tensor's own buffer (`id<MTLBuffer>.device`), as `caliper._live` already does for the shared-memory segments. Thus the runtime and torch always use one device. The spike found the same registry ID for torch's device and for `MTLCreateSystemDefaultDevice()`. Thus an in-process viewer on the default device also shares that device.
+The runtime makes its backend on the `MTLDevice` of the first tensor that a blueprint binds. The device comes from the tensor's own buffer (`id<MTLBuffer>.device`), as `caliper._live` already does for the shared-memory segments. Thus the runtime and torch always use one device. The spike found the same registry ID for torch's device and for `MTLCreateSystemDefaultDevice()`. Thus an in-process viewer on the default device also shares that device.
 
 The runtime makes its own `MTLCommandQueue`, because torch does not give its queue to Python. The torch C++ API gives the queue (`at::mps::getCurrentMPSStream()`), but a module that uses it must be built for each torch version. The runtime stays free of the torch ABI, and the price is the CPU sync points below.
 
@@ -124,7 +124,7 @@ On unified memory the output buffer is already readable by the CPU. Thus the net
 
 ### On-Demand Load
 
-`import caliper` loads no native module today. It loads five Python modules in 9 ms to 12 ms, and the maximum resident set grows from 16.5 MB to 23.3 MB. The runtime keeps this unchanged. `caliper._producer` loads when a spec first binds a stage, a program or a WGSL operator to a tensor of the script, through the lazy `__getattr__` that already loads `caliper._native`. A script that only streams tensors loads nothing new, and a test checks that `caliper._producer` is not in `sys.modules` after `import caliper` and after `caliper.watch`.
+`import caliper` loads no native module today. It loads five Python modules in 9 ms to 12 ms, and the maximum resident set grows from 16.5 MB to 23.3 MB. The runtime keeps this unchanged. `caliper._producer` loads when a blueprint first binds a stage, a program or a WGSL operator to a tensor of the script, through the lazy `__getattr__` that already loads `caliper._native`. A script that only streams tensors loads nothing new, and a test checks that `caliper._producer` is not in `sys.modules` after `import caliper` and after `caliper.watch`.
 
 The spike measured the first use, from the load of its library to the end of the first pass. It cost 12 ms to 13 ms and 1.3 MiB of resident memory in later processes, probably because Metal's shader cache then held the program. It cost 183 ms in the first process on this machine, and the Metal device and the pipeline took most of that time. Without a use, the spike loaded no module and added no memory and no thread.
 

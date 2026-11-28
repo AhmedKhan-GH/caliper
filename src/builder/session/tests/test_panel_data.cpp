@@ -1,7 +1,7 @@
-// Tests of panel.data, one panel's data for the browser's spec page
+// Tests of panel.data, one panel's data for the browser's blueprint page
 // (panel_data.h): the dashboard's three panels from a saved instrument and from
-// the open spec, the version and `known`, the native runtime's bounds on each
-// primitive, the states and errors, spec.get of a saved instrument, and the viewer
+// the open blueprint, the version and `known`, the native runtime's bounds on each
+// primitive, the states and errors, blueprint.get of a saved instrument, and the viewer
 // origin, which runs reads only.
 #include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/session.h>
@@ -70,7 +70,7 @@ std::vector<double> numbers(const json& a, const std::string& dtype, const std::
     return out;
 }
 
-const char* const kDashboard = R"toml(caliper_spec = 2
+const char* const kDashboard = R"toml(caliper_blueprint = 3
 [instrument]
 id = "dash"
 title = "Run 42"
@@ -128,7 +128,7 @@ struct Fixture {
         write_safetensors_f32(ws + "/data/attn.safetensors", "weights", {2, 3, 4, 4}, w);
         s = open_session(ws);
         ok(*s, "data.import", {{"paths", {"data/run42_metrics.parquet", "data/attn.safetensors"}}});
-        ok(*s, "spec.new", {{"id", "scratch"}});
+        ok(*s, "blueprint.new", {{"id", "scratch"}});
     }
 };
 
@@ -140,17 +140,17 @@ json panel_data(Session& s, json args, CommandOrigin origin = CommandOrigin::ui)
 
 TEST_CASE("panel.data gives the dashboard's three panels from the saved instrument, bounded and versioned") {
     Fixture f("dashboard");
-    ok(*f.s, "spec.set_text", {{"text", kDashboard}});
+    ok(*f.s, "blueprint.set_text", {{"text", kDashboard}});
     ok(*f.s, "instrument.save", json::object());
-    // Another spec is open now; the saved instrument is still what instrument reads.
-    ok(*f.s, "spec.set_text", {{"text", "caliper_spec = 2\n[instrument]\nid = \"other\"\n"}});
+    // Another blueprint is open now; the saved instrument is still what instrument reads.
+    ok(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"other\"\n"}});
 
-    const json got = ok(*f.s, "spec.get", {{"instrument", "dash"}});
+    const json got = ok(*f.s, "blueprint.get", {{"instrument", "dash"}});
     CHECK(got["id"] == "dash");
-    CHECK(got["path"] == "instruments/dash/dash.spec.toml");
+    CHECK(got["path"] == "instruments/dash/dash.blueprint.toml");
     CHECK(got["dirty"] == false);
     CHECK(got["json"]["panel"].size() == 3);
-    CHECK(ok(*f.s, "spec.get")["id"] == "other");
+    CHECK(ok(*f.s, "blueprint.get")["id"] == "other");
 
     // The series: x from the step column, the accuracy of step 0 left out by
     // the log axis but counted, and its last value.
@@ -193,7 +193,7 @@ TEST_CASE("panel.data gives the dashboard's three panels from the saved instrume
     CHECK(rows["data"]["total_rows"] == 10);
     CHECK(rows["data"]["truncated"] == false);
 
-    // known: unchanged without data until the spec or the catalog changes.
+    // known: unchanged without data until the blueprint or the catalog changes.
     const std::string version = rows["version"];
     const json same = panel_data(*f.s, {{"instrument", "dash"}, {"panel", "rows"}, {"known", version}});
     CHECK(same["unchanged"] == true);
@@ -210,8 +210,8 @@ TEST_CASE("panel.data gives the dashboard's three panels from the saved instrume
     // Errors of the arguments.
     CHECK(err(*f.s, "panel.data", {{"instrument", "dash"}, {"panel", "nope"}}) == "panel.not_found");
     CHECK(err(*f.s, "panel.data", {{"instrument", "gone"}, {"panel", "rows"}}) == "instrument.not_found");
-    CHECK(err(*f.s, "spec.get", {{"instrument", "gone"}}) == "instrument.not_found");
-    // Without instrument, the open spec, which has no such panel.
+    CHECK(err(*f.s, "blueprint.get", {{"instrument", "gone"}}) == "instrument.not_found");
+    // Without instrument, the open blueprint, which has no such panel.
     CHECK(err(*f.s, "panel.data", {{"panel", "rows"}}) == "panel.not_found");
 }
 
@@ -229,7 +229,7 @@ TEST_CASE("panel.data keeps the native runtime's bounds on every primitive") {
     for (int i = 0; i < 300000; ++i) cloud[i] = static_cast<float>(i % 1000);
     write_safetensors_f32(f.ws + "/data/cloud.safetensors", "p", {150000, 2}, cloud);
     ok(*f.s, "data.import", {{"paths", {"data/long.parquet", "data/grid.safetensors", "data/cloud.safetensors"}}});
-    ok(*f.s, "spec.set_text", {{"text", R"toml(caliper_spec = 2
+    ok(*f.s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 3
 [instrument]
 id = "b"
 [[source]]
@@ -338,7 +338,7 @@ options = { text = "Last value" }
 
 TEST_CASE("panel.data reports a state or the resolver's error in place of data") {
     Fixture f("states");
-    ok(*f.s, "spec.set_text", {{"text", R"toml(caliper_spec = 2
+    ok(*f.s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 3
 [instrument]
 id = "st"
 [[source]]
@@ -364,14 +364,14 @@ bind = { values = "live" }
 )toml"}});
     // Data that does not fit its slot, which the validator lets through
     // when the shapes are not known: a heatmap of a rank-1 tensor.
-    spec::Spec s = f.s->open_spec()->spec;
-    spec::Panel heat;
+    blueprint::Blueprint s = f.s->open_blueprint()->blueprint;
+    blueprint::Panel heat;
     heat.id = "flat";
-    heat.primitive = spec::Primitive::heatmap;
+    heat.primitive = blueprint::Primitive::heatmap;
     s.panels.push_back(heat);
     PanelData d;
     d.panel = "flat";
-    d.primitive = spec::Primitive::heatmap;
+    d.primitive = blueprint::Primitive::heatmap;
     SlotData slot;
     slot.slot = "values";
     slot.binding = slot.source = "w";
@@ -392,15 +392,15 @@ bind = { values = "live" }
 
 TEST_CASE("the viewer origin runs reads and is refused every command that changes the workspace") {
     Fixture f("viewer");
-    ok(*f.s, "spec.set_text", {{"text", kDashboard}});
+    ok(*f.s, "blueprint.set_text", {{"text", kDashboard}});
     ok(*f.s, "instrument.save", json::object());
     const std::string journal = read_text(f.ws + "/journal/commands.jsonl");
     CHECK(panel_data(*f.s, {{"instrument", "dash"}, {"panel", "rows"}}, CommandOrigin::viewer)["data"]["rows"].size() == 10);
-    CHECK(ok(*f.s, "spec.get", {{"instrument", "dash"}}, CommandOrigin::viewer)["id"] == "dash");
+    CHECK(ok(*f.s, "blueprint.get", {{"instrument", "dash"}}, CommandOrigin::viewer)["id"] == "dash");
     CHECK(ok(*f.s, "instrument.list", json::object(), CommandOrigin::viewer)["instruments"].size() == 1);
     for (const auto& call : std::vector<std::pair<std::string, json>>{
              {"panel.remove", {{"id", "rows"}}},
-             {"spec.set_text", {{"text", "caliper_spec = 2\n[instrument]\nid = \"x\"\n"}}},
+             {"blueprint.set_text", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"x\"\n"}}},
              {"instrument.save", {{"overwrite", true}}},
              {"history.undo", json::object()},
              {"loader.delete", {{"id", "run42_metrics"}}}}) {
@@ -412,15 +412,15 @@ TEST_CASE("the viewer origin runs reads and is refused every command that change
         CHECK(r.error.where == "origin");
     }
     // Nothing changed and nothing was journaled.
-    CHECK(f.s->open_spec()->spec.panels.size() == 3);
+    CHECK(f.s->open_blueprint()->blueprint.panels.size() == 3);
     CHECK(read_text(f.ws + "/journal/commands.jsonl") == journal);
     CHECK(command_origin_from_name("viewer") == CommandOrigin::viewer);
     CHECK(std::string(command_origin_name(CommandOrigin::viewer)) == "viewer");
 }
 
-TEST_CASE("the version of a panel's data follows the spec, the catalog's revision and the generation") {
-    const spec::Spec a = parse_fixture("dashboard.spec.toml");
-    spec::Spec b = a;
+TEST_CASE("the version of a panel's data follows the blueprint, the catalog's revision and the generation") {
+    const blueprint::Blueprint a = parse_fixture("dashboard.blueprint.toml");
+    blueprint::Blueprint b = a;
     b.instrument.title = "Run 43";
     const std::string v = panel_data_version(a, "rows", 1, 0);
     CHECK(v.size() == 16);

@@ -2,7 +2,7 @@
 // docs/development/testing.md), with the stub agents: no real agent and no
 // model runs, and CALIPER_AGENT_OFFLINE=1 is set for the app. Two cases:
 //
-//   - The spec page: a dashboard built by a command script, the chat opened
+//   - The blueprint page: a dashboard built by a command script, the chat opened
 //     with ⌘L Chat's toggle, a turn in which the stub agent adds a panel
 //     through caliper-mcp, held for review and approved through the
 //     approval cards' test-only decisions file, Ask in chat from ⌘K with its
@@ -13,9 +13,9 @@
 //     the app attached to caliper_attention_producer's stream and started
 //     with --api, and the person's message is that sentence. The agent is a
 //     script (caliper_chat_stub_agent): it lists the live sources and builds
-//     the spec through caliper-mcp, each edit approved on the cards, and
+//     the blueprint through caliper-mcp, each edit approved on the cards, and
 //     opens it; the panels then follow the stream. The per-head entropy is
-//     computed by the producer; the spec computes the entropy of each layer's
+//     computed by the producer; the blueprint computes the entropy of each layer's
 //     head-mean attention. The chat leaves the API alone, since the person
 //     started it.
 //
@@ -52,7 +52,7 @@ namespace acp = caliper_builder::acp;
 namespace {
 
 fs::path fresh(const std::string& name) {
-    const fs::path dir = fs::path(CALIPER_SPEC_TEST_TMP) / name;
+    const fs::path dir = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / name;
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -113,7 +113,7 @@ bool metal(const std::string& err) { return err.find("[renderer] metal") != std:
 
 }  // namespace
 
-TEST_CASE("chat app: the side chat on the hidden app's spec page, with the cards, Ask in chat and the API it starts" *
+TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the cards, Ask in chat and the API it starts" *
           doctest::test_suite("app")) {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     if (!exe || !*exe) {
@@ -134,7 +134,7 @@ TEST_CASE("chat app: the side chat on the hidden app's spec page, with the cards
     }
     const json build = json::array(
         {{{"name", "data.import"}, {"args", {{"paths", {"data/run42_metrics.csv"}}, {"run", true}}}},
-         {{"name", "spec.new"}, {"args", {{"id", "run42-dashboard"}, {"title", "Run 42"}}}},
+         {{"name", "blueprint.new"}, {"args", {{"id", "run42-dashboard"}, {"title", "Run 42"}}}},
          {{"name", "source.add"}, {"args", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}}}},
          {{"name", "panel.create"},
           {"args", {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss and accuracy"},
@@ -179,8 +179,8 @@ TEST_CASE("chat app: the side chat on the hidden app's spec page, with the cards
              {"CALIPER_COMMAND_SCRIPT", (root / "build.jsonl").string()},
              {"CALIPER_TEST_APPROVALS", decisions.string()},
              {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_SPEC_UI", ui},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", shots.string()},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
              {"CALIPER_EXIT_AFTER", "150"}};
     o.env_remove = {"CALIPER_API", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
@@ -279,13 +279,13 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
                   {"open", false}};
         std::ofstream(data / "side-chat.json") << s.dump();
     }
-    // Each spec edit the agent sends waits for review; the person approves each.
+    // Each blueprint edit the agent sends waits for review; the person approves each.
     const fs::path decisions = root / "decisions.txt";
     {
         std::ofstream d(decisions);
         for (int i = 0; i < 10; ++i) d << "approve source.add agent\n";
         for (int i = 0; i < 3; ++i) d << "approve panel.create agent\n";
-        d << "approve layout.set agent\napprove spec.new agent\napprove instrument.save agent\n";
+        d << "approve layout.set agent\napprove blueprint.new agent\napprove instrument.save agent\n";
     }
 
     // The training script's stand-in: 6 layers of 8 heads over 64 tokens.
@@ -323,8 +323,8 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
              {"CALIPER_WINDOW_SIZE", "960x600"},
              {"CALIPER_TEST_APPROVALS", decisions.string()},
              {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_SPEC_UI", ui},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", shots.string()},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
              {"CALIPER_EXIT_AFTER", "150"}};
     o.env_remove = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
@@ -340,14 +340,14 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
     CHECK(run.status.success());
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK(run.err.find("[ui] stopped") == std::string::npos);
-    // The script built the spec over the live sources through the command
+    // The script built the blueprint over the live sources through the command
     // layer, every edit approved on the cards, and opened it.
     std::map<std::string, int> cmds = agent_commands(ws);
-    CHECK(cmds["spec.new"] == 1);
+    CHECK(cmds["blueprint.new"] == 1);
     CHECK(cmds["source.add"] == 9);   // the entropy, the attention, the layers' entropy and one per layer
     CHECK(cmds["panel.create"] == 3);
     CHECK(cmds["layout.set"] == 1);
-    // The person approved each spec edit on its card.
+    // The person approved each blueprint edit on its card.
     CHECK(count(run.err, "(agent) approved") == cmds["source.add"] + cmds["panel.create"] + cmds["layout.set"]);
     CHECK(run.err.find("[ui] shot live-2b") != std::string::npos);
     CHECK(run.err.find("chat ready") != std::string::npos);
@@ -414,8 +414,8 @@ TEST_CASE("chat app: the Shared GPU note while a live run is attached and the ag
              {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
              {"CALIPER_WINDOW_SIZE", "960x600"},
              {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_SPEC_UI", ui},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", shots.string()},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
              {"CALIPER_EXIT_AFTER", "100"}};
     o.env_remove = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
@@ -468,7 +468,7 @@ TEST_CASE("chat app: a step of the input script waits as long as patience says, 
              {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
              {"CALIPER_WINDOW_SIZE", "640x400"},
              {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_SPEC_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
              {"CALIPER_EXIT_AFTER", "20"}};
     o.env_remove = {"CALIPER_API", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
@@ -495,7 +495,7 @@ TEST_CASE("chat app: a step of the input script waits as long as patience says, 
 
     // A value that is not a number of seconds stops the script at once.
     for (auto& v : o.env) {
-        if (v.name == "CALIPER_TEST_SPEC_UI") v.value = "patience soon; quit";
+        if (v.name == "CALIPER_TEST_BLUEPRINT_UI") v.value = "patience soon; quit";
         if (v.name == "CALIPER_EXIT_AFTER") v.value = "5";
     }
     const auto bad = acp::run_process(o, lim);
@@ -526,7 +526,7 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
     }
     const json build = json::array(
         {{{"name", "data.import"}, {"args", {{"paths", {"data/run42_metrics.csv"}}, {"run", true}}}},
-         {{"name", "spec.new"}, {"args", {{"id", "run42-dashboard"}, {"title", "Run 42"}}}},
+         {{"name", "blueprint.new"}, {"args", {{"id", "run42-dashboard"}, {"title", "Run 42"}}}},
          {{"name", "source.add"}, {"args", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}}}},
          {{"name", "panel.create"},
           {"args", {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss"},
@@ -591,8 +591,8 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
              {"CALIPER_COMMAND_SCRIPT", (root / "build.jsonl").string()},
              {"CALIPER_TEST_APPROVALS", decisions.string()},
              {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_SPEC_UI", ui},
-             {"CALIPER_TEST_SPEC_UI_SHOTS", shots.string()},
+             {"CALIPER_TEST_BLUEPRINT_UI", ui},
+             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
              {"CALIPER_EXIT_AFTER", "200"}};
     o.env_remove = {"CALIPER_API", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;

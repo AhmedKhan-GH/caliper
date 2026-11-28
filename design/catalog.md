@@ -1,6 +1,6 @@
 # Catalog
 
-The catalog lists every source that a spec can bind, with its schema, its shape and its rate, and gives a small sample of each. It is the first thing an agent reads when it builds a visual: `catalog.list` says what exists, `catalog.describe` says what one source is, and `catalog.sample` shows a little of its data. This page elaborates section 3 of the sprint 3 contracts. The commands themselves are part of the [Command layer](command-layer.md).
+The catalog lists every source that a blueprint can bind, with its schema, its shape and its rate, and gives a small sample of each. It is the first thing an agent reads when it builds a visual: `catalog.list` says what exists, `catalog.describe` says what one source is, and `catalog.sample` shows a little of its data. This page elaborates section 3 of the sprint 3 contracts. The commands themselves are part of the [Command layer](command-layer.md).
 
 ## What is built and what is planned
 
@@ -60,7 +60,7 @@ An entry describes one source. Its JSON form always has all fourteen keys, with 
 | `shape` | For a tensor-shaped kind, a list of 0 to 8 sizes, each at least 0, whose product fits in 2^62. `null` for the tabular kinds. |
 | `rate_hz` | A positive rate in hertz, or `null`; its meaning depends on the kind (see the table below). |
 | `bytes` | The size of the data in bytes, or `null` when it is not known. |
-| `wire` | `true` when the source has a wire form, so that a spec that binds it can run in the browser viewer. |
+| `wire` | `true` when the source has a wire form, so that a blueprint that binds it can run in the browser viewer. |
 | `warnings` | 0 to 16 strings of 1 to 1024 bytes, such as "loaded weights-only from a pickle file". |
 | `updated_at` | When the source's data last changed, in UTC ISO 8601 (`2026-11-15T12:00:00Z`, with optional fractions of a second), or `null`. |
 
@@ -92,7 +92,7 @@ Each origin fills the fields as follows. The keys of `origin` are a closed set, 
 | A channel of `caliper.feed.v1` | `feed` | The channel's id, such as `sys.cpu.util` | `service` (`feed`), `channel`, `units` | The channel's display name, or its id when the name is empty | The newest sample: its stamp on the host's steady clock, turned into wall-clock time |
 | A run and tag of `caliper.metrics.v1` | `metric` | `<run id>/<tag>`, such as `7/train/loss` | `service` (`metrics`), `experiment`, `run`, `run_name`, `tag` | `<run name> <tag>`, or the tag for a run without a name | `null`: the store records no time |
 
-Only one live session is attached at a time, so a live view's name needs no session prefix. A metric's name uses the run's id rather than its name, because two runs may share a name; the title carries the name. An origin value that is empty is left out, and a channel, run or tag whose id would break the name rules (a control character, more than 256 bytes, a space at either end) is not listed, since no spec could bind it.
+Only one live session is attached at a time, so a live view's name needs no session prefix. A metric's name uses the run's id rather than its name, because two runs may share a name; the title carries the name. An origin value that is empty is left out, and a channel, run or tag whose id would break the name rules (a control character, more than 256 bytes, a space at either end) is not listed, since no blueprint could bind it.
 
 A live view's tensor is the payload of its newest snapshot:
 
@@ -204,9 +204,9 @@ The acceptance case, "plot attention entropy per layer while it trains", measure
 
 What it says:
 
-- **Per frame with nothing new, a live panel costs nothing measurable.** The probe is under a microsecond and a resolve that hits the cache is a few microseconds, so the spec runtime can ask every frame.
+- **Per frame with nothing new, a live panel costs nothing measurable.** The probe is under a microsecond and a resolve that hits the cache is a few microseconds, so the blueprint runtime can ask every frame.
 - **The transforms are the cost, once per new snapshot.** The entropy reads every element and takes a logarithm of each, about 4.5 ns an element on one core here. At 60 snapshots a second the frame thread has 16.7 ms per frame, which these transforms fill at about 3.7 million elements: a full `[12, 12, 128, 128]` tensor (2.4 million) already takes two thirds of a frame, and anything larger does not fit.
-- **The smallest fix is to reduce on the producer through a data view.** A data view with `"reduce": {"head": "mean"}` and `"tile": "layer"` sends a `[layers, tokens, tokens]` mosaic, which the provider cuts back into its cells; its entropy per layer costs 0.9 ms at 128 tokens. The entropy itself stays in the spec, since a data view reduces only by `mean`, `sum`, `max`, `min` and `norm`. Where the full tensor is wanted, the next step is in the spec runtime, not here: recompute a panel whose last transforms took longer than a budget at most a few times a second, or resolve it on a worker thread and draw the last result. Neither is built, and no GPU path is proposed. `Catalog::revision()` is the sum of the providers' revisions plus the number of times a provider was added or removed. Since every term only grows, a pane that shows the catalog can poll it once a frame and list again only when it changes.
+- **The smallest fix is to reduce on the producer through a data view.** A data view with `"reduce": {"head": "mean"}` and `"tile": "layer"` sends a `[layers, tokens, tokens]` mosaic, which the provider cuts back into its cells; its entropy per layer costs 0.9 ms at 128 tokens. The entropy itself stays in the blueprint, since a data view reduces only by `mean`, `sum`, `max`, `min` and `norm`. Where the full tensor is wanted, the next step is in the blueprint runtime, not here: recompute a panel whose last transforms took longer than a budget at most a few times a second, or resolve it on a worker thread and draw the last result. Neither is built, and no GPU path is proposed. `Catalog::revision()` is the sum of the providers' revisions plus the number of times a provider was added or removed. Since every term only grows, a pane that shows the catalog can poll it once a frame and list again only when it changes.
 
 ## Reserved names
 
@@ -214,7 +214,7 @@ The kind `recording` is reserved for recorded sessions, which a later sprint sto
 
 ## Decisions
 
-- **Every key is present, and the parser is strict.** An agent reads the same fourteen keys for every source, and a provider's mistake is caught at the catalog rather than in a spec.
+- **Every key is present, and the parser is strict.** An agent reads the same fourteen keys for every source, and a provider's mistake is caught at the catalog rather than in a blueprint.
 - **The `origin` keys are a closed set.** The command table's schemas are closed for strict tools, so the entry's schema must be closed too. A provider that needs a new key adds it here and in the parser.
 - **A metric's name is `<run id>/<tag>`.** Run names are not unique.
 - **A slice is flat, with its shape.** It keeps the sample's schema closed and non-recursive, and `shape` says how to read it.

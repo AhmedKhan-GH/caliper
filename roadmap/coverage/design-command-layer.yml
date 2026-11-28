@@ -23,7 +23,7 @@ entries:
   - AGT-01
   - SPC-05
 - heading: What is built and what is planned
-  item: The builder session builds the review of spec edits for the origins agent and mcp and stacked
+  item: The builder session builds the review of blueprint edits for the origins agent and mcp and stacked
     previews on these.
   ids:
   - SPC-06
@@ -91,8 +91,8 @@ entries:
   ids:
   - SPC-05
   - SPC-03
-- heading: spec, source, panel and layout
-  item: Commands that edit the open spec (spec.*, source.*, panel.*, layout.*) with dry_run, a unified
+- heading: blueprint, source, panel and layout
+  item: Commands that edit the open blueprint (blueprint.*, source.*, panel.*, layout.*) with dry_run, a unified
     diff and validation after every edit, and a flat layout form for layout.set.
   ids:
   - SPC-05
@@ -179,14 +179,14 @@ entries:
   ids:
   - SPC-05
 - heading: Reading and replay
-  item: The reader reports bad lines and gaps, and replay rebuilds the open spec from the events in effect
+  item: The reader reports bad lines and gaps, and replay rebuilds the open blueprint from the events in effect
     without running undo records.
   ids:
   - SPC-05
 - heading: Approval
   item: The approval policy allows, denies or asks; destructive commands from agent, mcp and api ask,
-    and the session adds rules for Python runs, instrument overwrites, replacing an unsaved spec and review
-    of spec edits, with approvals bound to content.
+    and the session adds rules for Python runs, instrument overwrites, replacing an unsaved blueprint and review
+    of blueprint edits, with approvals bound to content.
   ids:
   - SPC-05
   - AGT-06
@@ -293,7 +293,7 @@ entries:
   ids:
   - SPC-05
 - heading: Open items
-  item: Holding a launch of a workspace spec-based instrument as one command under review, so it waits on a card
+  item: Holding a launch of a workspace blueprint-based instrument as one command under review, so it waits on a card
     like other held commands.
   ids:
   - AGT-06

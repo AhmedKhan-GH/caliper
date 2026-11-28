@@ -1,18 +1,18 @@
 #pragma once
 // ============================================================================
 // save_prompt.h: "Save changes to <name>?", the question the app asks before
-// one of the person's own actions replaces or closes an open spec that has
+// one of the person's own actions replaces or closes an open blueprint that has
 // unsaved changes: F3 New dashboard (and "new <title>" on the command line),
 // opening another dashboard from the landing screen, and closing the window.
-// Save sends instrument.save of the open spec from the `ui` origin, over its own
+// Save sends instrument.save of the open blueprint from the `ui` origin, over its own
 // file when it was opened from one (as ⌘S Save does), and goes on once it has
 // succeeded; Don't Save goes on; Cancel leaves everything as it
-// was. ⌘Z still restores a spec replaced by spec.new, spec.open or
+// was. ⌘Z still restores a blueprint replaced by blueprint.new, blueprint.open or
 // instrument.open, as before.
 //
 // Only the person's own actions ask: the app calls ask() from the landing
 // screen's ways in and from the window's close request, never from the
-// command layer. An agent's replacement of an open spec reaches the session
+// command layer. An agent's replacement of an open blueprint reaches the session
 // as a command of its own origin and is reviewed on an approval card
 // (approval_cards.h); it never meets this prompt, and this prompt never
 // answers an approval.
@@ -30,7 +30,7 @@
 //
 // Header-only; frame thread. ask() and answer() may be called inside or
 // outside the ImGui frame; frame() runs between two frames, so `go` (a
-// spec.new, an instrument.open, the window's close) never runs inside one.
+// blueprint.new, an instrument.open, the window's close) never runs inside one.
 // ============================================================================
 #include "builder/app_session.h"
 #include "ui/sternbild_fonts.h"
@@ -59,11 +59,11 @@ public:
     using Log = std::function<void(const std::string& event, const std::string& object, const std::string& detail)>;
     void set_log(Log log) { log_ = std::move(log); }
 
-    // Whether the session's open spec has changes that are not saved: `no`
+    // Whether the session's open blueprint has changes that are not saved: `no`
     // (nothing open, or saved; also without the builder and before the
     // session opens), `yes`, with its instrument id and its name (its title, else
     // its id), or `unknown` while the session's worker runs a command and
-    // the open spec cannot be read. A new spec that was never saved has
+    // the open blueprint cannot be read. A new blueprint that was never saved has
     // unsaved changes. `unknown` is never "nothing to save".
     enum class Unsaved { no, yes, unknown };
     static Unsaved state(AppSession& app, std::string* id = nullptr, std::string* name = nullptr) {
@@ -71,10 +71,10 @@ public:
         caliper_builder::Session* s = app.session();
         if (!s) return Unsaved::no;
         if (app.worker_busy()) return Unsaved::unknown;
-        const std::optional<caliper_builder::OpenSpec> open = s->open_spec();
+        const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
         if (!open || !open->dirty) return Unsaved::no;
-        if (id) *id = open->spec.instrument.id;
-        if (name) *name = open->spec.instrument.title.value_or(open->spec.instrument.id);
+        if (id) *id = open->blueprint.instrument.id;
+        if (name) *name = open->blueprint.instrument.title.value_or(open->blueprint.instrument.id);
         return Unsaved::yes;
 #else
         (void)app, (void)id, (void)name;
@@ -82,13 +82,13 @@ public:
 #endif
     }
 
-    // One of the person's actions that would replace or close the open spec:
-    // `go` runs at the next frame() when the open spec has no unsaved
+    // One of the person's actions that would replace or close the open blueprint:
+    // `go` runs at the next frame() when the open blueprint has no unsaved
     // changes, or after Save or Don't Save; Cancel drops it. While the
     // session's worker runs a command the check waits for it, and after a
-    // few frames the question says so, with Cancel. When the open spec
+    // few frames the question says so, with Cancel. When the open blueprint
     // turns out to have unsaved changes and its instrument id is `keep_id`,
-    // `keep` runs instead of the question (opening the open spec's own
+    // `keep` runs instead of the question (opening the open blueprint's own
     // dashboard shows it, changes and all). False, and `go` dropped, while
     // another question is open.
     bool ask(std::string what, std::function<void()> go, std::string keep_id = {}, std::function<void()> keep = nullptr) {
@@ -104,7 +104,7 @@ public:
     }
 
     // The window's close request: true when the close must be held, because
-    // a question is open already, or the open spec has unsaved changes or
+    // a question is open already, or the open blueprint has unsaved changes or
     // cannot be read while the worker runs a command, in which case the
     // question is asked (once the worker is done) and `quit` runs after Save
     // or Don't Save, or at once if nothing turned out to be unsaved.
@@ -150,7 +150,7 @@ public:
         if (state_ == State::checking) {
             std::string id;
             const Unsaved u = state(app, &id, &name_);
-            if (u == Unsaved::unknown) {   // the open spec cannot be read yet: wait, never "nothing to save"
+            if (u == Unsaved::unknown) {   // the open blueprint cannot be read yet: wait, never "nothing to save"
                 if (++waited_ == kShowWaitFrames + 1)
                     say("wait", "Waiting for the running command before " + what_ + ", then asks about unsaved changes");
                 return;
@@ -222,7 +222,7 @@ public:
         if (ImGui::BeginPopupModal(kId, nullptr, flags)) {
             if (sternbild::fonts().ui) ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui);
             if (waiting_for_worker()) {
-                // Before the question: the open spec cannot be read while the
+                // Before the question: the open blueprint cannot be read while the
                 // worker runs a command. Cancel drops the action.
                 const char* waiting = "Waiting for the running command";
                 ImGui::TextUnformatted(waiting);
@@ -281,9 +281,9 @@ private:
         caliper_builder::CommandInvocation inv;
         inv.name = "instrument.save";
         inv.args = nlohmann::json::object();
-        // The open spec's own instrument is saved over; a new one is written new
+        // The open blueprint's own instrument is saved over; a new one is written new
         // (BuilderPane::save's rule).
-        const std::optional<caliper_builder::OpenSpec> open = s->open_spec();
+        const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
         if (open && open->path) inv.args["overwrite"] = true;
         inv.origin = caliper_builder::CommandOrigin::ui;
         request_ = s->queue().submit(std::move(inv));

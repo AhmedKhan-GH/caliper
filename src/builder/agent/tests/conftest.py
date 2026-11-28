@@ -64,13 +64,13 @@ def tiny_png(width: int = 2, height: int = 2) -> bytes:
 
 
 class FakeCaliper:
-    """Caliper API on loopback, with a spec the panel commands change."""
+    """Caliper API on loopback, with a blueprint the panel commands change."""
 
     def __init__(self, folder: Path, *, command_layer: bool = True, capture_status: int = 200) -> None:
         self.calls: list[dict] = []
         self.command_layer = command_layer
         self.capture_status = capture_status
-        self.spec_text = 'caliper_spec = 2\n\n[instrument]\nid = "demo"\ntitle = "Demo"\n'
+        self.blueprint_text = 'caliper_blueprint = 3\n\n[instrument]\nid = "demo"\ntitle = "Demo"\n'
         self.handlers: dict[str, Callable[[dict], dict]] = {}
         self._lock = threading.Lock()
         fake = self
@@ -150,27 +150,27 @@ class FakeCaliper:
                                "host": handler.headers.get("Host")})
 
     def _edit(self, args: dict, new_text: str, result: dict) -> dict:
-        """A spec edit as the session answers it: the diff, and no change on a dry run."""
-        diff = "".join(difflib.unified_diff(self.spec_text.splitlines(keepends=True),
+        """A blueprint edit as the session answers it: the diff, and no change on a dry run."""
+        diff = "".join(difflib.unified_diff(self.blueprint_text.splitlines(keepends=True),
                                             new_text.splitlines(keepends=True), "before", "after"))
         applied = not args.get("dry_run", False) and diff != ""
         if applied:
-            self.spec_text = new_text
+            self.blueprint_text = new_text
         return {"ok": True, "result": {**result, "warnings": [], "diff": diff, "applied": applied}}
 
     def run(self, name: str, args: dict) -> dict:
         if name in self.handlers:
             return self.handlers[name](args)
-        if name == "spec.get":
-            return {"ok": True, "result": {"id": "demo", "path": "instruments/demo/demo.spec.toml", "dirty": True,
-                                           "text": self.spec_text, "json": {}}}
+        if name == "blueprint.get":
+            return {"ok": True, "result": {"id": "demo", "path": "instruments/demo/demo.blueprint.toml", "dirty": True,
+                                           "text": self.blueprint_text, "json": {}}}
         if name == "panel.create":
-            if f'id = "{args.get("id")}"' in self.spec_text:
+            if f'id = "{args.get("id")}"' in self.blueprint_text:
                 return {"ok": False, "error": {"code": "panel.exists", "message": "The panel exists.",
                                                "where": "args.id"}}
-            new_text = self.spec_text + f'\n[[panel]]\nid = "{args.get("id")}"\nprimitive = "{args.get("primitive")}"\n'
+            new_text = self.blueprint_text + f'\n[[panel]]\nid = "{args.get("id")}"\nprimitive = "{args.get("primitive")}"\n'
             return self._edit(args, new_text, {"id": args.get("id")})
-        if name == "spec.set_text":
+        if name == "blueprint.set_text":
             return self._edit(args, args["text"], {"id": "demo"})
         if name == "panel.render":
             import base64
@@ -221,10 +221,10 @@ def tool_use(call_id: str, name: str, inp: Any = None, raw: str | None = None) -
 
 
 def message(*content: dict, stop: str = "end_turn", usage: dict | None = None, **extra) -> dict:
-    spec = {"content": list(content), "stop_reason": stop,
+    blueprint = {"content": list(content), "stop_reason": stop,
             "usage": usage or {"input_tokens": 10, "output_tokens": 5}}
-    spec.update(extra)
-    return {"message": spec}
+    blueprint.update(extra)
+    return {"message": blueprint}
 
 
 def widget_meta(target: dict | None = None, preview: str = "widget-1", scope: list | None = None) -> dict:

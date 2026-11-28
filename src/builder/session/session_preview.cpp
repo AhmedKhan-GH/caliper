@@ -1,4 +1,4 @@
-// session_preview.cpp: spec-edit review and stacked preview command handlers
+// session_preview.cpp: blueprint-edit review and stacked preview command handlers
 // of Session::Impl (session_internal.h).
 #include "session_internal.h"
 
@@ -14,13 +14,13 @@ using namespace session_internal;
 
 }  // namespace
 
-// ---- review of spec edits --------------------------------------------------
+// ---- review of blueprint edits --------------------------------------------------
 
 bool Session::Impl::review_for(CommandOrigin o) const { return review_on[static_cast<std::size_t>(o)].load(); }
 
 // The lines a change removes and adds, in order, without the line numbers
 // and the context of a unified diff, so that the same change made on a
-// spec that changed elsewhere compares equal.
+// blueprint that changed elsewhere compares equal.
 std::string Session::Impl::change_lines(const std::string& before, const std::string& after) {
     const std::string diff = unified_line_diff(before, after, "a", "b", 0);
     std::string out;
@@ -40,11 +40,11 @@ std::string Session::Impl::change_lines(const std::string& before, const std::st
 }
 
 // The review of an invocation, or null when it needs none: review is off
-// for its origin, it is not an edit of the open spec, it is a dry run or
+// for its origin, it is not an edit of the open blueprint, it is a dry run or
 // names a preview, or it would fail or change nothing. A review is kept
 // for the handler, which runs the edit only as it was shown.
 json Session::Impl::review_of(const CommandInvocation& inv) {
-    if (!is_spec_edit_command(inv.name) || !review_for(inv.origin) || !inv.preview.empty() ||
+    if (!is_blueprint_edit_command(inv.name) || !review_for(inv.origin) || !inv.preview.empty() ||
         bool_arg(inv.args, "dry_run", false))
         return nullptr;
     Reviewed kept;
@@ -53,11 +53,11 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (!doc) return nullptr;
         json args = inv.args;
-        SpecEdit e = edit_spec(doc->spec, inv.name, args);
-        if (e.error || e.spec == doc->spec) return nullptr;
-        const std::string before = spec::to_toml(doc->spec);
-        const std::string after = spec::to_toml(e.spec);
-        const std::string label = spec_label();
+        BlueprintEdit e = edit_blueprint(doc->blueprint, inv.name, args);
+        if (e.error || e.blueprint == doc->blueprint) return nullptr;
+        const std::string before = blueprint::to_toml(doc->blueprint);
+        const std::string after = blueprint::to_toml(e.blueprint);
+        const std::string label = blueprint_label();
         review = {{"diff", unified_line_diff(before, after, "a/" + label, "b/" + label)},
                   {"warnings", warnings_json(e.warnings)}};
         kept = Reviewed{invocation_key(inv), doc->id, change_lines(before, after)};
@@ -92,7 +92,7 @@ std::optional<Session::Impl::Reviewed> Session::Impl::take_reviewed(const Comman
 CommandOutput Session::Impl::review_status(const CommandContext& ctx) {
     const CommandOrigin o = ctx.invocation.origin;
     return CommandOutput::ok(
-        {{"origin", command_origin_name(o)}, {"spec_edits", review_for(o)}, {"destructive", !user_origin(o)}});
+        {{"origin", command_origin_name(o)}, {"blueprint_edits", review_for(o)}, {"destructive", !user_origin(o)}});
 }
 
 // ---- stacked previews (all under doc_mutex) --------------------------------
@@ -134,26 +134,26 @@ Error Session::Impl::find_preview(const std::string& id, const std::string& wher
     return {};
 }
 
-// Makes the preview's shadow the open spec with its stack applied again,
-// when the open spec changed since the shadow was computed.
+// Makes the preview's shadow the open blueprint with its stack applied again,
+// when the open blueprint changed since the shadow was computed.
 Error Session::Impl::refresh_preview(Preview& p) {
     if (!doc || doc->id != p.doc)
         return Error("history.conflict", "The preview " + p.id +
-                                             " was made on a spec that is no longer open; discard it and begin a "
-                                             "new one on the open spec.");
-    if (doc->spec == p.base) return {};
-    spec::Spec s = doc->spec;
+                                             " was made on a blueprint that is no longer open; discard it and begin a "
+                                             "new one on the open blueprint.");
+    if (doc->blueprint == p.base) return {};
+    blueprint::Blueprint s = doc->blueprint;
     for (const CommandInvocation& inv : p.stack) {
         json args = inv.args;
-        SpecEdit e = edit_spec(s, inv.name, args);
+        BlueprintEdit e = edit_blueprint(s, inv.name, args);
         if (e.error)
             return Error("history.conflict",
-                         "The open spec changed since the preview's edits were made, and its " + inv.name +
+                         "The open blueprint changed since the preview's edits were made, and its " + inv.name +
                              " no longer applies: " + e.error.message + " (" + e.error.code + ")",
                          e.error.where);
-        s = std::move(e.spec);
+        s = std::move(e.blueprint);
     }
-    p.base = doc->spec;
+    p.base = doc->blueprint;
     p.shadow = std::move(s);
     return {};
 }
@@ -169,9 +169,9 @@ Error Session::Impl::use_preview(const std::string& id, const std::string& where
 Error Session::Impl::check_scope(const Preview& p, const std::string& name, const json& args) const {
     if (p.panel.empty() && p.source.empty()) return {};
     const std::string target = p.panel.empty() ? "source " + p.source : "panel " + p.panel;
-    if (name == "spec.set_text" || name == "layout.set" || name == "layout.lock")
+    if (name == "blueprint.set_text" || name == "layout.set" || name == "layout.lock")
         return Error("preview.out_of_scope",
-                     "A preview of the " + target + " cannot replace the whole spec or the whole layout; change "
+                     "A preview of the " + target + " cannot replace the whole blueprint or the whole layout; change "
                                                     "the target with the other edits.",
                      "name");
     if (name == "source.add" || name == "panel.create") return {};
@@ -183,7 +183,7 @@ Error Session::Impl::check_scope(const Preview& p, const std::string& name, cons
         if (inv.name == "panel.create") panels.insert(str_arg(inv.args, "id"));
         if (inv.name == "source.add") sources.insert(str_arg(inv.args, "id"));
     }
-    if (const spec::Panel* panel = p.panel.empty() ? nullptr : p.shadow.find_panel(p.panel)) {
+    if (const blueprint::Panel* panel = p.panel.empty() ? nullptr : p.shadow.find_panel(p.panel)) {
         std::vector<std::string> todo;
         for (const auto& slot : panel->bind)
             for (const std::string& b : slot.second.bindings) todo.push_back(b.substr(0, b.find('.')));
@@ -191,7 +191,7 @@ Error Session::Impl::check_scope(const Preview& p, const std::string& name, cons
             const std::string id = todo.back();
             todo.pop_back();
             if (!sources.insert(id).second) continue;
-            const spec::Source* src = p.shadow.find_source(id);
+            const blueprint::Source* src = p.shadow.find_source(id);
             if (src && src->from) todo.push_back(*src->from);
         }
     }
@@ -211,21 +211,21 @@ CommandOutput Session::Impl::preview_edit(const CommandContext& ctx, bool dry) {
         out.no_effect = true;
         return out;
     };
-    if (!doc) return quiet(no_open_spec());
+    if (!doc) return quiet(no_open_blueprint());
     Preview* p = nullptr;
     if (Error e = use_preview(ctx.invocation.preview, "preview", &p)) return quiet(CommandOutput::fail(e));
     const std::string& name = ctx.invocation.name;
     const json& args = ctx.invocation.args;
     if (Error e = check_scope(*p, name, args)) return quiet(CommandOutput::fail(e));
     json completed = args;
-    SpecEdit e = edit_spec(p->shadow, name, completed);
+    BlueprintEdit e = edit_blueprint(p->shadow, name, completed);
     if (e.error) return quiet(CommandOutput::fail(e.error));
-    const std::string label = spec_label();
+    const std::string label = blueprint_label();
     json result = std::move(e.result);
     result["warnings"] = warnings_json(e.warnings);
-    result["diff"] = unified_line_diff(spec::to_toml(p->shadow), spec::to_toml(e.spec), "a/" + label, "b/" + label);
+    result["diff"] = unified_line_diff(blueprint::to_toml(p->shadow), blueprint::to_toml(e.blueprint), "a/" + label, "b/" + label);
     result["applied"] = !dry;
-    if (dry || e.spec == p->shadow) return CommandOutput::unchanged(std::move(result));
+    if (dry || e.blueprint == p->shadow) return CommandOutput::unchanged(std::move(result));
     CommandInvocation kept;
     kept.id = ctx.invocation.id;
     kept.name = name;
@@ -258,7 +258,7 @@ CommandOutput Session::Impl::preview_edit(const CommandContext& ctx, bool dry) {
         p->stack.push_back(std::move(kept));
     }
     p->bytes += bytes;
-    p->shadow = std::move(e.spec);
+    p->shadow = std::move(e.blueprint);
     return CommandOutput::unchanged(std::move(result));
 }
 
@@ -266,7 +266,7 @@ json Session::Impl::scope_json(const std::string& id) { return id.empty() ? json
 
 CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
-    if (!doc) return no_open_spec();
+    if (!doc) return no_open_blueprint();
     sweep_previews();
     const json& a = ctx.invocation.args;
     std::string id = str_arg(a, "id");
@@ -274,10 +274,10 @@ CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
     const std::string source = str_arg(a, "source");
     if (!panel.empty() && !source.empty())
         return fail("preview.bad_scope", "A preview is about a panel or a source, not both.", "args.source");
-    if (!panel.empty() && !doc->spec.find_panel(panel))
-        return fail("panel.not_found", "The open spec has no panel " + panel + "; spec.get lists them.", "args.panel");
-    if (!source.empty() && !doc->spec.find_source(source))
-        return fail("source.not_found", "The open spec has no source " + source + "; spec.get lists them.",
+    if (!panel.empty() && !doc->blueprint.find_panel(panel))
+        return fail("panel.not_found", "The open blueprint has no panel " + panel + "; blueprint.get lists them.", "args.panel");
+    if (!source.empty() && !doc->blueprint.find_source(source))
+        return fail("source.not_found", "The open blueprint has no source " + source + "; blueprint.get lists them.",
                     "args.source");
     if (!id.empty() && previews.count(id))
         return fail("preview.exists", "A preview " + id + " is open already; preview.discard ends it.", "args.id");
@@ -290,8 +290,8 @@ CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
     Preview p;
     p.id = id;
     p.doc = doc->id;
-    p.base = doc->spec;
-    p.shadow = doc->spec;
+    p.base = doc->blueprint;
+    p.shadow = doc->blueprint;
     p.panel = panel;
     p.source = source;
     p.used = preview_now();
@@ -301,37 +301,37 @@ CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::preview_diff(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
-    if (!doc) return no_open_spec();
+    if (!doc) return no_open_blueprint();
     Preview* p = nullptr;
     if (Error e = use_preview(str_arg(ctx.invocation.args, "id"), "args.id", &p)) return CommandOutput::fail(e);
-    const std::string label = spec_label();
+    const std::string label = blueprint_label();
     return CommandOutput::ok(
         {{"id", p->id},
          {"edits", p->stack.size()},
-         {"diff", unified_line_diff(spec::to_toml(doc->spec), spec::to_toml(p->shadow), "a/" + label, "b/" + label)},
-         {"warnings", warnings_json(spec::validate(p->shadow, resolver()).diagnostics)},
+         {"diff", unified_line_diff(blueprint::to_toml(doc->blueprint), blueprint::to_toml(p->shadow), "a/" + label, "b/" + label)},
+         {"warnings", warnings_json(blueprint::validate(p->shadow, resolver()).diagnostics)},
          {"panel", scope_json(p->panel)},
          {"source", scope_json(p->source)}});
 }
 
 // Accept: the person's act, so only ui and builder commit. The edits run
 // as the registry's follow-ups, after being applied again to the open
-// spec here, so a stack that no longer applies changes nothing.
+// blueprint here, so a stack that no longer applies changes nothing.
 CommandOutput Session::Impl::preview_commit(const CommandContext& ctx) {
     if (!user_origin(ctx.invocation.origin))
         return fail("preview.not_allowed",
                     "Only the person commits a preview, with Accept in Caliper; it stays open for them to accept "
                     "or reject.");
     std::lock_guard<std::mutex> lock(doc_mutex);
-    if (!doc) return no_open_spec();
+    if (!doc) return no_open_blueprint();
     Preview* p = nullptr;
     if (Error e = use_preview(str_arg(ctx.invocation.args, "id"), "args.id", &p)) return CommandOutput::fail(e);
-    const std::string label = spec_label();
+    const std::string label = blueprint_label();
     json result{
         {"id", p->id},
         {"edits", p->stack.size()},
-        {"diff", unified_line_diff(spec::to_toml(doc->spec), spec::to_toml(p->shadow), "a/" + label, "b/" + label)},
-        {"warnings", warnings_json(spec::validate(p->shadow, resolver()).diagnostics)}};
+        {"diff", unified_line_diff(blueprint::to_toml(doc->blueprint), blueprint::to_toml(p->shadow), "a/" + label, "b/" + label)},
+        {"warnings", warnings_json(blueprint::validate(p->shadow, resolver()).diagnostics)}};
     std::vector<CommandInvocation> edits = std::move(p->stack);
     const std::string group = p->id;
     previews.erase(group);

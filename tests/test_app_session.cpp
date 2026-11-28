@@ -15,7 +15,7 @@
 #include "api/command_gateway.h"
 #include "builder/app_session.h"
 #include "builder/panel_renderer.h"
-#include "builder/spec_page.h"
+#include "builder/blueprint_page.h"
 #include "live/live_attach.h"
 #include "live/live_programs.h"
 #include "job_system.h"
@@ -32,7 +32,7 @@
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/operators/operators.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
@@ -285,7 +285,7 @@ struct RecordingProgramLink final : caliper_live::ProgramLink {
     }
 };
 
-const char* kProgramSpec = R"(caliper_spec = 2
+const char* kProgramBlueprint = R"(caliper_blueprint = 3
 [instrument]
 id = "programs"
 [[source]]
@@ -317,11 +317,11 @@ double number_of(const caliper_net::Json& o, const char* key) {
 }  // namespace
 
 TEST_CASE("app session: the program host sends an operator's program once the catalog gives its shape, and params as op params") {
-    const cb::spec::ParseResult parsed = cb::spec::parse_toml(kProgramSpec);
+    const cb::blueprint::ParseResult parsed = cb::blueprint::parse_toml(kProgramBlueprint);
     REQUIRE(parsed.ok());
     caliper_live::AppProgramHost host;
     RecordingProgramLink link;
-    host.reconcile(parsed.spec);
+    host.reconcile(parsed.blueprint);
     host.pump(link, static_cast<cb::EventSink*>(nullptr));
 
     // The program goes out with its params at their defaults; the operator waits for a shape.
@@ -337,16 +337,16 @@ TEST_CASE("app session: the program host sends an operator's program once the ca
     CHECK(st[0].kind == "tensor");
 
     // A control moves, and the catalog gives (12, 40): op params for the program, a set for the operator.
-    const cb::spec::SourceResolver resolver = [](const std::string& id) -> std::optional<cb::spec::ResolvedSource> {
+    const cb::blueprint::SourceResolver resolver = [](const std::string& id) -> std::optional<cb::blueprint::ResolvedSource> {
         if (id != "live:blocks.0.attn.proj.weight") return std::nullopt;
-        cb::spec::ResolvedSource r;
+        cb::blueprint::ResolvedSource r;
         r.kind = "live";
         r.dtype = "f32";
         r.shape = std::vector<std::int64_t>{12, 40};
         return r;
     };
     double gain = 0.75;
-    const caliper_live::AppProgramHost::Evaluate evaluate = [&](const cb::spec::Reference& r) {
+    const caliper_live::AppProgramHost::Evaluate evaluate = [&](const cb::blueprint::Reference& r) {
         return r.target == "gain" ? nlohmann::json(gain) : r.fallback;
     };
     CHECK(host.refresh(evaluate, &resolver));
@@ -388,8 +388,8 @@ TEST_CASE("app session: the program host sends an operator's program once the ca
     CHECK(st[1].state == "running");
 
     // A new shape sends the operator again.
-    const cb::spec::SourceResolver wider = [](const std::string&) -> std::optional<cb::spec::ResolvedSource> {
-        cb::spec::ResolvedSource r;
+    const cb::blueprint::SourceResolver wider = [](const std::string&) -> std::optional<cb::blueprint::ResolvedSource> {
+        cb::blueprint::ResolvedSource r;
         r.shape = std::vector<std::int64_t>{12, 50};
         return r;
     };
@@ -500,7 +500,7 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
         FrameLoop loop;
         loop.run(options(ws));
         cb::Session& s = loop.open();
-        CHECK(call(s, inv("spec.new", {{"id", "kept"}, {"title", "Kept"}})).ok);
+        CHECK(call(s, inv("blueprint.new", {{"id", "kept"}, {"title", "Kept"}})).ok);
         std::atomic<bool> running{false};
         REQUIRE(s.registry().bind("loader.run", [&](const cb::CommandContext&) {
                                  running = true;
@@ -508,7 +508,7 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
                                  return cb::CommandOutput::ok({{"id", "x"}, {"outputs", json::array()}, {"elapsed_ms", 400}});
                              }).ok());
         slow = s.queue().submit(inv("loader.run", {{"id", "x"}}));
-        a = s.queue().submit(inv("spec.get"));
+        a = s.queue().submit(inv("blueprint.get"));
         b = s.queue().submit(inv("panel.create", {{"id", "late"}, {"primitive", "text"}, {"options", {{"text", "t"}}}}));
         c = s.queue().submit(inv("history.undo"));
         while (!running) std::this_thread::sleep_for(1ms);
@@ -530,18 +530,18 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
     REQUIRE(read.error.ok());
     std::vector<std::string> names;
     for (const auto& e : read.events) names.push_back(e.name);
-    CHECK(names == std::vector<std::string>{"spec.new", "loader.run"});
+    CHECK(names == std::vector<std::string>{"blueprint.new", "loader.run"});
     auto again = cb::Session::open(ws);
     REQUIRE_MESSAGE(again.session != nullptr, again.error.message);
-    const cb::SpecReplay replay = cb::replay_spec_journal(ws);
-    REQUIRE(replay.spec.has_value());
-    CHECK(replay.spec->instrument.id == "kept");
+    const cb::BlueprintReplay replay = cb::replay_blueprint_journal(ws);
+    REQUIRE(replay.blueprint.has_value());
+    CHECK(replay.blueprint->instrument.id == "kept");
 }
 
 namespace {
 struct FakeRenderer final : caliper_host::PanelRenderSeam {
     std::string panel;
-    cb::CommandOutput render_panel(const cb::spec::Spec&, const cb::PanelData& data, int width, int height) override {
+    cb::CommandOutput render_panel(const cb::blueprint::Blueprint&, const cb::PanelData& data, int width, int height) override {
         panel = data.panel;
         return cb::CommandOutput::ok({{"png_base64", "AAAA"}, {"width", width}, {"height", height}});
     }
@@ -593,12 +593,12 @@ TEST_CASE("app session: the host serves app.info, app.instruments, app.launch, c
     CHECK(frame.result["height"] == 2);
     CHECK(loop.capture_requests == 1);
 
-    // panel.render: command.not_available until the spec runtime gives a renderer.
-    REQUIRE(call(s, inv("spec.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
+    // panel.render: command.not_available until the blueprint runtime gives a renderer.
+    REQUIRE(call(s, inv("blueprint.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
     REQUIRE(call(s, inv("panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}})).ok);
     const cb::CommandResult none = call(s, inv("panel.render", {{"id", "note"}}));
     CHECK(none.error.code == "command.not_available");
-    CHECK(none.error.message.find("spec runtime") != std::string::npos);
+    CHECK(none.error.message.find("blueprint runtime") != std::string::npos);
     CHECK(call(s, inv("panel.render", {{"id", "missing"}})).error.code == "panel.not_found");
     auto fake = std::make_shared<FakeRenderer>();
     loop.session.set_panel_renderer(fake);
@@ -629,14 +629,14 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     loop.run(options(t.str("ws")));
     cb::Session& s = loop.open();
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}};
-    REQUIRE(call(s, inv("spec.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
     json dry = note;
     dry["dry_run"] = true;
     REQUIRE(call(s, inv("panel.create", dry, cb::CommandOrigin::mcp)).ok);   // a preview: no line
-    // From api, whose spec edits are not reviewed, so the edit runs at once.
+    // From api, whose blueprint edits are not reviewed, so the edit runs at once.
     REQUIRE(call(s, inv("panel.create", note, cb::CommandOrigin::api)).ok);
     CHECK(call(s, inv("panel.create", note, cb::CommandOrigin::agent)).error.code == "panel.exists");
-    REQUIRE(call(s, inv("spec.get")).ok);   // a read: no line
+    REQUIRE(call(s, inv("blueprint.get")).ok);   // a read: no line
     REQUIRE(call(s, inv("history.undo")).ok);
     // The lines reach the Activity pane at the frame after the command.
     const auto until = std::chrono::steady_clock::now() + 5s;
@@ -645,12 +645,12 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     const auto lines = loop.lines();
     REQUIRE(lines.size() == 5);
     CHECK(lines[0] == std::array<std::string, 3>{"workspace", activity_path(t.str("ws")), "--workspace"});
-    CHECK(lines[1] == std::array<std::string, 3>{"ui command", "spec.new", ""});
+    CHECK(lines[1] == std::array<std::string, 3>{"ui command", "blueprint.new", ""});
     CHECK(lines[2] == std::array<std::string, 3>{"api command", "panel.create", ""});
     CHECK(lines[3] == std::array<std::string, 3>{"agent command", "panel.create", "panel.exists"});
     CHECK(lines[4] == std::array<std::string, 3>{"ui command", "history.undo", ""});
     const std::string err = loop.err.str();
-    CHECK(err.find("[session] command spec.new (ui)\n") != std::string::npos);
+    CHECK(err.find("[session] command blueprint.new (ui)\n") != std::string::npos);
     CHECK(err.find("[session] command panel.create (agent): panel.exists\n") != std::string::npos);
 }
 
@@ -712,10 +712,10 @@ TEST_CASE("app session: the command script runs through the queue and writes eac
     TempDir t("script");
     write_text(t.str("script.jsonl"),
                "# a demo\n"
-               "{\"name\": \"spec.new\", \"args\": {\"id\": \"demo\", \"title\": \"Demo\"}}\n"
+               "{\"name\": \"blueprint.new\", \"args\": {\"id\": \"demo\", \"title\": \"Demo\"}}\n"
                "\n"
                "not json\n"
-               // An agent's spec edit is reviewed: approved by the script...
+               // An agent's blueprint edit is reviewed: approved by the script...
                "{\"name\": \"panel.create\", \"origin\": \"mcp\", \"approve\": true, \"args\": {\"id\": \"note\", "
                "\"primitive\": \"text\", \"options\": {\"text\": \"a note\"}}}\n"
                // ...or left pending, and the script goes on.
@@ -738,7 +738,7 @@ TEST_CASE("app session: the command script runs through the queue and writes eac
     for (std::string line; std::getline(in, line);) results.push_back(json::parse(line));
     REQUIRE(results.size() == 6);
     CHECK(results[0]["line"] == 2);
-    CHECK(results[0]["name"] == "spec.new");
+    CHECK(results[0]["name"] == "blueprint.new");
     CHECK(results[0]["ok"] == true);
     CHECK(results[1]["line"] == 4);
     CHECK(results[1]["error"]["code"] == "command.invalid_invocation");
@@ -759,12 +759,12 @@ TEST_CASE("app session: the command script runs through the queue and writes eac
     CHECK(loop.err.str().find("[session] script done: 5 commands, 2 failed") != std::string::npos);
 }
 
-TEST_CASE("app session: an agent's spec edit is held with its diff in the pending list and runs on approval") {
+TEST_CASE("app session: an agent's blueprint edit is held with its diff in the pending list and runs on approval") {
     TempDir t("review");
     FrameLoop loop;
     loop.run(options(t.str("ws")));
     cb::Session& s = loop.open();
-    REQUIRE(call(s, inv("spec.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
     const auto gateway = loop.session.command_gateway();
     REQUIRE(gateway);
 
@@ -789,7 +789,7 @@ TEST_CASE("app session: an agent's spec edit is held with its diff in the pendin
     REQUIRE(pending["review"].is_object());
     const std::string diff = pending["review"]["diff"].get<std::string>();
     CHECK(diff.find("+id = \"note\"") != std::string::npos);
-    CHECK(s.open_spec()->spec.panels.empty());
+    CHECK(s.open_blueprint()->blueprint.panels.empty());
 
     // GET /v0/approvals/{id} gives the same review, read from the pending
     // approvals of the last frame.
@@ -807,53 +807,53 @@ TEST_CASE("app session: an agent's spec edit is held with its diff in the pendin
     REQUIRE(s.queue().approve(id).get().ok);
     REQUIRE(held.wait_for(10s) == std::future_status::ready);
     CHECK(held.get().ok);
-    CHECK(s.open_spec()->spec.panels.size() == 1);
+    CHECK(s.open_blueprint()->blueprint.panels.size() == 1);
     CHECK(json::parse(gateway->approval_json(id))["state"] == "decided");
 }
 
-// The app shows the spec page for every instrument.open that succeeds, from any
-// origin, and for a new or opened spec of an agent (the origins agent and
+// The app shows the blueprint page for every instrument.open that succeeds, from any
+// origin, and for a new or opened blueprint of an agent (the origins agent and
 // mcp), since the person reviews an agent's edits on that page and would
-// otherwise not see the spec the side chat's agent builds from the live page.
-// The person's own spec.new (F3, a drop) shows the page by its own path, in
+// otherwise not see the blueprint the side chat's agent builds from the live page.
+// The person's own blueprint.new (F3, a drop) shows the page by its own path, in
 // build mode, and a program with the person's token (api) leaves the page alone.
-TEST_CASE("app session: the spec page shows for every instrument.open and for an agent's new or opened spec") {
-    TempDir t("specs-opened");
+TEST_CASE("app session: the blueprint page shows for every instrument.open and for an agent's new or opened blueprint") {
+    TempDir t("blueprints-opened");
     FrameLoop loop;
     loop.run(options(t.str("ws")));
     cb::Session& s = loop.open();
     auto opened = [&](uint64_t want) {
         const auto until = std::chrono::steady_clock::now() + 5s;
-        while (loop.session.specs_opened() != want && std::chrono::steady_clock::now() < until)
+        while (loop.session.blueprints_opened() != want && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(2ms);
-        return loop.session.specs_opened();
+        return loop.session.blueprints_opened();
     };
-    REQUIRE(call(s, inv("spec.new", {{"id", "mine"}, {"title", "Mine"}})).ok);   // ui
+    REQUIRE(call(s, inv("blueprint.new", {{"id", "mine"}, {"title", "Mine"}})).ok);   // ui
     CHECK(opened(0) == 0);
     REQUIRE(call(s, inv("instrument.save")).ok);
-    REQUIRE(call(s, inv("spec.new", {{"id", "theirs"}, {"title", "Theirs"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"id", "theirs"}, {"title", "Theirs"}}, cb::CommandOrigin::agent)).ok);
     CHECK(opened(1) == 1);
     REQUIRE(call(s, inv("instrument.save")).ok);
-    REQUIRE(call(s, inv("spec.open", {{"path", "instruments/mine/mine.spec.toml"}}, cb::CommandOrigin::mcp)).ok);
+    REQUIRE(call(s, inv("blueprint.open", {{"path", "instruments/mine/mine.blueprint.toml"}}, cb::CommandOrigin::mcp)).ok);
     CHECK(opened(2) == 2);
-    REQUIRE(call(s, inv("spec.new", {{"id", "program"}, {"title", "Program"}}, cb::CommandOrigin::api)).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"id", "program"}, {"title", "Program"}}, cb::CommandOrigin::api)).ok);
     CHECK(opened(2) == 2);
-    CHECK_FALSE(call(s, inv("spec.new", {{"id", "Bad Id"}}, cb::CommandOrigin::agent)).ok);
+    CHECK_FALSE(call(s, inv("blueprint.new", {{"id", "Bad Id"}}, cb::CommandOrigin::agent)).ok);
     CHECK(opened(2) == 2);
     REQUIRE(call(s, inv("instrument.save")).ok);
     REQUIRE(call(s, inv("instrument.open", {{"id", "theirs"}})).ok);   // ui
     CHECK(opened(3) == 3);
 }
 
-TEST_CASE("spec page: Command K and Escape have one meaning each, by whether a panel has the focus") {
-    using caliper_host::spec_key_action;
-    using A = caliper_host::SpecKeyAction;
-    CHECK(spec_key_action(true, false, true) == A::panel_prompt);    // the inline prompt in the panel
-    CHECK(spec_key_action(true, false, false) == A::page_command);   // the page's command input
-    CHECK(spec_key_action(false, true, true) == A::unfocus);         // Escape gives the focus up first
-    CHECK(spec_key_action(false, true, false) == A::home);           // then goes Home
-    CHECK(spec_key_action(false, false, true) == A::none);
-    CHECK(spec_key_action(true, true, true) == A::panel_prompt);     // both in one frame: the command key
+TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whether a panel has the focus") {
+    using caliper_host::blueprint_key_action;
+    using A = caliper_host::BlueprintKeyAction;
+    CHECK(blueprint_key_action(true, false, true) == A::panel_prompt);    // the inline prompt in the panel
+    CHECK(blueprint_key_action(true, false, false) == A::page_command);   // the page's command input
+    CHECK(blueprint_key_action(false, true, true) == A::unfocus);         // Escape gives the focus up first
+    CHECK(blueprint_key_action(false, true, false) == A::home);           // then goes Home
+    CHECK(blueprint_key_action(false, false, true) == A::none);
+    CHECK(blueprint_key_action(true, true, true) == A::panel_prompt);     // both in one frame: the command key
 }
 
 TEST_CASE("app session: Caliper API's gateway opens the default workspace on the first command") {
@@ -868,7 +868,7 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
 
     caliper_api::CommandRequest r;
     r.id = "api-1";
-    r.name = "spec.new";
+    r.name = "blueprint.new";
     r.args = R"({"id": "demo"})";
     r.origin = "api";
     std::unique_ptr<caliper_api::PendingCommand> p = gateway->submit(r);
@@ -915,7 +915,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     const std::vector<json> script = {
         {{"name", "data.import"}, {"args", {{"paths", {csv}}, {"run", false}}}},
         {{"name", "loader.run"}, {"args", {{"id", "temps"}}}},
-        {{"name", "spec.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
+        {{"name", "blueprint.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
         {{"name", "source.add"}, {"args", {{"id", "t"}, {"catalog", "table:temps"}}}},
         {{"name", "panel.create"},
          {"args", {{"id", "curve"}, {"primitive", "series"}, {"title", "Temperature"},
@@ -971,7 +971,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     } else {
         CHECK(results[10]["error"]["code"] == "capture.unavailable");
     }
-    // panel.render draws the panel with the spec runtime on a canvas that
+    // panel.render draws the panel with the blueprint runtime on a canvas that
     // shares the app's font atlas.
     if (metal) {
         REQUIRE_MESSAGE(results[11]["ok"] == true, results[11].dump());
@@ -992,7 +992,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     CHECK(p.text.find("[session] command instrument.save (ui)") != std::string::npos);
     CHECK(p.text.find("[session] workspace " + ws + " closed") != std::string::npos);
 
-    CHECK(fs::is_regular_file(ws + "/instruments/temps-board/temps-board.spec.toml"));
+    CHECK(fs::is_regular_file(ws + "/instruments/temps-board/temps-board.blueprint.toml"));
     CHECK(fs::is_regular_file(ws + "/instruments/temps-board/temps-board.caliper.toml"));
     CHECK(fs::is_regular_file(ws + "/loaders/temps.loader.toml"));
     CHECK(fs::is_regular_file(ws + "/workspace.duckdb"));
@@ -1005,12 +1005,12 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
         CHECK(e.ok);
         names.push_back(e.name);
     }
-    CHECK(names == std::vector<std::string>{"data.import", "loader.run", "spec.new", "source.add", "panel.create",
+    CHECK(names == std::vector<std::string>{"data.import", "loader.run", "blueprint.new", "source.add", "panel.create",
                                             "panel.create", "instrument.save"});
-    // The workspace the app left opens here to the same spec.
-    const cb::SpecReplay replay = cb::replay_spec_journal(ws);
-    REQUIRE(replay.spec.has_value());
-    CHECK(replay.spec->panels.size() == 2);
+    // The workspace the app left opens here to the same blueprint.
+    const cb::BlueprintReplay replay = cb::replay_blueprint_journal(ws);
+    REQUIRE(replay.blueprint.has_value());
+    CHECK(replay.blueprint->panels.size() == 2);
     auto again = cb::Session::open(ws);
     REQUIRE_MESSAGE(again.session != nullptr, again.error.message);
     const cb::CommandResult listed = again.session->invoke(inv("instrument.list"));

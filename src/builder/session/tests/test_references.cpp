@@ -59,14 +59,14 @@ public:
     std::map<std::string, Item> items;
 };
 
-spec::Spec parse(const std::string& body) {
-    auto parsed = spec::parse_toml("caliper_spec = 2\n[instrument]\nid = \"a\"\n" + body);
+blueprint::Blueprint parse(const std::string& body) {
+    auto parsed = blueprint::parse_toml("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n" + body);
     REQUIRE_MESSAGE(parsed.ok(), body);
-    return parsed.spec;
+    return parsed.blueprint;
 }
 
 // Two sources of live tensors (10, 3): `sa` slices row k, `sb` slices row 2.
-const char* kEvalSpec = R"(
+const char* kEvalBlueprint = R"(
 [[source]]
 id = "sa"
 catalog = "live:a"
@@ -107,7 +107,7 @@ bind = { values = "sb" }
 )";
 
 // A slice step whose index reads the control k, with the given default text.
-spec::Spec step_spec(const std::string& reference) {
+blueprint::Blueprint step_blueprint(const std::string& reference) {
     return parse("[[source]]\nid = \"s\"\ncatalog = \"live:a\"\n  [[source.transform]]\n  op = \"slice\"\n  axis = 0\n"
                  "  index = " + reference + "\n[[control]]\nid = \"k\"\nkind = \"slider\"\nbind = \"value\"\n"
                  "options = { min = 0, max = 9 }\n");
@@ -130,7 +130,7 @@ TEST_CASE("references: evaluation count over 100 control values in 10 frames") {
     DataSources sources;
     REQUIRE(sources.set(CatalogKind::live, fake));
 
-    const spec::Spec sp = parse(kEvalSpec);
+    const blueprint::Blueprint sp = parse(kEvalBlueprint);
     ValueStore values;
     values.reset(sp);
     const ChainContext chain{&values, nullptr, 0, true};
@@ -158,15 +158,15 @@ TEST_CASE("references: evaluation count over 100 control values in 10 frames") {
 
 // A reference in a step gives the slider's value rounded, its default without a store, or resolve.waiting.
 TEST_CASE("references: substitute_references") {
-    const spec::Spec sp = step_spec("{ control = \"k\" }");
-    const spec::Transform& step = sp.sources[0].transforms[0];
+    const blueprint::Blueprint sp = step_blueprint("{ control = \"k\" }");
+    const blueprint::Transform& step = sp.sources[0].transforms[0];
     REQUIRE(step.references.count("index") == 1);
 
     ValueStore values;
     values.reset(sp);
     const ChainContext with_store{&values, nullptr, 0, true};
     REQUIRE(values.set_control("k", 3.6, CommandOrigin::ui, nullptr).ok());
-    spec::Transform out;
+    blueprint::Transform out;
     CHECK(substitute_references(step, with_store, &out).ok());
     CHECK(out.index == std::optional<std::int64_t>(4));
     CHECK(out.references.empty());
@@ -175,7 +175,7 @@ TEST_CASE("references: substitute_references") {
     CHECK(out.index == std::optional<std::int64_t>(3));
 
     // With no store, the default is the value.
-    const spec::Spec with_default = step_spec("{ control = \"k\", default = 5 }");
+    const blueprint::Blueprint with_default = step_blueprint("{ control = \"k\", default = 5 }");
     const ChainContext no_store{nullptr, nullptr, 0, true};
     CHECK(substitute_references(with_default.sources[0].transforms[0], no_store, &out).ok());
     CHECK(out.index == std::optional<std::int64_t>(5));
@@ -190,7 +190,7 @@ TEST_CASE("references: substitute_references") {
 // steps from 1 to 65,536, a slice's step from 1, and every place within
 // +-(2^53 - 1), with a value that does not round exactly refused.
 TEST_CASE("references: a value outside the range of its place is refused at the substitution") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[state]]
 id = "n"
 type = "number"
@@ -215,12 +215,12 @@ catalog = "live:b"
   start = { state = "n" }
   step = { state = "n" }
 )");
-    const spec::Transform& window = sp.sources[1].transforms[0];
-    const spec::Transform& slice = sp.sources[2].transforms[0];
+    const blueprint::Transform& window = sp.sources[1].transforms[0];
+    const blueprint::Transform& slice = sp.sources[2].transforms[0];
     ValueStore values;
     values.reset(sp);
     const ChainContext ctx{&values, nullptr, 0, true};
-    spec::Transform out;
+    blueprint::Transform out;
 
     REQUIRE(values.set_state("n", 2.6, "test", CommandOrigin::ui, nullptr).ok());
     CHECK(substitute_references(window, ctx, &out).ok());
@@ -245,23 +245,23 @@ catalog = "live:b"
         CHECK(substitute_references(slice, ctx, &out).code == "resolve.out_of_range");
     }
     // The table holds every key that the validator lets a reference take.
-    for (const spec::IntegerPlace& place : spec::integer_places()) {
+    for (const blueprint::IntegerPlace& place : blueprint::integer_places()) {
         INFO(place.key);
         CHECK(place.min <= place.max);
-        CHECK(spec::integer_place(place.op, place.key) == &place);
+        CHECK(blueprint::integer_place(place.op, place.key) == &place);
     }
-    CHECK(spec::integer_place(spec::TransformOp::window, "index") == nullptr);
-    CHECK(spec::integer_place(spec::TransformOp::reduce, "axis") == nullptr);
+    CHECK(blueprint::integer_place(blueprint::TransformOp::window, "index") == nullptr);
+    CHECK(blueprint::integer_place(blueprint::TransformOp::reduce, "axis") == nullptr);
 }
 
 // The key holds the values that the chain reads, so it is empty for a chain without references and moves with them.
 TEST_CASE("references: references_key") {
-    const spec::Spec sp = parse(kEvalSpec);
+    const blueprint::Blueprint sp = parse(kEvalBlueprint);
     ValueStore values;
     values.reset(sp);
     const ChainContext chain{&values, nullptr, 0, true};
-    const std::vector<const spec::Source*> reads = {&sp.sources[0]};
-    const std::vector<const spec::Source*> plain = {&sp.sources[1]};
+    const std::vector<const blueprint::Source*> reads = {&sp.sources[0]};
+    const std::vector<const blueprint::Source*> plain = {&sp.sources[1]};
 
     CHECK(references_key(plain, chain).empty());
     REQUIRE(values.set_control("k", 1, CommandOrigin::ui, nullptr).ok());
@@ -276,7 +276,7 @@ TEST_CASE("references: references_key") {
 
 // The index lists each reader of an input, and finds the cycle of a control that reads its own value.
 TEST_CASE("references: dependency index") {
-    const spec::Spec sp = parse(R"(
+    const blueprint::Blueprint sp = parse(R"(
 [[state]]
 id = "token"
 type = "integer"
@@ -322,7 +322,7 @@ bind = "state:w"
     CHECK(holds(paths(InputKey::Kind::source, "s1"), "panel[0].bind.values"));
     CHECK(index.cycles().empty());
 
-    const spec::Spec self = parse(R"(
+    const blueprint::Blueprint self = parse(R"(
 [[control]]
 id = "window"
 kind = "range"
@@ -333,5 +333,5 @@ options = { min = { control = "window", field = "lo" }, max = 10 }
     cyclic.rebuild(self);
     const auto cycles = cyclic.cycles();
     REQUIRE(cycles.size() >= 1);
-    CHECK(cycles[0].code == "spec.reference_cycle");
+    CHECK(cycles[0].code == "blueprint.reference_cycle");
 }

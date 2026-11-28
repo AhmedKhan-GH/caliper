@@ -32,7 +32,7 @@ const PIECE_HASH_RE = /^sha256:[0-9a-f]{64}$/;
 /** The id of a scene program: "scene." and 1 to 9 decimal digits. */
 export const isSceneProgramId = (v: unknown) => typeof v === 'string' && v.startsWith(SCENE_PROGRAM_PREFIX) && SCENE_ID_RE.test(v.slice(SCENE_PROGRAM_PREFIX.length));
 
-/** A program id: 1 to PROGRAM_ID_MAX bytes of [a-z0-9_-] with a letter first, an operator id "operator.<spec id>.<n>" with 1 to 5 digits, or a scene program id. */
+/** A program id: 1 to PROGRAM_ID_MAX bytes of [a-z0-9_-] with a letter first, an operator id "operator.<blueprint id>.<n>" with 1 to 5 digits, or a scene program id. */
 const isProgramId = (v: unknown) => typeof v === 'string' && v.length > 0 && utf8.encode(v).length <= PROGRAM_ID_MAX
   && (v.startsWith(SCENE_PROGRAM_PREFIX) ? isSceneProgramId(v) : v.startsWith('operator.') ? OPERATOR_ID_RE.test(v) : PROGRAM_ID_RE.test(v));
 

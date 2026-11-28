@@ -8,39 +8,39 @@
 // provider, the command journal at journal/commands.jsonl, a CommandRegistry
 // that holds the whole descriptor table, and a CommandQueue over it. It binds
 // a handler for every command that needs no window: catalog.*, data.*,
-// loader.*, spec.*, source.*, panel.create, panel.patch, panel.remove,
+// loader.*, blueprint.*, source.*, panel.create, panel.patch, panel.remove,
 // layout.*, preview.*, instrument.*, review.status (the history commands come
 // with the registry).
 // app.info, app.instruments, app.launch, panel.render and capture.frame stay
 // unbound until set_host() gives a SessionHost, which the app implements.
 //
-// The open spec. At most one spec is open; the spec, source, panel and layout
+// The open blueprint. At most one blueprint is open; the blueprint, source, panel and layout
 // commands edit it. Every edit is validated with a SourceResolver that asks
-// the catalog, and an edit that leaves the spec with an error is refused with
-// the validator's code, so the open spec is valid after every command. Each
+// the catalog, and an edit that leaves the blueprint with an error is refused with
+// the validator's code, so the open blueprint is valid after every command. Each
 // edit returns the validator's warnings and the change as a unified diff of
 // the canonical TOML (`diff`), and takes `dry_run` to return them without
-// applying. A dry run, refused or not, and an edit that leaves the spec as it
+// applying. A dry run, refused or not, and an edit that leaves the blueprint as it
 // was report no effect (CommandOutput::no_effect), so they file no undo step,
-// keep the redo stack and write no journal line. Each edit has an exact undo: a closure pair that restores the spec
-// as it was, after checking that the open spec is still the document the
+// keep the redo stack and write no journal line. Each edit has an exact undo: a closure pair that restores the blueprint
+// as it was, after checking that the open blueprint is still the document the
 // command changed (history.conflict otherwise).
 //
-// Stacked previews. preview.begin makes a preview of the open spec: an id, a
-// scratch copy (the shadow) that starts equal to the open spec, and the stack
-// of edits made on it. An edit of the open spec whose invocation names the
+// Stacked previews. preview.begin makes a preview of the open blueprint: an id, a
+// scratch copy (the shadow) that starts equal to the open blueprint, and the stack
+// of edits made on it. An edit of the open blueprint whose invocation names the
 // preview (CommandInvocation::preview, the header X-Caliper-Preview) applies
 // to the shadow instead, validated as a real edit, and reports no effect, so
 // it never reaches the journal or the history; with dry_run it is only
-// checked against the shadow. spec.get, spec.validate, panel.render and
+// checked against the shadow. blueprint.get, blueprint.validate, panel.render and
 // resolve() read the shadow when they name the preview, and any other command
 // that mutates is refused with preview.not_previewable. A preview is always
-// the open spec with its stack applied: when the open spec changed under it,
-// the stack is applied again to the open spec before the preview is read,
+// the open blueprint with its stack applied: when the open blueprint changed under it,
+// the stack is applied again to the open blueprint before the preview is read,
 // and an edit that no longer applies answers history.conflict, as does a
-// preview begun on a spec that is no longer open. preview.diff gives the
+// preview begun on a blueprint that is no longer open. preview.diff gives the
 // stacked diff; preview.commit, from the ui and builder origins only
-// (preview.not_allowed otherwise), applies the stack to the open spec as the
+// (preview.not_allowed otherwise), applies the stack to the open blueprint as the
 // registry's follow-ups, one undo step whose group is the preview's id;
 // preview.discard drops it without a trace. A preview scoped to a panel or a
 // source takes only edits of that target, of the sources a target panel binds
@@ -50,18 +50,18 @@
 // (preview.expired).
 //
 // Review. With review on for an origin (ReviewSettings: agent and mcp by
-// default, settable per origin), an edit of the open spec from that origin
+// default, settable per origin), an edit of the open blueprint from that origin
 // that would change it does not run at once: the policy asks, and the parked
 // invocation carries its review, {"diff", "warnings"}, the unified diff of
 // the canonical TOML before and after and the validator's warnings
 // (PendingApproval::review). A dry run, an edit that names a preview, one
 // that would fail validation and one that would change nothing run at once.
-// When the person approves, the edit is made again on the open spec as it is
+// When the person approves, the edit is made again on the open blueprint as it is
 // then, and it runs only when the change it makes is the change that was shown
 // (the same lines removed and added, wherever they now are); otherwise, or
-// when another spec was opened meanwhile, it answers history.conflict. Each
+// when another blueprint was opened meanwhile, it answers history.conflict. Each
 // edit is reviewed on its own; a held call answers before the agent sends its
-// next edit, so each diff is against the spec the earlier approvals left. A
+// next edit, so each diff is against the blueprint the earlier approvals left. A
 // stacked review of several edits is a preview. review.status tells a caller
 // which of its commands wait for the person.
 //
@@ -90,7 +90,7 @@
 // (origin mcp) each have a mode, and rules for this session and saved ones,
 // applied after it: Read only refuses what would change something, and an
 // invocation the policy would ask about may run without a card under Accept
-// edits (an edit of the open spec), Allow all or a rule, unless its approval
+// edits (an edit of the open blueprint), Allow all or a rule, unless its approval
 // is bound to content (a data-loss card); a rule never covers a Python run.
 // What a mode or rule allowed is journaled with "allowed_by". Modes and rules
 // change only through the functions below, which the app's own UI calls; no
@@ -98,8 +98,8 @@
 // SessionOptions::permissions_file when it is given.
 //
 // Threads. Commands run where the registry runs them: invoke() on the calling
-// thread, or the queue's drain(). open_spec() and resolve() may be called
-// from any thread; they read the open spec under the session's own lock. No
+// thread, or the queue's drain(). open_blueprint() and resolve() may be called
+// from any thread; they read the open blueprint under the session's own lock. No
 // function here throws.
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/commands/journal.h>
@@ -116,8 +116,8 @@
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/runner_commands.h>
 #include <caliper_builder/session/values.h>
-#include <caliper_builder/spec/spec.h>
-#include <caliper_builder/spec/validate.h>
+#include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/blueprint/validate.h>
 
 #include <nlohmann/json.hpp>
 
@@ -152,12 +152,12 @@ public:
         (void)origin;
         return app_launch(id);
     }
-    // Draws one panel of the open spec off screen. The session has found the
+    // Draws one panel of the open blueprint off screen. The session has found the
     // panel and resolved its data; the host draws `data` and answers
     // {"png_base64", "width", "height"} or panel.render_failed. When `data`
     // carries a resolve error, such as resolve.unavailable for a source the
     // app serves, the host draws the panel in that state.
-    virtual CommandOutput render_panel(const spec::Spec& spec, const PanelData& data, int width, int height) = 0;
+    virtual CommandOutput render_panel(const blueprint::Blueprint& blueprint, const PanelData& data, int width, int height) = 0;
     virtual CommandOutput capture_frame() = 0;
     // camera.get and camera.set of a scene panel, which need the app's view
     // (design/instrument-interface.md, Starting Camera and Saved Views), with
@@ -169,7 +169,7 @@ public:
 // The names of the commands that SessionHost serves.
 const std::vector<std::string>& session_host_commands();
 
-// Which origins' edits of the open spec wait for the person's review. The
+// Which origins' edits of the open blueprint wait for the person's review. The
 // side chat, the widget agent and outside agents are reviewed by default; the
 // person's own UI, the builder and programs over Caliper API are not.
 struct ReviewSettings {
@@ -231,9 +231,9 @@ struct SessionOptions {
 // A rule's reach when the person answers a card: this session, or saved.
 enum class RuleScope { session, saved };
 
-// The open spec as the app reads it.
-struct OpenSpec {
-    spec::Spec spec;
+// The open blueprint as the app reads it.
+struct OpenBlueprint {
+    blueprint::Blueprint blueprint;
     std::optional<std::string> path;  // relative to the workspace; empty when never saved
     bool dirty = true;                // changed since it was opened or saved
     std::string text;                 // its canonical TOML
@@ -241,9 +241,9 @@ struct OpenSpec {
 
 // A stacked preview as the app draws it in place.
 struct PreviewState {
-    Error error;         // spec.no_open_spec, preview.not_found, preview.expired, history.conflict
+    Error error;         // blueprint.no_open_blueprint, preview.not_found, preview.expired, history.conflict
     std::string id;
-    OpenSpec spec;       // the open spec with every edit of the preview applied
+    OpenBlueprint blueprint;       // the open blueprint with every edit of the preview applied
     std::size_t edits = 0;
     std::string panel;   // the panel it is scoped to, or empty
     std::string source;  // the source it is scoped to, or empty
@@ -293,9 +293,9 @@ public:
     void set_model_runner(ModelRunner* runner);
     ModelRunner* model_runner() const;
 
-    // The hosts of the open spec's GPU programs (in the attached script) and
+    // The hosts of the open blueprint's GPU programs (in the attached script) and
     // pieces' draw halves (in the viewer), which program.status reads and which the
-    // session reconciles with the open spec after each change of it
+    // session reconciles with the open blueprint after each change of it
     // (program_host.h, design/gpu-programs.md). The app gives its own and takes
     // them back with null before it destroys them; without them program.status
     // reports host none. Any thread.
@@ -305,18 +305,18 @@ public:
     DrawStatusHost* draw_host() const;
 
     // The ring of events that events.wait reads (events.h). The session feeds
-    // it the spec and approval events from its journal; the app pushes the
+    // it the blueprint and approval events from its journal; the app pushes the
     // picks, selections, control changes and run changes. It lives as long as
     // the session.
     EventRing& events();
     // The current values of controls, state, picks and the cursor, and the
-    // kept steps of the open spec (design/instrument-interface.md). The
-    // session resets them when the open spec changes; the app's spec runtime
+    // kept steps of the open blueprint (design/instrument-interface.md). The
+    // session resets them when the open blueprint changes; the app's blueprint runtime
     // reads them on the frame thread and the live catalog appends steps.
     ValueStore& values();
     StepHistory& history();
 
-    // Turns the review of spec edits on or off for one origin, from the
+    // Turns the review of blueprint edits on or off for one origin, from the
     // app's settings; it holds from the next invocation the policy sees.
     void set_review(CommandOrigin origin, bool on);
     ReviewSettings review() const;
@@ -360,20 +360,20 @@ public:
     // What reading the permissions file ignored, one sentence each.
     std::vector<std::string> permission_problems() const;
 
-    // The open spec, or nothing.
-    std::optional<OpenSpec> open_spec() const;
+    // The open blueprint, or nothing.
+    std::optional<OpenBlueprint> open_blueprint() const;
 
     // The resolver that the edits validate with: what the catalog knows of a
     // catalog id.
-    spec::SourceResolver source_resolver() const;
+    blueprint::SourceResolver source_resolver() const;
 
-    // The data of one panel of the open spec (resolve.h); spec.no_open_spec
-    // when no spec is open. With `preview`, the panel of that preview, which
+    // The data of one panel of the open blueprint (resolve.h); blueprint.no_open_blueprint
+    // when no blueprint is open. With `preview`, the panel of that preview, which
     // the app draws in place (preview.not_found, preview.expired,
     // history.conflict); reading a preview counts as using it.
     PanelData resolve(std::string_view panel_id, std::string_view preview = {}) const;
 
-    // A preview's spec, for the app to draw; reading it counts as using it.
+    // A preview's blueprint, for the app to draw; reading it counts as using it.
     PreviewState preview(std::string_view id) const;
 
     // The data sources of the kinds the app serves (live, feed and metric),
@@ -392,18 +392,18 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Replays the journal of a workspace onto an empty open spec: the spec,
-// source, panel and layout edits and spec.new, spec.open and instrument.open that
+// Replays the journal of a workspace onto an empty open blueprint: the blueprint,
+// source, panel and layout edits and blueprint.new, blueprint.open and instrument.open that
 // are in effect after every undo and redo, in order (dry runs and the
-// commands that do not touch the open spec are passed by). spec.open and
-// instrument.open read the files as they are now. The result is the open spec the
-// session would have, or nothing when no spec was opened.
-struct SpecReplay {
+// commands that do not touch the open blueprint are passed by). blueprint.open and
+// instrument.open read the files as they are now. The result is the open blueprint the
+// session would have, or nothing when no blueprint was opened.
+struct BlueprintReplay {
     Error error;
-    std::optional<spec::Spec> spec;
+    std::optional<blueprint::Blueprint> blueprint;
     std::vector<std::uint64_t> applied;  // the journal seqs applied
     std::vector<std::string> problems;   // lines the reader skipped
 };
-SpecReplay replay_spec_journal(const std::string& workspace);
+BlueprintReplay replay_blueprint_journal(const std::string& workspace);
 
 }  // namespace caliper_builder

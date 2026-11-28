@@ -9,7 +9,7 @@ there, before any tool runs:
   `CaliperToolset`, which hands it back to `TurnRunner.run_tool()` (validated
   against the command's full schema, previewed, approved when it must be, then
   sent to Caliper API), one at a time and in order. What Caliper reviews itself
-  (`review.status`: spec edits with review on, destructive commands) is not
+  (`review.status`: blueprint edits with review on, destructive commands) is not
   asked again through `session/request_permission`: Caliper holds the call
   until the person decides there, so each change gets one card. A reply without tool calls
   ends the run with ACP stop reason `end_turn`.
@@ -143,7 +143,7 @@ def widget_limit_text(max_requests: int, edits: list[str], pending: list[str]) -
             f"({', '.join(edits)}){before}. Accept applies the edits shown, or Refine lets it finish.")
 
 
-REVIEW_SPEC_CHANGES = "spec_changes"
+REVIEW_BLUEPRINT_CHANGES = "blueprint_changes"
 REVIEW_DESTRUCTIVE_ONLY = "destructive_only"
 
 
@@ -155,7 +155,7 @@ class SessionState:
     cwd: str
     settings: Settings
     history: list[ModelMessage] = field(default_factory=list)
-    review: str = REVIEW_SPEC_CHANGES
+    review: str = REVIEW_BLUEPRINT_CHANGES
     turns: int = 0
     strict: bool = True
     # A prepared block of context that is sent with each prompt, ahead of it,
@@ -400,10 +400,10 @@ def _title(command: str, args: Any) -> str:
 
 
 def _diff_path(cwd: str, relative: str) -> str:
-    """An absolute path under the session's folder for a spec diff."""
+    """An absolute path under the session's folder for a blueprint diff."""
     rel = PurePosixPath(relative.replace("\\", "/"))
     parts = [p for p in rel.parts if p not in ("", ".", "..", "/")]
-    return posixpath.join(cwd, *parts) if parts else posixpath.join(cwd, "open.spec.toml")
+    return posixpath.join(cwd, *parts) if parts else posixpath.join(cwd, "open.blueprint.toml")
 
 
 # ---- the history --------------------------------------------------------------------------------
@@ -905,8 +905,8 @@ class TurnRunner:
         # sidecar does not ask again, so one change gets one card.
         app_edits, app_destructive = (await self._app_reviews()) if previewable or command.destructive \
             else (False, False)
-        own_review = previewable and self.session.review == REVIEW_SPEC_CHANGES and not app_edits
-        before = await self._api.spec_text() if previewable else None
+        own_review = previewable and self.session.review == REVIEW_BLUEPRINT_CHANGES and not app_edits
+        before = await self._api.blueprint_text() if previewable else None
 
         preview_diff: str | None = None
         if own_review:
@@ -945,14 +945,14 @@ class TurnRunner:
         return text
 
     async def _app_reviews(self) -> tuple[bool, bool]:
-        """Whether Caliper itself holds this sidecar's spec edits and its destructive
+        """Whether Caliper itself holds this sidecar's blueprint edits and its destructive
         commands for the person, from `review.status`, read once per turn. An app
         without that command, or an answer without the fields, holds neither, and
         the sidecar asks as before."""
         if self._app_review is None:
             out = await self._api.call("review.status", {}, self._group)
             result = out.result if out.ok and isinstance(out.result, dict) else {}
-            self._app_review = (result.get("spec_edits") is True, result.get("destructive") is True)
+            self._app_review = (result.get("blueprint_edits") is True, result.get("destructive") is True)
         return self._app_review
 
     async def _run_widget_tool(self, spec: ToolSpec, args: dict, call_id: str) -> Any:
@@ -974,7 +974,7 @@ class TurnRunner:
             raise ToolFailed("Not run: the request was handed to the side chat.")
         args = {k: v for k, v in args.items() if k != PREVIEW_ARG}
         edit = command.previewable
-        before = await self._api.spec_text(widget.preview) if edit else None
+        before = await self._api.blueprint_text(widget.preview) if edit else None
         sink.update({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "in_progress"})
         out = await self._api.call(command.name, args, self._group, widget.preview)
         if out.ok and edit and isinstance(out.result, dict) and out.result.get("applied") is True \
@@ -1041,7 +1041,7 @@ class TurnRunner:
                        {"optionId": "reject", "name": "Deny", "kind": "reject_once"}]
         else:
             options = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                       {"optionId": "allow-session", "name": "Allow spec changes for this session",
+                       {"optionId": "allow-session", "name": "Allow blueprint changes for this session",
                         "kind": "allow_always"},
                        {"optionId": "reject", "name": "Deny", "kind": "reject_once"}]
         tool_call = {"toolCallId": call_id, "title": _title(command.name, args), "kind": acp_tool_kind(command),
@@ -1070,9 +1070,9 @@ class TurnRunner:
             diff = out.result.get("diff") if isinstance(out.result, dict) else None
             shown = self._diff_content(before, diff) if isinstance(diff, str) else None
             if shown is None and not isinstance(diff, str):
-                # An app whose commands return no diff: compare the spec before and after.
+                # An app whose commands return no diff: compare the blueprint before and after.
                 widget = self.session.widget
-                after = await self._api.spec_text(widget.preview if widget is not None else "")
+                after = await self._api.blueprint_text(widget.preview if widget is not None else "")
                 if after is not None and after[0] != before[0]:
                     shown = {"type": "diff", "path": _diff_path(self.session.cwd, after[1]),
                              "oldText": before[0], "newText": after[0]}

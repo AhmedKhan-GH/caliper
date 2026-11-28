@@ -3108,7 +3108,7 @@ TEST_CASE("live/programs: the script's programs follow the wanted ones by id and
     sync.poll(link);
     CHECK(sync.take_changes().size() == 1);   // the replaced program compiled
 
-    sync.want({});                         // removed from the spec: removed from the script
+    sync.want({});                         // removed from the blueprint: removed from the script
     sync.poll(link);
     REQUIRE(link.sent.size() == 3);
     CHECK(link.sent[2].op == CALIPER_NET_PROGRAM_REMOVE);

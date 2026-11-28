@@ -13,7 +13,7 @@ namespace caliper_web {
 namespace {
 
 namespace cd = caliper_draw;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace dp = draw_parity;
 namespace wire = caliper_net::wire;
 

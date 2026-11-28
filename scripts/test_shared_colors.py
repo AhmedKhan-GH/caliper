@@ -40,7 +40,7 @@ class SharedColorsTest(unittest.TestCase):
 
     def test_cpp_drift_fails_and_write_repairs(self):
         for rel in (
-            "src/builder/spec/colormaps.cpp",
+            "src/builder/blueprint/colormaps.cpp",
             "src/host/gfx/colormap_coeffs.h",
             "src/host/gfx/colormap_tables.h",
             "src/host/ui/sternbild_theme_colors.inc",
@@ -65,7 +65,7 @@ class SharedColorsTest(unittest.TestCase):
             ("web/src/render/colormaps.gen.ts", "'berlin'", "'berlyn'"),
             ("web/src/render/colormaps.gen.ts", "103, 0, 31", "104, 0, 31"),
             ("web/src/page/index.html", "#201f1c", "#201f1d"),
-            ("web/src/spec/index.html", "#201f1c", "#201f1d"),
+            ("web/src/blueprint/index.html", "#201f1c", "#201f1d"),
         )
         for rel, old, new in mutations:
             with self.subTest(target=rel):

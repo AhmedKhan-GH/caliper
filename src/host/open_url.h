@@ -1,10 +1,10 @@
 #pragma once
 // ============================================================================
 // open_url.h: hands a link of Caliper API's browser viewer to the person's
-// default browser, for the spec page's ⌘O Open in browser (src/main.cpp).
+// default browser, for the blueprint page's ⌘O Open in browser (src/main.cpp).
 //
 // Only a link of this machine's loopback API is opened:
-// http://127.0.0.1:<port>/v0/spec?..., of the characters a link of the
+// http://127.0.0.1:<port>/v0/blueprint?..., of the characters a link of the
 // viewer holds, so nothing else can reach the browser through it. The
 // browser is started as the system starts it for a link (`open` on macOS,
 // ShellExecute on Windows, `xdg-open` elsewhere), from an argument vector and
@@ -21,7 +21,7 @@ namespace caliper_host {
 bool viewer_link_openable(const std::string& url);
 
 // True for an id a link of the viewer may name, by the workspace's rule for
-// an instrument id (the spec format's): a lower-case letter, then at most 63
+// an instrument id (the blueprint format's): a lower-case letter, then at most 63
 // lower-case letters, digits, _ or -. So never "." or "..".
 bool viewer_instrument_id(const std::string& id);
 

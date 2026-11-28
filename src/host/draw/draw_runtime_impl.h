@@ -26,7 +26,7 @@ struct DrawRuntime::Impl {
 
     // ---- the installed program
     bool installed = false;
-    caliper_builder::spec::Piece piece;
+    caliper_builder::blueprint::Piece piece;
     Instance instance;
     std::uint32_t pick_id = 0;
 
@@ -73,7 +73,7 @@ struct DrawRuntime::Impl {
         caliper_gfx::Buffer buffer;
         std::uint64_t bytes = 0;                     // count * stride, and at least one element
         std::uint32_t stride = 0;
-        caliper_builder::spec::BufferReset reset = caliper_builder::spec::BufferReset::install;
+        caliper_builder::blueprint::BufferReset reset = caliper_builder::blueprint::BufferReset::install;
     };
     std::vector<DrawBufferSlot> buffers;
 

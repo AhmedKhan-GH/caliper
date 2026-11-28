@@ -7,7 +7,7 @@
 // Each line and column is in the given source. Without the compiler library
 // the source checks stop after check_source(), and `checked` is false.
 #include <caliper_builder/programs/sandbox.h>
-#include <caliper_builder/spec/program.h>
+#include <caliper_builder/blueprint/program.h>
 
 #include <nlohmann/json.hpp>
 
@@ -25,7 +25,7 @@ struct Outcome {
 };
 
 // A program's source against its declaration.
-Outcome check_program_source(const spec::Program& program);
+Outcome check_program_source(const blueprint::Program& program);
 
 // A message of the command table's compiler_message form.
 nlohmann::json message_json(std::string_view severity, const programs::Verdict& verdict);

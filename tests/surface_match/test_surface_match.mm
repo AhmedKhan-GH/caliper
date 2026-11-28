@@ -9,7 +9,7 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 
-#include "../../src/host/spec_runtime/tests/spec_test_data.h"
+#include "../../src/host/blueprint_runtime/tests/blueprint_test_data.h"
 #include "../draw_parity/parity_fixture.h"
 #include "draw/draw_runtime.h"
 #include "gfx/colormap_keys.h"
@@ -17,12 +17,12 @@
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
 #include "scene/camera.h"
-#include "spec_runtime/spec_prepare.h"
+#include "blueprint_runtime/blueprint_prepare.h"
 
 #include <caliper_builder/operators/operators.h>
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/piece_commands.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -53,12 +53,12 @@ namespace {
 namespace cd = caliper_draw;
 namespace ch = caliper_host;
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace dp = draw_parity;
 namespace gfx = caliper_gfx;
 namespace ops = caliper_builder::operators;
 namespace sc = caliper_scene;
-namespace st = spec_test;
+namespace st = blueprint_test;
 
 constexpr std::uint32_t kSize = 256;   // the target, square
 constexpr int kS = int(kSize);
@@ -345,8 +345,8 @@ struct Case {
     bool picks = true;
 };
 
-std::string spec_text(const Case& k) {
-    return "caliper_spec = 2\n[instrument]\nid = \"surface\"\n[[source]]\nid = \"grid\"\ncatalog = \"live:grid\"\n"
+std::string blueprint_text(const Case& k) {
+    return "caliper_blueprint = 3\n[instrument]\nid = \"surface\"\n[[source]]\nid = \"grid\"\ncatalog = \"live:grid\"\n"
            "[[panel]]\nid = \"world\"\nprimitive = \"scene\"\noptions = { " +
            k.panel_options + " }\n[[panel.entity]]\npath = \"terrain\"\ndraw = \"surface\"\nbind = \"grid\"\noptions = { " +
            k.entity_options + " }\n";
@@ -413,9 +413,9 @@ void check_fields(const ch::EntityScene& scene, const std::string& path, cd::Dra
 
 void run_case(Metal& m, const Case& k, Outcome* out) {
     gfx::Backend& g = *m.backend;
-    const cs::Spec spec = st::parse(spec_text(k));
-    REQUIRE(spec.panels.size() == 1);
-    const ch::EntityScene scene = ch::build_entity_scene(spec.panels[0], panel_data(k.grid));
+    const cs::Blueprint blueprint = st::parse(blueprint_text(k));
+    REQUIRE(blueprint.panels.size() == 1);
+    const ch::EntityScene scene = ch::build_entity_scene(blueprint.panels[0], panel_data(k.grid));
     REQUIRE(scene.draws.size() == 1);
     const ch::EntityDraw& d = scene.draws[0];
     const ch::EntityBox& box = scene.box;
@@ -920,10 +920,10 @@ TEST_CASE("surface_match: an empty grid publishes no cells and draws nothing") {
     CHECK(lit == 0);
     CHECK_FALSE(rt.pick(0).has_value());
     // The built-in draw has no entity to draw either: a grid with no rows is over the entity's limits.
-    const cs::Spec spec = st::parse(spec_text(Case{}));
+    const cs::Blueprint blueprint = st::parse(blueprint_text(Case{}));
     Grid empty;
     empty.rows = 0, empty.cols = 5;
-    const ch::EntityScene scene = ch::build_entity_scene(spec.panels[0], panel_data(empty));
+    const ch::EntityScene scene = ch::build_entity_scene(blueprint.panels[0], panel_data(empty));
     REQUIRE(scene.draws.size() == 1);
     CHECK(bool(scene.draws[0].error));
 }

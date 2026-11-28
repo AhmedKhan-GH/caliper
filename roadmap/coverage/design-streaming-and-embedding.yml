@@ -92,22 +92,22 @@ entries:
   ids:
   - EMB-11
   - SPC-21
-- heading: Spec-based instruments
-  item: Spec-based instruments run in the browser unchanged and satisfy the split by construction.
+- heading: Blueprint-based instruments
+  item: Blueprint-based instruments run in the browser unchanged and satisfy the split by construction.
   ids:
   - EMB-06
   - SPC-08
-- heading: Spec-based instruments
-  item: 'Built first slice: a saved spec-based instrument opens in a browser tab at /v0/spec, drawn from panel.data
+- heading: Blueprint-based instruments
+  item: 'Built first slice: a saved blueprint-based instrument opens in a browser tab at /v0/blueprint, drawn from panel.data
     under a viewer token.'
   ids:
   - EMB-06
-- heading: Spec-based instruments
+- heading: Blueprint-based instruments
   item: 'What remains: the page fed by a hub or caliper.serve(), live sources over the stream rather than
     polls.'
   ids:
   - EMB-27
-- heading: Spec-based instruments
+- heading: Blueprint-based instruments
   item: 'What remains: the three tensor transforms in the page for producers that send raw snapshots.'
   ids:
   - EMB-27

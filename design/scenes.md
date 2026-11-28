@@ -44,7 +44,7 @@ Caliper LIB checks it, the wire carries it as a key of the scene's entry in VIEW
 
 The angles are always read against the scene's `up`. In a view that the person has switched to another mode, the starting camera follows the rule of the up-axis switch that Scene Rendering (`docs/instruments/scene-rendering.md`) describes: the eye position and the target stay, and only the picture rolls. The camera-entity form opens the view through that entity's pinhole, with its pose at the cursor. The up-axis switch has no effect there, as for any pinhole; leaving the pinhole goes to the orbit of the fit, and a reset looks through the camera again.
 
-A spec panel sets the same starting camera through its option `view_camera`, in the same two forms.
+A blueprint panel sets the same starting camera through its option `view_camera`, in the same two forms.
 
 A test of the view opens a scene with a `view_camera` and checks that a point logged at the target is drawn at the view's centre and picked there; that a camera the person moved survives a second call with another `view_camera` and a close and reopen; that a reset returns to `view_camera`, and to the fit without one; that a switched view keeps the eye position and the target within 10<sup>-6</sup>; and that the camera-entity form opens through the pinhole and falls back to the fit, with its note, when the entity holds no camera. A capture row draws one fixture from a `view_camera` against a reference, natively and in headless Chromium.
 

@@ -112,9 +112,9 @@ std::string session_cwd() {
 }
 
 json edit_tool_call(const std::string& id) {
-    const std::string path = session_cwd() + "/demo.spec.toml";
+    const std::string path = session_cwd() + "/demo.blueprint.toml";
     return {{"toolCallId", id},
-            {"title", "Edit demo.spec.toml"},
+            {"title", "Edit demo.blueprint.toml"},
             {"kind", "edit"},
             {"status", "pending"},
             {"content",
@@ -123,7 +123,7 @@ json edit_tool_call(const std::string& id) {
                            {"oldText", "title = \"Old\"\n"},
                            {"newText", "title = \"New\"\n"}}})},
             {"locations", json::array({{{"path", path}, {"line", 1}}})},
-            {"rawInput", {{"file", "demo.spec.toml"}}}};
+            {"rawInput", {{"file", "demo.blueprint.toml"}}}};
 }
 
 json permission_options() {
@@ -144,7 +144,7 @@ void run_turn(json id, std::string text) {
         chunk("world.");
         update({{"sessionUpdate", "available_commands_update"},
                 {"availableCommands",
-                 json::array({{{"name", "spec"}, {"description", "Show the open spec"}, {"input", {{"hint", "instrument id"}}}},
+                 json::array({{{"name", "blueprint"}, {"description", "Show the open blueprint"}, {"input", {{"hint", "instrument id"}}}},
                               {{"name", "help"}, {"description", "List the commands"}}})}});
         update({{"sessionUpdate", "current_mode_update"}, {"currentModeId", "plan"}});
         update({{"sessionUpdate", "future_update_kind"}, {"value", 1}});
@@ -156,7 +156,7 @@ void run_turn(json id, std::string text) {
                 {"status", "pending"}, {"_meta", {{"caliper", {{"command", "catalog.list"}}}}}});
         update({{"sessionUpdate", "tool_call_update"}, {"toolCallId", "call_c"}, {"title", "catalog.list"},
                 {"status", "completed"}});
-        update({{"sessionUpdate", "tool_call"}, {"toolCallId", "call_d"}, {"title", "spec_get"}, {"kind", "read"},
+        update({{"sessionUpdate", "tool_call"}, {"toolCallId", "call_d"}, {"title", "blueprint_get"}, {"kind", "read"},
                 {"status", "pending"}, {"_meta", {{"caliper", {{"command", 7}}}}}});
         end_turn(id);
     } else if (word == "edit") {
@@ -181,7 +181,7 @@ void run_turn(json id, std::string text) {
             end_turn(id);
         } else if (kind == "selected") {
             update({{"sessionUpdate", "tool_call_update"}, {"toolCallId", "call_1"}, {"status", "failed"}});
-            chunk("Left the spec unchanged.");
+            chunk("Left the blueprint unchanged.");
             end_turn(id);
         } else {
             update({{"sessionUpdate", "tool_call_update"}, {"toolCallId", "call_1"}, {"status", "failed"}});

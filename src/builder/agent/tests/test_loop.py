@@ -309,7 +309,7 @@ def test_null_optional_arguments_are_left_out_as_the_command_layer_reads_them(ru
     # A local model sent source.add with every optional argument null; the call
     # goes to Caliper without them, as the command layer would read it.
     caliper.handlers["review.status"] = lambda args: {"ok": True, "result": {
-        "origin": "agent", "spec_edits": True, "destructive": True}}
+        "origin": "agent", "blueprint_edits": True, "destructive": True}}
     call = {"id": "layer0", "catalog": "live:entropy.l0", "sql": None, "from": None, "transform": None,
             "dry_run": False}
     steps = [message(tool_use("t_add", "source_add", call), stop="tool_use"), message(text("Added."))]
@@ -606,12 +606,12 @@ def test_destructive_command_asks_and_acts_on_the_answer(run_agent, caliper):
     assert denied["outcome"] == "failed" and "denied" in denied["content"]
 
 
-def test_spec_edits_are_previewed_and_shown_as_diffs_before_they_run(run_agent, caliper):
-    before_text = caliper.spec_text
+def test_blueprint_edits_are_previewed_and_shown_as_diffs_before_they_run(run_agent, caliper):
+    before_text = caliper.blueprint_text
     new_text = before_text + '\n[[source]]\nid = "loss"\nsql = "SELECT 1"\n'
     panel = {"id": "heat", "primitive": "heatmap", "bind": {"values": "entropy"}}
     steps = [message(tool_use("toolu_p", "panel_create", panel),
-                     tool_use("toolu_t", "spec_set_text", {"text": new_text}), stop="tool_use"),
+                     tool_use("toolu_t", "blueprint_set_text", {"text": new_text}), stop="tool_use"),
              message(text("Done."))]
     agent, _ = run_agent(steps)
     sid = agent.start_session("/tmp/ws")
@@ -621,7 +621,7 @@ def test_spec_edits_are_previewed_and_shown_as_diffs_before_they_run(run_agent, 
         asked.append(params)
         # When the person is asked, the change has not been applied yet.
         assert len(caliper.commands(params["toolCall"]["rawInput"] and
-                                    {"toolu_p": "panel.create", "toolu_t": "spec.set_text"}[
+                                    {"toolu_p": "panel.create", "toolu_t": "blueprint.set_text"}[
                                         params["toolCall"]["toolCallId"]])) == 0
         return allow(params)
 
@@ -629,11 +629,11 @@ def test_spec_edits_are_previewed_and_shown_as_diffs_before_they_run(run_agent, 
     assert response["result"]["stopReason"] == "end_turn"
     assert [p["toolCall"]["toolCallId"] for p in asked] == ["toolu_p", "toolu_t"]
     # Each edit was previewed with dry_run and then run once, after the answer.
-    for name in ("panel.create", "spec.set_text"):
+    for name in ("panel.create", "blueprint.set_text"):
         assert len(caliper.commands(name, dry=True)) == 1 and len(caliper.commands(name)) == 1
         assert caliper.commands(name, dry=True)[0]["group"] == caliper.commands(name)[0]["group"]
     panel_diff = asked[0]["toolCall"]["content"][0]
-    assert panel_diff["type"] == "diff" and panel_diff["path"] == "/tmp/ws/instruments/demo/demo.spec.toml"
+    assert panel_diff["type"] == "diff" and panel_diff["path"] == "/tmp/ws/instruments/demo/demo.blueprint.toml"
     assert panel_diff["oldText"] == before_text and 'id = "heat"' in panel_diff["newText"]
     text_diff = asked[1]["toolCall"]["content"][0]
     assert text_diff["oldText"] == panel_diff["newText"] and text_diff["newText"] == new_text
@@ -644,9 +644,9 @@ def test_spec_edits_are_previewed_and_shown_as_diffs_before_they_run(run_agent, 
 
 
 def test_a_preview_without_change_or_refused_asks_nothing(run_agent, caliper):
-    caliper.spec_text += '\n[[panel]]\nid = "demo"\nprimitive = "text"\n'
-    same = caliper.spec_text
-    steps = [message(tool_use("t_same", "spec_set_text", {"text": same}),
+    caliper.blueprint_text += '\n[[panel]]\nid = "demo"\nprimitive = "text"\n'
+    same = caliper.blueprint_text
+    steps = [message(tool_use("t_same", "blueprint_set_text", {"text": same}),
                      tool_use("t_dup", "panel_create", {"id": "demo", "primitive": "text"}),
                      tool_use("t_own", "panel_create", {"id": "heat", "primitive": "heatmap",
                                                         "bind": {"values": "x"}, "dry_run": True}),
@@ -661,7 +661,7 @@ def test_a_preview_without_change_or_refused_asks_nothing(run_agent, caliper):
     # An empty diff runs the edit, which changes nothing; a refused preview is
     # the call's result and the edit never runs; the model's own dry run is
     # sent once, as asked.
-    assert len(caliper.commands("spec.set_text")) == 1
+    assert len(caliper.commands("blueprint.set_text")) == 1
     assert len(caliper.commands("panel.create", dry=None)) == 2
     assert len(caliper.commands("panel.create", dry=True)) == 2
     results = tool_results(read_requests(record)[1]["messages"])
@@ -669,7 +669,7 @@ def test_a_preview_without_change_or_refused_asks_nothing(run_agent, caliper):
     assert results["t_own"]["outcome"] == "success" and '"applied": false' in results["t_own"]["content"]
 
 
-def test_allow_always_stops_asking_for_spec_changes_but_not_for_destructive_ones(run_agent, caliper):
+def test_allow_always_stops_asking_for_blueprint_changes_but_not_for_destructive_ones(run_agent, caliper):
     steps = [message(tool_use("t1", "panel_create", {"id": "a", "primitive": "series", "bind": {"y": "loss.loss"}}), stop="tool_use"),
              message(tool_use("t2", "panel_create", {"id": "b", "primitive": "series", "bind": {"y": "loss.loss"}}),
                      tool_use("t3", "loader_delete", {"id": "old"}), stop="tool_use"),
@@ -693,10 +693,10 @@ def test_allow_always_stops_asking_for_spec_changes_but_not_for_destructive_ones
 
 
 def test_what_caliper_reviews_itself_is_not_asked_twice(run_agent, caliper):
-    # The app holds spec edits and destructive commands for the person, so the
+    # The app holds blueprint edits and destructive commands for the person, so the
     # sidecar sends no permission request and no dry run for them.
     caliper.handlers["review.status"] = lambda args: {"ok": True, "result": {
-        "origin": "agent", "spec_edits": True, "destructive": True}}
+        "origin": "agent", "blueprint_edits": True, "destructive": True}}
     panel = {"id": "heat", "primitive": "heatmap", "bind": {"values": "entropy"}}
     steps = [message(tool_use("t_p", "panel_create", panel),
                      tool_use("t_d", "loader_delete", {"id": "old"}), stop="tool_use"),
@@ -717,10 +717,10 @@ def test_what_caliper_reviews_itself_is_not_asked_twice(run_agent, caliper):
                 and u.get("status") == "completed")
     assert done["content"][0]["type"] == "diff" and 'id = "heat"' in done["content"][0]["newText"]
 
-    # When the app reviews spec edits only, the sidecar still asks before a
+    # When the app reviews blueprint edits only, the sidecar still asks before a
     # destructive command, and the setting is read again in the next turn.
     caliper.handlers["review.status"] = lambda args: {"ok": True, "result": {
-        "origin": "agent", "spec_edits": True, "destructive": False}}
+        "origin": "agent", "blueprint_edits": True, "destructive": False}}
     response, _ = agent.prompt(sid, "Again", on_permission=lambda p: asked.append(p) or allow(p))
     assert response["result"]["stopReason"] == "end_turn"
     assert [p["toolCall"]["toolCallId"] for p in asked] == ["t_e"]
@@ -777,11 +777,11 @@ def test_a_command_layer_that_is_missing_is_a_tool_error(tmp_path):
 
 
 def test_the_tool_set_is_a_filter_over_the_table(run_agent):
-    agent, record = run_agent([message(text("Hi."))], extra_args=["--tools", "catalog,spec.get"])
+    agent, record = run_agent([message(text("Hi."))], extra_args=["--tools", "catalog,blueprint.get"])
     sid = agent.start_session()
     agent.prompt(sid, "Hello")
     [req] = read_requests(record)
-    assert sorted(t["name"] for t in req["tools"]) == ["catalog_describe", "catalog_list", "catalog_sample", "spec_get"]
+    assert sorted(t["name"] for t in req["tools"]) == ["blueprint_get", "catalog_describe", "catalog_list", "catalog_sample"]
 
 
 def test_unknown_methods_and_bad_requests(run_agent):

@@ -4,11 +4,11 @@
 // its own, and the test drives it through Caliper API's command endpoints
 // alone, as a program or an agent does. It imports a Parquet file and a
 // safetensors file, which runs their loaders, builds the three-panel dashboard
-// of dashboard.spec.toml command by command, saves it, opens it, which shows
-// the app's spec page, renders one panel with panel.render and captures the
+// of dashboard.blueprint.toml command by command, saves it, opens it, which shows
+// the app's blueprint page, renders one panel with panel.render and captures the
 // frame. Then caliper-mcp runs against the same app's API file and calls one
 // command tool, and SIGTERM closes the app. A second case runs `caliper
-// shot` on a workspace's spec-based instrument that a command script builds. POSIX
+// shot` on a workspace's blueprint-based instrument that a command script builds. POSIX
 // only; without a Metal device the cases say they are skipped.
 #include <doctest/doctest.h>
 
@@ -280,8 +280,8 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     INFO(feeds.dump());
     CHECK(feeds["entries"].size() > 0);
 
-    // The dashboard of dashboard.spec.toml, command by command.
-    ok(port, token, "spec.new", {{"id", "run42-dashboard"}, {"title", "Run 42"}});
+    // The dashboard of dashboard.blueprint.toml, command by command.
+    ok(port, token, "blueprint.new", {{"id", "run42-dashboard"}, {"title", "Run 42"}});
     ok(port, token, "source.add", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}});
     ok(port, token, "source.add",
        {{"id", "attn"},
@@ -310,7 +310,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     const json saved = ok(port, token, "instrument.save");
     CHECK(saved["manifest"] == "instruments/run42-dashboard/run42-dashboard.caliper.toml");
 
-    // The app lists the saved instrument at once, as a spec-based instrument.
+    // The app lists the saved instrument at once, as a blueprint-based instrument.
     std::string instruments_body;
     INFO("GET /v0/instruments: " << instruments_body);
     auto instrument_status = [&](const std::string& id) {
@@ -324,7 +324,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     };
     CHECK(instrument_status("local.run42-dashboard") == "READY");
 
-    // Opening it shows the app's spec page, and the instrument is ACTIVE while
+    // Opening it shows the app's blueprint page, and the instrument is ACTIVE while
     // the page shows it.
     CHECK(ok(port, token, "instrument.open", {{"id", "run42-dashboard"}})["title"] == "Run 42");
     CHECK(instrument_status("local.run42-dashboard") == "ACTIVE");
@@ -333,7 +333,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(json::parse(launched.body)["status"] == "ACTIVE");
 
-    // One panel, drawn off screen by the spec runtime.
+    // One panel, drawn off screen by the blueprint runtime.
     const Image panel = decode(ok(port, token, "panel.render", {{"id", "attention"}, {"width", 480}, {"height", 320}}));
     CHECK(panel.w == 480);
     CHECK(panel.h == 320);
@@ -346,10 +346,10 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     CHECK(page.colours() > 16);
     CHECK(page.px != landing.px);
 
-    // caliper-mcp against the same app: a command tool reads the open spec.
+    // caliper-mcp against the same app: a command tool reads the open blueprint.
     {
         caliper_builder::mcp::test::McpChild child({"--api-file", data + "/api.json"});
-        const json got = child.call("get", "spec_get", json::object());
+        const json got = child.call("get", "blueprint_get", json::object());
         INFO(got.dump());
         CHECK(got["isError"] == false);
         CHECK(got["structuredContent"]["json"]["instrument"]["id"] == "run42-dashboard");
@@ -365,10 +365,10 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     CHECK(p.text.find("[session] command instrument.open (api)") != std::string::npos);
     CHECK(p.text.find("[session] workspace " + ws + " closed") != std::string::npos);
     CHECK_FALSE(fs::exists(data + "/api.json"));
-    CHECK(fs::is_regular_file(ws + "/instruments/run42-dashboard/run42-dashboard.spec.toml"));
+    CHECK(fs::is_regular_file(ws + "/instruments/run42-dashboard/run42-dashboard.blueprint.toml"));
 }
 
-TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its spec edits are reviewed whatever the "
+TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its blueprint edits are reviewed whatever the "
           "request claims, and the person's token is on the start line only") {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     if (!exe || !*exe) {
@@ -414,7 +414,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its sp
         CHECK_MESSAGE(ss.str().find(person) == std::string::npos, e.path().string());
     }
     // The person's scripting: unreviewed.
-    ok(port, person, "spec.new", {{"id", "dash"}, {"title", "Dash"}});
+    ok(port, person, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}});
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}};
     // The API file's token, with no X-Caliper-Origin and with one that claims
     // api: both run as mcp, are held for review, and the person denies them.
@@ -435,7 +435,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its sp
     CHECK(p.text.find("[session] command panel.create (api)") != std::string::npos);
 }
 
-TEST_CASE("app route: caliper shot draws a workspace's spec-based instrument on the spec page, built by a command script") {
+TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrument on the blueprint page, built by a command script") {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     if (!exe || !*exe) {
         MESSAGE("CALIPER_TEST_CALIPER_EXE is not set: run the ctest entry caliper_app_route");
@@ -449,7 +449,7 @@ TEST_CASE("app route: caliper shot draws a workspace's spec-based instrument on 
     // import a file outside the workspace; shot then opens it.
     const std::vector<json> script = {
         {{"name", "data.import"}, {"args", {{"paths", {t.str("inputs/temps.parquet")}}, {"run", true}}}},
-        {{"name", "spec.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
+        {{"name", "blueprint.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
         {{"name", "source.add"}, {"args", {{"id", "t"}, {"catalog", "table:temps"}}}},
         {{"name", "panel.create"},
          {"args", {{"id", "curve"}, {"primitive", "series"}, {"bind", {{"x", "t.step"}, {"y", {"t.temp"}}}}}}},

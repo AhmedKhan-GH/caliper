@@ -42,12 +42,12 @@ struct Link final : caliper_live::ProgramLink {
     }
 };
 
-cb::spec::Program pixels(const std::string& id) {
-    cb::spec::Program p;
+cb::blueprint::Program pixels(const std::string& id) {
+    cb::blueprint::Program p;
     p.id = id;
     p.wgsl = "@compute @workgroup_size(64) fn run() {} // " + id;
     p.inputs = {{"w", "live:0.weight"}};
-    p.output.kind = cb::spec::OutputKind::pixels;
+    p.output.kind = cb::blueprint::OutputKind::pixels;
     p.output.width = 16;
     p.output.height = 16;
     return p;
@@ -100,14 +100,14 @@ caliper_live::ProgramAnswer answer(std::vector<caliper_net::Json> items) {
 }  // namespace
 
 TEST_CASE("live/programs: program.status carries the script's cadence, and over_budget warns without stopping") {
-    cb::spec::Spec spec;
-    spec.programs = {pixels("heat"), pixels("image")};
-    const auto heat = caliper_live::AppProgramHost::wanted_program(spec, spec.programs[0]);
-    const auto image = caliper_live::AppProgramHost::wanted_program(spec, spec.programs[1]);
+    cb::blueprint::Blueprint blueprint;
+    blueprint.programs = {pixels("heat"), pixels("image")};
+    const auto heat = caliper_live::AppProgramHost::wanted_program(blueprint, blueprint.programs[0]);
+    const auto image = caliper_live::AppProgramHost::wanted_program(blueprint, blueprint.programs[1]);
     caliper_live::AppProgramHost host;
     cb::EventRing ring;
     Link link;
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     REQUIRE(link.sent.size() == 2);
 
@@ -178,22 +178,22 @@ TEST_CASE("live/programs: program.status carries the script's cadence, and over_
 // replaces or declares the program again, and a value outside the declared
 // range of its field in struct Params is refused and not sent.
 TEST_CASE("live/programs: a params change sends only values, and a value outside the declared range is refused") {
-    cb::spec::Spec spec;
-    cb::spec::Program heat = pixels("heat");
+    cb::blueprint::Blueprint blueprint;
+    cb::blueprint::Program heat = pixels("heat");
     heat.wgsl = "struct Params { level: u32, gain: f32 }\n"
                 "@group(0) @binding(9) var<uniform> params: Params;\n"
                 "@compute @workgroup_size(64) fn run() {}\n";
-    cb::spec::Reference level, gain;
-    level.kind = gain.kind = cb::spec::Reference::Kind::state;
+    cb::blueprint::Reference level, gain;
+    level.kind = gain.kind = cb::blueprint::Reference::Kind::state;
     level.target = "level";
     gain.target = "gain";
     heat.params = {{"level", level}, {"gain", gain}};
-    spec.programs = {heat};
-    const auto wanted = caliper_live::AppProgramHost::wanted_program(spec, spec.programs[0]);
+    blueprint.programs = {heat};
+    const auto wanted = caliper_live::AppProgramHost::wanted_program(blueprint, blueprint.programs[0]);
     caliper_live::AppProgramHost host;
     cb::EventRing ring;
     Link link;
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     REQUIRE(link.sent.size() == 1);
     CHECK(link.sent[0].op == CALIPER_NET_PROGRAM_SET);
@@ -207,7 +207,7 @@ TEST_CASE("live/programs: a params change sends only values, and a value outside
     };
 
     double lv = 3, gv = 0.5;
-    const caliper_live::AppProgramHost::Evaluate evaluate = [&](const cb::spec::Reference& r) -> nlohmann::json {
+    const caliper_live::AppProgramHost::Evaluate evaluate = [&](const cb::blueprint::Reference& r) -> nlohmann::json {
         return r.target == "level" ? lv : gv;
     };
     CHECK(host.refresh(evaluate, nullptr));
@@ -262,24 +262,24 @@ TEST_CASE("live/programs: only a resource that the pinned piece publishes, in it
             return out;
         }
     };
-    cb::spec::Spec spec;
-    cb::spec::Piece arcs = caliper_test_pieces::ring_arcs();   // heads: f32 x 8; arcs: 24 bytes x 4096
+    cb::blueprint::Blueprint blueprint;
+    cb::blueprint::Piece arcs = caliper_test_pieces::ring_arcs();   // heads: f32 x 8; arcs: 24 bytes x 4096
     arcs.hash = cb::programs::piece_hash(arcs);
-    spec.pieces = {arcs};
-    cb::spec::Program instance;
+    blueprint.pieces = {arcs};
+    cb::blueprint::Program instance;
     instance.id = "tower";
-    cb::spec::PieceRef pin;
+    cb::blueprint::PieceRef pin;
     pin.name = arcs.name;
     pin.version = arcs.version;
     pin.hash = arcs.hash;
-    pin.from = cb::spec::PieceFrom::inline_piece;
+    pin.from = cb::blueprint::PieceFrom::inline_piece;
     instance.piece = pin;
     instance.bind = {{"attn0", "live:0.attn"}, {"attn1", "live:1.attn"}};
-    spec.programs = {instance};
+    blueprint.programs = {instance};
     caliper_live::AppProgramHost host;
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     cb::StepHistory history;
-    history.configure(spec);
+    history.configure(blueprint);
     auto resource = [](const std::string& program, const std::string& name, uint32_t count, uint32_t stride,
                        int64_t step) {
         caliper_live::ReceivedResource r;
@@ -297,7 +297,7 @@ TEST_CASE("live/programs: only a resource that the pinned piece publishes, in it
                      resource("tower", "spare", 8, 4, 10),       // a name that the piece does not publish
                      resource("tower", "heads", 9, 4, 11),       // more than its count
                      resource("tower", "arcs", 100, 32, 11),     // another stride
-                     resource("other", "heads", 8, 4, 10)};      // a program that the spec does not have
+                     resource("other", "heads", 8, 4, 10)};      // a program that the blueprint does not have
     caliper_live::ReceivedResource texture = resource("tower", "heads", 4, 4, 12);
     texture.width = texture.height = 2;                          // a texture where a buffer is declared
     link.incoming.push_back(texture);
@@ -329,37 +329,37 @@ TEST_CASE("live/programs: a texture's version reaches the history with its forma
             return out;
         }
     };
-    cb::spec::Spec spec;
-    cb::spec::Piece arcs = caliper_test_pieces::ring_arcs();
-    cb::spec::Resource grey;   // r8unorm, at most 8 by 4 and 20 texels
+    cb::blueprint::Blueprint blueprint;
+    cb::blueprint::Piece arcs = caliper_test_pieces::ring_arcs();
+    cb::blueprint::Resource grey;   // r8unorm, at most 8 by 4 and 20 texels
     grey.id = "grey";
-    grey.kind = cb::spec::ResourceKind::texture;
+    grey.kind = cb::blueprint::ResourceKind::texture;
     grey.format = "r8unorm";
     grey.width = 8;
     grey.height = 4;
     grey.texels = 20;
-    cb::spec::Resource ids;    // 9 u16 elements
+    cb::blueprint::Resource ids;    // 9 u16 elements
     ids.id = "ids";
     ids.layout.element = "u16";
     ids.count = 9;
     arcs.resources.push_back(grey);
     arcs.resources.push_back(ids);
     arcs.hash = cb::programs::piece_hash(arcs);
-    spec.pieces = {arcs};
-    cb::spec::Program instance;
+    blueprint.pieces = {arcs};
+    cb::blueprint::Program instance;
     instance.id = "tower";
-    cb::spec::PieceRef pin;
+    cb::blueprint::PieceRef pin;
     pin.name = arcs.name;
     pin.version = arcs.version;
     pin.hash = arcs.hash;
-    pin.from = cb::spec::PieceFrom::inline_piece;
+    pin.from = cb::blueprint::PieceFrom::inline_piece;
     instance.piece = pin;
     instance.bind = {{"attn0", "live:0.attn"}, {"attn1", "live:1.attn"}};
-    spec.programs = {instance};
+    blueprint.programs = {instance};
     caliper_live::AppProgramHost host;
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     cb::StepHistory history;
-    history.configure(spec);
+    history.configure(blueprint);
     auto texture = [](uint32_t w, uint32_t h, uint32_t words, const char* format, int64_t step) {
         caliper_live::ReceivedResource r;
         r.program = "tower";
@@ -411,13 +411,13 @@ TEST_CASE("live/programs: a texture's version reaches the history with its forma
     CHECK(n->count == 3);
 }
 
-// A program of a foreign spec (design/gpu-programs.md, Provenance;
+// A program of a foreign blueprint (design/gpu-programs.md, Provenance;
 // design/programmable-graphics.md, Piece Sources) never goes out to the
 // script, which would compile it and relay its draw half to the viewers,
 // before provenance.reviewed holds its hash: the source's SHA-256 for the
 // one-pass form, the piece's hash for an instance. Until then its state is
 // review, without an error and without an event.
-TEST_CASE("live/programs: a foreign spec's programs and pieces wait for a review of their hash before they go out") {
+TEST_CASE("live/programs: a foreign blueprint's programs and pieces wait for a review of their hash before they go out") {
     struct PieceLink final : caliper_live::ProgramLink {
         Link inner;
         bool ready() override { return true; }
@@ -426,29 +426,29 @@ TEST_CASE("live/programs: a foreign spec's programs and pieces wait for a review
         std::vector<caliper_live::ProgramAnswer> take() override { return inner.take(); }
         bool takes_pieces() override { return true; }
     };
-    cb::spec::Spec spec;
-    cb::spec::Piece field = caliper_test_pieces::attention_field();
+    cb::blueprint::Blueprint blueprint;
+    cb::blueprint::Piece field = caliper_test_pieces::attention_field();
     const std::string field_hash = cb::programs::piece_hash(field);
     field.hash = field_hash;
-    spec.pieces = {field};
-    cb::spec::Program instance;
+    blueprint.pieces = {field};
+    cb::blueprint::Program instance;
     instance.id = "field";
-    cb::spec::PieceRef pin;
+    cb::blueprint::PieceRef pin;
     pin.name = field.name;
     pin.version = field.version;
     pin.hash = field_hash;
-    pin.from = cb::spec::PieceFrom::inline_piece;
+    pin.from = cb::blueprint::PieceFrom::inline_piece;
     instance.piece = pin;
     instance.panel = std::string("pattern");
     instance.bind = {{"attn0", "live:0.attn"}, {"attn1", "live:1.attn"}};
-    spec.programs = {pixels("heat"), instance};
-    spec.provenance.foreign = true;
-    spec.provenance.from = std::string("a shared instrument");
+    blueprint.programs = {pixels("heat"), instance};
+    blueprint.provenance.foreign = true;
+    blueprint.provenance.from = std::string("a shared instrument");
 
     caliper_live::AppProgramHost host;
     cb::EventRing ring;
     PieceLink link;
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     CHECK(link.inner.sent.empty());
     auto st = host.status();
@@ -462,16 +462,16 @@ TEST_CASE("live/programs: a foreign spec's programs and pieces wait for a review
     CHECK(ring.read(0, {{cb::EventKind::program}, {}}, 8).events.empty());
 
     // A review of another hash for the target does not count.
-    spec.provenance.reviewed = {{"program:heat", std::string(64, '0')},
-                                {"program:field", cb::programs::sha256_hex(spec.programs[0].wgsl)}};
-    host.reconcile(spec);
+    blueprint.provenance.reviewed = {{"program:heat", std::string(64, '0')},
+                                {"program:field", cb::programs::sha256_hex(blueprint.programs[0].wgsl)}};
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     CHECK(link.inner.sent.empty());
 
     // The reviewed hashes let both go out: the source's for heat, the piece's for the instance.
-    spec.provenance.reviewed = {{"program:heat", cb::programs::sha256_hex(spec.programs[0].wgsl)},
+    blueprint.provenance.reviewed = {{"program:heat", cb::programs::sha256_hex(blueprint.programs[0].wgsl)},
                                 {"program:field", field_hash.substr(field_hash.find(':') + 1)}};
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     REQUIRE(link.inner.sent.size() == 2);
     CHECK(link.inner.sent[0].id == "heat");
@@ -481,8 +481,8 @@ TEST_CASE("live/programs: a foreign spec's programs and pieces wait for a review
     for (const cb::ProgramStatus& s : host.status()) CHECK(s.state == "waiting");
 
     // A changed source of a reviewed program waits again, and the script removes the old one.
-    spec.programs[0].wgsl += "\n// changed";
-    host.reconcile(spec);
+    blueprint.programs[0].wgsl += "\n// changed";
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     CHECK(host.status()[0].state == "review");
     CHECK(link.inner.sent.back().op == CALIPER_NET_PROGRAM_REMOVE);
@@ -491,8 +491,8 @@ TEST_CASE("live/programs: a foreign spec's programs and pieces wait for a review
 
 // A pin needs its hash (design/programmable-graphics.md, Versions and Pins).
 // The editor writes it only into the pins of program.create and
-// program.patch, thus a pin without one in a spec file is refused with
-// spec.missing_key and never goes out, and the pin with the piece's hash goes
+// program.patch, thus a pin without one in a blueprint file is refused with
+// blueprint.missing_key and never goes out, and the pin with the piece's hash goes
 // out.
 TEST_CASE("live/programs: a pin without a hash is a missing key, not a hash mismatch") {
     struct PieceLink final : caliper_live::ProgramLink {
@@ -503,36 +503,36 @@ TEST_CASE("live/programs: a pin without a hash is a missing key, not a hash mism
         std::vector<caliper_live::ProgramAnswer> take() override { return inner.take(); }
         bool takes_pieces() override { return true; }
     };
-    cb::spec::Spec spec;
-    cb::spec::Piece field = caliper_test_pieces::attention_field();
+    cb::blueprint::Blueprint blueprint;
+    cb::blueprint::Piece field = caliper_test_pieces::attention_field();
     field.hash = cb::programs::piece_hash(field);
-    spec.pieces = {field};
-    cb::spec::Program instance;
+    blueprint.pieces = {field};
+    cb::blueprint::Program instance;
     instance.id = "field";
-    cb::spec::PieceRef pin;
+    cb::blueprint::PieceRef pin;
     pin.name = field.name;
     pin.version = field.version;
-    pin.from = cb::spec::PieceFrom::inline_piece;
+    pin.from = cb::blueprint::PieceFrom::inline_piece;
     instance.piece = pin;
     instance.panel = std::string("pattern");
     instance.bind = {{"attn0", "live:0.attn"}, {"attn1", "live:1.attn"}};
-    spec.programs = {instance};
+    blueprint.programs = {instance};
 
     caliper_live::AppProgramHost host;
     cb::EventRing ring;
     PieceLink link;
-    host.reconcile(spec);
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     CHECK(link.inner.sent.empty());
     auto st = host.status();
     REQUIRE(st.size() == 1);
     CHECK(st[0].state == "refused");
     REQUIRE(st[0].error.has_value());
-    CHECK(st[0].error->code == "spec.missing_key");
+    CHECK(st[0].error->code == "blueprint.missing_key");
     CHECK(st[0].error->message.find("no hash") != std::string::npos);
 
-    spec.programs[0].piece->hash = field.hash;
-    host.reconcile(spec);
+    blueprint.programs[0].piece->hash = field.hash;
+    host.reconcile(blueprint);
     host.pump(link, &ring);
     REQUIRE(link.inner.sent.size() == 1);
     CHECK(link.inner.sent[0].id == "field");

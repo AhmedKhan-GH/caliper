@@ -29,8 +29,8 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
         "io.modelcontextprotocol/clientInfo": {"name": "hosted-runs-check", "version": "1"}}
 # The decisions the person gives at the cards, through the app's test seam. Each line decides the oldest
-# waiting card of its command: two starts and their stops, one fork and the edits of the spec.
-APPROVALS = (["approve spec.new mcp", "approve source.add mcp", "approve source.add mcp",
+# waiting card of its command: two starts and their stops, one fork and the edits of the blueprint.
+APPROVALS = (["approve blueprint.new mcp", "approve source.add mcp", "approve source.add mcp",
               "approve panel.create mcp"]
              + ["approve run.start mcp"] * 2 + ["approve run.fork mcp"] + ["approve run.stop mcp"] * 3)
 

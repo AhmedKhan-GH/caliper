@@ -77,7 +77,7 @@ MACOS_ONLY = {
 OFF_ON_WINDOWS = (
     "src/builder/",
     "src/host/builder/",
-    "src/host/spec_runtime/",
+    "src/host/blueprint_runtime/",
     "src/host/catalog_providers/",
     "src/host/runner/",   # the model runner (design/hosted-runs.md); its Windows process code is untested
     "src/host/api/session_gateway.cpp",
@@ -86,7 +86,7 @@ OFF_ON_WINDOWS = (
     "tests/test_app_live.cpp",
     "tests/test_app_route.cpp",
     "tests/test_app_session.cpp",
-    "tests/test_spec_instrument_session.cpp",
+    "tests/test_blueprint_instrument_session.cpp",
 )
 
 

@@ -50,7 +50,7 @@ typedef enum caliper_producer_resource_kind {
                                             /* version's size in <id>_size                        */
 } caliper_producer_resource_kind;
 
-/* One entry of `resources` (spec/piece.h, Resource). */
+/* One entry of `resources` (blueprint/piece.h, Resource). */
 typedef struct caliper_producer_resource_desc {
     const char* id;
     uint32_t kind;                    /* caliper_producer_resource_kind                       */

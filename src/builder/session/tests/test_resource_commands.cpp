@@ -25,13 +25,13 @@ namespace {
 
 const std::string kPin = "sha256:" + std::string(64, 'a');
 
-// A spec with one instance of a piece, `id`, pinned to `hash`; inline pieces
+// A blueprint with one instance of a piece, `id`, pinned to `hash`; inline pieces
 // are added by the caller.
-spec::Spec instance_spec(const std::string& id, const std::string& hash = kPin) {
-    spec::Spec s;
-    spec::Program p;
+blueprint::Blueprint instance_blueprint(const std::string& id, const std::string& hash = kPin) {
+    blueprint::Blueprint s;
+    blueprint::Program p;
     p.id = id;
-    spec::PieceRef ref;
+    blueprint::PieceRef ref;
     ref.name = "arcs";
     ref.version = 1;
     ref.hash = hash;
@@ -63,7 +63,7 @@ std::vector<std::int64_t> kept_steps_of(const StepHistory& h, const std::string&
     return out;
 }
 
-CommandOutput read(const spec::Spec& s, const StepHistory& h, nlohmann::json args) {
+CommandOutput read(const blueprint::Blueprint& s, const StepHistory& h, nlohmann::json args) {
     const CommandDescriptor* d = find_command_descriptor("program.read");
     REQUIRE(d);
     CommandInvocation inv;
@@ -86,7 +86,7 @@ TEST_CASE("resources: program.read is bound, reads only, and names a missing pro
 
 TEST_CASE("resources: a resource keeps every version until its ring is full, then thins evenly over the run") {
     StepHistory h;
-    h.configure(instance_spec("tower"));
+    h.configure(instance_blueprint("tower"));
     for (std::int64_t step = 0; step <= 70; step += 10) h.append_resource("tower", "arcs", 8, {}, version_at(step));
     CHECK(kept_steps_of(h, "tower/arcs") == std::vector<std::int64_t>{0, 10, 20, 30, 40, 50, 60, 70});
     // The ninth version fills the ring: every second goes, the stride doubles to 20 steps.
@@ -116,7 +116,7 @@ TEST_CASE("resources: a resource keeps every version until its ring is full, the
 
 TEST_CASE("resources: a step below the newest starts an epoch; another pin or a removed program drops the versions") {
     StepHistory h;
-    h.configure(instance_spec("tower"));
+    h.configure(instance_blueprint("tower"));
     h.append_resource("tower", "arcs", 0, {}, version_at(100));
     h.append_resource("tower", "arcs", 0, {}, version_at(200));
     h.append_resource("tower", "heads", 0, {}, version_at(200));
@@ -125,19 +125,19 @@ TEST_CASE("resources: a step below the newest starts an epoch; another pin or a 
     CHECK(kept_steps_of(h, "tower/arcs") == std::vector<std::int64_t>{100, 150});
     CHECK(kept_steps_of(h, "tower/heads").empty());
     CHECK(h.cursor().latest == 150);
-    // A version of a program that is not an instance of the open spec is not kept.
+    // A version of a program that is not an instance of the open blueprint is not kept.
     h.append_resource("other", "arcs", 0, {}, version_at(160));
     CHECK(!h.resource_at("other/arcs", 1000));
     // The same program pinned to another piece starts its rings over; a removed program drops them.
-    h.configure(instance_spec("tower", "sha256:" + std::string(64, 'b')));
+    h.configure(instance_blueprint("tower", "sha256:" + std::string(64, 'b')));
     CHECK(!h.resource_at("tower/arcs", 1000));
     h.append_resource("tower", "arcs", 0, {}, version_at(170));
     CHECK(h.resource_at("tower/arcs", 1000)->step == 170);
-    h.configure(spec::Spec{});
+    h.configure(blueprint::Blueprint{});
     CHECK(h.kept_resources().empty());
     CHECK(h.kept_steps().empty());
     // A new attachment clears the versions.
-    h.configure(instance_spec("tower"));
+    h.configure(instance_blueprint("tower"));
     h.append_resource("tower", "arcs", 0, {}, version_at(5));
     h.clear();
     CHECK(!h.resource_at("tower/arcs", 1000));
@@ -145,7 +145,7 @@ TEST_CASE("resources: a step below the newest starts an epoch; another pin or a 
 
 TEST_CASE("resources: one resource keeps at most a source's share of bytes, and a keep of 1 keeps the newest") {
     StepHistory h;
-    h.configure(instance_spec("tower"));
+    h.configure(instance_blueprint("tower"));
     // Versions of 48 MiB share one buffer: the history counts their bytes, the test allocates one.
     auto big = std::make_shared<std::vector<std::uint8_t>>(std::size_t(48) << 20);
     for (std::int64_t step = 1; step <= 6; ++step) {
@@ -168,9 +168,9 @@ TEST_CASE("resources: one resource keeps at most a source's share of bytes, and 
 TEST_CASE("resources: a producer cannot make the history keep more names or bytes than the budget bounds") {
     // 20 instances; a producer sends versions of 48 MiB under many names, one buffer shared, so
     // that the history counts the bytes and the test allocates them once.
-    spec::Spec s;
+    blueprint::Blueprint s;
     for (int i = 0; i < 20; ++i) {
-        spec::Spec one = instance_spec("p" + std::to_string(i));
+        blueprint::Blueprint one = instance_blueprint("p" + std::to_string(i));
         s.programs.push_back(one.programs[0]);
     }
     StepHistory h;
@@ -212,7 +212,7 @@ TEST_CASE("resources: a producer cannot make the history keep more names or byte
 
 TEST_CASE("resources: a version that replaces another at the same step has a new serial") {
     StepHistory h;
-    h.configure(instance_spec("tower"));
+    h.configure(instance_blueprint("tower"));
     h.append_resource("tower", "arcs", 0, {}, version_at(100));
     const std::uint64_t first = h.resource_at("tower/arcs", 100)->serial;
     CHECK(first != 0);
@@ -225,7 +225,7 @@ TEST_CASE("resources: a version that replaces another at the same step has a new
 
 TEST_CASE("resources: program.read reads each field of the version at the step, inside its bytes") {
     StepHistory h;
-    spec::Spec s = instance_spec("tower");
+    blueprint::Blueprint s = instance_blueprint("tower");
     h.configure(s);
     const std::vector<ResourceField> fields = {{"from_token", "u32", 0}, {"weight", "f32", 4}};
     for (std::int64_t step : {100, 200}) {
@@ -265,16 +265,16 @@ TEST_CASE("resources: program.read reads each field of the version at the step, 
 
 TEST_CASE("resources: program.read refuses a program that is no instance, and a resource an inline piece does not publish") {
     StepHistory h;
-    spec::Spec s = instance_spec("tower");
-    s.programs[0].piece->from = spec::PieceFrom::inline_piece;
-    spec::Piece piece;
+    blueprint::Blueprint s = instance_blueprint("tower");
+    s.programs[0].piece->from = blueprint::PieceFrom::inline_piece;
+    blueprint::Piece piece;
     piece.name = "arcs";
     piece.version = 1;
-    spec::Resource res;
+    blueprint::Resource res;
     res.id = "arcs";
     piece.resources.push_back(res);
     s.pieces.push_back(piece);
-    spec::Program plain;
+    blueprint::Program plain;
     plain.id = "plain";
     s.programs.push_back(plain);
     auto r = read(s, h, {{"id", "nope"}, {"resource", "arcs"}});

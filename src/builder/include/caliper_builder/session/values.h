@@ -3,11 +3,11 @@
 // read (design/instrument-interface.md, sections Binding References,
 // Re-Evaluation and Shared State).
 //
-// One ValueStore per session holds, for the open spec, the value of each
+// One ValueStore per session holds, for the open blueprint, the value of each
 // control bound to `value` or to a state, each state variable, the last pick
 // of each panel and the cursor. A change of an input bumps its version and
 // marks its readers in the DependencyIndex; each marked reader evaluates
-// again at the next frame, at most once. The spec never saves these values.
+// again at the next frame, at most once. The blueprint never saves these values.
 //
 // Threads: a ValueStore is shared by the command thread and the frame
 // thread, and every member function takes its own lock.
@@ -28,7 +28,7 @@
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/session/events.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 namespace caliper_builder {
 
@@ -83,16 +83,16 @@ public:
     ValueStore(const ValueStore&) = delete;
     ValueStore& operator=(const ValueStore&) = delete;
 
-    // Starts over for a newly opened or edited spec: each state variable at
+    // Starts over for a newly opened or edited blueprint: each state variable at
     // its initial value, each control at its start value, no picks. A value
-    // of an input that the new spec still has with the same type stays.
-    void reset(const spec::Spec& spec);
+    // of an input that the new blueprint still has with the same type stays.
+    void reset(const blueprint::Blueprint& blueprint);
 
     // The value that `ref` reads now: the input's value or field, else its
     // default, else null.
-    nlohmann::json value(const spec::Reference& ref) const;
+    nlohmann::json value(const blueprint::Reference& ref) const;
     // A number that grows on each change of the input that `ref` reads.
-    std::uint64_t version(const spec::Reference& ref) const;
+    std::uint64_t version(const blueprint::Reference& ref) const;
 
     // state.set and the writers of a state variable. Refuses the cursor
     // (state.read_only), an unknown id (state.not_found) and a value that
@@ -116,20 +116,20 @@ public:
 
     // Each state variable with its value, its default, its writers and its
     // readers, for state.get.
-    nlohmann::json describe_states(const spec::Spec& spec) const;
+    nlohmann::json describe_states(const blueprint::Blueprint& blueprint) const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 
-// The readers of each input, built after each spec change.
+// The readers of each input, built after each blueprint change.
 class DependencyIndex {
 public:
-    void rebuild(const spec::Spec& spec);
+    void rebuild(const blueprint::Blueprint& blueprint);
     std::vector<ReaderId> readers_of(const InputKey& input) const;
-    // spec.reference_cycle: each cycle through a control's `follow` write.
-    std::vector<spec::Diagnostic> cycles() const;
+    // blueprint.reference_cycle: each cycle through a control's `follow` write.
+    std::vector<blueprint::Diagnostic> cycles() const;
 
 private:
     std::map<InputKey, std::vector<ReaderId>> readers_;

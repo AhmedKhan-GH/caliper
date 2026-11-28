@@ -75,7 +75,7 @@ double component(const std::uint8_t* p, char kind, int i) {
 // the frame, and the copy of the version that the frame showed.
 struct ShownPick {
     std::string program;
-    caliper_builder::spec::PickMap map;
+    caliper_builder::blueprint::PickMap map;
     cbp::ElementLayout layout;
     std::shared_ptr<const DrawRuntime::Impl::Shown> shown;
 };
@@ -100,7 +100,7 @@ std::optional<PickedItem> DrawRuntime::pick(std::uint32_t item) const { return p
 std::optional<PickedItem> DrawRuntime::pick_shown(std::uint32_t item, const ShownItems& shown) {
     if (!shown) return std::nullopt;
     const ShownPick& sp = *static_cast<const ShownPick*>(shown.state.get());
-    const caliper_builder::spec::PickMap& map = sp.map;
+    const caliper_builder::blueprint::PickMap& map = sp.map;
     const Impl::Shown& v = *sp.shown;
     const cbp::ElementLayout& layout = sp.layout;
     const std::uint64_t stride = layout.stride;
@@ -112,7 +112,7 @@ std::optional<PickedItem> DrawRuntime::pick_shown(std::uint32_t item, const Show
     out.item = item;
     out.step = v.step;
     std::size_t integers = 0;
-    for (std::size_t k = 0; k < map.fields.size() && k < caliper_builder::spec::piece_limits::kPickFields; ++k) {
+    for (std::size_t k = 0; k < map.fields.size() && k < caliper_builder::blueprint::piece_limits::kPickFields; ++k) {
         const cbp::FieldLayout* f = field_of(layout, map.fields[k]);
         char kind = 0;
         int n = 0;

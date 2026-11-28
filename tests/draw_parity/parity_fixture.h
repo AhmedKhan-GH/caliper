@@ -36,7 +36,7 @@ struct Fixture {
 // AppProgramHost::wanted_instance and ProgramSync): the pin, the canonical manifest, the bindings,
 // the values, the panel, the segments of the lib modules and common.wgsl, and the sections with the
 // imports resolved. The section derive goes with it, so that a viewer can check the pin's hash.
-inline bool instance_message(const caliper_builder::spec::Piece& piece, const std::string& id, const std::string& panel,
+inline bool instance_message(const caliper_builder::blueprint::Piece& piece, const std::string& id, const std::string& panel,
                              const caliper_net::Json& values, const std::string& pin_hash,
                              caliper_net::wire::Program* out, std::string* why) {
     namespace cp = caliper_builder::programs;
@@ -122,7 +122,7 @@ inline void add_surface_program(Fixture* fx);   // surface_fixture.h
 
 inline Fixture make_fixture(std::uint32_t size = 512) {
     namespace cp = caliper_builder::programs;
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     using caliper_net::Json;
     Fixture fx;
     fx.plan.size = size;

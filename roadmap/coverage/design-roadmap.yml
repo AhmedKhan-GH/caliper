@@ -130,7 +130,7 @@ entries:
   - AGT-03
   - AGT-05
 - heading: 'Phase 3: agent-built panels'
-  item: 'The parts: command layer, loaders, catalog, spec format with seven primitives, spec-based instrument kind,
+  item: 'The parts: command layer, loaders, catalog, blueprint format with seven primitives, blueprint-based instrument kind,
     caliper-mcp, side chat, widget agent.'
   ids:
   - SPC-05
@@ -142,7 +142,7 @@ entries:
   - AGT-03
   - AGT-05
 - heading: 'Phase 3: agent-built panels'
-  item: 'Status paragraph says the libraries are not yet wired into the app: command endpoints, spec runtime
+  item: 'Status paragraph says the libraries are not yet wired into the app: command endpoints, blueprint runtime
     and instrument kind, drag and drop, builder pane, side chat and widget inline surface.'
   ids:
   - SPC-07
@@ -150,12 +150,12 @@ entries:
   - AGT-01
 - heading: 'Phase 3: agent-built panels'
   ref: sprint4
-  item: The sprint4 branch's shorter Phase 3 text (about six spec primitives, series, heatmap, points,
-    mesh, table, histogram) comes from the older base and lists mesh as a spec primitive.
+  item: The sprint4 branch's shorter Phase 3 text (about six blueprint primitives, series, heatmap, points,
+    mesh, table, histogram) comes from the older base and lists mesh as a blueprint primitive.
   ids:
   - SPC-11
 - heading: 'Phase 4: the registry'
-  item: Registry at caliperapp.ai of spec-based instruments and signed first-party instruments, a Browse tab, versioned
+  item: Registry at caliperapp.ai of blueprint-based instruments and signed first-party instruments, a Browse tab, versioned
     install by id, publishing by pull request.
   ids:
   - COR-18

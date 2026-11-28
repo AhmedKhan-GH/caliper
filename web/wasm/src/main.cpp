@@ -12,13 +12,13 @@
 // scene}; compat "true" asks for a WebGPU device in compatibility mode.
 //
 // With feed "page" there is no stream: the instance draws one scene of its own
-// over the whole canvas, as the app's spec runtime draws a scene panel that
+// over the whole canvas, as the app's blueprint runtime draws a scene panel that
 // holds programs alone (a scene view of its own with box fit, through
 // draw_scene_view_in_rect, with the panel's `labels` and `scale_bar` from
 // `scene`, a JSON object), and the page hands it the instances of pieces
 // named for the panel `view` and their resources through
 // caliper_views_feed_program() and caliper_views_feed_resource(). The
-// browser's spec page does this with what panel.data gives a viewer, which
+// browser's blueprint page does this with what panel.data gives a viewer, which
 // never opens the stream. Picks and selections go to Module.onEvent.
 //
 // What a person does in a view (a selection, a pick, a hover) comes out of
@@ -773,11 +773,11 @@ void pump_programs() {
     }
 }
 
-// The panel's starting camera from its options `view_camera` and `views`, as the app's spec runtime
-// reads them (spec_entities.cpp, spec_starting_camera): an object is an orbit with the keys it
+// The panel's starting camera from its options `view_camera` and `views`, as the app's blueprint runtime
+// reads them (blueprint_entities.cpp, blueprint_starting_camera): an object is an orbit with the keys it
 // gives, a string names a saved view or else a camera entity, and anything else is the fit. A
 // camera that the checks of scenes.md refuse (not finite, a distance not above 0, an elevation
-// outside -89 to 89 degrees) is the fit too, as the spec check refuses it in the app.
+// outside -89 to 89 degrees) is the fit too, as the blueprint check refuses it in the app.
 caliper_scene::StartingCamera page_starting_camera(const caliper_net::Json& scene) {
     using caliper_scene::StartingCamera;
     StartingCamera s;
@@ -829,14 +829,14 @@ caliper_scene::StartingCamera page_starting_camera(const caliper_net::Json& scen
     return s;
 }
 
-// feed "page": the panel's scene over the whole canvas, drawn as the app's spec runtime draws
+// feed "page": the panel's scene over the whole canvas, drawn as the app's blueprint runtime draws
 // a scene panel's content, with the page's programs. A pick or a selection goes to the page.
 void draw_page_scene(float w, float h, float scale) {
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    // The scene clears to the window's colour: the ground of a spec panel, as in the app.
+    // The scene clears to the window's colour: the ground of a blueprint panel, as in the app.
     ImGui::PushStyleColor(ImGuiCol_WindowBg, sternbild::col::ground);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
@@ -1002,14 +1002,14 @@ void start() {
     g.programs = std::make_unique<caliper_web::WebPrograms>(g.device);
 
     if (g.cfg.page_feed) {
-        // The scene of a panel that holds programs alone, as the app's spec runtime makes it
-        // (spec_runtime.cpp, entity_view): a scene view of its own on a backend of the graphics
+        // The scene of a panel that holds programs alone, as the app's blueprint runtime makes it
+        // (blueprint_runtime.cpp, entity_view): a scene view of its own on a backend of the graphics
         // layer, fitted to its box, with the panel's labels and scale bar.
         caliper_net::Json scene;
         std::string err;
         if (!g.cfg.scene.empty() && !caliper_net::Json::parse(g.cfg.scene.data(), g.cfg.scene.size(), &scene, &err))
             return fail("caliperConfig.scene is not JSON: " + err);
-        std::string up = "+z";   // the panel's option up, +z as the app's spec runtime takes it
+        std::string up = "+z";   // the panel's option up, +z as the app's blueprint runtime takes it
         if (scene.is_object()) {
             if (const caliper_net::Json* l = scene.find("labels"); l && l->is_bool()) g.page_options.labels = l->as_bool();
             if (const caliper_net::Json* b = scene.find("scale_bar"); b && b->is_bool()) g.page_options.scale_bar = b->as_bool();
@@ -1025,7 +1025,7 @@ void start() {
         if (!view->init(&why)) return fail("the scene view did not start: " + why);
         view->set_box_fit(true);
         // A 3-D scene with the panel's up axis and the panel's starting camera, as apply_entity_scene
-        // describes it and SpecRuntime::entity_view starts it.
+        // describes it and BlueprintRuntime::entity_view starts it.
         caliper_net::wire::SceneView info;
         info.space = CALIPER_NET_SPACE_3D;
         info.up = up;
@@ -1352,7 +1352,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_resource(const char* program, const 
 // feed "page": the linked selection of the page's picks, as JSON
 // [{program, item, index, newest}], each pick of a program of this module as
 // the app's draw host gives it to every program (at most kMaxSelected).
-// feed "page": the panel's options view_camera and views changed in the spec, as JSON text
+// feed "page": the panel's options view_camera and views changed in the blueprint, as JSON text
 // {view_camera, views}. A new starting camera moves a camera the person has not moved, as in
 // the app; the same one changes nothing. Returns 1 when it was read.
 EMSCRIPTEN_KEEPALIVE int caliper_views_set_starting(const char* json) {

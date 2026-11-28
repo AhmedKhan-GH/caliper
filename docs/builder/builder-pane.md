@@ -1,22 +1,22 @@
 # Builder Pane
 
-The builder pane is where you build a spec by hand on the app's spec page. You pick a source and a primitive, and you get a panel. Then you arrange the panels, edit their properties and see the spec text follow. Every change is a command of the builder session from the `builder` origin, so it is journaled. Each gesture is one undo step.
+The builder pane is where you build a blueprint by hand on the app's blueprint page. You pick a source and a primitive, and you get a panel. Then you arrange the panels, edit their properties and see the blueprint text follow. Every change is a command of the builder session from the `builder` origin, so it is journaled. Each gesture is one undo step.
 
-The pane is not on the live page, and the browser viewer shows a spec without it.
+The pane is not on the live page, and the browser viewer shows a blueprint without it.
 
 ## Pane Access
 
 There are three ways to the pane:
 
-- **A new instrument.** On the landing screen, F3 New dashboard makes a new spec and opens it in build mode. Type `new <title>` in the command line and press Enter to set the title. F3 also takes the command line's text as the title. A spec without a title is called Untitled. The instrument id comes from the title: its letters and digits in lower case, with one `-` for every other run of characters. For example, "Run 42" gives `run-42`.
-- **Files dropped on the window.** A drop imports the files into the workspace. On the spec page, the pane opens in build mode with the new sources selected. On the landing screen, the open spec opens in build mode, or a new Untitled dashboard opens when no spec is open. On the live page, a new Untitled dashboard opens, and Sources lists the files beside the live sources. If the open spec has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a spec must be open.
-- **An open spec.** ⌘B Build in the page bar (Ctrl+B Build elsewhere) turns build mode on and off. An instrument written as a spec found outside the workspace is drawn from its file and has no Build.
+- **A new instrument.** On the landing screen, F3 New dashboard makes a new blueprint and opens it in build mode. Type `new <title>` in the command line and press Enter to set the title. F3 also takes the command line's text as the title. A blueprint without a title is called Untitled. The instrument id comes from the title: its letters and digits in lower case, with one `-` for every other run of characters. For example, "Run 42" gives `run-42`.
+- **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled dashboard opens when no blueprint is open. On the live page, a new Untitled dashboard opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
+- **An open blueprint.** ⌘B Build in the page bar (Ctrl+B Build elsewhere) turns build mode on and off. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
 
-⌘S Save saves an instrument written as a spec in `instruments/<id>/`. The instrument then appears under Projects on the landing screen. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
+⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then appears under Projects on the landing screen. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
 
-The open spec stays open, with its unsaved changes, when you go Home. If the spec has unsaved changes, the app asks "Save changes to <name>?" before F3 New dashboard, before you open another dashboard from the landing screen, and before you close the window or quit with ⌘Q. The name is the spec's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
+The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before F3 New dashboard, before you open another dashboard from the landing screen, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
 
-While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open spec. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the spec has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open spec's own dashboard on the landing screen do not ask. An agent that replaces the open spec is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous spec back with its unsaved changes.
+While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
 
 ## Layout Regions
 
@@ -27,17 +27,17 @@ Build mode keeps the page bar, the status bar, the jobs tray and the approval ca
 | Sources | Left column, upper part | Above Primitives |
 | Primitives | Left column, lower part | Its seven rows |
 | Canvas | Centre | The rest, always the largest region |
-| Spec text | Under the canvas, while ⌘T Text is on | 30 % of the centre's height, at least 9 lines |
+| Blueprint text | Under the canvas, while ⌘T Text is on | 30 % of the centre's height, at least 9 lines |
 | Properties | Right column, upper part | The whole column, or 45 % of it above the side chat |
 | Side chat | Right column, lower part, while ⌘L Chat is on | 55 % of the column |
 
 The left column is 17 % of the width (18 % with the chat open). The right column is 21 % (28 % with the chat open). On a small window, the text strip goes first, then the right column, then the left. The canvas keeps its minimum.
 
-The page bar holds, after Home and the spec's title, ⌘B Build and Lock Layout. In build mode it also holds ⌘T Text, ⌘Z Undo, ⇧⌘Z Redo and ⌘S Save. ⌘O Open in browser, ⌘L Chat and ⌘K Command are at its right end. When the bar is too narrow, only Build stays, and the other buttons keep their keys. The code of the last refused or failed change follows the buttons, with its reason in a tooltip.
+The page bar holds, after Home and the blueprint's title, ⌘B Build and Lock Layout. In build mode it also holds ⌘T Text, ⌘Z Undo, ⇧⌘Z Redo and ⌘S Save. ⌘O Open in browser, ⌘L Chat and ⌘K Command are at its right end. When the bar is too narrow, only Build stays, and the other buttons keep their keys. The code of the last refused or failed change follows the buttons, with its reason in a tooltip.
 
 ## Sources
 
-Sources lists the open spec's own sources under Spec. Then it lists the workspace's catalog, grouped as Tables, Tensors, Live, Feeds and Metrics. Each row has the source's name and, in mono, its shape, such as `4,000 × 3` for a table or `f32 4×8×48×48` for a tensor. A spec source's shape is the one after its transforms. The triangle at the left of a table shows its columns and their types. The filter line narrows the list by name, id or column.
+Sources lists the open blueprint's own sources under Blueprint. Then it lists the workspace's catalog, grouped as Tables, Tensors, Live, Feeds and Metrics. Each row has the source's name and, in mono, its shape, such as `4,000 × 3` for a table or `f32 4×8×48×48` for a tensor. A blueprint source's shape is the one after its transforms. The triangle at the left of a table shows its columns and their types. The filter line narrows the list by name, id or column.
 
 Metrics are grouped by run, newest first. Each run is one line with its name, its number of metrics and its id. A click opens the run to its metrics, each named by its tag. Sources lists the newest five runs, and Show all lists every run. The filter searches every run by name, experiment or metric tag, and opens the runs it finds.
 
@@ -60,7 +60,7 @@ The primitives are Series, Heatmap, Points, Histogram, Table, Image and Text. A 
 
 ## Canvas
 
-The canvas draws the spec as the page does outside build mode. While the spec has no panel, the canvas shows "No panels" and "Drop a data file, or pick a source in Sources".
+The canvas draws the blueprint as the page does outside build mode. While the blueprint has no panel, the canvas shows "No panels" and "Drop a data file, or pick a source in Sources".
 
 | Gesture | What it does |
 |---|---|
@@ -79,27 +79,27 @@ During a drag, the rectangle where the item would land has a bronze outline. A d
 
 With a panel focused, Properties shows:
 
-- **Panel:** its id, its primitive, its title and its Closable flag. A new id renames the panel everywhere in the spec. A new primitive keeps the bindings and options that it takes.
-- **Bindings:** one row for each slot of the primitive, with required slots marked by an asterisk. A series has one row per line and one more to add a line. A click opens the choice of the spec's sources and their columns. The ones that do not fit are faint, with the reason in their tooltip. × removes a binding, except from a required slot.
+- **Panel:** its id, its primitive, its title and its Closable flag. A new id renames the panel everywhere in the blueprint. A new primitive keeps the bindings and options that it takes.
+- **Bindings:** one row for each slot of the primitive, with required slots marked by an asterisk. A series has one row per line and one more to add a line. A click opens the choice of the blueprint's sources and their columns. The ones that do not fit are faint, with the reason in their tooltip. × removes a binding, except from a required slot.
 - **Options:** exactly the options of the primitive. These are labels, ranges, the log flags, the colormap as four swatches, bins, a table's columns as one flag each, and a text panel's text. A range is empty until set, and the data's extent shows dimmed as a placeholder.
 
-With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalise add a transform, and × removes one. A catalog source that the spec does not read yet is added by its first transform or by the first panel made from it. For a source of the open spec, ⌘K beside what it reads and beside its transforms opens the widget agent's prompt for that property ([Widget agent](../agents/widget-agent.md)).
+With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalise add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the widget agent's prompt for that property ([Widget agent](../agents/widget-agent.md)).
 
 A slice's or a reduce's axis is a choice of every axis of the step's input, each with its index range, such as `axis 1 · 0–3` for an axis of 4. Where the source carries names, the axis also has its name, as in `axis 0 layer · 0–3`. A tensor from a safetensors file has no names. While the shape is not known, as for a live view before its first snapshot, the axis is a number. A slice takes one axis. A reduce takes a list of axes, and a click on an axis adds it or takes it out. The last axis stays, because a reduce over no axis is not a reduce.
 
-An index outside a slice's axis range is set to the nearer end, such as `3` for a `7` typed on an axis of 4. The field then says `7 is outside 0–3` until the next change of the transforms. A negative index counts from the end, as the spec format says.
+An index outside a slice's axis range is set to the nearer end, such as `3` for a `7` typed on an axis of 4. The field then says `7 is outside 0–3` until the next change of the transforms. A negative index counts from the end, as the blueprint format says.
 
-With nothing focused, Properties shows the spec's id, title, description, Lock layout flag, numbers of panels and sources, and file. Text and numbers apply as you type. Ids apply on Enter or when you leave the field.
+With nothing focused, Properties shows the blueprint's id, title, description, Lock layout flag, numbers of panels and sources, and file. Text and numbers apply as you type. Ids apply on Enter or when you leave the field.
 
-## Spec Text
+## Blueprint Text
 
-⌘T Text opens a strip under the canvas with the open spec's text, in the canonical TOML that the app saves. ⌘E Edit turns the strip into an editor, and Esc Done turns it back. An edit applies as soon as the text is a valid spec, and the panels follow. While the text is not valid, each error's line is marked with its code and the message is in the line's tooltip. The panels keep the last valid spec, and other changes wait until you fix the text or leave the editor. A change made on the canvas or in Properties shows in the text at once, and the strip scrolls to the changed line.
+⌘T Text opens a strip under the canvas with the open blueprint's text, in the canonical TOML that the app saves. ⌘E Edit turns the strip into an editor, and Esc Done turns it back. An edit applies as soon as the text is a valid blueprint, and the panels follow. While the text is not valid, each error's line is marked with its code and the message is in the line's tooltip. The panels keep the last valid blueprint, and other changes wait until you fix the text or leave the editor. A change made on the canvas or in Properties shows in the text at once, and the strip scrolls to the changed line.
 
 ## Browser Preview
 
-⌘O Open in browser opens the saved dashboard that the page shows in your default browser. The browser uses the viewer of [Caliper API](../agents/http-api.md#get-v0spec), which draws the dashboard as the app does: its layout, its programs, the names and colors of its series and its controls. The controls are disabled, because the browser only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
+⌘O Open in browser opens the saved dashboard that the page shows in your default browser. The browser uses the viewer of [Caliper API](../agents/http-api.md#get-v0blueprint), which draws the dashboard as the app does: its layout, its programs, the names and colors of its series and its controls. The controls are disabled, because the browser only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
 
-The browser shows the instrument as it was last saved, so save first to show a change. While the spec has unsaved changes, the button's tooltip says "the browser shows the saved dashboard". The button is disabled, with the reason in its tooltip, for a spec that was never saved and for an instrument written as a spec found outside the workspace.
+The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved dashboard". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 
 If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The API stays on until the app quits, because the page in the browser keeps reading the dashboard's data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
 
@@ -108,7 +108,7 @@ If you started the app without `--api`, the button starts Caliper API as the sid
 | Key | Action |
 |---|---|
 | ⌘B | Build mode on or off |
-| ⌘T | The spec text |
+| ⌘T | The blueprint text |
 | ⌘E, Esc | Edit the text, and back |
 | ⌘Z, ⇧⌘Z | Undo and redo, unless a text field has the keyboard; on the dashboard page too |
 | ⌘S | Save |
@@ -125,6 +125,6 @@ Off macOS, each ⌘ is Ctrl.
 
 The pane changes the workspace only through commands of the builder session, from the `builder` origin. The import of files you drop is from the `ui` origin. A panel removed on the dashboard page is from the `ui` origin too. The commands of one gesture share a group, so a gesture is one undo step and one group of journal lines.
 
-Undo and Redo use the workspace's one history, so they take back whatever came last. This can be a change made by hand, an agent's change approved on the approval cards, or an accepted ⌘K proposal. The pane refuses a change that the spec would refuse before it sends anything, and it gives the validator's reason.
+Undo and Redo use the workspace's one history, so they take back whatever came last. This can be a change made by hand, an agent's change approved on the approval cards, or an accepted ⌘K proposal. The pane refuses a change that the blueprint would refuse before it sends anything, and it gives the validator's reason.
 
-Renaming a panel or a source, and editing the spec's id, title or description, send `spec.set_text` of the whole spec. A panel placed on another's left or at an edge of the whole layout is placed with `layout.set`.
+Renaming a panel or a source, and editing the blueprint's id, title or description, send `blueprint.set_text` of the whole blueprint. A panel placed on another's left or at an edge of the whole layout is placed with `layout.set`.

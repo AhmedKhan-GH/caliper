@@ -11,7 +11,7 @@
 #include "../gfx/example_pieces.h"
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -24,9 +24,9 @@ namespace draw_parity {
 namespace image_pieces {
 
 // The library piece `name`@1 with its files and hash, or a piece without a name.
-inline caliper_builder::spec::Piece library_piece(const std::string& name) {
+inline caliper_builder::blueprint::Piece library_piece(const std::string& name) {
     namespace cp = caliper_builder::programs;
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     std::string manifest;
     std::map<std::string, std::string> files;
     const std::string prefix = "pieces/" + name + "/1/";
@@ -48,7 +48,7 @@ inline caliper_builder::spec::Piece library_piece(const std::string& name) {
 // PROGRAM set of an instance as the app's program host sends it, with the pin of the piece's own
 // files: the canonical manifest, the bindings, the values, the panel, the segments of the lib
 // modules and common.wgsl, and the sections with the imports resolved.
-inline bool program_message(const caliper_builder::spec::Piece& piece, const std::string& id,
+inline bool program_message(const caliper_builder::blueprint::Piece& piece, const std::string& id,
                             const caliper_net::Json& values, const caliper_net::Json& bind,
                             caliper_net::wire::Program* out, std::string* why) {
     namespace cp = caliper_builder::programs;
@@ -150,7 +150,7 @@ inline caliper_draw::FrameInputs flat_inputs(float width, std::uint32_t size) {
 
 // Adds the three programs as frames, with their versions, and their plans.
 inline void add_image_pieces(std::vector<std::uint8_t>* frames, Plan* plan, std::string* error) {
-    namespace cs = caliper_builder::spec;
+    namespace cs = caliper_builder::blueprint;
     namespace ex = caliper_test_pieces;
     namespace ip = image_pieces;
     using caliper_net::Json;

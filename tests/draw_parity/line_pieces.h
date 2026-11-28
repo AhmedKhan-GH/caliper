@@ -29,7 +29,7 @@ inline constexpr std::string_view kPathHash = "sha256:f21d1a641fdd4d3907fb52b1bd
 // The library piece `name`@1 from its canonical manifest, its hash and the build's files, decoded
 // as a viewer decodes PROGRAM, which checks the hash.
 inline bool line_piece(const std::string& name, std::string_view manifest, std::string_view hash,
-                       caliper_builder::spec::Piece* piece, std::string* why) {
+                       caliper_builder::blueprint::Piece* piece, std::string* why) {
     namespace cp = caliper_builder::programs;
     std::map<std::string, std::string> files;
     const std::string prefix = "pieces/" + name + "/1/";

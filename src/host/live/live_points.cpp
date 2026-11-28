@@ -66,7 +66,7 @@ std::string chunk_path(const char* base, uint64_t k) {
 namespace {
 
 namespace cd = caliper_draw;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 
 // points@1's element Point: position vec4<f32> (x, y, z, radius), bits u32, index u32, two pad words.
 constexpr uint64_t kPointBytes = 32;

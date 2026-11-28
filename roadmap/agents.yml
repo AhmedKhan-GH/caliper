@@ -27,7 +27,7 @@ features:
     title: Side Chat
     status: shipped
     scope: supporting
-    summary: The side chat is a pane where the person's own agent works over the Agent Client Protocol, with caliper-mcp handed to it, so it can read and edit the open spec with each change reviewed.
+    summary: The side chat is a pane where the person's own agent works over the Agent Client Protocol, with caliper-mcp handed to it, so it can read and edit the open blueprint with each change reviewed.
     depends_on: [AGT-02]
     docs: docs/agents/side-chat.md
     design: design/acp-integration.md
@@ -112,7 +112,7 @@ features:
     title: Held Launches
     status: planned
     scope: core
-    summary: A launch of a workspace spec-based instrument by an origin under review waits on its own approval card, like any other held command.
+    summary: A launch of a workspace blueprint-based instrument by an origin under review waits on its own approval card, like any other held command.
     depends_on: [AGT-06]
     sprint: "3.2"
     issue: null
@@ -121,7 +121,7 @@ features:
     title: MCP Resources
     status: shipped
     scope: core
-    summary: "caliper-mcp serves read-only resources: the documentation pages, the SDK headers, the spec format's JSON Schema and the command table."
+    summary: "caliper-mcp serves read-only resources: the documentation pages, the SDK headers, the blueprint format's JSON Schema and the command table."
     depends_on: [AGT-02]
     docs: docs/agents/mcp-server.md#resources
     issue: null
@@ -207,15 +207,15 @@ features:
     title: Review Setting per Origin
     status: planned
     scope: core
-    summary: The side chat's settings let the person choose, for each origin, whether edits of the open spec wait for review, with the side chat's own cards for an agent's permission requests.
+    summary: The side chat's settings let the person choose, for each origin, whether edits of the open blueprint wait for review, with the side chat's own cards for an agent's permission requests.
     depends_on: [AGT-17]
     issue: null
 
   - id: AGT-24
-    title: Checks of an Agent's Own Spec Edits
+    title: Checks of an Agent's Own Blueprint Edits
     status: planned
     scope: supporting
-    summary: The side chat runs the spec validator on an agent's own edit of a spec file before the person answers its permission request.
+    summary: The side chat runs the blueprint validator on an agent's own edit of a blueprint file before the person answers its permission request.
     depends_on: [AGT-03, SPC-02]
     issue: null
 

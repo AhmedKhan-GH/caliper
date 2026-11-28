@@ -68,7 +68,7 @@ tensor = "layers.0.attn.weights"
 | `output.table` | string | none | The Python loader only. The name of one table the script wrote, or `"*"` for all of them. |
 | `output.transform` | array of tables | empty | Tensor readers, and a Python loader's tensor outputs. The tensor transforms of [Tensor outputs and transforms](#tensor-outputs-and-transforms), applied in order. |
 
-A recipe is at most 1 MiB of text, and an output's `sql` at most 64 KiB. The canonical writer emits the keys in the order of the table above and does not keep comments, as the spec writer does not; a `description` is the place for prose. Unknown keys are errors everywhere, and the loader format reserves no `x` table for extensions, unlike the spec: a recipe is small and a typo in it should never pass silently.
+A recipe is at most 1 MiB of text, and an output's `sql` at most 64 KiB. The canonical writer emits the keys in the order of the table above and does not keep comments, as the blueprint writer does not; a `description` is the place for prose. Unknown keys are errors everywhere, and the loader format reserves no `x` table for extensions, unlike the blueprint: a recipe is small and a typo in it should never pass silently.
 
 ## Readers
 
@@ -154,7 +154,7 @@ On this branch the `hdf5` reader is a refusal, `loader.hdf5_not_available`, whos
 
 ## Tables, views and SQL
 
-Each table output becomes a view or a table in the main schema of `workspace.duckdb`, named after the output, so a spec's SQL refers to it by that name.
+Each table output becomes a view or a table in the main schema of `workspace.duckdb`, named after the output, so a blueprint's SQL refers to it by that name.
 
 ```sql
 CREATE VIEW "run42_metrics" AS
@@ -180,7 +180,7 @@ A tensor output selects tensors by `tensor`:
 - `tensor = "<name in the file>"` selects one tensor, and the source is `tensor:<name>`. A file without that tensor fails the run with `loader.tensor_not_found`. A single-tensor file (`npy`, `image`, `wav`) takes no `tensor` key, and its source is `tensor:<name>`.
 - `tensor = "*"` selects every tensor in the file, and each source is `tensor:<prefix><tensor name>`, with the tensor name lowered and every character outside `[a-z0-9_-]` replaced by `_`. A name longer than 64 characters keeps its first 55 and ends with `-` and 8 hexadecimal digits of a hash of the full name. Two sources that end with the same name fail the run with `loader.name_collision`.
 
-`output.transform` lists the tensor transforms of the contracts, the same vocabulary that a spec uses:
+`output.transform` lists the tensor transforms of the contracts, the same vocabulary that a blueprint uses:
 
 | `op` | Fields | Meaning |
 |---|---|---|

@@ -1,22 +1,22 @@
 # Instruments
 
-This page defines the interfaces of the first vertical slice of the agent-built playground. In this slice, an agent that uses only `caliper-mcp` adds a live 3-D scene and a slider to a spec, changes a parameter of a training script, and receives a pick from the scene. The training script has one Caliper line, `caliper.watch(model, optimizer)`.
+This page defines the interfaces of the first vertical slice of the agent-built playground. In this slice, an agent that uses only `caliper-mcp` adds a live 3-D scene and a slider to a blueprint, changes a parameter of a training script, and receives a pick from the scene. The training script has one Caliper line, `caliper.watch(model, optimizer)`.
 
-The page states the spec format version 1, the new commands, the event format of `events.wait`, the run control of the app and the extension of `caliper.watch`. Entities from spec sources, binding references, programs, the model runner and interventions come in later versions. This page leaves room for them and does not define them.
+The page states the blueprint format version 1, the new commands, the event format of `events.wait`, the run control of the app and the extension of `caliper.watch`. Entities from blueprint sources, binding references, programs, the model runner and interventions come in later versions. This page leaves room for them and does not define them.
 
-## Spec Version 1
+## Blueprint Version 1
 
-Version 1 is version 0 with two additions: the primitive `scene` and the top-level array `control`. Binding references, scene entities and programs join version 1 later, before version 1 goes into `main`. Until then, the reader refuses their keys as `spec.unknown_key`.
+Version 1 is version 0 with two additions: the primitive `scene` and the top-level array `control`. Binding references, scene entities and programs join version 1 later, before version 1 goes into `main`. Until then, the reader refuses their keys as `blueprint.unknown_key`.
 
 ### Version Rules
 
-A version 0 document stays valid, and the reader reads it as before. The reader knows the versions 0 and 1, and it refuses any other version with `spec.unsupported_version`. A version 0 document that uses a key of version 1 gets the errors of version 0, `spec.unknown_primitive` or `spec.unknown_key`.
+A version 0 document stays valid, and the reader reads it as before. The reader knows the versions 0 and 1, and it refuses any other version with `blueprint.unsupported_version`. A version 0 document that uses a key of version 1 gets the errors of version 0, `blueprint.unknown_primitive` or `blueprint.unknown_key`.
 
-The migration from version 0 to version 1 changes only the number, because version 1 is a strict superset. Thus a version 0 document with `caliper_spec = 1` is a valid version 1 document. The canonical writers write the version that the `Spec` holds. They do not raise it.
+The migration from version 0 to version 1 changes only the number, because version 1 is a strict superset. Thus a version 0 document with `caliper_blueprint = 1` is a valid version 1 document. The canonical writers write the version that the `Blueprint` holds. They do not raise it.
 
-An edit that adds a scene panel or a control to a version 0 spec raises the version to 1 in the same command. The edit and the new number are one undo step. The fixtures of version 0 and their canonical text thus stay unchanged.
+An edit that adds a scene panel or a control to a version 0 blueprint raises the version to 1 in the same command. The edit and the new number are one undo step. The fixtures of version 0 and their canonical text thus stay unchanged.
 
-The JSON Schema of version 1 is `src/builder/spec/schema/caliper-spec-v2.schema.json`, beside the schema of version 0. Its `$id` is `urn:caliper:schema:spec:v2`.
+The JSON Schema of version 1 is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json`, beside the schema of version 0. Its `$id` is `urn:caliper:schema:blueprint:v3`.
 
 ### Scene Primitive
 
@@ -42,11 +42,11 @@ options = { up = "+z", axes = true }
 | `scale_bar` | Boolean | `false` | Whether the panel draws a scale bar in the scene's units |
 | `x` | Table | None | Extensions |
 
-An orbit table has the keys `target`, `distance`, `azimuth` and `elevation`. In a pattern, `*` matches one path segment and `**` matches any number of segments. A scene that the script does not send makes the state "Source offline", as a `live:` source does in version 0. The validator gives the warning `spec.unresolved_source` for it, because a live scene can come later.
+An orbit table has the keys `target`, `distance`, `azimuth` and `elevation`. In a pattern, `*` matches one path segment and `**` matches any number of segments. A scene that the script does not send makes the state "Source offline", as a `live:` source does in version 0. The validator gives the warning `blueprint.unresolved_source` for it, because a live scene can come later.
 
 ### Control Table
 
-The array `control` holds the controls of the spec. A control is a widget that the person and the agent can use. It acts on one target.
+The array `control` holds the controls of the blueprint. A control is a widget that the person and the agent can use. It acts on one target.
 
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -62,7 +62,7 @@ The `bind` string has one of four forms:
 - `param:<name>` is a parameter that the script registered with `caliper.param`.
 - `action:<name>` is an action that the script registered with `caliper.action`.
 - `run:pause` is the pause and the resume of the run.
-- `value` is a value that the spec holds. Binding references read it later.
+- `value` is a value that the blueprint holds. Binding references read it later.
 
 A name has 1 to 63 bytes of UTF-8 and no control characters, as `caliper.param` requires. The prefix `intervene:` is reserved for interventions. The first version builds the kinds `slider` and `button`, and the GPU programs work builds `toggle` (see the GPU programs plan, Toggle Control). The kinds `range`, `picker` and `text` are part of the format, but the validator refuses them until they are built.
 
@@ -77,7 +77,7 @@ A slider bound to a parameter takes the parameter's own range and scale when `mi
 
 A control is a leaf of the layout, as a panel is. A layout leaf is an id, and the id names a panel or a control. The commands `layout.place` and `layout.set` accept control ids as well as panel ids. In a vertical split, a control leaf takes the height of one control row, and the other children share the rest of the height.
 
-A spec with no `layout` places its panels as version 0 does. When the spec has controls, the default root is a vertical split of two children: the panels, then one horizontal split of the controls in declaration order. A single control is a leaf, not a split. The validator warns with `spec.unplaced_panel` for a control that the layout does not place.
+A blueprint with no `layout` places its panels as version 0 does. When the blueprint has controls, the default root is a vertical split of two children: the panels, then one horizontal split of the controls in declaration order. A single control is a leaf, not a split. The validator warns with `blueprint.unplaced_panel` for a control that the layout does not place.
 
 ### Validator Codes
 
@@ -85,17 +85,17 @@ Version 1 adds three error codes. The other errors of controls and scene panels 
 
 | Code | Stage | Cause |
 |---|---|---|
-| `spec.unknown_control_kind` | Parse | A `kind` that is not one of the six kinds |
-| `spec.unsupported_control` | Validate | A kind of the format that this Caliper does not draw yet |
-| `spec.control_mismatch` | Validate | A target that the kind cannot take, or an option of another kind |
+| `blueprint.unknown_control_kind` | Parse | A `kind` that is not one of the six kinds |
+| `blueprint.unsupported_control` | Validate | A kind of the format that this Caliper does not draw yet |
+| `blueprint.control_mismatch` | Validate | A target that the kind cannot take, or an option of another kind |
 
 | Existing Code | New Use |
 |---|---|
-| `spec.bad_binding` | A `bind` that does not match the target grammar, or a scene slot that is not `live:<name>` |
-| `spec.duplicate_id` | A control id that is also a panel id |
-| `spec.unknown_panel` | A layout leaf that names no panel and no control |
-| `spec.out_of_range` | A slider with `min` not below `max`, a `step` not above 0, or `log` with `min` not above 0 |
-| `spec.too_many` | More than 64 controls, or more than 64 patterns |
+| `blueprint.bad_binding` | A `bind` that does not match the target grammar, or a scene slot that is not `live:<name>` |
+| `blueprint.duplicate_id` | A control id that is also a panel id |
+| `blueprint.unknown_panel` | A layout leaf that names no panel and no control |
+| `blueprint.out_of_range` | A slider with `min` not below `max`, a `step` not above 0, or `log` with `min` not above 0 |
+| `blueprint.too_many` | More than 64 controls, or more than 64 patterns |
 
 ## Commands
 
@@ -103,9 +103,9 @@ Eight commands join the command table. Each one becomes an MCP tool with the dot
 
 | Command | Effect | Mutates | Frame Thread | Function |
 |---|---|---|---|---|
-| `control.create` | `edit` | Yes | Yes | Adds a control to the open spec and places it in the layout |
+| `control.create` | `edit` | Yes | Yes | Adds a control to the open blueprint and places it in the layout |
 | `control.patch` | `edit` | Yes | Yes | Changes a control with a JSON merge patch |
-| `control.remove` | `edit` | Yes | Yes | Removes a control from the spec and the layout |
+| `control.remove` | `edit` | Yes | Yes | Removes a control from the blueprint and the layout |
 | `run.state` | `read` | No | Yes | Returns the run state, the parameters and the actions |
 | `run.set_param` | `run` | No | Yes | Sets one parameter, applied at the next step |
 | `run.action` | `run` | No | Yes | Queues one action for the next step |
@@ -116,7 +116,7 @@ The commands `panel.create` and `panel.patch` accept the primitive `scene`, the 
 
 ### Control Commands
 
-The control commands are edits of the open spec. They follow the rules of the panel commands: a dry run, a diff, review for the origins that have review on, one undo step and a journal entry. `apply_spec_edit()` gives them to `apply_control_edit()` in `src/builder/session/control_edit.cpp`. Their own errors are `control.exists` and `control.not_found`.
+The control commands are edits of the open blueprint. They follow the rules of the panel commands: a dry run, a diff, review for the origins that have review on, one undo step and a journal entry. `apply_blueprint_edit()` gives them to `apply_control_edit()` in `src/builder/session/control_edit.cpp`. Their own errors are `control.exists` and `control.not_found`.
 
 `control.create` takes `id`, `kind`, `bind`, and optionally `title`, `options` and `place`. The argument `place` works as in `panel.create`, and its target can be a panel or a control. Without `place`, the control goes into the row of controls under the whole layout. The result holds `id`, `warnings`, `diff` and `applied`.
 
@@ -190,7 +190,7 @@ The app may send CONTROL only when its connection allows it. The stream must ann
 
 When no script is attached, each run command fails with `run.not_attached`. When the connection allows no control, each run command fails with `run.control_not_allowed`. Its message is the reason that `RunControls::why_not()` gives. The shared memory session of `caliper.show` takes no control (`live_source.h`). Thus the run control needs the network connection that `caliper.watch` starts.
 
-A control widget of the spec sends its value through `RunControl` directly, and not through `run.set_param`. Thus the person's own slider shows no approval card.
+A control widget of the blueprint sends its value through `RunControl` directly, and not through `run.set_param`. Thus the person's own slider shows no approval card.
 
 The app implements `RunControl` in a class of its own that wraps the attachment's `RunControls`. It gives the class to `Session::set_run_control()` when the session opens, and it takes it back with null before the attachment closes.
 
@@ -224,8 +224,8 @@ Each event is one JSON object. Six keys are common to all kinds, and the kind ad
 |---|---|---|
 | `seq` | Integer | The event's number |
 | `time` | String | The time of the push, UTC ISO 8601 with milliseconds |
-| `kind` | String | `pick`, `select`, `control`, `run`, `spec` or `approval` |
-| `panel` | String or null | The spec panel or control of the event |
+| `kind` | String | `pick`, `select`, `control`, `run`, `blueprint` or `approval` |
+| `panel` | String or null | The blueprint panel or control of the event |
 | `view` | String or null | The live view of a pick or a selection, such as the scene's name |
 | `origin` | String | `ui` for the person, `script` for the running script, else the origin of the command |
 
@@ -235,12 +235,12 @@ Each event is one JSON object. Six keys are common to all kinds, and the kind ad
 |---|---|---|
 | `pick` | A click on an item of a scene | `entity`, `primitive`, `index`, `row_id`, `position`, and `pixel` for an image |
 | `select` | A selection in a scene, made or cleared | `entities` (each with `entity`, `primitive`, `indices`, `row_ids`), `truncated` |
-| `control` | The person finished an edit of a control of the spec | `control`, `bind`, `value` |
+| `control` | The person finished an edit of a control of the blueprint | `control`, `bind`, `value` |
 | `run` | The attached script changed | `change`, then the keys of the change |
-| `spec` | A command changed the open spec | `command`, `event`, `instrument` |
+| `blueprint` | A command changed the open blueprint | `command`, `event`, `instrument` |
 | `approval` | A card asked or was decided | `approval`, `command`, `state`, `target` |
 
-The keys of a pick and a selection are those of the scene view's events in `src/host/live/live_scene.h`. A pick in a scene panel has the panel id in `panel` and the scene name in `view`. A pick in a live view outside a spec has `panel` null.
+The keys of a pick and a selection are those of the scene view's events in `src/host/live/live_scene.h`. A pick in a scene panel has the panel id in `panel` and the scene name in `view`. A pick in a live view outside a blueprint has `panel` null.
 
 | Change of `run` | Keys | Cause |
 |---|---|---|
@@ -255,14 +255,14 @@ The state of an `approval` event is `pending`, `approved`, `denied` or `expired`
 
 Each kind has one producer, and each producer pushes through the `EventSink` interface:
 
-- The scene panel of the spec runtime pushes `pick` and `select` with its panel id.
-- The live views outside a spec push `pick` and `select` without a panel.
+- The scene panel of the blueprint runtime pushes `pick` and `select` with its panel id.
+- The live views outside a blueprint push `pick` and `select` without a panel.
 - The control widgets push one `control` event for each finished edit: at the end of a slider's drag or typed entry, and at a button's click. A slider sends each new value to the script while the person drags it, but the ring gets only the last value.
 - The app's run control pushes `run` when the CONTROLS message or a CONTROL_REPLY shows a change.
-- The session pushes `spec` from its journal through `note_journal_event()`.
+- The session pushes `blueprint` from its journal through `note_journal_event()`.
 - The session pushes `approval` from the approval observer of the command registry: when the registry parks a call, when the person decides and when the wait ends. This includes the `run` commands, which the journal does not record.
 
-The ring lives in the session, so that `events.wait` works the same way in the app and in a headless session. The spec runtime receives the ring and the run control through `SpecLiveHost` in `spec_live_host.h`.
+The ring lives in the session, so that `events.wait` works the same way in the app and in a headless session. The blueprint runtime receives the ring and the run control through `BlueprintLiveHost` in `blueprint_live_host.h`.
 
 ## Watch Hook
 

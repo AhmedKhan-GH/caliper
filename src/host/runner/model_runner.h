@@ -4,7 +4,7 @@
 // run.logs act through. It owns the child processes of the managed runs, its
 // own viewer connection to each (run_connection.h) and the table of runs, and
 // it serves the run sources run:<id>/<view> to the session's catalog and
-// spec runtime.
+// blueprint runtime.
 //
 // A start makes the folder <workspace>/runs/<id>/, starts the workspace's
 // Python on the script with the variables of the process contract and the

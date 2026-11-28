@@ -247,7 +247,7 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_CLOSE_GOING_AWAY        1001  /* the process is exiting                   */
 #define CALIPER_NET_CLOSE_UNSUPPORTED_DATA  1003  /* a text message                           */
 #define CALIPER_NET_CLOSE_TOO_BIG           1009  /* decoding step 5                          */
-#define CALIPER_NET_CLOSE_PROTOCOL_ERROR    4000  /* a frame or message breaking this spec    */
+#define CALIPER_NET_CLOSE_PROTOCOL_ERROR    4000  /* a frame or message breaking this blueprint    */
 #define CALIPER_NET_CLOSE_UNSUPPORTED_MAJOR 4001  /* decoding step 3                          */
 #define CALIPER_NET_CLOSE_ROLE_REFUSED      4002  /* the server does not take this role       */
 #define CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT 4003  /* no HELLO (or WELCOME) in time            */
@@ -543,7 +543,7 @@ static inline uint32_t caliper_net_align(uint32_t n) {
  * "builtin" (a string of 1 to 32 bytes such as "surface@1", for a program the
  * app makes for an operator). A program id is either 1 to 55 bytes of
  * [a-z0-9_-] starting with a letter, or the operator form
- * "operator.<id>.<n>": the prefix "operator.", a spec id (a lower-case letter
+ * "operator.<id>.<n>": the prefix "operator.", a blueprint id (a lower-case letter
  * then lower-case letters, digits, _ or -), a dot and 1 to 5 decimal digits,
  * the whole at most 55 bytes.
  * docs/reference/wire-protocol-3-2.md states the keys and checks. */

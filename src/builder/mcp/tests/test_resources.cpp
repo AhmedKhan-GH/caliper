@@ -85,14 +85,14 @@ TEST_CASE("the store lists the served files and nothing else") {
     ResourceOptions o;
     o.docs_dir = f.docs.string();
     o.sdk_dir = f.sdk.string();
-    o.spec_schema_text = "{\"type\": \"object\"}";
+    o.blueprint_schema_text = "{\"type\": \"object\"}";
     REQUIRE(store.open(o).ok());
     bool truncated = true;
     const auto entries = store.list(&truncated);
     CHECK_FALSE(truncated);
     std::set<std::string> want = {"caliper://docs/index.md", "caliper://docs/references/api.md",
                                   "caliper://docs/plans/deep/page.md", "caliper://sdk/include/caliper/sdk.h",
-                                  "caliper://sdk/include/caliper/detail.hpp", kSpecSchemaUri};
+                                  "caliper://sdk/include/caliper/detail.hpp", kBlueprintSchemaUri};
 #ifndef _WIN32
     want.insert("caliper://docs/alias.md");   // a link that stays inside
 #endif
@@ -106,7 +106,7 @@ TEST_CASE("the store lists the served files and nothing else") {
             CHECK(e.to_json()["uri"] == e.uri);
         }
         if (e.uri == "caliper://sdk/include/caliper/sdk.h") CHECK(e.mime_type == "text/x-c");
-        if (e.uri == kSpecSchemaUri) CHECK(e.mime_type == "application/schema+json");
+        if (e.uri == kBlueprintSchemaUri) CHECK(e.mime_type == "application/schema+json");
     }
     CHECK(store.templates().size() == 2);
 }
@@ -117,7 +117,7 @@ TEST_CASE("the store reads served files and refuses every escape") {
     ResourceOptions o;
     o.docs_dir = f.docs.string();
     o.sdk_dir = f.sdk.string();
-    o.spec_schema_text = "{\"type\": \"object\"}";
+    o.blueprint_schema_text = "{\"type\": \"object\"}";
     REQUIRE(store.open(o).ok());
 
     ResourceContent c = store.read("caliper://docs/references/api.md");
@@ -126,7 +126,7 @@ TEST_CASE("the store reads served files and refuses every escape") {
     CHECK(c.mime_type == "text/markdown");
     CHECK(store.read("caliper://docs/references%2Fapi.md").text == "# Caliper API\n");
     CHECK(store.read("caliper://sdk/include/caliper/sdk.h").text == "#pragma once\n");
-    CHECK(store.read(kSpecSchemaUri).text == "{\"type\": \"object\"}");
+    CHECK(store.read(kBlueprintSchemaUri).text == "{\"type\": \"object\"}");
 
     for (const char* bad : {"caliper://docs/../outside/secret.md", "caliper://docs/%2e%2e/outside/secret.md",
                             "caliper://docs/escape.md", "caliper://docs/linked/secret.md", "caliper://docs/notes.txt",
@@ -146,9 +146,9 @@ TEST_CASE("the store reads served files and refuses every escape") {
 TEST_CASE("the store without folders serves the schema only, and a bad folder is refused") {
     ResourceStore store;
     ResourceOptions o;
-    o.spec_schema_text = "{}";
+    o.blueprint_schema_text = "{}";
     REQUIRE(store.open(o).ok());
-    CHECK(store.list().size() == 1);   // the spec format v2 schema
+    CHECK(store.list().size() == 1);   // the blueprint format v2 schema
     CHECK(store.templates().empty());
     CHECK(store.read("caliper://docs/index.md").error.code == "mcp.resource_not_found");
 
@@ -185,26 +185,26 @@ TEST_CASE("listing stops at its bounds") {
     CHECK(all.size() == 30);   // deep.md is below the depth bound
 }
 
-TEST_CASE("the spec format v2 schema resource serves its text and disappears when empty") {
+TEST_CASE("the blueprint format v2 schema resource serves its text and disappears when empty") {
     ResourceStore store;
     ResourceOptions o;
-    o.spec_schema_text = "{\"$id\": \"urn:caliper:schema:spec:v2\"}";
+    o.blueprint_schema_text = "{\"$id\": \"urn:caliper:schema:blueprint:v3\"}";
     REQUIRE(store.open(o).ok());
     const auto entries = store.list();
     REQUIRE(entries.size() == 1);
-    CHECK(entries[0].uri == kSpecSchemaUri);
-    CHECK(entries[0].name == "caliper-spec-v2.schema.json");
+    CHECK(entries[0].uri == kBlueprintSchemaUri);
+    CHECK(entries[0].name == "caliper-blueprint-v3.schema.json");
     CHECK(entries[0].mime_type == "application/schema+json");
-    const ResourceContent v2 = store.read(kSpecSchemaUri);
+    const ResourceContent v2 = store.read(kBlueprintSchemaUri);
     REQUIRE(v2.error.ok());
     CHECK(entries[0].size == v2.text.size());
-    CHECK(v2.text == o.spec_schema_text);
+    CHECK(v2.text == o.blueprint_schema_text);
     CHECK(entries[0].description.find("GPU programs") != std::string::npos);
 
     ResourceStore none;
     REQUIRE(none.open(ResourceOptions{}).ok());
     CHECK(none.list().empty());
-    CHECK(none.read(kSpecSchemaUri).error.code == "mcp.resource_not_found");
+    CHECK(none.read(kBlueprintSchemaUri).error.code == "mcp.resource_not_found");
 }
 
 TEST_CASE("the built-in library of pieces is served read-only under caliper://library/") {

@@ -1,7 +1,7 @@
 # The approval cards (src/host/builder/approval_cards.h,
 # design/acp-integration.md), included from the top-level CMakeLists.txt after
 # the caliper target's builder block. The caliper executable compiles
-# approval_cards.cpp itself, as it does spec_page.cpp, and with the builder
+# approval_cards.cpp itself, as it does blueprint_page.cpp, and with the builder
 # links the inline surface's library for the diff card the two share.
 #
 #   caliper_approval_cards_tests   ctest caliper_approval_cards (headless: the
@@ -25,11 +25,11 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     target_link_libraries(caliper_approval_cards_tests PRIVATE caliper_builder_test_main doctest::doctest
         caliper_widget_surface caliper_builder_duckdb caliper_builder_acp)
     target_include_directories(caliper_approval_cards_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host
-        ${CMAKE_SOURCE_DIR}/src/host/spec_runtime/tests ${CMAKE_SOURCE_DIR}/src/builder/mcp/tests
+        ${CMAKE_SOURCE_DIR}/src/host/blueprint_runtime/tests ${CMAKE_SOURCE_DIR}/src/builder/mcp/tests
         ${CMAKE_SOURCE_DIR}/tests)
     target_compile_definitions(caliper_approval_cards_tests PRIVATE
-        CALIPER_SPEC_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/spec/tests/fixtures"
-        CALIPER_SPEC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/approval-test-tmp")
+        CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
+        CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/approval-test-tmp")
     if(TARGET caliper-mcp)
         target_compile_definitions(caliper_approval_cards_tests PRIVATE CALIPER_MCP_EXE="$<TARGET_FILE:caliper-mcp>")
         add_dependencies(caliper_approval_cards_tests caliper caliper-mcp)

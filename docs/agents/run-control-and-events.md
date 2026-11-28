@@ -1,6 +1,6 @@
 # Run Control and Events
 
-An agent that uses `caliper-mcp` can add a control to the open spec, change a parameter of the script that the app is attached to, and read what happens in the app. This page describes the run commands, their approval rules and errors, and the command `events.wait`. The control commands are on [Spec Format](../builder/spec-format.md).
+An agent that uses `caliper-mcp` can add a control to the open blueprint, change a parameter of the script that the app is attached to, and read what happens in the app. This page describes the run commands, their approval rules and errors, and the command `events.wait`. The control commands are on [Blueprint Format](../builder/blueprint-format.md).
 
 Each command is one MCP tool with the first dot of its name replaced by `_`, such as `run_set_param` and `events_wait`.
 
@@ -32,7 +32,7 @@ A run command is of the effect class `run`. It changes the running script and no
 | Read only | Refused with `command.denied` |
 | Allow all | Runs |
 
-The card states the change and the script, such as "Set parameter lr to 0.005 in train.py. The change applies at the next step." Its buttons are Allow, Allow for this session, Always allow and Deny. For `run.set_param` and `run.action`, the two rule buttons name the target, such as "Always allow changes of lr". The rule is stored with the key `run.set_param:lr` in `agent-permissions.json`. Thus a rule allows one parameter or one action and not the whole command. The key of `run.pause` is the command name. The slider and the button of your own spec send their values directly, so they show no card.
+The card states the change and the script, such as "Set parameter lr to 0.005 in train.py. The change applies at the next step." Its buttons are Allow, Allow for this session, Always allow and Deny. For `run.set_param` and `run.action`, the two rule buttons name the target, such as "Always allow changes of lr". The rule is stored with the key `run.set_param:lr` in `agent-permissions.json`. Thus a rule allows one parameter or one action and not the whole command. The key of `run.pause` is the command name. The slider and the button of your own blueprint send their values directly, so they show no card.
 
 ## Run Command Errors
 
@@ -80,7 +80,7 @@ Semantic probes keep `kind: "module"` and add `probe`, `layer` and `pattern` met
 
 ## Toggle Control
 
-A control of the kind `toggle` bound to `intervene:<point>` sets the ablation of the point while it is on and clears it when it is off. A toggle bound to `param:<name>` of a boolean parameter sets that parameter. The click of the person has the origin `ui`, thus it runs at once and shows no card. A toggle is disabled, with the reason beside it, when no script is attached, when the script takes no interventions, or when the model has no such point. `control.create` takes the bind `intervene:<point>`, as [Spec Format](../builder/spec-format.md) describes.
+A control of the kind `toggle` bound to `intervene:<point>` sets the ablation of the point while it is on and clears it when it is off. A toggle bound to `param:<name>` of a boolean parameter sets that parameter. The click of the person has the origin `ui`, thus it runs at once and shows no card. A toggle is disabled, with the reason beside it, when no script is attached, when the script takes no interventions, or when the model has no such point. `control.create` takes the bind `intervene:<point>`, as [Blueprint Format](../builder/blueprint-format.md) describes.
 
 ## Events
 
@@ -108,11 +108,11 @@ Each event has the keys `seq`, `time`, `kind`, `panel`, `view` and `origin`. The
 | `state` | A state variable changed | `state`, `value`, `previous`, `writer` |
 | `cursor` | The time cursor changed | `change`, `step`, `first`, `latest`, `playing`, `speed` |
 | `run` | The attached script changed | `change`, then the keys of the change |
-| `spec` | A command changed the open spec | `command`, `event`, `instrument` |
+| `blueprint` | A command changed the open blueprint | `command`, `event`, `instrument` |
 | `approval` | A card asked or was decided | `approval`, `command`, `state`, `target` |
 | `program` | A program changed its state or issued a warning ([GPU Programs](gpu-programs.md#program-events)) | `program`, `change`, `host`, `half`, `pass`, `code`, `message`, `line`, `column` |
 
-A pick in a scene panel has the panel id in `panel` and the name of the scene in `view`. A pick or a selection in a live view outside a spec has `panel` null. The key `index` is the index of the item in the batch that the script sent. The key `row_id` is its row in the source tensor of the script, or null. The key `position` is the point that the click hit in scene coordinates, or null without depth. Each entry of `entities` in a selection has `entity`, `primitive`, `indices` and `row_ids`, and an empty list means that the selection was cleared. The key `truncated` is true when the selection held more than 32,768 items.
+A pick in a scene panel has the panel id in `panel` and the name of the scene in `view`. A pick or a selection in a live view outside a blueprint has `panel` null. The key `index` is the index of the item in the batch that the script sent. The key `row_id` is its row in the source tensor of the script, or null. The key `position` is the point that the click hit in scene coordinates, or null without depth. Each entry of `entities` in a selection has `entity`, `primitive`, `indices` and `row_ids`, and an empty list means that the selection was cleared. The key `truncated` is true when the selection held more than 32,768 items.
 
 The key `fields` of a `pick` event holds the pick fields of the item, such as `row`, `column`, `x`, `y`, `z`, `value` and `step` for a surface ([Pick Fields](../builder/scene-entities.md#pick-fields)). The key `annotation` is set when the pick hit a label or a marker. The `writer` of a `state` event is a control id, a panel id or the command name. The `change` of a `cursor` event is `live`, `held`, `playing`, `moved` or `clamped`. A move by play or by a new live step adds no event.
 
@@ -126,6 +126,6 @@ A `control` event is one event for each finished edit. A slider sends each value
 | `attach` | `attached`, `script` | A script was attached or detached |
 | `intervene` | `point`, `op`, `step` | The script applied or ended an intervention at a step |
 
-A `spec` event comes from the journal. Its `event` is `do`, `undo` or `redo`, and `instrument` is the id of the spec that is open after the command. An `approval` event has the `state` `pending`, `approved`, `denied` or `expired`. It also comes for a run command that you deny or that expires. For a run command, `target` names the parameter or the action.
+A `blueprint` event comes from the journal. Its `event` is `do`, `undo` or `redo`, and `instrument` is the id of the blueprint that is open after the command. An `approval` event has the `state` `pending`, `approved`, `denied` or `expired`. It also comes for a run command that you deny or that expires. For a run command, `target` names the parameter or the action.
 
 The `step` of a `run` event is the step of the script when it changed, or null before the first step.

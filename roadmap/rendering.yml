@@ -212,7 +212,7 @@ features:
     title: Saved Viewpoints
     status: planned
     scope: core
-    summary: Saved viewpoints keep a view's camera in views, recordings and spec-based instruments, so that a person returns to the same angle.
+    summary: Saved viewpoints keep a view's camera in views, recordings and blueprint-based instruments, so that a person returns to the same angle.
     depends_on: [REN-45]
     sprint: 5
     issue: null

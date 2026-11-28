@@ -176,12 +176,12 @@ public:
     // ---- the starting camera (design/scenes.md, "Starting Camera") --------------------------------
     // The camera the view opens on and a reset returns to: an orbit with any of its keys (the rest
     // filled from the fit, the angles read against the scene's up), the fit, or a camera entity
-    // to look through. describe() takes it from the VIEWS entry, and a spec panel sets its option
+    // to look through. describe() takes it from the VIEWS entry, and a blueprint panel sets its option
     // view_camera here. A view whose camera the person has not moved takes a new one at once.
     void set_starting(const caliper_scene::StartingCamera& s);
     const caliper_scene::StartingCamera& starting() const { return start_; }
     // Fits the bounds as a data box (caliper_scene::fit_box) instead of a sphere around them: the
-    // fit of a spec panel's entities, so that a wide flat box fills the picture's width.
+    // fit of a blueprint panel's entities, so that a wide flat box fills the picture's width.
     void set_box_fit(bool on);
     bool box_fit() const { return box_fit_; }
     // Moves the view's own camera to `o` (camera.set): it leaves a camera looked through and stays
@@ -199,7 +199,7 @@ public:
         moved_ = moved;
         changed();
     }
-    // What a spec panel sets on the batches of one entity beyond the scene messages: its depth
+    // What a blueprint panel sets on the batches of one entity beyond the scene messages: its depth
     // offset, -8 to 8 (scene.h, Batch::depth_offset), and the size and shape of its points.
     struct BatchStyle {
         int depth_offset = 0;
@@ -212,7 +212,7 @@ public:
     caliper_scene::ScaleBar scale_bar(double w, double h) const;
     bool scale_bar_on() const { return scale_bar_on_; }
     void set_scale_bar(bool on) { scale_bar_on_ = on; }
-    // The entities that the view draws, picks and labels: a spec panel's include and exclude.
+    // The entities that the view draws, picks and labels: a blueprint panel's include and exclude.
     // `keep` answers for an entity's path; an entity it refuses is hidden with its subtree, but
     // for the ancestors of an entity it keeps. `key` names the filter, so that setting the same
     // one each frame costs nothing; an empty key with no function keeps every entity. A panel and
@@ -256,7 +256,7 @@ public:
     // The library pieces and selection marks of the current frame.
     SceneShapeCounts shape_counts() const;
     // A piece that draws the batch (path, p) with resources that the caller writes, in place of the
-    // converter's (the spec's surface@1 and path@1); null removes it. Nothing without the pieces.
+    // converter's (the blueprint's surface@1 and path@1); null removes it. Nothing without the pieces.
     void set_piece_batch(const std::string& path, caliper_scene::Primitive p, const caliper_draw::PieceBatch* batch);
     // The programs' ID target; none while the view draws no program.
     caliper_gfx::Texture id_target() const { return id_; }

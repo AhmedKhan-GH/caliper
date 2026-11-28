@@ -200,7 +200,7 @@ std::string approval_state_json(const std::string& approval_id, const std::optio
             for (const auto& p : pending) {
                 if (p.approval != approval_id) continue;
                 // What the person is asked about: the command, who sent it,
-                // and its review, such as a spec edit's diff and warnings.
+                // and its review, such as a blueprint edit's diff and warnings.
                 j["state"] = "pending";
                 j["name"] = p.invocation.name;
                 j["origin"] = caliper_builder::command_origin_name(p.invocation.origin);

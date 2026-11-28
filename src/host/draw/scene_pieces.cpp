@@ -13,7 +13,7 @@
 #include "scene/scene_math.h"
 
 #include <caliper_builder/programs/pieces.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +24,7 @@
 
 namespace caliper_draw {
 
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace cp = caliper_builder::programs;
 namespace wire = caliper_net::wire;
 using caliper_scene::Batch;

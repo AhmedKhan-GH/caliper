@@ -1,7 +1,7 @@
 // The current values of the inputs that references read
 // (caliper_builder/session/values.h, design/instrument-interface.md).
 //
-// The store keeps a copy of the open spec's state variables, controls and
+// The store keeps a copy of the open blueprint's state variables, controls and
 // `select` options, and the value of each state variable, of each control
 // bound to `value` (or the last value a script reported for a control bound
 // to a parameter), the last pick of each panel and the cursor. A control
@@ -17,7 +17,7 @@
 #include <caliper_builder/session/values.h>
 
 #include <caliper_builder/session/history.h>
-#include <caliper_builder/spec/state.h>
+#include <caliper_builder/blueprint/state.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,9 +30,9 @@ namespace caliper_builder {
 namespace {
 
 using json = nlohmann::json;
-using spec::ControlKind;
-using spec::ControlTarget;
-using spec::StateType;
+using blueprint::ControlKind;
+using blueprint::ControlTarget;
+using blueprint::StateType;
 
 constexpr double kEps = 1e-9;
 
@@ -69,9 +69,9 @@ json normalized(StateType type, const json& v) {
     return v;
 }
 
-std::optional<ControlTarget> target_of(const spec::Control& c) { return spec::parse_control_target(c.bind); }
+std::optional<ControlTarget> target_of(const blueprint::Control& c) { return blueprint::parse_control_target(c.bind); }
 
-std::optional<std::string> bound_state_id(const spec::Control& c) {
+std::optional<std::string> bound_state_id(const blueprint::Control& c) {
     const auto t = target_of(c);
     if (t && t->kind == ControlTarget::Kind::state) return t->name;
     return std::nullopt;
@@ -80,16 +80,16 @@ std::optional<std::string> bound_state_id(const spec::Control& c) {
 // Every reference of `s` with the document path of its reader: a source
 // step, a panel's options or slot, an entity, an annotation, a control's
 // options, or the params of a program.
-void each_reference(const spec::Spec& s,
-                    const std::function<void(const std::string& reader, const spec::Reference& ref)>& f) {
+void each_reference(const blueprint::Blueprint& s,
+                    const std::function<void(const std::string& reader, const blueprint::Reference& ref)>& f) {
     auto json_ref = [&](const std::string& reader, const json& v) {
-        if (!spec::looks_like_reference(v)) return false;
-        if (auto r = spec::parse_reference(v)) f(reader, *r);
+        if (!blueprint::looks_like_reference(v)) return false;
+        if (auto r = blueprint::parse_reference(v)) f(reader, *r);
         return true;
     };
-    auto text = [&](const std::string& reader, const spec::BoundText& t) {
+    auto text = [&](const std::string& reader, const blueprint::BoundText& t) {
         for (const auto& [name, field] : t.fields)
-            if (std::holds_alternative<spec::Reference>(field)) f(reader, std::get<spec::Reference>(field));
+            if (std::holds_alternative<blueprint::Reference>(field)) f(reader, std::get<blueprint::Reference>(field));
     };
     auto index = [](const std::string& base, std::size_t i) { return base + "[" + std::to_string(i) + "]"; };
     for (std::size_t i = 0; i < s.sources.size(); ++i)
@@ -97,22 +97,22 @@ void each_reference(const spec::Spec& s,
             for (const auto& [key, ref] : s.sources[i].transforms[j].references)
                 f(index(index("source", i) + ".transform", j), ref);
     for (std::size_t i = 0; i < s.panels.size(); ++i) {
-        const spec::Panel& p = s.panels[i];
+        const blueprint::Panel& p = s.panels[i];
         const std::string pp = index("panel", i);
         for (const auto& [key, ref] : p.options.references) f(pp + ".options", ref);
         if (p.options.bound_text) text(pp + ".options", *p.options.bound_text);
         for (const auto& [slot, value] : p.bind)
             if (value.reference) f(pp + ".bind." + slot, *value.reference);
         for (std::size_t k = 0; k < p.entities.size(); ++k) {
-            const spec::Entity& e = p.entities[k];
+            const blueprint::Entity& e = p.entities[k];
             const std::string ep = index(pp + ".entity", k);
             for (const auto& [slot, value] : e.slots)
-                if (spec::is_reference(value)) f(ep, std::get<spec::Reference>(value));
+                if (blueprint::is_reference(value)) f(ep, std::get<blueprint::Reference>(value));
             if (e.options.is_object())
                 for (auto it = e.options.begin(); it != e.options.end(); ++it) json_ref(ep, it.value());
         }
         for (std::size_t k = 0; k < p.annotations.size(); ++k) {
-            const spec::Annotation& a = p.annotations[k];
+            const blueprint::Annotation& a = p.annotations[k];
             const std::string ap = index(pp + ".annotation", k);
             json_ref(ap, a.value);
             if (!json_ref(ap, a.range) && a.range.is_array())
@@ -123,33 +123,33 @@ void each_reference(const spec::Spec& s,
         }
     }
     for (std::size_t i = 0; i < s.controls.size(); ++i) {
-        const spec::ControlOptions& o = s.controls[i].options;
+        const blueprint::ControlOptions& o = s.controls[i].options;
         for (const auto& [key, ref] : o.references) f(index("control", i) + ".options", ref);
         if (o.bound_text) text(index("control", i) + ".options", *o.bound_text);
     }
     for (std::size_t i = 0; i < s.programs.size(); ++i)
         for (const auto& [name, value] : s.programs[i].params)
-            if (spec::is_reference(value)) f(index("program", i) + ".params", std::get<spec::Reference>(value));
+            if (blueprint::is_reference(value)) f(index("program", i) + ".params", std::get<blueprint::Reference>(value));
 }
 
 // The input that `ref` reads: a reference to a control bound to a state
 // reads the state.
-InputKey input_of(const spec::Reference& ref, const std::map<std::string, std::string>& control_states) {
+InputKey input_of(const blueprint::Reference& ref, const std::map<std::string, std::string>& control_states) {
     switch (ref.kind) {
-        case spec::Reference::Kind::control: {
+        case blueprint::Reference::Kind::control: {
             const auto it = control_states.find(ref.target);
             if (it != control_states.end()) return InputKey{InputKey::Kind::state, it->second};
             return InputKey{InputKey::Kind::control, ref.target};
         }
-        case spec::Reference::Kind::selection: return InputKey{InputKey::Kind::selection, ref.target};
-        case spec::Reference::Kind::state:
-            if (ref.target == spec::kCursorState) return InputKey{InputKey::Kind::cursor, ""};
+        case blueprint::Reference::Kind::selection: return InputKey{InputKey::Kind::selection, ref.target};
+        case blueprint::Reference::Kind::state:
+            if (ref.target == blueprint::kCursorState) return InputKey{InputKey::Kind::cursor, ""};
             return InputKey{InputKey::Kind::state, ref.target};
     }
     return InputKey{};
 }
 
-std::map<std::string, std::string> control_states_of(const spec::Spec& s) {
+std::map<std::string, std::string> control_states_of(const blueprint::Blueprint& s) {
     std::map<std::string, std::string> out;
     for (const auto& c : s.controls)
         if (auto st = bound_state_id(c)) out.emplace(c.id, *st);
@@ -198,10 +198,10 @@ struct ValueStore::Impl {
     mutable std::mutex mutex;
     bool opened = false;
     std::string instrument;
-    std::map<std::string, spec::StateVar> states;
-    std::map<std::string, spec::Control> controls;
+    std::map<std::string, blueprint::StateVar> states;
+    std::map<std::string, blueprint::Control> controls;
     std::map<std::string, std::string> control_states;   // control id to the state it binds
-    std::map<std::string, spec::StateWrite> selects;      // panel id to its `select`
+    std::map<std::string, blueprint::StateWrite> selects;      // panel id to its `select`
     std::set<std::string> panels;
     std::map<std::string, json> state_values;
     std::map<std::string, json> control_values;
@@ -210,8 +210,8 @@ struct ValueStore::Impl {
     CursorState cursor;
     std::map<InputKey, std::uint64_t> versions;
     std::uint64_t counter = 0;
-    // The depth of bound evaluations: a spec that did not pass the validator
-    // may hold a range whose bounds read itself (spec.reference_cycle), and
+    // The depth of bound evaluations: a blueprint that did not pass the validator
+    // may hold a range whose bounds read itself (blueprint.reference_cycle), and
     // such a bound then reads as absent.
     mutable int depth = 0;
 
@@ -219,7 +219,7 @@ struct ValueStore::Impl {
 
     // ---- reading ---------------------------------------------------------------
 
-    std::optional<double> evaluate_bound(const spec::Control& c, const char* key) const {
+    std::optional<double> evaluate_bound(const blueprint::Control& c, const char* key) const {
         const auto ref = c.options.references.find(key);
         if (ref != c.options.references.end()) {
             if (depth > 8) return std::nullopt;
@@ -241,7 +241,7 @@ struct ValueStore::Impl {
     }
 
     // A range value clamped to the bounds of `c`, as a person sees it.
-    json clamp_pair(const spec::Control& c, json v) const {
+    json clamp_pair(const blueprint::Control& c, json v) const {
         if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number()) return v;
         double lo = v[0].get<double>(), hi = v[1].get<double>();
         const auto mn = evaluate_bound(c, "min"), mx = evaluate_bound(c, "max");
@@ -273,15 +273,15 @@ struct ValueStore::Impl {
     }
 
     // The value `ref` reads, without its default.
-    json read(const spec::Reference& ref) const {
+    json read(const blueprint::Reference& ref) const {
         switch (ref.kind) {
-            case spec::Reference::Kind::state: {
-                if (ref.target == spec::kCursorState) return cursor_field(cursor, ref.field.value_or("step"));
+            case blueprint::Reference::Kind::state: {
+                if (ref.target == blueprint::kCursorState) return cursor_field(cursor, ref.field.value_or("step"));
                 const auto v = state_values.find(ref.target);
                 return v == state_values.end() ? json() : pair_field(v->second, ref.field);
             }
-            case spec::Reference::Kind::control: return pair_field(control_now(ref.target), ref.field);
-            case spec::Reference::Kind::selection: {
+            case blueprint::Reference::Kind::control: return pair_field(control_now(ref.target), ref.field);
+            case blueprint::Reference::Kind::selection: {
                 const auto p = picks.find(ref.target);
                 if (p == picks.end()) return nullptr;
                 if (ref.entity && p->second.entity != *ref.entity) return nullptr;
@@ -297,8 +297,8 @@ struct ValueStore::Impl {
     // The value that `c` takes for `in`, as a person's edit gives it: a
     // number clamped and snapped, a range ordered, clamped and at least its
     // min_span wide, or a choice. An error when the value does not fit.
-    Error fit(const spec::Control& c, const json& in, json* out) const {
-        const spec::ControlOptions& o = c.options;
+    Error fit(const blueprint::Control& c, const json& in, json* out) const {
+        const blueprint::ControlOptions& o = c.options;
         auto bad = [&](const std::string& what) {
             return Error("state.bad_value", "The control " + c.id + " takes " + what + ".", "args.value");
         };
@@ -345,7 +345,7 @@ struct ValueStore::Impl {
                 if (!in.is_string()) return bad("a text");
                 const std::size_t limit =
                     o.max_length ? static_cast<std::size_t>(std::max<std::int64_t>(*o.max_length, 0))
-                                 : spec::limits::kStateTextBytes;
+                                 : blueprint::limits::kStateTextBytes;
                 if (in.get_ref<const std::string&>().size() > limit)
                     return bad("a text of at most " + std::to_string(limit) + " bytes");
                 *out = in;
@@ -380,7 +380,7 @@ struct ValueStore::Impl {
     // Stores a state's value; returns the event when it changed.
     std::optional<Event> store_state(const std::string& id, const json& value, const std::string& writer,
                                      CommandOrigin origin) {
-        const spec::StateVar& s = states.at(id);
+        const blueprint::StateVar& s = states.at(id);
         const json now = normalized(s.type, value);
         json& slot = state_values[id];
         if (same_value(slot, now) && slot.type() == now.type()) return std::nullopt;
@@ -416,7 +416,7 @@ struct ValueStore::Impl {
     // end stood on it. No event, as for a play move of the cursor.
     void refresh_follows() {
         for (auto& [id, f] : follows) {
-            const spec::Control& c = controls.at(id);
+            const blueprint::Control& c = controls.at(id);
             const auto mx = evaluate_bound(c, "max");
             if (!mx) continue;
             if (!f.max) {
@@ -461,8 +461,8 @@ struct ValueStore::Impl {
     }
 
     // The value a control bound to `value` starts with.
-    json start_value(const spec::Control& c) const {
-        const spec::ControlOptions& o = c.options;
+    json start_value(const blueprint::Control& c) const {
+        const blueprint::ControlOptions& o = c.options;
         if (o.value) return *o.value;
         if (!o.value_other.is_null()) return o.value_other;
         switch (c.kind) {
@@ -490,14 +490,14 @@ struct ValueStore::Impl {
 ValueStore::ValueStore() : impl_(std::make_unique<Impl>()) {}
 ValueStore::~ValueStore() = default;
 
-void ValueStore::reset(const spec::Spec& spec) {
+void ValueStore::reset(const blueprint::Blueprint& blueprint) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     Impl& m = *impl_;
     // Another instrument starts over; an edit of the same one keeps each value
-    // that the new spec still has with the same type.
-    const bool same = m.opened && m.instrument == spec.instrument.id;
+    // that the new blueprint still has with the same type.
+    const bool same = m.opened && m.instrument == blueprint.instrument.id;
     m.opened = true;
-    m.instrument = spec.instrument.id;
+    m.instrument = blueprint.instrument.id;
     const auto old_states = std::move(m.states);
     const auto old_controls = std::move(m.controls);
     const auto old_state_values = std::move(m.state_values);
@@ -512,28 +512,28 @@ void ValueStore::reset(const spec::Spec& spec) {
     m.control_values.clear();
     m.follows.clear();
 
-    for (const auto& s : spec.states) {
-        if (s.id == spec::kCursorState) continue;
+    for (const auto& s : blueprint.states) {
+        if (s.id == blueprint::kCursorState) continue;
         m.states.emplace(s.id, s);
-        json v = spec::state_initial_value(s);
+        json v = blueprint::state_initial_value(s);
         if (same) {
             const auto os = old_states.find(s.id);
             const auto ov = old_state_values.find(s.id);
             if (os != old_states.end() && os->second.type == s.type && ov != old_state_values.end() &&
-                spec::state_value_problem(s, ov->second).empty())
+                blueprint::state_value_problem(s, ov->second).empty())
                 v = ov->second;
         }
         m.state_values[s.id] = normalized(s.type, v);
     }
-    for (const auto& c : spec.controls) {
+    for (const auto& c : blueprint.controls) {
         m.controls.emplace(c.id, c);
         if (auto st = bound_state_id(c); st && m.states.count(*st)) m.control_states.emplace(c.id, *st);
     }
-    for (const auto& p : spec.panels) {
+    for (const auto& p : blueprint.panels) {
         m.panels.insert(p.id);
         if (p.options.select) m.selects.emplace(p.id, *p.options.select);
     }
-    for (const auto& c : spec.controls) {
+    for (const auto& c : blueprint.controls) {
         const auto t = target_of(c);
         if (!t || m.control_states.count(c.id)) continue;
         if (t->kind == ControlTarget::Kind::param) {
@@ -555,7 +555,7 @@ void ValueStore::reset(const spec::Spec& spec) {
         }
         if (!v.is_null()) m.control_values[c.id] = v;
     }
-    for (const auto& c : spec.controls) {
+    for (const auto& c : blueprint.controls) {
         if (c.kind != ControlKind::range || !c.options.follow || !*c.options.follow) continue;
         const json v = m.control_now_raw(c.id);
         Impl::Follow f;
@@ -574,13 +574,13 @@ void ValueStore::reset(const spec::Spec& spec) {
     for (const auto& id : m.panels) m.bump(InputKey{InputKey::Kind::selection, id});
 }
 
-nlohmann::json ValueStore::value(const spec::Reference& ref) const {
+nlohmann::json ValueStore::value(const blueprint::Reference& ref) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     json v = impl_->read(ref);
     return v.is_null() ? ref.fallback : v;
 }
 
-std::uint64_t ValueStore::version(const spec::Reference& ref) const {
+std::uint64_t ValueStore::version(const blueprint::Reference& ref) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto it = impl_->versions.find(input_of(ref, impl_->control_states));
     return it == impl_->versions.end() ? 0 : it->second;
@@ -592,12 +592,12 @@ Error ValueStore::set_state(const std::string& id, const nlohmann::json& value, 
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         Impl& m = *impl_;
-        if (id == spec::kCursorState)
+        if (id == blueprint::kCursorState)
             return Error("state.read_only",
                          "The state cursor is the time cursor; move it with cursor.set or cursor.step.", "args.id");
         const auto s = m.states.find(id);
-        if (s == m.states.end()) return Error("state.not_found", "The open spec has no state variable " + id + ".", "args.id");
-        const std::string why = spec::state_value_problem(s->second, value);
+        if (s == m.states.end()) return Error("state.not_found", "The open blueprint has no state variable " + id + ".", "args.id");
+        const std::string why = blueprint::state_value_problem(s->second, value);
         if (!why.empty())
             return Error("state.bad_value", "The value for the state " + id + " " + why + ".", "args.value");
         if (auto e = m.store_state(id, value, writer, origin)) out.push_back(std::move(*e));
@@ -614,7 +614,7 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
         std::lock_guard<std::mutex> lock(impl_->mutex);
         Impl& m = *impl_;
         const auto c = m.controls.find(id);
-        if (c == m.controls.end()) return Error("control.not_found", "The open spec has no control " + id + ".", "args.id");
+        if (c == m.controls.end()) return Error("control.not_found", "The open blueprint has no control " + id + ".", "args.id");
         const auto t = target_of(c->second);
         if (t && t->kind == ControlTarget::Kind::param) {
             // The value the script reported, which a reference to the control
@@ -635,15 +635,15 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
         if (Error err = m.fit(c->second, value, &fitted)) return err;
         const auto st = m.control_states.find(id);
         if (st != m.control_states.end()) {
-            const spec::StateVar& s = m.states.at(st->second);
+            const blueprint::StateVar& s = m.states.at(st->second);
             fitted = normalized(s.type, s.type == StateType::integer && fitted.is_number()
                                             ? json(std::round(fitted.get<double>()))
                                             : fitted);
-            const std::string why = spec::state_value_problem(s, fitted);
+            const std::string why = blueprint::state_value_problem(s, fitted);
             if (!why.empty())
                 return Error("state.bad_value", "The value for the state " + s.id + " " + why + ".", "args.value");
         } else if (t->kind != ControlTarget::Kind::value) {
-            return Error("control.not_settable", "The control " + id + " binds a state that the spec does not have.",
+            return Error("control.not_settable", "The control " + id + " binds a state that the blueprint does not have.",
                          "args.id");
         }
         Event e;
@@ -682,8 +682,8 @@ void ValueStore::record_pick(const std::string& panel, const PickFields& fields,
         if (sel != m.selects.end() && (!sel->second.entity || *sel->second.entity == fields.entity) &&
             m.states.count(sel->second.state)) {
             const json v = pick_field(fields, sel->second.field);
-            const spec::StateVar& s = m.states.at(sel->second.state);
-            if (!v.is_null() && spec::state_value_problem(s, v).empty())
+            const blueprint::StateVar& s = m.states.at(sel->second.state);
+            if (!v.is_null() && blueprint::state_value_problem(s, v).empty())
                 if (auto e = m.store_state(s.id, v, panel, origin)) out.push_back(std::move(*e));
         }
         m.refresh_follows();
@@ -714,28 +714,28 @@ void ValueStore::set_cursor(const CursorState& cursor) {
     impl_->refresh_follows();
 }
 
-nlohmann::json ValueStore::describe_states(const spec::Spec& spec) const {
-    const auto control_states = control_states_of(spec);
+nlohmann::json ValueStore::describe_states(const blueprint::Blueprint& blueprint) const {
+    const auto control_states = control_states_of(blueprint);
     std::map<std::string, std::vector<std::string>> readers, writers;
-    each_reference(spec, [&](const std::string& reader, const spec::Reference& ref) {
+    each_reference(blueprint, [&](const std::string& reader, const blueprint::Reference& ref) {
         const InputKey k = input_of(ref, control_states);
         if (k.kind != InputKey::Kind::state) return;
         auto& list = readers[k.id];
         if (std::find(list.begin(), list.end(), reader) == list.end()) list.push_back(reader);
     });
-    for (std::size_t i = 0; i < spec.controls.size(); ++i)
-        if (auto st = bound_state_id(spec.controls[i])) writers[*st].push_back("control[" + std::to_string(i) + "]");
-    for (std::size_t i = 0; i < spec.panels.size(); ++i)
-        if (spec.panels[i].options.select)
-            writers[spec.panels[i].options.select->state].push_back("panel[" + std::to_string(i) + "].options.select");
+    for (std::size_t i = 0; i < blueprint.controls.size(); ++i)
+        if (auto st = bound_state_id(blueprint.controls[i])) writers[*st].push_back("control[" + std::to_string(i) + "]");
+    for (std::size_t i = 0; i < blueprint.panels.size(); ++i)
+        if (blueprint.panels[i].options.select)
+            writers[blueprint.panels[i].options.select->state].push_back("panel[" + std::to_string(i) + "].options.select");
     std::lock_guard<std::mutex> lock(impl_->mutex);
     json out = json::array();
-    for (const auto& s : spec.states) {
+    for (const auto& s : blueprint.states) {
         const auto v = impl_->state_values.find(s.id);
         out.push_back(json{{"id", s.id},
-                           {"type", spec::state_type_name(s.type)},
-                           {"value", v == impl_->state_values.end() ? spec::state_initial_value(s) : v->second},
-                           {"default", spec::state_initial_value(s)},
+                           {"type", blueprint::state_type_name(s.type)},
+                           {"value", v == impl_->state_values.end() ? blueprint::state_initial_value(s) : v->second},
+                           {"default", blueprint::state_initial_value(s)},
                            {"writers", writers[s.id]},
                            {"readers", readers[s.id]}});
     }
@@ -778,18 +778,18 @@ nlohmann::json pick_fields_json(const PickFields& fields) {
 // control that read an input lead to every input whose readers hold the
 // control itself, which is what the control writes.
 
-void DependencyIndex::rebuild(const spec::Spec& spec) {
+void DependencyIndex::rebuild(const blueprint::Blueprint& blueprint) {
     readers_.clear();
-    const auto control_states = control_states_of(spec);
+    const auto control_states = control_states_of(blueprint);
     auto add = [&](const InputKey& k, const std::string& reader) {
         auto& list = readers_[k];
         if (std::find(list.begin(), list.end(), ReaderId{reader}) == list.end()) list.push_back(ReaderId{reader});
     };
-    each_reference(spec, [&](const std::string& reader, const spec::Reference& ref) {
+    each_reference(blueprint, [&](const std::string& reader, const blueprint::Reference& ref) {
         add(input_of(ref, control_states), reader);
     });
-    for (std::size_t i = 0; i < spec.controls.size(); ++i) {
-        const spec::Control& c = spec.controls[i];
+    for (std::size_t i = 0; i < blueprint.controls.size(); ++i) {
+        const blueprint::Control& c = blueprint.controls[i];
         const std::string self = "control[" + std::to_string(i) + "]";
         add(InputKey{InputKey::Kind::control, c.id}, self);
         if (auto st = bound_state_id(c)) add(InputKey{InputKey::Kind::state, *st}, self);
@@ -797,20 +797,20 @@ void DependencyIndex::rebuild(const spec::Spec& spec) {
     // The generation of a source: the panels and entities that bind it, and
     // the sources that read it with `from`.
     auto source_of = [](const std::string& binding) { return binding.substr(0, binding.find('.')); };
-    for (std::size_t i = 0; i < spec.sources.size(); ++i)
-        if (spec.sources[i].from)
-            add(InputKey{InputKey::Kind::source, *spec.sources[i].from}, "source[" + std::to_string(i) + "]");
-    for (std::size_t i = 0; i < spec.panels.size(); ++i) {
-        const spec::Panel& p = spec.panels[i];
+    for (std::size_t i = 0; i < blueprint.sources.size(); ++i)
+        if (blueprint.sources[i].from)
+            add(InputKey{InputKey::Kind::source, *blueprint.sources[i].from}, "source[" + std::to_string(i) + "]");
+    for (std::size_t i = 0; i < blueprint.panels.size(); ++i) {
+        const blueprint::Panel& p = blueprint.panels[i];
         const std::string pp = "panel[" + std::to_string(i) + "]";
         for (const auto& [slot, value] : p.bind)
             for (const auto& b : value.bindings) add(InputKey{InputKey::Kind::source, source_of(b)}, pp + ".bind." + slot);
         for (std::size_t k = 0; k < p.entities.size(); ++k) {
-            const spec::Entity& e = p.entities[k];
+            const blueprint::Entity& e = p.entities[k];
             const std::string ep = pp + ".entity[" + std::to_string(k) + "]";
             if (e.source) add(InputKey{InputKey::Kind::source, *e.source}, ep);
             for (const auto& [slot, value] : e.slots)
-                if (!spec::is_reference(value))
+                if (!blueprint::is_reference(value))
                     add(InputKey{InputKey::Kind::source, source_of(std::get<std::string>(value))}, ep);
         }
     }
@@ -821,7 +821,7 @@ std::vector<ReaderId> DependencyIndex::readers_of(const InputKey& input) const {
     return it == readers_.end() ? std::vector<ReaderId>{} : it->second;
 }
 
-std::vector<spec::Diagnostic> DependencyIndex::cycles() const {
+std::vector<blueprint::Diagnostic> DependencyIndex::cycles() const {
     // What each control writes: the inputs whose readers hold "control[i]".
     std::map<std::string, std::vector<InputKey>> writes;
     for (const auto& [input, readers] : readers_) {
@@ -840,7 +840,7 @@ std::vector<spec::Diagnostic> DependencyIndex::cycles() const {
             if (w == writes.end()) continue;
             for (const InputKey& to : w->second) edges[input].push_back({to, r.path});
         }
-    std::vector<spec::Diagnostic> out;
+    std::vector<blueprint::Diagnostic> out;
     std::map<InputKey, int> mark;
     std::vector<std::pair<InputKey, std::string>> stack;   // the input, and the options that led to it
     std::set<std::string> reported;
@@ -859,8 +859,8 @@ std::vector<spec::Diagnostic> DependencyIndex::cycles() const {
                     names += (names.empty() ? "" : ", ") + s;
                 }
                 if (!reported.insert(key).second) continue;
-                spec::Diagnostic d;
-                d.code = "spec.reference_cycle";
+                blueprint::Diagnostic d;
+                d.code = "blueprint.reference_cycle";
                 d.message = "The options of a control read the value that it writes, through " + names + ".";
                 d.path = items.front();
                 out.push_back(std::move(d));

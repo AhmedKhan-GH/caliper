@@ -1,6 +1,6 @@
 // side_chat_agents.cpp: agent detection on PATH, custom agent command
 // splitting, launch construction, caliper-mcp discovery, tool-to-command
-// matching, and compact spec diffs (side_chat.h).
+// matching, and compact blueprint diffs (side_chat.h).
 #include "builder/side_chat.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
@@ -9,7 +9,7 @@
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/commands/command_table.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <nlohmann/json.hpp>
 
@@ -198,27 +198,27 @@ std::string caliper_command_of(const acp::ToolCallInfo& call, const std::string&
     return {};
 }
 
-// ---- the compact diff of a spec file ------------------------------------------------------
+// ---- the compact diff of a blueprint file ------------------------------------------------------
 
 std::vector<WidgetDiffLine> chat_compact_diff(const std::string& path, const std::string& before, const std::string& after) {
-    const std::string suffix = ".spec.toml";
+    const std::string suffix = ".blueprint.toml";
     if (path.size() < suffix.size() || path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0) return {};
-    namespace spec = caliper_builder::spec;
-    const spec::ParseResult a = spec::parse_toml(before), b = spec::parse_toml(after);
+    namespace blueprint = caliper_builder::blueprint;
+    const blueprint::ParseResult a = blueprint::parse_toml(before), b = blueprint::parse_toml(after);
     if (!a.ok() || !b.ok()) return {};
     std::vector<WidgetDiffLine> out;
     std::set<std::string> added;
-    for (const spec::Panel& q : b.spec.panels)
-        if (!a.spec.find_panel(q.id)) {
+    for (const blueprint::Panel& q : b.blueprint.panels)
+        if (!a.blueprint.find_panel(q.id)) {
             added.insert("panel " + q.id);
-            for (WidgetDiffLine& l : widget_item_lines(spec::to_json(q))) out.push_back(std::move(l));
+            for (WidgetDiffLine& l : widget_item_lines(blueprint::to_json(q))) out.push_back(std::move(l));
         }
-    for (const spec::Source& q : b.spec.sources)
-        if (!a.spec.find_source(q.id)) {
+    for (const blueprint::Source& q : b.blueprint.sources)
+        if (!a.blueprint.find_source(q.id)) {
             added.insert("source " + q.id);
-            for (WidgetDiffLine& l : widget_item_lines(spec::to_json(q))) out.push_back(std::move(l));
+            for (WidgetDiffLine& l : widget_item_lines(blueprint::to_json(q))) out.push_back(std::move(l));
         }
-    for (WidgetDiffLine& l : widget_compact_diff(a.spec, b.spec, std::string()))
+    for (WidgetDiffLine& l : widget_compact_diff(a.blueprint, b.blueprint, std::string()))
         if (!added.count(l.key)) out.push_back(std::move(l));
     return out;
 }

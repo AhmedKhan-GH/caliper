@@ -8,7 +8,7 @@
 
 namespace caliper_draw {
 
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace cp = caliper_builder::programs;
 
 const cs::Piece* library_piece(const std::string& name) {

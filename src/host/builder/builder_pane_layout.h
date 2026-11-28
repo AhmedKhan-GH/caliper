@@ -9,12 +9,12 @@
 // strips leave:
 //
 //   ┌──────────┬─────────────────────────────┬──────────────┐
-//   │ Sources  │ canvas: the spec's panels   │ Properties   │
+//   │ Sources  │ canvas: the blueprint's panels   │ Properties   │
 //   │          │                             │ (upper part) │
 //   │          │                             ├──────────────┤
 //   ├──────────┤                             │ chat (lower, │
 //   │Primitives├─────────────────────────────┤ when given)  │
-//   │          │ spec text (toggled)         │              │
+//   │          │ blueprint text (toggled)         │              │
 //   └──────────┴─────────────────────────────┴──────────────┘
 //
 // Each column is a share of the width with a minimum that grows with the
@@ -32,7 +32,7 @@
 // panel); the panel's centre (tabbed with it); or, for a source, one of the
 // panel's slots, laid out as a column of rows in its centre.
 // ============================================================================
-#include "spec_runtime/spec_layout.h"
+#include "blueprint_runtime/blueprint_layout.h"
 
 #include <string>
 #include <vector>
@@ -66,19 +66,19 @@ struct BuilderPaneMetrics {
 };
 
 struct BuilderPaneLayoutInput {
-    SpecRect area;               // the work area the host's strips leave
+    BlueprintRect area;               // the work area the host's strips leave
     bool build = true;           // build mode; without it the canvas takes the area
-    bool text_open = false;      // the spec text strip
+    bool text_open = false;      // the blueprint text strip
     bool chat = false;           // the right column's lower part (the side chat)
 };
 
 struct BuilderPaneLayout {
     bool left = false, right = false, strip = false, chat = false;   // shown
-    SpecRect left_column, sources, primitives;
-    SpecRect canvas;
-    SpecRect strip_rect;
-    SpecRect right_column, properties, chat_rect;
-    std::vector<SpecRect> rules;          // 1 px rules between the regions
+    BlueprintRect left_column, sources, primitives;
+    BlueprintRect canvas;
+    BlueprintRect strip_rect;
+    BlueprintRect right_column, properties, chat_rect;
+    std::vector<BlueprintRect> rules;          // 1 px rules between the regions
     std::vector<std::string> collapsed;   // what gave way, in order: "strip", "right", "left"
 };
 
@@ -100,28 +100,28 @@ struct DropHit {
 // dragged source offers in a panel's centre (0 for a primitive or a panel),
 // laid out under the panel's title strip of height `strip`. A point outside
 // the canvas is DropZone::none.
-DropHit hit_drop(const SpecLayout& layout, const SpecRect& canvas, float x, float y, int slots, float strip,
+DropHit hit_drop(const BlueprintLayout& layout, const BlueprintRect& canvas, float x, float y, int slots, float strip,
                  const BuilderPaneMetrics& m);
 
 // The slot rows in a panel's rectangle: a column centred in it, one row per
 // slot, cut to what fits under the panel's strip of height `strip`.
-std::vector<SpecRect> drop_slot_rows(const SpecRect& panel, float strip, int slots, const BuilderPaneMetrics& m);
+std::vector<BlueprintRect> drop_slot_rows(const BlueprintRect& panel, float strip, int slots, const BuilderPaneMetrics& m);
 
 // The draggable divider under (x, y), a split of two children whose rule is
 // within `divider_slop` of the point; null when there is none.
-const SpecLayoutSplit* hit_divider(const SpecLayout& layout, float x, float y, const BuilderPaneMetrics& m);
+const BlueprintLayoutSplit* hit_divider(const BlueprintLayout& layout, float x, float y, const BuilderPaneMetrics& m);
 
 // The ratio a divider dragged to (x, y) gives its split, snapped to
 // hundredths from 0.05 to 0.95.
-double divider_ratio(const SpecLayoutSplit& split, float x, float y);
+double divider_ratio(const BlueprintLayoutSplit& split, float x, float y);
 
 // The panel whose title strip (its top `strip` pixels; a tab has none) holds
 // (x, y), or "".
-std::string hit_header(const SpecLayout& layout, float x, float y, float strip);
+std::string hit_header(const BlueprintLayout& layout, float x, float y, float strip);
 
 // The panel whose rectangle holds (x, y), or "".
-std::string hit_panel(const SpecLayout& layout, float x, float y);
+std::string hit_panel(const BlueprintLayout& layout, float x, float y);
 
-bool spec_rect_contains(const SpecRect& r, float x, float y);
+bool blueprint_rect_contains(const BlueprintRect& r, float x, float y);
 
 }  // namespace caliper_host

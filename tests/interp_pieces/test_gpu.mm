@@ -8,7 +8,7 @@
 #include "live/live_scene.h"
 #include "live/live_views_scene.h"
 #include "gfx/shaders/generated/programs_metal.h"
-#include "spec_runtime/spec_offscreen.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -18,7 +18,7 @@ namespace mr = match_rig;
 namespace dp = draw_parity;
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
-namespace cs = caliper_builder::spec;
+namespace cs = caliper_builder::blueprint;
 namespace wire = caliper_net::wire;
 using caliper_net::Json;
 using mr::HostTensor;
@@ -173,7 +173,7 @@ struct Export {
             add_frame(m);
         }
         {
-            // The actual browser spec page consumes these same files and resource bytes.
+            // The actual browser blueprint page consumes these same files and resource bytes.
             nlohmann::json viewer = {{"id", id}, {"title", "Attribution Graph"}, {"state", "ready"}, {"error", nullptr},
                 {"piece", {{"name", piece.name}, {"version", piece.version}, {"from", "library"}}},
                 {"params", nlohmann::json::parse(values.dump())}, {"resources", nlohmann::json::array()}};
@@ -831,7 +831,7 @@ TEST_CASE("dynamic labels retain complete UTF-8 characters at the byte limit") {
 TEST_CASE("native scene pointer hover shows labels without a click or derive update") {
     @autoreleasepool {
         std::string why;
-        auto canvas = caliper_host::SpecOffscreen::create(size, size, 1, &why);
+        auto canvas = caliper_host::BlueprintOffscreen::create(size, size, 1, &why);
         if (!canvas) CALIPER_SKIP_NO_GPU(why);
         auto backend = caliper_gfx::make_metal_backend(canvas->native_device(), canvas->native_queue());
         REQUIRE(backend);
@@ -981,7 +981,7 @@ TEST_CASE("panel layouts retain graph coverage and disjoint example and probabil
             const unsigned height = name == "attribution_graph" ? 760 : 360;
             const unsigned label_count = name == "attribution_graph" ? 4 : name == "token_strip" ? 200 : 10;
             std::string why;
-            auto canvas = caliper_host::SpecOffscreen::create(width, height, 1, &why);
+            auto canvas = caliper_host::BlueprintOffscreen::create(width, height, 1, &why);
             if (!canvas) CALIPER_SKIP_NO_GPU(why);
             auto backend = caliper_gfx::make_metal_backend(canvas->native_device(), canvas->native_queue());
             REQUIRE(backend);

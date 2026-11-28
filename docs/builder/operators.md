@@ -1,6 +1,6 @@
 # Operators
 
-An operator is a step of a source, like the steps `slice`, `reduce` and `normalise`. Its input is a tensor and its output is geometry: named arrays that the slots of an [entity](scene-entities.md) bind. An operator composes after the other steps and after a `window`. A step after an operator is `spec.bad_transform`, because geometry is not a tensor.
+An operator is a step of a source, like the steps `slice`, `reduce` and `normalise`. Its input is a tensor and its output is geometry: named arrays that the slots of an [entity](scene-entities.md) bind. An operator composes after the other steps and after a `window`. A step after an operator is `blueprint.bad_transform`, because geometry is not a tensor.
 
 ```toml
 [[source]]
@@ -22,11 +22,11 @@ When R times C is above `max_cells`, the operator pools blocks of f by f cells. 
 - `x` (R') holds the mean coordinate of the pooled rows. After a `window` it is the step, else the row index.
 - `y` (C') holds the mean column index of the pooled columns.
 
-When the catalog gives the shape, a tensor of another rank is `spec.operator_shape`. Without the shape, the panel shows "Wrong shape".
+When the catalog gives the shape, a tensor of another rank is `blueprint.operator_shape`. Without the shape, the panel shows "Wrong shape".
 
 ## Path Operator
 
-`path` makes a polyline through the rows of a tensor with shape (R, D) and D at least 2. Its parameters are `columns`, two or three column indices with the first three as default, and `max_points`, from 2 to 1,048,576 with a default of 65,536. A column past D is `spec.operator_shape`.
+`path` makes a polyline through the rows of a tensor with shape (R, D) and D at least 2. Its parameters are `columns`, two or three column indices with the first three as default, and `max_points`, from 2 to 1,048,576 with a default of 65,536. A column past D is `blueprint.operator_shape`.
 
 When R is above `max_points`, the operator keeps every s-th row, with the smallest s that fits. The output arrays are `positions` (P, 3) and `values` (P). Two columns give a `z` of 0. The value of a row is its step after a `window`, else its row index. A `lines` entity with `mode = "strip"` draws the path, and a `points` entity draws its vertices.
 

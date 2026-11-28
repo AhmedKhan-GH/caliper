@@ -8,9 +8,9 @@
 // preview's version of itself in place, its title strip marked PREVIEW, and
 // a compact diff under the prompt row lists the changed keys with their old
 // and new values, with Accept, Reject and Refine; the full diff of the
-// spec's canonical TOML is behind Diff. Nothing covers another pane: the
+// blueprint's canonical TOML is behind Diff. Nothing covers another pane: the
 // prompt row and the diff take a band of the panel itself, and the panel's
-// content is drawn below it (SpecRuntime::set_reserve()).
+// content is drawn below it (BlueprintRuntime::set_reserve()).
 //
 // Three parts, so that each is tested without a window:
 //   - WidgetSurface, the state machine: idle, prompt, running, preview,
@@ -53,7 +53,7 @@
 #include <caliper_builder/error.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -70,16 +70,16 @@ struct ImRect;
 
 namespace caliper_host {
 
-class SpecRuntime;
-struct SpecPanelFrame;
+class BlueprintRuntime;
+struct BlueprintPanelFrame;
 struct WidgetRect;
 struct WidgetLayout;
-struct SpecLook;
+struct BlueprintLook;
 
 // ---- what the surface needs of the app ---------------------------------------------------
 
 // The session, as the surface uses it on the frame thread: commands from the
-// ui origin, the open spec, a preview's spec and a preview's panel data.
+// ui origin, the open blueprint, a preview's blueprint and a preview's panel data.
 class WidgetSession {
 public:
     virtual ~WidgetSession() = default;
@@ -87,7 +87,7 @@ public:
     // runs on the app's worker); what the surface would run waits.
     virtual bool ready() const { return true; }
     virtual caliper_builder::CommandResult run(const std::string& name, nlohmann::json args) = 0;
-    virtual std::optional<caliper_builder::OpenSpec> open_spec() const = 0;
+    virtual std::optional<caliper_builder::OpenBlueprint> open_blueprint() const = 0;
     virtual caliper_builder::PreviewState preview(const std::string& id) const = 0;
     virtual caliper_builder::PanelData resolve(const std::string& panel, const std::string& preview) const = 0;
     // The context bundle for a session's first prompt; an empty one by default.
@@ -106,7 +106,7 @@ public:
     explicit SessionWidgetSession(caliper_builder::Session& session, std::function<bool()> busy = {});
     bool ready() const override;
     caliper_builder::CommandResult run(const std::string& name, nlohmann::json args) override;
-    std::optional<caliper_builder::OpenSpec> open_spec() const override;
+    std::optional<caliper_builder::OpenBlueprint> open_blueprint() const override;
     caliper_builder::PreviewState preview(const std::string& id) const override;
     caliper_builder::PanelData resolve(const std::string& panel, const std::string& preview) const override;
     // build_context_bundle() from the ui origin, read on the preview.
@@ -118,21 +118,21 @@ private:
     std::function<bool()> busy_;
 };
 
-// Where the surface draws a preview in place: the spec runtime
-// (SpecRuntime::set_preview()), or a fake in tests.
+// Where the surface draws a preview in place: the blueprint runtime
+// (BlueprintRuntime::set_preview()), or a fake in tests.
 class WidgetPreviewSink {
 public:
     virtual ~WidgetPreviewSink() = default;
-    virtual void show(const caliper_builder::spec::Panel& panel, const caliper_builder::PanelData& data,
-                      const caliper_builder::spec::Spec& spec) = 0;
+    virtual void show(const caliper_builder::blueprint::Panel& panel, const caliper_builder::PanelData& data,
+                      const caliper_builder::blueprint::Blueprint& blueprint) = 0;
     virtual void clear(const std::string& panel) = 0;
-    // The whole spec of a preview that adds, removes or moves panels, the
-    // added ones marked; cleared by clear_spec().
-    virtual void show_spec(const caliper_builder::spec::Spec& spec, const std::set<std::string>& added) {
-        (void)spec;
+    // The whole blueprint of a preview that adds, removes or moves panels, the
+    // added ones marked; cleared by clear_blueprint().
+    virtual void show_blueprint(const caliper_builder::blueprint::Blueprint& blueprint, const std::set<std::string>& added) {
+        (void)blueprint;
         (void)added;
     }
-    virtual void clear_spec() {}
+    virtual void clear_blueprint() {}
 };
 
 // ---- the compact diff -------------------------------------------------------------------
@@ -197,7 +197,7 @@ public:
     // ---- input events
     // ⌘K on a target: the prompt, or with no provider the prompt that offers
     // only Ask in chat. Whatever was open on another target is closed first.
-    // False when the target is not in the open spec.
+    // False when the target is not in the open blueprint.
     bool open(const WidgetTarget& target);
     void set_text(std::string text);
     // Enter in the prompt: begins the preview on the first prompt, then
@@ -206,7 +206,7 @@ public:
     void accept();           // preview: preview.commit from the ui origin
     void reject();           // preview, conflict: preview.discard
     void refine();           // preview: the prompt for a follow-up on the same preview;
-                             // conflict: a new preview from the current spec
+                             // conflict: a new preview from the current blueprint
     void escape();           // leaves the innermost thing open (see the .cpp)
     void cancel();           // running: cancels the turn and discards the preview
     void ask_in_chat();      // hands the request to the side chat
@@ -222,7 +222,7 @@ public:
     void abandon();
     void act(WidgetAction action);
 
-    // ---- per frame: the agent's events, the open spec changing under the
+    // ---- per frame: the agent's events, the open blueprint changing under the
     // preview, and what waited for the session.
     void update();
 
@@ -261,17 +261,17 @@ public:
     // ---- the ImGui side (frame thread)
     // Installs the band and the overlay on the runtime and draws previews
     // there; detach() takes them off.
-    void attach(SpecRuntime& runtime);
+    void attach(BlueprintRuntime& runtime);
     void detach();
     // Reads ⌘K (Ctrl+K) on `focused` (or the panel last clicked) and Escape
     // unless `keys` is false (a page that routes them itself), Enter on the
     // card, then update(). `look` sizes the band.
-    void frame(const SpecLook& look, const std::string& focused = {}, bool keys = true);
+    void frame(const BlueprintLook& look, const std::string& focused = {}, bool keys = true);
     // The band the surface keeps under a panel's strip.
-    float reserve(const SpecPanelFrame& frame) const;
+    float reserve(const BlueprintPanelFrame& frame) const;
     // Draws the surface inside the target panel's band; for any panel,
     // notes a click as its focus.
-    void overlay(const SpecPanelFrame& frame);
+    void overlay(const BlueprintPanelFrame& frame);
     // A target drawn under a row of the builder pane (WidgetTarget::anchor):
     // whether it is open there, the height it needs under that row at
     // `width` (0 when it is not open there), and its drawing in `rect`.
@@ -311,7 +311,7 @@ private:
     WidgetState state_ = WidgetState::idle;
     WidgetTarget target_;
     std::string text_, request_, preview_, progress_, reply_, thought_, full_diff_;
-    std::string seen_open_text_;   // the open spec the preview was last read against
+    std::string seen_open_text_;   // the open blueprint the preview was last read against
     std::vector<WidgetDiffLine> diff_;
     std::vector<WidgetExchange> conversation_;
     std::optional<WidgetHandoff> handoff_;
@@ -333,13 +333,13 @@ private:
     std::string model_;
 
     // ImGui side
-    SpecRuntime* runtime_ = nullptr;
-    std::unique_ptr<SpecLook> look_;   // the look of the last frame()
+    BlueprintRuntime* runtime_ = nullptr;
+    std::unique_ptr<BlueprintLook> look_;   // the look of the last frame()
     std::string focused_;
     bool focus_input_ = false;
     std::string shown_panel_;       // the panel the sink shows a preview in
-    bool shown_spec_ = false;       // the sink shows the whole spec's preview
-    // The undo step of the spec.new the preview needed (history.list's id
+    bool shown_blueprint_ = false;       // the sink shows the whole blueprint's preview
+    // The undo step of the blueprint.new the preview needed (history.list's id
     // right after it), which a discard undoes while it is the top step; 0 for
     // none. pending_undo_: that step, once the session is free again.
     std::uint64_t created_step_ = 0;
@@ -353,7 +353,7 @@ private:
 
 // The inline widget as one object for a page: the session adapter, the agent
 // and the surface. The page makes one when the session is open, calls
-// attach() with its spec runtime once, frame() each frame before the runtime
+// attach() with its blueprint runtime once, frame() each frame before the runtime
 // draws, and overlay() from the runtime's overlay when it has one of its own
 // (attach() installs the surface's otherwise).
 //
@@ -376,11 +376,11 @@ public:
     ~InlineWidget();
 
     WidgetSurface& surface() { return *surface_; }
-    void attach(SpecRuntime& runtime) { surface_->attach(runtime); }
-    void frame(const SpecLook& look, const std::string& focused = {}, bool keys = true) {
+    void attach(BlueprintRuntime& runtime) { surface_->attach(runtime); }
+    void frame(const BlueprintLook& look, const std::string& focused = {}, bool keys = true) {
         surface_->frame(look, focused, keys);
     }
-    void overlay(const SpecPanelFrame& frame) { surface_->overlay(frame); }
+    void overlay(const BlueprintPanelFrame& frame) { surface_->overlay(frame); }
 
 private:
     std::unique_ptr<SessionWidgetSession> session_;

@@ -1,46 +1,46 @@
-// Tests of the control commands of spec version 1 (design/instruments.md,
+// Tests of the control commands of blueprint version 1 (design/instruments.md,
 // Control Commands and Control Layout): the layout steps of control.create,
-// the commands' own refusals, and, once the spec library reads and validates
+// the commands' own refusals, and, once the blueprint library reads and validates
 // version 1, the edits through the session with their diff, review, dry run
 // and undo.
 #include "helpers.h"
 
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/control.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/control.h>
 
 #include <doctest/doctest.h>
 
 using namespace caliper_builder;
 using namespace session_test;
 using nlohmann::json;
-using spec::LayoutNode;
+using blueprint::LayoutNode;
 
 namespace caliper_builder::control_layout {
 // Defined in control_edit.cpp; no header declares them.
-std::optional<spec::LayoutNode> layout_with_controls(const spec::Spec& s);
-spec::LayoutNode add_to_control_row(std::optional<spec::LayoutNode> layout, const spec::Spec& s, const std::string& id);
+std::optional<blueprint::LayoutNode> layout_with_controls(const blueprint::Blueprint& s);
+blueprint::LayoutNode add_to_control_row(std::optional<blueprint::LayoutNode> layout, const blueprint::Blueprint& s, const std::string& id);
 }  // namespace caliper_builder::control_layout
 
 namespace {
 
 namespace cl = caliper_builder::control_layout;
 
-spec::Panel panel(const std::string& id) {
-    spec::Panel p;
+blueprint::Panel panel(const std::string& id) {
+    blueprint::Panel p;
     p.id = id;
     return p;
 }
 
-spec::Control control(const std::string& id, const std::string& bind = "param:lr") {
-    spec::Control c;
+blueprint::Control control(const std::string& id, const std::string& bind = "param:lr") {
+    blueprint::Control c;
     c.id = id;
-    c.kind = bind.rfind("param:", 0) == 0 || bind == "value" ? spec::ControlKind::slider : spec::ControlKind::button;
+    c.kind = bind.rfind("param:", 0) == 0 || bind == "value" ? blueprint::ControlKind::slider : blueprint::ControlKind::button;
     c.bind = bind;
     return c;
 }
 
-LayoutNode split(spec::SplitDirection d, std::vector<LayoutNode> children) {
+LayoutNode split(blueprint::SplitDirection d, std::vector<LayoutNode> children) {
     LayoutNode n;
     n.kind = LayoutNode::Kind::split;
     n.split = d;
@@ -50,13 +50,13 @@ LayoutNode split(spec::SplitDirection d, std::vector<LayoutNode> children) {
 
 LayoutNode leaf(const std::string& id) { return LayoutNode::of_panel(id); }
 
-constexpr auto V = spec::SplitDirection::vertical;
-constexpr auto H = spec::SplitDirection::horizontal;
+constexpr auto V = blueprint::SplitDirection::vertical;
+constexpr auto H = blueprint::SplitDirection::horizontal;
 
 }  // namespace
 
 TEST_CASE("control layout: the default places the panels, then one row of the controls") {
-    spec::Spec s;
+    blueprint::Blueprint s;
     CHECK_FALSE(cl::layout_with_controls(s));
     s.controls = {control("lr")};
     CHECK(*cl::layout_with_controls(s) == leaf("lr"));
@@ -67,13 +67,13 @@ TEST_CASE("control layout: the default places the panels, then one row of the co
     s.panels.push_back(panel("loss"));
     s.controls.pop_back();
     CHECK(*cl::layout_with_controls(s) == split(V, {split(V, {leaf("world"), leaf("loss")}), leaf("lr")}));
-    // A spec's own layout is kept as it is.
+    // A blueprint's own layout is kept as it is.
     s.layout = leaf("world");
     CHECK(*cl::layout_with_controls(s) == leaf("world"));
 }
 
 TEST_CASE("control layout: a new control joins the row of controls under the whole layout") {
-    spec::Spec s;
+    blueprint::Blueprint s;
     // No layout: the control alone.
     s.controls = {control("lr")};
     CHECK(cl::add_to_control_row(std::nullopt, s, "lr") == leaf("lr"));
@@ -109,52 +109,52 @@ TEST_CASE("control layout: a new control joins the row of controls under the who
 }
 
 TEST_CASE("control commands: their own refusals come before the validator") {
-    spec::Spec s;
+    blueprint::Blueprint s;
     s.instrument.id = "m1";
     s.panels = {panel("world")};
     s.controls = {control("lr")};
-    s.version = spec::kFormatVersion;
+    s.version = blueprint::kFormatVersion;
 
-    SpecEdit e = apply_spec_edit(s, "control.patch", {{"id", "momentum"}, {"patch", {{"title", "M"}}}});
+    BlueprintEdit e = apply_blueprint_edit(s, "control.patch", {{"id", "momentum"}, {"patch", {{"title", "M"}}}});
     CHECK(e.error.code == "control.not_found");
     CHECK(e.error.where == "args.id");
-    e = apply_spec_edit(s, "control.remove", {{"id", "momentum"}});
+    e = apply_blueprint_edit(s, "control.remove", {{"id", "momentum"}});
     CHECK(e.error.code == "control.not_found");
-    e = apply_spec_edit(s, "control.create", {{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"}});
+    e = apply_blueprint_edit(s, "control.create", {{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"}});
     CHECK(e.error.code == "control.exists");
-    e = apply_spec_edit(s, "control.create", {{"id", "world"}, {"kind", "slider"}, {"bind", "param:lr"}});
-    CHECK(e.error.code == "spec.duplicate_id");
-    e = apply_spec_edit(s, "control.create", {{"id", "x"}, {"kind", "dial"}, {"bind", "param:lr"}});
-    CHECK(e.error.code == "spec.unknown_control_kind");
-    e = apply_spec_edit(s, "control.create",
+    e = apply_blueprint_edit(s, "control.create", {{"id", "world"}, {"kind", "slider"}, {"bind", "param:lr"}});
+    CHECK(e.error.code == "blueprint.duplicate_id");
+    e = apply_blueprint_edit(s, "control.create", {{"id", "x"}, {"kind", "dial"}, {"bind", "param:lr"}});
+    CHECK(e.error.code == "blueprint.unknown_control_kind");
+    e = apply_blueprint_edit(s, "control.create",
                         {{"id", "x"}, {"kind", "slider"}, {"bind", "param:lr"}, {"place", {{"target", "nope"}, {"where", "below"}}}});
     CHECK(e.error.code == "panel.not_found");
     CHECK(e.error.where == "args.place.target");
-    e = apply_spec_edit(s, "control.patch", {{"id", "lr"}, {"patch", {{"options", {{"knob", 1}}}}}});
-    CHECK(e.error.code == "spec.unknown_option");
-    e = apply_spec_edit(s, "control.patch", {{"id", "lr"}, {"patch", {{"options", {{"min", "low"}}}}}});
-    CHECK(e.error.code == "spec.wrong_type");
+    e = apply_blueprint_edit(s, "control.patch", {{"id", "lr"}, {"patch", {{"options", {{"knob", 1}}}}}});
+    CHECK(e.error.code == "blueprint.unknown_option");
+    e = apply_blueprint_edit(s, "control.patch", {{"id", "lr"}, {"patch", {{"options", {{"min", "low"}}}}}});
+    CHECK(e.error.code == "blueprint.wrong_type");
     CHECK(apply_control_edit(s, "control.move", json::object(), {}).error.code == "command.unknown");
 }
 
-TEST_CASE("control commands: create, patch and remove edit the open spec with a diff and undo") {
+TEST_CASE("control commands: create, patch and remove edit the open blueprint with a diff and undo") {
     auto s = open_session(fresh_dir("control_edit") + "/workspace");
-    ok(*s, "spec.new", {{"id", "m1"}});
-    CHECK(s->open_spec()->spec.version == spec::kFormatVersion);
+    ok(*s, "blueprint.new", {{"id", "m1"}});
+    CHECK(s->open_blueprint()->blueprint.version == blueprint::kFormatVersion);
 
     // A dry run checks and shows the diff, and changes nothing.
     json r = ok(*s, "control.create", {{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"}, {"dry_run", true}});
     CHECK(r["applied"] == false);
     CHECK(r["diff"].get<std::string>().find("param:lr") != std::string::npos);
-    CHECK(s->open_spec()->spec.controls.empty());
+    CHECK(s->open_blueprint()->blueprint.controls.empty());
 
-    // The first control keeps the spec at format version 2.
+    // The first control keeps the blueprint at format version 3.
     r = ok(*s, "control.create",
            {{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"}, {"title", "Learning rate"}, {"options", {{"log", true}}}});
     CHECK(r["id"] == "lr");
     CHECK(r["applied"] == true);
-    spec::Spec now = s->open_spec()->spec;
-    CHECK(now.version == spec::kFormatVersion);
+    blueprint::Blueprint now = s->open_blueprint()->blueprint;
+    CHECK(now.version == blueprint::kFormatVersion);
     REQUIRE(now.controls.size() == 1);
     CHECK(now.controls[0].title == std::optional<std::string>("Learning rate"));
     CHECK(now.controls[0].options.log == std::optional<bool>(true));
@@ -163,32 +163,32 @@ TEST_CASE("control commands: create, patch and remove edit the open spec with a 
 
     // A second control joins the row.
     ok(*s, "control.create", {{"id", "pause"}, {"kind", "button"}, {"bind", "run:pause"}});
-    CHECK(*s->open_spec()->spec.layout == split(H, {leaf("lr"), leaf("pause")}));
+    CHECK(*s->open_blueprint()->blueprint.layout == split(H, {leaf("lr"), leaf("pause")}));
 
     // A patch merges its keys; null clears one.
     r = ok(*s, "control.patch", {{"id", "lr"}, {"patch", {{"title", nullptr}, {"options", {{"min", 1e-4}, {"max", 0.1}, {"log", nullptr}}}}}});
     CHECK(r["control"] == json{{"id", "lr"}, {"kind", "slider"}, {"title", nullptr}, {"bind", "param:lr"},
                                {"options", {{"min", 1e-4}, {"max", 0.1}}}});
-    CHECK(err(*s, "control.patch", {{"id", "lr"}, {"patch", {{"bind", "action:save"}}}}) == "spec.control_mismatch");
+    CHECK(err(*s, "control.patch", {{"id", "lr"}, {"patch", {{"bind", "action:save"}}}}) == "blueprint.control_mismatch");
 
     // A remove takes the control out of the layout; undo puts it back in its place.
     ok(*s, "control.remove", {{"id", "lr"}});
-    CHECK(s->open_spec()->spec.find_control("lr") == nullptr);
-    CHECK(*s->open_spec()->spec.layout == leaf("pause"));
+    CHECK(s->open_blueprint()->blueprint.find_control("lr") == nullptr);
+    CHECK(*s->open_blueprint()->blueprint.layout == leaf("pause"));
     ok(*s, "history.undo");
-    CHECK(s->open_spec()->spec.find_control("lr") != nullptr);
-    CHECK(*s->open_spec()->spec.layout == split(H, {leaf("lr"), leaf("pause")}));
+    CHECK(s->open_blueprint()->blueprint.find_control("lr") != nullptr);
+    CHECK(*s->open_blueprint()->blueprint.layout == split(H, {leaf("lr"), leaf("pause")}));
     CHECK(err(*s, "control.remove", {{"id", "momentum"}}) == "control.not_found");
 }
 
 TEST_CASE("control commands: a control placed below a scene panel, and the version raise is one undo step") {
     auto s = open_session(fresh_dir("control_edit_place") + "/workspace");
-    ok(*s, "spec.new", {{"id", "m1"}});
+    ok(*s, "blueprint.new", {{"id", "m1"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
-    const spec::Spec before = s->open_spec()->spec;
+    const blueprint::Blueprint before = s->open_blueprint()->blueprint;
     ok(*s, "control.create",
        {{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"}, {"place", {{"target", "world"}, {"where", "below"}, {"ratio", 0.15}}}});
-    const spec::Spec after = s->open_spec()->spec;
+    const blueprint::Blueprint after = s->open_blueprint()->blueprint;
     LayoutNode want = split(V, {leaf("world"), leaf("lr")});
     want.ratio = 0.85;
     CHECK(*after.layout == want);
@@ -197,12 +197,12 @@ TEST_CASE("control commands: a control placed below a scene panel, and the versi
        {{"id", "pause"}, {"kind", "button"}, {"bind", "run:pause"}, {"place", {{"target", "lr"}, {"where", "beside"}}}});
     ok(*s, "history.undo");
     ok(*s, "history.undo");
-    CHECK(s->open_spec()->spec == before);
+    CHECK(s->open_blueprint()->blueprint == before);
 }
 
 TEST_CASE("control closable and layout.lock enforce non-closable controls and undo") {
     auto s = open_session(fresh_dir("control_closable") + "/workspace");
-    ok(*s, "spec.new", {{"id", "m2"}});
+    ok(*s, "blueprint.new", {{"id", "m2"}});
     ok(*s, "control.create", {{"id", "lr"}, {"kind", "slider"}, {"closable", false}, {"bind", "param:lr"}});
     ok(*s, "control.create", {{"id", "pause"}, {"kind", "button"}, {"bind", "run:pause"}});
 
@@ -216,7 +216,7 @@ TEST_CASE("control closable and layout.lock enforce non-closable controls and un
 
     // Undo reverts layout.lock cleanly.
     ok(*s, "history.undo");
-    CHECK_FALSE(s->open_spec()->spec.instrument.layout_locked.value_or(false));
+    CHECK_FALSE(s->open_blueprint()->blueprint.instrument.layout_locked.value_or(false));
     ok(*s, "control.remove", {{"id", "pause"}});
     CHECK(err(*s, "control.remove", {{"id", "lr"}}) == "control.not_closable");
 
@@ -224,5 +224,5 @@ TEST_CASE("control closable and layout.lock enforce non-closable controls and un
     const json patched = ok(*s, "control.patch", {{"id", "lr"}, {"patch", {{"closable", nullptr}}}});
     CHECK_FALSE(patched["control"].contains("closable"));
     ok(*s, "control.remove", {{"id", "lr"}});
-    CHECK(s->open_spec()->spec.find_control("lr") == nullptr);
+    CHECK(s->open_blueprint()->blueprint.find_control("lr") == nullptr);
 }

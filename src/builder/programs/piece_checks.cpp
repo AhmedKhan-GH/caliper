@@ -1,7 +1,7 @@
 // Layouts and the checks of a piece's manifest, its WebGPU limits and the
 // bindings of an instance (programs/pieces.h, design/programmable-graphics.md:
 // Piece Manifest, Generated Header, Check Order 2 and Check Codes). This file
-// needs only the standard library and spec/piece.h, because the browser
+// needs only the standard library and blueprint/piece.h, because the browser
 // module compiles it too. Every size is bounded before it is multiplied, and
 // every product is computed in 64 bits from factors below 2^32, so that no
 // sum or product can wrap.
@@ -16,7 +16,7 @@ namespace caliper_builder::programs {
 
 namespace {
 
-namespace pl = spec::piece_limits;
+namespace pl = blueprint::piece_limits;
 
 Verdict fail(const char* code, std::string message, std::string where = {}) {
     Verdict v;
@@ -97,25 +97,25 @@ bool scalar(std::string_view t) { return t == "f32" || t == "i32" || t == "u32";
 
 std::uint32_t round_up(std::uint32_t v, std::uint32_t align) { return (v + align - 1) / align * align; }
 
-bool has_layout(const spec::Layout& l) { return l.element || l.type_name || !l.fields.empty(); }
+bool has_layout(const blueprint::Layout& l) { return l.element || l.type_name || !l.fields.empty(); }
 
 // The bytes of `count` elements of `stride` bytes; both are below 2^32.
 std::uint64_t bytes_of(std::uint32_t count, std::uint32_t stride) { return std::uint64_t(count) * stride; }
 
-const spec::Resource* find_resource(const spec::Piece& p, std::string_view id) {
-    for (const spec::Resource& r : p.resources)
+const blueprint::Resource* find_resource(const blueprint::Piece& p, std::string_view id) {
+    for (const blueprint::Resource& r : p.resources)
         if (r.id == id) return &r;
     return nullptr;
 }
-const spec::PieceInput* find_input(const spec::Piece& p, std::string_view name) {
-    for (const spec::PieceInput& in : p.inputs)
+const blueprint::PieceInput* find_input(const blueprint::Piece& p, std::string_view name) {
+    for (const blueprint::PieceInput& in : p.inputs)
         if (in.name == name) return &in;
     return nullptr;
 }
 
 // A layout's field by name, or null.
-const spec::Field* find_field(const spec::Layout& l, std::string_view name) {
-    for (const spec::Field& f : l.fields)
+const blueprint::Field* find_field(const blueprint::Layout& l, std::string_view name) {
+    for (const blueprint::Field& f : l.fields)
         if (f.name == name) return &f;
     return nullptr;
 }
@@ -133,7 +133,7 @@ bool is_import(std::string_view s, std::string* name) {
 
 class ManifestCheck {
 public:
-    explicit ManifestCheck(const spec::Piece& p) : p_(p) {}
+    explicit ManifestCheck(const blueprint::Piece& p) : p_(p) {}
 
     Verdict run() {
         Verdict v = check_piece_name(p_.name, p_.version);
@@ -174,7 +174,7 @@ private:
             return fail(kPieceBadManifest, "A piece has a derive half, a draw half or both; this one has neither.");
         for (const auto& [file, text] : p_.files) {
             bool known = false;
-            for (const char* f : spec::kPieceFiles) known = known || file == f;
+            for (const char* f : blueprint::kPieceFiles) known = known || file == f;
             if (!known)
                 return fail(kPieceBadPath,
                             "A piece's files are common.wgsl, derive.wgsl and draw.wgsl; " + quote(file) +
@@ -224,7 +224,7 @@ private:
         for (std::size_t i = 0; i < p_.inputs.size(); ++i)
             if (Verdict v = one(p_.inputs[i].name, at("inputs", i) + ".name", kPieceBadManifest); !v.ok()) return v;
         for (std::size_t i = 0; i < p_.resources.size(); ++i) {
-            const spec::Resource& r = p_.resources[i];
+            const blueprint::Resource& r = p_.resources[i];
             if (Verdict v = one(r.id, at("resources", i) + ".id", kProgramBadResource); !v.ok()) return v;
             if (r.counted && !seen.insert(r.id + "_count").second)
                 return fail(kProgramBadResource,
@@ -247,10 +247,10 @@ private:
 
     Verdict inputs() {
         for (std::size_t i = 0; i < p_.inputs.size(); ++i) {
-            const spec::PieceInput& in = p_.inputs[i];
+            const blueprint::PieceInput& in = p_.inputs[i];
             const std::string where = at("inputs", i);
-            if (in.kind == spec::InputKind::tensor) {
-                if (spec::tensor_dtypes(in.dtype).empty())
+            if (in.kind == blueprint::InputKind::tensor) {
+                if (blueprint::tensor_dtypes(in.dtype).empty())
                     return fail(kPieceBadManifest,
                                 "A tensor input's dtype is f32, i32, u32, u8 or u16, or two to five of them joined by "
                                 "|, each once.",
@@ -282,7 +282,7 @@ private:
     Verdict params() {
         std::set<std::string> seen;
         for (std::size_t i = 0; i < p_.params.size(); ++i) {
-            const spec::PieceParam& p = p_.params[i];
+            const blueprint::PieceParam& p = p_.params[i];
             const std::string where = at("params", i);
             if (!id_form(p.name) || wgsl_word(p.name) || p.name.find("__") != std::string::npos)
                 return fail(kPieceBadManifest, quote(p.name) + " is not a parameter name.", where + ".name");
@@ -294,13 +294,13 @@ private:
                 if (!value) continue;
                 const double x = *value;
                 bool ok = std::isfinite(x);
-                if (ok && p.type == spec::ParamType::i32) ok = x == std::floor(x) && x >= -2147483648.0 && x <= 2147483647.0;
-                if (ok && p.type == spec::ParamType::u32) ok = x == std::floor(x) && x >= 0 && x <= 4294967295.0;
-                if (ok && p.type == spec::ParamType::f32) ok = std::fabs(x) <= 3.4028234663852886e38;
+                if (ok && p.type == blueprint::ParamType::i32) ok = x == std::floor(x) && x >= -2147483648.0 && x <= 2147483647.0;
+                if (ok && p.type == blueprint::ParamType::u32) ok = x == std::floor(x) && x >= 0 && x <= 4294967295.0;
+                if (ok && p.type == blueprint::ParamType::f32) ok = std::fabs(x) <= 3.4028234663852886e38;
                 if (!ok)
                     return fail(kPieceBadManifest,
                                 std::string("The ") + key + " of the parameter " + quote(p.name) +
-                                    " is not a value of its type " + spec::param_type_name(p.type) + ".",
+                                    " is not a value of its type " + blueprint::param_type_name(p.type) + ".",
                                 where + "." + key);
             }
             if (p.min && p.max && *p.min > *p.max)
@@ -318,12 +318,12 @@ private:
     Verdict resources() {
         std::uint64_t published = 0;   // bytes of all published resources: what one pass sends to a viewer
         for (std::size_t i = 0; i < p_.resources.size(); ++i) {
-            const spec::Resource& r = p_.resources[i];
+            const blueprint::Resource& r = p_.resources[i];
             const std::string where = at("resources", i);
             if (r.keep && (*r.keep < 1 || *r.keep > pl::kKeepMax))
                 return fail(kProgramBadResource, "keep is from 1 to " + std::to_string(pl::kKeepMax) + ".",
                             where + ".keep");
-            if (r.kind == spec::ResourceKind::buffer) {
+            if (r.kind == blueprint::ResourceKind::buffer) {
                 ElementLayout l;
                 if (Verdict v = element_layout(r.layout, &l); !v.ok()) {
                     v.where = where + (v.where.empty() ? "" : "." + v.where);
@@ -355,14 +355,14 @@ private:
                                 "A texture has a format and a size, and no element, struct, count or counted.", where);
                 if (!r.layout.fields.empty()) {
                     const auto& fields = r.layout.fields;
-                    if (spec::texture_format(r) != "r32uint" || fields.size() != 1 ||
+                    if (blueprint::texture_format(r) != "r32uint" || fields.size() != 1 ||
                         !field_form(fields[0].name) || fields[0].name.find("__") != std::string::npos ||
                         (fields[0].type != "f32" && fields[0].type != "i32" && fields[0].type != "u32"))
                         return fail(kProgramBadResource,
                                     "An r32uint texture can name one scalar field of type f32, i32 or u32.",
                                     where + ".fields");
                 }
-                if (r.format && !spec::texture_format_ok(*r.format))
+                if (r.format && !blueprint::texture_format_ok(*r.format))
                     return fail(kProgramBadResource,
                                 "A texture's format is rgba8unorm, r8unorm or r32uint, not " + quote(*r.format) + ".",
                                 where + ".format");
@@ -375,7 +375,7 @@ private:
                     return fail(kProgramBadResource,
                                 "A texture's texels are from 1 to its width times its height.", where + ".texels");
                 // At most 2^26 texels of 4 bytes: the product cannot wrap.
-                const std::uint64_t bytes = spec::texture_bytes(r);
+                const std::uint64_t bytes = blueprint::texture_bytes(r);
                 const std::uint64_t max_bytes = r.publish ? pl::kPublishedTextureBytesMax : pl::kResourceBytesMax;
                 if (bytes > max_bytes)
                     return fail(kProgramBadResource,
@@ -412,7 +412,7 @@ private:
         }
         std::set<std::pair<std::string, std::uint32_t>> deps;
         for (std::size_t i = 0; i < p_.depends.size(); ++i) {
-            const spec::PieceDependency& d = p_.depends[i];
+            const blueprint::PieceDependency& d = p_.depends[i];
             Verdict v = check_piece_name(d.name, d.version);
             if (!v.ok()) return fail(kPieceBadManifest, v.message, at("depends", i) + "." + v.where);
             if (d.name == p_.name)
@@ -441,14 +441,14 @@ private:
 
     Verdict derive() {
         if (!p_.derive) return {};
-        const spec::Derive& d = *p_.derive;
+        const blueprint::Derive& d = *p_.derive;
         if (d.passes.empty() || d.passes.size() > pl::kDerivePasses)
             return fail(kPieceBadManifest,
                         "The derive half has " + std::to_string(d.passes.size()) + " passes; it has 1 to " +
                             std::to_string(pl::kDerivePasses) + ".",
                         "derive.passes");
         for (std::size_t i = 0; i < d.passes.size(); ++i) {
-            const spec::DerivePass& pass = d.passes[i];
+            const blueprint::DerivePass& pass = d.passes[i];
             const std::string where = at("derive.passes", i);
             if (Verdict v = entry(pass.entry, where + ".entry"); !v.ok()) return v;
             if (Verdict v = workgroups(pass.workgroups, where + ".workgroups"); !v.ok()) return v;
@@ -475,15 +475,15 @@ private:
     // The buffer that an instanced pass counts: a published buffer resource
     // or a buffer input.
     bool countable(const std::string& id) const {
-        if (const spec::Resource* r = find_resource(p_, id))
-            return r->kind == spec::ResourceKind::buffer && r->publish;
-        const spec::PieceInput* in = find_input(p_, id);
-        return in && in->kind == spec::InputKind::buffer;
+        if (const blueprint::Resource* r = find_resource(p_, id))
+            return r->kind == blueprint::ResourceKind::buffer && r->publish;
+        const blueprint::PieceInput* in = find_input(p_, id);
+        return in && in->kind == blueprint::InputKind::buffer;
     }
 
     Verdict draw() {
         if (!p_.draw) return {};
-        const spec::Draw& d = *p_.draw;
+        const blueprint::Draw& d = *p_.draw;
         if (d.frame_ms && !(*d.frame_ms >= 0.1 && *d.frame_ms <= pl::kFrameMsMax))
             return fail(kPieceBadManifest, "draw.frame_ms is from 0.1 to 16.", "draw.frame_ms");
         if (d.memory_mb && (*d.memory_mb < 1 || *d.memory_mb > pl::kDrawMemoryMbMax))
@@ -494,7 +494,7 @@ private:
             return fail(kPieceBadManifest, "The draw half has at most 4 targets.", "draw.targets");
         std::set<std::string> buffers, targets;
         for (std::size_t i = 0; i < d.buffers.size(); ++i) {
-            const spec::DrawBuffer& b = d.buffers[i];
+            const blueprint::DrawBuffer& b = d.buffers[i];
             const std::string where = at("draw.buffers", i);
             ElementLayout l;
             if (Verdict v = element_layout(b.layout, &l); !v.ok()) {
@@ -511,7 +511,7 @@ private:
             buffers.insert(b.id);
         }
         for (std::size_t i = 0; i < d.targets.size(); ++i) {
-            const spec::DrawTarget& t = d.targets[i];
+            const blueprint::DrawTarget& t = d.targets[i];
             if (t.scale != 1.0f && t.scale != 0.5f && t.scale != 0.25f)
                 return fail(kPieceBadManifest, "A target's scale is 1, 0.5 or 0.25.", at("draw.targets", i) + ".scale");
             for (float c : t.clear)
@@ -528,13 +528,13 @@ private:
         std::set<std::string> written;  // targets that an earlier pass wrote
         bool pick_pass = false;
         for (std::size_t i = 0; i < d.passes.size(); ++i) {
-            const spec::DrawPass& pass = d.passes[i];
+            const blueprint::DrawPass& pass = d.passes[i];
             const std::string where = at("draw.passes", i);
-            if (pass.kind == spec::PassKind::compute) {
+            if (pass.kind == blueprint::PassKind::compute) {
                 if (Verdict v = entry(pass.entry, where + ".entry"); !v.ok()) return v;
                 if (Verdict v = workgroups(pass.workgroups, where + ".workgroups"); !v.ok()) return v;
                 if (pass.vertex || !pass.fragment.empty() || pass.target != "host" || pass.instances != 1 ||
-                    pass.instances_of || pass.vertices || pass.topology != spec::DrawTopology::triangle_list ||
+                    pass.instances_of || pass.vertices || pass.topology != blueprint::DrawTopology::triangle_list ||
                     pass.blend || pass.depth || pass.pick || pass.indices)
                     return fail(kProgramBadPass,
                                 "A compute pass has entry, workgroups, writes and reads, and none of the keys of a "
@@ -561,7 +561,7 @@ private:
                         return fail(kProgramBadPass, "A pass with a vertex entry gives vertices or indices.",
                                     where + ".vertices");
                 } else {
-                    if ((pass.vertices && *pass.vertices != 3) || pass.topology != spec::DrawTopology::triangle_list ||
+                    if ((pass.vertices && *pass.vertices != 3) || pass.topology != blueprint::DrawTopology::triangle_list ||
                         pass.instances != 1 || pass.instances_of)
                         return fail(kProgramBadPass,
                                     "A pass without a vertex entry draws one full-screen triangle: 3 vertices, one "
@@ -576,8 +576,8 @@ private:
                     // read of a buffer is bounds-checked. A strip would read the restart index.
                     if (!pass.vertex)
                         return fail(kProgramBadPass, "A pass with indices has a vertex entry.", where + ".indices");
-                    if (pass.topology == spec::DrawTopology::triangle_strip ||
-                        pass.topology == spec::DrawTopology::line_strip)
+                    if (pass.topology == blueprint::DrawTopology::triangle_strip ||
+                        pass.topology == blueprint::DrawTopology::line_strip)
                         return fail(kProgramBadPass,
                                     "A pass with indices draws a list: triangle_list, line_list or point_list.",
                                     where + ".topology");
@@ -586,15 +586,15 @@ private:
                                     "indices names " + quote(*pass.indices) +
                                         ", which is no published buffer resource or buffer input of the piece.",
                                     where + ".indices");
-                    const spec::Resource* r = find_resource(p_, *pass.indices);
-                    const spec::PieceInput* in = r ? nullptr : find_input(p_, *pass.indices);
-                    const spec::Layout& l = r ? r->layout : in->layout;
+                    const blueprint::Resource* r = find_resource(p_, *pass.indices);
+                    const blueprint::PieceInput* in = r ? nullptr : find_input(p_, *pass.indices);
+                    const blueprint::Layout& l = r ? r->layout : in->layout;
                     if (!l.element || *l.element != "u32" || !l.fields.empty())
                         return fail(kProgramBadPass, "indices names " + quote(*pass.indices) + ", whose elements are not u32.",
                                     where + ".indices");
                 }
                 if (pass.instances_of) {
-                    const spec::Resource* resource = find_resource(p_, *pass.instances_of);
+                    const blueprint::Resource* resource = find_resource(p_, *pass.instances_of);
                     if (!countable(*pass.instances_of) && !(resource && resource->publish))
                         return fail(kProgramUnknownResource,
                                     "instances names " + quote(*pass.instances_of) +
@@ -611,7 +611,7 @@ private:
                                     "The pass draws into " + quote(pass.target) + ", which is not host or a target of "
                                                                                   "the piece.",
                                     where + ".target");
-                    if (pass.depth && *pass.depth != spec::DrawDepth::none)
+                    if (pass.depth && *pass.depth != blueprint::DrawDepth::none)
                         return fail(kProgramBadPass, "An offscreen target has no depth; the pass's depth is none.",
                                     where + ".depth");
                     if (pass.pick)
@@ -628,7 +628,7 @@ private:
                                 at(where + ".reads", k));
                 if (!reads.insert(r).second)
                     return fail(kProgramBadPass, "The pass names " + quote(r) + " twice in reads.", at(where + ".reads", k));
-                if (pass.kind == spec::PassKind::render && r == pass.target)
+                if (pass.kind == blueprint::PassKind::render && r == pass.target)
                     return fail(kProgramTargetCycle, "The pass reads its own target " + quote(r) + ".",
                                 at(where + ".reads", k));
                 if (!written.count(r))
@@ -636,10 +636,10 @@ private:
                                 "The pass reads the target " + quote(r) + " before a pass draws into it.",
                                 at(where + ".reads", k));
             }
-            if (pass.kind == spec::PassKind::render && pass.target != "host") written.insert(pass.target);
+            if (pass.kind == blueprint::PassKind::render && pass.target != "host") written.insert(pass.target);
         }
         if (d.pick) {
-            const spec::Resource* r = find_resource(p_, d.pick->resource);
+            const blueprint::Resource* r = find_resource(p_, d.pick->resource);
             if (!r || !r->publish)
                 return fail(kProgramUnknownResource,
                             "The item map names " + quote(d.pick->resource) +
@@ -649,8 +649,8 @@ private:
                 return fail(kProgramBadPick, "The item map names 1 to 8 fields.", "draw.pick.fields");
             // A texture's item is one texel in row order. R32Uint can declare its scalar field.
             // Without a declaration, RGBA8 uses rgba and R32Uint uses value.
-            if (r->kind == spec::ResourceKind::texture) {
-                const std::string format = spec::texture_format(*r);
+            if (r->kind == blueprint::ResourceKind::texture) {
+                const std::string format = blueprint::texture_format(*r);
                 const char* field = format == "rgba8unorm" ? "rgba" : format == "r32uint" ? "value" : nullptr;
                 if (!r->layout.fields.empty()) field = r->layout.fields[0].name.c_str();
                 if (!field || d.pick->fields.size() != 1 || d.pick->fields[0] != field)
@@ -660,8 +660,8 @@ private:
                                 "draw.pick.fields");
             }
             std::set<std::string> fields;
-            for (std::size_t k = 0; r->kind == spec::ResourceKind::buffer && k < d.pick->fields.size(); ++k) {
-                const spec::Field* f = find_field(r->layout, d.pick->fields[k]);
+            for (std::size_t k = 0; r->kind == blueprint::ResourceKind::buffer && k < d.pick->fields.size(); ++k) {
+                const blueprint::Field* f = find_field(r->layout, d.pick->fields[k]);
                 if (!f || !scalar(f->type))
                     return fail(kProgramBadPick,
                                 "The item map names " + quote(d.pick->fields[k]) + ", which is no f32, i32 or u32 field "
@@ -679,9 +679,9 @@ private:
                         "draw.pick");
         }
         if (d.text) {
-            const spec::TextTable& t = *d.text;
-            const spec::Resource* r = find_resource(p_, t.anchors);
-            if (!r || r->kind != spec::ResourceKind::buffer || !r->publish)
+            const blueprint::TextTable& t = *d.text;
+            const blueprint::Resource* r = find_resource(p_, t.anchors);
+            if (!r || r->kind != blueprint::ResourceKind::buffer || !r->publish)
                 return fail(kProgramUnknownResource,
                             "The text table's anchors " + quote(t.anchors) +
                                 " is no published buffer resource of the piece.",
@@ -693,7 +693,7 @@ private:
             } want[] = {{"position", t.position, "vec4<f32>"}, {"string", t.string, "u32"}, {"priority", t.priority, "f32"}};
             for (const auto& w : want) {
                 if (!w.field) continue;
-                const spec::Field* f = find_field(r->layout, *w.field);
+                const blueprint::Field* f = find_field(r->layout, *w.field);
                 if (!f || f->type != w.type)
                     return fail(kProgramBadText,
                                 std::string("The anchors need the ") + w.type + " field " + quote(*w.field) + " for " +
@@ -713,8 +713,8 @@ private:
                                 "strings_from names " + quote(*t.strings_from) +
                                     ", which is no published buffer resource or buffer input of the piece.",
                                 "draw.text.strings_from");
-                const spec::Resource* sr = find_resource(p_, *t.strings_from);
-                const spec::Layout& l = sr ? sr->layout : find_input(p_, *t.strings_from)->layout;
+                const blueprint::Resource* sr = find_resource(p_, *t.strings_from);
+                const blueprint::Layout& l = sr ? sr->layout : find_input(p_, *t.strings_from)->layout;
                 ElementLayout el;
                 bool bytes = element_layout(l, &el).ok() && el.stride > 0 && el.stride <= pl::kStringBytes;
                 for (const FieldLayout& f : el.fields)
@@ -734,10 +734,10 @@ private:
                     return fail(kProgramBadText, "A string of the text table has at most 64 bytes.",
                                 at("draw.text.strings", k));
             if (t.selected) {
-                const auto param = std::find_if(p_.params.begin(), p_.params.end(), [&](const spec::PieceParam& value) {
+                const auto param = std::find_if(p_.params.begin(), p_.params.end(), [&](const blueprint::PieceParam& value) {
                     return value.name == t.selected->param;
                 });
-                if (param == p_.params.end() || param->type == spec::ParamType::f32)
+                if (param == p_.params.end() || param->type == blueprint::ParamType::f32)
                     return fail(kProgramBadText, "The selected label requires an i32 or u32 parameter.",
                                 "draw.text.selected.param");
                 if (t.hover && t.hover->anchor == t.selected->anchor)
@@ -748,12 +748,12 @@ private:
                 if (anchor >= r->count || anchor >= pl::kLabels)
                     return fail(kProgramBadText, "The item label anchor must fit the anchor buffer and the 512-label limit.",
                                 where + ".anchor");
-                const spec::Resource* items = d.pick ? find_resource(p_, d.pick->resource) : nullptr;
-                if (!items || items->kind != spec::ResourceKind::buffer)
+                const blueprint::Resource* items = d.pick ? find_resource(p_, d.pick->resource) : nullptr;
+                if (!items || items->kind != blueprint::ResourceKind::buffer)
                     return fail(kProgramBadText, "An item label requires a buffer item map.", where);
                 std::uint64_t strings = t.strings.size();
                 if (t.strings_from) {
-                    const spec::Resource* source = find_resource(p_, *t.strings_from);
+                    const blueprint::Resource* source = find_resource(p_, *t.strings_from);
                     if (!source)
                         return fail(kProgramBadText, "Item label strings require a resource with a declared count.",
                                     "draw.text.strings_from");
@@ -780,7 +780,7 @@ private:
         std::uint64_t total = 0;
         for (const auto& [input, s] : p_.sample) {
             const std::string where = "sample." + input;
-            const spec::PieceInput* in = find_input(p_, input);
+            const blueprint::PieceInput* in = find_input(p_, input);
             if (!in) return fail(kPieceBadManifest, "The sample names " + quote(input) + ", which is no input.", where);
             if (s.file != "sample/" + input + ".bin")
                 return fail(kPieceBadPath, "The sample of " + quote(input) + " is the file sample/" + input + ".bin.",
@@ -788,7 +788,7 @@ private:
             if (s.shape.empty() || s.shape.size() > 8)
                 return fail(kPieceBadManifest, "A sample's shape has 1 to 8 axes.", where + ".shape");
             std::uint32_t element = 4;
-            if (in->kind == spec::InputKind::tensor) {
+            if (in->kind == blueprint::InputKind::tensor) {
                 if (s.shape.size() < in->rank_min || s.shape.size() > in->rank_max)
                     return fail(kPieceBadManifest, "The sample's rank is outside the input's ranks.", where + ".shape");
             } else {
@@ -815,8 +815,8 @@ private:
     // A struct name that two layouts share must have the same fields in both,
     // because the composer generates it once.
     Verdict structs() {
-        std::map<std::string, const spec::Layout*> seen;
-        auto one = [&](const spec::Layout& l, const std::string& where) -> Verdict {
+        std::map<std::string, const blueprint::Layout*> seen;
+        auto one = [&](const blueprint::Layout& l, const std::string& where) -> Verdict {
             if (!l.type_name) return {};
             auto [it, fresh] = seen.emplace(*l.type_name, &l);
             if (!fresh && it->second->fields != l.fields)
@@ -834,19 +834,19 @@ private:
         return {};
     }
 
-    const spec::Piece& p_;
+    const blueprint::Piece& p_;
 };
 
 }  // namespace
 
-Verdict element_layout(const spec::Layout& layout, ElementLayout* out) {
+Verdict element_layout(const blueprint::Layout& layout, ElementLayout* out) {
     ElementLayout l;
     if (out) *out = l;
     if (layout.element) {
         if (layout.type_name || !layout.fields.empty())
             return fail(kProgramBadLayout, "A layout gives either element, or struct with fields; not both.",
                         "element");
-        if (const std::uint32_t per = spec::narrow_per_word(*layout.element); per > 1) {
+        if (const std::uint32_t per = blueprint::narrow_per_word(*layout.element); per > 1) {
             // Narrow elements, packed into 4-byte words from the low bits up.
             l.stride = 4;
             l.align = 4;
@@ -881,7 +881,7 @@ Verdict element_layout(const spec::Layout& layout, ElementLayout* out) {
     std::uint32_t offset = 0;
     l.align = 4;
     for (std::size_t i = 0; i < layout.fields.size(); ++i) {
-        const spec::Field& f = layout.fields[i];
+        const blueprint::Field& f = layout.fields[i];
         if (!field_form(f.name) || f.name.find("__") != std::string::npos || !names.insert(f.name).second)
             return fail(kProgramBadLayout,
                         quote(f.name) + " is not a field name, or two fields have it; a field is written name: type.",
@@ -907,21 +907,21 @@ Verdict element_layout(const spec::Layout& layout, ElementLayout* out) {
     return {};
 }
 
-Verdict check_piece_manifest(const spec::Piece& piece) { return ManifestCheck(piece).run(); }
+Verdict check_piece_manifest(const blueprint::Piece& piece) { return ManifestCheck(piece).run(); }
 
-Verdict check_web_limits(const spec::Piece& piece) {
+Verdict check_web_limits(const blueprint::Piece& piece) {
     if (!piece.draw) return {};
     // WebGPU's defaults: 8 storage buffers and 16 sampled textures in one
     // stage, and 65,535 workgroups on each axis.
     std::size_t storage = 1;   // caliper_selection
     std::size_t textures = 1;  // caliper_colormaps
-    for (const spec::Resource& r : piece.resources) {
+    for (const blueprint::Resource& r : piece.resources) {
         if (!r.publish) continue;
-        if (r.kind == spec::ResourceKind::buffer) ++storage;
+        if (r.kind == blueprint::ResourceKind::buffer) ++storage;
         else ++textures;
     }
-    for (const spec::PieceInput& in : piece.inputs)
-        if (in.kind == spec::InputKind::buffer) ++storage;
+    for (const blueprint::PieceInput& in : piece.inputs)
+        if (in.kind == blueprint::InputKind::buffer) ++storage;
     storage += piece.draw->buffers.size();
     if (storage > 8)
         return fail(kProgramOverWebLimits,
@@ -930,7 +930,7 @@ Verdict check_web_limits(const spec::Piece& piece) {
                         "and the selection. A browser allows 8.",
                     "draw");
     for (std::size_t i = 0; i < piece.draw->passes.size(); ++i) {
-        const spec::DrawPass& pass = piece.draw->passes[i];
+        const blueprint::DrawPass& pass = piece.draw->passes[i];
         if (textures + pass.reads.size() > 16)
             return fail(kProgramOverWebLimits, "The pass samples more than the 16 textures that a browser allows.",
                         at("draw.passes", i));
@@ -942,13 +942,13 @@ Verdict check_web_limits(const spec::Piece& piece) {
     return {};
 }
 
-Verdict check_tensor_binding(const spec::PieceInput& input, std::string_view dtype, std::uint32_t rank) {
-    if (input.kind != spec::InputKind::tensor)
+Verdict check_tensor_binding(const blueprint::PieceInput& input, std::string_view dtype, std::uint32_t rank) {
+    if (input.kind != blueprint::InputKind::tensor)
         return fail(kPieceBadBinding,
                     "The input " + quote(input.name) + " reads a published buffer, as program:<id>/<resource>; it "
                                                        "binds no tensor.",
                     input.name);
-    const std::vector<std::string> types = spec::tensor_dtypes(input.dtype);
+    const std::vector<std::string> types = blueprint::tensor_dtypes(input.dtype);
     if (std::find(types.begin(), types.end(), dtype) == types.end())
         return fail(kPieceBadBinding,
                     "The input " + quote(input.name) + " reads " + input.dtype + ", and the bound tensor is " +
@@ -962,8 +962,8 @@ Verdict check_tensor_binding(const spec::PieceInput& input, std::string_view dty
     return {};
 }
 
-Verdict check_buffer_binding(const spec::PieceInput& input, const spec::Layout& published) {
-    if (input.kind != spec::InputKind::buffer)
+Verdict check_buffer_binding(const blueprint::PieceInput& input, const blueprint::Layout& published) {
+    if (input.kind != blueprint::InputKind::buffer)
         return fail(kPieceBadBinding,
                     "The input " + quote(input.name) + " reads a tensor, as live:<tensor>; it binds no buffer.",
                     input.name);

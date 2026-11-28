@@ -1,5 +1,5 @@
 // session_internal.h: private types, helpers, and Session::Impl declaration
-// shared across session.cpp, session_catalog.cpp, session_spec.cpp,
+// shared across session.cpp, session_catalog.cpp, session_blueprint.cpp,
 // session_preview.cpp, and session_permissions.cpp.
 #pragma once
 
@@ -19,8 +19,8 @@
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/program_commands.h>
 #include <caliper_builder/session/resource_commands.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <array>
 #include <atomic>
@@ -85,7 +85,7 @@ inline std::vector<std::int64_t> int_list_arg(const json& args, const char* key)
 
 inline Error conflict(const std::string& what) {
     return Error("history.conflict",
-                 "The open spec changed since this step, so " + what + " would overwrite a change it never saw.");
+                 "The open blueprint changed since this step, so " + what + " would overwrite a change it never saw.");
 }
 
 inline const char* loader_status(const std::string& s) {
@@ -114,31 +114,31 @@ inline std::pair<fs::path, bool> fixed_part(const fs::path& pattern) {
 
 }  // namespace session_internal
 
-// The open spec and where it came from. `id` names the document, so that an
-// undo can tell it apart from another spec opened since.
+// The open blueprint and where it came from. `id` names the document, so that an
+// undo can tell it apart from another blueprint opened since.
 struct Document {
     std::uint64_t id = 0;
-    spec::Spec spec;
+    blueprint::Blueprint blueprint;
     std::optional<std::string> path;  // relative to the workspace
     std::string saved_text;           // the canonical text when last opened or saved
 
-    bool dirty() const { return !path || spec::to_toml(spec) != saved_text; }
+    bool dirty() const { return !path || blueprint::to_toml(blueprint) != saved_text; }
 };
 
-struct LoadedSpec {
+struct LoadedBlueprint {
     Error error;
-    spec::Spec spec;
+    blueprint::Blueprint blueprint;
     std::string path;  // relative to the workspace
-    std::vector<spec::Diagnostic> diagnostics;
+    std::vector<blueprint::Diagnostic> diagnostics;
 };
 
-// A stacked preview: the open spec with the edits of `stack` applied, kept in
+// A stacked preview: the open blueprint with the edits of `stack` applied, kept in
 // `shadow`, which was last computed from `base`.
 struct Preview {
     std::string id;
     std::uint64_t doc = 0;  // the document it was begun on
-    spec::Spec base;
-    spec::Spec shadow;
+    blueprint::Blueprint base;
+    blueprint::Blueprint shadow;
     std::vector<CommandInvocation> stack;  // the edits that changed the shadow, in order, without dry_run
     std::size_t bytes = 0;                 // their arguments as JSON text
     std::string panel;                     // the scope: a panel or a source, or neither
@@ -155,7 +155,7 @@ struct Session::Impl {
     std::atomic<DrawStatusHost*> draw_host{nullptr};
     // What the program host was last given (reconcile_hosts()).
     std::mutex reconcile_mutex;
-    std::optional<spec::Spec> reconciled;
+    std::optional<blueprint::Blueprint> reconciled;
     ProgramHost* reconciled_program_host = nullptr;
     std::string workspace;
     SessionOptions options;
@@ -170,12 +170,12 @@ struct Session::Impl {
     std::unique_ptr<CommandQueue> queue;
     // The session state of instruments (design/instrument-interface.md):
     // the values that references read, the readers of each input and the
-    // kept steps. reconcile_hosts() resets them when the open spec changes.
+    // kept steps. reconcile_hosts() resets them when the open blueprint changes.
     ValueStore values;
     StepHistory history;
     DependencyIndex deps;
     std::mutex instrument_mutex;
-    std::optional<spec::Spec> instrumented;  // the spec they were last reset for, under instrument_mutex
+    std::optional<blueprint::Blueprint> instrumented;  // the blueprint they were last reset for, under instrument_mutex
 
     mutable std::mutex doc_mutex;
     std::optional<Document> doc;
@@ -192,7 +192,7 @@ struct Session::Impl {
     // person gave. Bounded, oldest first out.
     std::mutex python_mutex;
     std::deque<std::string> python_asked;
-    // Review of spec edits: whether it is on for each origin, the edits parked
+    // Review of blueprint edits: whether it is on for each origin, the edits parked
     // for review (by invocation key, with the document and the lines the
     // shown change removes and adds), oldest first out, and the review the
     // policy computed last, which the registry keeps with the parked call.
@@ -206,7 +206,7 @@ struct Session::Impl {
     std::deque<Reviewed> reviewed;
     std::pair<std::string, nlohmann::json> last_review;
     // Approvals bound to content (an overwrite of a saved instrument, or the
-    // replacement of an open spec with unsaved changes): the document and the
+    // replacement of an open blueprint with unsaved changes): the document and the
     // digest of what the card showed, by invocation key, oldest first out.
     struct Bound {
         std::string key;
@@ -260,21 +260,21 @@ struct Session::Impl {
 
     // ---- shared helpers and app commands (session.cpp) ----
     std::shared_ptr<SessionHost> current_host() const;
-    spec::SourceResolver resolver() const;
+    blueprint::SourceResolver resolver() const;
     std::string rel(const std::filesystem::path& p) const;
     std::filesystem::path ws() const;
-    std::string spec_label() const;
-    LoadedSpec load_spec_file(const std::string& rel_path, const spec::SourceResolver& res) const;
-    LoadedSpec load_instrument(const std::string& id, const spec::SourceResolver& res) const;
-    void refuse_unresolved_pins(const spec::Spec& s);
+    std::string blueprint_label() const;
+    LoadedBlueprint load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res) const;
+    LoadedBlueprint load_instrument(const std::string& id, const blueprint::SourceResolver& res) const;
+    void refuse_unresolved_pins(const blueprint::Blueprint& s);
     UndoRecord replace_document(Document next);
-    UndoRecord change_spec(spec::Spec after, bool merging, std::size_t bytes);
+    UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes);
     bool instrument_saved(const std::string& id) const;
     CommandOutput panel_render(const CommandContext& ctx);
     CommandOutput run_cmd(const CommandContext& ctx);
     CommandOutput runner_cmd(const CommandContext& ctx);
     CommandOutput events_wait(const CommandContext& ctx);
-    spec::Spec open_copy() const;
+    blueprint::Blueprint open_copy() const;
     CommandOutput piece_cmd(const CommandContext& ctx);
     CommandOutput piece_save(const CommandContext& ctx);
     CommandOutput resource_cmd(const CommandContext& ctx);
@@ -310,22 +310,22 @@ struct Session::Impl {
     CommandOutput loader_run(const CommandContext& ctx);
     CommandOutput loader_delete(const CommandContext& ctx);
 
-    // ---- open spec, instruments and panel data (session_spec.cpp) ----
-    CommandOutput no_open_spec();
-    CommandOutput spec_new(const CommandContext& ctx);
-    CommandOutput open_loaded(LoadedSpec loaded, nlohmann::json result);
-    CommandOutput spec_open(const CommandContext& ctx);
+    // ---- open blueprint, instruments and panel data (session_blueprint.cpp) ----
+    CommandOutput no_open_blueprint();
+    CommandOutput blueprint_new(const CommandContext& ctx);
+    CommandOutput open_loaded(LoadedBlueprint loaded, nlohmann::json result);
+    CommandOutput blueprint_open(const CommandContext& ctx);
     CommandOutput instrument_open(const CommandContext& ctx);
-    Error view_spec(const std::string& instrument, const std::string& preview, spec::Spec* out);
-    CommandOutput spec_get(const CommandContext& ctx);
-    CommandOutput spec_validate(const CommandContext& ctx);
-    SpecEdit edit_spec(const spec::Spec& s, const std::string& name, nlohmann::json& args);
-    CommandOutput spec_edit(const CommandContext& ctx);
+    Error view_blueprint(const std::string& instrument, const std::string& preview, blueprint::Blueprint* out);
+    CommandOutput blueprint_get(const CommandContext& ctx);
+    CommandOutput blueprint_validate(const CommandContext& ctx);
+    BlueprintEdit edit_blueprint(const blueprint::Blueprint& s, const std::string& name, nlohmann::json& args);
+    CommandOutput blueprint_edit(const CommandContext& ctx);
     CommandOutput instrument_save(const CommandContext& ctx);
     CommandOutput instrument_list(const CommandContext& ctx);
     CommandOutput panel_data(const CommandContext& ctx);
 
-    // ---- review of spec edits and stacked previews (session_preview.cpp) ----
+    // ---- review of blueprint edits and stacked previews (session_preview.cpp) ----
     bool review_for(CommandOrigin o) const;
     static std::string change_lines(const std::string& before, const std::string& after);
     nlohmann::json review_of(const CommandInvocation& inv);

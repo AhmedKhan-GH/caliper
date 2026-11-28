@@ -23,7 +23,7 @@ function(caliper_draw_parity_targets)
     add_executable(caliper_draw_parity_tests "${_dir}/test_draw_parity.cpp")
     target_include_directories(caliper_draw_parity_tests PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
     target_link_libraries(caliper_draw_parity_tests PRIVATE caliper_draw caliper_net caliper_tensor_bridge caliper::sdk doctest::doctest
-        $<TARGET_NAME_IF_EXISTS:caliper_builder_spec>)
+        $<TARGET_NAME_IF_EXISTS:caliper_builder_blueprint>)
     set_target_properties(caliper_draw_parity_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_draw_parity_tests COMMAND caliper_draw_parity_tests)
     set_tests_properties(caliper_draw_parity_tests PROPERTIES LABELS "gfx;draw_parity")
@@ -33,7 +33,7 @@ function(caliper_draw_parity_targets)
     add_executable(caliper_draw_parity_app "${_dir}/draw_parity_app.mm")
     target_include_directories(caliper_draw_parity_app PRIVATE
         "${CMAKE_SOURCE_DIR}/src/host" "${CMAKE_SOURCE_DIR}/third_party/stb")
-    target_link_libraries(caliper_draw_parity_app PRIVATE caliper_draw caliper_net caliper_tensor_bridge caliper::sdk $<TARGET_NAME_IF_EXISTS:caliper_builder_spec>
+    target_link_libraries(caliper_draw_parity_app PRIVATE caliper_draw caliper_net caliper_tensor_bridge caliper::sdk $<TARGET_NAME_IF_EXISTS:caliper_builder_blueprint>
         "-framework Metal" "-framework MetalPerformanceShaders" "-framework Foundation")
     set_source_files_properties("${_dir}/draw_parity_app.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(caliper_draw_parity_app PROPERTIES
@@ -60,15 +60,15 @@ function(caliper_draw_parity_targets)
         set_tests_properties(caliper_scene_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120)
     endif()
     # The whole dashboard: the recorded MNIST run in tests/draw_parity/dashboard,
-    # drawn by the app's spec runtime offscreen on Metal into <build>/tests/draw_parity/dashboard_out,
-    # which web/test/draw_parity_dashboard.spec.ts compares with the browser's spec page
+    # drawn by the app's blueprint runtime offscreen on Metal into <build>/tests/draw_parity/dashboard_out,
+    # which web/test/draw_parity_dashboard.spec.ts compares with the browser's blueprint page
     # (CALIPER_DASHBOARD_PARITY_DIR). Without a Metal device it exits 77, a skip.
-    if(TARGET caliper_spec_runtime)
+    if(TARGET caliper_blueprint_runtime)
         add_executable(caliper_dashboard_parity_app "${_dir}/dashboard_parity_app.cpp")
         target_include_directories(caliper_dashboard_parity_app PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
-        target_link_libraries(caliper_dashboard_parity_app PRIVATE caliper_spec_runtime)
+        target_link_libraries(caliper_dashboard_parity_app PRIVATE caliper_blueprint_runtime)
         set_target_properties(caliper_dashboard_parity_app PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-        caliper_spec_runtime_fonts(caliper_dashboard_parity_app)
+        caliper_blueprint_runtime_fonts(caliper_dashboard_parity_app)
         add_test(NAME caliper_draw_parity_dashboard_app
             COMMAND caliper_dashboard_parity_app "${_dir}/dashboard" "${_dir}/pieces"
                     "${CMAKE_BINARY_DIR}/tests/draw_parity/dashboard_out")

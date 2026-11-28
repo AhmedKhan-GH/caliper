@@ -1,20 +1,20 @@
 // caliper-builder-shot: a development tool that builds the three-panel
-// dashboard of dashboard.spec.toml by hand in the builder pane
+// dashboard of dashboard.blueprint.toml by hand in the builder pane
 // (builder_pane.h), on an offscreen canvas, through the pane's own input
 // handling: every click, drag, key and typed text goes through ImGui's event
 // queue, as the platform backend feeds a person's input, and the pane turns
 // it into its gestures. It writes a PNG at each named step, opens no window
 // and is not installed.
 //
-//   caliper-builder-shot --workspace <dir> --instrument-from <spec.toml>
+//   caliper-builder-shot --workspace <dir> --instrument-from <blueprint.toml>
 //                        --files <file>... --out-dir <dir> [options]
 //
-// The workspace is changed: give it a new folder. The spec is begun with
-// spec.new from the builder origin under the instrument id, title and
+// The workspace is changed: give it a new folder. The blueprint is begun with
+// blueprint.new from the builder origin under the instrument id, title and
 // description of --instrument-from's [instrument], the files are dropped on the
 // pane (data.import from the builder origin, their loaders run), and then
 // the scenario builds the dashboard:
-//   1 empty      build mode on the empty spec, the palettes, the two sources
+//   1 empty      build mode on the empty blueprint, the palettes, the two sources
 //   2 series     the curves panel made from the metrics table as a series,
 //                renamed, titled and labelled, Properties showing its bindings
 //   3 heatmap    the attention source with its three transforms, the heatmap
@@ -22,7 +22,7 @@
 //                the source's transforms and their shapes
 //   4 divider    the table dropped under everything, its columns chosen, and
 //                the root divider being dragged to 0.65
-//   5 text       the spec text strip open beside the finished dashboard
+//   5 text       the blueprint text strip open beside the finished dashboard
 //   6 undo       after two undos (⌘Z twice)
 // then redoes both and saves the instrument (⌘S).
 // Options:
@@ -31,18 +31,18 @@
 //   --suffix TEXT     the files' suffix, such as -1440x900 (none)
 //   --text-scale S    the text scale (1)
 //
-// It prints one JSON object: the files written, the open spec's canonical
+// It prints one JSON object: the files written, the open blueprint's canonical
 // text at the end, the commands the pane sent with their origins and
 // groups, and the undo steps before and after the two undos.
 #include "builder/builder_pane.h"
-#include "spec_runtime/spec_offscreen.h"
-#include "spec_runtime/spec_runtime.h"
+#include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
 #include "export_service.h"
 
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -70,7 +70,7 @@ namespace {
 int usage(const char* why) {
     std::fprintf(stderr, "caliper-builder-shot: %s\n", why);
     std::fprintf(stderr,
-                 "usage: caliper-builder-shot --workspace <dir> --instrument-from <spec.toml> --files <file>...\n"
+                 "usage: caliper-builder-shot --workspace <dir> --instrument-from <blueprint.toml> --files <file>...\n"
                  "                            --out-dir <dir> [--size WxH] [--prefix NAME] [--suffix TEXT]\n"
                  "                            [--text-scale S]\n");
     return 2;
@@ -92,7 +92,7 @@ std::string read_file(const std::string& path) {
 // a time, aimed at the pane's named rectangles of the last frame.
 class Driver {
 public:
-    Driver(SpecOffscreen& canvas, BuilderPane& pane, std::function<void(const ImRect&)> frame)
+    Driver(BlueprintOffscreen& canvas, BuilderPane& pane, std::function<void(const ImRect&)> frame)
         : canvas_(canvas), pane_(pane), frame_(std::move(frame)) {}
 
     bool ok() const { return error_.empty(); }
@@ -108,7 +108,7 @@ public:
     }
 
     bool target(const std::string& name, float fx, float fy, ImVec2* at) {
-        SpecRect r;
+        BlueprintRect r;
         for (int tries = 0; tries < 6 && !pane_.item_rect(name, &r); ++tries) render();
         if (!pane_.item_rect(name, &r)) {
             std::string names;
@@ -211,7 +211,7 @@ public:
     }
 
 private:
-    SpecOffscreen& canvas_;
+    BlueprintOffscreen& canvas_;
     BuilderPane& pane_;
     std::function<void(const ImRect&)> frame_;
     std::string error_;
@@ -250,23 +250,23 @@ int main(int argc, char** argv) {
     if (!(text_scale >= 0.5f && text_scale <= 3.0f)) return usage("--text-scale must be from 0.5 to 3");
     std::error_code ec;
     if (!fs::is_directory(out_dir, ec)) return fail("the folder " + out_dir + " does not exist");
-    const auto parsed = cb::spec::parse_toml(read_file(instrument_from));
-    if (!parsed.ok()) return fail("cannot read the spec " + instrument_from);
-    const cb::spec::Instrument instrument = parsed.spec.instrument;
+    const auto parsed = cb::blueprint::parse_toml(read_file(instrument_from));
+    if (!parsed.ok()) return fail("cannot read the blueprint " + instrument_from);
+    const cb::blueprint::Instrument instrument = parsed.blueprint.instrument;
 
     auto opened = cb::Session::open(workspace);
     if (opened.error) return fail("cannot open the workspace " + workspace + ": " + opened.error.message);
     std::unique_ptr<cb::Session> session = std::move(opened.session);
     {
-        // The empty spec the scenario builds in.
+        // The empty blueprint the scenario builds in.
         cb::CommandInvocation inv;
-        inv.name = "spec.new";
+        inv.name = "blueprint.new";
         inv.args = {{"id", instrument.id}};
         if (instrument.title) inv.args["title"] = *instrument.title;
         if (instrument.description) inv.args["description"] = *instrument.description;
         inv.origin = cb::CommandOrigin::builder;
         const cb::CommandResult r = session->invoke(std::move(inv));
-        if (!r.ok) return fail("spec.new: " + r.error.code + ": " + r.error.message);
+        if (!r.ok) return fail("blueprint.new: " + r.error.code + ": " + r.error.message);
     }
 
     BuilderPane::Options po;
@@ -283,25 +283,25 @@ int main(int argc, char** argv) {
                     pane.error().message);
 
     std::string why;
-    std::unique_ptr<SpecOffscreen> canvas = SpecOffscreen::create(width, height, text_scale, &why);
+    std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, text_scale, &why);
     if (!canvas) return fail("cannot draw offscreen: " + why);
     SessionPanelSource source(*session);
-    std::unique_ptr<SpecRuntime> runtime;
+    std::unique_ptr<BlueprintRuntime> runtime;
     canvas->with_context([&] {
-        runtime = std::make_unique<SpecRuntime>(canvas->textures());
+        runtime = std::make_unique<BlueprintRuntime>(canvas->textures());
         runtime->set_source(&source);
         ImGui::GetIO().ConfigInputTrickleEventQueue = true;
     });
     const std::string workspace_name = fs::path(workspace).filename().string();
-    std::string page_focus;   // the spec page's focused panel, which the pane shares
+    std::string page_focus;   // the blueprint page's focused panel, which the pane shares
 
-    // One frame of a page in build mode: the page bar with Home, the spec's
+    // One frame of a page in build mode: the page bar with Home, the blueprint's
     // title and the pane's items, the status bar, then the work area.
     auto frame = [&](const ImRect&) {
         // The canvas's own window goes behind the page's windows, which, like
         // the app's, do not come to the front on focus and so open at the back.
         ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
-        const SpecLook& look = canvas->look();
+        const BlueprintLook& look = canvas->look();
         const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
         pane.keys(escape);
         {
@@ -313,8 +313,8 @@ int main(int argc, char** argv) {
                 sternbild::key_button("esc", "Home");
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
-                const auto open = pane.open_spec();
-                const std::string title = open ? open->spec.instrument.title.value_or(open->spec.instrument.id) : "";
+                const auto open = pane.open_blueprint();
+                const std::string title = open ? open->blueprint.instrument.title.value_or(open->blueprint.instrument.id) : "";
                 ImGui::TextUnformatted(title.c_str());
                 ImGui::PopStyleColor();
                 ImGui::Separator();
@@ -336,11 +336,11 @@ int main(int argc, char** argv) {
             char text[128];
             std::snprintf(text, sizeof text, "workspace %s", workspace_name.c_str());
             sternbild::status_item(text);
-            if (const auto& open = pane.open_spec()) {
-                std::snprintf(text, sizeof text, open->spec.panels.size() == 1 ? "%zu panel" : "%zu panels", open->spec.panels.size());
+            if (const auto& open = pane.open_blueprint()) {
+                std::snprintf(text, sizeof text, open->blueprint.panels.size() == 1 ? "%zu panel" : "%zu panels", open->blueprint.panels.size());
                 sternbild::status_item(text);
-                std::snprintf(text, sizeof text, open->spec.sources.size() == 1 ? "%zu source" : "%zu sources",
-                              open->spec.sources.size());
+                std::snprintf(text, sizeof text, open->blueprint.sources.size() == 1 ? "%zu source" : "%zu sources",
+                              open->blueprint.sources.size());
                 sternbild::status_item(text);
                 if (open->dirty) sternbild::status_item("unsaved");
             }
@@ -352,7 +352,7 @@ int main(int argc, char** argv) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-        const bool shown = ImGui::Begin("##caliper_spec_page", nullptr,
+        const bool shown = ImGui::Begin("##caliper_blueprint_page", nullptr,
                                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
                                             ImGuiWindowFlags_NoScrollWithMouse);
@@ -396,7 +396,7 @@ int main(int argc, char** argv) {
 
     drv.frames(3);
     drv.park(rest);
-    // 1. Build mode on the empty spec, with the palettes and the two sources.
+    // 1. Build mode on the empty blueprint, with the palettes and the two sources.
     shoot("1-empty");
 
     // 2. The curves: the metrics table, named, as a series.
@@ -419,19 +419,19 @@ int main(int argc, char** argv) {
     drv.click("transform:add:slice");
     drv.click("transform:add:reduce");
     drv.click("transform:add:normalise");
-    expect(pane.selected() == "spec:attn", "the attention source was not added");
+    expect(pane.selected() == "blueprint:attn", "the attention source was not added");
     {
         // Onto the curves' right edge, inside its edge band at any size.
-        SpecRect c;
+        BlueprintRect c;
         ImVec2 from;
         if (drv.ok() && pane.item_rect("panel:curves", &c) && drv.target("primitive:heatmap", 0.5f, 0.5f, &from))
             drv.drag_points(from, ImVec2(c.right() - 40.0f, std::round(c.y + c.h * 0.55f)), false);
     }
     expect(pane.focused_panel() == "heatmap", "the heatmap was not made");
     {
-        const auto& open = pane.open_spec();
-        const bool beside = open && open->spec.layout && open->spec.layout->kind == cb::spec::LayoutNode::Kind::split &&
-                            open->spec.layout->split == cb::spec::SplitDirection::horizontal;
+        const auto& open = pane.open_blueprint();
+        const bool beside = open && open->blueprint.layout && open->blueprint.layout->kind == cb::blueprint::LayoutNode::Kind::split &&
+                            open->blueprint.layout->split == cb::blueprint::SplitDirection::horizontal;
         expect(beside, "the heatmap is not beside the curves");
     }
     rename("prop:id", "attention");
@@ -440,29 +440,29 @@ int main(int argc, char** argv) {
     typed("option:range:min", "0");
     typed("option:x_label", "Key");
     typed("option:y_label", "Query");
-    drv.click("source:spec:attn", 0.6f, 0.5f);
+    drv.click("source:blueprint:attn", 0.6f, 0.5f);
     drv.park(rest);
     shoot("3-heatmap");
 
     // 4. The table under everything, its columns, and the root divider.
-    drv.click("source:spec:metrics", 0.6f, 0.5f);
+    drv.click("source:blueprint:metrics", 0.6f, 0.5f);
     {
-        SpecRect c;
+        BlueprintRect c;
         ImVec2 from;
         if (drv.ok() && pane.item_rect("canvas", &c) && drv.target("primitive:table", 0.5f, 0.5f, &from))
             drv.drag_points(from, ImVec2(std::round(c.x + c.w * 0.5f), c.bottom() - 4.0f), false);
     }
     expect(pane.focused_panel() == "table", "the table was not made");
     {
-        const auto& open = pane.open_spec();
-        const bool below = open && open->spec.layout && open->spec.layout->kind == cb::spec::LayoutNode::Kind::split &&
-                           open->spec.layout->split == cb::spec::SplitDirection::vertical;
+        const auto& open = pane.open_blueprint();
+        const bool below = open && open->blueprint.layout && open->blueprint.layout->kind == cb::blueprint::LayoutNode::Kind::split &&
+                           open->blueprint.layout->split == cb::blueprint::SplitDirection::vertical;
         expect(below, "the table is not under everything");
     }
     rename("prop:id", "rows");
     drv.click("option:columns:accuracy");
     {
-        SpecRect dv, c;
+        BlueprintRect dv, c;
         if (drv.ok() && pane.item_rect("divider:", &dv) && pane.item_rect("canvas", &c)) {
             const ImVec2 a(std::round(dv.x + dv.w * 0.5f), dv.y);
             const ImVec2 b(a.x, std::round(c.y + 0.65f * (c.h - 1.0f)));
@@ -474,12 +474,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 5. The spec text beside the finished dashboard.
+    // 5. The blueprint text beside the finished dashboard.
     drv.click("bar:text");
     expect(pane.text_open(), "the text strip did not open");
     drv.click("panel:curves", 0.5f, 0.6f);
     drv.park(rest);
-    const std::string finished = pane.open_spec() ? pane.open_spec()->text : std::string();
+    const std::string finished = pane.open_blueprint() ? pane.open_blueprint()->text : std::string();
     shoot("5-text");
 
     // 6. Two undos.
@@ -489,7 +489,7 @@ int main(int argc, char** argv) {
     const size_t steps_after = session->registry().history_state(200).undo.size();
     drv.park(rest);
     shoot("6-undo");
-    const std::string undone = pane.open_spec() ? pane.open_spec()->text : std::string();
+    const std::string undone = pane.open_blueprint() ? pane.open_blueprint()->text : std::string();
     // Both back, and saved.
     drv.key(ImGuiKey_Z, ImGuiMod_Ctrl | ImGuiMod_Shift);
     drv.key(ImGuiKey_Z, ImGuiMod_Ctrl | ImGuiMod_Shift);
@@ -502,8 +502,8 @@ int main(int argc, char** argv) {
     }
     out["finished_text"] = finished;
     out["undone_text"] = undone;
-    out["final_text"] = pane.open_spec() ? pane.open_spec()->text : std::string();
-    out["final_path"] = pane.open_spec() && pane.open_spec()->path ? *pane.open_spec()->path : std::string();
+    out["final_text"] = pane.open_blueprint() ? pane.open_blueprint()->text : std::string();
+    out["final_path"] = pane.open_blueprint() && pane.open_blueprint()->path ? *pane.open_blueprint()->path : std::string();
     out["undo_steps_before_undo"] = steps_before;
     out["undo_steps_after_undo"] = steps_after;
     out["commands"] = json::array();

@@ -1,19 +1,19 @@
 #pragma once
 // The hosts of GPU programs (design/gpu-programs.md, Program Status and
 // Attachment): where the session meets the parts of the app that run the
-// spec's programs in the attached script and draw its pieces in the viewer.
+// blueprint's programs in the attached script and draw its pieces in the viewer.
 //
 // The app gives the session a ProgramHost and a DrawStatusHost, as it gives
 // its RunControl (Session::set_program_host(), Session::set_draw_host()), and
 // takes them back with null before it destroys them. The session calls
-// reconcile() on the frame thread after each change of the open spec (an
+// reconcile() on the frame thread after each change of the open blueprint (an
 // edit, an undo, a redo, an open), and the host then makes what it runs equal
-// to the spec: the program host sends PROGRAM set and remove to the attached
+// to the blueprint: the program host sends PROGRAM set and remove to the attached
 // script. program.status reads status() of both; the draw status host only
 // reports. Each host pushes its own `program` events (push_program_event()). Without a host, program.status reports each item
 // with host none and state waiting.
 #include <caliper_builder/session/events.h>
-#include <caliper_builder/spec/spec.h>
+#include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
 
@@ -77,7 +77,7 @@ struct ProgramStatus {
     // An instance of a piece (design/programmable-graphics.md, Status and
     // Events). The item's `piece` and `draw` keys, and the event's `half` and
     // `pass`, come from these; each stays absent for another program.
-    std::optional<spec::PieceRef> piece;          // the pin
+    std::optional<blueprint::PieceRef> piece;          // the pin
     std::string half;                             // "derive" or "draw": the half that the host runs; empty otherwise
     std::optional<std::uint32_t> pass;            // the pass that the error names; null for the whole half
     std::optional<DrawStatus> draw;               // the draw half, when a viewer's host reports it
@@ -95,17 +95,17 @@ void push_program_event(EventSink& sink, const ProgramStatus& status, std::strin
 class ProgramHost {
 public:
     virtual ~ProgramHost() = default;
-    // Makes the attached script's programs equal to spec.programs, by id and
+    // Makes the attached script's programs equal to blueprint.programs, by id and
     // hash: set for a new or changed program, remove for a removed one. Frame
     // thread.
-    virtual void reconcile(const spec::Spec& spec) = 0;
-    // One item for each program of the last reconciled spec, in its order. Any
+    virtual void reconcile(const blueprint::Blueprint& blueprint) = 0;
+    // One item for each program of the last reconciled blueprint, in its order. Any
     // thread.
     virtual std::vector<ProgramStatus> status() const = 0;
 };
 
 // The draw halves of the pieces that the scene panels draw in the viewer. The app's
-// implementation reads them from the spec runtime's draw host.
+// implementation reads them from the blueprint runtime's draw host.
 class DrawStatusHost {
 public:
     virtual ~DrawStatusHost() = default;

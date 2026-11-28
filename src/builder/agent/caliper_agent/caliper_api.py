@@ -414,18 +414,18 @@ class CaliperApi:
             return _error("caliper.bad_response", "Caliper API answered with something that is not JSON.")
         return ToolOutput(ok=True, text=_truncate(json.dumps(result, sort_keys=True, ensure_ascii=False)), result=result)
 
-    async def spec_text(self, preview: str = "") -> tuple[str, str] | None:
-        """The open spec's canonical TOML and its path (relative to the workspace),
-        or that of a preview, or None when no spec is open or the app cannot say.
+    async def blueprint_text(self, preview: str = "") -> tuple[str, str] | None:
+        """The open blueprint's canonical TOML and its path (relative to the workspace),
+        or that of a preview, or None when no blueprint is open or the app cannot say.
         Used for diffs only."""
-        out = await self.call("spec.get", {}, preview=preview)
+        out = await self.call("blueprint.get", {}, preview=preview)
         if not out.ok or not isinstance(out.result, dict):
             return None
         text = out.result.get("text")
         if not isinstance(text, str):
             return None
         path = out.result.get("path")
-        spec_id = out.result.get("id")
+        blueprint_id = out.result.get("id")
         if not isinstance(path, str) or not path:
-            path = f"instruments/{spec_id}/{spec_id}.spec.toml" if isinstance(spec_id, str) and spec_id else "open.spec.toml"
+            path = f"instruments/{blueprint_id}/{blueprint_id}.blueprint.toml" if isinstance(blueprint_id, str) and blueprint_id else "open.blueprint.toml"
         return text, path

@@ -45,7 +45,7 @@ namespace {
 const std::string kKey = "sk-ant-api03-TESTONLY-settings-0123456789abcdefABCDEF";
 
 std::string tmp_dir(const std::string& name) {
-    const fs::path d = fs::path(CALIPER_SPEC_TEST_TMP) / "agent-settings" / name;
+    const fs::path d = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / "agent-settings" / name;
     std::error_code ec;
     fs::remove_all(d, ec);
     fs::create_directories(d);

@@ -8,7 +8,7 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/session/session.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
@@ -57,13 +57,13 @@ inline std::string read_text(const std::string& path) {
 }
 
 inline std::string fixture_path(const std::string& name) {
-    return std::string(CALIPER_BUILDER_SOURCE_DIR) + "/spec/tests/fixtures/" + name;
+    return std::string(CALIPER_BUILDER_SOURCE_DIR) + "/blueprint/tests/fixtures/" + name;
 }
 
-inline caliper_builder::spec::Spec parse_fixture(const std::string& name) {
-    auto parsed = caliper_builder::spec::parse_toml(read_text(fixture_path(name)));
+inline caliper_builder::blueprint::Blueprint parse_fixture(const std::string& name) {
+    auto parsed = caliper_builder::blueprint::parse_toml(read_text(fixture_path(name)));
     REQUIRE_MESSAGE(parsed.ok(), name);
-    return parsed.spec;
+    return parsed.blueprint;
 }
 
 // Writes a safetensors file of one f32 tensor.

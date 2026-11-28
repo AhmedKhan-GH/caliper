@@ -2,10 +2,10 @@
 """Generate or verify docs/reference/piece-format.md from piece headers, checks, and schema.
 
 Reads:
-  - src/builder/include/caliper_builder/spec/piece.h
+  - src/builder/include/caliper_builder/blueprint/piece.h
   - src/builder/include/caliper_builder/programs/pieces.h
   - src/builder/programs/piece_checks.cpp
-  - src/builder/spec/schema/caliper-spec-v2.schema.json
+  - src/builder/blueprint/schema/caliper-blueprint-v3.schema.json
 
 In --check mode (the default), fails when any source cannot be parsed, when
 piece_checks.cpp emits an undocumented check code, or when
@@ -24,10 +24,10 @@ import pathlib
 import re
 import sys
 
-PIECE_H_REL = "src/builder/include/caliper_builder/spec/piece.h"
+PIECE_H_REL = "src/builder/include/caliper_builder/blueprint/piece.h"
 PIECES_H_REL = "src/builder/include/caliper_builder/programs/pieces.h"
 CHECKS_CPP_REL = "src/builder/programs/piece_checks.cpp"
-SCHEMA_REL = "src/builder/spec/schema/caliper-spec-v2.schema.json"
+SCHEMA_REL = "src/builder/blueprint/schema/caliper-blueprint-v3.schema.json"
 OUTPUT_REL = "docs/reference/piece-format.md"
 
 LIMIT_RE = re.compile(
@@ -272,14 +272,14 @@ def render_markdown(parsed: dict) -> str:
         "# Piece Format Reference",
         "",
         "A piece defines a portable unit of programmable graphics with `piece.toml` and up to three WGSL files (%s)." % piece_files,
-        "Library pieces, workspace pieces, and inline `[[piece]]` entries in a spec share one schema, one manifest validator, and one SHA-256 content hash.",
-        "The script `scripts/generate_piece_reference.py` generates this page from `piece.h`, `pieces.h`, `piece_checks.cpp`, and `caliper-spec-v2.schema.json`.",
+        "Library pieces, workspace pieces, and inline `[[piece]]` entries in a blueprint share one schema, one manifest validator, and one SHA-256 content hash.",
+        "The script `scripts/generate_piece_reference.py` generates this page from `piece.h`, `pieces.h`, `piece_checks.cpp`, and `caliper-blueprint-v3.schema.json`.",
         "Continuous integration runs `python scripts/generate_piece_reference.py --check` and fails when this page drifts from those sources.",
         "Run `python3 scripts/generate_piece_reference.py --write` after any change to piece limits, manifest schema keys, or check codes.",
         "",
         "## Schema Definitions",
         "",
-        "The canonical JSON Schema in `src/builder/spec/schema/caliper-spec-v2.schema.json` validates piece keys, types, patterns, and array bounds.",
+        "The canonical JSON Schema in `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` validates piece keys, types, patterns, and array bounds.",
         "Tensor inputs accept element types %s, or distinct combinations joined by `|`." % tensor_dtypes,
         "Texture resources accept formats %s." % tex_formats,
         "See [Pieces](../agents/pieces.md) for authoring workflows and [MCP Command Reference](mcp-commands.md#piece-library-commands) for `piece.*` tools.",
@@ -312,7 +312,7 @@ def render_markdown(parsed: dict) -> str:
         [
             "## Manifest Enumerations",
             "",
-            "The value types in `src/builder/include/caliper_builder/spec/piece.h` define fixed string enumerations for piece manifests and program pins.",
+            "The value types in `src/builder/include/caliper_builder/blueprint/piece.h` define fixed string enumerations for piece manifests and program pins.",
             "",
             "| Enumeration | Allowed Values |",
             "|---|---|",
@@ -326,7 +326,7 @@ def render_markdown(parsed: dict) -> str:
         [
             "## Quantitative Limits",
             "",
-            "Every limit in `caliper_builder::spec::piece_limits` (`src/builder/include/caliper_builder/spec/piece.h`) bounds memory, pass counts, and WebGPU bindings.",
+            "Every limit in `caliper_builder::blueprint::piece_limits` (`src/builder/include/caliper_builder/blueprint/piece.h`) bounds memory, pass counts, and WebGPU bindings.",
             "The manifest validator in `src/builder/programs/piece_checks.cpp` checks every product in 64-bit arithmetic before buffer allocation.",
             "",
             "| Constant | Limit | Purpose |",

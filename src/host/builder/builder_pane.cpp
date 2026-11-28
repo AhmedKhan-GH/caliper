@@ -3,8 +3,8 @@
 #include "builder/builder_pane.h"
 
 #include <caliper_builder/catalog/catalog_entry.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <algorithm>
 #include <chrono>
@@ -13,13 +13,13 @@
 namespace caliper_host {
 
 namespace cb = caliper_builder;
-namespace spec = caliper_builder::spec;
+namespace blueprint = caliper_builder::blueprint;
 using cb::CommandInvocation;
 using cb::CommandOrigin;
 using cb::CommandResult;
 using cb::Error;
 using nlohmann::json;
-using spec::Primitive;
+using blueprint::Primitive;
 
 // ---- ports ------------------------------------------------------------------------------
 
@@ -37,9 +37,9 @@ std::future<CommandResult> SessionBuilderPort::submit(CommandInvocation inv) {
     return session_.queue().submit(std::move(inv));
 }
 
-std::optional<cb::OpenSpec> SessionBuilderPort::open_spec() const { return session_.open_spec(); }
+std::optional<cb::OpenBlueprint> SessionBuilderPort::open_blueprint() const { return session_.open_blueprint(); }
 
-spec::SourceResolver SessionBuilderPort::resolver() const { return session_.source_resolver(); }
+blueprint::SourceResolver SessionBuilderPort::resolver() const { return session_.source_resolver(); }
 
 uint64_t SessionBuilderPort::catalog_revision() const { return session_.catalog().revision(); }
 
@@ -57,7 +57,7 @@ std::vector<std::string> SessionBuilderPort::dim_names(const std::string& catalo
 
 const char* pane_group_label(PaneSource::Group g) {
     switch (g) {
-        case PaneSource::Group::spec: return "Spec";
+        case PaneSource::Group::blueprint: return "Blueprint";
         case PaneSource::Group::table: return "Tables";
         case PaneSource::Group::tensor: return "Tensors";
         case PaneSource::Group::live: return "Live";
@@ -140,7 +140,7 @@ std::string lower(std::string s) {
     return s;
 }
 
-// Whether a whole spec source is bound by a panel of `s` (directly or
+// Whether a whole blueprint source is bound by a panel of `s` (directly or
 // through `from`).
 bool slot_takes_list(Primitive p, const std::string& slot) {
     for (const auto& s : pane_slots(p))
@@ -148,8 +148,8 @@ bool slot_takes_list(Primitive p, const std::string& slot) {
     return false;
 }
 
-json transform_json(const spec::Transform& t) {
-    json j = {{"op", spec::to_string(t.op)}};
+json transform_json(const blueprint::Transform& t) {
+    json j = {{"op", blueprint::to_string(t.op)}};
     if (!t.axis.empty()) {
         if (t.axis_list || t.axis.size() > 1) j["axis"] = t.axis;
         else j["axis"] = t.axis.front();
@@ -297,25 +297,25 @@ bool BuilderPane::list_pieces() {
 }
 
 void BuilderPane::reread() {
-    std::optional<cb::OpenSpec> next = port_->open_spec();
+    std::optional<cb::OpenBlueprint> next = port_->open_blueprint();
     const bool changed = !next != !open_ || (next && open_ && next->text != open_->text);
     const std::string before = open_ ? open_->text : std::string();
-    const std::string id_before = open_ ? open_->spec.instrument.id : std::string();
+    const std::string id_before = open_ ? open_->blueprint.instrument.id : std::string();
     open_ = std::move(next);
     if (!changed) return;
-    // The strip follows a change of the same spec to its last changed line.
-    text_follow_ = open_ && !before.empty() && open_->spec.instrument.id == id_before
+    // The strip follows a change of the same blueprint to its last changed line.
+    text_follow_ = open_ && !before.empty() && open_->blueprint.instrument.id == id_before
                        ? pane_text_follow_line(before, open_->text)
                        : -1;
     invalidate_caches();
-    spec_shapes_ = open_ ? pane_source_shapes(open_->spec, port_->resolver()) : std::map<std::string, PaneShape>{};
+    blueprint_shapes_ = open_ ? pane_source_shapes(open_->blueprint, port_->resolver()) : std::map<std::string, PaneShape>{};
     rebuild_rows();
     // The focus follows what is still there.
-    if (!focus_panel_.empty() && (!open_ || !open_->spec.find_panel(focus_panel_))) focus_panel_.clear();
-    if (focus_source_.rfind("spec:", 0) == 0 && (!open_ || !open_->spec.find_source(focus_source_.substr(5))))
+    if (!focus_panel_.empty() && (!open_ || !open_->blueprint.find_panel(focus_panel_))) focus_panel_.clear();
+    if (focus_source_.rfind("blueprint:", 0) == 0 && (!open_ || !open_->blueprint.find_source(focus_source_.substr(sizeof "blueprint:" - 1))))
         focus_source_.clear();
-    if (selected_.rfind("spec:", 0) == 0 && !find_source(selected_)) selected_.clear(), selected_column_.clear();
-    // An applied draft follows the open spec; a pending one is kept.
+    if (selected_.rfind("blueprint:", 0) == 0 && !find_source(selected_)) selected_.clear(), selected_column_.clear();
+    // An applied draft follows the open blueprint; a pending one is kept.
     if (editing_ && !draft_pending_) {
         draft_ = open_ ? open_->text : std::string();
         diagnostics_.clear();
@@ -324,18 +324,18 @@ void BuilderPane::reread() {
 
 void BuilderPane::rebuild_rows() {
     rows_.clear();
-    const spec::Spec* s = open_ ? &open_->spec : nullptr;
+    const blueprint::Blueprint* s = open_ ? &open_->blueprint : nullptr;
     if (s) {
         for (const auto& src : s->sources) {
             PaneSource r;
-            r.group = PaneSource::Group::spec;
-            r.key = "spec:" + src.id;
+            r.group = PaneSource::Group::blueprint;
+            r.key = "blueprint:" + src.id;
             r.name = src.id;
             r.catalog = src.catalog.value_or("");
-            r.spec_id = src.id;
+            r.blueprint_id = src.id;
             r.transforms = (int)src.transforms.size();
-            const auto it = spec_shapes_.find(src.id);
-            if (it != spec_shapes_.end()) r.shape = it->second;
+            const auto it = blueprint_shapes_.find(src.id);
+            if (it != blueprint_shapes_.end()) r.shape = it->second;
             // A table's rows, from its catalog entry.
             if (r.shape.tabular && src.catalog && src.transforms.empty() && !src.from)
                 for (const auto& e : catalog_)
@@ -363,7 +363,7 @@ void BuilderPane::rebuild_rows() {
         if (s)
             for (const auto& src : s->sources)
                 if (src.catalog && *src.catalog == r.key && src.transforms.empty() && !src.from) {
-                    r.spec_id = src.id;
+                    r.blueprint_id = src.id;
                     break;
                 }
         cat.push_back(std::move(r));
@@ -498,16 +498,16 @@ void BuilderPane::clear_focus() {
     shapes_.reset();
 }
 
-const spec::Panel* BuilderPane::panel() const {
+const blueprint::Panel* BuilderPane::panel() const {
     if (!open_ || focus_panel_.empty()) return nullptr;
-    return open_->spec.find_panel(focus_panel_);
+    return open_->blueprint.find_panel(focus_panel_);
 }
 
-const spec::Source* BuilderPane::spec_source() const {
+const blueprint::Source* BuilderPane::blueprint_source() const {
     if (!open_ || focus_source_.empty()) return nullptr;
-    if (focus_source_.rfind("spec:", 0) == 0) return open_->spec.find_source(focus_source_.substr(5));
+    if (focus_source_.rfind("blueprint:", 0) == 0) return open_->blueprint.find_source(focus_source_.substr(sizeof "blueprint:" - 1));
     const PaneSource* r = find_source(focus_source_);
-    if (r && !r->spec_id.empty()) return open_->spec.find_source(r->spec_id);
+    if (r && !r->blueprint_id.empty()) return open_->blueprint.find_source(r->blueprint_id);
     return nullptr;
 }
 
@@ -527,12 +527,12 @@ bool BuilderPane::blocked() {
     if (!open_) {
         update();
         if (!open_) {
-            refuse(Error("spec.no_open_spec", "No spec is open.", ""));
+            refuse(Error("blueprint.no_open_blueprint", "No blueprint is open.", ""));
             return true;
         }
     }
     if (draft_pending()) {
-        refuse(Error("builder.draft", "The spec text has an edit that does not validate.", "text"));
+        refuse(Error("builder.draft", "The blueprint text has an edit that does not validate.", "text"));
         return true;
     }
     return false;
@@ -551,19 +551,19 @@ PanePlan BuilderPane::simulate(std::vector<CommandInvocation> commands) const {
     PanePlan plan;
     plan.commands = std::move(commands);
     if (!open_) {
-        plan.refusal = Error("spec.no_open_spec", "No spec is open.", "");
+        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
         return plan;
     }
-    spec::Spec s = open_->spec;
-    const spec::SourceResolver resolver = port_->resolver();
+    blueprint::Blueprint s = open_->blueprint;
+    const blueprint::SourceResolver resolver = port_->resolver();
     for (const auto& c : plan.commands) {
-        if (!cb::is_spec_edit_command(c.name)) continue;
-        cb::SpecEdit e = cb::apply_spec_edit(s, c.name, c.args, resolver);
+        if (!cb::is_blueprint_edit_command(c.name)) continue;
+        cb::BlueprintEdit e = cb::apply_blueprint_edit(s, c.name, c.args, resolver);
         if (e.error) {
             plan.refusal = e.error;
             return plan;
         }
-        s = std::move(e.spec);
+        s = std::move(e.blueprint);
     }
     plan.after = std::move(s);
     return plan;
@@ -573,7 +573,7 @@ bool BuilderPane::run_plan(PanePlan plan, const std::string& merge) {
     if (blocked()) return false;
     if (plan.refusal) return refuse(plan.refusal);
     if (plan.commands.empty()) return refuse(Error("builder.nothing", "The gesture changes nothing.", ""));
-    if (plan.after && open_ && *plan.after == open_->spec && !in_gesture()) {
+    if (plan.after && open_ && *plan.after == open_->blueprint && !in_gesture()) {
         error_ = {};
         return true;   // nothing to change
     }
@@ -593,14 +593,14 @@ bool BuilderPane::run_plan(PanePlan plan, const std::string& merge) {
     }
     error_ = {};
     reread();
-    // A catalog row that the gesture added to the spec is selected as the
-    // spec's source from now on.
+    // A catalog row that the gesture added to the blueprint is selected as the
+    // blueprint's source from now on.
     for (const auto& c : plan.commands) {
         if (c.name != "source.add" || !c.args.contains("catalog")) continue;
         const std::string catalog = c.args["catalog"].get<std::string>(), id = c.args["id"].get<std::string>();
         pending_ids_.erase(catalog);
-        if (selected_ == catalog) selected_ = "spec:" + id;
-        if (focus_source_ == catalog) focus_source_ = "spec:" + id;
+        if (selected_ == catalog) selected_ = "blueprint:" + id;
+        if (focus_source_ == catalog) focus_source_ = "blueprint:" + id;
     }
     if (!plan.focus_panel.empty()) focus_panel(plan.focus_panel);
     if (!plan.focus_source.empty()) focus_source(plan.focus_source);
@@ -616,19 +616,19 @@ BuilderPane::Resolved BuilderPane::resolve_row(const std::string& key) const {
         out.error = Error("builder.no_source", "Select a source first.", "");
         return out;
     }
-    if (!row->spec_id.empty()) {
-        out.id = row->spec_id;
-        const auto it = spec_shapes_.find(out.id);
-        out.shape = row->group == PaneSource::Group::spec ? row->shape
-                    : it != spec_shapes_.end()               ? it->second
+    if (!row->blueprint_id.empty()) {
+        out.id = row->blueprint_id;
+        const auto it = blueprint_shapes_.find(out.id);
+        out.shape = row->group == PaneSource::Group::blueprint ? row->shape
+                    : it != blueprint_shapes_.end()               ? it->second
                                                               : row->shape;
         if (row->shape.rows) out.shape.rows = row->shape.rows;
         return out;
     }
-    // A catalog source that the spec does not read yet: added in the same gesture.
+    // A catalog source that the blueprint does not read yet: added in the same gesture.
     const auto pending = pending_ids_.find(key);
     out.id = pending != pending_ids_.end() ? pending->second
-                                            : pane_source_id(row->name, open_ ? open_->spec : spec::Spec{});
+                                            : pane_source_id(row->name, open_ ? open_->blueprint : blueprint::Blueprint{});
     out.add = invocation("source.add", {{"id", out.id}, {"catalog", row->catalog}});
     out.shape = row->shape;
     return out;
@@ -641,17 +641,17 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
         return plan_piece(*row, primitive, hit);
     PanePlan plan;
     if (!open_) {
-        plan.refusal = Error("spec.no_open_spec", "No spec is open.", "");
+        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
         return plan;
     }
-    const spec::Spec& s = open_->spec;
+    const blueprint::Blueprint& s = open_->blueprint;
     std::vector<CommandInvocation> cmds;
     json create;
     Primitive p = primitive.value_or(Primitive::series);
     std::string hint;   // why the source does not fit, when it binds nothing
     if (key.empty()) {
         // No source: only a text panel stands alone, with its text.
-        create = {{"primitive", spec::to_string(p)}};
+        create = {{"primitive", blueprint::to_string(p)}};
         if (p == Primitive::text) create["options"] = {{"text", "Text"}};
     } else {
         Resolved r = resolve_row(key);
@@ -661,7 +661,7 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
         }
         if (r.add) cmds.push_back(*r.add);
         if (!primitive) p = pane_default_primitive(r.shape, column);
-        create = {{"primitive", spec::to_string(p)}};
+        create = {{"primitive", blueprint::to_string(p)}};
         const auto bind = pane_auto_bind(p, r.id, r.shape, column);
         if (bind) create["bind"] = pane_bind_json(*bind);
         else if (p == Primitive::text) create["options"] = {{"text", "Text"}};
@@ -671,12 +671,12 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
     const std::string id = pane_panel_id(p, s);
     create["id"] = id;
     // Where it goes.
-    const std::optional<spec::LayoutNode> root = cb::effective_layout(s);
-    std::optional<spec::LayoutNode> after_layout;
+    const std::optional<blueprint::LayoutNode> root = cb::effective_layout(s);
+    std::optional<blueprint::LayoutNode> after_layout;
     if (hit.zone == DropZone::edge || hit.zone == DropZone::centre) {
         if (hit.where == "left") {
             // layout.place has no left: the panel is made, then placed.
-            after_layout = pane_place_next_to(root ? std::optional<spec::LayoutNode>(*root) : std::nullopt, id,
+            after_layout = pane_place_next_to(root ? std::optional<blueprint::LayoutNode>(*root) : std::nullopt, id,
                                               hit.panel, "left");
             if (!after_layout) {
                 plan.refusal = Error("panel.not_found", "The layout has no panel " + hit.panel + ".", "");
@@ -696,7 +696,7 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
     // The validator's words name the slot left empty; the hint says why.
     if (plan.refusal && !hint.empty()) plan.refusal.message += " " + hint;
     // A place that panel.create cannot name: the panel is made, then the
-    // layout is set, flattened against the spec with the new panel.
+    // layout is set, flattened against the blueprint with the new panel.
     if (after_layout && !plan.refusal && plan.after) {
         cmds.push_back(invocation("layout.set", {{"layout", cb::layout_to_flat(*after_layout, *plan.after)}}));
         plan = simulate(cmds);
@@ -709,17 +709,17 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
 PanePlan BuilderPane::plan_piece(const PaneSource& row, std::optional<Primitive> primitive, const DropHit& hit) const {
     PanePlan plan;
     if (!open_) {
-        plan.refusal = Error("spec.no_open_spec", "No spec is open.", "");
+        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
         return plan;
     }
     // The pane binds no input: a tensor or a buffer to bind is the person's
-    // choice, which the spec text or the agent makes.
+    // choice, which the blueprint text or the agent makes.
     if (!row.inputs.empty()) {
         std::string names;
         for (const auto& n : row.inputs) names += (names.empty() ? "" : ", ") + n;
         plan.refusal = Error("piece.bad_binding",
                              "The piece " + row.name + " reads the input" + (row.inputs.size() > 1 ? "s " : " ") +
-                                 names + ", which its program binds; write that program in the spec text.",
+                                 names + ", which its program binds; write that program in the blueprint text.",
                              "bind");
         return plan;
     }
@@ -728,7 +728,7 @@ PanePlan BuilderPane::plan_piece(const PaneSource& row, std::optional<Primitive>
                              "A piece makes no panel; drag it onto a scene panel, or focus one and use Add.", "panel");
         return plan;
     }
-    const spec::Spec& s = open_->spec;
+    const blueprint::Blueprint& s = open_->blueprint;
     json create = {{"id", pane_program_id(row.piece.value("name", std::string("program")), s)}, {"piece", row.piece}};
     std::string panel;
     if (row.draws) {
@@ -751,7 +751,7 @@ PanePlan BuilderPane::plan_piece(const PaneSource& row, std::optional<Primitive>
 }
 
 const PanePlan& BuilderPane::primitive_plan(Primitive p) {
-    const std::string k = std::string(spec::to_string(p)) + "|" + selected_ + "|" + selected_column_ + "|" +
+    const std::string k = std::string(blueprint::to_string(p)) + "|" + selected_ + "|" + selected_column_ + "|" +
                           focus_panel_;
     auto it = primitive_plans_.find(k);
     if (it == primitive_plans_.end())
@@ -772,7 +772,7 @@ bool BuilderPane::add_selected() {
 
 std::vector<PaneSlot> BuilderPane::drop_slots(const std::string& panel_id) const {
     if (!open_) return {};
-    const spec::Panel* p = open_->spec.find_panel(panel_id);
+    const blueprint::Panel* p = open_->blueprint.find_panel(panel_id);
     if (!p) return {};
     return pane_slots(p->primitive);
 }
@@ -780,10 +780,10 @@ std::vector<PaneSlot> BuilderPane::drop_slots(const std::string& panel_id) const
 PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) {
     PanePlan plan;
     if (!open_) {
-        plan.refusal = Error("spec.no_open_spec", "No spec is open.", "");
+        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
         return plan;
     }
-    const spec::Spec& s = open_->spec;
+    const blueprint::Blueprint& s = open_->blueprint;
     if (hit.zone == DropZone::none) {
         plan.refusal = Error("builder.no_target", "Nothing to drop on there.", "");
         return plan;
@@ -796,10 +796,10 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
         case DragPayload::Kind::column: {
             if (hit.zone != DropZone::slot || payload.source.rfind("piece:", 0) == 0)
                 return plan_new_panel(payload.source, payload.column, std::nullopt, hit);
-            const spec::Panel* p = s.find_panel(hit.panel);
+            const blueprint::Panel* p = s.find_panel(hit.panel);
             const std::vector<PaneSlot> slots = drop_slots(hit.panel);
             if (!p || hit.slot < 0 || hit.slot >= (int)slots.size()) {
-                plan.refusal = Error("panel.not_found", "The spec has no panel " + hit.panel + ".", "");
+                plan.refusal = Error("panel.not_found", "The blueprint has no panel " + hit.panel + ".", "");
                 return plan;
             }
             Resolved r = resolve_row(payload.source);
@@ -830,7 +830,7 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
         case DragPayload::Kind::panel: {
             const std::string& moved = payload.panel;
             std::vector<CommandInvocation> cmds;
-            const std::optional<spec::LayoutNode> root = cb::effective_layout(s);
+            const std::optional<blueprint::LayoutNode> root = cb::effective_layout(s);
             if ((hit.zone == DropZone::edge || hit.zone == DropZone::centre || hit.zone == DropZone::slot) &&
                 hit.panel == moved) {
                 plan.refusal = Error("layout.same_panel", "A panel cannot be placed next to itself.", "");
@@ -839,7 +839,7 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
             if ((hit.zone == DropZone::edge || hit.zone == DropZone::centre) && hit.where != "left") {
                 cmds.push_back(invocation("layout.place", {{"panel", moved}, {"target", hit.panel}, {"where", hit.where}}));
             } else {
-                std::optional<spec::LayoutNode> next;
+                std::optional<blueprint::LayoutNode> next;
                 if (hit.zone == DropZone::root) next = pane_place_at_root(root, moved, hit.where);
                 else if (hit.zone == DropZone::edge) next = pane_place_next_to(root, moved, hit.panel, "left");
                 if (!next) {
@@ -860,7 +860,7 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
 bool BuilderPane::drop(const DragPayload& payload, const DropHit& hit) {
     if (blocked()) return false;
     PanePlan plan = plan_drop(payload, hit);
-    if (payload.kind == DragPayload::Kind::panel && plan.after && open_ && *plan.after == open_->spec) {
+    if (payload.kind == DragPayload::Kind::panel && plan.after && open_ && *plan.after == open_->blueprint) {
         error_ = {};
         return true;   // dropped where it was
     }
@@ -869,23 +869,23 @@ bool BuilderPane::drop(const DragPayload& payload, const DropHit& hit) {
 
 // ---- the focused panel ------------------------------------------------------------------
 
-PanePlan BuilderPane::plan_spec_text(const spec::Spec& s) const {
-    return simulate({invocation("spec.set_text", {{"text", spec::to_toml(s)}})});
+PanePlan BuilderPane::plan_blueprint_text(const blueprint::Blueprint& s) const {
+    return simulate({invocation("blueprint.set_text", {{"text", blueprint::to_toml(s)}})});
 }
 
 bool BuilderPane::set_panel_id(const std::string& id) {
     if (blocked()) return false;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
     if (id == p->id) return true;
-    PanePlan plan = plan_spec_text(pane_rename_panel(open_->spec, p->id, id));
+    PanePlan plan = plan_blueprint_text(pane_rename_panel(open_->blueprint, p->id, id));
     plan.focus_panel = id;
     return run_plan(std::move(plan));
 }
 
 bool BuilderPane::set_title(const std::string& title) {
     if (blocked()) return false;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
     const json value = title.empty() ? json(nullptr) : json(title);
     return run_plan(simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"title", value}}}})}), "title");
@@ -893,7 +893,7 @@ bool BuilderPane::set_title(const std::string& title) {
 
 bool BuilderPane::set_closable(bool closable) {
     if (blocked()) return false;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
     if (p->closable.value_or(true) == closable) return true;
     const json value = closable ? json(nullptr) : json(false);
@@ -901,11 +901,11 @@ bool BuilderPane::set_closable(bool closable) {
 }
 
 bool BuilderPane::layout_locked() const {
-    return open_ && open_->spec.instrument.layout_locked.value_or(false);
+    return open_ && open_->blueprint.instrument.layout_locked.value_or(false);
 }
 
 bool BuilderPane::set_layout_locked(bool locked) {
-    update();   // outside build mode the pane is not drawn, so read the open spec now
+    update();   // outside build mode the pane is not drawn, so read the open blueprint now
     if (blocked()) return false;
     if (locked == layout_locked()) return true;
     if (!build_) end_gesture();
@@ -918,10 +918,10 @@ bool BuilderPane::set_layout_locked(bool locked) {
 
 bool BuilderPane::set_primitive(Primitive prim) {
     if (blocked()) return false;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
     if (p->primitive == prim) return true;
-    json patch = {{"primitive", spec::to_string(prim)}};
+    json patch = {{"primitive", blueprint::to_string(prim)}};
     // The slots and options the new primitive does not take are dropped;
     // with its required slots unbound, the panel's first source is bound by
     // the pane's rules.
@@ -937,11 +937,11 @@ bool BuilderPane::set_primitive(Primitive prim) {
         if (!keep.count(slot)) bind[slot] = nullptr;
     }
     {
-        PanePlan trial = simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"primitive", spec::to_string(prim)},
+        PanePlan trial = simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"primitive", blueprint::to_string(prim)},
                                                                                     {"bind", bind}}}})});
         if (trial.refusal && !first_source.empty()) {
-            const auto it = spec_shapes_.find(first_source);
-            if (it != spec_shapes_.end()) {
+            const auto it = blueprint_shapes_.find(first_source);
+            if (it != blueprint_shapes_.end()) {
                 const auto auto_bind = pane_auto_bind(prim, first_source, it->second);
                 if (auto_bind)
                     for (const auto& [slot, v] : *auto_bind) bind[slot] = v.list || v.bindings.size() != 1
@@ -962,7 +962,7 @@ bool BuilderPane::set_primitive(Primitive prim) {
 
 std::vector<PaneBindingRow> BuilderPane::binding_rows() const {
     std::vector<PaneBindingRow> rows;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return rows;
     for (const auto& slot : pane_slots(p->primitive)) {
         const auto it = p->bind.find(slot.name);
@@ -982,7 +982,7 @@ const std::vector<PaneBindingChoice>& BuilderPane::binding_choices(const std::st
     auto it = choices_.find(k);
     if (it != choices_.end()) return it->second;
     std::vector<PaneBindingChoice> out;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (p && open_) {
         const bool list = slot_takes_list(p->primitive, slot);
         const auto bound_it = p->bind.find(slot);
@@ -1008,9 +1008,9 @@ const std::vector<PaneBindingChoice>& BuilderPane::binding_choices(const std::st
             c.message = plan.refusal.message;
             out.push_back(std::move(c));
         };
-        for (const auto& src : open_->spec.sources) {
-            const auto sh = spec_shapes_.find(src.id);
-            const bool tabular = sh != spec_shapes_.end() && sh->second.tabular;
+        for (const auto& src : open_->blueprint.sources) {
+            const auto sh = blueprint_shapes_.find(src.id);
+            const bool tabular = sh != blueprint_shapes_.end() && sh->second.tabular;
             check({src.id, src.id, "", false, ""});
             if (tabular)
                 for (const auto& c : sh->second.columns) check({src.id + "." + c.name, src.id, c.name, false, ""});
@@ -1023,11 +1023,11 @@ const std::vector<PaneBindingChoice>& BuilderPane::binding_choices(const std::st
 
 bool BuilderPane::set_binding(const std::string& slot, size_t index, const std::string& binding) {
     if (blocked()) return false;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
     for (const auto& c : binding_choices(slot, index)) {
         if (c.binding != binding) continue;
-        if (!c.fits) return refuse(Error("spec.slot_mismatch", c.message, "bind." + slot));
+        if (!c.fits) return refuse(Error("blueprint.slot_mismatch", c.message, "bind." + slot));
         break;
     }
     const bool list = slot_takes_list(p->primitive, slot);
@@ -1054,7 +1054,7 @@ bool BuilderPane::remove_binding(const std::string& slot, size_t index) { return
 
 bool BuilderPane::set_option(const std::string& name, const json& value) {
     if (blocked()) return false;
-    const spec::Panel* p = panel();
+    const blueprint::Panel* p = panel();
     if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
     return run_plan(simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"options", {{name, value}}}}}})}),
                     "option." + name);
@@ -1063,39 +1063,39 @@ bool BuilderPane::set_option(const std::string& name, const json& value) {
 // ---- the focused source -----------------------------------------------------------------
 
 std::string BuilderPane::source_id() const {
-    if (const spec::Source* s = spec_source()) return s->id;
+    if (const blueprint::Source* s = blueprint_source()) return s->id;
     const PaneSource* r = find_source(focus_source_);
     if (!r) return {};
     const auto it = pending_ids_.find(r->key);
-    return it != pending_ids_.end() ? it->second : pane_source_id(r->name, open_ ? open_->spec : spec::Spec{});
+    return it != pending_ids_.end() ? it->second : pane_source_id(r->name, open_ ? open_->blueprint : blueprint::Blueprint{});
 }
 
 bool BuilderPane::set_source_id(const std::string& id) {
-    if (const spec::Source* s = spec_source()) {
+    if (const blueprint::Source* s = blueprint_source()) {
         if (blocked()) return false;
         if (s->id == id) return true;
-        PanePlan plan = plan_spec_text(pane_rename_source(open_->spec, s->id, id));
-        plan.focus_source = "spec:" + id;
-        const std::string old = "spec:" + s->id;
+        PanePlan plan = plan_blueprint_text(pane_rename_source(open_->blueprint, s->id, id));
+        plan.focus_source = "blueprint:" + id;
+        const std::string old = "blueprint:" + s->id;
         const bool ok = run_plan(std::move(plan));
-        if (ok && selected_ == old) selected_ = "spec:" + id;
+        if (ok && selected_ == old) selected_ = "blueprint:" + id;
         return ok;
     }
     const PaneSource* r = find_source(focus_source_);
     if (!r) return refuse(Error("source.not_found", "No source is focused.", ""));
     if (!pane_valid_id(id)) {
-        spec::Spec trial = open_ ? open_->spec : spec::Spec{};
-        spec::Source probe;
+        blueprint::Blueprint trial = open_ ? open_->blueprint : blueprint::Blueprint{};
+        blueprint::Source probe;
         probe.id = id;
         probe.catalog = r->catalog;
         trial.sources.push_back(probe);
-        const spec::ValidationReport rep = spec::validate(trial);
+        const blueprint::ValidationReport rep = blueprint::validate(trial);
         for (const auto& d : rep.diagnostics)
-            if (d.code == "spec.bad_id") return refuse(d.to_error());
-        return refuse(Error("spec.bad_id", "The id " + id + " is not an id.", ""));
+            if (d.code == "blueprint.bad_id") return refuse(d.to_error());
+        return refuse(Error("blueprint.bad_id", "The id " + id + " is not an id.", ""));
     }
-    if (open_ && open_->spec.find_source(id))
-        return refuse(Error("source.exists", "The spec already has a source " + id + "; choose another id.", ""));
+    if (open_ && open_->blueprint.find_source(id))
+        return refuse(Error("source.exists", "The blueprint already has a source " + id + "; choose another id.", ""));
     pending_ids_[r->key] = id;
     primitive_plans_.clear();
     error_ = {};
@@ -1105,8 +1105,8 @@ bool BuilderPane::set_source_id(const std::string& id) {
 std::vector<PaneShape> BuilderPane::transform_shapes() {
     if (shapes_) return *shapes_;
     std::vector<PaneShape> out;
-    if (const spec::Source* s = spec_source()) {
-        out = pane_transform_shapes(open_->spec, s->id, port_->resolver());
+    if (const blueprint::Source* s = blueprint_source()) {
+        out = pane_transform_shapes(open_->blueprint, s->id, port_->resolver());
         if (s->catalog) pane_name_dims(out, s->transforms, port_->dim_names(*s->catalog));
     } else if (const PaneSource* r = find_source(focus_source_)) {
         out.push_back(r->shape);
@@ -1115,53 +1115,53 @@ std::vector<PaneShape> BuilderPane::transform_shapes() {
     return out;
 }
 
-bool BuilderPane::add_transform(spec::TransformOp op) {
+bool BuilderPane::add_transform(blueprint::TransformOp op) {
     if (blocked()) return false;
     json t;
     switch (op) {
-        case spec::TransformOp::slice: t = {{"op", "slice"}, {"axis", 0}, {"index", 0}}; break;
-        case spec::TransformOp::reduce: t = {{"op", "reduce"}, {"axis", 0}, {"fn", "mean"}}; break;
-        case spec::TransformOp::normalise: t = {{"op", "normalise"}, {"mode", "minmax"}}; break;
+        case blueprint::TransformOp::slice: t = {{"op", "slice"}, {"axis", 0}, {"index", 0}}; break;
+        case blueprint::TransformOp::reduce: t = {{"op", "reduce"}, {"axis", 0}, {"fn", "mean"}}; break;
+        case blueprint::TransformOp::normalise: t = {{"op", "normalise"}, {"mode", "minmax"}}; break;
         // Properties shows these steps read-only; they come from source.add or source.patch.
-        case spec::TransformOp::window:
-        case spec::TransformOp::surface:
-        case spec::TransformOp::path:
-            return refuse(Error("spec.bad_transform",
+        case blueprint::TransformOp::window:
+        case blueprint::TransformOp::surface:
+        case blueprint::TransformOp::path:
+            return refuse(Error("blueprint.bad_transform",
                                 std::string("The builder pane adds slice, reduce and normalise steps; a ") +
-                                    spec::to_string(op) + " step comes from source.add or source.patch.",
+                                    blueprint::to_string(op) + " step comes from source.add or source.patch.",
                                 ""));
     }
-    if (const spec::Source* s = spec_source()) {
+    if (const blueprint::Source* s = blueprint_source()) {
         json all = json::array();
         for (const auto& x : s->transforms) all.push_back(transform_json(x));
         all.push_back(t);
         PanePlan plan = simulate({invocation("source.patch", {{"id", s->id}, {"patch", {{"transform", all}}}})});
-        plan.focus_source = "spec:" + s->id;
+        plan.focus_source = "blueprint:" + s->id;
         return run_plan(std::move(plan));
     }
-    // A catalog source not in the spec: its first transform adds it.
+    // A catalog source not in the blueprint: its first transform adds it.
     const PaneSource* r = find_source(focus_source_);
     if (!r || r->catalog.empty()) return refuse(Error("source.not_found", "No source is focused.", ""));
     const std::string id = source_id();
     PanePlan plan = simulate({invocation("source.add", {{"id", id}, {"catalog", r->catalog}, {"transform", json::array({t})}})});
-    plan.focus_source = "spec:" + id;
+    plan.focus_source = "blueprint:" + id;
     const std::string was = r->key;
     const bool ok = run_plan(std::move(plan));
     if (ok) {
         pending_ids_.erase(was);
-        if (selected_ == was) selected_ = "spec:" + id, selected_column_.clear();
+        if (selected_ == was) selected_ = "blueprint:" + id, selected_column_.clear();
     }
     return ok;
 }
 
 bool BuilderPane::set_transform(size_t index, const json& transform) {
     if (blocked()) return false;
-    const spec::Source* s = spec_source();
+    const blueprint::Source* s = blueprint_source();
     if (!s || index >= s->transforms.size()) return refuse(Error("source.not_found", "No transform there.", ""));
     json all = json::array();
     for (size_t i = 0; i < s->transforms.size(); ++i) all.push_back(i == index ? transform : transform_json(s->transforms[i]));
     PanePlan plan = simulate({invocation("source.patch", {{"id", s->id}, {"patch", {{"transform", all}}}})});
-    plan.focus_source = "spec:" + s->id;
+    plan.focus_source = "blueprint:" + s->id;
     transform_note_.clear();
     return run_plan(std::move(plan), "transform." + std::to_string(index));
 }
@@ -1190,19 +1190,19 @@ int64_t axis_size(const std::vector<PaneShape>& shapes, size_t index, int64_t ax
 
 std::vector<int64_t> BuilderPane::transform_axes_chosen(size_t index) {
     std::vector<int64_t> out;
-    const spec::Source* s = spec_source();
+    const blueprint::Source* s = blueprint_source();
     if (!s || index >= s->transforms.size() || s->transforms[index].axis.empty()) return out;
-    const spec::Transform& t = s->transforms[index];
+    const blueprint::Transform& t = s->transforms[index];
     const auto rank = (int64_t)transform_axes(index).size();
     // A slice names one axis; a reduce every axis of its list.
-    const size_t n = t.op == spec::TransformOp::reduce ? t.axis.size() : 1;
+    const size_t n = t.op == blueprint::TransformOp::reduce ? t.axis.size() : 1;
     for (size_t k = 0; k < n; ++k) out.push_back(t.axis[k] < 0 && rank > 0 ? t.axis[k] + rank : t.axis[k]);
     return out;
 }
 
 std::string BuilderPane::transform_index_range(size_t index) {
-    const spec::Source* s = spec_source();
-    if (!s || index >= s->transforms.size() || s->transforms[index].op != spec::TransformOp::slice ||
+    const blueprint::Source* s = blueprint_source();
+    if (!s || index >= s->transforms.size() || s->transforms[index].op != blueprint::TransformOp::slice ||
         s->transforms[index].axis.empty())
         return {};
     return pane_index_range(axis_size(transform_shapes(), index, s->transforms[index].axis.front()));
@@ -1210,8 +1210,8 @@ std::string BuilderPane::transform_index_range(size_t index) {
 
 bool BuilderPane::set_slice_index(size_t index, int64_t value) {
     if (blocked()) return false;
-    const spec::Source* s = spec_source();
-    if (!s || index >= s->transforms.size() || s->transforms[index].op != spec::TransformOp::slice)
+    const blueprint::Source* s = blueprint_source();
+    if (!s || index >= s->transforms.size() || s->transforms[index].op != blueprint::TransformOp::slice)
         return refuse(Error("source.not_found", "No slice there.", ""));
     const int64_t axis = s->transforms[index].axis.empty() ? 0 : s->transforms[index].axis.front();
     const int64_t size = axis_size(transform_shapes(), index, axis);
@@ -1232,11 +1232,11 @@ bool BuilderPane::set_slice_index(size_t index, int64_t value) {
 
 bool BuilderPane::set_transform_axis(size_t index, int64_t axis) {
     if (blocked()) return false;
-    const spec::Source* s = spec_source();
+    const blueprint::Source* s = blueprint_source();
     if (!s || index >= s->transforms.size()) return refuse(Error("source.not_found", "No transform there.", ""));
-    const spec::Transform& was = s->transforms[index];
+    const blueprint::Transform& was = s->transforms[index];
     json t = transform_json(was);
-    if (was.op == spec::TransformOp::reduce) {
+    if (was.op == blueprint::TransformOp::reduce) {
         // A reduce's axes are a list: the click adds the axis or takes it
         // out, and the last one stays, since a reduce over none is not one.
         std::vector<int64_t> axes = transform_axes_chosen(index);
@@ -1253,7 +1253,7 @@ bool BuilderPane::set_transform_axis(size_t index, int64_t axis) {
     bool clamped = false;
     int64_t asked = 0;
     const int64_t size = axis_size(transform_shapes(), index, axis);
-    if (was.op == spec::TransformOp::slice && was.index) {
+    if (was.op == blueprint::TransformOp::slice && was.index) {
         asked = *was.index;
         t["index"] = pane_clamp_index(asked, size, &clamped);
     }
@@ -1266,51 +1266,51 @@ bool BuilderPane::set_transform_axis(size_t index, int64_t axis) {
 }
 
 std::string BuilderPane::canvas_hint() const {
-    if (!build_ || !open_ || !open_->spec.panels.empty()) return {};
+    if (!build_ || !open_ || !open_->blueprint.panels.empty()) return {};
     return "Drop a data file, or pick a source in Sources";
 }
 
 bool BuilderPane::remove_transform(size_t index) {
     if (blocked()) return false;
-    const spec::Source* s = spec_source();
+    const blueprint::Source* s = blueprint_source();
     if (!s || index >= s->transforms.size()) return refuse(Error("source.not_found", "No transform there.", ""));
     json all = json::array();
     for (size_t i = 0; i < s->transforms.size(); ++i)
         if (i != index) all.push_back(transform_json(s->transforms[i]));
     PanePlan plan = simulate({invocation("source.patch", {{"id", s->id}, {"patch", {{"transform", all.empty() ? json(nullptr) : all}}}})});
-    plan.focus_source = "spec:" + s->id;
+    plan.focus_source = "blueprint:" + s->id;
     return run_plan(std::move(plan));
 }
 
-bool BuilderPane::set_spec_id(const std::string& id) {
+bool BuilderPane::set_blueprint_id(const std::string& id) {
     if (blocked()) return false;
-    if (id == open_->spec.instrument.id) return true;
-    spec::Spec s = open_->spec;
+    if (id == open_->blueprint.instrument.id) return true;
+    blueprint::Blueprint s = open_->blueprint;
     s.instrument.id = id;
-    return run_plan(plan_spec_text(s));
+    return run_plan(plan_blueprint_text(s));
 }
 
-bool BuilderPane::set_spec_title(const std::string& title) {
+bool BuilderPane::set_blueprint_title(const std::string& title) {
     if (blocked()) return false;
-    spec::Spec s = open_->spec;
+    blueprint::Blueprint s = open_->blueprint;
     if (title.empty()) s.instrument.title.reset();
     else s.instrument.title = title;
-    return run_plan(plan_spec_text(s), "spec.title");
+    return run_plan(plan_blueprint_text(s), "blueprint.title");
 }
 
-bool BuilderPane::set_spec_description(const std::string& description) {
+bool BuilderPane::set_blueprint_description(const std::string& description) {
     if (blocked()) return false;
-    spec::Spec s = open_->spec;
+    blueprint::Blueprint s = open_->blueprint;
     if (description.empty()) s.instrument.description.reset();
     else s.instrument.description = description;
-    return run_plan(plan_spec_text(s), "spec.description");
+    return run_plan(plan_blueprint_text(s), "blueprint.description");
 }
 
 bool BuilderPane::remove_panel(const std::string& id) {
-    update();   // outside build mode the pane is not drawn, so read the open spec now
+    update();   // outside build mode the pane is not drawn, so read the open blueprint now
     if (blocked()) return false;
-    if (!open_->spec.find_panel(id))
-        return refuse(Error("spec.unknown_panel", "The open spec has no panel " + id + ".", "id"));
+    if (!open_->blueprint.find_panel(id))
+        return refuse(Error("blueprint.unknown_panel", "The open blueprint has no panel " + id + ".", "id"));
     if (!build_) end_gesture();
     const cb::CommandOrigin before = origin_;
     origin_ = build_ ? CommandOrigin::builder : CommandOrigin::ui;
@@ -1322,12 +1322,12 @@ bool BuilderPane::remove_panel(const std::string& id) {
 
 bool BuilderPane::remove_focused() {
     if (blocked()) return false;
-    if (const spec::Panel* p = panel())
+    if (const blueprint::Panel* p = panel())
         return run_plan(simulate({invocation("panel.remove", {{"id", p->id}})}));
-    if (const spec::Source* s = spec_source()) {
+    if (const blueprint::Source* s = blueprint_source()) {
         // source.remove's own rule (source.in_use) is the session's; it is
         // checked here the same way.
-        for (const auto& pp : open_->spec.panels)
+        for (const auto& pp : open_->blueprint.panels)
             for (const auto& [slot, v] : pp.bind)
                 for (const auto& b : v.bindings)
                     if (b.substr(0, b.find('.')) == s->id)
@@ -1345,18 +1345,18 @@ bool BuilderPane::remove_focused() {
 
 bool BuilderPane::set_ratio(const std::string& path, double ratio) {
     if (blocked()) return false;
-    const std::optional<spec::LayoutNode> root = cb::effective_layout(open_->spec);
-    if (!root) return refuse(Error("layout.invalid", "The spec has no layout.", ""));
-    const spec::LayoutNode* n = pane_layout_node(*root, path);
-    if (!n || n->kind != spec::LayoutNode::Kind::split || n->children.size() != 2)
+    const std::optional<blueprint::LayoutNode> root = cb::effective_layout(open_->blueprint);
+    if (!root) return refuse(Error("layout.invalid", "The blueprint has no layout.", ""));
+    const blueprint::LayoutNode* n = pane_layout_node(*root, path);
+    if (!n || n->kind != blueprint::LayoutNode::Kind::split || n->children.size() != 2)
         return refuse(Error("layout.invalid", "No split of two panels there.", path));
-    const spec::LayoutNode next = pane_with_ratio(*root, path, pane_snap_ratio(ratio));
-    if (open_->spec.layout && next == *open_->spec.layout) return true;
-    return run_plan(simulate({invocation("layout.set", {{"layout", cb::layout_to_flat(next, open_->spec)}})}),
+    const blueprint::LayoutNode next = pane_with_ratio(*root, path, pane_snap_ratio(ratio));
+    if (open_->blueprint.layout && next == *open_->blueprint.layout) return true;
+    return run_plan(simulate({invocation("layout.set", {{"layout", cb::layout_to_flat(next, open_->blueprint)}})}),
                     "ratio." + path);
 }
 
-// ---- the spec text ----------------------------------------------------------------------
+// ---- the blueprint text ----------------------------------------------------------------------
 
 void BuilderPane::set_editing(bool on) {
     if (on == editing_) return;
@@ -1380,13 +1380,13 @@ bool BuilderPane::set_draft(std::string text) {
         draft_pending_ = true;
         return refuse(Error("builder.busy", "A loader is running; the change waits until it is done.", ""));
     }
-    const cb::SpecTextCheck check = cb::check_spec_text(draft_, port_->resolver());
+    const cb::BlueprintTextCheck check = cb::check_blueprint_text(draft_, port_->resolver());
     diagnostics_.clear();
     if (check.error) {
         for (const auto& d : check.diagnostics)
             if (d.is_error()) diagnostics_.push_back(d);
         if (diagnostics_.empty()) {
-            spec::Diagnostic d;
+            blueprint::Diagnostic d;
             d.code = check.error.code;
             d.message = check.error.message;
             diagnostics_.push_back(d);
@@ -1396,13 +1396,13 @@ bool BuilderPane::set_draft(std::string text) {
         return false;
     }
     draft_pending_ = false;
-    if (open_ && check.spec == open_->spec) {
+    if (open_ && check.blueprint == open_->blueprint) {
         error_ = {};
-        return true;   // the same spec, written another way
+        return true;   // the same blueprint, written another way
     }
     const bool own = in_gesture();
     if (!own) begin_gesture("text");
-    PanePlan plan = simulate({invocation("spec.set_text", {{"text", draft_}})});
+    PanePlan plan = simulate({invocation("blueprint.set_text", {{"text", draft_}})});
     // The draft stays as typed while the person types; reread() keeps it,
     // since it is applied.
     const std::string typed = draft_;
@@ -1445,7 +1445,7 @@ bool BuilderPane::can_redo() const { return port_->ready() && port_->can_redo();
 bool BuilderPane::save() {
     if (blocked()) return false;
     json args = json::object();
-    // The open spec's own instrument is saved over; a new one is written new.
+    // The open blueprint's own instrument is saved over; a new one is written new.
     if (open_->path) args["overwrite"] = true;
     const CommandResult r = send(invocation("instrument.save", args), {}, {});
     if (!r.ok) return refuse(r.error);

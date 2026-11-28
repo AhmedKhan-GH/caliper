@@ -1,4 +1,4 @@
-// The browser's side of tests/programmable_graphics/viewer_driver.py: opens the real spec page of the
+// The browser's side of tests/programmable_graphics/viewer_driver.py: opens the real blueprint page of the
 // hidden app in headless Chromium and prints one JSON line of what the page drew.
 //
 //   node viewer_page.mjs --web <repo>/web --url <viewer link> --project webgpu|swiftshader --mode programs|not-open
@@ -35,7 +35,7 @@ try {
     const g = probe.getContext('2d', { willReadFrequently: true });
     const count = () => {
       const v = w.__viewer;
-      for (const m of w.caliperSpec?.programs?.mounts?.values() ?? []) {
+      for (const m of w.caliperBlueprint?.programs?.mounts?.values() ?? []) {
         const c = m.handle?.canvas;
         if (!c || !c.width || !c.height) continue;
         probe.width = c.width;
@@ -71,22 +71,22 @@ try {
   await page.goto(url);
   if (mode === 'programs') {
     await page.waitForFunction(() => {
-      const s = window.caliperSpec?.debugState();
+      const s = window.caliperBlueprint?.debugState();
       const mounts = s ? Object.values(s.programs) : [];
       return mounts.length > 0 && mounts.every((m) => m.failed || (m.mounted && m.programs.length > 0 &&
         m.programs.every((p) => (p.module === 'running' && p.frames >= 1) || p.module === 'stopped' || p.module === 'refused')));
     }, null, { timeout: 120000, polling: 200 });
     out.counts = await page.evaluate(() => window.__viewer.run(10));
-    const s = await page.evaluate(() => window.caliperSpec.debugState());
+    const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.programs = Object.fromEntries(Object.entries(s.programs).map(([id, m]) => [id, {
       mounted: m.mounted, failed: m.failed, programs: m.programs.map((p) => ({ id: p.id, state: p.state, module: p.module, code: p.code, frames: p.frames })),
     }]));
   } else {
     await page.waitForFunction(() => {
-      const s = window.caliperSpec?.debugState();
+      const s = window.caliperBlueprint?.debugState();
       return s && s.notOpen && s.panels.length > 0 && s.panels.every((p) => p.state !== null);
     }, null, { timeout: 60000, polling: 200 });
-    const s = await page.evaluate(() => window.caliperSpec.debugState());
+    const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.banner = s.banner;
     out.panels = s.panels.map((p) => ({ id: p.id, state: p.state }));
   }
@@ -95,7 +95,7 @@ try {
   out.error = String(e);
   // What the page shows when the wait ends without its state: its panels, programs and requests.
   out.state = await page?.evaluate(() => {
-    const s = window.caliperSpec?.debugState();
+    const s = window.caliperBlueprint?.debugState();
     return s ? { status: s.status, state: s.state, notOpen: s.notOpen, requests: s.requests, programs: s.programs,
       panels: s.panels.map((p) => [p.id, p.drawn, p.state]) } : null;
   }).catch((x) => String(x));

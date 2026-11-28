@@ -1,9 +1,9 @@
 // program.status (design/gpu-programs.md, Commands), and the status item and
 // the `program` event that the hosts share (program_host.h).
 //
-// program.status lists the open spec's programs in order, each with the item
+// program.status lists the open blueprint's programs in order, each with the item
 // its host reports. An item that no host reports has host none, and its state
-// is review in a foreign spec whose provenance lacks its hash, else waiting.
+// is review in a foreign blueprint whose provenance lacks its hash, else waiting.
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/program_commands.h>
@@ -67,7 +67,7 @@ json program_status_json(const ProgramStatus& s) {
                           {"message", s.warning->message},
                           {"line", s.warning->line},
                           {"column", s.warning->column}};
-    if (s.piece) out["piece"] = spec::to_json(*s.piece);
+    if (s.piece) out["piece"] = blueprint::to_json(*s.piece);
     if (s.draw) out["draw"] = draw_status_json(*s.draw);
     return out;
 }
@@ -105,7 +105,7 @@ std::string arg_string(const json& args, const char* key) {
 }
 
 // The item of a program that no host reports.
-ProgramStatus unhosted(const spec::Spec& s, std::string id, std::string kind, std::string panel,
+ProgramStatus unhosted(const blueprint::Blueprint& s, std::string id, std::string kind, std::string panel,
                        std::string_view target, const std::string& wgsl) {
     ProgramStatus st;
     st.id = std::move(id);
@@ -120,11 +120,11 @@ ProgramStatus unhosted(const spec::Spec& s, std::string id, std::string kind, st
 // The status item of an instance of a piece (design/programmable-graphics.md,
 // Program Commands): the kind piece, the pin, and the draw half's object when
 // the piece draws. An item that no host reports is refused when its pin has no
-// hash or does not resolve, in review when a foreign spec's provenance lacks
+// hash or does not resolve, in review when a foreign blueprint's provenance lacks
 // the piece's hash, and waiting otherwise.
-json instance_status(const spec::Spec& s, const spec::Program& p, const ProgramStatus* hosted,
+json instance_status(const blueprint::Blueprint& s, const blueprint::Program& p, const ProgramStatus* hosted,
                      const ProgramStatus* drawn, const std::string& workspace) {
-    const FoundPiece found = resolve_spec_pin(PieceLibrary::builtin(), workspace, s, *p.piece);
+    const FoundPiece found = resolve_blueprint_pin(PieceLibrary::builtin(), workspace, s, *p.piece);
     json out;
     if (hosted) {
         out = program_status_json(*hosted);
@@ -137,7 +137,7 @@ json instance_status(const spec::Spec& s, const spec::Program& p, const ProgramS
             st.error = ProgramError{found.error.code, found.error.message, 0, 0};
         } else {
             const std::string hex = found.piece.hash.substr(found.piece.hash.find(':') + 1);
-            st.state = programs::check_provenance(s.provenance, spec::program_target(p), hex).ok() ? "waiting" : "review";
+            st.state = programs::check_provenance(s.provenance, blueprint::program_target(p), hex).ok() ? "waiting" : "review";
             st.sha256 = hex;
         }
         if (!found.error && found.piece.derive) {
@@ -147,20 +147,20 @@ json instance_status(const spec::Spec& s, const spec::Program& p, const ProgramS
         out = program_status_json(st);
     }
     out["kind"] = "piece";
-    out["piece"] = spec::to_json(*p.piece);
+    out["piece"] = blueprint::to_json(*p.piece);
     // The viewer's host that draws the instance reports its draw object (the
     // draw status host's item of the same id); else the manifest gives its limits,
     // and the state follows the pin.
     if (drawn && drawn->draw) out["draw"] = draw_status_json(*drawn->draw);
     if (!found.error && found.piece.draw && !out.contains("draw")) {
-        const spec::Draw& d = *found.piece.draw;
+        const blueprint::Draw& d = *found.piece.draw;
         const std::string state = out["state"] == "refused" ? "refused" : out["state"] == "review" ? "review" : "waiting";
         out["draw"] = {{"state", state},
                        {"frame_ms", nullptr},
-                       {"frame_limit_ms", d.frame_ms.value_or(spec::piece_limits::kFrameMsDefault)},
+                       {"frame_limit_ms", d.frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)},
                        {"memory_bytes", 0},
                        {"memory_limit_bytes",
-                        std::uint64_t(d.memory_mb.value_or(spec::piece_limits::kDrawMemoryMbDefault)) << 20},
+                        std::uint64_t(d.memory_mb.value_or(blueprint::piece_limits::kDrawMemoryMbDefault)) << 20},
                        {"resource_step", nullptr},
                        {"error", nullptr},
                        {"warning", nullptr}};
@@ -174,14 +174,14 @@ const ProgramStatus* reported(const std::vector<ProgramStatus>& list, const std:
     return nullptr;
 }
 
-CommandOutput program_status(const json& args, const spec::Spec& s, const ProgramHost* program_host,
+CommandOutput program_status(const json& args, const blueprint::Blueprint& s, const ProgramHost* program_host,
                              const DrawStatusHost* draw_host, const std::string& workspace) {
     const std::string only = arg_string(args, "id");
     const std::vector<ProgramStatus> hosted_programs =
         program_host ? program_host->status() : std::vector<ProgramStatus>{};
     const std::vector<ProgramStatus> hosted_draws = draw_host ? draw_host->status() : std::vector<ProgramStatus>{};
     json programs_out = json::array();
-    for (const spec::Program& p : s.programs) {
+    for (const blueprint::Program& p : s.programs) {
         if (!only.empty() && p.id != only) continue;
         if (p.piece) {
             programs_out.push_back(
@@ -192,9 +192,9 @@ CommandOutput program_status(const json& args, const spec::Spec& s, const Progra
             programs_out.push_back(program_status_json(*st));
             continue;
         }
-        const bool geometry = p.output.kind == spec::OutputKind::geometry;
-        ProgramStatus st = unhosted(s, p.id, spec::output_kind_name(p.output.kind), geometry ? p.output.panel : "",
-                                    spec::program_target(p), p.wgsl);
+        const bool geometry = p.output.kind == blueprint::OutputKind::geometry;
+        ProgramStatus st = unhosted(s, p.id, blueprint::output_kind_name(p.output.kind), geometry ? p.output.panel : "",
+                                    blueprint::program_target(p), p.wgsl);
         st.every_min = p.limits.every;
         st.memory_limit_bytes = p.limits.memory_bytes_or_default();
         programs_out.push_back(program_status_json(st));
@@ -202,7 +202,7 @@ CommandOutput program_status(const json& args, const spec::Spec& s, const Progra
     // The program of each operator that runs in the script
     // (design/instrument-interface.md, Operator Programs): kind operator, and
     // the source's id in its own.
-    for (const spec::Source& source : s.sources) {
+    for (const blueprint::Source& source : s.sources) {
         if (!operator_runs_in_script(s, source, 0)) continue;
         const std::string id = "operator." + source.id + ".0";
         if (!only.empty() && id != only) continue;
@@ -217,17 +217,17 @@ CommandOutput program_status(const json& args, const spec::Spec& s, const Progra
     }
     if (!only.empty() && programs_out.empty())
         return CommandOutput::fail(Error(programs::kProgramNotFound,
-                                         "The open spec has no program " + only + ".",
+                                         "The open blueprint has no program " + only + ".",
                                          "args.id"));
     return CommandOutput::ok({{"programs", std::move(programs_out)}});
 }
 
 }  // namespace
 
-CommandOutput program_command(const CommandContext& context, const spec::Spec& spec, const ProgramHost* programs,
+CommandOutput program_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const ProgramHost* programs,
                               const DrawStatusHost* draws, const std::string& workspace) {
     const std::string& name = context.invocation.name;
-    if (name == "program.status") return program_status(context.invocation.args, spec, programs, draws, workspace);
+    if (name == "program.status") return program_status(context.invocation.args, blueprint, programs, draws, workspace);
     return CommandOutput::fail(Error("command.unknown", name + " is not a program read command."));
 }
 

@@ -6,7 +6,7 @@
 
 #include <caliper_builder/operators/operators.h>
 #include <caliper_builder/programs/operator_kernels.h>
-#include <caliper_builder/spec/control.h>
+#include <caliper_builder/blueprint/control.h>
 
 #include <cmath>
 #include <cstring>
@@ -42,13 +42,13 @@ std::string shape_text(const std::vector<int64_t>& shape) {
     return s + (shape.size() == 1 ? ",)" : ")");
 }
 
-bool is_operator(spec::TransformOp op) { return op == spec::TransformOp::surface || op == spec::TransformOp::path; }
+bool is_operator(blueprint::TransformOp op) { return op == blueprint::TransformOp::surface || op == blueprint::TransformOp::path; }
 
 }  // namespace
 
-Error apply_operator(const spec::Transform& step, const TensorData& input, const TensorData* row_steps,
+Error apply_operator(const blueprint::Transform& step, const TensorData& input, const TensorData* row_steps,
                      GeometryArrays* out) {
-    const char* name = spec::to_string(step.op);
+    const char* name = blueprint::to_string(step.op);
     if (!is_operator(step.op))
         return Error("resolve.bad_transform", std::string("The step ") + name + " is not an operator.");
     if (!out) return Error("resolve.bad_transform", "The operator has nowhere to write its geometry.");
@@ -66,7 +66,7 @@ Error apply_operator(const spec::Transform& step, const TensorData& input, const
         coords = &steps;
     }
     out->clear();
-    if (step.op == spec::TransformOp::surface) {
+    if (step.op == blueprint::TransformOp::surface) {
         if (rows < 1 || cols < 1) {
             (*out)["height"] = float_tensor({0, 0}, {});
             (*out)["x"] = float_tensor({0}, {});
@@ -83,7 +83,7 @@ Error apply_operator(const spec::Transform& step, const TensorData& input, const
         (*out)["y"] = float_tensor({g.cols}, g.y);
         return {};
     }
-    // path: the columns are checked as the spec gives them, before they narrow to int
+    // path: the columns are checked as the blueprint gives them, before they narrow to int
     std::array<int64_t, 3> wanted{0, 1, 2};
     int ncolumns = cols == 2 ? 2 : 3;
     if (!step.columns.empty()) {
@@ -114,19 +114,19 @@ Error apply_operator(const spec::Transform& step, const TensorData& input, const
     return {};
 }
 
-bool operator_runs_in_script(const spec::Spec& spec, const spec::Source& source, std::size_t index) {
+bool operator_runs_in_script(const blueprint::Blueprint& blueprint, const blueprint::Source& source, std::size_t index) {
     if (index != 0 || source.transforms.empty() || !is_operator(source.transforms[0].op)) return false;
     // The operator is the first step of the chain: every source between the
     // root and this one has no step.
-    const spec::Source* s = &source;
-    for (std::size_t depth = 0; depth <= spec.sources.size(); ++depth) {
+    const blueprint::Source* s = &source;
+    for (std::size_t depth = 0; depth <= blueprint.sources.size(); ++depth) {
         if (s->catalog) {
-            const std::string prefix = spec::kLiveScenePrefix;
+            const std::string prefix = blueprint::kLiveScenePrefix;
             return s->catalog->compare(0, prefix.size(), prefix) == 0 && s->catalog->size() > prefix.size();
         }
         if (!s->from) return false;
-        const spec::Source* up = nullptr;
-        for (const spec::Source& c : spec.sources)
+        const blueprint::Source* up = nullptr;
+        for (const blueprint::Source& c : blueprint.sources)
             if (c.id == *s->from) up = &c;
         if (!up || !up->transforms.empty()) return false;
         s = up;

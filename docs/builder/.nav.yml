@@ -3,7 +3,7 @@ nav:
   - Reference:
       - builder-pane.md
       - workspace.md
-      - spec-format.md
+      - blueprint-format.md
       - scene-entities.md
       - operators.md
       - state-and-references.md

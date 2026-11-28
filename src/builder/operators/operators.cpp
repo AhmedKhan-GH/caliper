@@ -60,7 +60,7 @@ namespace {
 
 // The columns of a path step: its `columns`, else the first three (or two
 // when the input has two columns).
-std::vector<std::int64_t> path_columns(const spec::Transform& t, std::int64_t cols) {
+std::vector<std::int64_t> path_columns(const blueprint::Transform& t, std::int64_t cols) {
     if (!t.columns.empty()) return t.columns;
     std::vector<std::int64_t> out = {0, 1, 2};
     if (cols == 2) out.pop_back();
@@ -75,24 +75,24 @@ std::uint32_t pool_number(const std::optional<std::string>& pool) {
 
 }  // namespace
 
-spec::Program operator_program(const spec::Source& source, std::size_t step,
+blueprint::Program operator_program(const blueprint::Source& source, std::size_t step,
                                const std::vector<std::int64_t>& input_shape) {
-    spec::Program p;
+    blueprint::Program p;
     p.id = "operator." + source.id + "." + std::to_string(step);
-    p.output.kind = spec::OutputKind::tensor;
+    p.output.kind = blueprint::OutputKind::tensor;
     if (step >= source.transforms.size()) return p;
-    const spec::Transform& t = source.transforms[step];
-    const char* op = t.op == spec::TransformOp::surface ? "surface" : t.op == spec::TransformOp::path ? "path" : "";
+    const blueprint::Transform& t = source.transforms[step];
+    const char* op = t.op == blueprint::TransformOp::surface ? "surface" : t.op == blueprint::TransformOp::path ? "path" : "";
     if (!*op) return p;
     p.title = std::string(op) + " of " + source.id;
     p.wgsl = std::string(builtin_wgsl(op));
     p.entry = "run";
     p.builtin = std::string(op) + "@" + std::to_string(builtin_version(op));
-    if (source.catalog) p.inputs.push_back(spec::ProgramInput{"input", *source.catalog});
+    if (source.catalog) p.inputs.push_back(blueprint::ProgramInput{"input", *source.catalog});
     if (input_shape.size() != 2 || input_shape[0] < 1 || input_shape[1] < 1) return p;
     const std::int64_t rows = input_shape[0], cols = input_shape[1];
     std::uint64_t elements = 0;
-    if (t.op == spec::TransformOp::surface) {
+    if (t.op == blueprint::TransformOp::surface) {
         const std::int64_t f = k::pool_factor(rows, cols, t.max_cells.value_or(k::kMaxCellsDefault));
         const std::int64_t out_rows = k::ceil_div(rows, f), out_cols = k::ceil_div(cols, f);
         p.output.shape = {out_rows, out_cols};
@@ -115,8 +115,8 @@ spec::Program operator_program(const spec::Source& source, std::size_t step,
     const std::uint64_t bytes = std::uint64_t(rows) * std::uint64_t(cols) * 4 + programs::output_bytes(p);
     const std::uint64_t mb = (bytes + (1u << 20) - 1) >> 20;
     p.limits.memory_mb = static_cast<std::uint32_t>(
-        std::clamp<std::uint64_t>(std::max<std::uint64_t>(mb + 1, spec::program_limits::kMemoryMbDefault), 1,
-                                  spec::program_limits::kMemoryMbMax));
+        std::clamp<std::uint64_t>(std::max<std::uint64_t>(mb + 1, blueprint::program_limits::kMemoryMbDefault), 1,
+                                  blueprint::program_limits::kMemoryMbMax));
     return p;
 }
 

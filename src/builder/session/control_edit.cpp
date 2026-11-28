@@ -1,19 +1,19 @@
-// The edits of the spec's controls (spec_edit.h, design/instruments.md,
+// The edits of the blueprint's controls (blueprint_edit.h, design/instruments.md,
 // Control Commands and Control Layout).
 //
 // control.create, control.patch and control.remove follow the rules of the
-// panel edits: they work on a copy of the spec, refuse an edit whose own rule
+// panel edits: they work on a copy of the blueprint, refuse an edit whose own rule
 // fails (control.exists, control.not_found) and hand the result to the
 // validator, whose first error refuses the edit and whose warnings are kept.
 // A control is a leaf of the layout, as a panel is. Without `place`, a new
 // control goes into the row of controls under the whole layout: the last
 // child of a vertical root split that holds only control leaves, or a new
-// row when there is none. An edit that adds a control to a version 0 spec
+// row when there is none. An edit that adds a control to a version 0 blueprint
 // raises the version to 1 in the same edit, so the edit and the number are
 // one undo step.
-#include <caliper_builder/session/spec_edit.h>
+#include <caliper_builder/session/blueprint_edit.h>
 
-#include <caliper_builder/spec/control.h>
+#include <caliper_builder/blueprint/control.h>
 
 #include <cmath>
 #include <utility>
@@ -23,10 +23,10 @@ namespace caliper_builder {
 namespace {
 
 using nlohmann::json;
-using spec::Control;
-using spec::LayoutNode;
+using blueprint::Control;
+using blueprint::LayoutNode;
 
-// Layout trees of a valid spec are at most 8 nodes deep; this bounds the
+// Layout trees of a valid blueprint are at most 8 nodes deep; this bounds the
 // recursion of the helpers below for any tree.
 constexpr int kMaxWalkDepth = 300;
 
@@ -34,8 +34,8 @@ Error fail(std::string code, std::string message, std::string where = {}) {
     return Error(std::move(code), std::move(message), std::move(where));
 }
 
-SpecEdit refuse(Error err) {
-    SpecEdit out;
+BlueprintEdit refuse(Error err) {
+    BlueprintEdit out;
     out.error = std::move(err);
     return out;
 }
@@ -48,7 +48,7 @@ std::string str_arg(const json& args, const char* key) {
 // Rounds a share to 12 decimals, so that 1 - 0.4 is written as 0.6.
 double tidy_ratio(double r) { return std::round(r * 1e12) / 1e12; }
 
-bool is_control_leaf(const LayoutNode& node, const spec::Spec& s) {
+bool is_control_leaf(const LayoutNode& node, const blueprint::Blueprint& s) {
     return node.kind == LayoutNode::Kind::panel && s.find_control(node.panel) != nullptr;
 }
 
@@ -103,7 +103,7 @@ bool place_next_to(LayoutNode& node, const std::string& target, const std::strin
             wrap.children.push_back(LayoutNode::of_panel(id));
         } else {
             wrap.kind = LayoutNode::Kind::split;
-            wrap.split = where == "beside" ? spec::SplitDirection::horizontal : spec::SplitDirection::vertical;
+            wrap.split = where == "beside" ? blueprint::SplitDirection::horizontal : blueprint::SplitDirection::vertical;
             const bool new_first = where == "above";
             if (new_first) {
                 wrap.children.push_back(LayoutNode::of_panel(id));
@@ -135,9 +135,9 @@ bool place_next_to(LayoutNode& node, const std::string& target, const std::strin
 
 // Whether `node` is a row of controls: a control leaf, or a horizontal split
 // whose children are all control leaves.
-bool is_control_row(const LayoutNode& node, const spec::Spec& s) {
+bool is_control_row(const LayoutNode& node, const blueprint::Blueprint& s) {
     if (is_control_leaf(node, s)) return true;
-    if (node.kind != LayoutNode::Kind::split || node.split != spec::SplitDirection::horizontal) return false;
+    if (node.kind != LayoutNode::Kind::split || node.split != blueprint::SplitDirection::horizontal) return false;
     for (const auto& c : node.children)
         if (!is_control_leaf(c, s)) return false;
     return !node.children.empty();
@@ -150,14 +150,14 @@ bool is_control_row(const LayoutNode& node, const spec::Spec& s) {
 // them.
 namespace control_layout {
 
-// The layout the spec draws, with its controls: its own, or the default of
+// The layout the blueprint draws, with its controls: its own, or the default of
 // version 1 (design/instruments.md, Control Layout): the panels as version 0
 // places them, then one horizontal split of the controls in declaration
 // order, under them in a vertical split. A single control is a leaf.
-std::optional<LayoutNode> layout_with_controls(const spec::Spec& s) {
+std::optional<LayoutNode> layout_with_controls(const blueprint::Blueprint& s) {
     if (s.layout) return s.layout;
     std::optional<LayoutNode> panels = effective_layout(s);
-    // A default of the spec library that already places the controls is the
+    // A default of the blueprint library that already places the controls is the
     // one the runtime draws.
     if (panels)
         for (const auto& c : s.controls)
@@ -168,7 +168,7 @@ std::optional<LayoutNode> layout_with_controls(const spec::Spec& s) {
     } else if (s.controls.size() > 1) {
         LayoutNode split;
         split.kind = LayoutNode::Kind::split;
-        split.split = spec::SplitDirection::horizontal;
+        split.split = blueprint::SplitDirection::horizontal;
         for (const auto& c : s.controls) split.children.push_back(LayoutNode::of_panel(c.id));
         row = std::move(split);
     }
@@ -176,20 +176,20 @@ std::optional<LayoutNode> layout_with_controls(const spec::Spec& s) {
     if (!row) return panels;
     LayoutNode root;
     root.kind = LayoutNode::Kind::split;
-    root.split = spec::SplitDirection::vertical;
+    root.split = blueprint::SplitDirection::vertical;
     root.children.push_back(std::move(*panels));
     root.children.push_back(std::move(*row));
     return root;
 }
 
 // Puts the leaf of `id` into the row of controls under the whole layout.
-LayoutNode add_to_control_row(std::optional<LayoutNode> layout, const spec::Spec& s, const std::string& id) {
+LayoutNode add_to_control_row(std::optional<LayoutNode> layout, const blueprint::Blueprint& s, const std::string& id) {
     if (!layout) return LayoutNode::of_panel(id);
     LayoutNode root = std::move(*layout);
     LayoutNode* row = nullptr;
     if (is_control_row(root, s)) {
         row = &root;
-    } else if (root.kind == LayoutNode::Kind::split && root.split == spec::SplitDirection::vertical &&
+    } else if (root.kind == LayoutNode::Kind::split && root.split == blueprint::SplitDirection::vertical &&
                root.children.size() >= 2 && is_control_row(root.children.back(), s)) {
         row = &root.children.back();
     }
@@ -197,7 +197,7 @@ LayoutNode add_to_control_row(std::optional<LayoutNode> layout, const spec::Spec
         if (row->kind == LayoutNode::Kind::panel) {
             LayoutNode split;
             split.kind = LayoutNode::Kind::split;
-            split.split = spec::SplitDirection::horizontal;
+            split.split = blueprint::SplitDirection::horizontal;
             split.children.push_back(std::move(*row));
             split.children.push_back(LayoutNode::of_panel(id));
             *row = std::move(split);
@@ -209,7 +209,7 @@ LayoutNode add_to_control_row(std::optional<LayoutNode> layout, const spec::Spec
     }
     LayoutNode wrap;
     wrap.kind = LayoutNode::Kind::split;
-    wrap.split = spec::SplitDirection::vertical;
+    wrap.split = blueprint::SplitDirection::vertical;
     wrap.children.push_back(std::move(root));
     wrap.children.push_back(LayoutNode::of_panel(id));
     return wrap;
@@ -222,18 +222,18 @@ namespace {
 using control_layout::add_to_control_row;
 using control_layout::layout_with_controls;
 
-// Validates the edited spec: the first error refuses the edit; otherwise the
+// Validates the edited blueprint: the first error refuses the edit; otherwise the
 // warnings are kept.
-SpecEdit finish(spec::Spec next, const spec::SourceResolver& resolver, json result) {
-    SpecEdit out;
-    spec::ValidationReport report = spec::validate(next, resolver);
-    if (Error err = first_spec_error(report.diagnostics)) {
+BlueprintEdit finish(blueprint::Blueprint next, const blueprint::SourceResolver& resolver, json result) {
+    BlueprintEdit out;
+    blueprint::ValidationReport report = blueprint::validate(next, resolver);
+    if (Error err = first_blueprint_error(report.diagnostics)) {
         out.error = std::move(err);
         return out;
     }
     for (auto& d : report.diagnostics)
         if (!d.is_error()) out.warnings.push_back(std::move(d));
-    out.spec = std::move(next);
+    out.blueprint = std::move(next);
     out.result = std::move(result);
     return out;
 }
@@ -266,14 +266,14 @@ bool set_bool(std::optional<bool>& slot, const json& v) {
 // tables { value, label, key }, and `format` and `fields` a readout's bound
 // text. Refuses an unknown key or a value of the wrong type; the validator
 // checks which options the kind takes and their values.
-Error merge_options(spec::ControlOptions& options, const json& patch, const std::string& where) {
+Error merge_options(blueprint::ControlOptions& options, const json& patch, const std::string& where) {
     if (patch.is_null()) {
-        options = spec::ControlOptions{};
+        options = blueprint::ControlOptions{};
         return {};
     }
-    if (!patch.is_object()) return fail("spec.wrong_type", "options is a table.", where);
+    if (!patch.is_object()) return fail("blueprint.wrong_type", "options is a table.", where);
     auto wrong = [&](const std::string& key, const char* what) {
-        return fail("spec.wrong_type", "The option " + key + " is " + what + ".", where + "." + key);
+        return fail("blueprint.wrong_type", "The option " + key + " is " + what + ".", where + "." + key);
     };
     auto text = [&](std::optional<std::string>& slot, const json& v) {
         if (v.is_null()) slot.reset();
@@ -285,9 +285,9 @@ Error merge_options(spec::ControlOptions& options, const json& patch, const std:
         const std::string at = where + "." + key;
         if (key == "min" || key == "max") {
             std::optional<double>& slot = key == "min" ? options.min : options.max;
-            if (spec::looks_like_reference(v)) {
-                auto r = spec::parse_reference(v);
-                if (!r) return fail("spec.bad_reference", "The option " + key + " is not a binding reference.", at);
+            if (blueprint::looks_like_reference(v)) {
+                auto r = blueprint::parse_reference(v);
+                if (!r) return fail("blueprint.bad_reference", "The option " + key + " is not a binding reference.", at);
                 slot.reset();
                 options.references[key] = *r;
                 continue;
@@ -313,13 +313,13 @@ Error merge_options(spec::ControlOptions& options, const json& patch, const std:
             if (v.is_null()) continue;
             if (!v.is_array()) return wrong(key, "a list of choices");
             for (const auto& item : v) {
-                spec::Choice ch;
+                blueprint::Choice ch;
                 if (item.is_object()) {
                     ch.table = true;
                     for (const auto& [k, x] : item.items())
                         if (k != "value" && k != "label" && k != "key")
-                            return fail("spec.unknown_key", "A choice has the keys value, label and key.", at);
-                    if (!item.contains("value")) return fail("spec.missing_key", "A choice needs its value.", at);
+                            return fail("blueprint.unknown_key", "A choice has the keys value, label and key.", at);
+                    if (!item.contains("value")) return fail("blueprint.missing_key", "A choice needs its value.", at);
                     ch.value = item["value"];
                     if (item.contains("label") && !item["label"].is_string()) return wrong(key, "a list of choices");
                     if (item.contains("key") && !item["key"].is_string()) return wrong(key, "a list of choices");
@@ -342,7 +342,7 @@ Error merge_options(spec::ControlOptions& options, const json& patch, const std:
                 continue;
             }
             if (!v.is_string()) return wrong(key, "a text");
-            if (!options.bound_text) options.bound_text = spec::BoundText{};
+            if (!options.bound_text) options.bound_text = blueprint::BoundText{};
             options.bound_text->format = v.get<std::string>();
         } else if (key == "fields") {
             if (v.is_null()) {
@@ -350,15 +350,15 @@ Error merge_options(spec::ControlOptions& options, const json& patch, const std:
                 continue;
             }
             if (!v.is_object()) return wrong(key, "a table of names");
-            if (!options.bound_text) options.bound_text = spec::BoundText{};
+            if (!options.bound_text) options.bound_text = blueprint::BoundText{};
             options.bound_text->fields.clear();
             for (const auto& [name, field] : v.items()) {
                 if (field.is_string()) {
                     options.bound_text->fields[name] = field.get<std::string>();
-                } else if (auto r = spec::parse_reference(field)) {
+                } else if (auto r = blueprint::parse_reference(field)) {
                     options.bound_text->fields[name] = *r;
                 } else {
-                    return fail("spec.bad_reference",
+                    return fail("blueprint.bad_reference",
                                 "The field " + name + " is a source id or a binding reference.", at + "." + name);
                 }
             }
@@ -366,40 +366,40 @@ Error merge_options(spec::ControlOptions& options, const json& patch, const std:
             if (!v.is_null() && !v.is_object()) return wrong(key, "an extension table");
             options.x = v;
         } else {
-            return fail("spec.unknown_option", "A control has no option " + key + ".", at);
+            return fail("blueprint.unknown_option", "A control has no option " + key + ".", at);
         }
     }
     return {};
 }
 
 Error set_kind(Control& c, const json& v, const std::string& where) {
-    const auto kind = v.is_string() ? spec::control_kind_from_name(v.get<std::string>()) : std::nullopt;
+    const auto kind = v.is_string() ? blueprint::control_kind_from_name(v.get<std::string>()) : std::nullopt;
     if (!kind)
-        return fail("spec.unknown_control_kind",
+        return fail("blueprint.unknown_control_kind",
                     "A control's kind is slider, button, range, toggle, picker, text, segmented, readout or transport.",
                     where);
     c.kind = *kind;
     return {};
 }
 
-std::size_t control_index(const spec::Spec& s, const std::string& id) {
+std::size_t control_index(const blueprint::Blueprint& s, const std::string& id) {
     for (std::size_t i = 0; i < s.controls.size(); ++i)
         if (s.controls[i].id == id) return i;
     return s.controls.size();
 }
 
-void raise_version(spec::Spec& s) {
-    s.version = std::max(s.version, spec::kFormatVersion);
+void raise_version(blueprint::Blueprint& s) {
+    s.version = std::max(s.version, blueprint::kFormatVersion);
 }
 
 // A control as the result of control.patch shows it: id, kind, title (null
 // when absent), bind and options (an empty object when none), without `x`.
 json control_result_json(const Control& c) {
-    const spec::ControlOptions& o = c.options;
+    const blueprint::ControlOptions& o = c.options;
     json options = json::object();
     if (o.min) options["min"] = *o.min;
     if (o.max) options["max"] = *o.max;
-    for (const auto& [key, ref] : o.references) options[key] = spec::reference_json(ref);
+    for (const auto& [key, ref] : o.references) options[key] = blueprint::reference_json(ref);
     if (o.step) options["step"] = *o.step;
     if (o.log) options["log"] = *o.log;
     if (o.value) options["value"] = *o.value;
@@ -431,11 +431,11 @@ json control_result_json(const Control& c) {
         json fields = json::object();
         for (const auto& [name, field] : o.bound_text->fields)
             fields[name] = std::holds_alternative<std::string>(field) ? json(std::get<std::string>(field))
-                                                                       : spec::reference_json(std::get<spec::Reference>(field));
+                                                                       : blueprint::reference_json(std::get<blueprint::Reference>(field));
         if (!fields.empty()) options["fields"] = std::move(fields);
     }
     json out{{"id", c.id},
-             {"kind", spec::control_kind_name(c.kind)},
+             {"kind", blueprint::control_kind_name(c.kind)},
              {"title", c.title ? json(*c.title) : json()},
              {"bind", c.bind},
              {"options", std::move(options)}};
@@ -443,7 +443,7 @@ json control_result_json(const Control& c) {
     return out;
 }
 
-SpecEdit control_create(const spec::Spec& s, const json& args, const spec::SourceResolver& resolver) {
+BlueprintEdit control_create(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     if (s.instrument.layout_locked.value_or(false))
         return refuse(fail("layout.locked",
                            "The instrument's layout is locked, so you cannot add a control; unlock the layout with "
@@ -451,10 +451,10 @@ SpecEdit control_create(const spec::Spec& s, const json& args, const spec::Sourc
                            "instrument.layout_locked"));
     const std::string id = str_arg(args, "id");
     if (s.find_control(id))
-        return refuse(fail("control.exists", "The spec already has a control " + id + "; choose another id.", "args.id"));
+        return refuse(fail("control.exists", "The blueprint already has a control " + id + "; choose another id.", "args.id"));
     if (s.find_panel(id))
-        return refuse(fail("spec.duplicate_id",
-                           "The spec has a panel " + id + ", and panels and controls share one set of ids; choose "
+        return refuse(fail("blueprint.duplicate_id",
+                           "The blueprint has a panel " + id + ", and panels and controls share one set of ids; choose "
                            "another id.",
                            "args.id"));
     Control c;
@@ -464,13 +464,13 @@ SpecEdit control_create(const spec::Spec& s, const json& args, const spec::Sourc
     if (args.contains("title") && args["title"].is_string()) c.title = args["title"].get<std::string>();
     if (args.contains("closable")) {
         if (!args["closable"].is_boolean())
-            return refuse(fail("spec.wrong_type", "A control's closable flag is true or false.", "args.closable"));
+            return refuse(fail("blueprint.wrong_type", "A control's closable flag is true or false.", "args.closable"));
         c.closable = args["closable"].get<bool>();
     }
     if (args.contains("options"))
         if (Error e = merge_options(c.options, args["options"], "args.options")) return refuse(std::move(e));
 
-    spec::Spec next = s;
+    blueprint::Blueprint next = s;
     raise_version(next);
     std::optional<LayoutNode> layout = layout_with_controls(s);
     next.controls.push_back(std::move(c));
@@ -491,12 +491,12 @@ SpecEdit control_create(const spec::Spec& s, const json& args, const spec::Sourc
     return finish(std::move(next), resolver, json{{"id", id}});
 }
 
-SpecEdit control_patch(const spec::Spec& s, const json& args, const spec::SourceResolver& resolver) {
+BlueprintEdit control_patch(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const std::string id = str_arg(args, "id");
     const std::size_t index = control_index(s, id);
-    if (index == s.controls.size()) return refuse(fail("control.not_found", "The spec has no control " + id + ".", "args.id"));
+    if (index == s.controls.size()) return refuse(fail("control.not_found", "The blueprint has no control " + id + ".", "args.id"));
     const json patch = args.contains("patch") && args["patch"].is_object() ? args["patch"] : json::object();
-    spec::Spec next = s;
+    blueprint::Blueprint next = s;
     Control& c = next.controls[index];
     for (const auto& [key, v] : patch.items()) {
         const std::string where = "args.patch." + key;
@@ -505,20 +505,20 @@ SpecEdit control_patch(const spec::Spec& s, const json& args, const spec::Source
         } else if (key == "title") {
             if (v.is_null()) c.title.reset();
             else if (v.is_string()) c.title = v.get<std::string>();
-            else return refuse(fail("spec.wrong_type", "A control's title is text.", where));
+            else return refuse(fail("blueprint.wrong_type", "A control's title is text.", where));
         } else if (key == "closable") {
             if (v.is_null()) c.closable.reset();
             else if (v.is_boolean()) c.closable = v.get<bool>();
-            else return refuse(fail("spec.wrong_type", "A control's closable flag is true or false.", where));
+            else return refuse(fail("blueprint.wrong_type", "A control's closable flag is true or false.", where));
         } else if (key == "bind") {
-            if (!v.is_string()) return refuse(fail("spec.wrong_type", "A control's bind is a target string.", where));
+            if (!v.is_string()) return refuse(fail("blueprint.wrong_type", "A control's bind is a target string.", where));
             c.bind = v.get<std::string>();
         } else if (key == "options") {
             if (Error e = merge_options(c.options, v, where)) return refuse(std::move(e));
         } else if (key == "id") {
             return refuse(fail("control.id_immutable", "A control's id cannot change; remove it and create another.", where));
         } else {
-            return refuse(fail("spec.unknown_key", "A control has no key " + key + ".", where));
+            return refuse(fail("blueprint.unknown_key", "A control has no key " + key + ".", where));
         }
     }
     raise_version(next);
@@ -526,10 +526,10 @@ SpecEdit control_patch(const spec::Spec& s, const json& args, const spec::Source
     return finish(std::move(next), resolver, std::move(result));
 }
 
-SpecEdit control_remove(const spec::Spec& s, const json& args, const spec::SourceResolver& resolver) {
+BlueprintEdit control_remove(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const std::string id = str_arg(args, "id");
     const std::size_t index = control_index(s, id);
-    if (index == s.controls.size()) return refuse(fail("control.not_found", "The spec has no control " + id + ".", "args.id"));
+    if (index == s.controls.size()) return refuse(fail("control.not_found", "The blueprint has no control " + id + ".", "args.id"));
     if (s.instrument.layout_locked.value_or(false))
         return refuse(fail("layout.locked",
                            "The instrument's layout is locked, so you cannot remove a control; unlock the layout with "
@@ -539,9 +539,9 @@ SpecEdit control_remove(const spec::Spec& s, const json& args, const spec::Sourc
         return refuse(fail("control.not_closable",
                            "The control " + id + " is not closable; set closable to true before removing it.",
                            "args.id"));
-    spec::Spec next = s;
+    blueprint::Blueprint next = s;
     next.controls.erase(next.controls.begin() + static_cast<std::ptrdiff_t>(index));
-    // A spec without a layout keeps the default, which places what is left.
+    // A blueprint without a layout keeps the default, which places what is left.
     if (next.layout) {
         bool drop = false;
         remove_leaf(*next.layout, id, &drop);
@@ -552,12 +552,12 @@ SpecEdit control_remove(const spec::Spec& s, const json& args, const spec::Sourc
 
 }  // namespace
 
-SpecEdit apply_control_edit(const spec::Spec& spec, std::string_view name, const nlohmann::json& args,
-                            const spec::SourceResolver& resolver) {
-    if (name == "control.create") return control_create(spec, args, resolver);
-    if (name == "control.patch") return control_patch(spec, args, resolver);
-    if (name == "control.remove") return control_remove(spec, args, resolver);
-    return refuse(fail("command.unknown", "This is not a command that edits the spec's controls.", std::string(name)));
+BlueprintEdit apply_control_edit(const blueprint::Blueprint& blueprint, std::string_view name, const nlohmann::json& args,
+                            const blueprint::SourceResolver& resolver) {
+    if (name == "control.create") return control_create(blueprint, args, resolver);
+    if (name == "control.patch") return control_patch(blueprint, args, resolver);
+    if (name == "control.remove") return control_remove(blueprint, args, resolver);
+    return refuse(fail("command.unknown", "This is not a command that edits the blueprint's controls.", std::string(name)));
 }
 
 }  // namespace caliper_builder

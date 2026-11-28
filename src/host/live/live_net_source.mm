@@ -958,7 +958,7 @@ private:
         else if (auto* sel = std::get_if<wire::Selection>(&m)) on_selection(*sel);
         else if (auto* ps = std::get_if<wire::ProgramState>(&m)) on_program_state(*ps);
         else if (auto* rs = std::get_if<wire::Resource>(&m)) on_resource(*rs);
-        // A relayed draw half: the app composes each draw half from its own spec, and reads none.
+        // A relayed draw half: the app composes each draw half from its own blueprint, and reads none.
         else if (std::holds_alternative<wire::Program>(m)) {}
         else if (auto* su = std::get_if<wire::SceneUpdate>(&m)) {
             if (!su->split.is_null()) {

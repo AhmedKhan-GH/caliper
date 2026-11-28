@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Expect } from '../../web/node_modules/@playwright/test/index';
 import { REPO, WEB, serve } from '../../web/test/util.js';
-import { mockApp, openSpec, ready, VIEWS_FILES, type MockApp } from '../../web/test/spec-mock.js';
+import { mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
 
 // These limits match web/test/draw_parity.spec.ts: two channel levels in interiors,
 // at most one percent edge pixels with no adjacent color match on either side,
@@ -168,21 +168,21 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       test.setTimeout(120_000);
       const program = JSON.parse(fs.readFileSync(path.join(fixture, `${id}.viewer.json`), 'utf8'));
       for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
-      const spec = {
-        caliper_spec: 2, instrument: { id: 'layout-test', title: 'Layout Test' },
+      const blueprint = {
+        caliper_blueprint: 3, instrument: { id: 'layout-test', title: 'Layout Test' },
         panel: [{ id, primitive: 'scene', bind: {}, options: { labels: true, scale_bar: false } }],
         program: [{ id, params: program.params }], layout: id,
       };
-      const app: MockApp = { specs: { 'layout-test': spec }, data: { 'layout-test': {
+      const app: MockApp = { blueprints: { 'layout-test': blueprint }, data: { 'layout-test': {
         [id]: ready(id, 'scene', { scene: null, programs: [program] }),
       } }, requests: [] };
       await mockApp(page, app, wasm);
       await page.setViewportSize({ width: 1600, height: 800 });
       await page.mouse.move(1, 1);
-      await openSpec(page, 'layout-test');
+      await openBlueprint(page, 'layout-test');
       const layout = () => page.evaluate((id) => {
-        const mount = (window as any).caliperSpec?.programs.mounts.get(id);
-        const canvas = (window as any).caliperSpec?.programs.canvasOf(id) as HTMLCanvasElement | undefined;
+        const mount = (window as any).caliperBlueprint?.programs.mounts.get(id);
+        const canvas = (window as any).caliperBlueprint?.programs.canvasOf(id) as HTMLCanvasElement | undefined;
         const rect = canvas?.getBoundingClientRect();
         const stats = mount?.handle?.stats;
         return { width: rect?.width ?? 0, height: rect?.height ?? 0, orbit: stats?.pageOrbit,
@@ -226,7 +226,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     });
   }
 
-  test('the browser spec page shows pointer hover labels and preserves local picks', async ({ page }, info) => {
+  test('the browser blueprint page shows pointer hover labels and preserves local picks', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
     const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
     const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
@@ -239,31 +239,31 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     expect(program.instance.manifest.draw.text.selected).toEqual({ anchor: 32, param: 'selected_node', string_offset: 32 });
     for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
     const panel = program.id as string;
-    const spec = {
-      caliper_spec: 2, instrument: { id: 'hover-test', title: 'Hover Test' },
+    const blueprint = {
+      caliper_blueprint: 3, instrument: { id: 'hover-test', title: 'Hover Test' },
       panel: [{ id: panel, primitive: 'scene', bind: {}, options: { labels: true, select: { state: 'selected_node', field: 'index' } } }],
       program: [{ id: panel, params: { selected_node: { state: 'selected_node', default: 4 } } }], layout: panel,
     };
-    const app: MockApp = { specs: { 'hover-test': spec }, data: { 'hover-test': {
+    const app: MockApp = { blueprints: { 'hover-test': blueprint }, data: { 'hover-test': {
       [panel]: ready(panel, 'scene', { scene: null, programs: [program] }),
     } }, requests: [] };
     await mockApp(page, app, wasm);
     await page.setViewportSize({ width: 800, height: 640 });
     await page.mouse.move(1, 1);
-    await openSpec(page, 'hover-test');
+    await openBlueprint(page, 'hover-test');
     await page.waitForFunction((id) => {
-      const p = (window as any).caliperSpec?.debugState().programs[id]?.programs[0];
+      const p = (window as any).caliperBlueprint?.debugState().programs[id]?.programs[0];
       return p?.module === 'running' && p.frames > 0;
     }, panel, { timeout: 60_000, polling: 'raf' });
     const labels = () => page.evaluate((id) => {
-      const raw = (window as any).caliperSpec.programs.mounts.get(id)?.handle?.stats.pageLabels ?? '[]';
+      const raw = (window as any).caliperBlueprint.programs.mounts.get(id)?.handle?.stats.pageLabels ?? '[]';
       return (JSON.parse(raw) as [string, ...number[]][]).map((label) => label[0]);
     }, panel);
     await expect.poll(labels).toContain('label 36');
     // Feature discs have green pixels. Connected components give actual visible node centers.
     // The later click proves the hovered node's ID without a synthetic hover parameter.
     const centers = await page.evaluate(async (id) => {
-      const canvas = (window as any).caliperSpec.programs.canvasOf(id) as HTMLCanvasElement;
+      const canvas = (window as any).caliperBlueprint.programs.canvasOf(id) as HTMLCanvasElement;
       const probe = document.createElement('canvas'); probe.width = canvas.width; probe.height = canvas.height;
       const context = probe.getContext('2d', { willReadFrequently: true })!;
       const sample = () => {
@@ -309,19 +309,19 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     await expect.poll(hoverLabels).toHaveLength(1);
     await expect.poll(async () => (await hoverLabels())[0]).not.toBe(first);
     const second = (await hoverLabels())[0];
-    expect(await page.evaluate(() => (window as any).caliperSpec.debugState().picks.length)).toBe(0);
-    expect(await page.evaluate(() => (window as any).caliperSpec.programs.localState)).toEqual({});
+    expect(await page.evaluate(() => (window as any).caliperBlueprint.debugState().picks.length)).toBe(0);
+    expect(await page.evaluate(() => (window as any).caliperBlueprint.programs.localState)).toEqual({});
     await page.screenshot({ path: info.outputPath('hover-node.png') });
     await page.mouse.move(1, 1);
     await expect.poll(hoverLabels).toHaveLength(0);
     expect(await labels()).toContain('label 36');
     await page.screenshot({ path: info.outputPath('hover-exit.png') });
     await page.mouse.click(centers[1].x, centers[1].y);
-    await expect.poll(() => page.evaluate(() => (window as any).caliperSpec.debugState().picks.length)).toBe(1);
-    const picked = await page.evaluate(() => (window as any).caliperSpec.debugState().picks[0].detail);
+    await expect.poll(() => page.evaluate(() => (window as any).caliperBlueprint.debugState().picks.length)).toBe(1);
+    const picked = await page.evaluate(() => (window as any).caliperBlueprint.debugState().picks[0].detail);
     expect(second).toBe(`label ${32 + picked.item}`);
     expect(picked.fields.index).toBe(picked.item);
-    expect(await page.evaluate(() => (window as any).caliperSpec.programs.localState.selected_node)).toBe(picked.item);
+    expect(await page.evaluate(() => (window as any).caliperBlueprint.programs.localState.selected_node)).toBe(picked.item);
     await page.mouse.move(1, 1);
     const nodeLabels = async () => (await labels()).filter((s) => /^label (3[2-9]|4[0-7])$/.test(s));
     await expect.poll(nodeLabels).toEqual([second]);

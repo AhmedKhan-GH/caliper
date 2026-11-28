@@ -1,8 +1,8 @@
-// The pixel comparison of a whole dashboard between the app and the browser's spec page: the
+// The pixel comparison of a whole dashboard between the app and the browser's blueprint page: the
 // MNIST probe dashboard as a short seeded run left it, recorded once into tests/draw_parity/dashboard
-// (the saved spec and the panel.data answer of every leaf, as the app gave them to a viewer). The
+// (the saved blueprint and the panel.data answer of every leaf, as the app gave them to a viewer). The
 // app's side, tests/draw_parity/dashboard_parity_app.cpp (ctest caliper_draw_parity_dashboard_app),
-// draws the recording with the app's spec runtime on Metal at 1280 by 750; here the spec page draws
+// draws the recording with the app's blueprint runtime on Metal at 1280 by 750; here the blueprint page draws
 // the same answers, served by the mock of the app, in a window of 1280 by 800, whose area under the
 // page's bar is 1280 by 750. Nothing trains: both sides draw the recorded lines and the recorded
 // resource versions of the two programs.
@@ -41,7 +41,7 @@ import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { mockApp, openSpec, VIEWS_FILES, type Json, type MockApp } from './spec-mock.js';
+import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { REPO, shotPath } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
@@ -64,7 +64,7 @@ const PLOT_EDGE_BOUND = 0.04;
 
 test.beforeEach(({}, info) => test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables'));
 test.skip(!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f))), `needs the WebAssembly views in ${WASM}`);
-test.skip(!fs.existsSync(path.join(FIXTURE, 'spec.json')), 'needs the recording in tests/draw_parity/dashboard');
+test.skip(!fs.existsSync(path.join(FIXTURE, 'blueprint.json')), 'needs the recording in tests/draw_parity/dashboard');
 
 function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
@@ -100,8 +100,8 @@ interface TextBox { s: string; x: number; y: number; w: number; h: number }
 interface Composite { rgba: string; texts: TextBox[]; state: Json; programs: Json; frame: number; labels: Record<string, TextBox[]>; scenes: Record<string, number[]> }
 
 /** The recording as the mock app's instruments and answers. */
-function recording(): { app: MockApp; spec: Json; step: number } {
-  const spec = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'spec.json'), 'utf8')) as Json;
+function recording(): { app: MockApp; blueprint: Json; step: number } {
+  const blueprint = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'blueprint.json'), 'utf8')) as Json;
   const data: Record<string, Json> = {};
   let step = -1;
   for (const f of fs.readdirSync(path.join(FIXTURE, 'panels'))) {
@@ -110,16 +110,16 @@ function recording(): { app: MockApp; spec: Json; step: number } {
     for (const p of a.data?.programs ?? []) for (const r of p.resources ?? []) step = Math.max(step, r.step);
     data[f.slice(0, -5)] = a;
   }
-  return { app: { specs: { [spec.instrument.id]: spec }, data: { [spec.instrument.id]: data }, requests: [] }, spec, step };
+  return { app: { blueprints: { [blueprint.instrument.id]: blueprint }, data: { [blueprint.instrument.id]: data }, requests: [] }, blueprint, step };
 }
 
 /** The page's picture at the first frame at which every program draws `step`, with the text it drew. */
 async function composite(page: Page, step: number, programs: number, consoleLines: string[]): Promise<Composite> {
   await page.waitForFunction(([step, n]) => {
-    const s = (window as any).caliperSpec?.debugState();
+    const s = (window as any).caliperBlueprint?.debugState();
     if (!s || !s.panels.length || !s.panels.every((p: any) => p.drawn || p.primitive === 'scene')) return false;
     const progs = Object.values(s.programs).flatMap((m: any) => m.programs);
-    const mods = (window as any).caliperSpec.programs;
+    const mods = (window as any).caliperBlueprint.programs;
     let running = 0;
     for (const m of (mods.mounts as Map<string, any>).values()) {
       const list = m.handle?.stats.programs;
@@ -131,8 +131,8 @@ async function composite(page: Page, step: number, programs: number, consoleLine
   }, [step, programs], { timeout: 90_000, polling: 100 }).catch(async (e) => {
     // Why no frame came: the page's programs, each module's counters and the console.
     const why = await page.evaluate(() => {
-      const w = window as any, s = w.caliperSpec?.debugState();
-      const mods = w.caliperSpec ? [...(w.caliperSpec.programs.mounts as Map<string, any>).values()].map((m) =>
+      const w = window as any, s = w.caliperBlueprint?.debugState();
+      const mods = w.caliperBlueprint ? [...(w.caliperBlueprint.programs.mounts as Map<string, any>).values()].map((m) =>
         ({ panel: m.panel, failed: m.failed, starting: !!m.starting, stats: m.handle?.stats ?? null })) : [];
       return { panels: s?.panels.map((p: any) => [p.id, p.drawn, p.state]), programs: s?.programs, mods };
     }).catch(() => ({}));
@@ -140,10 +140,10 @@ async function composite(page: Page, step: number, programs: number, consoleLine
   });
   return page.evaluate(() => new Promise<Composite>((done) => {
     const w = window as any;
-    w.caliperSpec.stop();
+    w.caliperBlueprint.stop();
     w.__dashboard.snaps.clear();
     w.__dashboard.ready = () => {
-      for (const m of (w.caliperSpec.programs.mounts as Map<string, any>).values()) {
+      for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
         if (!mc || m.box.style.display === 'none') continue;
         if (!w.__dashboard.snaps.has(m.panel)) return false;
@@ -158,7 +158,7 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       c.height = Math.round(area.height * d);
       const g = c.getContext('2d', { willReadFrequently: true })!;
       g.drawImage(document.getElementById('canvas') as HTMLCanvasElement, 0, 0);
-      for (const m of (w.caliperSpec.programs.mounts as Map<string, any>).values()) {
+      for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
         if (!mc || m.box.style.display === 'none') continue;
         const snap = w.__dashboard.snaps.get(m.panel) as HTMLCanvasElement | undefined;
@@ -176,7 +176,7 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       const area = document.getElementById('area')!.getBoundingClientRect();
       const labels: Record<string, { s: string; x: number; y: number; w: number; h: number }[]> = {};
       const scenes: Record<string, number[]> = {};
-      for (const m of (w.caliperSpec.programs.mounts as Map<string, any>).values()) {
+      for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
         if (!mc || m.box.style.display === 'none') continue;
         const r = mc.getBoundingClientRect(), x = r.left - area.left, y = r.top - area.top;
@@ -188,10 +188,10 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       return { labels, scenes };
     };
     w.__dashboard.done = (rgba: string, frame: number) => done({ rgba, frame, texts: [...w.caliperTextLog],
-      state: w.caliperSpec.debugState(), programs: w.caliperSpec.programs.debug(), ...modules() });
+      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules() });
     // The page draws once more, so the text log holds this picture's text.
     w.caliperTextLog.length = 0;
-    w.caliperSpec.redraw();
+    w.caliperBlueprint.redraw();
     requestAnimationFrame(() => { w.__dashboard.armed = true; });
   }));
 }
@@ -273,8 +273,8 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
 
 test('the MNIST dashboard draws in the browser as in the app, on the same recorded data', async ({ page }, info) => {
   test.setTimeout(240_000);
-  const { app, spec, step } = recording();
-  const nPrograms = (spec.program ?? []).length;
+  const { app, blueprint, step } = recording();
+  const nPrograms = (blueprint.program ?? []).length;
   expect(step, 'the recording holds resource versions').toBeGreaterThan(0);
   await page.addInitScript(() => {
     const w = window as any;
@@ -289,7 +289,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     let check: HTMLCanvasElement | null = null;
     let cg: CanvasRenderingContext2D | null = null;
     const snapshotModules = () => {
-      const mounts = w.caliperSpec?.programs?.mounts as Map<string, any> | undefined;
+      const mounts = w.caliperBlueprint?.programs?.mounts as Map<string, any> | undefined;
       if (!mounts) return;
       if (!check) {
         check = document.createElement('canvas');
@@ -345,7 +345,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
   page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: W, height: 800 });
-  await openSpec(page, spec.instrument.id);
+  await openBlueprint(page, blueprint.instrument.id);
   const shot = await composite(page, step, nPrograms, consoleLines);
   const web = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
   expect(web.length).toBe(W * H * 4);
@@ -356,9 +356,9 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     expect(m.mounted, `${id}: the module is mounted`).toBe(true);
     for (const p of m.programs) expect(p.module, `${id}/${p.id}: ${p.code}`).toBe('running');
   }
-  expect(state.controls.length).toBe((spec.control ?? []).length);
+  expect(state.controls.length).toBe((blueprint.control ?? []).length);
   for (const c of state.controls) expect(c.enabled).toBe(false);
-  expect(app.requests.every((r) => r.name === 'spec.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'))).toBe(true);
+  expect(app.requests.every((r) => r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'))).toBe(true);
 
   // The app's side.
   const skipped = path.join(APP, 'skipped.txt'), report = path.join(APP, 'app', 'report.json');

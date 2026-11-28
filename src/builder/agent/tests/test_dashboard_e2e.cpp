@@ -4,22 +4,22 @@
 // workspace that holds a Parquet and a safetensors file. The model is scripted
 // through Pydantic AI's FunctionModel (the sidecar's test switch, route
 // "function"), with a fake key: its conversation imports
-// the files, runs their loaders, builds the three-panel dashboard of the spec
-// fixture dashboard.spec.toml source by source and panel by panel, sets the
-// layout and saves the instrument. The stand-in host reviews the agent's spec
+// the files, runs their loaders, builds the three-panel dashboard of the blueprint
+// fixture dashboard.blueprint.toml source by source and panel by panel, sets the
+// layout and saves the instrument. The stand-in host reviews the agent's blueprint
 // edits and holds its destructive commands, as the app does, and approves
 // each one; the sidecar reads review.status and so sends no permission request
-// of its own. The test checks the host's approvals (each spec edit approved
+// of its own. The test checks the host's approvals (each blueprint edit approved
 // once, with its diff), the transcript (no permission request, each edit
-// completed with its diff), the saved spec on disk against the fixture, and
+// completed with its diff), the saved blueprint on disk against the fixture, and
 // the journal.
 //
 // It needs CALIPER_BUILDER_TEST_PYTHON, an interpreter with the sidecar's
 // dependencies; without it the test says it is skipped.
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/commands/journal.h>
-#include <caliper_builder/session/spec_edit.h>
-#include <caliper_builder/spec/format.h>
+#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
 
@@ -78,8 +78,8 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     std::vector<float> w(96);
     for (int i = 0; i < 96; ++i) w[i] = static_cast<float>(i);
     write_safetensors_f32(ws + "/data/attn.safetensors", "weights", {2, 3, 4, 4}, w);
-    const spec::Spec dashboard = parse_fixture("dashboard.spec.toml");
-    const std::string canonical = spec::to_toml(dashboard);
+    const blueprint::Blueprint dashboard = parse_fixture("dashboard.blueprint.toml");
+    const std::string canonical = blueprint::to_toml(dashboard);
 
     // The scripted conversation: the tool calls a model would make.
     std::map<std::string, std::string> command_of;  // tool call id -> command
@@ -100,7 +100,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     json instrument{{"id", dashboard.instrument.id}};
     if (dashboard.instrument.title) instrument["title"] = *dashboard.instrument.title;
     if (dashboard.instrument.description) instrument["description"] = *dashboard.instrument.description;
-    steps.push_back(step({text_block("Now the spec."), call("spec.new", instrument)}, "tool_use", 9000));
+    steps.push_back(step({text_block("Now the blueprint."), call("blueprint.new", instrument)}, "tool_use", 9000));
     json::array_t sources;
     for (const auto& s : dashboard.sources) sources.push_back(call("source.add", source_command_args(s)));
     steps.push_back(step(std::move(sources), "tool_use", 9000));
@@ -117,7 +117,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     write_text(script, json{{"steps", steps}, {"record", record}, {"backoff_scale", 0}}.dump());
 
     // The stand-in for the app's command endpoints, reviewing the agent's
-    // spec edits as the app does by default. It approves what it holds and
+    // blueprint edits as the app does by default. It approves what it holds and
     // prints a line for each approval, which a thread reads.
     acp::SpawnOptions host_options;
     host_options.argv = {CALIPER_BUILDER_HOST_EXE, "--workspace", ws, "--api-dir", root + "/api",
@@ -212,7 +212,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     // reviews its edits and holds its destructive commands.
     CHECK(asked_at.empty());
 
-    // The host held and approved each spec edit once, with its diff, and the
+    // The host held and approved each blueprint edit once, with its diff, and the
     // two loader runs, in the order the agent sent them; saving a new instrument
     // needs no approval.
     std::vector<json> approvals;
@@ -249,8 +249,8 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
         }
     }
 
-    // Every spec edit completed with its diff, and the diffs chain from the
-    // spec that spec.new made to the fixture's canonical text.
+    // Every blueprint edit completed with its diff, and the diffs chain from the
+    // blueprint that blueprint.new made to the fixture's canonical text.
     std::string previous;
     int edits = 0;
     for (int n = 1; n < next; ++n) {
@@ -264,7 +264,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
         REQUIRE(done_at.count(id));
         const json& change = change_of[id];
         REQUIRE_MESSAGE(change.is_object(), "no diff in the completed call");
-        CHECK(change["path"] == ws + "/instruments/run42-dashboard/run42-dashboard.spec.toml");
+        CHECK(change["path"] == ws + "/instruments/run42-dashboard/run42-dashboard.blueprint.toml");
         CHECK(change["new_text"] != change["old_text"]);
         if (!previous.empty()) CHECK(change["old_text"] == previous);
         previous = change["new_text"];
@@ -273,11 +273,11 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     CHECK(previous == canonical);
 
     // The saved instrument on disk is the fixture.
-    const std::string saved = read_text(ws + "/instruments/run42-dashboard/run42-dashboard.spec.toml");
+    const std::string saved = read_text(ws + "/instruments/run42-dashboard/run42-dashboard.blueprint.toml");
     CHECK(saved == canonical);
-    auto parsed = spec::parse_toml(saved);
+    auto parsed = blueprint::parse_toml(saved);
     REQUIRE(parsed.ok());
-    CHECK(parsed.spec == dashboard);
+    CHECK(parsed.blueprint == dashboard);
     CHECK(fs::exists(ws + "/instruments/run42-dashboard/run42-dashboard.caliper.toml"));
 
     // The journal: every command from the agent, and no line for a dry run.

@@ -1,17 +1,17 @@
 # yaml-language-server: $schema=schema.json
 pillar: SPC
-title: Builder and Specs
+title: Builder and Blueprints
 proposed: false
 candidates:
   - key: direct-manipulation-editor
     title: "Direct-Manipulation Interface Editor"
-    summary: "A person builds an interface by dragging panels and controls on the page itself, with no command or spec text."
-    serves: "Researchers who do not write specs assemble a dashboard by hand."
+    summary: "A person builds an interface by dragging panels and controls on the page itself, with no command or blueprint text."
+    serves: "Researchers who do not write blueprints assemble a dashboard by hand."
     origin: cut
     depends_on: [SPC-07, SPC-17]
-  - key: spec-scene-column-slots
+  - key: blueprint-scene-column-slots
     title: "Column Slots for Scene Lines and Meshes"
-    summary: "A scene panel of a spec takes lines and meshes, and builds cameras, from the columns of one table."
+    summary: "A scene panel of a blueprint takes lines and meshes, and builds cameras, from the columns of one table."
     serves: "A dashboard built from a tabular source draws paths, surfaces and cameras without tensors."
     origin: plan-idea
     depends_on: [SPC-11]
@@ -30,7 +30,7 @@ candidates:
   - key: builder-pane-gestures
     title: "Tab Dragging and Transform Reordering"
     summary: "A person drags a panel by its tab and reorders the transforms of a source in the builder pane."
-    serves: "Dashboards are rearranged and data pipelines are reordered without editing the spec text."
+    serves: "Dashboards are rearranged and data pipelines are reordered without editing the blueprint text."
     origin: plan-idea
     depends_on: [SPC-07, SPC-17]
   - key: many-child-split-ratios
