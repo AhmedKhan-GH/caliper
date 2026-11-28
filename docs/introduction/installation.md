@@ -13,7 +13,7 @@ Every `caliper` subcommand runs through the app executable, while the Python whe
 
 ## Requirements
 
-Caliper builds on macOS and Windows with standard native toolchains. Every platform requires Git, CMake 3.25 or later, Ninja, and Python 3.12 or later. Install Rust (`cargo`) when a preset compiles the WGSL library from source, or pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` without Rust.
+Caliper builds on macOS and Windows with standard native toolchains. Every platform requires Git, CMake 3.25 or later, Ninja, Python 3.12 or later, and Rust (`cargo` and `rustc`). Rust compiles the runtime WGSL compiler, which the app and the `caliper` Python package both contain, because GPU programs compile while the app and your script run.
 
 macOS requires macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line Tools, and the Metal compiler (`xcrun --find metal`). Windows requires Visual Studio 2022 (MSVC v143) in an x64 developer prompt and a Vulkan driver. An optional CUDA Toolkit enables CUDA tensor paths on Windows, while CMake fetches Vulkan headers, `volk`, and `glslang` automatically.
 
@@ -23,7 +23,7 @@ macOS requires macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line T
 | Windows | Visual Studio 2022 (MSVC v143), Vulkan driver, optional CUDA Toolkit | Native Vulkan backend and optional CUDA interop |
 | Build tools | Git, CMake 3.25 or later, Ninja | Submodules, CMake presets, and native builds |
 | Python | Python 3.12 or later, `pip` or `uv` | `caliper` Python package and example scripts |
-| Rust (optional) | `cargo` and `rustc` | Source builds of the runtime WGSL compiler |
+| Rust | `cargo` and `rustc` | The runtime WGSL compiler in the app and in the Python package |
 
 ## Caliper App
 
