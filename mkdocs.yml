@@ -16,7 +16,6 @@ theme:
     - navigation.tabs
     - navigation.sections
     - navigation.indexes
-    - navigation.prune
     - navigation.tracking
     - toc.follow
     - content.code.copy
