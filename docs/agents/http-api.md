@@ -172,7 +172,7 @@ A capture answers 504 when no frame draws within 5 seconds.
 
 ### `GET /v3/stream`
 
-The WebSocket of [wire protocol v3](../reference/wire-protocol.md), with the app in the hub role. It is the hub of [`caliper serve`](../python/hub-setup.md) on the API's port. Producers connect to it and each becomes a session, and viewers list the sessions and attach to one. Everything the protocol states for a hub applies.
+The WebSocket of [wire protocol v3](../reference/wire-protocol.md), with the app in the hub role. It is the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the API's port. Producers connect to it and each becomes a session, and viewers list the sessions and attach to one. Everything the protocol states for a hub applies.
 
 The stream is at the protocol's own path, so every client of the protocol attaches to it unchanged: the app's NetSource, `caliper-viewer --url`, the link field of the app's attach pane and the `<caliper-view>` element. The client gives the token in the address. Your session token, the API file's token and an agent's own token open the stream. The viewer token does not.
 
@@ -182,7 +182,7 @@ ws://127.0.0.1:7341/v3/stream?token=<token>
 
 A connection opened with the API file's token or an agent's token only watches. It gets the data and the controls' state, its WELCOME sets `control` false, and the hub answers a CONTROL from it with `forbidden`. Thus an agent cannot pause, step, change a parameter of or run an action of a training run. It cannot publish either. The hub answers a producer's HELLO with the error `unsupported` and closes it with code 4002.
 
-Only a connection opened with your session token may control. As for `caliper serve`, the hub forwards no control unless the app started with `--allow-control` next to `--api`. Without it, the hub answers every control with `forbidden` ([Controls and Selections](../python/hub-setup.md#controls-and-selections)). `GET /v0/stream` is an alias with the same checks, for clients that keep every address under the API's prefix. The stream carries data, viewer events and, from protocol 3.1, controls. It never carries host commands.
+Only a connection opened with your session token may control. As for `caliper serve`, the hub forwards no control unless the app started with `--allow-control` next to `--api`. Without it, the hub answers every control with `forbidden` ([Hub Setup](../python/stream-links.md#hub-setup)). `GET /v0/stream` is an alias with the same checks, for clients that keep every address under the API's prefix. The stream carries data, viewer events and, from protocol 3.1, controls. It never carries host commands.
 
 ### `GET /v0/commands`
 
@@ -272,7 +272,7 @@ The page draws the programs of a scene panel with the WebAssembly views of Calip
 
 The API serves only these three names, from one folder, and never a path from the request. Each file is at most 64 MiB. The folder is `CALIPER_WEB_DIR` when it is set. Otherwise it is `web/` in the Resources of the app bundle or beside the executable, or else `python/caliper/_web` of the source tree that holds the build folder, where `scripts/build_wasm.py` puts the files. Without the files, the routes answer 404, and the page shows "No program views" with the reason over each scene panel that holds programs.
 
-The module draws a scene panel as the app draws it, with the same code. It frames the box of the programs with the starting camera of the panel, which comes from the options `view_camera` and `views`. A change of the starting camera in the blueprint moves a camera that the person did not move. The labels of the text tables of the programs, such as the tokens of a tower and the rows of a grid, are placed with the overlap rule and the leader lines of the app.
+The module draws a scene panel as the app draws it, with the same code. It frames the box of the programs with the starting camera of the panel, which comes from the options `view_camera` and `views`. A change of the starting camera in the spec moves a camera that the person did not move. The labels of the text tables of the programs, such as digit columns and the rows of a confusion grid, are placed with the overlap rule and the leader lines of the app.
 
 A click on an item of a program in the browser gives a pick. The pick carries the fields of the item, as the pick event of the app does (program, item, step, fields, index). The page applies the `select` option of the panel and the pick to its own copy of the state and the selection. As a result, a program whose params read that state or selection gets the new values. The picked item is the linked selection of the programs of the panel, thus a piece that highlights its selected items highlights it. `state.set` and `selection.set` change the session of the app, which the viewer origin may not do. Thus the selection stays in the page and never reaches the app.
 
@@ -318,7 +318,7 @@ A request that reads or changes the app's state waits for the app's frame thread
 | Time a held command waits for its result | 600 s | 504. The command may still complete |
 | TCP connections, the stream included | 512 | The connection closes |
 
-The stream's own bounds are those of the hub ([Hub Setup](../python/hub-setup.md)). When the app exits, requests that still wait get 503.
+The stream's own bounds are those of the hub ([Hub Setup](../python/stream-links.md#hub-setup)). When the app exits, requests that still wait get 503.
 
 ## Errors
 

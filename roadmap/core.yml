@@ -361,7 +361,7 @@ features:
     scope: supporting
     summary: The landing screen has a command bar, the Projects, Instruments, Inspector and Activity panes and a status bar, and it lists, launches and restarts instruments and attaches to live sessions.
     depends_on: [COR-01]
-    docs: docs/instruments/first-instrument.md#landing-screen
+    docs: docs/instruments/hello-world.md#landing-screen
     issue: null
 
   - id: COR-44

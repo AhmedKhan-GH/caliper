@@ -12,9 +12,9 @@ The host keeps everything it writes under one folder.
 | Windows | `%APPDATA%\Caliper\` (the Roaming AppData known folder). If Windows cannot resolve it, `caliper-data/` under the current directory. |
 | Linux | `$XDG_DATA_HOME/caliper/` when `XDG_DATA_HOME` is set and not empty, otherwise `~/.local/share/caliper/`. The folder name is lowercase. |
 
-`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. The app, the Caliper CLI subcommands, Caliper Embed, the live viewer and Caliper LIB all read it, once, at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for the files under `live/`. See [Embedding API](../web/embedding-api.md#per-core-settings-and-limits).
+`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. The Caliper app, the Caliper CLI subcommands, Caliper Embed, the live viewer, and the `caliper` Python package all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for the files under `live/`. See [Embedding API](../web/embedding-api.md#per-core-settings-and-limits).
 
-A test or hidden run never uses the folder of the OS. These runs are the app with `--hidden` or `CALIPER_HIDDEN=1`, every process with a `CALIPER_TEST_*` variable that is set and not empty, and the test binaries. If such a run would use the folder of the OS, it prints `caliper: <the run> has no data folder of its own and would use your app-data folder <folder>; set CALIPER_DATA_DIR to a folder of its own` on standard error. It then exits with code 1 before it creates anything. Caliper LIB raises `caliper._net.AppDataRefused` with the same text from `caliper.serve()` and `caliper.connect()`. Thus a test never drives the app you are running. A folder given explicitly is used as given, even the folder of the OS.
+A test or hidden run never uses the folder of the OS. These runs are the app with `--hidden` or `CALIPER_HIDDEN=1`, every process with a `CALIPER_TEST_*` variable that is set and not empty, and the test binaries. If such a run would use the folder of the OS, it prints `caliper: <the run> has no data folder of its own and would use your app-data folder <folder>; set CALIPER_DATA_DIR to a folder of its own` on standard error. It then exits with code 1 before it creates anything. The `caliper` Python package raises `caliper._net.AppDataRefused` with the same text from `caliper.serve()` and `caliper.connect()`. Thus a test never drives the app you are running. A folder given explicitly is used as given, even the folder of the OS.
 
 A visible app, the core of an embedding host and `caliper shot` are not test runs by themselves. Without `CALIPER_DATA_DIR`, `shot` keeps its stores and API file in a temporary folder. It only reads the user instruments folder, so you can take a shot of your own instruments.
 
@@ -118,7 +118,7 @@ On Linux and macOS the host also reads `HOME` (on Windows `USERPROFILE`) to shor
 | `CARGO_TARGET_DIR` | The folder in which `tools/shaders/generate.py` builds the shader translator's driver, in place of `tools/shaders/naga-driver/target/`. |
 | `CALIPER_VIEWS_REFERENCE=<folder>` | The web package's `web/test/wasm.spec.ts` compares each fixed view's picture with the file of the same name in that folder, saved from an earlier build, and fails on any differing byte of a view's data area. Without it the pictures are only saved. |
 | `CALIPER_VIEWS_COMPAT=1` | `web/test/wasm.spec.ts` asks every mount of the WebAssembly views for a compatibility-mode WebGPU device. |
-| `CALIPER_COLORMAP_CASES=<file>` | `web/test/shaders.spec.ts` and `web/test/colormap.spec.ts` take the colormap's cases from the file that `caliper_colormap_cases <file>` wrote from the C++: each range's block, inputs and reference colours. Without it their colormap tests are skipped. |
+| `CALIPER_COLORMAP_CASES=<file>` | `web/test/shaders.spec.ts` and `web/test/colormap.spec.ts` take the colormap's cases from the file that `caliper_colormap_cases <file>` wrote from the C++: each range's block, inputs, and reference colors. Without it their colormap tests are skipped. |
 
 ctest runs every test binary that opens the stores, and every command-line test, with `CALIPER_DATA_DIR` on a folder in the build tree. See [Testing](../development/testing.md) for how the GPU skip variables behave.
 
@@ -132,7 +132,7 @@ ctest runs every test binary that opens the stores, and every command-line test,
 | `CALIPER_PY_LOG` | Any value other than `0` echoes the diagnostic lines of the host from the in-process core to stderr. |
 | `CALIPER_WEB_DIR` | The folder of the browser files that `serve()` and the widgets hand out, in place of `caliper/_web/` in the package. It is also the folder from which the app serves the WebAssembly views to the browser's instrument viewer. |
 
-See [Caliper LIB API](../python/caliper-lib-api.md) for the calls themselves.
+See [Python API](../python/caliper-lib-api.md) for the calls themselves.
 
 ## Startup Log Lines
 
@@ -144,7 +144,7 @@ The `caliper` executable writes these to stderr and, for the renderer, to the Ac
 | `caliper: the Vulkan renderer could not start (<reason>), and there is no fallback renderer until the WebGPU fallback through Dawn lands` | The platform's backend failed to start, for example when there is no Vulkan driver, and the app exits with 1 (Metal on macOS). [No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer) gives the other refusals. |
 | `[autolaunch] <id>` | `CALIPER_AUTOLAUNCH` matched an instrument and launched it. |
 
-On Windows the Vulkan renderer reports how each tensor update travelled. Each distinct message prints once, as `[vulkan] device path: <message>`:
+On Windows the Vulkan renderer reports how each tensor update traveled. Each distinct message prints once, as `[vulkan] device path: <message>`:
 
 | Message | Meaning |
 |---|---|

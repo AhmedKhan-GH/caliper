@@ -62,7 +62,7 @@ cmake --build --preset release
 
 Run `./init-submodules.sh`, not `git submodule update`, because some submodule pins need the script fallbacks. On Windows without Git Bash, run `init-submodules.bat` in Command Prompt. Run either script once on a fresh clone, because both scripts delete `third_party/` and local build folders (`cmake-build-*`, `build/`) before they initialize submodules.
 
-The core build compiles no instruments. Instruments build against the installed SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), each in its own folder. [First Instrument](docs/instruments/first-instrument.md) describes the build steps, and [SDK Package](docs/instruments/sdk-package.md) describes the package.
+The core build compiles no instruments. Instruments build against the installed SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), each in its own folder. [Hello World](docs/instruments/hello-world.md) describes the build steps, and [SDK Package](docs/instruments/sdk-package.md) describes the package.
 
 The `release-notorch` preset builds the host without LibTorch in `cmake-build-notorch/`. The presets need CMake 3.25 or later.
 
@@ -142,7 +142,7 @@ At run time LibTorch chooses the device. The same archive runs on the CPU when n
 
 ## Python Package
 
-Caliper LIB, the `python/caliper` package, opens a live Caliper session from a training script, so that `caliper.show` and the other view calls draw into the viewer. See [`docs/python/caliper-lib-api.md`](docs/python/caliper-lib-api.md). It is built with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. To run the MNIST Python examples (`examples/mnist/train.py` and `examples/mnist/train.ipynb`), install the `examples` extra (`pip install -e ".[examples]"`), which adds `torch` and `torchvision`.
+The `caliper` Python package (`python/caliper`) opens a live Caliper session from a script, and calls such as `caliper.show` stream tensors to the viewer. See [Python API](docs/python/caliper-lib-api.md). Build it from source with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. See [Installation](docs/introduction/installation.md) to install the package and optional extras for the MNIST examples (`examples/mnist/train.py` and `examples/mnist/train.ipynb`).
 
 ## Project Structure
 

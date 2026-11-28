@@ -14,8 +14,8 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M5, Programmable Graphics | Pieces with a derive half in the run and a draw half in the viewer, written by the agent, in the app and the browser | Done | [#34](https://github.com/AhmedKhan-GH/caliper/pull/34) |
 | M6, Graphics Consolidation | Library scene pieces, typed resources, dashboard parity, and removal of the built-in draw route | Done | [#42](https://github.com/AhmedKhan-GH/caliper/pull/42) |
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/AhmedKhan-GH/caliper/pull/45), [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
-| M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models, with an interactive circuit trace instrument | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
-| M9, Saved and Editable Instruments | Bundling workspace pieces into saved blueprint-based instruments, and the node editor | Planned | |
+| M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
+| M9, Saved and Editable Instruments | Bundling workspace pieces into saved spec-based instruments, and the node editor | Planned | |
 | M10, Browser Parity | The rest of an instrument in the browser | Planned | |
 | M11, Training Debugger | First acceptance demo | Planned | |
 | M12, Image Sequences and Training Data | Image grids, sequences, augmentation preview | Planned | |
@@ -54,7 +54,7 @@ The original M5 induction-head demo left the product repository during product f
 
 ## Graphics Consolidation
 
-M6 supplies library pieces for points, lines, arrows, boxes, meshes, images, depth maps, segmentation masks, camera frustums, surfaces and paths. The pieces use the same manifest and WGSL contract as an agent's own graphics. The scene view, points view and browser module draw through these pieces. Caliper LIB keeps `caliper.scene` as the interface for a script that logs common shapes.
+M6 supplies library pieces for points, lines, arrows, boxes, meshes, images, depth maps, segmentation masks, camera frustums, surfaces, and paths. The pieces use the same manifest and WGSL contract as an agent's own graphics. The scene view, points view, and browser module draw through these pieces. The `caliper` Python package keeps `caliper.scene` as the interface for a script that logs common shapes.
 
 Piece resources accept `u8` and `u16` elements and typed textures. Large resource versions travel in parts, then each viewer assembles a complete version before it draws. The [piece reference](../agents/pieces.md#piece-sources) lists the capacities, and the [wire reference](../reference/wire-protocol-3-2.md#resource-parts) defines the parts.
 
@@ -66,7 +66,7 @@ The library tests check pixels and picks, and the app and browser comparison tes
 
 ## Circuit Tracing and Steering
 
-M7 and M8 connect live tensor publication and controls to TransformerLens, circuit-tracer, and SAELens. Dictionary adapters load sparse autoencoders and transcoders, and disk or live indexes resolve top 33-token feature examples. Circuit attribution runs circuit-tracer with published pruning thresholds and publishes graphs, examples, and paired probabilities to library pieces. Live interventions clamp, scale, add, ablate, and patch activations while the Circuit Trace instrument updates graphs, bars, examples, and continuations.
+M7 and M8 delivered live tensor publication and controls for TransformerLens, circuit-tracer, and SAELens. Dictionary adapters load sparse autoencoders and transcoders, and disk or live indexes resolve top 33-token feature examples. Circuit attribution runs circuit-tracer with published pruning thresholds and publishes graphs, examples, and paired probabilities to library pieces. Live interventions clamp, scale, add, ablate, and patch activations and update graphs, bars, examples, and continuations in live instruments. The Gemma 2 2B Circuit Trace demo moved into a standalone external repository, while the generic interpretability layer remained in Caliper.
 
 ## Later Milestones
 

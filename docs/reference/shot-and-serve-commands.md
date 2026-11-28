@@ -64,13 +64,13 @@ A library instrument runs as it runs in the app: its `on_init`, its frames and a
 
 ## `caliper serve`
 
-Runs the hub of [wire protocol v3](wire-protocol.md). Producers, such as training scripts, connect out to the hub and each becomes a session. Viewers (the browser viewer page, the notebook widget, the Caliper app) connect to it, list the sessions and attach to one. The hub needs no window, renderer or GPU, and listens on 127.0.0.1 only. [Hub Setup](../python/hub-setup.md) explains how to use it, what it keeps and its limits.
+Runs the hub of [wire protocol v3](wire-protocol.md). Producers, such as training scripts, connect out to the hub and each becomes a session. Viewers (the browser viewer page, the notebook widget, the Caliper app) connect to it, list the sessions and attach to one. The hub needs no window, renderer or GPU, and listens on 127.0.0.1 only. [Hub Setup](../python/stream-links.md#hub-setup) explains how to use it, what it keeps, and its limits.
 
 | Option | Meaning |
 |---|---|
 | `--port <n>` | The port to listen on, 0 to 65535. The default is 7340. 0 takes any free port. |
 | `--token-file <file>` | Read the session token from the first line of `<file>` instead of making a random one. The token must be 22 to 128 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`. On macOS and Linux, the file must not be readable or writable by other users (`chmod 600`). |
-| `--assets <dir>` | Serve the viewer page and its files from `<dir>`, such as the `caliper/_web/` folder of Caliper LIB. Without it, `/` answers with a short note that says where the page is. |
+| `--assets <dir>` | Serve the viewer page and its files from `<dir>`, such as the `caliper/_web/` folder of the `caliper` Python package. Without it, `/` answers with a short note that says where the page is. |
 | `--allow-control` | Forward viewers' controls, of [wire protocol 3.1](run-control-messages.md#hub-forwarding), to the script of each viewer's own session: pause, resume, step, setting a registered parameter and running a registered action. Off by default. Without it the hub answers every control with `forbidden`, and viewers show the controls without letting them be changed. |
 
 The options with a value also take the form `--port=<n>`. They apply only to `serve`, except `--allow-control`, which takes no value and also applies with `--api` (see [Caliper API](cli.md#caliper-api)). The token is never given on the command line, where other users could read it from the process list. Without `--token-file`, the hub makes a random token of 32 characters (24 random bytes) for this run.

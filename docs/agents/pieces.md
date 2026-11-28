@@ -535,7 +535,7 @@ The host cannot stop a pass that runs on the GPU. A draw that goes over its fram
 | The graphics layer refuses a submitted frame | `program.layer_refused` |
 | A version is larger than its declared resource, or does not match its layout and count | `program.resource_too_large` or `program.bad_resource` |
 
-The `draw` object of the status stays `running` with `warning` set for a frame-budget warning. It shows `stopped` with `error` set for a timeout, refusal or memory breach. Both objects include the code and the `where` of the pass, such as `draw.passes[2]`. For example, a warning message reads "tower_arcs: draw pass 2 (bloom) took 50.0 ms a frame, above its 4 ms". A stopped program frees its buffers and targets. A change of the program installs it again.
+The `draw` object of the status stays `running` with `warning` set for a frame-budget warning. It shows `stopped` with `error` set for a timeout, refusal or memory breach. Both objects include the code and the `where` of the pass, such as `draw.passes[2]`. For example, a warning message reads "digit_ring: draw pass 2 (bloom) took 50.0 ms a frame, above its 4 ms". A stopped program frees its buffers and targets. A change of the program installs it again.
 
 ## Refusals
 

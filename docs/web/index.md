@@ -21,7 +21,7 @@ The usual way to start is to build the package, link `caliper::embed` with CMake
 
 The `web/` package defines two custom elements. `<caliper-view>` draws one live view, and `<caliper-controls>` is the second element. Both read a stream of [wire protocol v3](../reference/wire-protocol.md). Elements with the same `src` on one page share one WebSocket.
 
-A view draws a heatmap, an image, points, a series or a histogram. Where WebGPU gives an adapter, views compiled to WebAssembly draw the data. Otherwise, views written in TypeScript draw it. The header, the gestures and the events are the same with both. The viewer page of `caliper.serve()` and the notebook widgets of Caliper LIB use these elements, and a page of your own can use them too. [Browser Elements](browser-elements.md) lists every attribute.
+A view draws a heatmap, an image, points, a series, or a histogram. Where WebGPU gives an adapter, views compiled to WebAssembly draw the data. Otherwise, views written in TypeScript draw it. The header, the gestures, and the events are the same with both. The viewer page of `caliper.serve()` and the notebook widgets of the `caliper` Python package use these elements, and a page of your own can use them too. [Browser Elements](browser-elements.md) lists every attribute.
 
 ## Approach Selection
 

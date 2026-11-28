@@ -231,7 +231,7 @@ features:
     scope: core
     summary: Model probes expose residual streams, MLP inputs and outputs, and attention patterns on PyTorch and HookedTransformer models without a CPU copy.
     depends_on: [INT-34]
-    docs: docs/python/interpretability.md#model-probes
+    docs: docs/python/interpretability-layer.md#backends-and-dictionaries
     issue: null
 
   - id: INT-36
@@ -240,7 +240,7 @@ features:
     scope: core
     summary: Dictionary adapters connect SAELens sparse autoencoders and circuit-tracer transcoders to Caliper with staged device loads and lazy decoder lookups.
     depends_on: [INT-35]
-    docs: docs/python/interpretability.md#feature-dictionaries
+    docs: docs/python/interpretability-layer.md#backends-and-dictionaries
     issue: null
 
   - id: INT-37
@@ -249,7 +249,7 @@ features:
     scope: core
     summary: Live and disk indexes retrieve top activating 33-token windows from Neuronpedia or local prompts and publish ranked windows to token strips.
     depends_on: [INT-36]
-    docs: docs/python/interpretability.md#example-index
+    docs: docs/python/interpretability-layer.md#feature-indexes
     issue: null
 
   - id: INT-38
@@ -258,7 +258,7 @@ features:
     scope: core
     summary: Circuit attribution runs circuit-tracer over ReplacementModel transcoders, prunes on CPU, and publishes up to 8,192 nodes and 262,144 edges.
     depends_on: [INT-35, INT-36]
-    docs: docs/python/interpretability.md#attribution-graphs
+    docs: docs/python/interpretability-layer.md#attribution-graphs-and-publication
     issue: null
 
   - id: INT-39
@@ -267,7 +267,7 @@ features:
     scope: core
     summary: Library pieces draw attribution graphs, feature examples, activation heatmaps, and paired output probabilities in the native app and browser viewer.
     depends_on: [INT-38]
-    docs: docs/python/interpretability.md#graph-pieces
+    docs: docs/python/interpretability-layer.md#attribution-graphs-and-publication
     issue: null
 
   - id: INT-40
@@ -276,7 +276,7 @@ features:
     scope: core
     summary: Feature interventions clamp or scale transcoder and SAE features or add vectors at selected positions, with live baseline-versus-steered bars.
     depends_on: [INT-34, INT-36]
-    docs: docs/python/interpretability.md#feature-steering
+    docs: docs/python/interpretability-layer.md#steered-outputs-and-patching
     issue: null
 
   - id: INT-41
@@ -285,7 +285,7 @@ features:
     scope: core
     summary: Activation patches substitute clean prompt activations, and patch.sweep measures normalized recovery across all layers and token positions.
     depends_on: [INT-35, INT-40]
-    docs: docs/python/interpretability.md#activation-patching
+    docs: docs/python/interpretability-layer.md#steered-outputs-and-patching
     issue: null
 
   - id: INT-42

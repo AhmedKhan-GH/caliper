@@ -887,22 +887,37 @@ entries:
   item: The glossary of terms.
   ids:
   - COR-01
-- page: docs/instruments/first-instrument.md
-  item: Your first instrument builds Hello step by step with the manifest, the macro and the lifecycle.
+- page: docs/instruments/hello-world.md
+  item: Hello World builds the smallest torch-free C++ instrument with its manifest, macro, and lifecycle.
   ids:
   - COR-05
   - COR-04
   - COR-51
-- page: docs/introduction/python-quickstart.md
-  item: Watch a PyTorch training run live with caliper.show, in the app, in caliper-viewer and in an own
-    window.
+- page: docs/instruments/mnist-example.md
+  item: MNIST Example builds the canonical C++ LibTorch instrument with background jobs and live tensor textures.
+  ids:
+  - COR-05
+  - COR-04
+  - REN-01
+- page: docs/introduction/installation.md
+  item: Single installation guide for the Caliper app, the caliper Python package, and optional extras.
+  ids:
+  - COR-01
+  - STR-01
+- page: docs/introduction/first-look.md
+  item: Embedded WebGPU replay of a recorded 14-epoch MNIST run with fallback when WebGPU is absent.
+  ids:
+  - STR-01
+  - EMB-11
+- page: docs/examples/mnist.md
+  item: Canonical PyTorch MNIST example covering live training, notebooks, browser views, agent instruments, and interventions.
   ids:
   - STR-01
   - STR-04
   - STR-46
   - STR-44
-- page: docs/python/notebook-training-runs.md
-  item: Watch a training run in a notebook with caliper.serve, widgets, controls and a browser tab.
+- page: docs/python/script-attachment.md#notebook-widgets
+  item: Watch a training run in a notebook with caliper.widget and caliper.controls.
   ids:
   - STR-07
   - STR-05
@@ -971,7 +986,7 @@ entries:
   item: 'Embed Caliper in a program: install the package, link it from CMake and drive the core.'
   ids:
   - EMB-07
-- page: docs/python/hub-setup.md
+- page: docs/python/stream-links.md#hub-setup
   item: Run a hub with caliper serve, connect scripts and choose a session in a viewer.
   ids:
   - STR-06
@@ -1029,10 +1044,22 @@ entries:
   item: Live streaming over shared memory with sessions, snapshots, sampling and sync.
   ids:
   - STR-04
-- page: docs/python/live-streaming.md#components
-  item: The torch-free Caliper Embed behind Caliper LIB.
+- page: docs/python/native-modules.md
+  item: The torch-free Caliper Embed and native modules behind the caliper Python package.
   ids:
   - EMB-26
+- page: docs/python/tensor-views.md
+  item: Task guide for publishing heatmaps, scalar series, 3-D point clouds, and histograms from tensors.
+  ids:
+  - STR-01
+- page: docs/python/model-watching.md
+  item: Task guide for watching a PyTorch model and optimizer and exposing live intervention points.
+  ids:
+  - RUN-01
+- page: docs/python/run-control.md
+  item: Checkpoint semantics, live parameters, actions, run state transitions, and interventions.
+  ids:
+  - STR-44
 - page: docs/python/live-streaming.md#limits
   item: Known limits of live streaming.
   ids:
@@ -1505,35 +1532,35 @@ entries:
   item: The browser dashboard displays scene programs, named series, control states, and the full layout.
   ids:
   - EMB-30
-- page: docs/instruments/first-instrument.md
+- page: docs/instruments/hello-world.md
   item: 'The mental model: the host is a running program and an instrument is one shared library it loads.'
   ids:
   - COR-01
-- page: docs/instruments/first-instrument.md#library-sources
+- page: docs/instruments/hello-world.md#library-sources
   item: Where every library comes from.
   ids:
   - COR-04
-- page: docs/instruments/first-instrument.md#manifest
+- page: docs/instruments/hello-world.md#manifest
   item: The anatomy of an instrument.
   ids:
   - COR-05
   - COR-51
-- page: docs/instruments/first-instrument.md#development-loop
+- page: docs/instruments/hello-world.md#development-loop
   item: The edit, build and run loop with caliper build and caliper dev.
   ids:
   - COR-09
   - COR-10
-- page: docs/instruments/first-instrument.md#landing-screen
+- page: docs/instruments/hello-world.md#landing-screen
   item: The landing screen has Projects, Instruments, Inspector and Activity panes, a command bar and
     function keys.
   ids:
   - COR-43
-- page: docs/instruments/first-instrument.md#training-script-attachment
+- page: docs/instruments/hello-world.md#training-script-attachment
   item: Attaching to a training script from the landing screen with F4.
   ids:
   - STR-04
   - STR-43
-- page: docs/instruments/first-instrument.md#jobs-and-window-layout
+- page: docs/instruments/hello-world.md#jobs-and-window-layout
   item: Jobs and window layout.
   ids:
   - COR-46
@@ -1606,18 +1633,32 @@ entries:
   - REN-78
   - REN-79
   - REN-80
-- page: docs/development/extension-guides.md
-  item: Step-by-step extension guides for ABI services, pieces, commands, controls, panel primitives,
-    loaders, and the TransformerLens interpretability layer.
+- page: docs/development/library-piece-addition.md
+  item: Contributor extension guide for standalone, spec-entity, and scene-wired library pieces.
   ids:
-  - COR-03
+  - SPC-50
+- page: docs/development/command-addition.md
+  item: Contributor extension guide for canonical command-table entries, schemas, and agent exposure.
+  ids:
+  - SPC-05
+- page: docs/development/control-kind-addition.md
+  item: Contributor extension guide for spec layout controls and wire protocol 3.1 and 3.2 controls.
+  ids:
+  - SPC-12
+- page: docs/development/panel-primitive-addition.md
+  item: Contributor extension guide for spec panel primitives across native and browser renderers.
+  ids:
   - SPC-01
   - SPC-02
+- page: docs/development/data-source-addition.md
+  item: Contributor extension guide for workspace Python loaders, native C++ readers, and catalog providers.
+  ids:
   - SPC-03
   - SPC-04
-  - SPC-05
-  - SPC-12
-  - SPC-50
+  - COR-03
+- page: docs/development/model-family-addition.md
+  item: Contributor extension guide for model family backends, dictionary adapters, and interpretability RPC.
+  ids:
   - INT-35
   - INT-36
   - INT-37
@@ -1646,9 +1687,8 @@ entries:
   ids:
   - SPC-50
   - REN-76
-- page: docs/python/interpretability.md#model-probes
-  item: Python API reference for model probes, SAELens and circuit-tracer dictionaries, feature example
-    indexes, attribution graphs, feature steering, and activation patching.
+- page: docs/python/interpretability-layer.md
+  item: Architecture of model probes, SAELens and circuit-tracer dictionaries, feature indexes, attribution graphs, and steered outputs.
   ids:
   - INT-35
   - INT-36
@@ -1656,6 +1696,20 @@ entries:
   - INT-38
   - INT-39
   - INT-40
+  - INT-41
+- page: docs/python/interpretability.md
+  item: Model-agnostic Python task guide for backend setup, feature examples, attribution tracing, and patch sweeps.
+  ids:
+  - INT-35
+  - INT-38
+  - INT-41
+- page: docs/python/interpretability-calls.md
+  item: Generated Python API reference for caliper.interp functions and classes.
+  ids:
+  - INT-35
+  - INT-36
+  - INT-37
+  - INT-38
   - INT-41
 - page: docs/agents/interpretation.md#inference-runs
   item: Hosted inference runs, prompt controls, circuit trace validation, and activation patching sweeps

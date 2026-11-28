@@ -1,6 +1,6 @@
 # Browser Elements
 
-The `web/` package defines two custom elements, `<caliper-view>` and `<caliper-controls>`. The viewer page that `caliper.serve()` serves and the notebook widgets of Caliper LIB use them. Both elements read a [wire protocol v3](../reference/wire-protocol.md) stream. Elements with the same `src` on one page share one WebSocket. The module `caliper-view.js` registers both elements and exports `connect(src)`, the shared stream client. The `web/` package uses the Apache 2.0 license, like the core.
+The `web/` package defines two custom elements, `<caliper-view>` and `<caliper-controls>`. The viewer page that `caliper.serve()` serves and the notebook widgets of the `caliper` Python package use them. Both elements read a [wire protocol v3](../reference/wire-protocol.md) stream. Elements with the same `src` on one page share one WebSocket. The module `caliper-view.js` registers both elements and exports `connect(src)`, the shared stream client. The `web/` package uses the Apache 2.0 license, like the core.
 
 ```html
 <script type="module" src="http://127.0.0.1:7341/caliper-view.js"></script>
