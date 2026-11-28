@@ -11,13 +11,13 @@ not_features:
 - Decisions
 - Open Points
 entries:
-- heading: Spec Additions
-  item: Spec version 1 gains state variables, entities, annotations, kept steps, three steps, new control kinds, layout shares and program parameters.
+- heading: Blueprint Additions
+  item: Blueprint version 1 gains state variables, entities, annotations, kept steps, three steps, new control kinds, layout shares and program parameters.
   ids:
   - SPC-11
   - SPC-12
 - heading: Binding References
-  item: A binding reference reads a control, a selection or a state variable where the spec takes a literal value.
+  item: A binding reference reads a control, a selection or a state variable where the blueprint takes a literal value.
   ids:
   - SPC-12
 - heading: Reference Forms
@@ -25,7 +25,7 @@ entries:
   ids:
   - SPC-12
 - heading: Reference Places
-  item: References stand only at keys whose value changes data and never the shape of the spec.
+  item: References stand only at keys whose value changes data and never the shape of the blueprint.
   ids:
   - SPC-12
 - heading: Re-Evaluation
@@ -59,7 +59,7 @@ entries:
   - SPC-12
   - AGT-21
 - heading: Scene Entities
-  item: A scene panel draws entities that it builds from spec sources, with no scene call in the script.
+  item: A scene panel draws entities that it builds from blueprint sources, with no scene call in the script.
   ids:
   - SPC-11
 - heading: Entity Table

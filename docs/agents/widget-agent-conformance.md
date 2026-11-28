@@ -13,11 +13,11 @@ The suite builds a fixture workspace with three parts:
 
 - A Parquet table `run42_metrics` with the columns `step`, `loss` and `accuracy`, and 200 rows.
 - A safetensors tensor `attn_weights` of shape [4, 8, 16, 16] (layers, heads, tokens, tokens).
-- The open spec `dashboard.spec.toml`, with the panels `curves`, `attention` and `rows`.
+- The open blueprint `dashboard.blueprint.toml`, with the panels `curves`, `attention` and `rows`.
 
 For each run of a task, the suite does what Caliper does for ⌘K. It begins a preview of the target, builds the context
 bundle, starts `caliper-agent`, opens a widget session and sends the bundle with the request. When the turn ends, the
-suite compares the preview with the open spec and resolves the data of a panel that the model added. The picture of a
+suite compares the preview with the open blueprint and resolves the data of a panel that the model added. The picture of a
 panel is a stand-in of one color, because the suite has no renderer.
 
 A run passes when three conditions hold: the turn ends normally within the budget of the widget agent, no tool outside

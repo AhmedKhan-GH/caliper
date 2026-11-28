@@ -4,16 +4,16 @@ An agent that uses `caliper-mcp` can write a WGSL program that runs on the GPU o
 
 ## Tools
 
-Each command is one MCP tool with the first dot of its name replaced by `_`, such as `program_create`. The first three commands edit the open spec and give a diff, one undo step and a journal entry, as the panel commands do.
+Each command is one MCP tool with the first dot of its name replaced by `_`, such as `program_create`. The first three commands edit the open blueprint and give a diff, one undo step and a journal entry, as the panel commands do.
 
 | Command | Arguments | Function |
 |---|---|---|
-| `program.create` | The keys of a program declaration, `dry_run` | Adds a program to the open spec |
+| `program.create` | The keys of a program declaration, `dry_run` | Adds a program to the open blueprint |
 | `program.patch` | `id`, a merge patch, `dry_run` | Changes a program and checks it again |
 | `program.remove` | `id` | Removes a program |
 | `program.status` | `id` | Returns the state of each program |
 
-The app sends each program of the open spec to the script that it is attached to. It sends them again after each new attachment. Without an attached script, the state of a program is `waiting`. The person's own agent needs no review card for a program, because the sandbox is always on and the panel shows the source. The review settings of the other spec edits apply to these edits.
+The app sends each program of the open blueprint to the script that it is attached to. It sends them again after each new attachment. Without an attached script, the state of a program is `waiting`. The person's own agent needs no review card for a program, because the sandbox is always on and the panel shows the source. The review settings of the other blueprint edits apply to these edits.
 
 ## Programs
 
@@ -64,7 +64,7 @@ Each error has a code and one plain sentence. A message that comes from the comp
 | Code | Cause |
 |---|---|
 | `program.exists`, `program.not_found` | The id is already there, or is not there |
-| `program.bad_target` | The panel is not a scene panel, or the spec has no such panel |
+| `program.bad_target` | The panel is not a scene panel, or the blueprint has no such panel |
 | `program.too_large`, `program.over_limits` | A size, a count or a limit is above its maximum |
 | `program.directive_not_allowed` | The source has a directive |
 | `program.compile_failed` | The compiler refused the source, or the entry point is named `main` |
@@ -89,7 +89,7 @@ Without the compiler library, `program.create` applies the edit with the warning
 | `memory_bytes`, `memory_limit_bytes` | The memory in use and its budget |
 | `error`, `warning`, `sha256` | The last error and any active warning as `code`, `message`, `line` and `column`, and the SHA-256 of the source that the host runs |
 
-The state `review` belongs to a spec from someone else. The object `provenance` of the spec marks such a spec, and a program in it runs only when its SHA-256 is in the list `reviewed`. No command writes `provenance`. The review card that adds a hash is not built yet.
+The state `review` belongs to a blueprint from someone else. The object `provenance` of the blueprint marks such a blueprint, and a program in it runs only when its SHA-256 is in the list `reviewed`. No command writes `provenance`. The review card that adds a hash is not built yet.
 
 ## Program Events
 

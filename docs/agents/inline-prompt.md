@@ -4,11 +4,11 @@ kind: reference
 
 # Inline Prompt
 
-This page describes the ⌘K prompt on the spec page and the settings popup that sets the widget agent.
+This page describes the ⌘K prompt on the blueprint page and the settings popup that sets the widget agent.
 
 ## Inline Surface
 
-The inline surface is the app's side of a widget session on a panel. On the spec page, a click on a panel focuses it, and
+The inline surface is the app's side of a widget session on a panel. On the blueprint page, a click on a panel focuses it, and
 its frame turns bronze. ⌘K (Ctrl+K on Windows), or the page bar's ⌘K Command, opens a one-line prompt at the top of the
 focused panel, under its title strip. The panel's content is drawn below the prompt, so the prompt covers nothing.
 
@@ -22,23 +22,23 @@ focus, and last goes Home.
   panel, it selects a rectangle of points. The selection is drawn in bronze, and a shift-click or Escape clears it. ⌘K on
   that panel opens the prompt for the selection. Its context bundle carries the selected rows (the drawn steps or
   points, at most 1,000) and the range. A change that adds a panel, such as a table of the selection, is drawn as the
-  preview of the whole spec. The new panel stands where the layout puts it, in a dashed bronze frame with PREVIEW in its
+  preview of the whole blueprint. The new panel stands where the layout puts it, in a dashed bronze frame with PREVIEW in its
   strip.
-- **A dropped file.** After files are dropped on the spec page, each source that the import made shows ⌘K at the end of
+- **A dropped file.** After files are dropped on the blueprint page, each source that the import made shows ⌘K at the end of
   its row in the builder's Sources palette. ⌘K with that row selected and no panel focused does the same. The prompt opens
   under the row, for the file's loader and its catalog ids. The card shows an answer without a change over up to four
-  lines, with Text for the whole of a longer one. A proposed panel is previewed as above. With no spec open, the preview
-  first runs `spec.new` from the `ui` origin. A discard, or the surface going away, undoes that step again while it is
+  lines, with Text for the whole of a longer one. A proposed panel is previewed as above. With no blueprint open, the preview
+  first runs `blueprint.new` from the `ui` origin. A discard, or the surface going away, undoes that step again while it is
   still the top of the undo stack, known by the step's id from `history.list`. If another step was committed after it,
-  the new spec stays. Accept leaves two undo steps: the new spec, then the change.
+  the new blueprint stays. Accept leaves two undo steps: the new blueprint, then the change.
 - **A property.** In build mode, ⌘K shows beside the focused panel's title and beside each of its options in Properties
   while the row is under the pointer. It opens the prompt under that row for that one property, such as
   `options.colormap`, and the panel previews the edit.
-- **A property of a source.** With a source of the open spec selected in the builder's Sources palette, ⌘K shows in
+- **A property of a source.** With a source of the open blueprint selected in the builder's Sources palette, ⌘K shows in
   Properties beside what it reads (its catalog id, the source it derives `from`, or its SQL). It also shows beside its
   transforms, which count as one property, `transform`. The prompt opens under that row. The context bundle carries the
   source with its chain and catalog entry, the property's value and its part of the `source.patch` schema. The session
-  may read with `spec.get` and `catalog.describe` and edit with `source.patch` only. The change shows as its compact
+  may read with `blueprint.get` and `catalog.describe` and edit with `source.patch` only. The change shows as its compact
   diff under the row, such as the source's changed transform. The panels that read the source show it after the person
   accepts.
 
@@ -73,7 +73,7 @@ next ⌘K starts it again from the new settings.
 | Preview | The panel drawn from the preview, PREVIEW in its title strip, the agent's reply on one line, and the changed keys with old and new values | ⏎ Accept, esc Reject, Refine, Diff (the full diff and the whole reply), Ask in chat |
 | DECLINED | The model that declined | Rephrase, Retry, Model, Ask in chat |
 | A handoff | The handoff's kind as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW DASHBOARD, ANOTHER TARGET, OUTSIDE SCOPE) and the agent's reason | Ask in chat, Rephrase, esc Close |
-| CONFLICT | The open spec changed so that an edit no longer applies | Refine (a new preview from the current spec), esc Reject, Diff |
+| CONFLICT | The open blueprint changed so that an edit no longer applies | Refine (a new preview from the current blueprint), esc Reject, Diff |
 | STOPPED, FAILED | The error code | Retry, esc Close |
 | NO PROVIDER | The input. No agent starts | Setup, Ask in chat (Enter) |
 

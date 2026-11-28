@@ -8,19 +8,19 @@ This page describes the `caliper` subcommands that list, check, install, create 
 
 ## `caliper list`
 
-Lists every instrument in the search folders, without opening any library. Instruments are ordered by the position of their folder in the [search order](cli.md#search-order), then by id, then from the highest version down. Each instrument takes one line, with its status, id, version, kind and folder in columns. The kind is `library` for an instrument with a library and `spec` for an [instrument written as a spec](../instruments/manifest.md#spec-based-instruments), whose folder is the instrument's own folder. A refused, failed or shadowed instrument has its reason on the next line, indented under the id:
+Lists every instrument in the search folders, without opening any library. Instruments are ordered by the position of their folder in the [search order](cli.md#search-order), then by id, then from the highest version down. Each instrument takes one line, with its status, id, version, kind and folder in columns. The kind is `library` for an instrument with a library and `blueprint` for an [instrument written as a blueprint](../instruments/manifest.md#blueprint-based-instruments), whose folder is the instrument's own folder. A refused, failed or shadowed instrument has its reason on the next line, indented under the id:
 
 ```text
-READY     ai.caliperapp.mnist        0.1.0  library  <development folder>
-SHADOWED  ai.caliperapp.mnist        0.1.0  library  <user instruments folder>
+READY     ai.caliperapp.mnist        0.1.0  library    <development folder>
+SHADOWED  ai.caliperapp.mnist        0.1.0  library    <user instruments folder>
           Version 0.1.0 in <development folder> is used instead.
-READY     local.loss-view            0.1.0  spec     <user instruments folder>/loss_view
-READY     ai.caliperapp.hello-world  0.1.0  library  <instruments folder beside the executable>
+READY     local.loss-view            0.1.0  blueprint  <user instruments folder>/loss_view
+READY     ai.caliperapp.hello-world  0.1.0  library    <instruments folder beside the executable>
 ```
 
-`--workspace <dir>` names the workspace whose spec-based instruments `list` shows. Without it, `list` shows those of `CALIPER_WORKSPACE` or of the default workspace, as the app does.
+`--workspace <dir>` names the workspace whose blueprint-based instruments `list` shows. Without it, `list` shows those of `CALIPER_WORKSPACE` or of the default workspace, as the app does.
 
-The status is `READY`, `REFUSED`, `FAILED` or `SHADOWED`, and the reasons are those in [Refusal Messages](refusal-messages.md). Folders print as absolute paths. `list` makes only the checks of the listing. It reads a spec-based instrument's manifest and the first lines of its spec, and it does not validate the spec. When no folder holds an instrument, `list` prints `no instruments found`. It always exits with 0.
+The status is `READY`, `REFUSED`, `FAILED` or `SHADOWED`, and the reasons are those in [Refusal Messages](refusal-messages.md). Folders print as absolute paths. `list` makes only the checks of the listing. It reads a blueprint-based instrument's manifest and the first lines of its blueprint, and it does not validate the blueprint. When no folder holds an instrument, `list` prints `no instruments found`. It always exits with 0.
 
 ## `caliper check`
 
@@ -39,17 +39,17 @@ READY  ai.caliperapp.mnist  0.1.0  library  <folder>/instruments
 1 of 1 instruments pass the checks
 ```
 
-`check` validates each [instrument written as a spec](../instruments/manifest.md#spec-based-instruments) that passes the listing checks in full, with the builder's spec library, as a launch does. Under each instrument it prints every error and warning of the validator, with the spec's file name, its line and column, its severity and its stable code. A spec with an error fails, and its first error is its reason. Warnings do not fail it. `<folder>` may be the folder of one spec-based instrument, or a folder that holds spec-based instruments one folder down, such as a workspace's `instruments/` folder:
+`check` validates each [instrument written as a blueprint](../instruments/manifest.md#blueprint-based-instruments) that passes the listing checks in full, with the builder's blueprint library, as a launch does. Under each instrument it prints every error and warning of the validator, with the blueprint's file name, its line and column, its severity and its stable code. A blueprint with an error fails, and its first error is its reason. Warnings do not fail it. `<folder>` may be the folder of one blueprint-based instrument, or a folder that holds blueprint-based instruments one folder down, such as a workspace's `instruments/` folder:
 
 ```text
-FAILED  local.broken     0.1.0  spec  <folder>/broken
-        broken.spec.toml:9:14: error spec.unknown_source: The binding "nope.loss" names "nope", which is not a source of this spec.
-READY   local.loss-view  0.1.0  spec  <folder>/loss_view
-        loss_view.spec.toml:6:1: warning spec.unused_source: No panel binds the source "metrics", directly or through from.
+FAILED  local.broken     0.1.0  blueprint  <folder>/broken
+        broken.blueprint.toml:9:14: error blueprint.unknown_source: The binding "nope.loss" names "nope", which is not a source of this blueprint.
+READY   local.loss-view  0.1.0  blueprint  <folder>/loss_view
+        loss_view.blueprint.toml:6:1: warning blueprint.unused_source: No panel binds the source "metrics", directly or through from.
 1 of 2 instruments pass the checks
 ```
 
-A host built without the builder lists every spec-based instrument as `REFUSED`, so none passes there.
+A host built without the builder lists every blueprint-based instrument as `REFUSED`, so none passes there.
 
 An instrument passes when it is `READY` or `SHADOWED`. `check` exits with 0 when every instrument passes. It exits with 1 in these cases:
 
@@ -67,7 +67,7 @@ The install is all or nothing for the whole folder. Every file and asset folder 
 installed ai.caliperapp.mnist 0.1.0 in <user instruments folder>
 ```
 
-If any instrument fails a check, `install` copies nothing, prints `caliper: nothing installed; N of M instruments do not pass the checks`, and exits with 1. `install` does not take instruments written as specs, which live in a workspace. When the folder holds one, it copies nothing, prints `caliper: nothing installed; <id> is written as a spec, which install does not take`, and exits with 1.
+If any instrument fails a check, `install` copies nothing, prints `caliper: nothing installed; N of M instruments do not pass the checks`, and exits with 1. `install` does not take instruments written as blueprints, which live in a workspace. When the folder holds one, it copies nothing, prints `caliper: nothing installed; <id> is written as a blueprint, which install does not take`, and exits with 1.
 
 `install` also exits with 1 when the user instruments folder is unknown (`caliper: the user instruments folder is unknown`), when `<folder>` is the user instruments folder itself (`caliper: <folder> is the user instruments folder already`), when that folder cannot be created, or when a copy fails. It reports copy failures as `caliper: nothing installed; <reason>`. A URL in place of a folder is a usage error (`caliper: install takes a local folder, not <url>`), with exit code 2.
 

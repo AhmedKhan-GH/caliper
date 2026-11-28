@@ -1,10 +1,10 @@
 # Overview
 
-Caliper is a desktop application that draws live graphics from tensors that stay on the GPU. It is for people who train models and write tools for them. A host program owns the window, the renderer and the frame loop. An instrument is anything the Caliper app opens, written in C++ or written as a spec. Caliper is built from source. This version of the repository is host 0.6.0, SDK 0.3.0 and ABI epoch 4.
+Caliper is a desktop application that draws live graphics from tensors that stay on the GPU. It is for people who train models and write tools for them. A host program owns the window, the renderer and the frame loop. An instrument is anything the Caliper app opens, written in C++ or written as a blueprint. Caliper is built from source. This version of the repository is host 0.6.0, SDK 0.3.0 and ABI epoch 4.
 
 ## Components
 
-The host draws and the instruments supply content. An instrument written in C++ adds ImGui user interface and compute, and it talks to the host through a frozen C ABI and named service tables. An instrument written as a spec declares panels, scenes, controls and queries in TOML, and the host draws it directly. [Development Basics](development/development-basics.md) explains the host, instruments and the build, and [Instrument Contract](instruments/instrument-contract.md) is the C ABI contract.
+The host draws and the instruments supply content. An instrument written in C++ adds ImGui user interface and compute, and it talks to the host through a frozen C ABI and named service tables. An instrument written as a blueprint declares panels, scenes, controls and queries in TOML, and the host draws it directly. [Development Basics](development/development-basics.md) explains the host, instruments and the build, and [Instrument Contract](instruments/instrument-contract.md) is the C ABI contract.
 
 Caliper LIB is the Python package `caliper`. A training script calls `show()` and its sibling calls, and the tensors become live views. The views appear in the Caliper app, in the `caliper-viewer` program, in a notebook widget or in a browser tab. A hub, started with `caliper serve`, holds the sessions of several scripts at one address.
 

@@ -15,7 +15,7 @@ entries:
   - AGT-05
   - AGT-02
 - heading: The parts
-  item: 'Parts diagram and table: spec format, loaders, catalog, command layer, session, caliper-mcp,
+  item: 'Parts diagram and table: blueprint format, loaders, catalog, command layer, session, caliper-mcp,
     side chat, widget agent, caliper-agent.'
   ids:
   - SPC-01
@@ -39,7 +39,7 @@ entries:
   - SPC-06
   - PLT-13
 - heading: What is built
-  item: Spec library parses, validates, writes and merge-patches specs.
+  item: Blueprint library parses, validates, writes and merge-patches blueprints.
   ids:
   - SPC-01
   - SPC-02
@@ -57,13 +57,13 @@ entries:
   ids:
   - SPC-06
 - heading: What is built
-  item: 'Review of spec edits for every agent: with review on, agent and mcp edits wait for approval with
+  item: 'Review of blueprint edits for every agent: with review on, agent and mcp edits wait for approval with
     a diff and warnings.'
   ids:
   - AGT-06
   - SPC-05
 - heading: What is built
-  item: Stacked previews, applied to a copy of the spec and committed as one undo step.
+  item: Stacked previews, applied to a copy of the blueprint and committed as one undo step.
   ids:
   - AGT-05
   - SPC-05
@@ -77,7 +77,7 @@ entries:
   - AGT-02
   - AGT-01
 - heading: What is built
-  item: The loader knows the spec-based instrument kind.
+  item: The loader knows the blueprint-based instrument kind.
   ids:
   - SPC-08
 - heading: What is built
@@ -99,8 +99,8 @@ entries:
   ids:
   - AGT-03
 - heading: What is built
-  item: 'The spec runtime first slice: seven primitives, layout rectangles with text-scale minimums, a
-    colour key, an offscreen canvas and caliper-spec-shot.'
+  item: 'The blueprint runtime first slice: seven primitives, layout rectangles with text-scale minimums, a
+    colour key, an offscreen canvas and caliper-blueprint-shot.'
   ids:
   - SPC-08
   - SPC-17
@@ -110,7 +110,7 @@ entries:
   ids:
   - AGT-05
 - heading: What is built
-  item: 'The widget agent''s inline surface: Cmd-K on the spec page, preview in place, accept as one undo
+  item: 'The widget agent''s inline surface: Cmd-K on the blueprint page, preview in place, accept as one undo
     step.'
   ids:
   - AGT-05
@@ -119,17 +119,17 @@ entries:
   ids:
   - AGT-06
 - heading: What is built
-  item: The side chat on the spec and live pages, with a Local model marking and Shared GPU header.
+  item: The side chat on the blueprint and live pages, with a Local model marking and Shared GPU header.
   ids:
   - AGT-03
   - AGT-04
 - heading: What is built
-  item: 'The builder pane on the spec page: Cmd-B Build, palettes, canvas, Properties, spec text, New
+  item: 'The builder pane on the blueprint page: Cmd-B Build, palettes, canvas, Properties, blueprint text, New
     dashboard.'
   ids:
   - SPC-07
 - heading: What is built
-  item: A saved spec-based instrument opens in a browser from the running app through GET /v0/spec.
+  item: A saved blueprint-based instrument opens in a browser from the running app through GET /v0/blueprint.
   ids:
   - EMB-06
 - heading: What is built
@@ -148,17 +148,17 @@ entries:
   ids:
   - SPC-06
 - heading: The integration order after sprint 2
-  item: 'Item 3: the review of spec edits and the approval cards, done.'
+  item: 'Item 3: the review of blueprint edits and the approval cards, done.'
   ids:
   - AGT-06
 - heading: The integration order after sprint 2
   item: 'Item 4: the catalog providers for live views, feed channels and metrics; a heatmap carries at
-    most three dimensions and a spec has no reshape; reshape moved to sprint 5.'
+    most three dimensions and a blueprint has no reshape; reshape moved to sprint 5.'
   ids:
   - SPC-04
   - SPC-13
 - heading: The integration order after sprint 2
-  item: 'Item 5: the spec runtime, the spec-based instrument kind, the app''s spec page and the first slice of the
+  item: 'Item 5: the blueprint runtime, the blueprint-based instrument kind, the app''s blueprint page and the first slice of the
     browser viewer; left in the browser: 3-D walls'' grid and ticks, tooltips and live panels over the
     stream.'
   ids:
@@ -238,7 +238,7 @@ entries:
   ids:
   - SPC-06
 - heading: Acceptance
-  item: 'Acceptance: drop Parquet and safetensors, build the dashboard four ways, save as a spec-based instrument,
+  item: 'Acceptance: drop Parquet and safetensors, build the dashboard four ways, save as a blueprint-based instrument,
     open in the browser viewer, entropy from the side chat on a live stream, both roles on local models.'
   ids:
   - SPC-07

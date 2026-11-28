@@ -7,8 +7,8 @@ summary: The plan page design/builder-session.md on main, read heading by headin
   an entry or is listed as holding no feature.
 entries:
 - heading: What is built and what is planned
-  item: 'The library caliper_builder_session: Session, SessionHost, spec edits as pure functions, a line
-    diff, the loader catalog provider, resolved panel data, stacked previews, review of spec edits and
+  item: 'The library caliper_builder_session: Session, SessionHost, blueprint edits as pure functions, a line
+    diff, the loader catalog provider, resolved panel data, stacked previews, review of blueprint edits and
     the widget agent''s context bundle.'
   ids:
   - SPC-06
@@ -29,7 +29,7 @@ entries:
   ids:
   - SPC-06
 - heading: What is built and what is planned
-  item: The spec page that draws the open spec with the spec runtime, panel.render through the offscreen
+  item: The blueprint page that draws the open blueprint with the blueprint runtime, panel.render through the offscreen
     renderer and the app's API server serving the command endpoints.
   ids:
   - SPC-07
@@ -53,12 +53,12 @@ entries:
   - SPC-05
   - AGT-06
 - heading: The session
-  item: Session::open(workspace) holds the loader store, the catalog, the open spec, the journal, the
+  item: Session::open(workspace) holds the loader store, the catalog, the open blueprint, the journal, the
     registry and the queue.
   ids:
   - SPC-06
 - heading: The commands it binds
-  item: 'The table of command groups the session binds: catalog, data, loader, spec, source, panel, layout,
+  item: 'The table of command groups the session binds: catalog, data, loader, blueprint, source, panel, layout,
     preview, instrument, review and history.'
   ids:
   - SPC-06
@@ -68,8 +68,8 @@ entries:
     app and are bound through SessionHost.
   ids:
   - SPC-06
-- heading: Editing the open spec
-  item: Every spec edit goes through apply_spec_edit(), validated with a catalog-backed resolver, with
+- heading: Editing the open blueprint
+  item: Every blueprint edit goes through apply_blueprint_edit(), validated with a catalog-backed resolver, with
     dry_run, diff and no_effect handling.
   ids:
   - SPC-06
@@ -83,13 +83,13 @@ entries:
   ids:
   - SPC-06
 - heading: Stacked previews
-  item: The session keeps each preview as a refreshed copy of the open spec, with limits, expiry and preview.commit
+  item: The session keeps each preview as a refreshed copy of the open blueprint, with limits, expiry and preview.commit
     returning follow-ups.
   ids:
   - SPC-05
   - AGT-05
-- heading: Review of spec edits
-  item: The session's policy holds an edit of the open spec from a reviewed origin (agent and mcp by default)
+- heading: Review of blueprint edits
+  item: The session's policy holds an edit of the open blueprint from a reviewed origin (agent and mcp by default)
     with a diff card and runs it only as it was shown.
   ids:
   - AGT-06
@@ -106,8 +106,8 @@ entries:
   ids:
   - SPC-03
 - heading: Instruments
-  item: instrument.save writes the spec and manifest atomically, instrument.open and spec.open check paths, and
-    instrument.list lists spec-based instruments.
+  item: instrument.save writes the blueprint and manifest atomically, instrument.open and blueprint.open check paths, and
+    instrument.list lists blueprint-based instruments.
   ids:
   - SPC-08
   - SPC-05
@@ -127,8 +127,8 @@ entries:
   item: LoaderCatalogProvider turns each loaded source into a catalog entry with bounded strings.
   ids:
   - SPC-04
-- heading: The command table and the spec format
-  item: The command table's schemas accept exactly what the spec format accepts, and a conformance test
+- heading: The command table and the blueprint format
+  item: The command table's schemas accept exactly what the blueprint format accepts, and a conformance test
     keeps them in line.
   ids:
   - SPC-05
@@ -170,8 +170,8 @@ entries:
   ids:
   - SPC-06
   - COR-08
-- heading: The spec page
-  item: The spec page draws the open spec after any successful instrument.open, lists the workspace's spec
+- heading: The blueprint page
+  item: The blueprint page draws the open blueprint after any successful instrument.open, lists the workspace's blueprint
     instruments under Projects, and gives each key one meaning (command input, inline prompt, Escape).
   ids:
   - SPC-07
@@ -245,7 +245,7 @@ entries:
   - SPC-03
 - heading: Limits
   item: 'Undo and replay stop at the session: saved instruments and loader tables stay, and replay rebuilds
-    the open spec but not the loaders.'
+    the open blueprint but not the loaders.'
   ids:
   - SPC-05
 - heading: Limits

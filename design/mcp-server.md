@@ -3,7 +3,7 @@
 `caliper-mcp` is a small executable that an outside agent, such as Claude Code or Codex, starts as a Model Context
 Protocol (MCP) server on its standard input and output. It gives the agent one tool per command of the
 [command layer](command-layer.md) and a set of read-only resources (the documentation, the SDK headers, the JSON
-Schema of the [spec format](spec-format.md) and the command table), and it carries out each tool call by calling
+Schema of the [blueprint format](blueprint-format.md) and the command table), and it carries out each tool call by calling
 Caliper API on the loopback address of the running app. The side chat of the app hands the same executable to the
 agent it runs over ACP ([ACP integration](acp-integration.md)). This page elaborates sections 7, 8, 9 and 11 to 17 of
 the sprint 3 contracts and records the decisions taken while building it.
@@ -21,7 +21,7 @@ Built on this branch, in `src/builder/mcp/` with headers in `src/builder/include
 - unit tests, tests that drive `caliper-mcp` as a child process against a fake of Caliper API, and an end-to-end test
   against the real app;
 - the command layer's endpoints in the app's Caliper API, so every tool acts on the running app: the walk-through's
-  example client, `examples/build_a_dashboard/outside_agent.py`, lists the tools, reads the catalog and the open spec
+  example client, `examples/build_a_dashboard/outside_agent.py`, lists the tools, reads the catalog and the open blueprint
   and adds a panel, which waits on an approval card ("MCP agent") until the person approves it. The reference page is
   `docs/agents/mcp-server.md`.
 
@@ -75,7 +75,7 @@ Every MCP client needs the same three things for a stdio server: the absolute pa
 optionally variables for its environment. `caliper-mcp` needs no variable when the app uses the default app-data
 folder, and `CALIPER_DATA_DIR` (or `--api-file`) when it does not. It never needs a token or a key in its
 configuration: it reads a token from the API file at run time. The token in `api.json` is not the person's session
-token: it runs commands as the origin `mcp`, so every spec edit an outside agent makes through `caliper-mcp` waits for
+token: it runs commands as the origin `mcp`, so every blueprint edit an outside agent makes through `caliper-mcp` waits for
 the person's review in the app, and every destructive command for their approval
 (Caliper API, `docs/agents/http-api.md`, under Who sends a command).
 
@@ -311,9 +311,9 @@ A successful call becomes a `CallToolResult` with:
   endpoint itself and reads the size from the PNG header.
 
 `app_launch` relays the launch's answer as it is. When the app answers `status` `PENDING_APPROVAL` (the dashboard
-would replace the open spec's unsaved changes, so its `instrument.open` waits on an approval card) or `PENDING`, the call
+would replace the open blueprint's unsaved changes, so its `instrument.open` waits on an approval card) or `PENDING`, the call
 succeeds, and the text block an agent reads holds that status and the `note`, which says the dashboard is not open
-yet and that `spec_get` names the open spec once it is; so an agent checks rather than believes that it opened.
+yet and that `blueprint_get` names the open blueprint once it is; so an agent checks rather than believes that it opened.
 
 The structured content is checked against the tool's output schema before it is returned, since a client may check
 it too. A result that does not match, which means the app and the table disagree, becomes the tool error
@@ -351,7 +351,7 @@ An error envelope from the command layer passes through unchanged, with `approva
 ### Approval
 
 A destructive command sent with the origin `mcp` waits in the app while the person decides, for up to 120 seconds
-(contracts section 15), and so does an edit of the open spec while the person reviews the agent's changes, which is
+(contracts section 15), and so does an edit of the open blueprint while the person reviews the agent's changes, which is
 on by default for `mcp` and `agent`. `caliper-mcp` therefore allows 130 seconds for a command call by default, both as the silence
 it accepts while waiting for the first byte and as the whole exchange. Approved, the call returns the command's
 result; denied, the tool error `command.denied`; after the app's limit, `command.approval_timeout`. When the agent
@@ -373,7 +373,7 @@ other flags when `caliper-mcp` parses the app's table; its annotations stay `rea
 |---|---|---|
 | `caliper://docs/<path>` | A Markdown page (`.md`) under the `--docs` folder | `text/markdown` |
 | `caliper://sdk/<path>` | A header (`.h`, `.hpp`) under the `--sdk` folder | `text/x-c`, `text/x-c++hdr` |
-| `caliper://schema/caliper-spec-v2.schema.json` | The JSON Schema of a spec's canonical JSON, compiled into `caliper-mcp` from `src/builder/spec/schema/` | `application/schema+json` |
+| `caliper://schema/caliper-blueprint-v3.schema.json` | The JSON Schema of a blueprint's canonical JSON, compiled into `caliper-mcp` from `src/builder/blueprint/schema/` | `application/schema+json` |
 | `caliper://commands/command_table.json` | The command table the tools come from, in the form of `GET /v0/commands` | `application/json` |
 
 `resources/list` lists them sorted by URI, 200 to a page, with an opaque `nextCursor`. `resources/templates/list`
@@ -461,7 +461,7 @@ the app's own.
   flight and of subscriptions, the size of every response, and every time limit.
 - **Approval** stays in the app. `caliper-mcp` cannot approve or deny, and the origin it sends must be its token's,
   which selects the policy that applies: it asks for a destructive command and, with review on, for an edit of the
-  open spec from both `mcp` and `agent`, and it refuses `history.undo` and `history.redo` to both.
+  open blueprint from both `mcp` and `agent`, and it refuses `history.undo` and `history.redo` to both.
 
 ## Limits
 
@@ -494,10 +494,10 @@ The tests are headless and run with the builder project's ctest.
   stand-in for the app's command endpoints ([Builder session](builder-session.md)), on a fresh workspace that holds a
   Parquet file and a safetensors file, runs `caliper-mcp` against the API file the host writes, and through MCP
   messages alone does what an outside agent would: it lists the tools (the host's table), reads a docs page, the
-  command table and the spec schema as resources, imports the two files, runs their loaders while the host holds each
+  command table and the blueprint schema as resources, imports the two files, runs their loaders while the host holds each
   call until the test allows it through the host's approval lines, reads the catalog, queries the table, builds the
-  three-panel dashboard of the spec fixture `dashboard.spec.toml` command by command, saves the instrument and reads the
-  spec back. The saved spec on disk must equal the fixture. A second `caliper-mcp` with `--origin agent` then sends a
+  three-panel dashboard of the blueprint fixture `dashboard.blueprint.toml` command by command, saves the instrument and reads the
+  blueprint back. The saved blueprint on disk must equal the fixture. A second `caliper-mcp` with `--origin agent` then sends a
   destructive command, which the host announces with the origin `agent` and the test denies. The build's arguments
   come from the fixture through the session's conversions, so the test knows no command's schema. It runs whenever
   the session module is built, that is when DuckDB is given.
@@ -561,7 +561,7 @@ declarations. `caliper-mcp` passes the schemas through unchanged; see [Open ques
 - **No half-close.** The client keeps its writing side open until the answer arrives, because a server may take the end
   of input for a client that has gone and drop a request that waits for the frame thread.
 - **A missing docs or SDK folder stops the server at start**, so a misconfiguration shows in the agent at once.
-- **The spec's JSON Schema is compiled in**, so that resource needs no file and cannot drift from the build.
+- **The blueprint's JSON Schema is compiled in**, so that resource needs no file and cannot drift from the build.
 - **No new dependency.** The HTTP client is a few hundred lines of POSIX sockets; a library would bring TLS,
   redirects and proxies that must all be turned off.
 

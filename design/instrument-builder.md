@@ -8,9 +8,9 @@ are listed at the end.
 !!! note "Status"
     This proposal is being built. [Builder overview](builder-overview.md) maps the parts, says what is built and what waits, and links to the page of each part. Two things changed since this page was written: a WYSIWYG builder pane and agents inside the app are now part of the plan, and the app has two agent roles, a side chat that runs the user's own agent ([ACP integration](acp-integration.md)) and an inline widget agent ([Widget agent](widget-agent.md)). Where this page and those pages differ, those pages hold.
 
-The proposal in one sentence: the agent builds instruments as **data**, a declarative panel spec that one host-side
+The proposal in one sentence: the agent builds instruments as **data**, a declarative panel blueprint that one host-side
 runtime draws, and it edits them through a **command layer** that an in-app agent and outside agents share. Compiled
-instruments remain the path for panels that outgrow the spec.
+instruments remain the path for panels that outgrow the blueprint.
 
 ## What already exists
 
@@ -41,14 +41,14 @@ instruments remain the path for panels that outgrow the spec.
 
 ## Three ways an agent could build an instrument
 
-| | Declarative spec | Embedded script (Lua or WASM) | Generated native instrument |
+| | Declarative blueprint | Embedded script (Lua or WASM) | Generated native instrument |
 |---|---|---|---|
 | Iteration speed | Instant | Instant | Seconds to minutes per build |
 | Expressiveness | Limited to the primitives | High | Full |
 | Can it crash the app? | No; it is data | Sandboxed | Yes; it runs in-process |
 | Fit with today's code | Good: reuses the services and live views | Needs a new runtime | Needs unloading, reloading and isolation |
 
-The proposal layers them. Specs come first and should cover most needs. Scripts can follow for custom logic. Native
+The proposal layers them. Blueprints come first and should cover most needs. Scripts can follow for custom logic. Native
 generation becomes an "eject to C++" step for a panel that needs raw performance, built outside the app and loaded like
 any other instrument.
 
@@ -64,7 +64,7 @@ early. Tensors get a small fixed set of operations that run on the GPU: slice, r
         │                  │  catalog.list/describe/sample, data.query,
         │                  │  panel.create/patch/render, layout.place, instrument.save
         ▼                  ▼
-   Spec files ──────► Spec runtime (one host-side "composer" instrument)
+   Blueprint files ──────► Blueprint runtime (one host-side "composer" instrument)
    (TOML in the          primitives with typed input slots:
     workspace)           series · heatmap · scatter · histogram · table · 3-D · controls
                            │
@@ -72,17 +72,17 @@ early. Tensors get a small fixed set of operations that run on the GPU: slice, r
 ```
 
 - **The command layer** is the one surface everything acts through: the builder pane, the agent and outside agents.
-- **The spec** names the sources, any transforms, the primitives with their slots bound to sources, and the layout.
+- **The blueprint** names the sources, any transforms, the primitives with their slots bound to sources, and the layout.
   It is a text file, so it can be read, diffed and versioned.
-- **The spec runtime** is a host-owned instrument that draws any spec. It reads data through the existing services, so a
-  spec never touches memory directly.
-- **A saved instrument** becomes a manifest plus a spec, with no library file. The loader learns this second kind of
+- **The blueprint runtime** is a host-owned instrument that draws any blueprint. It reads data through the existing services, so a
+  blueprint never touches memory directly.
+- **A saved instrument** becomes a manifest plus a blueprint, with no library file. The loader learns this second kind of
   instrument.
-- **The browser.** Spec-based instruments are designed to run in the web viewer unchanged
-  ([Streaming and embedding](streaming-and-embedding.md#spec-based-instruments)). Their primitives are the live view types, and
-  a spec binds only to sources that have a wire form.
+- **The browser.** Blueprint-based instruments are designed to run in the web viewer unchanged
+  ([Streaming and embedding](streaming-and-embedding.md#blueprint-based-instruments)). Their primitives are the live view types, and
+  a blueprint binds only to sources that have a wire form.
 
-An illustrative spec, not a settled format:
+An illustrative blueprint, not a settled format:
 
 ```toml
 [instrument]
@@ -136,7 +136,7 @@ panels = ["heat", { split = "vertical", panels = ["mean", "loss"] }]
 6. **The agent.** The command layer is exposed over MCP first, so Claude Code or Codex can build panels from outside.
    That proves the tool surface before the app gets its own chat pane. [Agent integration](#agent-integration) describes
    the order: MCP, then an ACP client, then a built-in agent only if needed.
-7. **A second instrument kind in the loader:** a manifest that points to a spec instead of a library.
+7. **A second instrument kind in the loader:** a manifest that points to a blueprint instead of a library.
 8. **Limits.** SQL runs on a read-only connection with row and time limits, and the frame watchdog bounds slow panels.
    Scripts, when they come, run in a sandbox. Native generation stays outside the process until instruments can run out of process.
 
@@ -144,7 +144,7 @@ panels = ["heat", { split = "vertical", panels = ["mean", "loss"] }]
 
 1. You ask: "plot the attention entropy per layer while it trains, and its mean".
 2. The agent searches the catalog, finds the live view and samples it to learn its shape.
-3. It writes a spec with a heatmap and a series, renders a preview through the capture service and checks it.
+3. It writes a blueprint with a heatmap and a series, renders a preview through the capture service and checks it.
 4. You adjust the result by dragging, by chat or in the inspector. Every change is a command, so it can be undone.
 5. Saving the result makes it an instrument that you can reopen, version and share.
 
@@ -153,7 +153,7 @@ panels = ["heat", { split = "vertical", panels = ["mean", "loss"] }]
 The smallest version that proves the idea:
 
 - the command layer and the catalog;
-- a spec runtime with four primitives: series, heatmap, scatter and table;
+- a blueprint runtime with four primitives: series, heatmap, scatter and table;
 - bindings to `data.v1` queries and to live views;
 - the capture service;
 - all of it exposed over MCP, so an outside agent can drive it.
@@ -238,7 +238,7 @@ Caliper ── spawns ──► claude-agent-acp / codex-acp / gemini …
 ## Open decisions
 
 - **Which agents to support first** through ACP. Decided: Caliper detects Claude Code, Codex, Gemini CLI and opencode, and any other ACP agent can be added by its command, as [ACP integration](acp-integration.md) describes; the built-in agent became the widget agent ([Widget agent](widget-agent.md)).
-- **Sharing.** Whether spec-based instruments can be shared and installed like compiled ones, and through which registry.
-- **The first primitives.** Which visuals and controls the spec supports first, and which stay compiled-only.
-- **Scripting.** Whether custom logic should eventually come from Lua, WASM or a Python sidecar, or wait until specs
+- **Sharing.** Whether blueprint-based instruments can be shared and installed like compiled ones, and through which registry.
+- **The first primitives.** Which visuals and controls the blueprint supports first, and which stay compiled-only.
+- **Scripting.** Whether custom logic should eventually come from Lua, WASM or a Python sidecar, or wait until blueprints
   prove too limited.

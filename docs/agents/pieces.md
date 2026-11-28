@@ -1,6 +1,6 @@
 # Pieces
 
-An agent that uses only `caliper-mcp` can write the graphics of an instrument. The unit of this work is the piece. A piece is a folder with a manifest and WGSL files, and it has two halves. The derive half runs compute passes in the training script and publishes named, typed resources. The draw half runs in the viewer every frame, reads those resources and draws into a scene panel. A program of the open spec is an instance of a piece. It binds the inputs of the piece, sets its parameters and names its panel.
+An agent that uses only `caliper-mcp` can write the graphics of an instrument. The unit of this work is the piece. A piece is a folder with a manifest and WGSL files, and it has two halves. The derive half runs compute passes in the training script and publishes named, typed resources. The draw half runs in the viewer every frame, reads those resources and draws into a scene panel. A program of the open blueprint is an instance of a piece. It binds the inputs of the piece, sets its parameters and names its panel.
 
 The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses.
 
@@ -10,7 +10,7 @@ A piece is a folder with the manifest `piece.toml` and up to three WGSL files. T
 
 A workspace piece lives in `<workspace>/pieces/<name>/<version>/`. A name matches `[a-z][a-z0-9_]{0,31}`, and a version is a whole number from 1 to 1,000,000. Thus no path that the host builds can leave the folder `pieces/`. The host refuses a link anywhere in a piece folder, and it opens a file only when its real path lies inside `pieces/`. Each WGSL file holds at most 64 KiB. The samples of one piece hold at most 1 MiB together. A breach gives `piece.bad_path`.
 
-An inline piece lives in one spec, in the top-level array `piece`. It has the keys of `piece.toml`, and its table `files` holds the WGSL under the keys `common`, `derive` and `draw`. A spec holds an inline piece for a quick experiment, and `piece.save` moves it into the workspace.
+An inline piece lives in one blueprint, in the top-level array `piece`. It has the keys of `piece.toml`, and its table `files` holds the WGSL under the keys `common`, `derive` and `draw`. A blueprint holds an inline piece for a quick experiment, and `piece.save` moves it into the workspace.
 
 ## Piece Manifest
 
@@ -160,7 +160,7 @@ The host puts one fixed WGSL text, the draw prelude, before every pass of a draw
 | `caliper_colormaps` | The colormaps of the host as one texture |
 | `CaliperFullscreen`, `CaliperPicked` | The input of a full-screen fragment and the output of a pass with `pick` |
 
-Inside `caliper_view`, `step` holds the step of the cursor, the newest step, the step of the resources that the frame shows and 1 when the cursor is live. `time` holds the seconds since the install, the seconds since the previous frame and the pixel ratio. `pointer` holds the pointer position in pixels, its buttons and 1 when the pointer is over the panel. A piece reads no state variable by name, thus a piece stays independent of the spec that uses it. A parameter carries any value that comes from a state.
+Inside `caliper_view`, `step` holds the step of the cursor, the newest step, the step of the resources that the frame shows and 1 when the cursor is live. `time` holds the seconds since the install, the seconds since the previous frame and the pixel ratio. `pointer` holds the pointer position in pixels, its buttons and 1 when the pointer is over the panel. A piece reads no state variable by name, thus a piece stays independent of the blueprint that uses it. A parameter carries any value that comes from a state.
 
 ### Generated Header
 
@@ -206,13 +206,13 @@ The hash identifies what runs. It is the SHA-256 of these bytes, in lowercase he
 
 The hash covers the text of the imported modules, because they run. It does not cover the samples. The canonical JSON and the LF line ends make the hash the same on every platform and in every language that computes it. The editor, the app and the browser module compute it.
 
-A program pins its piece by name, version, hash and source. The pin is `piece = { name = "...", version = 1, hash = "sha256:...", from = "workspace" }`. `program.create` and `program.patch` write the hash when the pin has none. A pin without a hash in a spec file, written by hand or with `spec.set_text`, refuses its program with `spec.missing_key`, and `program.patch` with the same pin writes the hash. A program keeps its pinned version until `program.patch` pins another one, and `piece.update` never changes a saved version.
+A program pins its piece by name, version, hash and source. The pin is `piece = { name = "...", version = 1, hash = "sha256:...", from = "workspace" }`. `program.create` and `program.patch` write the hash when the pin has none. A pin without a hash in a blueprint file, written by hand or with `blueprint.set_text`, refuses its program with `blueprint.missing_key`, and `program.patch` with the same pin writes the hash. A program keeps its pinned version until `program.patch` pins another one, and `piece.update` never changes a saved version.
 
-When the source of a pin lacks the piece, the state of the program is `refused` with `piece.missing`. When the piece has another hash than the pin, the state is `refused` with `piece.hash_mismatch`. In both cases the spec still opens, and the app never pins another version on its own. The person or the agent restores the folder, or pins an existing version with `program.patch`. The app computes the hash from the files that it sends, and it sends a program to the script only when that hash equals the pin. The script checks only the form of the pin's hash, because the derive half comes with its imports resolved and without the manifest. A browser viewer computes the hash again from the sections that it receives, and a hash that differs from the pin refuses the program.
+When the source of a pin lacks the piece, the state of the program is `refused` with `piece.missing`. When the piece has another hash than the pin, the state is `refused` with `piece.hash_mismatch`. In both cases the blueprint still opens, and the app never pins another version on its own. The person or the agent restores the folder, or pins an existing version with `program.patch`. The app computes the hash from the files that it sends, and it sends a program to the script only when that hash equals the pin. The script checks only the form of the pin's hash, because the derive half comes with its imports resolved and without the manifest. A browser viewer computes the hash again from the sections that it receives, and a hash that differs from the pin refuses the program.
 
-### Foreign Specs
+### Foreign Blueprints
 
-A spec that came from outside the workspace has a table `provenance` with `foreign = true`. A program of such a spec runs only when `provenance.reviewed` holds the hash of its source. For an instance of a piece, the target is `program:<id>` and the hash is the 64 hex digits of the piece hash. Until then, the state of the program is `review`, and nothing runs, neither the derive half nor the draw half. The `draw` object of the status shows `review` too. No command writes `provenance`, and the app has no review card for pieces yet. Thus a person adds the entry to the spec file. A spec of the person's own workspace has no `provenance`, and its pieces run at once.
+A blueprint that came from outside the workspace has a table `provenance` with `foreign = true`. A program of such a blueprint runs only when `provenance.reviewed` holds the hash of its source. For an instance of a piece, the target is `program:<id>` and the hash is the 64 hex digits of the piece hash. Until then, the state of the program is `review`, and nothing runs, neither the derive half nor the draw half. The `draw` object of the status shows `review` too. No command writes `provenance`, and the app has no review card for pieces yet. Thus a person adds the entry to the blueprint file. A blueprint of the person's own workspace has no `provenance`, and its pieces run at once.
 
 ## Piece Sources
 
@@ -220,7 +220,7 @@ A program names the source of its piece with `from`.
 
 - `library` is the default. It is the built-in library of the build, which is read-only. It holds the four lib modules and the piece `points@1`, and its pieces live in `pieces/<name>/<version>/` in the format of a piece folder.
 - `workspace` is the folder `<workspace>/pieces/`, which the piece commands write.
-- `inline` is the array `piece` of the open spec.
+- `inline` is the array `piece` of the open blueprint.
 
 The piece `points@1` draws a cloud of round or square points of a size in pixels, or with `radius_mode` 1 of a radius in scene units. It colors them by one color, by a value through a colormap, or by a packed RGBA value. Its derive half reads a tensor of positions with rank 2, a tensor of values and an optional tensor of radii with rank 1, one radius for each point or one for all. The values are an `f32` value or packed RGBA bits for each point, a `u32` packed RGBA, a `u8` color row of 3 or 4 channels, or an `i32`, `u16` or `u8` class id, which takes the class color of the scene, entry k mod 16. Color mode 2 draws the rows, the packed values and the class colors. A radius becomes `radius * radius_scale * (proj_x, proj_y)` in clip units, with a minimum of half a pixel. The param `radius_scale` is the scale of the model-view, and `proj_x` and `proj_y` are the scales of the projection. Saved renderer images and original pick identities check its pixels and picks within the scene test tolerances.
 
@@ -249,7 +249,7 @@ It draws four edges from the camera center to the image corners and draws the im
 The params set one color and a width in pixels.
 Each edge returns the camera's pick, element 0.
 
-The scene view draws scene parts and spec entities with library pieces.
+The scene view draws scene parts and blueprint entities with library pieces.
 Current senders supply resources in the [Piece Form](../reference/wire-protocol-3-2.md#piece-form).
 A read-only decoder preserves per-shape parts in saved recordings.
 The view binds entity poses, depth offsets, class colors, camera intrinsics and panel data boxes to the pieces.
@@ -272,7 +272,7 @@ A workspace piece with the name of a library piece replaces it only in a program
 
 ## Program Instances
 
-A program of a spec is an instance of a piece. It holds no WGSL, and none of the one-pass keys `wgsl`, `entry`, `inputs`, `output`, `limits` and `workgroups`. A mix of the two forms gives `program.form_mixed`.
+A program of a blueprint is an instance of a piece. It holds no WGSL, and none of the one-pass keys `wgsl`, `entry`, `inputs`, `output`, `limits` and `workgroups`. A mix of the two forms gives `program.form_mixed`.
 
 | Key | Value |
 |---|---|
@@ -285,7 +285,7 @@ A program of a spec is an instance of a piece. It holds no WGSL, and none of the
 
 The editor checks each binding against the catalog. It checks the dtype and rank of a tensor, and the layout of the published resource of another program. An input that is unbound and not optional, or an input bound to another dtype, rank or layout, gives `piece.bad_binding`. Buffer inputs that form a cycle give `piece.cycle`. A binding that names a resource that the other piece does not publish also gives `piece.bad_binding`.
 
-A buffer input makes the programs of a spec a graph. Only the draw half reads a buffer input. The viewer gives it the version of the other resource at the cursor.
+A buffer input makes the programs of a blueprint a graph. Only the draw half reads a buffer input. The viewer gives it the version of the other resource at the cursor.
 
 This example is the piece `confusion_grid` of `tests/programmable_graphics/pieces/`. It draws a 10x10 row-normalized MNIST confusion matrix with one cell for each true and predicted digit pair. Its derive half computes the matrix from live probe logits and labels. It also places one label anchor for each true-digit row along the left margin. Its draw half has one full-screen pass, and its text table holds the ten row labels.
 
@@ -383,14 +383,14 @@ params = { digit = { state = "digit" }, picked = { selection = "digits", field =
 
 ## Piece Commands
 
-Each command is one MCP tool, with the first dot of its name replaced by `_`. The commands `piece.check`, `piece.list`, `piece.show` and `program.read` read. The commands `piece.save`, `piece.copy`, `piece.update` and `piece.remove` change the workspace or the open spec.
+Each command is one MCP tool, with the first dot of its name replaced by `_`. The commands `piece.check`, `piece.list`, `piece.show` and `program.read` read. The commands `piece.save`, `piece.copy`, `piece.update` and `piece.remove` change the workspace or the open blueprint.
 
 | Command | Arguments | Function |
 |---|---|---|
 | `piece.check` | `piece`, `headers` | Checks a piece without saving it. It returns `ok`, the messages with file, line and column, the hash, one item for each pass and the generated header of each half. |
 | `piece.list` | `from`, `match` | Lists the library, workspace and inline pieces. Each entry has its inputs, params, outputs, hash, halves and the programs that pin it. It also lists the lib modules. |
 | `piece.show` | `name`, `version`, `from` | Returns one piece with its manifest, its files, its folder and its pins. The newest version of the first source that has the name is the default. |
-| `piece.save` | `name`, `version`, `dry_run` | Moves an inline piece into the workspace and pins its programs to it, in one undo step of the spec. |
+| `piece.save` | `name`, `version`, `dry_run` | Moves an inline piece into the workspace and pins its programs to it, in one undo step of the blueprint. |
 | `piece.copy` | `name`, `version`, `as` | Forks a library piece into the workspace as version 1, under its own name or under `as`. |
 | `piece.update` | `piece` | Writes a new version of a workspace piece after the checks. The version must be above every saved version, and it is the next one when absent. |
 | `piece.remove` | `name`, `version` | Removes one workspace version and its folder. |
@@ -398,9 +398,9 @@ Each command is one MCP tool, with the first dot of its name replaced by `_`. Th
 
 `piece.check` composes each pass with the prelude and the generated header, and it compiles it as the script and the viewer compile it. The messages of the compiler name the file and the line in that file. `piece.update` and `piece.save` run the same checks first. `piece.update` returns `name`, `version`, `hash`, `path` and `messages`, and `piece.save` also returns the programs that now pin the piece.
 
-`piece.remove` is destructive and asks for the card of the person when an agent sends it. A version that a program of the open spec pins gives `piece.in_use`. A library piece gives `piece.read_only`. `piece.save` and `piece.update` on a version that exists give `piece.exists`. A command that names a piece that the source lacks gives `piece.not_found`.
+`piece.remove` is destructive and asks for the card of the person when an agent sends it. A version that a program of the open blueprint pins gives `piece.in_use`. A library piece gives `piece.read_only`. `piece.save` and `piece.update` on a version that exists give `piece.exists`. A command that names a piece that the source lacks gives `piece.not_found`.
 
-`program.create` takes the keys of Program Instances. With `inline`, it adds a whole piece to the inline pieces of the spec in the same undo step. `program.patch` changes `piece`, `bind`, `params`, `panel` and `title`. `program.remove` removes an instance as it removes any program.
+`program.create` takes the keys of Program Instances. With `inline`, it adds a whole piece to the inline pieces of the blueprint in the same undo step. `program.patch` changes `piece`, `bind`, `params`, `panel` and `title`. `program.remove` removes an instance as it removes any program.
 
 `program.read` returns `step`, `count`, `elements` and `kept`. `count` is the number of valid elements of the version at or before `step`, and the cursor step is the default. Each element is the list of the numbers of its fields in order. A vector field gives one number for each component. `count` is at most 1,024 and 16 by default. `kept` holds `versions`, `first` and `last` of the versions that the history holds.
 
@@ -418,7 +418,7 @@ The script sends the frames of a pass to a viewer in chunks of at most 8 MiB and
 
 The app keeps the versions of each published resource in the step history under `<program>/<resource>`, beside the kept steps of the sources. A resource keeps at most `keep` versions. When its ring is full, the history drops every second kept version. From then on it keeps a version only when its step lies far enough after the newest one. Thus the kept versions span the whole run evenly, and the step cursor scrubs the whole training. The viewer gives the draw half the newest kept version at or before the cursor. A version that replaces another at the same step, as after a fork from that step, takes its place in the history, in the draw and in picks and labels.
 
-The app keeps only a version that the pinned piece declares. The program must be in the open spec, the piece must publish a resource of that name, and the version must have the declared stride, at most the declared count and count times stride bytes. A texture version must have the declared width and height. The app refuses every other version and keeps nothing of it. These limits hold for the resources in the step history:
+The app keeps only a version that the pinned piece declares. The program must be in the open blueprint, the piece must publish a resource of that name, and the version must have the declared stride, at most the declared count and count times stride bytes. A texture version must have the declared width and height. The app refuses every other version and keeps nothing of it. These limits hold for the resources in the step history:
 
 | Limit | Value |
 |---|---|
@@ -429,7 +429,7 @@ The app keeps only a version that the pinned piece declares. The program must be
 
 Over the bytes of all resources, the largest rings drop every second version first. Then the largest rings drop their oldest versions, down to one version each. A version that does not fit beside one version of each other resource is not kept. The history can keep two versions of a texture of 256 MiB alone. Other resources share the same budget. Of a piece that publishes 512 MiB at each pass, it keeps one version of each resource, the newest, and the cursor finds no older pass of that piece.
 
-The spec saves the pins, the bindings, the params and the inline pieces, and it never saves a resource. When an instrument opens, the app resolves each pin, checks each piece and sends each program to the attached script. The script publishes again from its next pass. Without an attached run, the state of the program is `waiting`.
+The blueprint saves the pins, the bindings, the params and the inline pieces, and it never saves a resource. When an instrument opens, the app resolves each pin, checks each piece and sends each program to the attached script. The script publishes again from its next pass. Without an attached run, the state of the program is `waiting`.
 
 ## Selection and Picking
 
@@ -445,14 +445,14 @@ The item is the index of an element of the resource that the item map names. The
 | `fields` | The fields of the item map for this element, by name, as numbers |
 | `index` | The first four integer fields as tensor indices, and -1 where there are fewer |
 
-A pick in a panel with the option `select` writes a state variable from a field. The field names of a piece are those of its item map. Every draw half of the spec also reads the pick through `caliper_selection`. Thus `pick::selected(item)` and `pick::selected_index(index)` let one program mark the head that a pick in another program chose.
+A pick in a panel with the option `select` writes a state variable from a field. The field names of a piece are those of its item map. Every draw half of the blueprint also reads the pick through `caliper_selection`. Thus `pick::selected(item)` and `pick::selected_index(index)` let one program mark the head that a pick in another program chose.
 
-`selection.set` makes the same pick without a pointer. With `panel`, `program` and `item`, it picks the element `item` of the item map of that program at the cursor. The program must draw a piece with an item map in that panel. The result is `fields` with the keys of the table above, and the command makes the same event, state writes and linked selection as a click. `clear` removes the selection. The command changes the session and not the spec, thus it has no undo step.
+`selection.set` makes the same pick without a pointer. With `panel`, `program` and `item`, it picks the element `item` of the item map of that program at the cursor. The program must draw a piece with an item map in that panel. The result is `fields` with the keys of the table above, and the command makes the same event, state writes and linked selection as a click. `clear` removes the selection. The command changes the session and not the blueprint, thus it has no undo step.
 
 | Code | Cause |
 |---|---|
 | `selection.bad_item` | The program draws no piece in the panel, `item` is not a whole number from 0 to 4,294,967,295, the program has no version at the cursor yet, or `item` lies beyond the valid count |
-| `program.not_found` | The open spec has no program of that id |
+| `program.not_found` | The open blueprint has no program of that id |
 | `program.bad_pick` | The piece has no item map, or the item map names no buffer |
 
 ## Program Text
@@ -504,7 +504,7 @@ The anchor and string limits for hover labels also apply to selected labels.
 
 ## Camera
 
-The host owns the camera. A piece selects `orbit` for the 3-D orbit camera of the panel, `pan_zoom` for its 2-D camera, or `none`. The camera `none` gives identity matrices, for a piece that draws in clip space. The programs of one panel must agree. The first program of the panel sets the camera. `program.create` and `program.patch` refuse a program that selects another one with `program.camera_conflict`, and `spec.validate` names each later program of a spec that holds such a panel. The viewer also refuses the later program with the same code. The saved views of the panel and the commands `camera.get`, `camera.set` and `camera.save` work as they do for entities. A panel that holds programs alone frames their box, -1 to 1 on each axis, and opens at its `view_camera`: the angles of an orbit with the fit of the box at those angles, and its target and distance when it gives them.
+The host owns the camera. A piece selects `orbit` for the 3-D orbit camera of the panel, `pan_zoom` for its 2-D camera, or `none`. The camera `none` gives identity matrices, for a piece that draws in clip space. The programs of one panel must agree. The first program of the panel sets the camera. `program.create` and `program.patch` refuse a program that selects another one with `program.camera_conflict`, and `blueprint.validate` names each later program of a blueprint that holds such a panel. The viewer also refuses the later program with the same code. The saved views of the panel and the commands `camera.get`, `camera.set` and `camera.save` work as they do for entities. A panel that holds programs alone frames their box, -1 to 1 on each axis, and opens at its `view_camera`: the angles of an orbit with the fit of the box at those angles, and its target and distance when it gives them.
 
 ## Draw Budget and Removal
 
@@ -543,7 +543,7 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `piece.hash_mismatch` | A pinned or given hash differs from the hash of the piece |
 | `piece.exists` | That name and version exist in the workspace |
 | `piece.read_only` | A command would change a library piece |
-| `piece.in_use` | A program of the open spec pins that version |
+| `piece.in_use` | A program of the open blueprint pins that version |
 | `piece.bad_binding` | An input that is unbound and not optional, or bound to another dtype, rank or layout |
 | `piece.cycle` | A piece depends on itself, or a program binds a resource of its own |
 | `program.form_mixed` | A program has keys of the one-pass form and a pin |
@@ -554,7 +554,7 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `program.target_cycle` | A pass reads its own target, or a target before a pass writes it |
 | `program.bad_pick` | The item map names no field, or the piece has no pass with `pick` |
 | `program.bad_text` | The anchors lack their fields, the strings break their limits, both `strings` and `strings_from` are given, or the buffer of `strings_from` has another layout or more than 4,096 elements |
-| `program.camera_conflict` | Two programs of a panel select two cameras. The editor, `spec.validate` and the viewer give it. |
+| `program.camera_conflict` | Two programs of a panel select two cameras. The editor, `blueprint.validate` and the viewer give it. |
 | `program.binding_not_allowed` | A file declares a binding, or a pass writes a tensor input |
 | `program.reserved_name` | A file declares a name of the host or a name with a double underscore |
 | `program.entry_stage` | An entry point of the wrong stage, none, or the name `main` |
@@ -573,13 +573,13 @@ On a WebGPU device in compatibility mode without vertex storage, the viewer repo
 
 The browser module runs the same draw half from the same WGSL and the same declaration. It receives each draw half as PROGRAM from the script, and the resources as RESOURCE. It checks the names, the files, the imports and the hash with the same code that the app compiles. A hash that differs from the pin refuses the program. It then gives each composed module to WebGPU. A compilation message or a refused pipeline refuses the program with `program.browser_refused`, and the line maps back to its file.
 
-The browser has no compiler of its own, because WebGPU keeps each draw inside its bindings. The browser's dashboard viewer gets the instances and the newest resources of a scene panel through `panel.data` and draws them with the same module. A program of a foreign spec stays in review there until the app reviews it. The browser module keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece of its program publishes, with at most the declared count and bytes, and it keeps at most 16 programs of a script. All its versions hold at most 512 MiB together. A version above this limit is not kept. Without timestamps, the frame time is unknown. The time from the submit until the work is seen done also holds the polling of the page, once a frame, thus it cannot judge a limit of a few milliseconds. Only 30 frames in a row over 250 ms of that time record a `program.draw_over_time` warning, and the rules of late frames stop a hung draw as in the app.
+The browser has no compiler of its own, because WebGPU keeps each draw inside its bindings. The browser's dashboard viewer gets the instances and the newest resources of a scene panel through `panel.data` and draws them with the same module. A program of a foreign blueprint stays in review there until the app reviews it. The browser module keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece of its program publishes, with at most the declared count and bytes, and it keeps at most 16 programs of a script. All its versions hold at most 512 MiB together. A version above this limit is not kept. Without timestamps, the frame time is unknown. The time from the submit until the work is seen done also holds the polling of the page, once a frame, thus it cannot judge a limit of a few milliseconds. Only 30 frames in a row over 250 ms of that time record a `program.draw_over_time` warning, and the rules of late frames stop a hung draw as in the app.
 
 ## Builder Pane
 
 The palette of the builder pane has a group Pieces. It lists one row for each entry of `piece.list`, named `<name>@<version>`, with the source of the piece and its description. The pane refreshes the list when a piece command changes the workspace.
 
-A person drags a piece row onto the middle of a scene panel, or focuses a scene panel and uses Add. The pane then sends `program.create` with the pin of the piece and that panel. The pane binds no input. A piece with inputs is refused with `piece.bad_binding`, and the message says that the program must be written in the spec text or by the agent. A drop that would make a new panel is refused with `program.bad_target`, because a piece makes no panel. A piece that only publishes needs no panel.
+A person drags a piece row onto the middle of a scene panel, or focuses a scene panel and uses Add. The pane then sends `program.create` with the pin of the piece and that panel. The pane binds no input. A piece with inputs is refused with `piece.bad_binding`, and the message says that the program must be written in the blueprint text or by the agent. A drop that would make a new panel is refused with `program.bad_target`, because a piece makes no panel. A piece that only publishes needs no panel.
 
 ## MNIST Probe Dashboard
 

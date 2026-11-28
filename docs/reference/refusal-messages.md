@@ -44,20 +44,20 @@ A copy can also be **Shadowed**. Of the copies of one instrument id that pass ne
 |------------------|---------------|------------|
 | _(manifest parser text, passed through verbatim)_ | `scan()` could not parse `caliper.toml`. The TOML is malformed, or a required field is missing or invalid. | Fix the manifest as the message says. See [Manifest](../instruments/manifest.md). |
 | `manifest missing [instrument] table` | The manifest has no `[instrument]` table. | Add the `[instrument]` table. |
-| `instrument.kind is not a string` | `instrument.kind` is present and not a string. | Set `instrument.kind` to `"library"` or `"spec"`. |
-| `instrument.kind is not "library" or "spec": {word}` | `instrument.kind` names an unknown kind. | Use `"library"` or `"spec"`. |
+| `instrument.kind is not a string` | `instrument.kind` is present and not a string. | Set `instrument.kind` to `"library"` or `"blueprint"`. |
+| `instrument.kind is not "library" or "blueprint": {word}` | `instrument.kind` names an unknown kind. | Use `"library"` or `"blueprint"`. |
 | `manifest missing instrument.id` | `instrument.id` is absent or empty. | Set `instrument.id`. |
 | `instrument.id is not a valid instrument id (lowercase reverse-DNS, [a-z0-9.-]): {id}` | The `id` breaks the [id rules](../instruments/manifest.md#instrument-ids): a character outside `[a-z0-9.-]`, an empty segment, or more than 128 characters. | Rename the instrument to a lowercase reverse-DNS id, and use the same id in the descriptor. |
 | `manifest missing instrument.name` | `instrument.name` is absent or empty. | Set `instrument.name`. |
 | `manifest missing instrument.version` | `instrument.version` is absent or empty. | Set `instrument.version`. |
 | `instrument.version is not strict semver x.y.z: {version}` | `instrument.version` is not three numeric parts. | Use strict semver `x.y.z`. |
-| `manifest missing instrument.spec, the spec file of a kind = "spec" instrument` | `instrument.spec` is absent for `kind = "spec"`. | Set `instrument.spec` to the spec file name. |
-| `instrument.spec is not a plain file name in the instrument's folder: {file}` | `instrument.spec` contains a path separator or invalid characters. | Use a plain file name in the instrument's folder. |
-| `compat.abi_epoch does not apply to a kind = "spec" instrument, which has no library` | `compat.abi_epoch` is present for `kind = "spec"`. | Remove `compat.abi_epoch`. |
-| `compat.torch does not apply to a kind = "spec" instrument, which has no library` | `compat.torch` is present for `kind = "spec"`. | Remove `compat.torch`. |
-| `[build] does not apply to a kind = "spec" instrument, which has no library` | `[build]` is present for `kind = "spec"`. | Remove `[build]`. |
-| `[services] does not apply to a kind = "spec" instrument, which calls no service` | `[services]` is present for `kind = "spec"`. | Remove `[services]`. |
-| `[data] does not apply to a kind = "spec" instrument, which keeps no data of its own` | `[data]` is present for `kind = "spec"`. | Remove `[data]`. |
+| `manifest missing instrument.blueprint, the blueprint file of a kind = "blueprint" instrument` | `instrument.blueprint` is absent for `kind = "blueprint"`. | Set `instrument.blueprint` to the blueprint file name. |
+| `instrument.blueprint is not a plain file name in the instrument's folder: {file}` | `instrument.blueprint` contains a path separator or invalid characters. | Use a plain file name in the instrument's folder. |
+| `compat.abi_epoch does not apply to a kind = "blueprint" instrument, which has no library` | `compat.abi_epoch` is present for `kind = "blueprint"`. | Remove `compat.abi_epoch`. |
+| `compat.torch does not apply to a kind = "blueprint" instrument, which has no library` | `compat.torch` is present for `kind = "blueprint"`. | Remove `compat.torch`. |
+| `[build] does not apply to a kind = "blueprint" instrument, which has no library` | `[build]` is present for `kind = "blueprint"`. | Remove `[build]`. |
+| `[services] does not apply to a kind = "blueprint" instrument, which calls no service` | `[services]` is present for `kind = "blueprint"`. | Remove `[services]`. |
+| `[data] does not apply to a kind = "blueprint" instrument, which keeps no data of its own` | `[data]` is present for `kind = "blueprint"`. | Remove `[data]`. |
 | `instrument id is not path-safe: {id}` | The loader's own id check, made before it builds the data folder path. The parser refuses the same ids first. | Rename to a valid lowercase reverse-DNS id. |
 | `instrument binary not found next to {manifest_filename}` | `scan()` found the manifest but no sibling library. The loader looks for `<stem>` and `lib<stem>` with the platform extension (`.dylib`, `.so` or `.dll`) beside `<stem>.caliper.toml`. | Put the compiled library next to its manifest, named after the manifest's stem. |
 | `load failed: {dlerror}` | `dlopen` or `LoadLibrary` failed at `launch()`: a corrupt image, a wrong architecture, or an unresolved dependency. `{dlerror}` is the OS loader's text. | Rebuild the instrument for this platform and architecture, and resolve its dependencies. |
@@ -89,38 +89,38 @@ A copy can also be **Shadowed**. Of the copies of one instrument id that pass ne
 !!! note
     An instrument that is not `Ready` or `Active` keeps its row in the Instruments pane, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. A quarantined instrument also shows `⌘R Restart` or `restart Caliper to reload`. The Activity pane logs `launch failed` with the reason, `quarantined` (after a `job failed` row if a job caused it), `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
 
-## Spec-Based Instruments
+## Blueprint-Based Instruments
 
-An [instrument written as a spec](../instruments/manifest.md#spec-based-instruments) has no library. Thus it has no `dlopen`, no descriptor and no lifecycle hook, and it is never `QUARANTINED`. The loader lists it as `READY`, `REFUSED`, `FAILED` or `SHADOWED`, and it picks among copies of one id by the same rule as for library instruments.
+An [instrument written as a blueprint](../instruments/manifest.md#blueprint-based-instruments) has no library. Thus it has no `dlopen`, no descriptor and no lifecycle hook, and it is never `QUARANTINED`. The loader lists it as `READY`, `REFUSED`, `FAILED` or `SHADOWED`, and it picks among copies of one id by the same rule as for library instruments.
 
-The loader makes only cheap checks when it lists a spec-based instrument, in this order: the manifest parses, the id is path-safe, the spec file passes the file checks, the `caliper_spec` line is read, then `min_host`, the spec runtime and the spec format version pass. The first failure wins. The manifest messages are the parser's, and they include the keys a `kind = "spec"` manifest refuses. The full validation runs at launch and in `caliper check`, and its first error becomes the instrument's reason.
+The loader makes only cheap checks when it lists a blueprint-based instrument, in this order: the manifest parses, the id is path-safe, the blueprint file passes the file checks, the `caliper_blueprint` line is read, then `min_host`, the blueprint runtime and the blueprint format version pass. The first failure wins. The manifest messages are the parser's, and they include the keys a `kind = "blueprint"` manifest refuses. The full validation runs at launch and in `caliper check`, and its first error becomes the instrument's reason.
 
-### Spec Refusals
+### Blueprint Refusals
 
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
 | `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `[compat].min_host` and the host is older. | Update the host. |
-| `Requires the spec runtime, which this build of Caliper does not have.` | The host was built without the builder (`CALIPER_WITH_BUILDER=OFF`, the default on Windows). | Use a build of Caliper with the builder. |
-| `Written in spec format {spec_version}; this host reads spec format {host_version} — update Caliper to open it.` | The spec's `caliper_spec` is later than the version the host reads (`2`). For an earlier unread version (`{spec_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the spec to `caliper_spec = 2`. |
-| `A workspace holds spec-based instruments only; a library instrument is installed in the user instruments folder.` | A library instrument's manifest is in the open workspace's `instruments/` folder or one folder below it. The loader never opens its library. | Install it with `caliper install`, and keep the workspace for spec-based instruments. |
+| `Requires the blueprint runtime, which this build of Caliper does not have.` | The host was built without the builder (`CALIPER_WITH_BUILDER=OFF`, the default on Windows). | Use a build of Caliper with the builder. |
+| `Written in blueprint format {blueprint_version}; this host reads blueprint format {host_version} — update Caliper to open it.` | The blueprint's `caliper_blueprint` is later than the version the host reads (`3`). For an earlier unread version (`{blueprint_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the blueprint to `caliper_blueprint = 3`. |
+| `A workspace holds blueprint-based instruments only; a library instrument is installed in the user instruments folder.` | A library instrument's manifest is in the open workspace's `instruments/` folder or one folder below it. The loader never opens its library. | Install it with `caliper install`, and keep the workspace for blueprint-based instruments. |
 
-### Spec Failures
+### Blueprint Failures
 
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
-| `spec file {spec} not found next to {manifest_filename}` | The file that `instrument.spec` names is not in the manifest's folder. | Put the spec beside its manifest, or correct `instrument.spec`. |
-| `spec file {spec} is a symbolic link; an instrument's spec is a regular file in its folder` | The spec is a symbolic link. The loader never follows a link, so a spec cannot lead out of its folder. | Replace the link with the file. |
-| `spec file {spec} is not a regular file` | The spec's name is a folder or another kind of file. | Put the spec file there. |
-| `spec file {spec} is larger than 512 KiB` | The spec exceeds the spec format's limit. | Make the spec smaller. |
-| `spec file {spec} has no line caliper_spec = <version> before its first table` | No top-level `caliper_spec` key comes before the first table header. | Start the spec with `caliper_spec = 2`, as the builder writes it. |
-| `spec file {spec} has a caliper_spec that is not a decimal integer` | The value of the version line is not a decimal integer. | Write a decimal integer. |
+| `blueprint file {blueprint} not found next to {manifest_filename}` | The file that `instrument.blueprint` names is not in the manifest's folder. | Put the blueprint beside its manifest, or correct `instrument.blueprint`. |
+| `blueprint file {blueprint} is a symbolic link; an instrument's blueprint is a regular file in its folder` | The blueprint is a symbolic link. The loader never follows a link, so a blueprint cannot lead out of its folder. | Replace the link with the file. |
+| `blueprint file {blueprint} is not a regular file` | The blueprint's name is a folder or another kind of file. | Put the blueprint file there. |
+| `blueprint file {blueprint} is larger than 512 KiB` | The blueprint exceeds the blueprint format's limit. | Make the blueprint smaller. |
+| `blueprint file {blueprint} has no line caliper_blueprint = <version> before its first table` | No top-level `caliper_blueprint` key comes before the first table header. | Start the blueprint with `caliper_blueprint = 3`, as the builder writes it. |
+| `blueprint file {blueprint} has a caliper_blueprint that is not a decimal integer` | The value of the version line is not a decimal integer. | Write a decimal integer. |
 | `manifest is larger than 64 KiB` | A manifest one folder down, or in the workspace's folder, exceeds 64 KiB. | Shorten the manifest. |
 | `manifest has a dotted key of more than 32 parts` | Such a manifest has a dotted key of more than 32 parts. The loader refuses it before it parses the file. | Shorten the key. |
-| `{spec}:{line}:{column}: {code}: {message}` | The spec fails the full validation. The text is the spec library's first error, with its place, its stable code (such as `spec.unknown_source`) and its sentence. Without a known place it reads `{spec}: {code}: {message} (at {path})`. | Fix the spec as the message says. `caliper check <folder>` prints every error and warning. |
+| `{blueprint}:{line}:{column}: {code}: {message}` | The blueprint fails the full validation. The text is the blueprint library's first error, with its place, its stable code (such as `blueprint.unknown_source`) and its sentence. Without a known place it reads `{blueprint}: {code}: {message} (at {path})`. | Fix the blueprint as the message says. `caliper check <folder>` prints every error and warning. |
 
-`{spec}` is the spec's file name. `{spec_version}` and `{host_version}` are spec format versions, and the host reads version `2`. `{line}` and `{column}` count from 1.
+`{blueprint}` is the blueprint's file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `3`. `{line}` and `{column}` count from 1.
 
-An instrument written as a spec that passes every check opens on the app's spec page at launch ([Spec Page](../builder/workspace.md#spec-page)), and it is `ACTIVE` while the page shows it. If a program calls `InstrumentLoader::launch()` on a spec-based instrument instead of the app, it gets `An instrument written as a spec opens as a page, which this version of Caliper does not draw yet.` and the instrument stays `READY`.
+An instrument written as a blueprint that passes every check opens on the app's blueprint page at launch ([Blueprint Page](../builder/workspace.md#blueprint-page)), and it is `ACTIVE` while the page shows it. If a program calls `InstrumentLoader::launch()` on a blueprint-based instrument instead of the app, it gets `An instrument written as a blueprint opens as a page, which this version of Caliper does not draw yet.` and the instrument stays `READY`.
 
 ## Renderer Refusals
 

@@ -10,7 +10,7 @@ The third way is an agent outside the app. It drives the running app through the
 
 ## Command Layer
 
-The command layer is the one path for every change. A command that edits the open spec waits on an approval card until you approve it. This holds for the side chat, the widget agent and outside agents. Only your own session token runs commands without review, and Caliper writes that token to no file. [HTTP API](http-api.md) describes the tokens and the command origins.
+The command layer is the one path for every change. A command that edits the open blueprint waits on an approval card until you approve it. This holds for the side chat, the widget agent and outside agents. Only your own session token runs commands without review, and Caliper writes that token to no file. [HTTP API](http-api.md) describes the tokens and the command origins.
 
 ```mermaid
 flowchart TB
@@ -20,7 +20,7 @@ flowchart TB
     outside[Outside agent] -->|stdio| mcp
     api -->|token and origin| layer
     layer -->|approval card| you[You]
-    layer -->|journal| spec[Spec and workspace]
+    layer -->|journal| blueprint[Blueprint and workspace]
 ```
 
 ## Agent Setup

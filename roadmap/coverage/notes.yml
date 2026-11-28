@@ -52,11 +52,11 @@ entries:
   - AGT-10
   - AGT-02
 - file: _notes/HANDOFF-sprint3.md
-  item: The rest of the browser spec page was deferred beyond pull request 1.
+  item: The rest of the browser blueprint page was deferred beyond pull request 1.
   ids:
   - EMB-06
 - file: _notes/HANDOFF-sprint3.md
-  item: The reshape step in the spec, needed for the attention entropy case, was held for the user's yes
+  item: The reshape step in the blueprint, needed for the attention entropy case, was held for the user's yes
     and then moved to sprint 5, to be built only if real use needs it.
   ids:
   - SPC-13
@@ -86,7 +86,7 @@ entries:
   - AGT-04
 - file: _notes/HANDOFF-sprint3.md
   item: 'Live-session handling in the app: serve() streams listed under F4, the live session stays attached
-    across pages with an explicit Detach, a drop on the live page starts a new spec, and Save changes
+    across pages with an explicit Detach, a drop on the live page starts a new blueprint, and Save changes
     before the person''s own action replaces unsaved work.'
   ids:
   - SPC-07
@@ -351,7 +351,7 @@ entries:
   - REN-55
   - REN-56
 - file: _notes/HANDOFF-sprint4.md
-  item: 'Trim: recordings through the hub with spec version 1 and instrument scenes in recordings moved to
+  item: 'Trim: recordings through the hub with blueprint version 1 and instrument scenes in recordings moved to
     sprint 5.'
   ids:
   - STR-15
@@ -785,7 +785,7 @@ entries:
   - REN-32
   - REN-43
 - file: sprint3-integration/PR.md
-  item: 'Libraries under src/builder: the spec format, validator and schema, loaders, the catalog, the
+  item: 'Libraries under src/builder: the blueprint format, validator and schema, loaders, the catalog, the
     command layer and the session.'
   ids:
   - SPC-01
@@ -809,8 +809,8 @@ entries:
   ids:
   - AGT-05
 - file: sprint3-integration/PR.md
-  item: 'In the app: command endpoints of Caliper API, spec runtime and spec-based instrument kind, catalog providers,
-    builder pane, drag and drop, approval cards and stacked previews; in the browser GET /v0/spec, panel.data
+  item: 'In the app: command endpoints of Caliper API, blueprint runtime and blueprint-based instrument kind, catalog providers,
+    builder pane, drag and drop, approval cards and stacked previews; in the browser GET /v0/blueprint, panel.data
     and a viewer token.'
   ids:
   - SPC-07
@@ -903,7 +903,7 @@ entries:
   - AGT-03
   - AGT-06
 - file: sprint3-integration/PR3.md
-  item: A null on an optional argument counts as the argument left out; spec.get with no spec open answers
+  item: A null on an optional argument counts as the argument left out; blueprint.get with no blueprint open answers
     open false.
   ids:
   - AGT-08

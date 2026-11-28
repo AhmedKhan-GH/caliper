@@ -24,23 +24,23 @@ While the script calls `caliper.step()`, a live source updates only on the pass 
 | Rule | Value |
 |---|---|
 | Depth | `history` is from 0 to 65,536 steps. A source whose root is a live tensor and that has no `from` keeps 64 steps by default. Other sources keep none by default. |
-| Budget | All kept steps of the open spec share 512 MiB. One source keeps at most 128 MiB of it. The versions of published resources keep at most 256 MiB of it, for at most 128 resources; [Resources and Step History](../agents/pieces.md#resources-and-step-history) gives their limits. |
-| Reset | A new attachment, a changed chain and the opening of a spec clear the kept steps of the source. |
+| Budget | All kept steps of the open blueprint share 512 MiB. One source keeps at most 128 MiB of it. The versions of published resources keep at most 256 MiB of it, for at most 128 resources; [Resources and Step History](../agents/pieces.md#resources-and-step-history) gives their limits. |
+| Reset | A new attachment, a changed chain and the opening of a blueprint clear the kept steps of the source. |
 
-When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `spec.history_not_allowed`, and a value outside the range is `spec.out_of_range`.
+When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside the range is `blueprint.out_of_range`.
 
 A live series keeps its own ring of values but no steps. A source over a live series that states `history` keeps the newest value of the series at each step. A window over that source then gives the values with their steps. A series without `history` keeps nothing, and the series panel draws its ring as before.
 
 ## Window Step
 
-The step `window` stacks the kept steps of another source. It is the first step of a source and reads the kept steps of the source that `from` names. That source must keep all of its steps, or the validator gives `spec.no_history`.
+The step `window` stacks the kept steps of another source. It is the first step of a source and reads the kept steps of the source that `from` names. That source must keep all of its steps, or the validator gives `blueprint.no_history`.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `start`, `stop` | Integer step numbers or references | The first and the last step, both included |
 | `steps` | Integer from 1 to 65,536, or a reference | The last N kept steps up to the cursor |
 
-`steps` excludes `start` and `stop`, and a window with both is `spec.bad_transform`. Without a key, the window holds every kept step. A window never holds a step after the cursor. A window over a tensor source gives a tensor with shape (W, ...) in step order. A window binds as the columns `step` and `value`, such as `x = "loss_window.step"`.
+`steps` excludes `start` and `stop`, and a window with both is `blueprint.bad_transform`. Without a key, the window holds every kept step. A window never holds a step after the cursor. A window over a tensor source gives a tensor with shape (W, ...) in step order. A window binds as the columns `step` and `value`, such as `x = "loss_window.step"`.
 
 ## Cursor
 
@@ -55,7 +55,7 @@ The cursor is the built-in state `cursor`. A reference reads its fields. Only th
 | `playing` | Boolean | Whether the cursor moves toward the newest step |
 | `speed` | Number | The steps for each second of play, from 0.1 to 1,000 |
 
-The cursor is live when a spec opens, and it moves to each new step. While it plays, it moves through the kept steps at its speed, and at the newest step it becomes live. A held cursor stays at its step. A step back or forward moves it to the previous or the next step that any source keeps. A move to a step that no source keeps goes to the nearest kept step, and the answer gives the step that the cursor took.
+The cursor is live when a blueprint opens, and it moves to each new step. While it plays, it moves through the kept steps at its speed, and at the newest step it becomes live. A held cursor stays at its step. A step back or forward moves it to the previous or the next step that any source keeps. A move to a step that no source keeps goes to the nearest kept step, and the answer gives the step that the cursor took.
 
 ## Latest at the Cursor
 

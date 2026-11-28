@@ -9,8 +9,8 @@ not_features:
 - Decisions
 - Open Points
 entries:
-- heading: Spec Additions
-  item: Spec version 1 gains the top-level keys program, stage and provenance.
+- heading: Blueprint Additions
+  item: Blueprint version 1 gains the top-level keys program, stage and provenance.
   ids:
   - SPC-14
 - heading: Program Declaration
@@ -30,7 +30,7 @@ entries:
   ids:
   - SPC-14
 - heading: Provenance
-  item: The key provenance marks a spec from someone else, whose programs wait for a review of their hash.
+  item: The key provenance marks a blueprint from someone else, whose programs wait for a review of their hash.
   ids:
   - SPC-23
 - heading: Commands
@@ -88,7 +88,7 @@ entries:
   ids:
   - SPC-14
 - heading: Attachment
-  item: The app keeps the programs of the attached script equal to the programs of the open spec.
+  item: The app keeps the programs of the attached script equal to the programs of the open blueprint.
   ids:
   - SPC-14
 - heading: Output Route

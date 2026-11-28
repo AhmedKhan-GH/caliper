@@ -1,6 +1,6 @@
 # Controls
 
-A control is a widget in the spec that acts on one target. [Spec Format](spec-format.md#controls) lists the keys of the `control` table and the forms of `bind`. This page lists the nine kinds, the segmented group and the keyboard shortcuts.
+A control is a widget in the blueprint that acts on one target. [Blueprint Format](blueprint-format.md#controls) lists the keys of the `control` table and the forms of `bind`. This page lists the nine kinds, the segmented group and the keyboard shortcuts.
 
 ## Control Kinds
 
@@ -16,7 +16,7 @@ A control is a widget in the spec that acts on one target. [Spec Format](spec-fo
 | `readout` | None | `format`, `fields` | None |
 | `transport` | `cursor` | `speed`, `keys` | The cursor |
 
-A choice is a value, or a table `{ value, label, key }`. The option `choices_from` of a picker is not built, and the validator refuses it with `spec.not_built`. A text control applies its value when the person presses Return or leaves the field. A control bound to a state shows the value of the state, thus `state.set` moves it too. Each `[[control]]` table accepts `closable = false` to prevent close commands (`control.not_closable`). When `[instrument]` sets `layout_locked = true`, every control stays non-closable until the layout unlocks (`layout.locked`).
+A choice is a value, or a table `{ value, label, key }`. The option `choices_from` of a picker is not built, and the validator refuses it with `blueprint.not_built`. A text control applies its value when the person presses Return or leaves the field. A control bound to a state shows the value of the state, thus `state.set` moves it too. Each `[[control]]` table accepts `closable = false` to prevent close commands (`control.not_closable`). When `[instrument]` sets `layout_locked = true`, every control stays non-closable until the layout unlocks (`layout.locked`).
 
 The `min` and `max` of a slider or a range may be [references](state-and-references.md#reference-places). The control `window` in the example below reads the first and the newest step of the cursor:
 
@@ -51,7 +51,7 @@ A choice of a segmented group may have a key. The key selects the choice, or tur
 key = [ "shift+" ] ( "a" .. "z" | "0" .. "9" )
 ```
 
-A shortcut acts only while the window has focus and no text field holds the keyboard. The grammar refuses chords with Command, Control or Option. The keys of the app win. The validator refuses a reserved key with `spec.reserved_shortcut`: Space, the arrow keys, Home, End, Escape, Tab, Return, Delete, and each single key that a view of the app uses, such as `F` and `U`. Two choices with one key are `spec.duplicate_shortcut`. A `control` event gets the key `key` when a shortcut made the change.
+A shortcut acts only while the window has focus and no text field holds the keyboard. The grammar refuses chords with Command, Control or Option. The keys of the app win. The validator refuses a reserved key with `blueprint.reserved_shortcut`: Space, the arrow keys, Home, End, Escape, Tab, Return, Delete, and each single key that a view of the app uses, such as `F` and `U`. Two choices with one key are `blueprint.duplicate_shortcut`. A `control` event gets the key `key` when a shortcut made the change.
 
 ## Control Values
 
@@ -59,4 +59,4 @@ The command `control.set` sets the value of a control that is bound to `value` o
 
 ## Readouts and Transport
 
-A `readout` control shows a [bound text](bound-text.md) in a control row. A `transport` control moves the [time cursor](time-cursor.md#transport-control). A spec holds at most one transport, and a second one is `spec.too_many`.
+A `readout` control shows a [bound text](bound-text.md) in a control row. A `transport` control moves the [time cursor](time-cursor.md#transport-control). A blueprint holds at most one transport, and a second one is `blueprint.too_many`.

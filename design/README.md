@@ -24,14 +24,14 @@ Both fail with a configuration error when run from inside `design/` or with an a
 | [Roadmap](roadmap.md) | The phases of work, smaller work, open questions and the ideas still undecided |
 | [Instruments outside the core](instruments-outside-the-core.md) | Build, store and install instruments outside this repository, so the host ships with none and names none |
 | [Platform candidates](platform-candidates.md) | Pieces that instruments built for themselves and that belong in the host or the SDK |
-| [Instrument builder](instrument-builder.md) | Panels that an agent builds from a declarative spec, through a command layer shared with outside agents |
+| [Instrument builder](instrument-builder.md) | Panels that an agent builds from a declarative blueprint, through a command layer shared with outside agents |
 | [Builder overview](builder-overview.md) | The map of the builder: its parts, what is built, the integration order and the acceptance criteria |
-| [Spec format](spec-format.md) | The versioned TOML format of a spec-based instrument, with its canonical JSON form and JSON Schema |
+| [Blueprint format](blueprint-format.md) | The versioned TOML format of a blueprint-based instrument, with its canonical JSON form and JSON Schema |
 | [Loaders](loaders.md) | Declarative recipes that turn dropped files into sources, the readers, the pickle policy and the Python loader |
 | [Catalog](catalog.md) | The list of every source with its schema, shape and rate, and its three commands |
 | [Command layer](command-layer.md) | The typed commands that everything acts through, with undo, the journal and approvals |
 | [Builder session](builder-session.md) | The headless object that binds the builder libraries for one workspace, and the stand-in host for tests |
-| [Builder pane](builder-pane.md) | The WYSIWYG builder: palettes of sources and primitives, the canvas, the property inspector and the spec text, with every edit a command |
+| [Builder pane](builder-pane.md) | The WYSIWYG builder: palettes of sources and primitives, the canvas, the property inspector and the blueprint text, with every edit a command |
 | [MCP server](mcp-server.md) | `caliper-mcp`, the stdio MCP server whose tools mirror the commands |
 | [ACP integration](acp-integration.md) | The side chat, which runs the user's own agent over the Agent Client Protocol |
 | [Widget agent](widget-agent.md) | The inline agent that changes one panel, selection, file or property from a ⌘K prompt, with a preview in place |
@@ -43,9 +43,9 @@ Both fail with a configuration error when run from inside `design/` or with an a
 | [Renderer Core](renderer-core.md) | The rest of the renderer core's migration: the texture path on the graphics layer, a scene service for instruments, one version of each graphics service, the final renderer seam and the Vulkan backend |
 | [Scenes](scenes.md) | What remains of scenes: the scene model's additions, the text log and the bar chart, stamps, scenes through shared memory with their data views, and the scene service for instruments |
 | [Wire Protocol 3.2 Draft](wire-protocol-3-2.md) | What producers, the hub and servers still do with timelines, text logs, bar charts and recordings, and the numbers of 3.2 to confirm |
-| [Instruments](instruments.md) | The interfaces of the first instrument slice: spec version 1 with scene panels and controls, the run commands, the event ring of `events.wait` and `caliper.watch(model, optimizer)` |
+| [Instruments](instruments.md) | The interfaces of the first instrument slice: blueprint version 1 with scene panels and controls, the run commands, the event ring of `events.wait` and `caliper.watch(model, optimizer)` |
 | [Hosted Runs](hosted-runs.md) | The model runner: the commands that start, fork, stop and list managed runs, the review card, the child processes and the run sources |
 | [Web Geometry](web-geometry.md) | What remains of scenes in the browser: pipelines, encoded frames, budgets and lost devices, parity rows, and the fallback without WebGPU |
 | [Producer Runtime](producer-runtime.md) | The graphics layer without a window in the training process: the framework adapter, the sync points, the read-only rule, the budget per step and the measurements of its design spike |
-| [GPU Programs](gpu-programs.md) | The interfaces of GPU programs: the program declarations of spec version 1 and the program commands, the sandbox, the cadence, the wire path to the script, the program status and events, and the first intervention |
-| [Instrument Interface](instrument-interface.md) | The interface layer of an instrument: entities from spec sources, the `surface` and `path` operators, binding references, shared state, the remaining controls, the time transport over kept steps, bound text, annotations, layout shares and the viewport of a scene panel |
+| [GPU Programs](gpu-programs.md) | The interfaces of GPU programs: the program declarations of blueprint version 1 and the program commands, the sandbox, the cadence, the wire path to the script, the program status and events, and the first intervention |
+| [Instrument Interface](instrument-interface.md) | The interface layer of an instrument: entities from blueprint sources, the `surface` and `path` operators, binding references, shared state, the remaining controls, the time transport over kept steps, bound text, annotations, layout shares and the viewport of a scene panel |

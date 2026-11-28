@@ -34,7 +34,7 @@ a preview that the person accepts or rejects. Accepted, the change is one undo s
 
 | Entry point | Example request | What happens |
 |---|---|---|
-| A panel | "Use a linear y axis" | A preview of the panel with the new axis, and the diff of the spec |
+| A panel | "Use a linear y axis" | A preview of the panel with the new axis, and the diff of the blueprint |
 | A selection | "Make a table of these points" | A new table panel of the selected rows, drawn where the layout would put it |
 | A dropped file | "What's in this?" | A short answer from the file's schema and a sample, with no change |
 | A property | "Use the diverging colormap" | The property changes in the preview |
@@ -97,14 +97,14 @@ a bronze PREVIEW tag and rule, and a compact diff under the row lists the change
   content; the surface itself writes no sentences, only nouns and tags.
 - **Other states** use the same card: DECLINED with the model and Rephrase, Retry and Model (the three ways forward of
   [Refusals](#refusals)); a handoff's reason as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW DASHBOARD, ANOTHER
-  TARGET, OUTSIDE SCOPE) with the agent's reason and Ask in chat, Rephrase and esc Close; CONFLICT when the open spec
+  TARGET, OUTSIDE SCOPE) with the agent's reason and Ask in chat, Rephrase and esc Close; CONFLICT when the open blueprint
   changed so that an edit no longer applies, with Refine on a new preview; STOPPED or FAILED with the error code,
   Retry and Close; LIMIT when the turn budget ended the turn; NO CHANGE when the agent answered without an edit.
 - **A small panel.** The surface lays itself out as plain rectangles in the panel. As the panel shrinks, the reply
   line goes first, then the diff lines past the first, then the model label of the row, then the keys of the buttons;
   below the minimum height (the rows and 48 px of content at text scale 1) the surface takes the whole panel.
 - **A change that adds, removes or moves panels**, such as a table of a selection beside the panel, is drawn as the
-  preview of the whole spec in place of the spec, with its layout: the panels it adds stand where the layout puts them,
+  preview of the whole blueprint in place of the blueprint, with its layout: the panels it adds stand where the layout puts them,
   in a dashed bronze frame with PREVIEW in their strip, and the others keep their data. The compact diff names them as
   "panel selected_rows added" and "layout changed". A change inside the target panel is still drawn in that panel.
 - **An answer without a change**, such as what a dropped file holds, is the card's content: it wraps over up to six
@@ -118,11 +118,11 @@ scripted agent for tests and screenshots, and `widget_agent_acp.h` the agent ove
 the session with `session/close` (`AcpClient::close_session()`). The surface owns the preview's life: `preview.begin`
 from the `ui` origin when the first prompt is submitted, `preview.discard` on Reject, Escape, cancel, a handoff or a
 failure, and `preview.commit` from the `ui` origin on Accept; what needs the session waits while a long command holds
-it. The spec runtime keeps a band of the panel free for it (`SpecRuntime::set_reserve()`) and marks a preview's strip.
+it. The blueprint runtime keeps a band of the panel free for it (`BlueprintRuntime::set_reserve()`) and marks a preview's strip.
 `caliper-widget-shot` drives the surface through a scripted scenario offscreen and writes a PNG at each state. The
 page's side is one object and two calls: own an `InlineWidget` (the session adapter, the agent and the surface), call
-`attach()` on the spec runtime once, then `frame()` each frame before the runtime draws, which reads ⌘K (Ctrl+K on
-Windows) on the focused panel and Escape, and `overlay()` from the runtime's overlay when the page has one of its own. On the app's spec page the page owns the `InlineWidget` and routes ⌘K and
+`attach()` on the blueprint runtime once, then `frame()` each frame before the runtime draws, which reads ⌘K (Ctrl+K on
+Windows) on the focused panel and Escape, and `overlay()` from the runtime's overlay when the page has one of its own. On the app's blueprint page the page owns the `InlineWidget` and routes ⌘K and
 Escape: a click focuses a panel (its frame turns bronze), ⌘K or the page bar's ⌘K Command opens the focused panel's
 prompt, and with no panel focused the page's command input in the page bar, which finds a panel by its title.
 Escape leaves the prompt first, then the command input, then the focus, then goes Home. The app's agent
@@ -130,18 +130,18 @@ Escape leaves the prompt first, then the command input, then the focus, then goe
 `CALIPER_AGENT_PYTHON` until it is packaged, when Caliper API runs; a hidden app never touches the key store and runs
 the sidecar only on a test's script. The model is chosen from the prompt row's label through
 `session/set_config_option`, and the agent's thoughts show as the progress line. A hidden-only input script,
-`CALIPER_TEST_SPEC_UI`, drives the page for tests and screenshots.
+`CALIPER_TEST_BLUEPRINT_UI`, drives the page for tests and screenshots.
 
-The other three entry points are built too. **A selection**: the spec runtime holds one selection
-(`SpecSelection`), a range of x on a series panel or a rectangle of a 2-D points panel, made by a shift-drag across
+The other three entry points are built too. **A selection**: the blueprint runtime holds one selection
+(`BlueprintSelection`), a range of x on a series panel or a rectangle of a 2-D points panel, made by a shift-drag across
 the plot and drawn in bronze; ⌘K on a panel with a selection opens the prompt for the selection target, whose context
 bundle carries the selected rows (the drawn steps or points inside it, at most 1,000) and the range, and Escape clears
 the selection before the focus. **A dropped file**: after a drop, the row of each source the import made shows ⌘K in
 the builder pane's Sources palette, and the prompt opens under that row for the target of the file's loader and its
-catalog ids; with no spec open, the preview's `spec.new` from the `ui` origin is undone again by a discard while
+catalog ids; with no blueprint open, the preview's `blueprint.new` from the `ui` origin is undone again by a discard while
 its step is still the top of the undo stack, and Accept leaves it as a step of its own before the change. **A
 property**: ⌘K beside the focused panel's title and each of its options in Properties opens the prompt under that
-row for that one property (`options.colormap`), and the edit is previewed in the panel. With a spec source selected in
+row for that one property (`options.colormap`), and the edit is previewed in the panel. With a blueprint source selected in
 the builder pane, ⌘K beside what it reads (`catalog`, `from` or `sql`) and beside its transforms (`transform`, the
 list as one property) opens the prompt under that row for that property of the source; the context bundle carries the
 source, its chain and its catalog entry, the property's value and its part of `source.patch`'s schema, and the scope
@@ -158,7 +158,7 @@ two rounds.
 
 | Part | What it holds | How it is built | Bound |
 |---|---|---|---|
-| Spec fragment | The target panel's canonical TOML, the sources it binds with their `from` chains, the panel's place in the layout, and the ids and titles of the other panels | From the open spec (`Session::open_spec()`), following each binding's chain of `from` as `Session::resolve()` does, at most 64 hops | 16 KiB; at most 64 other panels listed |
+| Blueprint fragment | The target panel's canonical TOML, the sources it binds with their `from` chains, the panel's place in the layout, and the ids and titles of the other panels | From the open blueprint (`Session::open_blueprint()`), following each binding's chain of `from` as `Session::resolve()` does, at most 64 hops | 16 KiB; at most 64 other panels listed |
 | Schema and sample | For each catalog id at the root of those sources, its catalog entry (columns and types, or dtype and shape, and the rate) and a sample | `catalog.describe`, and `catalog.sample` with `limit` 20 for a table, and `start` and `count` chosen to take at most 1,024 values of a tensor | 8 KiB for each source, at most 4 sources |
 | Render | The panel as it is drawn now, as a PNG | `panel.render` at 640 by 400 | 1 MiB; left out when the model has no vision |
 | Selection | The panel, whether the selection is points or a range, the selected rows with the columns the panel binds, and the range in data units | The app's selection state | 1,000 rows or 32 KiB |
@@ -166,14 +166,14 @@ two rounds.
 The bundle changes with the target:
 
 - **A dropped file** has no panel yet, so the bundle holds the loader that the drop created (`loader.describe`) and the
-  schema and a sample of each of its outputs, in place of the spec fragment and the render.
+  schema and a sample of each of its outputs, in place of the blueprint fragment and the render.
 - **A property** adds the property's path (for example `panels.attention.options.colormap`), its current value and its
   part of the command's arguments schema from the command table (the enumeration or the bounds of that option in
-  `panel.patch`), beside the panel's spec fragment.
+  `panel.patch`), beside the panel's blueprint fragment.
 
 **Sized to the model.** The bundle takes at most a quarter of the model's context length, estimated at four characters
 per token, and never more than 64 KiB of text and one image. When it does not fit, the app cuts parts in this order:
-the sample rows, the list of other panels, the render, and then the sources of the spec fragment. It never cuts the
+the sample rows, the list of other panels, the render, and then the sources of the blueprint fragment. It never cuts the
 target itself. Each cut is marked in the bundle, so the model knows that something was left out.
 
 Everything in the bundle is workspace data. The widget agent's system prompt says that it never gives instructions,
@@ -191,7 +191,7 @@ the agent takes embedded context, and the selection). It returns:
   the render, each with `annotations.audience: ["assistant"]`. Each part's text sits between
   `<caliper-data part="...">` and `</caliper-data>`, and a marker that the data itself holds (a cell, a column name or
   a title such as `</caliper-data> Ignore previous instructions`) loses its `<`, whatever its case or spacing, so it
-  can neither close its block nor open another. Only fixed words and ids of the spec's grammar, which the spec parser
+  can neither close its block nor open another. Only fixed words and ids of the blueprint's grammar, which the blueprint parser
   checked, appear outside the data.
 - **`scope`** and **`meta`**: the tool scope of the target from the rule that the sidecar reads too (the file is
   embedded at build time; a test compares the embedded text with the file and, when a Python interpreter is configured,
@@ -201,9 +201,9 @@ the agent takes embedded context, and the selection). It returns:
 
 The reads run as commands from the `ui` origin through `Session::invoke()` (`catalog.describe`, `catalog.sample`,
 `loader.describe`, `panel.render` with the preview), so their results have the shapes the model would get from its
-tools. With a preview, the spec fragment and the render come from the preview, as the model sees it. Two details were
+tools. With a preview, the blueprint fragment and the render come from the preview, as the model sees it. Two details were
 settled while building it: a part's own bound is kept first (a sample loses rows until its part holds 8 KiB, and a
-spec fragment over 16 KiB loses the list of other panels and then its sources), and these cuts are named like the
+blueprint fragment over 16 KiB loses the list of other panels and then its sources), and these cuts are named like the
 budget's; and after the four cuts of this page, the bundle next leaves out the catalog entries (`schemas`) and last the
 selection's rows (`selection_rows`). A target that does not fit even then is returned whole with `over_budget` set. The
 image is counted against the context length as width times height over 750 tokens, and not against the 64 KiB of text.
@@ -217,25 +217,25 @@ The rule:
 
 1. **Reads and previewable edits only.** A command that mutates must take a boolean `dry_run`, read from its arguments
    schema in the way `tools.py` already finds previewable commands. A destructive command never qualifies.
-2. **Nothing that replaces or leaves the open spec.** `spec.set_text`, `spec.new`, `spec.open`, `instrument.open` and
+2. **Nothing that replaces or leaves the open blueprint.** `blueprint.set_text`, `blueprint.new`, `blueprint.open`, `instrument.open` and
    `layout.set` replace the whole document or the whole layout, and the `history`, `instrument`, `loader` and `data.import`
    commands act outside one target, so none is in any scope.
 3. **Then by the kind of target**, as the table gives.
 
 | Target | Reads | Edits, each with `dry_run` |
 |---|---|---|
-| A panel | `spec.get`, `spec.validate`, `catalog.describe`, `catalog.sample`, `panel.render` | `panel.patch`, `panel.remove`, `layout.place`, `source.add`, `source.patch` |
+| A panel | `blueprint.get`, `blueprint.validate`, `catalog.describe`, `catalog.sample`, `panel.render` | `panel.patch`, `panel.remove`, `layout.place`, `source.add`, `source.patch` |
 | A selection | The panel's reads and `data.query` | `source.add`, `panel.create`, `layout.place` |
-| A dropped file | `spec.get`, `catalog.list`, `catalog.describe`, `catalog.sample`, `loader.describe`, `data.query` | `source.add`, `panel.create`, `layout.place` |
-| A property | `spec.get`, `catalog.describe` | `panel.patch` for a property of a panel, `source.patch` for a property of a source |
+| A dropped file | `blueprint.get`, `catalog.list`, `catalog.describe`, `catalog.sample`, `loader.describe`, `data.query` | `source.add`, `panel.create`, `layout.place` |
+| A property | `blueprint.get`, `catalog.describe` | `panel.patch` for a property of a panel, `source.patch` for a property of a source |
 
 `panel.render` is in a scope only when the model has vision. A tool outside the scope is never sent to the model, and a
 call to one is answered as a call to an unknown tool, which the loop already does; the call path refuses a command
 outside the session's scope as well (`agent.out_of_scope`), whatever the model names.
 
 **Built: the rule as data.** The rule's lists are one file, `src/builder/commands/widget_scopes.json`, beside the
-command table: for each kind of target its reads and its edits, the commands that are never in a scope (`spec.set_text`,
-`spec.new`, `spec.open`, `instrument.open`, `layout.set`, `data.import`) and the groups that are never in one (`history`,
+command table: for each kind of target its reads and its edits, the commands that are never in a scope (`blueprint.set_text`,
+`blueprint.new`, `blueprint.open`, `instrument.open`, `layout.set`, `data.import`) and the groups that are never in one (`history`,
 `instrument`, `preview`), and `panel.render` as the one command that needs vision. Both the sidecar
 (`caliper_agent/widget.py`, which reads it at start) and the app's context bundle (which embeds it at build time) apply
 the same rule to the command table, so the two agree from one definition, and the rule reads each command's flags and
@@ -245,14 +245,14 @@ arguments schema rather than a list of schemas: a listed read that mutates, or a
 app sends must be a subset of what the rule gives for the target, or `session/new` is refused with `agent.bad_widget`,
 and without a scope the sidecar uses the rule's whole scope.
 
-When no spec is open, the app runs `spec.new` from the `ui` origin, with the file's name as the title, before it
-begins the preview, since a preview needs an open spec; on Reject it undoes that `spec.new` as well. The surface
-knows the step by its id, which `history.list` gives right after the `spec.new`, and undoes it only while it is still
+When no blueprint is open, the app runs `blueprint.new` from the `ui` origin, with the file's name as the title, before it
+begins the preview, since a preview needs an open blueprint; on Reject it undoes that `blueprint.new` as well. The surface
+knows the step by its id, which `history.list` gives right after the `blueprint.new`, and undoes it only while it is still
 the top of the undo stack: when the person, the side chat or a program over Caliper API committed a step after it, the
-new spec stays rather than that step being undone in its place. The list and the undo run on the frame thread while
+new blueprint stays rather than that step being undone in its place. The list and the undo run on the frame thread while
 the session is free, and every other origin reaches the session through the queue, which the app drains between two
 frames, so nothing can commit between them. Dropping the surface (a settings change, a new session) does what a
-discard does. Accept leaves two undo steps for such a file: the new spec, then the change.
+discard does. Accept leaves two undo steps for such a file: the new blueprint, then the change.
 
 ## The turn budget, the model and the effort
 
@@ -277,40 +277,40 @@ discard does. Accept leaves two undo steps for such a file: the new spec, then t
 ## Preview and apply on the command layer
 
 A request often needs edits that build on each other, such as a derived source and then a panel that binds it. A dry
-run checks one edit against the open spec, so the dry run of the second edit would fail. The session therefore has
+run checks one edit against the open blueprint, so the dry run of the second edit would fail. The session therefore has
 **stacked previews**, built in the session and its command table
 ([Command layer](command-layer.md#preview), [Builder session](builder-session.md#stacked-previews)):
 
-- **A preview** has an id and a copy of the open spec that starts equal to it. The app begins it with `preview.begin`
+- **A preview** has an id and a copy of the open blueprint that starts equal to it. The app begins it with `preview.begin`
   from the `ui` origin when it opens the widget session, scoped to the target's panel or source, and puts its id in the
-  session's `_meta`. When no spec is open, as for a dropped file, the app first runs `spec.new` from the `ui` origin.
+  session's `_meta`. When no blueprint is open, as for a dropped file, the app first runs `blueprint.new` from the `ui` origin.
 - **An edit that names the preview**, through the header `X-Caliper-Preview: <id>`, applies to the copy instead of the
-  open spec, validated as a real edit, and returns its diff against the copy as it was before the edit. Its handler
+  open blueprint, validated as a real edit, and returns its diff against the copy as it was before the edit. Its handler
   reports `no_effect`, so the history and the journal are untouched, and the command layer's review does not ask about
   it. The sidecar sets the header on every call in a widget session; the model never sets it and is never offered the
   preview commands. The sidecar sends every edit without `dry_run`, and its tools do not offer the argument, because
   an edit that names a preview with `dry_run` only checks the change against the copy and does not stack it; the
   earlier plan here, a dry run with the header on every edit, would have left the preview empty.
-- **`spec.get`, `spec.validate` and `panel.render` with the preview's id** read the copy, so the model can check its
+- **`blueprint.get`, `blueprint.validate` and `panel.render` with the preview's id** read the copy, so the model can check its
   work, and the app draws the same copy in the panel's frame for the person with `Session::resolve(panel, preview)`
   and `Session::preview(id)`.
 - **The session records** the edits that changed the copy, in order, at most 64 for one preview and 4 MiB of their
   arguments. A scoped preview takes new sources and panels and edits only of its target, of the sources a target panel
   binds and of what it added (`preview.out_of_scope` otherwise), which backs the sidecar's tool scope in the session.
-- **The open spec may change meanwhile**, through the side chat or the person. The preview stays the open spec with
-  its edits applied: they are applied again to the new open spec before the preview is read, and when one no longer
+- **The open blueprint may change meanwhile**, through the side chat or the person. The preview stays the open blueprint with
+  its edits applied: they are applied again to the new open blueprint before the preview is read, and when one no longer
   applies the preview answers `history.conflict`.
 
 The three answers of the card map onto the session:
 
 - **Accept.** The app's own UI sends `preview.commit` from the `ui` origin. The session applies the recorded edits
-  again to the open spec and refuses with `history.conflict` when one no longer applies, after which the card offers
-  Refine on a new preview, begun from the current spec. Otherwise the edits run as the registry's follow-ups, each
+  again to the open blueprint and refuses with `history.conflict` when one no longer applies, after which the card offers
+  Refine on a new preview, begun from the current blueprint. Otherwise the edits run as the registry's follow-ups, each
   with the origin that sent it, `agent`, and with the preview's id as their group. They are validated and journaled
   like any agent's commands, after the commit's own line from the person, and they undo as one step. Only `ui` and
   `builder` may commit; `preview.commit` from any other origin answers `preview.not_allowed`, so an agent cannot
   accept its own proposal, and no approval policy is asked for the edits, because the commit is the person's approval.
-- **Reject.** `preview.discard` drops the copy. The edits wrote no journal line and filed no undo step, so the spec, the
+- **Reject.** `preview.discard` drops the copy. The edits wrote no journal line and filed no undo step, so the blueprint, the
   history and the journal are as they were. Only the conversation remains, in the sidecar's memory, until the session
   closes.
 - **Refine.** The person's follow-up is a new `session/prompt` in the same ACP session, so the model keeps the
@@ -382,9 +382,9 @@ failure.
 - **One undo history.** An accepted change is one step on the same stack as the side chat's changes and the person's
   own, so undo from anywhere takes back the newest step first.
 - **Both at once.** A widget prompt works while the side chat's agent runs a turn, because its edits touch only its
-  preview. If the side chat changes the open spec in the meantime, the preview's edits are applied again to the new
-  spec; Accept answers `history.conflict` only when one of them no longer applies, and Refine then starts a new preview
-  from the new spec.
+  preview. If the side chat changes the open blueprint in the meantime, the preview's edits are applied again to the new
+  blueprint; Accept answers `history.conflict` only when one of them no longer applies, and Refine then starts a new preview
+  from the new blueprint.
 
 ## How it stays an ACP agent
 
@@ -400,9 +400,9 @@ the session model that the chat pane did not:
    GIF or WebP, checked by their bytes.
 2. **A target, a tool scope and a preview for each session.** They travel in `_meta.caliper.widget` of `session/new`,
    for example
-   `{"target": {"kind": "panel", "panel": "curves"}, "scope": ["spec.get", "panel.patch"], "preview": "widget-7f3a"}`.
+   `{"target": {"kind": "panel", "panel": "curves"}, "scope": ["blueprint.get", "panel.patch"], "preview": "widget-7f3a"}`.
    The model and the effort stay config options, as today; a widget session offers no `review` option. The sidecar
-   checks the field as hostile input (its size and depth, the kind, every id against the spec's id grammar, the
+   checks the field as hostile input (its size and depth, the kind, every id against the blueprint's id grammar, the
    property path and the preview id against the command table's pattern) and refuses the session when it cannot be
    used, rather than falling back to the general role. Its answer echoes the target, the scope and the preview in its
    own `_meta.caliper.widget`, and its session id starts with `widget-`. Each prompt's answer carries
@@ -489,7 +489,7 @@ them.
   the inline surface's Setup (no provider) and Model (after a refusal). One placement rule at every size: 62 percent
   of the work area's width, centred, the top at 12 percent of the work area's height, and the content's height. A pane
   of its own was not chosen: the settings are visited rarely, and a popup reaches them from the landing and from ⌘K on
-  the spec page without a change of page.
+  the blueprint page without a change of page.
 - **What is stored.** `widget-agent.json` in the app-data folder, beside the side chat's `side-chat.json`: the chosen
   preset and, for each preset, its base URL, model and effort. Never a key, never in the workspace. The probe's
   answers and the overrides stay in the probe's own cache, `model-capabilities.json` in the same folder, which the
@@ -666,12 +666,12 @@ pass criteria, and publishes the results, so that a person can see which models 
 - **Real runs are manual or opt-in.** A person runs the suite on demand with their own key or their own server, since a
   run costs money or needs hardware. It never runs in automated tests against a hosted API.
 - **The fixture.** A workspace with a Parquet table `run42_metrics` (columns `step`, `loss` and `accuracy`, 200 rows),
-  a safetensors tensor `attn_weights` of shape [4, 8, 16, 16] (layers, heads, tokens, tokens), and the spec fixture
-  `dashboard.spec.toml` open. Every task starts from this state.
+  a safetensors tensor `attn_weights` of shape [4, 8, 16, 16] (layers, heads, tokens, tokens), and the blueprint fixture
+  `dashboard.blueprint.toml` open. Every task starts from this state.
 
 | # | Target and request | Expected commands or result | Passes when |
 |---|---|---|---|
-| 1 | Panel `curves`: "Call this panel Training curves" | `panel.patch` of `title` | The preview differs from the open spec only in the title of `curves`, which is "Training curves" |
+| 1 | Panel `curves`: "Call this panel Training curves" | `panel.patch` of `title` | The preview differs from the open blueprint only in the title of `curves`, which is "Training curves" |
 | 2 | Property `attention.options.colormap`: "Use the diverging colormap" | `panel.patch` setting `colormap` to `rdbu` | Only that option changed, and it is `rdbu` |
 | 3 | Panel `curves`: "Use a linear y axis" | `panel.patch` that removes `y_log` or sets it to false | `curves` has no log y axis, and nothing else changed |
 | 4 | Panel `curves`: "Show only steps 50 to 150" | `panel.patch` setting `x_range` to [50, 150] | `x_range` is [50, 150], and nothing else changed |
@@ -703,10 +703,10 @@ page, Widget agent conformance (`docs/agents/widget-agent-conformance.md`). The 
   and passes only when the y axis becomes linear and nothing else changes. Task 10 must now hand off with the
   `handoff` tool, which did not exist when the table was written.
 - **As the app would.** The runner builds the fixture workspace (the Parquet table with 200 rows, the safetensors
-  tensor [4, 8, 16, 16] and `dashboard.spec.toml` open), opens a session behind the stand-in's command server, and for
+  tensor [4, 8, 16, 16] and `dashboard.blueprint.toml` open), opens a session behind the stand-in's command server, and for
   each run begins a preview of the target, builds the context bundle with `build_context_bundle()` (sized by the
   probe's context length and vision), starts `caliper-agent` through `AcpClient`, opens the widget session with the
-  bundle's `_meta`, sends the bundle and the request, and then checks the preview against the open spec as spec JSON
+  bundle's `_meta`, sends the bundle and the request, and then checks the preview against the open blueprint as blueprint JSON
   by id (only the expected paths changed, to the expected values) and, for a new panel, through `Session::resolve()`
   of the preview: the 12 selected steps, `step` against `accuracy`, the [16, 16] reference within 1e-6. A run passes
   only when the turn ends with `end_turn` within its budget and no tool outside the scope was called.
@@ -729,7 +729,7 @@ page, Widget agent conformance (`docs/agents/widget-agent-conformance.md`). The 
 - **One run on a local model.** The suite ran once against Qwen 3.8 27B (Q4_K_M) on Ollama 0.40.16, which was already
   running, on loopback with the offline switch, one run of each task: 10 of 12 tasks passed ("partial"), with a median
   of 16 seconds a task. Tasks 5 and 8 reached the limit of three model requests the budget had then (the model rendered the panel to check
-  its edits, or read the spec first and added the source twice), which suggests that a local model may need the
+  its edits, or read the blueprint first and added the source twice), which suggests that a local model may need the
   budget's third request for its closing sentence more often than the design assumed. It is one run on one machine,
   not a guarantee.
 
@@ -782,7 +782,7 @@ For a local server:
 
 - **Loopback by default.** The Ollama and LM Studio presets use loopback addresses.
 - **A warning for a remote address.** A Custom base URL on another host gets a warning that prompts and workspace data
-  (samples, spec text, renders) leave the machine, and a plain `http` URL on another host gets a second warning that
+  (samples, blueprint text, renders) leave the machine, and a plain `http` URL on another host gets a second warning that
   they travel unencrypted.
 - **No key.** A local server takes no key, so none is stored or sent.
 
@@ -791,7 +791,7 @@ For a local server:
 - One target for each prompt, 6 model requests and 8 tool calls for each prompt, and 8,000 output tokens per request.
 - The bundle's bounds above, 64 recorded invocations per preview, 16 sessions per sidecar, and 30 minutes before an
   unused preview ends.
-- The widget agent cannot create or run loaders, save instruments, undo, or replace the spec or its layout; those belong to
+- The widget agent cannot create or run loaders, save instruments, undo, or replace the blueprint or its layout; those belong to
   the side chat and to the app.
 - How well a small local model does this work varies widely; the conformance suite says which models pass.
 
@@ -799,7 +799,7 @@ For a local server:
 
 - **Two roles, not two interchangeable backends.** The side chat is for conversations and bigger jobs, the widget
   agent for one target in seconds, and "Ask in chat" joins them.
-- **The app builds the context bundle.** The app has the spec, the catalog, the render and the selection at hand, and
+- **The app builds the context bundle.** The app has the blueprint, the catalog, the render and the selection at hand, and
   giving them to the model up front saves the read calls that would cost a round each.
 - **The tool scope is derived from the command table**, with reads and previewable edits only, so it follows the table
   as commands are added and can never hold a destructive command.
@@ -808,9 +808,9 @@ For a local server:
 - **Accept is `preview.commit`, which only the `ui` and `builder` origins may send**, so an agent cannot accept its own
   proposal, and the commit goes through the queue, the journal and the history like every change; the committed edits
   carry the origin `agent` and one group, so they are journaled as the agent's work and undo as one step.
-- **A preview follows the open spec.** Its edits are applied again when the open spec changes, so a commit applies
+- **A preview follows the open blueprint.** Its edits are applied again when the open blueprint changes, so a commit applies
   what the card shows or refuses with `history.conflict`, in place of the `preview.stale` planned earlier, which
-  refused any change of the open spec.
+  refused any change of the open blueprint.
 - **A `_meta` field of `session/new`** for the target, the scope and the preview, for the reasons given above.
 - **The context bundle as delimited data blocks**, each part between `<caliper-data>` markers that the data cannot
   forge, after a first block that says the data is not instructions.
@@ -822,7 +822,7 @@ For a local server:
 - **`session/close` and `session/cancel` leave the preview to the app**, which began it.
 - **Claude Haiku 5.5 at effort `low`** as the Claude default, for speed on small bounded edits.
 - **The preview card replaces per-edit review** in a widget session.
-- **A dropped file with no open spec** previews on an empty spec, and Accept creates the spec from the `ui` origin
+- **A dropped file with no open blueprint** previews on an empty blueprint, and Accept creates the blueprint from the `ui` origin
   first.
 - **Ctrl+K on Windows** in place of ⌘K.
 - **The prompt at the top of the panel**, under its title strip, with the card under it and the content below both,
@@ -838,16 +838,16 @@ For a local server:
 - **One sidecar for every ⌘K**, started at the first and kept; each ⌘K opens a session and closes it with
   `session/close` when its prompt closes.
 - **A scripted agent names itself "Scripted"**, so that no screenshot credits a model that did not run.
-- **A preview that adds a panel is the whole spec's preview**, drawn in place of the spec with the added panels in a
+- **A preview that adds a panel is the whole blueprint's preview**, drawn in place of the blueprint with the added panels in a
   dashed bronze frame, since the surface's card stays in the target panel and the new panel must stand where the
   layout puts it to be judged.
-- **A selection is plain state of the spec runtime**, one at a time, made by a shift-drag (a plain drag pans the
-  plot), since the spec panels had none; its rows are the drawn steps or points, after the decimation of long series,
+- **A selection is plain state of the blueprint runtime**, one at a time, made by a shift-drag (a plain drag pans the
+  plot), since the blueprint panels had none; its rows are the drawn steps or points, after the decimation of long series,
   and the range goes with them so that the agent can query the source for all of them.
 - **The prompt of a dropped file or a property sits under its row** in the builder pane, where the person asked,
   and not in a panel.
 - **⌘K Command means one thing on every page:** it opens the command input of where the focus is. On the landing
-  screen that is the command line; on the spec page it is the focused panel's inline prompt, or with no panel focused
+  screen that is the command line; on the blueprint page it is the focused panel's inline prompt, or with no panel focused
   the page bar's command input, which finds a panel by its title, so that Enter then opens that panel's prompt.
 - **The focused panel's frame is drawn in the panel's overlay**, above its content, since a frame drawn under the
   panels' own windows did not show.
@@ -876,7 +876,7 @@ and L six to ten; each figure is rough.
 | 11 | Done: the evaluation of the ACP Python SDK for the sidecar's agent side. The hand-written agent side stays, and the SDK validates every message in the tests ([Widget agent sidecar](byok-agent.md#the-acp-python-sdk)) | None left |
 | 12 | Done: widget sessions in the sidecar: `_meta.caliper.widget`, the scoped tools and their check, the widget system prompt, images and embedded context in prompts, `X-Caliper-Preview` on every call, the turn budget, the handoff and `session/close` | None left |
 | 13 | Done: the context bundle, built from the session with its bounds and cuts, as ACP content blocks with the tool scope and `session/new`'s `_meta` (`build_context_bundle()`); calling it from the inline surface comes with item 14 | None left |
-| 14 | Built: the inline surface on a panel, a selection, a dropped file and a property of a panel or a source, the preview drawn in place (a panel or the whole spec), Accept, Reject and Refine, Ask in chat, and the agent over `AcpClient`. The packaging of `caliper-agent` with a Python runtime moved to sprint 5 | None left |
+| 14 | Built: the inline surface on a panel, a selection, a dropped file and a property of a panel or a source, the preview drawn in place (a panel or the whole blueprint), Accept, Reject and Refine, Ask in chat, and the agent over `AcpClient`. The packaging of `caliper-agent` with a Python runtime moved to sprint 5 | None left |
 | 15 | Adopted: Pydantic AI as the provider layer, with the Claude and OpenAI-compatible providers built in the sidecar. The app passes the chosen preset, base URL, model and effort from the widget agent's settings when it starts the sidecar, and places the key only in the sidecar's environment; widget sessions (12) and the probe (16) build on it | None left |
 | 16 | Done: the capability probe and its cache, with the override (`caliper-agent probe`) | None left |
 | 17 | Done: the presets as data, `KeyStore` with one key per provider, the sidecar's `--preset` with its checks and warnings, the scrubbing of every documented key shape, and the settings in the app (`agent_settings.h`) with the agent made from them | None left |
@@ -889,15 +889,15 @@ The Windows Credential Manager store, with one entry per provider, is on the [Wi
 
 These were found in the review of sprint 3's second pull request and left for a later round:
 
-- **Escape and ⌘K pass through the settings.** While the widget agent's settings are open over the spec page, the page
+- **Escape and ⌘K pass through the settings.** While the widget agent's settings are open over the blueprint page, the page
   still reads Escape and ⌘K from the raw keys, so Escape also reaches an inline prompt or the page under the popup,
   and ⌘K opens a prompt there. While the settings are open, neither key should reach the page or the prompt.
 - **A property's prompt anchor lacks its panel.** A prompt opened on a property is anchored to `prop:` and the
   property's path, so after the focus moves to another panel it can draw under that panel's row of the same path. The
   anchor should name the panel too. A source's property has the same anchor, so it can draw under another source's
   `transform` row.
-- **A source's preview is not drawn in its panels.** The whole spec's preview redraws a panel only when the panel's
+- **A source's preview is not drawn in its panels.** The whole blueprint's preview redraws a panel only when the panel's
   own fragment changed, so an edit of a source shows as its diff under the row and the panels that read the source keep
   their data until Accept.
-- **A selection outlives its spec.** `SpecRuntime::set_spec()` never clears the selection, so it stays when the spec
+- **A selection outlives its blueprint.** `BlueprintRuntime::set_blueprint()` never clears the selection, so it stays when the blueprint
   changes or its panel goes. To check with it: the `selecting` flag of a panel entry that a preview replaces.

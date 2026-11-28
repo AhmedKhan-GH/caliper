@@ -165,7 +165,7 @@ One thread runs the loop of the hub and answers every request, and it never wait
 
 A command goes to the queue of the command layer, which the frame thread drains. The request then has no thread of its own, and the frame thread and the hub thread both look for the answer without a wait. A capture copies the presented frame on the GPU, and a later frame takes the copy. A separate thread encodes the PNG, and thus the frame loop never waits for the encoder.
 
-The windowless mode runs at about 60 frames per second. The first command opens the default workspace in a few milliseconds. The code is in `src/host/api/api_server.h`, `src/host/api/app_api.h`, `src/host/builder/app_session.h` and `src/host/api/session_gateway.h`. The spec page is in `web/src/spec/`, and the build makes it from `python/caliper/_web/spec.html`.
+The windowless mode runs at about 60 frames per second. The first command opens the default workspace in a few milliseconds. The code is in `src/host/api/api_server.h`, `src/host/api/app_api.h`, `src/host/builder/app_session.h` and `src/host/api/session_gateway.h`. The blueprint page is in `web/src/blueprint/`, and the build makes it from `python/caliper/_web/blueprint.html`.
 
 ## Data Store Rebuilds
 

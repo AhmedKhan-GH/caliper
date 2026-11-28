@@ -7,13 +7,13 @@ summary: The plan page design/instruments.md, read heading by heading; each plan
 not_features:
 - Open Points
 entries:
-- heading: Spec Version 1
-  item: Version 1 of the spec format adds scenes and controls to the spec.
+- heading: Blueprint Version 1
+  item: Version 1 of the blueprint format adds scenes and controls to the blueprint.
   ids:
   - SPC-11
   - SPC-12
 - heading: Version Rules
-  item: The rules say how a spec states its version and how older specs stay valid.
+  item: The rules say how a blueprint states its version and how older blueprints stay valid.
   ids:
   - SPC-11
 - heading: Scene Primitive
@@ -25,11 +25,11 @@ entries:
   ids:
   - SPC-12
 - heading: Control Layout
-  item: The layout rules place controls in a panel of a spec.
+  item: The layout rules place controls in a panel of a blueprint.
   ids:
   - SPC-12
 - heading: Validator Codes
-  item: The validator reports the new spec problems with fixed codes.
+  item: The validator reports the new blueprint problems with fixed codes.
   ids:
   - SPC-11
   - SPC-12
@@ -39,7 +39,7 @@ entries:
   - SPC-05
   - AGT-02
 - heading: Control Commands
-  item: The commands control.create, control.patch and control.remove edit the controls of a spec.
+  item: The commands control.create, control.patch and control.remove edit the controls of a blueprint.
   ids:
   - SPC-05
   - SPC-12

@@ -17,8 +17,8 @@ entries:
   item: The --workspace option and the builder session that the app, caliper dev and caliper shot hold.
   ids:
   - SPC-06
-- page: docs/builder/workspace.md#spec-page
-  item: Launching a spec-based instrument or opening a spec through a command shows the spec page.
+- page: docs/builder/workspace.md#blueprint-page
+  item: Launching a blueprint-based instrument or opening a blueprint through a command shows the blueprint page.
   ids:
   - SPC-08
   - EMB-06
@@ -42,7 +42,7 @@ entries:
   ids:
   - COR-39
 - page: docs/reference/instrument-commands.md#caliper-check
-  item: caliper check runs the pre-load checks on every instrument of one folder and validates each spec-based instrument
+  item: caliper check runs the pre-load checks on every instrument of one folder and validates each blueprint-based instrument
     in full.
   ids:
   - COR-07
@@ -369,8 +369,8 @@ entries:
   item: GET /v0/approvals/{id} reads an approval.
   ids:
   - SPC-05
-- page: docs/agents/http-api.md#get-v0spec
-  item: GET /v0/spec serves the browser viewer of a spec-based instrument.
+- page: docs/agents/http-api.md#get-v0blueprint
+  item: GET /v0/blueprint serves the browser viewer of a blueprint-based instrument.
   ids:
   - EMB-06
 - page: docs/agents/http-api.md#threads-and-limits
@@ -547,7 +547,7 @@ entries:
   ids:
   - EMB-01
 - page: docs/builder/builder-pane.md#pane-access
-  item: 'Three ways into the builder pane: a new dashboard, dropped files and an open spec.'
+  item: 'Three ways into the builder pane: a new dashboard, dropped files and an open blueprint.'
   ids:
   - SPC-07
 - page: docs/builder/builder-pane.md#layout-regions
@@ -555,7 +555,7 @@ entries:
   ids:
   - SPC-07
 - page: docs/builder/builder-pane.md#sources
-  item: The Sources palette lists the spec sources and the catalog grouped as Tables, Tensors, Live, Feeds
+  item: The Sources palette lists the blueprint sources and the catalog grouped as Tables, Tensors, Live, Feeds
     and Metrics, with refused files.
   ids:
   - SPC-03
@@ -576,8 +576,8 @@ entries:
   ids:
   - SPC-07
   - SPC-28
-- page: docs/builder/builder-pane.md#spec-text
-  item: The spec text strip shows and edits the canonical TOML of the open spec.
+- page: docs/builder/builder-pane.md#blueprint-text
+  item: The blueprint text strip shows and edits the canonical TOML of the open blueprint.
   ids:
   - SPC-01
   - SPC-07
@@ -615,7 +615,7 @@ entries:
   ids:
   - AGT-02
 - page: docs/agents/side-chat.md#side-chat-access
-  item: The side chat opens on the spec page and the live page.
+  item: The side chat opens on the blueprint page and the live page.
   ids:
   - AGT-03
 - page: docs/agents/side-chat.md#agents
@@ -736,18 +736,18 @@ entries:
   item: The manifest schema.
   ids:
   - COR-05
-- page: docs/instruments/manifest.md#spec-based-instruments
-  item: A spec-based instrument is a folder with a manifest of kind spec and a spec, found in the search folders
+- page: docs/instruments/manifest.md#blueprint-based-instruments
+  item: A blueprint-based instrument is a folder with a manifest of kind blueprint and a blueprint, found in the search folders
     one folder down.
   ids:
   - SPC-08
   - SPC-01
 - page: docs/instruments/manifest.md#workspace-instrument-ids
-  item: Spec-based instrument ids are written as local.<id>.
+  item: Blueprint-based instrument ids are written as local.<id>.
   ids:
   - SPC-08
-- page: docs/instruments/manifest.md#spec-search-order
-  item: Where spec-based instruments are found.
+- page: docs/instruments/manifest.md#blueprint-search-order
+  item: Where blueprint-based instruments are found.
   ids:
   - SPC-08
 - page: docs/instruments/manifest.md#instrument-ids
@@ -861,8 +861,8 @@ entries:
   ids:
   - COR-06
   - COR-07
-- page: docs/reference/refusal-messages.md#spec-based-instruments
-  item: Refusals for spec-based instruments.
+- page: docs/reference/refusal-messages.md#blueprint-based-instruments
+  item: Refusals for blueprint-based instruments.
   ids:
   - SPC-08
 - page: docs/instruments/torch-per-platform.md#step-details
@@ -1125,8 +1125,8 @@ entries:
   ids:
   - COR-06
   - COR-07
-- page: docs/instruments/trust-model.md#spec-based-instruments
-  item: Spec-based instruments are data and run no code.
+- page: docs/instruments/trust-model.md#blueprint-based-instruments
+  item: Blueprint-based instruments are data and run no code.
   ids:
   - SPC-08
 - page: docs/instruments/trust-model.md#supply-chain-and-data
@@ -1215,7 +1215,7 @@ entries:
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#program-instances
-  item: "A program of a spec is an instance of a piece with bindings, params and a panel."
+  item: "A program of a blueprint is an instance of a piece with bindings, params and a panel."
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#program-instances
@@ -1363,11 +1363,11 @@ entries:
 - page: docs/development/testing.md#programmable-graphics-acceptance
   item: "A test through caliper-mcp builds the tower on a managed run."
   reason: test
-- page: docs/agents/pieces.md#foreign-specs
-  item: "A program, stage or piece instance of a foreign spec stays in the state review until its hash is in the reviewed list."
+- page: docs/agents/pieces.md#foreign-blueprints
+  item: "A program, stage or piece instance of a foreign blueprint stays in the state review until its hash is in the reviewed list."
   ids:
   - SPC-52
-- page: docs/agents/pieces.md#foreign-specs
+- page: docs/agents/pieces.md#foreign-blueprints
   item: "No command writes provenance and the app has no review card for pieces yet."
   ids:
   - SPC-53
@@ -1379,7 +1379,7 @@ entries:
   item: "A program declares its WGSL source, its read-only inputs, one output and its limits."
   ids:
   - SPC-14
-- page: docs/builder/spec-format.md#old-stage-tables
+- page: docs/builder/blueprint-format.md#old-stage-tables
   item: "Old stage tables require a replacement piece."
   ids:
   - SPC-14
@@ -1431,8 +1431,8 @@ entries:
   item: "The tools of entities, cameras, state, selections, controls, the cursor and annotations."
   ids:
   - AGT-33
-- page: docs/builder/spec-format.md#scene-panel
-  item: "The scene panel and the other keys that version 1 adds to a spec."
+- page: docs/builder/blueprint-format.md#scene-panel
+  item: "The scene panel and the other keys that version 1 adds to a blueprint."
   ids:
   - SPC-11
 - page: docs/builder/controls.md#control-kinds
@@ -1460,10 +1460,10 @@ entries:
   ids:
   - SPC-44
 - page: docs/builder/state-and-references.md#reference-forms
-  item: "A binding reference stands where the spec takes a literal."
+  item: "A binding reference stands where the blueprint takes a literal."
   ids:
   - SPC-44
-- page: docs/builder/spec-format.md#layout-shares
+- page: docs/builder/blueprint-format.md#layout-shares
   item: "A split takes shares for its children and a leaf takes a minimum size."
   ids:
   - SPC-45

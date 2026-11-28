@@ -309,7 +309,7 @@ entries:
   - STR-30
 - heading: 8. Recordings in the workspace
   item: 'Increment 8 as a whole (5 days): Record in the app''s session toolbar writing into the workspace,
-    recordings in the catalog and through caliper open; recording in the hub, spec panels and instrument scenes
+    recordings in the catalog and through caliper open; recording in the hub, blueprint panels and instrument scenes
     moved to sprint 5.'
   ids:
   - STR-14
@@ -371,7 +371,7 @@ entries:
   ids:
   - STR-15
 - heading: Moved out
-  item: Spec version 1 with the scene primitive (4) and recording bindings in spec panels (2) moved to
+  item: Blueprint version 1 with the scene primitive (4) and recording bindings in blueprint panels (2) moved to
     sprint 5.
   ids:
   - SPC-11

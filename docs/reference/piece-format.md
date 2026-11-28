@@ -3,14 +3,14 @@
 # Piece Format Reference
 
 A piece defines a portable unit of programmable graphics with `piece.toml` and up to three WGSL files (`common.wgsl`, `derive.wgsl`, `draw.wgsl`).
-Library pieces, workspace pieces, and inline `[[piece]]` entries in a spec share one schema, one manifest validator, and one SHA-256 content hash.
-The script `scripts/generate_piece_reference.py` generates this page from `piece.h`, `pieces.h`, `piece_checks.cpp`, and `caliper-spec-v2.schema.json`.
+Library pieces, workspace pieces, and inline `[[piece]]` entries in a blueprint share one schema, one manifest validator, and one SHA-256 content hash.
+The script `scripts/generate_piece_reference.py` generates this page from `piece.h`, `pieces.h`, `piece_checks.cpp`, and `caliper-blueprint-v3.schema.json`.
 Continuous integration runs `python scripts/generate_piece_reference.py --check` and fails when this page drifts from those sources.
 Run `python3 scripts/generate_piece_reference.py --write` after any change to piece limits, manifest schema keys, or check codes.
 
 ## Schema Definitions
 
-The canonical JSON Schema in `src/builder/spec/schema/caliper-spec-v2.schema.json` validates piece keys, types, patterns, and array bounds.
+The canonical JSON Schema in `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` validates piece keys, types, patterns, and array bounds.
 Tensor inputs accept element types `f32`, `i32`, `u32`, `u8`, `u16`, or distinct combinations joined by `|`.
 Texture resources accept formats `rgba8unorm`, `r8unorm`, `r32uint`.
 See [Pieces](../agents/pieces.md) for authoring workflows and [MCP Command Reference](mcp-commands.md#piece-library-commands) for `piece.*` tools.
@@ -136,14 +136,14 @@ Keys of each `[[draw.passes]]` compute or render pass entry.
 
 ## Manifest Enumerations
 
-The value types in `src/builder/include/caliper_builder/spec/piece.h` define fixed string enumerations for piece manifests and program pins.
+The value types in `src/builder/include/caliper_builder/blueprint/piece.h` define fixed string enumerations for piece manifests and program pins.
 
 | Enumeration | Allowed Values |
 |---|---|
 
 ## Quantitative Limits
 
-Every limit in `caliper_builder::spec::piece_limits` (`src/builder/include/caliper_builder/spec/piece.h`) bounds memory, pass counts, and WebGPU bindings.
+Every limit in `caliper_builder::blueprint::piece_limits` (`src/builder/include/caliper_builder/blueprint/piece.h`) bounds memory, pass counts, and WebGPU bindings.
 The manifest validator in `src/builder/programs/piece_checks.cpp` checks every product in 64-bit arithmetic before buffer allocation.
 
 | Constant | Limit | Purpose |
@@ -222,7 +222,7 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.hash_mismatch` | `kPieceHashMismatch` | Composer and reflection | the pinned hash differs from the piece's |
 | `piece.exists` | `kPieceExists` | Composer and reflection | that name and version exist in the workspace |
 | `piece.read_only` | `kPieceReadOnly` | Composer and reflection | a library piece |
-| `piece.in_use` | `kPieceInUse` | Composer and reflection | the open spec pins that version |
+| `piece.in_use` | `kPieceInUse` | Composer and reflection | the open blueprint pins that version |
 | `piece.bad_binding` | `kPieceBadBinding` | Manifest check | an input unbound, or bound to another dtype, rank or layout |
 | `piece.cycle` | `kPieceCycle` | Manifest check | buffer inputs of programs form a cycle |
 | `program.form_mixed` | `kProgramFormMixed` | Composer and reflection | keys of the one-pass form and a pin |

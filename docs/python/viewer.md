@@ -161,7 +161,7 @@ When the script gives details for the space, such as a few fields of each select
 
 The viewer keeps its last frames on the screen when the script stops. In `caliper-viewer`, the title gets "session ended", and the status window shows "SESSION ENDED" until you detach or close it. The Caliper app shows `SESSION ENDED` in the bar of its live page, `session ended` in its status bar and its title, and a `session ended` row in Activity. A killed script, with SIGKILL or a crash, looks the same in the viewer and in the app.
 
-The app stays attached to the ended session on any page until you detach or attach a different session. Then the landing command bar shows an outlined diamond and `SESSION ENDED` beside the script. The `live:` sources of the session keep their last data, and thus a spec over them shows the last values of the run.
+The app stays attached to the ended session on any page until you detach or attach a different session. Then the landing command bar shows an outlined diamond and `SESSION ENDED` beside the script. The `live:` sources of the session keep their last data, and thus a blueprint over them shows the last values of the run.
 
 ## Security
 

@@ -1,12 +1,12 @@
-# Spec Format
+# Blueprint Format
 
-Spec format version 2 (`caliper_spec = 2`) is the unified format for instruments written as specs. Every spec begins with `caliper_spec = 2` and an `[instrument]` table (`"instrument"` in JSON). Earlier format versions (`0` and `1`) are retired, and the reader refuses any version other than `2` with `spec.unsupported_version`. The JSON Schema is `src/builder/spec/schema/caliper-spec-v2.schema.json` (`$id = "urn:caliper:schema:spec:v2"`), and `caliper-mcp` serves it at `caliper://schema/caliper-spec-v2.schema.json`.
+Blueprint format version 3 (`caliper_blueprint = 3`) is the unified format for instruments written as blueprints. Every blueprint begins with `caliper_blueprint = 3` and an `[instrument]` table (`"instrument"` in JSON). Earlier format versions (`0`, `1` and `2`) are retired, and the reader refuses any version other than `3` with `blueprint.unsupported_version`. The JSON Schema is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` (`$id = "urn:caliper:schema:blueprint:v3"`), and `caliper-mcp` serves it at `caliper://schema/caliper-blueprint-v3.schema.json`.
 
-Whether a spec reads static workspace tables or connects to live tensors, step history, scenes, controls, state and GPU programs is a property of what the spec declares, not a separate spec subtype.
+Whether a blueprint reads static workspace tables or connects to live tensors, step history, scenes, controls, state and GPU programs is a property of what the blueprint declares, not a separate blueprint subtype.
 
-## Spec Keys
+## Blueprint Keys
 
-A spec declares `[instrument]` metadata (`id`, `title`, `description`, `layout_locked`, `x`), `source` entries, `panel` entries and a `layout`. A spec can also declare live and interactive keys that connect panels to runs, kept steps, state variables, controls and GPU programs. This table lists the interactive and live keys and the page that describes each one.
+A blueprint declares `[instrument]` metadata (`id`, `title`, `description`, `layout_locked`, `x`), `source` entries, `panel` entries and a `layout`. A blueprint can also declare live and interactive keys that connect panels to runs, kept steps, state variables, controls and GPU programs. This table lists the interactive and live keys and the page that describes each one.
 
 | Key | Place | Content | Page |
 |---|---|---|---|
@@ -33,9 +33,9 @@ A binding reference can stand at some of these keys. [State and References](stat
 
 ## Version Rules
 
-Every spec starts with `caliper_spec = 2` before its first table, and the canonical writers always emit `caliper_spec = 2` with the `[instrument]` table. The reader accepts version `2` only and refuses any other version (including retired versions `0` and `1`) with `spec.unsupported_version`.
+Every blueprint starts with `caliper_blueprint = 3` before its first table, and the canonical writers always emit `caliper_blueprint = 3` with the `[instrument]` table. The reader accepts version `3` only and refuses any other version (including retired versions `0`, `1` and `2`) with `blueprint.unsupported_version`.
 
-A saved spec-based instrument in a workspace loads when its spec states `caliper_spec = 2`. The host refuses any other format version before opening the instrument ([Refusal Messages](../reference/refusal-messages.md#spec-based-instruments)).
+A saved blueprint-based instrument in a workspace loads when its blueprint states `caliper_blueprint = 3`. The host refuses any other format version before opening the instrument ([Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
 
 ## Scene Panel
 
@@ -64,13 +64,13 @@ options = { up = "+z", axes = true }
 | `select` | `{ state, field, entity }` | None | The state that a pick writes |
 | `x_label`, `y_label`, `z_label` | Text | None | The titles of the axes of the data box |
 
-An orbit table has the keys `target`, `distance`, `azimuth` and `elevation`. In a pattern, `*` matches one path segment and `**` matches any number of segments. A scene that the script does not send shows "Source offline", and the validator warns with `spec.unresolved_source`, because a live scene can come later.
+An orbit table has the keys `target`, `distance`, `azimuth` and `elevation`. In a pattern, `*` matches one path segment and `**` matches any number of segments. A scene that the script does not send shows "Source offline", and the validator warns with `blueprint.unresolved_source`, because a live scene can come later.
 
-In the app, the spec page draws the panel from the live scene of the attached script. A drag orbits the view, the wheel zooms, a click picks and a shift-drag selects. The panel sends its picks and selections to the event ring as `pick` and `select` events that carry its panel id. [Run Control and Events](../agents/run-control-and-events.md) lists their keys. The command `panel.data` of a scene panel gives `{"scene": "<name>"}` and, for each entity, the shape, the minimum, the maximum and the values of its arrays. It also gives the programs of the panel ([Caliper API](../agents/http-api.md#get-v0spec)).
+In the app, the blueprint page draws the panel from the live scene of the attached script. A drag orbits the view, the wheel zooms, a click picks and a shift-drag selects. The panel sends its picks and selections to the event ring as `pick` and `select` events that carry its panel id. [Run Control and Events](../agents/run-control-and-events.md) lists their keys. The command `panel.data` of a scene panel gives `{"scene": "<name>"}` and, for each entity, the shape, the minimum, the maximum and the values of its arrays. It also gives the programs of the panel ([Caliper API](../agents/http-api.md#get-v0blueprint)).
 
 ## Controls
 
-The array `control` holds the controls of the spec. A control acts on one target.
+The array `control` holds the controls of the blueprint. A control acts on one target.
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
@@ -86,10 +86,10 @@ The `bind` string has one of these forms:
 - `param:<name>` is a parameter that the script registered with `caliper.param`.
 - `action:<name>` is an action that the script registered with `caliper.action`.
 - `run:pause` is the pause and the resume of the run.
-- `value` is a value that the spec holds.
+- `value` is a value that the blueprint holds.
 - `state:<id>` is a [state variable](state-and-references.md). A `readout` has no target and a `transport` binds `cursor`.
 
-Spec format 2 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
+Blueprint format 2 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
 
 | Kind | Targets | Options |
 |---|---|---|
@@ -100,31 +100,31 @@ A slider bound to a parameter takes the range and the scale of the parameter whe
 
 ## Programs
 
-The array `program` holds at most 16 GPU programs. A program is WGSL source with a declaration of its inputs, its output and its limits. The keys are `id` (at most 55 characters), `title`, `wgsl` (at most 64 KiB), `entry`, `inputs` (at most 8, each `{var, source}` with a source `live:<name>`), `output`, `limits` (`time_ms`, `memory_mb` and `every`) and `workgroups`. The output has the `kind` `geometry` or `pixels`. A geometry output names a scene `panel`, and optionally an `entity`, a `part` of `points` or `lines`, `max_count`, the `arrays` and a `style`. A pixels output has `width`, `height` and `format`. The validator holds each program to the limits of the sandbox, and it reports a target that is not a scene panel of the spec as `spec.unknown_panel`. [GPU Programs](../agents/gpu-programs.md) describes the keys, the limits and what the script does with a program. A program that holds the key `piece` has another form, which the next section describes.
+The array `program` holds at most 16 GPU programs. A program is WGSL source with a declaration of its inputs, its output and its limits. The keys are `id` (at most 55 characters), `title`, `wgsl` (at most 64 KiB), `entry`, `inputs` (at most 8, each `{var, source}` with a source `live:<name>`), `output`, `limits` (`time_ms`, `memory_mb` and `every`) and `workgroups`. The output has the `kind` `geometry` or `pixels`. A geometry output names a scene `panel`, and optionally an `entity`, a `part` of `points` or `lines`, `max_count`, the `arrays` and a `style`. A pixels output has `width`, `height` and `format`. The validator holds each program to the limits of the sandbox, and it reports a target that is not a scene panel of the blueprint as `blueprint.unknown_panel`. [GPU Programs](../agents/gpu-programs.md) describes the keys, the limits and what the script does with a program. A program that holds the key `piece` has another form, which the next section describes.
 
 ## Pieces
 
 A program is either a one-pass program or an instance of a piece. An instance holds the keys `id`, `title`, `piece`, `bind`, `panel` and `params`. It holds none of the keys `wgsl`, `entry`, `inputs`, `output`, `limits` and `workgroups`, and a mix of the two forms is `program.form_mixed`. The key `piece` is a pin with `name`, `version`, `hash` and `from`. The key `from` is `library` (the default), `workspace` or `inline`. The key `bind` maps each input of the piece to `live:<tensor>` or to `program:<id>/<resource>`. The key `panel` names a scene panel, and a program of a piece that draws needs it. The key `params` gives each parameter a number or a binding reference, at most 16 names.
 
-The top-level array `piece` holds inline pieces. Each one has the keys of a `piece.toml` manifest, and its table `files` holds the WGSL under `common`, `derive` and `draw`. Two inline pieces may not share a name and a version. The validator checks each inline piece on its own, and a program that pins an inline piece draws only when the piece is whole. A pin that names a piece that its source lacks, or a hash that differs, does not make the spec invalid. The spec opens, and the state of the program is `refused` with `piece.missing` or `piece.hash_mismatch`. [Pieces](../agents/pieces.md) describes the manifest, the halves, the hash and the commands.
+The top-level array `piece` holds inline pieces. Each one has the keys of a `piece.toml` manifest, and its table `files` holds the WGSL under `common`, `derive` and `draw`. Two inline pieces may not share a name and a version. The validator checks each inline piece on its own, and a program that pins an inline piece draws only when the piece is whole. A pin that names a piece that its source lacks, or a hash that differs, does not make the blueprint invalid. The blueprint opens, and the state of the program is `refused` with `piece.missing` or `piece.hash_mismatch`. [Pieces](../agents/pieces.md) describes the manifest, the halves, the hash and the commands.
 
 ## Old Stage Tables
 
-Library pieces replace the old `stage` array. A spec with a `[[stage]]` table opens without that stage. The report gives one `spec.stage_replaced` warning per table at `stage[<index>]`. Each message identifies the stage's kind, entity, and panel, and explains the replacement piece. The next save omits the stage and its review hash. Review hashes for programs stay in the spec.
+Library pieces replace the old `stage` array. A blueprint with a `[[stage]]` table opens without that stage. The report gives one `blueprint.stage_replaced` warning per table at `stage[<index>]`. Each message identifies the stage's kind, entity, and panel, and explains the replacement piece. The next save omits the stage and its review hash. Review hashes for programs stay in the blueprint.
 
 ## Provenance
 
-The table `provenance` marks a spec from someone else. It has `foreign` (true), `from` (a text that names the origin) and `reviewed`, a list of `{target, sha256}`. A target is `program:<id>`, and the hash is the SHA-256 of its WGSL. In a foreign spec, a program runs only when its hash is in `reviewed`, and else its state is `review`. A spec without `provenance` is the person's own. No command writes `provenance`, and `spec.set_text` refuses a text whose `provenance` differs from the open spec's with `spec.provenance_locked`.
+The table `provenance` marks a blueprint from someone else. It has `foreign` (true), `from` (a text that names the origin) and `reviewed`, a list of `{target, sha256}`. A target is `program:<id>`, and the hash is the SHA-256 of its WGSL. In a foreign blueprint, a program runs only when its hash is in `reviewed`, and else its state is `review`. A blueprint without `provenance` is the person's own. No command writes `provenance`, and `blueprint.set_text` refuses a text whose `provenance` differs from the open blueprint's with `blueprint.provenance_locked`.
 
 ## Control Layout
 
 A control is a leaf of the layout, as a panel is. A leaf is an id, and the id names a panel or a control. The commands `layout.place` and `layout.set` accept control ids. In a vertical split, a control leaf takes the height of one control row.
 
-A spec with no `layout` places its panels in a default grid. When the spec has controls, the default root is a vertical split of two children: the panels, then one horizontal split of the controls in declaration order. A single control is a leaf and not a split. The validator warns with `spec.unplaced_panel` for a control that the layout does not place.
+A blueprint with no `layout` places its panels in a default grid. When the blueprint has controls, the default root is a vertical split of two children: the panels, then one horizontal split of the controls in declaration order. A single control is a leaf and not a split. The validator warns with `blueprint.unplaced_panel` for a control that the layout does not place.
 
 ## Layout Shares
 
-A split takes the key `shares`: one positive number for each child. It replaces `ratio`, and a split with both is `spec.bad_layout`. A leaf may be a table `{ panel = "<id>", min = [columns, lines] }`, whose minimum is in characters and lines of the text scale, from 4 to 400 each.
+A split takes the key `shares`: one positive number for each child. It replaces `ratio`, and a split with both is `blueprint.bad_layout`. A leaf may be a table `{ panel = "<id>", min = [columns, lines] }`, whose minimum is in characters and lines of the text scale, from 4 to 400 each.
 
 ```toml
 [layout]
@@ -169,7 +169,7 @@ When `layout_locked` is `true`, every panel and control becomes non-closable and
 
 ## Control Commands
 
-The commands `control.create`, `control.patch` and `control.remove` edit the open spec as the panel commands do. Each one has a dry run, a diff, review for the origins that have it on, one undo step and a journal entry.
+The commands `control.create`, `control.patch` and `control.remove` edit the open blueprint as the panel commands do. Each one has a dry run, a diff, review for the origins that have it on, one undo step and a journal entry.
 
 `control.create` takes `id`, `kind` and `bind`, and optionally `title`, `closable`, `options`, `place` and `dry_run`. The argument `place` takes `target`, `where` (`beside`, `above`, `below` or `tabbed`) and `ratio`, and its target can be a panel or a control. Without `place`, the control joins the row of controls under the layout. `control.patch` takes `id` and a merge patch of `kind`, `title`, `closable`, `bind` and `options`. A key set to null is removed, and the id cannot change. `control.remove` takes `id` and removes the control from the layout. It fails with `control.not_closable` when `closable` is `false`, and with `layout.locked` when `layout_locked` is `true`.
 
@@ -181,14 +181,14 @@ Controls, scenes and programs use these validator codes:
 
 | Code | Stage | Cause |
 |---|---|---|
-| `spec.unknown_control_kind` | Parse | A `kind` that is not one of the nine kinds |
-| `spec.unsupported_control` | Validate | A kind of the format that this Caliper does not draw yet |
-| `spec.control_mismatch` | Validate | A target that the kind cannot take, or an option of another kind |
-| `spec.bad_binding` | Validate | A `bind` that does not match the target forms, or a scene slot that is not `live:<name>` |
-| `spec.duplicate_id` | Validate | A control id that is also a panel id |
-| `spec.unknown_panel` | Validate | A layout leaf that names no panel and no control |
-| `spec.out_of_range` | Validate | A slider with `min` not below `max`, a `step` not above 0, or `log` with `min` not above 0 |
-| `spec.too_many` | Validate | More than 64 controls, more than 64 patterns or more than 16 programs |
+| `blueprint.unknown_control_kind` | Parse | A `kind` that is not one of the nine kinds |
+| `blueprint.unsupported_control` | Validate | A kind of the format that this Caliper does not draw yet |
+| `blueprint.control_mismatch` | Validate | A target that the kind cannot take, or an option of another kind |
+| `blueprint.bad_binding` | Validate | A `bind` that does not match the target forms, or a scene slot that is not `live:<name>` |
+| `blueprint.duplicate_id` | Validate | A control id that is also a panel id |
+| `blueprint.unknown_panel` | Validate | A layout leaf that names no panel and no control |
+| `blueprint.out_of_range` | Validate | A slider with `min` not below `max`, a `step` not above 0, or `log` with `min` not above 0 |
+| `blueprint.too_many` | Validate | More than 64 controls, more than 64 patterns or more than 16 programs |
 
 ## Interactive Codes
 
@@ -196,14 +196,14 @@ Interactive keys add these codes. The pages named above state when each one appl
 
 | Code | Severity | Cause |
 |---|---|---|
-| `spec.bad_reference`, `spec.reference_not_allowed`, `spec.unknown_control`, `spec.unknown_state`, `spec.unknown_panel`, `spec.unknown_field`, `spec.reference_type`, `spec.reference_cycle`, `spec.reference_in_history` | Error | A binding reference that is wrong ([State and References](state-and-references.md#reference-errors)) |
-| `spec.history_not_allowed`, `spec.no_history` | Error | `history` on a source that is not a live tensor, and a `window` over a source that keeps no steps |
-| `spec.operator_shape` | Error | An operator input of another rank, or a column past the last |
-| `spec.duplicate_shortcut`, `spec.reserved_shortcut` | Error | A key of a segmented choice that is used twice, or that the app keeps |
-| `spec.bad_format` | Error | A bound text that does not parse |
+| `blueprint.bad_reference`, `blueprint.reference_not_allowed`, `blueprint.unknown_control`, `blueprint.unknown_state`, `blueprint.unknown_panel`, `blueprint.unknown_field`, `blueprint.reference_type`, `blueprint.reference_cycle`, `blueprint.reference_in_history` | Error | A binding reference that is wrong ([State and References](state-and-references.md#reference-errors)) |
+| `blueprint.history_not_allowed`, `blueprint.no_history` | Error | `history` on a source that is not a live tensor, and a `window` over a source that keeps no steps |
+| `blueprint.operator_shape` | Error | An operator input of another rank, or a column past the last |
+| `blueprint.duplicate_shortcut`, `blueprint.reserved_shortcut` | Error | A key of a segmented choice that is used twice, or that the app keeps |
+| `blueprint.bad_format` | Error | A bound text that does not parse |
 | `program.params_mismatch` | Error | A `Params` struct whose fields differ from the names |
-| `spec.state_writers` | Warning | Two controls write one state variable |
-| `spec.not_built` | Error | A key that is part of the format but not built: annotations on heatmaps and images, `legend` set to `true` or `false` outside a series panel, `scale_bar` outside a scene, and `choices_from` of a picker |
+| `blueprint.state_writers` | Warning | Two controls write one state variable |
+| `blueprint.not_built` | Error | A key that is part of the format but not built: annotations on heatmaps and images, `legend` set to `true` or `false` outside a series panel, `scale_bar` outside a scene, and `choices_from` of a picker |
 
 ## Piece Codes
 
@@ -212,12 +212,12 @@ The keys of pieces add these codes to the validator.
 | Code | Cause |
 |---|---|
 | `program.form_mixed` | A program with a `piece` pin that also holds a key of the one-pass form |
-| `spec.missing_key` | A program that pins an inline piece with a draw half and names no `panel` |
-| `spec.bad_value` | A pin hash that is not `sha256:` and 64 lowercase hex digits, or a name of a parameter that is not a WGSL name |
-| `spec.too_many` | A program with more than 16 `params` |
-| `spec.duplicate_id` | Two inline pieces with the same name and version |
+| `blueprint.missing_key` | A program that pins an inline piece with a draw half and names no `panel` |
+| `blueprint.bad_value` | A pin hash that is not `sha256:` and 64 lowercase hex digits, or a name of a parameter that is not a WGSL name |
+| `blueprint.too_many` | A program with more than 16 `params` |
+| `blueprint.duplicate_id` | Two inline pieces with the same name and version |
 | `piece.bad_name`, `piece.bad_manifest`, `piece.unknown_import` | An inline piece that breaks the rules of its name, its manifest or its imports |
-| `piece.bad_binding`, `piece.cycle` | A binding that is not `live:<tensor>` or `program:<id>/<resource>`, names a program that the spec lacks, or names a resource of its own program |
-| `spec.unknown_panel`, `program.bad_target` | A `panel` that is no panel of the spec, and a `panel` that is not a scene panel |
+| `piece.bad_binding`, `piece.cycle` | A binding that is not `live:<tensor>` or `program:<id>/<resource>`, names a program that the blueprint lacks, or names a resource of its own program |
+| `blueprint.unknown_panel`, `program.bad_target` | A `panel` that is no panel of the blueprint, and a `panel` that is not a scene panel |
 
-The code `spec.unsupported_control` is no longer given, because Caliper draws all nine control kinds.
+The code `blueprint.unsupported_control` is no longer given, because Caliper draws all nine control kinds.

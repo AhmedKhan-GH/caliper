@@ -114,7 +114,7 @@ It also registers actions `run`, `apply_clamp`, `reset`, and `generate`.
 
 `caliper.param("prompt", "")` registers a free-text parameter under the `text_params` wire capability.
 Values accept up to 4,096 UTF-8 bytes without embedded NUL characters.
-Spec controls with `kind = "text"` bind to `param:prompt`, while read-only `kind = "readout"` controls display `param:output.baseline`, `param:output.steered`, and `param:output.status`.
+Blueprint controls with `kind = "text"` bind to `param:prompt`, while read-only `kind = "readout"` controls display `param:output.baseline`, `param:output.steered`, and `param:output.status`.
 Pressing Return or leaving the prompt field retraces the graph, updates output bars, regenerates continuations, and refreshes examples at the next run boundary.
 
 ## Structured Wire Metadata

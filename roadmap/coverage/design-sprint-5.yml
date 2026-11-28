@@ -99,7 +99,7 @@ entries:
   ids:
   - REN-50
 - heading: 4. Viewport
-  item: Saved viewpoints in views, recordings and spec-based instruments (2 days).
+  item: Saved viewpoints in views, recordings and blueprint-based instruments (2 days).
   ids:
   - REN-23
   - REN-45
@@ -155,26 +155,26 @@ entries:
   ids:
   - EMB-17
   - EMB-18
-- heading: 7. Recordings through the hub and in spec panels
+- heading: 7. Recordings through the hub and in blueprint panels
   item: 'The hub recording and serving recordings: caliper serve --record and --recordings (6 days).'
   ids:
   - STR-15
-- heading: 7. Recordings through the hub and in spec panels
-  item: Spec version 1 with the scene primitive (4 days).
+- heading: 7. Recordings through the hub and in blueprint panels
+  item: Blueprint version 1 with the scene primitive (4 days).
   ids:
   - SPC-11
-- heading: 7. Recordings through the hub and in spec panels
-  item: Recording bindings in spec panels (2 days).
+- heading: 7. Recordings through the hub and in blueprint panels
+  item: Recording bindings in blueprint panels (2 days).
   ids:
   - SPC-22
-- heading: 7. Recordings through the hub and in spec panels
+- heading: 7. Recordings through the hub and in blueprint panels
   item: 'Instrument scenes in recordings and through the hub: a buffer readback in the graphics layer and
     the host encoding a wire-capable instrument scene as protocol 3.2 (3 days).'
   ids:
   - STR-31
-- heading: 7. Recordings through the hub and in spec panels
+- heading: 7. Recordings through the hub and in blueprint panels
   item: Done when a hub recording opens in a browser through the hub and in the app from the catalog,
-    a spec panel shows a recorded scene at the cursor, and a recording of mesh_scope scrubs in the app
+    a blueprint panel shows a recorded scene at the cursor, and a recording of mesh_scope scrubs in the app
     and in a browser.
   ids:
   - STR-15

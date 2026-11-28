@@ -105,10 +105,10 @@ entries:
   item: Pull request 15 (merged) switches the site, docs and README to the Minerals Caliper icon.
   reason: docs
 - pr: 17
-  item: 'Pull request 17 (merged) delivers sprint 3: the builder libraries, spec format, loaders, catalog,
+  item: 'Pull request 17 (merged) delivers sprint 3: the builder libraries, blueprint format, loaders, catalog,
     command layer and session, caliper-mcp, the side chat, the widget agent, command endpoints of Caliper
-    API, the spec runtime and instruments, the builder pane, drag and drop, approval cards and the first slice
-    of the browser spec page.'
+    API, the blueprint runtime and instruments, the builder pane, drag and drop, approval cards and the first slice
+    of the browser blueprint page.'
   ids:
   - SPC-01
   - SPC-02
@@ -126,7 +126,7 @@ entries:
 - pr: 17
   item: Deferred or not done in pull request 17. The attention entropy acceptance case waits on a reshape
     step; packaging of caliper-mcp and caliper-agent, a note on GPU contention during a live run, and
-    the rest of the browser spec page are not done; revoking a token does not close a stream already open.
+    the rest of the browser blueprint page are not done; revoking a token does not close a stream already open.
   ids:
   - SPC-13
   - AGT-10
@@ -151,7 +151,7 @@ entries:
   - AGT-04
 - pr: 18
   item: 'Deferred in pull request 18: Escape and the prompt key pass through the settings popup, a property
-    prompt can draw under another panel row, a selection outlives its spec, and packaging of caliper-agent
+    prompt can draw under another panel row, a selection outlives its blueprint, and packaging of caliper-agent
     with a Python runtime and the Shared GPU note in the side chat are not done.'
   ids:
   - AGT-05

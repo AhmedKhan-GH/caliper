@@ -2,22 +2,22 @@
 
 This page defines the interfaces of GPU programs. An agent that uses only `caliper-mcp` writes a WGSL compute program over a live training tensor, and the program draws new geometry in a scene panel or new pixels in an image panel. The same work adds the first intervention: a toggle that ablates a module of the model while the run trains.
 
-The page states the spec additions, the eight new commands, the program declaration, the sandbox, the cadence of a program, the wire path between the app and the script, the status of a program, the program events and the intervention commands. The design of the runtime in the script's process and its measurements are in `design/producer-runtime.md`. The conventions of commands, events and the effect `run` are in `design/instruments.md`.
+The page states the blueprint additions, the eight new commands, the program declaration, the sandbox, the cadence of a program, the wire path between the app and the script, the status of a program, the program events and the intervention commands. The design of the runtime in the script's process and its measurements are in `design/producer-runtime.md`. The conventions of commands, events and the effect `run` are in `design/instruments.md`.
 
 ## Status
 
-The features of this page are built. The eight commands edit the spec and read the hosts, the sandbox checks each program, the producer runtime runs programs in the script on Metal, and the toggle and the intervention commands ablate points of the watched model. A program runs only in a build with the WGSL compiler (Open Points, Wheel). The acceptance test is in `tests/gpu_programs/` as the ctest entry `caliper_gpu_programs_acceptance`, and Acceptance Test lists its steps. `docs/development/testing.md` describes it in GPU Programs Acceptance.
+The features of this page are built. The eight commands edit the blueprint and read the hosts, the sandbox checks each program, the producer runtime runs programs in the script on Metal, and the toggle and the intervention commands ablate points of the watched model. A program runs only in a build with the WGSL compiler (Open Points, Wheel). The acceptance test is in `tests/gpu_programs/` as the ctest entry `caliper_gpu_programs_acceptance`, and Acceptance Test lists its steps. `docs/development/testing.md` describes it in GPU Programs Acceptance.
 
-## Spec Additions
+## Blueprint Additions
 
-Programs join spec version 1, as `design/instruments.md` planned. A program is spec content: WGSL source with a declaration. It has a diff, an undo step and a journal entry like each other edit. Spec version 1 gains two top-level keys:
+Programs join blueprint version 1, as `design/instruments.md` planned. A program is blueprint content: WGSL source with a declaration. It has a diff, an undo step and a journal entry like each other edit. Blueprint version 1 gains two top-level keys:
 
 - **`program`** is an array of program declarations, at most 16.
-- **`provenance`** is an object that marks a spec from someone else.
+- **`provenance`** is an object that marks a blueprint from someone else.
 
-The value types are in `src/builder/include/caliper_builder/spec/program.h`, and `Spec` holds them as `programs` and `provenance`. The reader refuses both keys in a version 0 spec with `spec.unknown_key`. The argument schema of `program.create` in `src/builder/commands/command_table.cpp` is the reference for the JSON form. The schema of version 1 copies it as `$defs/program` and `$defs/provenance`.
+The value types are in `src/builder/include/caliper_builder/blueprint/program.h`, and `Blueprint` holds them as `programs` and `provenance`. The reader refuses both keys in a version 0 blueprint with `blueprint.unknown_key`. The argument schema of `program.create` in `src/builder/commands/command_table.cpp` is the reference for the JSON form. The schema of version 1 copies it as `$defs/program` and `$defs/provenance`.
 
-Earlier specs used the `stage` key for changes to an entity's color or vertex function. Library pieces replace that key. An old `[[stage]]` table produces the warning `spec.stage_replaced` at `stage[<index>]`. The message explains the replacement piece. The spec opens without the stage or its review hash.
+Earlier blueprints used the `stage` key for changes to an entity's color or vertex function. Library pieces replace that key. An old `[[stage]]` table produces the warning `blueprint.stage_replaced` at `stage[<index>]`. The message explains the replacement piece. The blueprint opens without the stage or its review hash.
 
 ### Program Declaration
 
@@ -86,9 +86,9 @@ struct CaliperFrame {
 
 ### Provenance
 
-The object `provenance` marks a spec from someone else, such as a shared or downloaded spec. Its keys are `foreign` (true), `from` (a free text that names the origin) and `reviewed`, a list of `{target, sha256}`. A target is `program:<id>`, and the hash is the SHA-256 of its WGSL.
+The object `provenance` marks a blueprint from someone else, such as a shared or downloaded blueprint. Its keys are `foreign` (true), `from` (a free text that names the origin) and `reviewed`, a list of `{target, sha256}`. A target is `program:<id>`, and the hash is the SHA-256 of its WGSL.
 
-No command writes `provenance`. The app writes it when it opens a spec from outside the workspace, and the edits of a command keep it. In a foreign spec, a program runs only when its hash is in `reviewed`. Else its state is `review`, and it does not run. The review card that adds a hash comes in a later task. A spec without `provenance` is the person's own, and its programs run at once.
+No command writes `provenance`. The app writes it when it opens a blueprint from outside the workspace, and the edits of a command keep it. In a foreign blueprint, a program runs only when its hash is in `reviewed`. Else its state is `review`, and it does not run. The review card that adds a hash comes in a later task. A blueprint without `provenance` is the person's own, and its programs run at once.
 
 ## Commands
 
@@ -96,7 +96,7 @@ Eight commands join the command table. Each one becomes an MCP tool with the dot
 
 | Command | Effect | Mutates | Frame Thread | Function |
 |---|---|---|---|---|
-| `program.create` | `edit` | Yes | Yes | Adds a program to the open spec |
+| `program.create` | `edit` | Yes | Yes | Adds a program to the open blueprint |
 | `program.patch` | `edit` | Yes | Yes | Changes a program with a JSON merge patch |
 | `program.remove` | `edit` | Yes | Yes | Removes a program |
 | `program.status` | `read` | No | Yes | Returns the state of each program |
@@ -109,7 +109,7 @@ The `events.wait` kinds gain `program`, and its event schema gains the program k
 
 ### Edit Rules
 
-The program edits are edits of the open spec. They follow the rules of the panel commands: a dry run, a diff, review for the origins that have review on, one undo step and a journal entry. `apply_spec_edit()` gives them to `apply_program_edit()` in `src/builder/session/program_edit.cpp`.
+The program edits are edits of the open blueprint. They follow the rules of the panel commands: a dry run, a diff, review for the origins that have review on, one undo step and a journal entry. `apply_blueprint_edit()` gives them to `apply_program_edit()` in `src/builder/session/program_edit.cpp`.
 
 ### Program Commands
 
@@ -119,7 +119,7 @@ The program edits are edits of the open spec. They follow the rules of the panel
 
 `program.status` takes an optional `id`. It returns `programs`, a list of the status items of Program Status. It reads the state that the program hosts of the app report, and it answers with `host` set to `none` for an item that no host runs.
 
-The person's own agent needs no review card for a program. The sandbox is always on, and the panel shows the source. The review settings of spec edits apply as for each other edit.
+The person's own agent needs no review card for a program. The sandbox is always on, and the panel shows the source. The review settings of blueprint edits apply as for each other edit.
 
 ### Command Errors
 
@@ -127,10 +127,10 @@ Each error has a code and one plain sentence. The codes are constants in `src/bu
 
 | Code | Cause |
 |---|---|
-| `program.exists` | A program with this id is in the spec |
-| `program.not_found` | The spec has no program with this id |
-| `program.bad_target` | The output names a panel that is not a scene panel, or `program.create` names a panel that the spec does not have |
-| `spec.provenance_locked` | `spec.set_text` gives a provenance table that differs from the open spec's |
+| `program.exists` | A program with this id is in the blueprint |
+| `program.not_found` | The blueprint has no program with this id |
+| `program.bad_target` | The output names a panel that is not a scene panel, or `program.create` names a panel that the blueprint does not have |
+| `blueprint.provenance_locked` | `blueprint.set_text` gives a provenance table that differs from the open blueprint's |
 | `program.too_large` | The source is above its size limit |
 | `program.directive_not_allowed` | The source has an `enable`, `requires` or `diagnostic` directive |
 | `program.compile_failed` | The compiler refused the source, or the entry point is named `main`; the message has the line and the column |
@@ -141,7 +141,7 @@ Each error has a code and one plain sentence. The codes are constants in `src/bu
 | `program.over_limits` | A count, a size, a workgroup or a limit is above its maximum |
 | `program.compiler_unavailable` | The build has no WGSL compiler; a dry run cannot check the source |
 
-The validator of a spec reports a target panel that the spec does not have as `spec.unknown_panel`. Without the compiler library, `program.create` applies the edit with the warning `program.not_checked`. The hosts check each program again before a backend sees it, thus the editor's check gives early messages and is not the guard.
+The validator of a blueprint reports a target panel that the blueprint does not have as `blueprint.unknown_panel`. Without the compiler library, `program.create` applies the edit with the warning `program.not_checked`. The hosts check each program again before a backend sees it, thus the editor's check gives early messages and is not the guard.
 
 ## Sandbox
 
@@ -152,7 +152,7 @@ The sandbox is automatic and always on. The same checks run in the editor before
 The checks run in this order, and the first failure stops the program with its code:
 
 1. **Declaration.** The ids, the counts, the sizes and the limits are inside their maximums (`check_declaration()`).
-2. **Provenance.** A program of a foreign spec has its hash in `reviewed`, else its state is `review`.
+2. **Provenance.** A program of a foreign blueprint has its hash in `reviewed`, else its state is `review`.
 3. **Source.** The source is inside its size limit, and it has no directive (`check_source()`).
 4. **Compile.** `caliper-wgsl` parses and validates the source (`compile_and_reflect()`). Naga refuses a store to a `var<storage, read>` binding. The hosts translate the source with bounds checks (Bounds Checks below).
 5. **Entry point.** A program has the compute entry point, with at most 256 invocations in a workgroup.
@@ -275,7 +275,7 @@ The security rule of the wire protocol says that no message carries code. WGSL i
 
 ### Attachment
 
-The app keeps the programs of the open spec and the programs of the attached script equal. The session calls `ProgramHost::reconcile()` after each change of the open spec, and the app's host compares the programs by id and hash. It sends `set` for a new or changed program and `remove` for a removed one. After an attachment, it sends each program again. Without an attached script, a program's host is `none` and its state is `waiting`.
+The app keeps the programs of the open blueprint and the programs of the attached script equal. The session calls `ProgramHost::reconcile()` after each change of the open blueprint, and the app's host compares the programs by id and hash. It sends `set` for a new or changed program and `remove` for a removed one. After an attachment, it sends each program again. Without an attached script, a program's host is `none` and its state is `waiting`.
 
 ### Output Route
 
@@ -412,7 +412,7 @@ Each decision below has its reason in one line.
 - **Toggle now.** The toggle control is built with the interventions, because the acceptance test needs it. The picker and the text control stay for the interface layer.
 - **Sandbox library.** The sandbox is the builder module `caliper_builder_programs` without dependencies, because the builder configures on its own and all three hosts must run the same checks.
 - **Unchecked edits.** Without the compiler library, an edit applies with `program.not_checked`, because the hosts check again before any run.
-- **Bounds checks.** Every program from a spec compiles with `ReadZeroSkipWrite` on buffers and texel loads, because a store past an output landed in a training tensor on Metal.
+- **Bounds checks.** Every program from a blueprint compiles with `ReadZeroSkipWrite` on buffers and texel loads, because a store past an output landed in a training tensor on Metal.
 - **No wait after a timeout.** The runtime's backend gives its Metal objects to a reaper, because a wait on the GPU on the training thread froze training while a pass ran.
 - **Timeouts only.** The sandbox has no static loop limit, because literal bounds bound neither the invocation count nor the work of an iteration, and they refuse loops over an input's length.
 - **Interventions linger.** An intervention ends after the same 5 s without a controlling connection as a program, because nobody can see or clear an ablation that stays on.
@@ -430,7 +430,7 @@ Each decision below has its reason in one line.
 - **Sender's time in `D`.** The CPU time of the sender's thread between two passes counts for the earlier pass, because it publishes that pass's snapshots under the GIL.
 - **Status in the snapshot.** The cadence travels in each snapshot, because the app then knows it for each view without a new message, and a reader ignores the key.
 - **No copy from the host.** The color table of the scene `model` is made once for each device, because a copy from the host to MPS waits for torch's whole queue, which cost a third of the throughput at ten publishes a second.
-- **Version 1.** Programs join spec version 1, because `design/instruments.md` planned them there before version 1 reaches `main`.
+- **Version 1.** Programs join blueprint version 1, because `design/instruments.md` planned them there before version 1 reaches `main`.
 - **Provenance by the app.** No command writes `provenance`, because a mark that an agent can clear protects nothing.
 - **Internal C interface.** The runtime's C header is in `src/host/producer`, because the native module is its only caller.
 - **Schema with the codec.** The schema of version 1 gains its three keys with the codec, because the reader refuses the keys until the codec reads them.

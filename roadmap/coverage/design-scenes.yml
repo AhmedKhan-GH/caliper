@@ -33,7 +33,7 @@ entries:
   - REN-06
   - REN-07
 - heading: What is built and what is planned
-  item: Sprint 3's spec format reserves the panel primitive name scene and the catalog kind recording.
+  item: Sprint 3's blueprint format reserves the panel primitive name scene and the catalog kind recording.
   ids:
   - SPC-11
 - heading: What is built and what is planned

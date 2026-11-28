@@ -126,16 +126,16 @@ A process loads one libtorch, which the host provides for every instrument in it
 
 #### Several Copies of One Instrument
 
-Several copies of one instrument id can be installed at once, such as a shipped copy, a user copy and a development build. The host loads one copy per id. It takes the highest version whose library or spec is present and that passes every check made before opening. These checks are the requirements above, the [UI-stack hash](#sdk-version) and the [data schema](#stored-data-versions). If the host refuses the newest copy, it falls back to the next highest, and so on. The choice never runs instrument code. The landing screen lists every copy: a refused copy with its reason, and each other passing copy as `SHADOWED`, with the name of the chosen copy.
+Several copies of one instrument id can be installed at once, such as a shipped copy, a user copy and a development build. The host loads one copy per id. It takes the highest version whose library or blueprint is present and that passes every check made before opening. These checks are the requirements above, the [UI-stack hash](#sdk-version) and the [data schema](#stored-data-versions). If the host refuses the newest copy, it falls back to the next highest, and so on. The choice never runs instrument code. The landing screen lists every copy: a refused copy with its reason, and each other passing copy as `SHADOWED`, with the name of the chosen copy.
 
 The host searches in this order:
 
 1. The development folders: the `caliper dev` folder, those given with `--instruments <dir>` in order, then those in `CALIPER_INSTRUMENT_PATH` (see [CLI](../reference/cli.md#search-order)).
-2. The `instruments/` folder of the open workspace, which holds [spec-based instruments](../instruments/manifest.md#spec-based-instruments) only.
+2. The `instruments/` folder of the open workspace, which holds [blueprint-based instruments](../instruments/manifest.md#blueprint-based-instruments) only.
 3. The user instruments folder.
 4. The `instruments/` folder beside the executable, which holds the instruments shipped with the app.
 
-Instruments written as specs and instruments with libraries share one set of ids, and the same rule compares their copies. An instrument written as a spec has no library. It passes when its spec file is in place and the host meets its `min_host` and spec format version (`2`).
+Instruments written as blueprints and instruments with libraries share one set of ids, and the same rule compares their copies. An instrument written as a blueprint has no library. It passes when its blueprint file is in place and the host meets its `min_host` and blueprint format version (`3`).
 
 Version decides, and the search order only breaks ties between equal versions in favor of the copy found first. Thus a development build replaces an installed copy only when its version is at least as high.
 
