@@ -8,9 +8,10 @@
 // resource versions of the two programs.
 //
 // The picture is tied to a frame: once every program of the module reports that it draws the
-// recorded step, a callback that runs after every other animation callback of one frame copies the
-// page's canvas and each module canvas into one picture, in the same task as the module's frame (a
-// WebGPU canvas keeps its texture only until the end of that task).
+// recorded step, each module canvas is copied in the same task as a module frame that its programs
+// drew (a WebGPU canvas keeps its texture only until the end of that task, and the rule of a copy
+// is in the init script below). A callback that runs after every other animation callback of one
+// frame then puts the page's canvas and the copies into one picture.
 //
 // The rules, as tests/draw_parity uses them, without ID targets, so a pixel's neighborhood tells
 // its kind, applied to each panel, control and tab strip on its own (the app's rectangles), and to
@@ -113,6 +114,32 @@ function recording(): { app: MockApp; blueprint: Json; step: number } {
   return { app: { blueprints: { [blueprint.instrument.id]: blueprint }, data: { [blueprint.instrument.id]: data }, requests: [] }, blueprint, step };
 }
 
+/** The hang guard of each wait of the capture: for every program to run, then for the frames that it drew. */
+const WAIT_MS = 90_000;
+
+/**
+ * The error of a wait that timed out: each module program's state, step and frames as the module reports them, why
+ * the capture did not take each module's frame, then the page's state, each module's counters and the console.
+ */
+async function waitFailed(page: Page, e: unknown, consoleLines: string[]): Promise<Error> {
+  const why = await page.evaluate(() => {
+    const w = window as any, s = w.caliperBlueprint?.debugState(), d = w.__dashboard;
+    const mounts = w.caliperBlueprint ? [...(w.caliperBlueprint.programs.mounts as Map<string, any>).values()] : [];
+    const programs: string[] = [];
+    for (const m of mounts) {
+      const raw = m.handle?.stats.programs;
+      let list: any[] = [];
+      try { list = typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { /* not yet published */ }
+      for (const p of list) programs.push(`${m.panel}/${p.id}: ${p.state}, step ${p.step}, frames ${p.frames}`);
+      if (d?.armed) programs.push(`${m.panel}: ${d.snaps.has(m.panel) ? 'taken' : `not taken (${d.why.get(m.panel) ?? 'no publish of the module since the capture was armed'})`}`);
+    }
+    const mods = mounts.map((m) => ({ panel: m.panel, failed: m.failed, starting: !!m.starting, stats: m.handle?.stats ?? null }));
+    return { programs, state: { panels: s?.panels.map((p: any) => [p.id, p.drawn, p.state]), programs: s?.programs, mods } };
+  }).catch(() => ({ programs: [] as string[], state: {} }));
+  return new Error(`${e}: ${why.programs.join('; ')}; ${JSON.stringify(why.state).slice(0, 4000)}; ` +
+    `console: ${consoleLines.slice(-30).join(' | ').slice(0, 3000)}`);
+}
+
 /** The page's picture at the first frame at which every program draws `step`, with the text it drew. */
 async function composite(page: Page, step: number, programs: number, consoleLines: string[]): Promise<Composite> {
   await page.waitForFunction(([step, n]) => {
@@ -128,19 +155,12 @@ async function composite(page: Page, step: number, programs: number, consoleLine
         if (p.state === 'running' && p.step === step && p.frames >= 1) running++;
     }
     return progs.length === n && running === n && s.controls.every((c: any) => c.text || c.kind === 'readout');
-  }, [step, programs], { timeout: 90_000, polling: 100 }).catch(async (e) => {
-    // Why no frame came: the page's programs, each module's counters and the console.
-    const why = await page.evaluate(() => {
-      const w = window as any, s = w.caliperBlueprint?.debugState();
-      const mods = w.caliperBlueprint ? [...(w.caliperBlueprint.programs.mounts as Map<string, any>).values()].map((m) =>
-        ({ panel: m.panel, failed: m.failed, starting: !!m.starting, stats: m.handle?.stats ?? null })) : [];
-      return { panels: s?.panels.map((p: any) => [p.id, p.drawn, p.state]), programs: s?.programs, mods };
-    }).catch(() => ({}));
-    throw new Error(`${e}: ${JSON.stringify(why).slice(0, 4000)}; console: ${consoleLines.slice(-30).join(' | ').slice(0, 3000)}`);
-  });
-  return page.evaluate(() => new Promise<Composite>((done) => {
+  }, [step, programs], { timeout: WAIT_MS, polling: 100 }).catch(async (e) => { throw await waitFailed(page, e, consoleLines); });
+  await page.evaluate((step) => {
     const w = window as any;
     w.caliperBlueprint.stop();
+    w.__dashboard.step = step;
+    w.__dashboard.result = null;
     w.__dashboard.snaps.clear();
     w.__dashboard.ready = () => {
       for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
@@ -187,13 +207,16 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       }
       return { labels, scenes };
     };
-    w.__dashboard.done = (rgba: string, frame: number) => done({ rgba, frame, texts: [...w.caliperTextLog],
-      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules() });
+    w.__dashboard.done = (rgba: string, frame: number) => { w.__dashboard.result = { rgba, frame, texts: [...w.caliperTextLog],
+      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules() }; };
     // The page draws once more, so the text log holds this picture's text.
     w.caliperTextLog.length = 0;
     w.caliperBlueprint.redraw();
-    requestAnimationFrame(() => { w.__dashboard.armed = true; });
-  }));
+    requestAnimationFrame(() => w.__dashboard.arm());
+  }, step);
+  await page.waitForFunction(() => (window as any).__dashboard.result !== null, null, { timeout: WAIT_MS, polling: 100 })
+    .catch(async (e) => { throw await waitFailed(page, e, consoleLines); });
+  return page.evaluate(() => (window as any).__dashboard.result as Composite);
 }
 
 interface Counts { area: number; interior: number; over: number; maxDiff: number; edge: number; edgeDiffer: number; masked: number; first: string }
@@ -279,11 +302,58 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
   await page.addInitScript(() => {
     const w = window as any;
     w.caliperTextLog = [];
-    w.__dashboard = { armed: false, compose: null, done: null, ready: null, snaps: new Map() };
+    w.__dashboard = { armed: false, compose: null, done: null, ready: null, result: null, step: -1, snaps: new Map(),
+      base: new Map(), seen: new Map(), why: new Map(), arm: null };
     // Each module's WebGPU canvas keeps its presented surface texture only within the animation
     // frame that rendered it, and a slow software adapter can skip or delay a swapchain texture on
     // one tick; copy each presented canvas synchronously after its callback and finish once all
-    // shown modules have presented an opaque frame.
+    // shown modules have presented a frame that their programs drew.
+    //
+    // The rule of a copy: it counts only when the programs drew that frame. A frame of the cleared
+    // ground alone is opaque too, so the copy is judged by the module's counters. The module
+    // publishes them (Module.caliperStats: `frames`, its own frames, and `programs`, each program's
+    // state, step and `frames`, the frames that the program encoded) at the end of a frame, every
+    // 15 frames or 250 ms (web/wasm/src/main.cpp). The first look after a publish follows that
+    // frame's callback in the same task, so the counters there are that frame's. A copy taken
+    // there counts when every program of the module runs at the recorded step, its `frames` is
+    // above the count read when the capture was armed, and its `frames` grew by as many frames as
+    // the module drew since the publish before: the program drew each of those frames, the last
+    // one too. A frame that a late program postponed grows the module's count and not the
+    // program's, so its copy does not count, and the capture waits for the next publish. A later
+    // change, Dashboard Draw Counts, replaces this rule with an exact count of draws in each frame.
+    const programsOf = (stats: any): any[] => {
+      const raw = stats?.programs;
+      try { return typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { return []; }
+    };
+    const framesOf = (list: any[]): Record<string, number> => Object.fromEntries(list.map((p) => [p.id, Number(p.frames)]));
+    // The counts when the capture is armed: the base of the rule, and the first publish to compare.
+    w.__dashboard.arm = () => {
+      const d = w.__dashboard;
+      for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
+        const stats = m.handle?.stats, frames = framesOf(programsOf(stats));
+        d.base.set(m.panel, frames);
+        d.seen.set(m.panel, { drawn: Number(stats?.frames), frames });
+      }
+      d.why.clear();
+      d.armed = true;
+    };
+    // Null when the module published nothing since the last look, '' when its frame counts, else why it does not.
+    const judge = (m: any): string | null => {
+      const d = w.__dashboard, stats = m.handle?.stats, seen = d.seen.get(m.panel);
+      const drawn = Number(stats?.frames);
+      if (!seen || !Number.isFinite(drawn) || drawn === seen.drawn) return null;
+      const list = programsOf(stats), frames = framesOf(list), base = d.base.get(m.panel) ?? {};
+      d.seen.set(m.panel, { drawn, frames });
+      for (const { id } of (m.programs ?? []) as { id: string }[]) {
+        const p = list.find((q) => q.id === id);
+        if (!p) return `${id}: the module does not report it`;
+        if (p.state !== 'running' || p.step !== d.step) return `${id}: ${p.state} at step ${p.step}`;
+        if (!(frames[id] > base[id])) return `${id}: ${frames[id]} frames, as when the capture was armed`;
+        if (frames[id] - seen.frames[id] !== drawn - seen.drawn)
+          return `${id}: drew ${frames[id] - seen.frames[id]} of the module's ${drawn - seen.drawn} frames since its publish before`;
+      }
+      return '';
+    };
     const original = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
     let last = 0, lastBatch = -1, frame = 0;
     let check: HTMLCanvasElement | null = null;
@@ -301,9 +371,20 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       for (const m of mounts.values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
         if (!mc || m.box.style.display === 'none' || mc.width < 1 || mc.height < 1) continue;
+        const why = judge(m);
+        if (why === null) continue;
+        if (why) {
+          w.__dashboard.why.set(m.panel, why);
+          continue;
+        }
+        // The canvas holds the texture of its frame only in that frame's task.
         cg.clearRect(0, 0, 1, 1);
         cg.drawImage(mc, 0, 0, 1, 1, 0, 0, 1, 1);
-        if (cg.getImageData(0, 0, 1, 1).data[3] !== 255) continue;
+        if (cg.getImageData(0, 0, 1, 1).data[3] !== 255) {
+          w.__dashboard.why.set(m.panel, 'the canvas held no texture at the publish');
+          continue;
+        }
+        w.__dashboard.why.delete(m.panel);
         let probe = w.__dashboard.snaps.get(m.panel) as HTMLCanvasElement | undefined;
         if (!probe) probe = document.createElement('canvas');
         if (probe.width !== mc.width || probe.height !== mc.height) {
