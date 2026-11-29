@@ -17,8 +17,9 @@ theme:
     - content.code.copy
     - search.suggest
 extra:
-  # The header logo opens the full docs tree (docs/contents.md, filled by the sternbild plugin).
-  homepage: /caliper/docs/contents/
+  # The header logo and the product name open the Caliper site. "Documentation" at the top of the sidebar opens
+  # the docs home (docs-theme/hooks/header_links.py).
+  homepage: https://ahmedkhan-gh.github.io/caliper/
 # The navigation follows the folders under docs/; a .nav.yml in a folder sets its order.
 # The sternbild plugin supplies the theme, brand icon, contents tree, and the roadmap and candidate pages.
 hooks:
@@ -26,6 +27,8 @@ hooks:
   - docs-theme/hooks/c_reference.py
   # Serves <caliper-replay>, the recorded MNIST run, fallback capture, and built WASM views under assets/caliper-replay/.
   - docs-theme/hooks/replay_assets.py
+  # Links the header product name to the Caliper site, and adds "Documentation" (the docs home) atop the sidebar.
+  - docs-theme/hooks/header_links.py
 # A local `mkdocs serve` rebuilds when the registry, Caliper Python, or the C headers change.
 watch:
   - roadmap
