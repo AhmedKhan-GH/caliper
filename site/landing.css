@@ -45,10 +45,10 @@ body { background: transparent; }
 .btn-solid.is-disabled, .btn-solid.is-disabled:hover { background: #665137; color: #151412; }
 .btn-outline.is-disabled, .btn-outline.is-disabled:hover { border-color: #665137; color: #807c73; background: rgba(24, 23, 21, .5); }
 
-/* U-Net section: a sticky stage pinned for 300vh of scroll, holding the MODEL 3D panel over the water.
+/* U-Net section: a sticky stage pinned for 400vh of scroll, holding the MODEL 3D panel over the water.
    unet.js pulls the section up so the top of the panel shows below the hero buttons on the first
    screen; the calc below is the same pull for a desktop hero when the script has not run. */
-.unet { --unet-top: 61px; position: relative; height: calc(100svh - var(--unet-top) + 300vh); margin-top: calc(256px - 56svh); }
+.unet { --unet-top: 61px; position: relative; height: calc(100svh - var(--unet-top) + 400vh); margin-top: calc(256px - 56svh); }
 .unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; }
 .unet-panel { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; max-height: 800px; background: #181715; border: 1px solid #393836; }
 .unet-head { flex: none; display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #8d836a; font: 12px/1 var(--text); white-space: nowrap; }

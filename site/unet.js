@@ -1,5 +1,7 @@
 // Stable Diffusion 1.5 U-Net in the style of Caliper's MODEL 3D panel: matte slabs, 1 px edges,
-// a bold frame for cross-attention, labels beside the slabs, an orientation gizmo. Architecture only.
+// a bold frame for cross-attention, labels beside the slabs, an orientation gizmo. With a recording
+// loaded (unet-data.js), each slab's top face shows its recorded activation map as a Viridis heatmap,
+// one atlas tile per U-Net evaluation, and a readout shows the predicted image of that evaluation.
 //
 // Source: stable-diffusion-v1-5/unet/config.json (block_out_channels 320, 640, 1280, 1280;
 // layers_per_block 2; three CrossAttnDownBlock2D and one DownBlock2D; one UpBlock2D and three
@@ -12,7 +14,7 @@
 // it. The 77 prompt tokens are a column of ticks with one thread into each transformer.
 //
 // createUnetView(view) draws into an element and renders only when asked. Sections marked
-// data-unet-scroll drive it from the scroll position.
+// data-unet-scroll drive it from the scroll position and load the recording when they come near.
 import * as THREE from 'three';
 
 // ---- Architecture ----
@@ -136,6 +138,24 @@ const STYLE = `
 .unet-label .tag { margin-left: .6em; letter-spacing: .06em; }
 .unet-gizmo { position: absolute; top: 14px; right: 18px; width: 112px; height: 112px; pointer-events: none; }
 @media (max-width: 600px) { .unet-gizmo { top: 10px; right: 10px; width: 84px; height: 84px; } }
+.unet-view.is-interactive { cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.unet-view.is-interactive[data-hover]:not([data-hover=""]) { cursor: pointer; }
+.unet-view.is-dragging { cursor: grabbing; }
+.unet-readout { position: absolute; bottom: 12px; padding: 7px 9px 9px; background: #181715; border: 1px solid #393836; font: 12px/1.35 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; color: #ccc9c4; pointer-events: none; white-space: nowrap; }
+.unet-readout.is-x0 { left: 12px; }
+.unet-readout.is-slab { right: 12px; width: 214px; white-space: normal; }
+.unet-readout[hidden] { display: none; }
+.unet-readout .ro-title { color: #d5d4d0; }
+.unet-readout .ro-meta { color: #83827e; }
+.unet-readout canvas { display: block; margin-top: 6px; image-rendering: pixelated; background: #12110f; }
+.unet-readout .ro-bar { width: 100%; height: 6px; margin-top: 6px; image-rendering: auto; }
+.unet-readout canvas[hidden], .unet-readout div:empty { display: none; }
+.unet-readout .ro-scale { display: flex; justify-content: space-between; gap: 12px; color: #83827e; }
+@media (max-width: 600px) {
+  .unet-readout { bottom: 8px; padding: 5px 7px 7px; font-size: 11px; }
+  .unet-readout.is-x0 { left: 8px; width: 104px; white-space: normal; }
+  .unet-readout.is-slab { right: 8px; width: auto; left: 120px; }
+}
 `;
 
 const OVER = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
@@ -197,6 +217,28 @@ void main() {
   fragColor = vec4(mix(uSide, uTop, vTop) * uA, uA);
 }`;
 
+// Heatmaps: the slab's atlas tile for the current evaluation, one texel per spatial cell (nearest),
+// through the Viridis lookup table. Row 0 of the map lies along the far edge of the top face.
+const HEAT_VERT = /* glsl */`
+out vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+}`;
+const HEAT_FRAG = /* glsl */`
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uAtlas;
+uniform sampler2D uLut;
+uniform ivec2 uOrigin;
+uniform float uRes;
+layout(location = 0) out highp vec4 fragColor;
+void main() {
+  ivec2 p = ivec2(clamp(floor(vec2(vUv.x, 1.0 - vUv.y) * uRes), 0.0, uRes - 1.0));
+  float code = texelFetch(uAtlas, uOrigin + p, 0).r;
+  fragColor = vec4(texelFetch(uLut, ivec2(int(code * 255.0 + 0.5), 0), 0).rgb, 1.0);
+}`;
+
 const SEG = (() => {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
@@ -205,8 +247,10 @@ const SEG = (() => {
 })();
 
 // Draws the model into `view`. Nothing renders until render() is called.
-// Options: look 'panel' | 'ocean', labels (shown when the view is at least 600 px wide), select (a slab id, bronze).
-export function createUnetView(view, { look = 'panel', labels = true, select = '' } = {}) {
+// Options: look 'panel' | 'ocean', labels (shown when the view is at least 600 px wide), select (a slab id,
+// bronze), interactive (drag to orbit, hover and click a slab), onRequest (called when an interaction
+// needs a new frame; the default renders on the next animation frame).
+export function createUnetView(view, { look = 'panel', labels = true, select = '', interactive = true, onRequest = null } = {}) {
   if (!document.getElementById('unet-style')) {
     const s = document.createElement('style');
     s.id = 'unet-style';
@@ -225,7 +269,16 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   const gizmo = document.createElement('canvas');
   gizmo.className = 'unet-gizmo';
   gizmo.setAttribute('aria-hidden', 'true');
-  view.append(canvas, svg, labelsEl, gizmo);
+  // Readouts: the predicted image of the current evaluation, and the hovered or pinned slab.
+  const x0Box = document.createElement('div');
+  x0Box.className = 'unet-readout is-x0';
+  x0Box.innerHTML = '<div class="ro-title">Predicted image</div><div class="ro-meta">loading</div><canvas></canvas>';
+  const slabBox = document.createElement('div');
+  slabBox.className = 'unet-readout is-slab';
+  slabBox.hidden = true;
+  slabBox.innerHTML = '<div class="ro-title"></div><div class="ro-meta"></div><canvas class="ro-map"></canvas><div class="ro-meta ro-range"></div><canvas class="ro-bar" width="256" height="1"></canvas><div class="ro-scale"><span></span><span></span></div><div class="ro-meta ro-hint"></div>';
+  x0Box.hidden = true;
+  view.append(canvas, svg, labelsEl, gizmo, x0Box, slabBox);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
   const DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -282,15 +335,26 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     const bold = p.attn > 0 || selected;
     for (let i = 0; i < 4; i++) lb.add(top[i], top[(i + 1) % 4], selected ? BRONZE : p.attn ? L.frame : edge, bold ? 1 : L.edgeA, p.attn ? 1.6 : 1);
     lb.commit();
-    group.add(fill, lb.mesh);
+    // The heatmap lies just above the top face and stays hidden until a recording arrives.
+    const heat = new THREE.Mesh(new THREE.PlaneGeometry(p.s, p.s).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: HEAT_VERT, fragmentShader: HEAT_FRAG, ...OVER,
+      uniforms: { uAtlas: { value: null }, uLut: { value: null }, uOrigin: { value: new THREE.Vector2() }, uRes: { value: p.res } },
+    }));
+    heat.position.y = hh + 0.001;
+    heat.visible = false;
+    heat.frustumCulled = false;
+    group.add(fill, heat, lb.mesh);
     scene.add(group);
-    return { p, group, fill, lines: lb.mesh };
+    return { p, group, fill, heat, lines: lb.mesh };
   });
   const slabOf = Object.fromEntries(slabs.map((s) => [s.p.id, s]));
 
   const ticks = lineBatch(TOKENS), threads = lineBatch(N_ATTN), skips = lineBatch(SKIPS.length);
   ticks.mesh.renderOrder = -3; threads.mesh.renderOrder = -2; skips.mesh.renderOrder = 1000;
-  scene.add(ticks.mesh, threads.mesh, skips.mesh);
+  // The hovered and the pinned slab get a bronze outline, Caliper's mark for a selection.
+  const highlight = lineBatch(8);
+  highlight.mesh.renderOrder = 1001;
+  scene.add(ticks.mesh, threads.mesh, skips.mesh, highlight.mesh);
 
   let laidT = -1;
   function layout(t) {
@@ -299,8 +363,9 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     for (const s of slabs) platePos(s.p, t, s.group.position);
     // Painter's order: lower slabs first, so the slabs above cover them.
     [...slabs].sort((a, b) => a.group.position.y - b.group.position.y).forEach((s, i) => {
-      s.fill.renderOrder = i * 2;
-      s.lines.renderOrder = i * 2 + 1;
+      s.fill.renderOrder = i * 3;
+      s.heat.renderOrder = i * 3 + 1;
+      s.lines.renderOrder = i * 3 + 2;
     });
     const pr = promptAt(t), pf = promptVisible(t);
     ticks.reset();
@@ -341,7 +406,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   const target = new THREE.Vector3();
   const dirTo = (az, el) => new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
   const fitPts = PLATES.flatMap(() => Array.from({ length: 8 }, () => new THREE.Vector3())).concat([new THREE.Vector3(), new THREE.Vector3()]);
-  function placeCamera(t, az, el, withLabels, lift) {
+  function placeCamera(t, az, el, withLabels, lift, band) {
     let n = 0;
     for (const s of slabs) {
       const c = s.group.position, r = s.p.s / 2;
@@ -364,7 +429,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     // where only the top of the panel shows) draws the model smaller.
     const LABEL_ROOM = 230;
     const shrink = lerp(1, 0.45, lift);
-    const mw = (withLabels ? Math.min(0.9, Math.max(0.35, (W / 2 - LABEL_ROOM) / (W / 2))) : 0.9) * shrink, mh = 0.86 * shrink;
+    const mw = (withLabels ? Math.min(0.9, Math.max(0.35, (W / 2 - LABEL_ROOM) / (W / 2))) : 0.9) * shrink, mh = 0.86 * shrink * band;
     let dist = 0;
     for (const q of fitPts) {
       const dz = q.dot(back) - cz;
@@ -409,6 +474,8 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     const cols = { L: [], R: [] };
     let mid = null;
     for (const it of labelItems) {
+      const id = it.s.p.id;
+      it.e.classList.toggle('is-selected', id === select || id === hover || id === pinned);
       const c = it.s.group.position, hs = it.s.p.s / 2;
       const pts = corner.map(([x, z]) => toScreen(new THREE.Vector3(c.x + x * hs, c.y, c.z + z * hs)));
       if (it.s.p.arm === 'M' && t >= 0.6) {
@@ -433,7 +500,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       let y = -Infinity;
       if (side === 'R' && colX + 200 > gzLeft) y = gzBottom - gap;
       for (const u of list) { u.y = Math.max(u.a.y, y + gap); y = u.y; }
-      const over = y - (H - 20);
+      const over = y - (H - labelFloor);
       if (over > 0) for (const u of list) u.y -= over;
       for (const u of list) {
         const e = u.it.e;
@@ -492,9 +559,172 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     }
   }
 
+  // ---- Recording: heatmap textures, the predicted image, the slab readout ----
+  let rec = null, lut = null;
+  const x0Canvas = x0Box.querySelector('canvas');
+  const x0Meta = x0Box.querySelector('.ro-meta');
+  const x0Title = x0Box.querySelector('.ro-title');
+  const mapCanvas = slabBox.querySelector('.ro-map');
+  const barCanvas = slabBox.querySelector('.ro-bar');
+  function setRecording(r, viridisRgba) {
+    rec = r;
+    lut = new THREE.DataTexture(viridisRgba, 256, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    lut.magFilter = lut.minFilter = THREE.NearestFilter;
+    lut.needsUpdate = true;
+    for (const s of slabs) {
+      const d = rec.slabs.get(s.p.id);
+      if (!d) continue;
+      const tex = new THREE.DataTexture(d.codes, d.width, d.height, THREE.RedFormat, THREE.UnsignedByteType);
+      tex.magFilter = tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.unpackAlignment = 1;
+      tex.needsUpdate = true;
+      s.heat.material.uniforms.uAtlas.value = tex;
+      s.heat.material.uniforms.uLut.value = lut;
+      s.heat.visible = true;
+    }
+    const bar = barCanvas.getContext('2d');
+    const img = bar.createImageData(256, 1);
+    img.data.set(viridisRgba);
+    bar.putImageData(img, 0, 0);
+    shownStep = -1;
+    shownSlab = '';
+  }
+  const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(3));
+  function stepLabel(i) {
+    const st = rec.steps[i];
+    return { title: `Predicted image · step ${st.inference_step} / ${rec.requestedSteps}`,
+      meta: `evaluation ${st.evaluation} / ${rec.frameCount} · t = ${st.timestep}${st.startup_correction ? ' · startup correction' : ''}` };
+  }
+  let shownStep = -1, shownSlab = '', shownSize = 0;
+  function drawReadouts(step, small) {
+    x0Box.hidden = false;
+    const x0Size = small ? 88 : 128;
+    if (!rec) {
+      x0Canvas.style.width = x0Canvas.style.height = `${x0Size}px`;
+      return;
+    }
+    if (step !== shownStep || shownSize !== x0Size) {
+      const l = stepLabel(step);
+      x0Title.textContent = l.title;
+      x0Meta.textContent = l.meta;
+      const px = Math.round(x0Size * DPR);
+      if (x0Canvas.width !== px) { x0Canvas.width = x0Canvas.height = px; }
+      x0Canvas.style.width = x0Canvas.style.height = `${x0Size}px`;
+      const g = x0Canvas.getContext('2d');
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
+      const [sx, sy, sw, sh] = rec.x0Tile(step);
+      g.drawImage(rec.x0, sx, sy, sw, sh, 0, 0, px, px);
+    }
+    const id = pinned || hover;
+    const key = `${id}|${step}|${pinned ? 1 : 0}|${small ? 1 : 0}`;
+    if (key !== shownSlab) {
+      shownSlab = key;
+      const d = id && rec.slabs.get(id);
+      slabBox.hidden = !d;
+      if (d) {
+        const [lo, hi] = rec.stepRange(id, step);
+        const st = rec.steps[step];
+        slabBox.querySelector('.ro-title').textContent = `${d.name} · ${d.res}×${d.res} · ${d.channels} channels`;
+        slabBox.querySelector('.ro-meta').textContent = `Channel L2 norm · step ${st.inference_step} / ${rec.requestedSteps}`;
+        slabBox.querySelector('.ro-range').textContent = `This step ${fmt(lo)} to ${fmt(hi)}`;
+        const [a, b] = slabBox.querySelectorAll('.ro-scale span');
+        a.textContent = fmt(d.range[0]); b.textContent = fmt(d.range[1]);
+        slabBox.querySelector('.ro-hint').textContent = pinned ? (small ? 'Tap the slab again to release' : 'Click again or press Esc to release') : '';
+        mapCanvas.hidden = !pinned;
+        if (pinned) {
+          // The pinned slab's map at its real resolution, enlarged with square cells.
+          const size = small ? 112 : 176;
+          mapCanvas.width = mapCanvas.height = d.res;
+          mapCanvas.style.width = mapCanvas.style.height = `${size}px`;
+          const g = mapCanvas.getContext('2d');
+          const img = g.createImageData(d.res, d.res);
+          const [ox, oy] = rec.tileOrigin(id, step);
+          for (let y = 0; y < d.res; y++) {
+            for (let x = 0; x < d.res; x++) {
+              const code = d.codes[(oy + y) * d.width + ox + x];
+              img.data.set(lut.image.data.subarray(code * 4, code * 4 + 4), (y * d.res + x) * 4);
+            }
+          }
+          g.putImageData(img, 0, 0);
+        }
+        barCanvas.style.width = '100%';
+      }
+    }
+    shownStep = step;
+    shownSize = x0Size;
+  }
+
+  // ---- Interaction: drag orbits, hover marks a slab, click or tap pins it ----
+  let hover = '', pinned = '', dragAz = 0, dragEl = 0;
+  const request = () => { if (onRequest) onRequest(); else requestAnimationFrame(render); };
+  const ray = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  function slabAt(clientX, clientY) {
+    const r = view.getBoundingClientRect();
+    ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObjects(slabs.map((s) => s.fill), false)[0];
+    return hit ? slabs.find((s) => s.fill === hit.object).p.id : '';
+  }
+  function setHover(id) {
+    if (id === hover) return;
+    hover = id;
+    view.dataset.hover = id;
+    request();
+  }
+  function setPinned(id) {
+    pinned = id;
+    view.dataset.pinned = id;
+    request();
+  }
+  if (interactive) {
+    view.classList.add('is-interactive');
+    let down = null;
+    view.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      down = { x: e.clientX, y: e.clientY, az: dragAz, el: dragEl, moved: false, id: e.pointerId, touch: e.pointerType !== 'mouse' };
+    });
+    view.addEventListener('pointermove', (e) => {
+      if (down && down.id === e.pointerId) {
+        const dx = e.clientX - down.x, dy = e.clientY - down.y;
+        if (!down.moved && Math.hypot(dx, dy) > 5) {
+          down.moved = true;
+          view.classList.add('is-dragging');
+          try { view.setPointerCapture(e.pointerId); } catch (err) { /* the pointer may already be gone */ }
+          setHover('');
+        }
+        if (down.moved) {
+          // Touch drags turn the model only around the vertical axis; vertical swipes scroll the page.
+          dragAz = down.az - dx * 0.35;
+          if (!down.touch) dragEl = Math.max(-24, Math.min(40, down.el + dy * 0.25));
+          request();
+        }
+        return;
+      }
+      if (e.pointerType === 'mouse') setHover(slabAt(e.clientX, e.clientY));
+    });
+    const end = (e) => {
+      if (!down || down.id !== e.pointerId) return;
+      const click = !down.moved && e.type === 'pointerup';
+      down = null;
+      view.classList.remove('is-dragging');
+      if (click) {
+        const id = slabAt(e.clientX, e.clientY);
+        setPinned(id && id !== pinned ? id : '');
+      }
+    };
+    view.addEventListener('pointerup', end);
+    view.addEventListener('pointercancel', end);
+    view.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !down) setHover(''); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pinned) setPinned(''); });
+  }
+
   // ---- State, sizing, rendering ----
-  const state = { t: 0, az: -20, el: 30, lift: 0, labelAlpha: 1 };
+  const state = { t: 0, az: -20, el: 30, lift: 0, labelAlpha: 1, step: 0 };
   function set(next) { Object.assign(state, next); }
+  let labelFloor = 20;
   function resize() {
     W = view.clientWidth; H = view.clientHeight;
     if (!W || !H) return false;
@@ -503,52 +733,76 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     camera.aspect = W / H;
     for (const it of labelItems) it.w = 0;
     if (promptLabel) promptLabel.w = 0;
+    shownSlab = '';
     return true;
   }
   function render() {
     if (!W || !H) return;
     const { t, lift } = state;
-    const az = THREE.MathUtils.degToRad(state.az), el = THREE.MathUtils.degToRad(state.el);
-    const show = labels && W >= 600;
+    const step = rec ? Math.max(0, Math.min(rec.frameCount - 1, state.step)) : 0;
+    const small = W < 600;
+    drawReadouts(step, small);
+    // The predicted-image readout takes a band along the bottom; the model and its labels fit above it.
+    const reserve = x0Box.offsetHeight + (small ? 16 : 24);
+    labelFloor = reserve + 8;
+    const az = THREE.MathUtils.degToRad(state.az + dragAz);
+    const el = THREE.MathUtils.degToRad(Math.max(6, Math.min(80, state.el + dragEl)));
+    const show = labels && !small;
     layout(t);
-    placeCamera(t, az, el, show, lift);
+    for (const s of slabs) {
+      if (!s.heat.visible) continue;
+      const [ox, oy] = rec.tileOrigin(s.p.id, step);
+      s.heat.material.uniforms.uOrigin.value.set(ox, oy);
+    }
+    highlight.reset();
+    for (const id of new Set([hover, pinned].filter(Boolean))) {
+      const s = slabs.find((q) => q.p.id === id), c = s.group.position, hs = s.p.s / 2, y = c.y + s.p.h / 2;
+      const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => new THREE.Vector3(c.x + x * hs, y, c.z + z * hs));
+      for (let i = 0; i < 4; i++) highlight.add(q[i], q[(i + 1) % 4], BRONZE, 1, 1.8);
+    }
+    highlight.commit();
+    const band = (H - reserve * (1 - lift)) / H;
+    placeCamera(t, az, el, show, lift, band);
     // lift moves the framing up until the top of the model sits just inside the top of the view,
-    // where the first screen shows it.
+    // where the first screen shows it; otherwise the model is centred above the readout band.
     camera.clearViewOffset();
     camera.updateProjectionMatrix();
-    let shift = 0;
+    let shift = (1 - lift) * reserve / 2;
     if (lift > 0) {
       let top = Infinity;
       for (const q of fitPts) top = Math.min(top, toScreen(q).y);
-      shift = lift * (top - 24);
+      shift += lift * (top - 24);
     }
     camera.setViewOffset(W, H, 0, shift, W, H);
     camera.updateProjectionMatrix();
     renderer.render(scene, camera);
-    if (show) {
-      // Labels follow the lifted projection.
-      placeLabels(t, true);
-    } else placeLabels(t, false);
+    placeLabels(t, show);
     drawGizmo();
   }
   resize();
-  return { set, render, resize, canvas };
+  return { set, render, resize, setRecording, canvas };
 }
 
 // ---- Scroll-driven section ----
-// <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. Progress through
-// the pinned range sets the explode amount and the camera; nothing moves while the page is still.
-// The section is pulled up so the top of the panel shows below the element named by
-// data-unet-peek (the hero buttons) on the first screen.
+// <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. Progress through the
+// pinned range sets the explode amount, the evaluation shown and the camera; nothing moves while the
+// page is still. The explode leads (0 to 40% of the pin) and the 51 evaluations follow (30% to 100%),
+// one whole evaluation at a time. The section is pulled up so the top of the panel shows below the
+// element named by data-unet-peek (the hero buttons) on the first screen. The recording loads once
+// the page has loaded and the section is near the viewport; until then the slabs stay plain.
+const DATA_URL = 'assets/diffusion/';
 function mountScroll(section) {
   const viewEl = section.querySelector('[data-unet]');
   const stage = section.querySelector('.unet-stage');
   if (!viewEl || !stage) return;
   let view;
-  try { view = createUnetView(viewEl, { look: 'panel', labels: true }); } catch (e) { section.classList.add('is-static'); return; }
+  let raf = 0, visible = true, last = '';
+  const request = () => { if (!raf && visible) raf = requestAnimationFrame(unetFrame); };
+  const force = () => { last = ''; request(); };
+  try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) { section.classList.add('is-static'); return; }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const peekEl = document.querySelector(section.dataset.unetPeek || '.hero-actions');
-  let raf = 0, visible = true, last = '';
+  let frames = 1;
 
   function placePeek() {
     if (!peekEl) return;
@@ -568,36 +822,59 @@ function mountScroll(section) {
   }
   function unetFrame() {
     raf = 0;
-    let t, az, el, lift;
+    let t, az, el, lift, step;
     let labelAlpha = 1;
-    if (reduced.matches) { t = 1; az = -30; el = 26; lift = 0; }
+    if (reduced.matches) { t = 1; az = -30; el = 26; lift = 0; step = frames - 1; }
     else {
       const { approach: q, pinned: p } = progress();
-      // Scroll sets everything: the explode amount, the orbit angle and the camera height.
+      // Scroll sets everything: the explode amount, the evaluation, the orbit angle and the camera height.
+      t = ease(p / 0.4);
+      step = Math.min(frames - 1, Math.floor(clamp01((p - 0.3) / 0.7) * frames));
       const k = ease(p);
-      t = k;
       az = lerp(-6, -12, ease(q)) + lerp(0, -18, k);
       el = lerp(38, 32, ease(q)) + lerp(0, -6, k);
       lift = 1 - ease(q);
       // Labels arrive with the panel; the first screen shows the bare block.
       labelAlpha = ease((q - 0.5) / 0.5);
     }
-    const key = `${t.toFixed(4)}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
+    const key = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
     if (key === last) return;
     last = key;
-    view.set({ t, az, el, lift, labelAlpha });
+    view.set({ t, az, el, lift, labelAlpha, step });
     view.render();
   }
-  function request() { if (!raf && visible) raf = requestAnimationFrame(unetFrame); }
   window.addEventListener('scroll', request, { passive: true });
+  let wantData = false, loading = false;
+  function load() {
+    if (loading || !wantData || document.readyState !== 'complete') return;
+    loading = true;
+    section.dataset.unetData = 'loading';
+    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
+    idle(async () => {
+      try {
+        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js');
+        const rec = await loadRecording(new URL(DATA_URL, document.baseURI));
+        frames = rec.frameCount;
+        view.setRecording(rec, VIRIDIS_RGBA);
+        section.dataset.unetData = 'ready';
+        force();
+      } catch (e) {
+        section.dataset.unetData = 'error';
+      }
+    }, { timeout: 1500 });
+  }
+  window.addEventListener('load', load);
   new IntersectionObserver((entries) => {
     visible = entries.some((e) => e.isIntersecting);
     if (visible) request();
   }).observe(section);
-  new ResizeObserver(() => { placePeek(); view.resize(); last = ''; request(); }).observe(viewEl);
-  window.addEventListener('resize', () => { placePeek(); last = ''; request(); }, { passive: true });
-  reduced.addEventListener('change', () => { placePeek(); last = ''; request(); });
-  document.fonts.ready.then(() => { placePeek(); view.resize(); last = ''; request(); });
+  new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) { wantData = true; load(); }
+  }, { rootMargin: '100% 0px' }).observe(section);
+  new ResizeObserver(() => { placePeek(); view.resize(); force(); }).observe(viewEl);
+  window.addEventListener('resize', () => { placePeek(); force(); }, { passive: true });
+  reduced.addEventListener('change', () => { placePeek(); force(); });
+  document.fonts.ready.then(() => { placePeek(); view.resize(); force(); });
   placePeek();
   request();
 }

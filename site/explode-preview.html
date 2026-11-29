@@ -7,8 +7,9 @@
 <title>UNet Explode Preview</title>
 <!-- Standalone test page for unet.js, the U-Net view of the landing page. Not linked from the site.
      URL parameters: t=0..1 explode amount (default 1), az and el camera angles in degrees,
-     bg=panel|ocean, labels=0, select=<slab id> (bronze), capture=1 (sets window.__explodeReady). -->
-<link rel="stylesheet" href="landing.css?v=202611291300">
+     bg=panel|ocean, labels=0, select=<slab id> (bronze), step=0..50 (loads the recording and shows
+     that evaluation), capture=1 (sets window.__explodeReady). -->
+<link rel="stylesheet" href="landing.css?v=202611291500">
 <style>
 @font-face { font-family: "Plex Condensed"; src: url("assets/fonts/IBMPlexSansCondensed-Regular.ttf") format("truetype"); font-display: block; }
 :root { --text: "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; --secondary: #c1baaa; --faint: #8f897c; color-scheme: dark; }
@@ -28,7 +29,7 @@ body { font: 13px/1.4 var(--text); -webkit-font-smoothing: antialiased; }
 </head>
 <body>
 <script type="module">
-import { createUnetView } from './unet.js?v=202611291300';
+import { createUnetView } from './unet.js?v=202611291500';
 
 const params = new URLSearchParams(location.search);
 const num = (k, d) => { const v = parseFloat(params.get(k)); return Number.isFinite(v) ? v : d; };
@@ -41,23 +42,30 @@ if (bg === 'panel') {
   document.body.insertAdjacentHTML('beforeend', `
     <div class="unet-panel preview-panel">
       <div class="unet-head"><span class="unet-title">Model 3D</span><span class="unet-meta">Stable Diffusion 1.5 U-Net · 18 slabs · 16 cross-attention</span></div>
-      <div class="unet-bar"><span>Architecture only. Activations arrive as viridis heatmaps.</span><span class="unet-key">Bold frame: cross-attention&ensp; Bronze: selected</span></div>
+      <div class="unet-bar"><span>Stable Diffusion 1.5 generating a coral reef · recorded with Caliper Python</span><span class="unet-key">Bold frame: cross-attention&ensp; Bronze: selected&ensp; Drag to orbit</span></div>
       <div class="unet-view" data-view></div>
     </div>`);
 } else {
   document.body.insertAdjacentHTML('beforeend', `
     <div class="preview-water" data-view></div>
-    <p class="legend is-left">Architecture only. Activations arrive as viridis heatmaps.</p>
-    <p class="legend is-right">Bold frame: cross-attention&ensp; Bronze: selected</p>`);
+    <p class="legend is-left">Stable Diffusion 1.5 generating a coral reef · recorded with Caliper Python</p>
+    <p class="legend is-right">Bold frame: cross-attention&ensp; Bronze: selected&ensp; Drag to orbit</p>`);
 }
 const el = document.querySelector('[data-view]');
 view = createUnetView(el, { look: bg, labels: params.get('labels') !== '0', select: params.get('select') || '' });
+const step = params.has('step') ? Math.round(num('step', 50)) : null;
 // The same angles the landing page reaches at this explode amount, unless given.
 const k = t;
 view.set({ t, az: num('az', -12 - 18 * k), el: num('el', 32 - 6 * k), lift: 0 });
 const draw = () => { view.resize(); view.render(); };
 new ResizeObserver(draw).observe(el);
-document.fonts.ready.then(() => {
+async function loadStep() {
+  if (step === null) return;
+  const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js');
+  view.setRecording(await loadRecording(new URL('assets/diffusion/', document.baseURI)), VIRIDIS_RGBA);
+  view.set({ step });
+}
+Promise.all([document.fonts.ready, loadStep()]).then(() => {
   draw();
   if (params.get('capture') === '1') requestAnimationFrame(() => { window.__explodeReady = true; });
 });
