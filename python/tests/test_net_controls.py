@@ -323,6 +323,7 @@ def test_actions_reply_twice_and_report_errors(server, ctl):
                 # is read. Thus the capture is open from the request until the final reply.
                 with pytest.warns(RuntimeWarning):
                     r = await v.control("run", name="boom")
+                    assert r.status == "queued"
                     failed = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id)
                 assert failed.error["code"] == w.ERR_ACTION_FAILED
                 assert "ZeroDivisionError" in failed.error["message"]

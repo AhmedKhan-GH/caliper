@@ -6,9 +6,9 @@ from dataclasses import replace
 import pytest
 
 from conftest import COMMAND_TABLE
-from caliper_agent.tools import (TableError, derive_tools, load_command_table, not_for_agents,
+from caliper.agent.tools import (TableError, derive_tools, load_command_table, not_for_agents,
                                  parse_command_table)
-from caliper_agent.widget import ScopeRule
+from caliper.agent.widget import ScopeRule
 
 
 def test_real_run_effects_keep_permission_flags_and_widget_scope():

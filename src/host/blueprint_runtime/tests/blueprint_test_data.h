@@ -26,7 +26,7 @@ inline blueprint::Blueprint parse(const std::string& toml) {
 
 // A blueprint of one panel `p` over the sources given, from TOML lines.
 inline blueprint::Blueprint one_panel(const std::string& sources, const std::string& panel) {
-    return parse("caliper_blueprint = 3\n[instrument]\nid = \"t\"\n" + sources + "\n[[panel]]\nid = \"p\"\n" + panel + "\n");
+    return parse("caliper_blueprint = 4\n" + sources + "\n[[panel]]\nid = \"p\"\n" + panel + "\n");
 }
 
 inline SlotData column(const std::string& slot, const std::string& binding, json values, size_t index = 0) {

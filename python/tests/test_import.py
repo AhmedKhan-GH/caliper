@@ -23,3 +23,52 @@ def test_torch_coexists():
     import caliper
     assert caliper._load_native() is not None
     assert torch.__version__
+
+
+_BLOCK_TRANSFORMER_LENS = """
+import sys
+
+class _BlockTransformerLens:
+    def __init__(self, inner):
+        self._inner = inner
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "transformer_lens" or fullname.startswith("transformer_lens."):
+            return None
+        fn = getattr(self._inner, "find_spec", None)
+        return None if fn is None else fn(fullname, path, target)
+
+sys.meta_path = [_BlockTransformerLens(f) for f in sys.meta_path]
+"""
+
+
+def test_interp_missing_extra_message():
+    code = _BLOCK_TRANSFORMER_LENS + """
+try:
+    import caliper.interp
+except ModuleNotFoundError as exc:
+    assert "caliper[interp]" in str(exc), str(exc)
+    assert exc.name == "transformer_lens", repr(exc.name)
+else:
+    raise AssertionError("expected ModuleNotFoundError when transformer_lens is absent")
+"""
+    subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+
+def test_import_caliper_without_interp_extra():
+    code = _BLOCK_TRANSFORMER_LENS + """
+import caliper
+assert "caliper.interp" not in sys.modules
+assert "caliper.examples" not in sys.modules
+assert "caliper.agent" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+
+def test_publish_module_alias():
+    import importlib.util
+    if importlib.util.find_spec("transformer_lens") is None:
+        return
+    import caliper._publish as core_publish
+    import caliper.interp._publish as interp_publish
+    assert interp_publish is core_publish

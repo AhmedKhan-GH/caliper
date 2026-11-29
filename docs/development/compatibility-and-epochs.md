@@ -62,7 +62,7 @@ The UI contexts do cross, because library instruments write raw ImGui. `caliper.
 
 ## Versioning
 
-Four layers are versioned separately, so a change in one rarely forces a change in another.
+Five layers are versioned separately, so a change in one rarely forces a change in another.
 
 | Layer | Scope | Scheme | Declaration |
 |---|---|---|---|
@@ -70,6 +70,7 @@ Four layers are versioned separately, so a change in one rarely forces a change 
 | [Caliper SDK Version](#caliper-sdk-version) | The installed `caliper-sdk` package | Semver (`0.3.0`) | `[build].sdk`, written by the build |
 | [Instrument Versions and Requirements](#instrument-versions-and-requirements) | The instrument and what it requires | Semver, chosen by the instrument's author | `[instrument].version`, `[compat]` and `[services]` |
 | [Stored Data Versions](#stored-data-versions) | The instrument's data folder | An integer of at least 1, chosen by the instrument's author | `[data].schema` |
+| [Blueprint Format](../builder/blueprint-format.md#version-rules) | Blueprint documents for `kind = "blueprint"` instruments | An integer version, `4` now (versions `0` to `3` are retired) | `caliper_blueprint` |
 
 Caliper App has its own semver version, which an instrument compares against in `[compat].min_host`. [Manifest](../instruments/manifest.md#schema) lists the keys.
 
@@ -86,7 +87,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Caliper Embed API | `2` | Active | Major ABI version that governs the caliper-embed C library. |
 | Wire Protocol | `3.2` | Active | Latest version of the WebSocket protocol that carries live views, scenes, and programs. |
 | Wire Protocol (3.1 Baseline) | `3.1` | Active | Baseline version of the wire protocol that senders announce for controls and selection. |
-| Blueprint Format | `3` | Active | Integer version that governs the TOML and JSON schema of blueprints. |
+| Blueprint Format | `4` | Active | Integer version that governs the TOML and JSON schema of blueprints. |
 | Caliper Python | `0.1.0` | Active | Semantic version that tracks the caliper Python package and Caliper Agent. |
 | Caliper HTTP API Prefix | `v0` | Active | Path prefix that routes loopback HTTP endpoints on Caliper HTTP API. |
 <!-- END generated versions -->
@@ -153,7 +154,7 @@ The host searches in this order:
 3. The user instruments folder.
 4. The `instruments/` folder beside the executable, which holds the instruments shipped with the app.
 
-Instruments written as blueprints and instruments with libraries share one set of ids, and the same rule compares their copies. An instrument written as a blueprint has no library. It passes when its blueprint file is in place and the host meets its `min_host` and blueprint format version (`3`).
+Instruments written as blueprints and instruments with libraries share one set of ids, and the same rule compares their copies. An instrument written as a blueprint has no library. It passes when its blueprint file is in place and the host meets its `min_host` and blueprint format version (`4`).
 
 Version decides, and the search order only breaks ties between equal versions in favor of the copy found first. Thus a development build replaces an installed copy only when its version is at least as high.
 

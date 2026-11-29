@@ -2,7 +2,7 @@
 """The end-to-end check of a piece with both halves, through the command layer.
 
 It starts the hidden app with no script and caliper-mcp as a child over stdio, and lets the model runner start the
-canonical MNIST training script (examples/mnist/train.py) in a throwaway workspace. Then it
+canonical MNIST training script (python/caliper/examples/mnist.py) in a throwaway workspace. Then it
 writes a workspace piece with `piece_update`, creates an instance of it in a scene panel with `program_create`, and
 checks the whole path: the app sends the instance to the script as PROGRAM, the script's derive pass runs at
 `caliper.step()` on the live weight `fc1.weight` (128 x 9216, rank 2) and publishes its resource as RESOURCE, the app
@@ -126,7 +126,7 @@ def magenta(c, name):
 
 def steps(c, result):
     m = c.mcp
-    m.body("blueprint_new", {"id": "piece_path", "title": "Piece Path"})
+    m.body("blueprint_new", {"title": "Piece Path"})
     m.body("run_start", {"script": "train.py", "args": ["--probe-every", "50", "--pace", "0.005"]})
     c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
     c.until("the run is running and attached",
@@ -249,7 +249,7 @@ def run(a):
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
-    (ws / "train.py").write_text((ROOT / "examples" / "mnist" / "train.py").read_text())
+    (ws / "train.py").write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
     mnist_data = Path(
         os.environ.get("CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache" / "caliper" / "mnist"))
     ).expanduser()

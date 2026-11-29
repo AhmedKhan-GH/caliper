@@ -66,7 +66,7 @@ EXTRA_INFO = {
     "examples": (
         "Users",
         "PyTorch (`torch`) and `torchvision` for the shipped training examples.",
-        "Install when you run `examples/mnist/train.py` or any other shipped example.",
+        "Install when you run `python -m caliper.examples.mnist` or any other shipped example.",
     ),
     "notebook": (
         "Users",
@@ -105,7 +105,6 @@ SUBMODULE_ROLES = {
     "third_party/ImTerm": "Header-only terminal and console widget for ImGui.",
     "third_party/ImGuiColorTextEdit": "Syntax-highlighted text editor widget for ImGui.",
     "third_party/duckdb": "Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions.",
-    "third_party/slang": "SystemVerilog compiler library, optional and gated by `CALIPER_WITH_SLANG`.",
 }
 
 FETCHCONTENT_META = {
@@ -970,7 +969,7 @@ def render_markdown(parsed: dict) -> str:
         "The `caliper` executable opens the desktop workspace, runs [Caliper CLI](cli.md) subcommands, and opens instruments.",
         "The `caliper-mcp` executable ships beside `caliper` and exposes the tools in [MCP Command Reference](mcp-commands.md) over stdio.",
         "",
-        "The **`caliper` Python Package** (%s %s, Python %s) ships `caliper` and `caliper_agent` from `pyproject.toml`."
+        "The **`caliper` Python Package** (%s %s, Python %s) ships `caliper`, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`."
         % (md_code(py_name), md_code(py_ver), md_code(py_req)),
         "The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.",
         scripts_sentence,

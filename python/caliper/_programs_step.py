@@ -44,7 +44,7 @@ def inference_pending() -> bool:
 
 def _inference_work(p: _Program, links, *, ready=False) -> bool:
     from . import _programs as _mod
-    from .interp import _publish
+    from . import _publish
 
     if p.state not in ("waiting", "compiled", "running"):
         return False
@@ -215,7 +215,7 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
                         p.state = "running"
                         changed.append(p)
                     published.append((p, outs))
-                    from .interp import _publish
+                    from . import _publish
                     if p.skipped == skipped:
                         p.input_version = _publish._VERSION
                         p.params_dirty = False

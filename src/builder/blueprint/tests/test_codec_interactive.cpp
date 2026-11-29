@@ -18,10 +18,9 @@ using nlohmann::json;
 namespace {
 
 // One document that uses every interactive key, with the examples of the design page.
-const char* kInstrumentDocument = R"toml(caliper_blueprint = 3
+const char* kInstrumentDocument = R"toml(caliper_blueprint = 4
 
 [instrument]
-id = "terrain-demo"
 title = "Terrain Demo"
 
 [[source]]
@@ -237,12 +236,12 @@ cs::ParseResult parse(const std::string& text) { return cs::parse_toml(text); }
 
 }  // namespace
 
-TEST_CASE("a version 3 document with every interactive key reads into the expected values") {
+TEST_CASE("a version 4 document with every interactive key reads into the expected values") {
     auto r = parse(kInstrumentDocument);
     REQUIRE_MESSAGE(r.ok(), dump(r.diagnostics));
     const cs::Blueprint& s = r.blueprint;
-    CHECK(s.version == 3);
-    CHECK(cs::required_version(s) == 3);
+    CHECK(s.version == 4);
+    CHECK(cs::required_version(s) == 4);
 
     REQUIRE(s.sources.size() == 5);
     CHECK(s.sources[0].history == std::optional<std::int64_t>(2048));
@@ -402,7 +401,7 @@ TEST_CASE("the document with every interactive key round trips through canonical
     auto first = parse(kInstrumentDocument);
     REQUIRE_MESSAGE(first.ok(), dump(first.diagnostics));
     const std::string text = cs::to_toml(first.blueprint);
-    CHECK(text.find("caliper_blueprint = 3\n") == 0);
+    CHECK(text.find("caliper_blueprint = 4\n") == 0);
     CHECK(text.find("\n[[state]]\nid = \"token\"\n") != std::string::npos);
     CHECK(text.find("[[state]]") < text.find("[[panel]]"));
     CHECK(text.find("[[panel]]\nid = \"world\"") < text.find("  [[panel.entity]]\n  path = \"terrain\"\n"));
@@ -469,17 +468,17 @@ TEST_CASE("the item decoders and writers of state, entity and annotation agree w
 }
 
 TEST_CASE("retired blueprint versions are refused") {
-    for (int v : {0, 1, 2, 4}) {
+    for (int v : {0, 1, 2, 3, 5}) {
         CAPTURE(v);
-        auto r = parse("caliper_blueprint = " + std::to_string(v) + "\n[instrument]\nid = \"a\"\n"
+        auto r = parse("caliper_blueprint = " + std::to_string(v) + "\n"
                        "[[state]]\nid = \"t\"\ntype = \"number\"\n");
         CHECK(has(r.diagnostics, "blueprint.unsupported_version", "caliper_blueprint"));
     }
-    CHECK(parse("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n[[state]]\nid = \"t\"\ntype = \"number\"\n").ok());
+    CHECK(parse("caliper_blueprint = 4\n[[state]]\nid = \"t\"\ntype = \"number\"\n").ok());
 }
 
 TEST_CASE("a table that looks like a reference but is not one gives blueprint.bad_reference") {
-    const std::string head = "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n";
+    const std::string head = "caliper_blueprint = 4\n";
     auto slice = [&](const std::string& index) {
         return parse(head + "[[source]]\nid = \"s\"\nfrom = \"t\"\n  [[source.transform]]\n  op = \"slice\"\n"
                             "  axis = 0\n  index = " +
@@ -518,13 +517,13 @@ TEST_CASE("a table that looks like a reference but is not one gives blueprint.ba
 }
 
 TEST_CASE("the types of the interactive keys are checked") {
-    const std::string head = "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n";
+    const std::string head = "caliper_blueprint = 4\n";
     auto diagnostics = [&](const std::string& body) { return parse(head + body).diagnostics; };
     CHECK(has(diagnostics("[[state]]\nid = \"t\"\ntype = \"vector\"\n"), "blueprint.bad_value", "state[0].type"));
     CHECK(has(diagnostics("[[state]]\nid = \"t\"\n"), "blueprint.missing_key", "state[0].type"));
     CHECK(has(diagnostics("[[state]]\nid = \"t\"\ntype = \"text\"\nchoices = \"a\"\n"), "blueprint.wrong_type",
               "state[0].choices"));
-    CHECK(has(parse("caliper_blueprint = 3\nstate = 3\n[instrument]\nid = \"a\"\n").diagnostics, "blueprint.wrong_type", "state"));
+    CHECK(has(parse("caliper_blueprint = 4\nstate = 3\n").diagnostics, "blueprint.wrong_type", "state"));
     CHECK(has(diagnostics("[[source]]\nid = \"s\"\ncatalog = \"live:x\"\nhistory = \"many\"\n"), "blueprint.wrong_type",
               "source[0].history"));
     CHECK(has(diagnostics("[[panel]]\nid = \"p\"\nprimitive = \"scene\"\noptions = { views = [{ name = \"v\" }] }\n"),
@@ -568,23 +567,22 @@ TEST_CASE("the types of the interactive keys are checked") {
               "blueprint.missing_key", "program[0].output.shape"));
 }
 
-TEST_CASE("a blueprint built in code uses format version 3") {
+TEST_CASE("a blueprint built in code uses format version 4") {
     auto base = [] {
         cs::Blueprint s;
-        s.instrument.id = "a";
         return s;
     };
-    CHECK(base().version == 3);
-    CHECK(cs::required_version(base()) == 3);
+    CHECK(base().version == 4);
+    CHECK(cs::required_version(base()) == 4);
 
     cs::Blueprint with_state = base();
     with_state.states.push_back(cs::StateVar{});
-    CHECK(cs::required_version(with_state) == 3);
+    CHECK(cs::required_version(with_state) == 4);
 
     cs::Blueprint with_history = base();
     with_history.sources.emplace_back();
     with_history.sources[0].history = 4;
-    CHECK(cs::required_version(with_history) == 3);
+    CHECK(cs::required_version(with_history) == 4);
 }
 
 TEST_CASE("the validator refuses no key of the instrument document as not built") {

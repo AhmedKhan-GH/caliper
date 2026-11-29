@@ -197,7 +197,7 @@ struct ValueStore::Impl {
 
     mutable std::mutex mutex;
     bool opened = false;
-    std::string instrument;
+    std::uint64_t doc_id = 0;
     std::map<std::string, blueprint::StateVar> states;
     std::map<std::string, blueprint::Control> controls;
     std::map<std::string, std::string> control_states;   // control id to the state it binds
@@ -490,14 +490,14 @@ struct ValueStore::Impl {
 ValueStore::ValueStore() : impl_(std::make_unique<Impl>()) {}
 ValueStore::~ValueStore() = default;
 
-void ValueStore::reset(const blueprint::Blueprint& blueprint) {
+void ValueStore::reset(const blueprint::Blueprint& blueprint, std::uint64_t doc_id) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     Impl& m = *impl_;
-    // Another instrument starts over; an edit of the same one keeps each value
+    // Another document starts over; an edit of the same one keeps each value
     // that the new blueprint still has with the same type.
-    const bool same = m.opened && m.instrument == blueprint.instrument.id;
+    const bool same = m.opened && m.doc_id == doc_id;
     m.opened = true;
-    m.instrument = blueprint.instrument.id;
+    m.doc_id = doc_id;
     const auto old_states = std::move(m.states);
     const auto old_controls = std::move(m.controls);
     const auto old_state_values = std::move(m.state_values);

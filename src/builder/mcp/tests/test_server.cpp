@@ -415,8 +415,8 @@ TEST_CASE("resources are listed in pages and read by URI") {
     const json schema = h.request("read-3", "resources/read", modern({{"uri", kBlueprintSchemaUri}}));
     const json parsed = json::parse(schema["result"]["contents"][0]["text"].get<std::string>(), nullptr, false);
     CHECK(parsed.is_object());
-    CHECK(parsed.at("$id") == "urn:caliper:schema:blueprint:v3");
-    CHECK(parsed.at("properties").at("caliper_blueprint").at("const") == 3);
+    CHECK(parsed.at("$id") == "urn:caliper:schema:blueprint:v4");
+    CHECK(parsed.at("properties").at("caliper_blueprint").at("const") == 4);
     CHECK(parsed.at("$defs").contains("panel_scene"));
     CHECK(parsed.at("$defs").contains("control"));
     CHECK(schema["result"]["ttlMs"] == 3600000);

@@ -16,7 +16,6 @@ namespace {
 
 blueprint::Blueprint base() {
     blueprint::Blueprint s;
-    s.instrument.id = "t";
     return s;
 }
 
@@ -283,7 +282,7 @@ TEST_CASE("the flat layout refuses hostile forms") {
 }
 
 TEST_CASE("blueprint.set_text checks the text and locates its errors") {
-    const BlueprintEdit bad = edit(base(), "blueprint.set_text", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"x\"\n[[panel]]\nid = \"p\"\nprimitive = \"pie\"\n"}});
+    const BlueprintEdit bad = edit(base(), "blueprint.set_text", {{"text", "caliper_blueprint = 4\n[[panel]]\nid = \"p\"\nprimitive = \"pie\"\n"}});
     CHECK(bad.error.code == "blueprint.unknown_primitive");
     const BlueprintEdit syntax = edit(base(), "blueprint.set_text", {{"text", "caliper_blueprint = \n"}});
     CHECK(syntax.error.code == "blueprint.syntax");
@@ -293,7 +292,7 @@ TEST_CASE("blueprint.set_text checks the text and locates its errors") {
                                 {"dry_run", true}});
     REQUIRE(good.error.ok());
     CHECK(good.blueprint == session_test::parse_fixture("attention-entropy.blueprint.toml"));
-    CHECK(good.result == json{{"id", "attention-entropy"}});
+    CHECK(good.result == json::object());
     CHECK(apply_blueprint_edit(base(), "panel.explode", json::object()).error.code == "command.unknown");
 }
 
@@ -321,7 +320,7 @@ blueprint::Control slider(const std::string& id) {
 
 }  // namespace
 
-TEST_CASE("panel.create of a scene panel keeps the blueprint at format version 3") {
+TEST_CASE("panel.create of a scene panel keeps the blueprint at format version 4") {
     const blueprint::Blueprint s = base();
     REQUIRE(s.version == blueprint::kFormatVersion);
     BlueprintEdit e = edit(s, "panel.create", scene_args("world"));
@@ -363,7 +362,6 @@ TEST_CASE("the default layout puts a row of controls under the panels") {
     REQUIRE(s.layout);
     CHECK(layout_text(s) == layout_text([] {
               blueprint::Blueprint t;
-              t.instrument.id = "t";
               LayoutNode row;
               row.kind = LayoutNode::Kind::split;
               row.split = blueprint::SplitDirection::horizontal;

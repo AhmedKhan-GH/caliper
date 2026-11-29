@@ -110,7 +110,7 @@ WINDOWS_ONLY = {
 # An instrument gets the SDK, UI-stack and export definitions of examples/hello_world.
 INSTRUMENT_DONORS = ["examples/hello_world/hello_world.cpp"]
 # Standalone example instruments checked in addition to any already in compile_commands.json.
-EXAMPLE_INSTRUMENTS = ("examples/hello_world", "examples/mnist/instrument")
+EXAMPLE_INSTRUMENTS = ("examples/hello_world", "examples/mnist")
 EXTRA_DEFINES = ["WIN32", "_WINDOWS", "_MBCS", "VK_USE_PLATFORM_WIN32_KHR", "IMGUI_IMPL_VULKAN_USE_VOLK"]
 MACOS_DEFINES = {"CALIPER_HAVE_METAL"}
 

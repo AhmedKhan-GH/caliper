@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:caliper:schema:blueprint:v3",
-  "title": "Caliper blueprint, version 3, canonical JSON form",
-  "description": "The structure, types, keys, enumerations, ranges, slots and options of a blueprint in version 3. References, cycles, layout placement, shapes and columns are checked by the blueprint library's validator, not by this schema. See design/blueprint-format.md, design/instruments.md and design/gpu-programs.md.",
+  "$id": "urn:caliper:schema:blueprint:v4",
+  "title": "Caliper blueprint, version 4, canonical JSON form",
+  "description": "The structure, types, keys, enumerations, ranges, slots and options of a blueprint in version 4. References, cycles, layout placement, shapes and columns are checked by the blueprint library's validator, not by this schema. See design/blueprint-format.md, design/instruments.md and design/gpu-programs.md.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["caliper_blueprint", "instrument"],
+  "required": ["caliper_blueprint"],
   "properties": {
-    "caliper_blueprint": { "const": 3 },
+    "caliper_blueprint": { "const": 4 },
     "instrument": { "$ref": "#/$defs/instrument" },
     "source": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/source" } },
     "panel": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/panel" } },
@@ -122,9 +122,7 @@
     "instrument": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id"],
       "properties": {
-        "id": { "$ref": "#/$defs/id" },
         "title": { "$ref": "#/$defs/title" },
         "description": { "type": "string", "maxLength": 4096 },
         "layout_locked": { "type": "boolean" },

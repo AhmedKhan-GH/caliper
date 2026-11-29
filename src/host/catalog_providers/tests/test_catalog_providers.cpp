@@ -819,7 +819,7 @@ TEST_CASE("session: a live source with the entropy transforms, a metric and a fe
     CHECK(sampled["stats"]["count"] == L * H * T * T);
 
     // "Plot attention entropy per layer while it trains."
-    ok(s, "blueprint.new", {{"id", "live"}});
+    ok(s, "blueprint.new", json::object());
     ok(s, "source.add", {{"id", "attn"}, {"catalog", "live:attn.weights"}});
     ok(s, "source.add", {{"id", "entropy"}, {"from", "attn"},
                          {"transform", {{{"op", "reduce"}, {"axis", -1}, {"fn", "entropy"}},

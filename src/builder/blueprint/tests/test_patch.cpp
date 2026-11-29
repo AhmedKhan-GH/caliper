@@ -172,14 +172,14 @@ TEST_CASE("a control takes a merge patch like a panel") {
     CHECK(has(mismatch.diagnostics, "blueprint.control_mismatch", "control[1].bind"));
 }
 
-TEST_CASE("a patch that makes a panel a scene keeps the blueprint at version 3") {
+TEST_CASE("a patch that makes a panel a scene keeps the blueprint at version 4") {
     cs::Blueprint s = example();
-    REQUIRE(s.version == 3);
+    REQUIRE(s.version == 4);
     REQUIRE_FALSE(s.panels.empty());
     const std::string id = s.panels[0].id;
     auto r = cs::patch_panel(s, id, json::parse(R"({"primitive": "scene", "bind": null, "options": null})"));
     CHECK(r.applied);
-    CHECK(r.blueprint.version == 3);
+    CHECK(r.blueprint.version == 4);
     CHECK(r.blueprint.panels[0].primitive == cs::Primitive::scene);
     CHECK(has(r.diagnostics, "blueprint.missing_slot", "panel[0].bind.scene"));
 }

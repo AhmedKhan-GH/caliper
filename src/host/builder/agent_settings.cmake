@@ -56,6 +56,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/agent-settings-test-tmp"
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
         CALIPER_BUILDER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/builder"
+        CALIPER_REPO_ROOT="${CMAKE_SOURCE_DIR}"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}"
         CALIPER_AGENT_SETTINGS_SHOT_EXE="$<TARGET_FILE:caliper-agent-settings-shot>")
     set_target_properties(caliper_agent_settings_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

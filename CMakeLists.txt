@@ -87,16 +87,12 @@ option(BUILD_TESTS "Build tests" OFF)
 # DIFFERENT torch (Python's torch 2.14.1 vs the vendored libtorch 2.5.1).
 option(CALIPER_WITH_TORCH   "Download/link the vendored libtorch for torch instruments + adapter tests" ON)
 # The core build compiles no instruments. ON also builds the example instruments
-# (examples/hello_world and, with libtorch, examples/mnist/instrument) here,
+# (examples/hello_world and, with libtorch, examples/mnist) here,
 # through the same caliper_add_instrument() that builds them against the installed SDK.
 option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core build" OFF)
 option(CALIPER_BUILD_VIEWER "Build the caliper_viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
-# slang is configured EXCLUDE_FROM_ALL and linked by nothing that
-# libcaliper / the caliper exe / the tests need. OFF skips its configure
-# (slang's boost_regex/mimalloc network clones).
-option(CALIPER_WITH_SLANG "Configure the vendored slang (SystemVerilog) library" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
 # caliper-acp-harness, caliper-builder-host and their tests. ON also links
@@ -112,7 +108,7 @@ else()
 endif()
 option(CALIPER_WITH_BUILDER "Build the builder libraries, tools and tests (src/builder)" ${_caliper_builder_default})
 if(CALIPER_BUILD_INSTRUMENTS AND NOT CALIPER_WITH_TORCH)
-    message(STATUS "CALIPER_WITH_TORCH=OFF: skipping examples/mnist/instrument; building torch-free example instruments only")
+    message(STATUS "CALIPER_WITH_TORCH=OFF: skipping examples/mnist; building torch-free example instruments only")
 endif()
 
 # ============================================================================
@@ -230,6 +226,19 @@ install(FILES
     "${CMAKE_BINARY_DIR}/caliper-sdk-info.cmake"
     "${CMAKE_BINARY_DIR}/caliper-sdk-config-version.cmake"
     DESTINATION lib/cmake/caliper-sdk COMPONENT sdk)
+install(FILES
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/CMakeLists.txt"
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/hello_world.caliper.toml"
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/hello_world.cpp"
+    DESTINATION share/caliper-sdk/examples/hello_world COMPONENT sdk)
+install(FILES
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/tests/test_hello_world.cpp"
+    DESTINATION share/caliper-sdk/examples/hello_world/tests COMPONENT sdk)
+install(FILES
+    "${CMAKE_SOURCE_DIR}/examples/mnist/CMakeLists.txt"
+    "${CMAKE_SOURCE_DIR}/examples/mnist/mnist.caliper.toml"
+    "${CMAKE_SOURCE_DIR}/examples/mnist/mnist.cpp"
+    DESTINATION share/caliper-sdk/examples/mnist COMPONENT sdk)
 
 # Host library: loader/negotiation logic, unit-testable without a renderer.
 # tomlplusplus::tomlplusplus is declared and fetched in cmake/Dependencies.cmake.
@@ -401,6 +410,26 @@ add_custom_command(OUTPUT "${_blueprint_page_cpp}"
 add_library(caliper_blueprint_page STATIC "${_blueprint_page_cpp}")
 target_include_directories(caliper_blueprint_page PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
 set_target_properties(caliper_blueprint_page PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
+# The template files that `caliper new` writes (src/host/new_template.h): embedded
+# at build time from examples/hello_world/ so the template and the worked example
+# stay identical.
+set(_new_template_dir "${CMAKE_SOURCE_DIR}/examples/hello_world")
+set(_new_template_cpp "${CMAKE_BINARY_DIR}/generated/caliper_new_template.cpp")
+add_custom_command(OUTPUT "${_new_template_cpp}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/generated"
+    COMMAND ${CMAKE_COMMAND} "-DSRC_DIR=${_new_template_dir}" "-DOUT=${_new_template_cpp}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/embed_new_template.cmake"
+    DEPENDS "${CMAKE_SOURCE_DIR}/cmake/embed_new_template.cmake"
+            "${_new_template_dir}/CMakeLists.txt"
+            "${_new_template_dir}/hello_world.caliper.toml"
+            "${_new_template_dir}/hello_world.cpp"
+            "${_new_template_dir}/tests/test_hello_world.cpp"
+    COMMENT "Embedding the caliper new template"
+    VERBATIM)
+add_library(caliper_new_template STATIC "${_new_template_cpp}")
+target_include_directories(caliper_new_template PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
+set_target_properties(caliper_new_template PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
 # Tensor bridge and CPU colormap reference (compiled once)
@@ -704,7 +733,7 @@ sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/asset
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
-target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_blueprint_page caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
 
 if(USE_CUDA)
     target_compile_definitions(caliper PRIVATE USE_CUDA)
@@ -753,11 +782,11 @@ endif()
 # build standalone the same way (cmake -S <folder> -DCMAKE_PREFIX_PATH=<sdk prefix>).
 # BUILD_TESTS=ON or CALIPER_BUILD_INSTRUMENTS=ON also builds them here:
 # examples/hello_world is the loader-test fixture (torch-free), and
-# examples/mnist/instrument is the canonical ML instrument (requires CALIPER_WITH_TORCH=ON).
+# examples/mnist is the canonical ML instrument (requires CALIPER_WITH_TORCH=ON).
 if(BUILD_TESTS OR CALIPER_BUILD_INSTRUMENTS)
     add_subdirectory(examples/hello_world)
     if(CALIPER_WITH_TORCH)
-        add_subdirectory(examples/mnist/instrument)
+        add_subdirectory(examples/mnist)
     endif()
 endif()
 
@@ -991,8 +1020,8 @@ if(TARGET caliper_builder_session)
         target_include_directories(caliper_app_session_tests PRIVATE
             ${CMAKE_SOURCE_DIR}/src/host ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/third_party/stb)
         set_target_properties(caliper_app_session_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-        if(TARGET hello_world_instrument)
-            add_dependencies(caliper_app_session_tests hello_world_instrument)   # app.launch in the process test
+        if(TARGET hello_world)
+            add_dependencies(caliper_app_session_tests hello_world)   # app.launch in the process test
         endif()
         add_test(NAME caliper_app_session COMMAND caliper_app_session_tests "--test-case-exclude=*hidden app*")
         set_tests_properties(caliper_app_session PROPERTIES LABELS "builder" TIMEOUT 120)
@@ -1032,8 +1061,8 @@ if(TARGET caliper_builder_session)
                 ${CMAKE_SOURCE_DIR}/third_party/stb)
             set_target_properties(caliper_app_live_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
             add_dependencies(caliper_app_live_tests caliper caliper_attention_producer)
-            if(TARGET hello_world_instrument)
-                add_dependencies(caliper_app_live_tests hello_world_instrument)
+            if(TARGET hello_world)
+                add_dependencies(caliper_app_live_tests hello_world)
             endif()
             # One entry per case: the acceptance case, F4 listing a stream of
             # caliper.serve() from its stream file, the attachment kept across

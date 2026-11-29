@@ -22,7 +22,7 @@ from typing import IO, Any, Awaitable, Callable
 
 from .keyguard import scrub
 
-log = logging.getLogger("caliper_agent.acp")
+log = logging.getLogger("caliper.agent.acp")
 
 MAX_LINE_BYTES = 8 << 20
 SHUTDOWN_GRACE_S = 2.0

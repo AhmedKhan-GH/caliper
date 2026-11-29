@@ -125,7 +125,7 @@ def test_a_caliper_server_without_its_api_file_refuses_the_session(tmp_path, two
 
 
 def test_the_api_file_of_a_server_list():
-    from caliper_agent.caliper_api import session_api_file
+    from caliper.agent.caliper_api import session_api_file
 
     good = str(Path(tempfile.gettempdir()).resolve() / "api-agent-7-1.json")   # absolute on every platform
     other = str(Path(tempfile.gettempdir()).resolve() / "other.json")

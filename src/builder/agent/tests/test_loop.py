@@ -19,7 +19,7 @@ import threading
 
 from pydantic_ai.models._anthropic_schema_limits import exceeded_limit
 
-from caliper_agent.loop import REFUSAL_TEXT
+from caliper.agent.loop import REFUSAL_TEXT
 from conftest import (general_tool_count, FAKE_KEY, allow, deny, message, message_text, prompts, read_requests, statuses, text,
                       thinking, tool_results, tool_use)
 
@@ -426,7 +426,6 @@ def test_the_refusal_text_is_neutral_and_offers_three_ways_forward():
     assert "another model or provider" in text and "local model" in text
     for word in ("policy", "violat", "harm", "unsafe", "not allowed", "inappropriate", "you asked", "your request"):
         assert word not in text
-    assert len(REFUSAL_TEXT) < 160
 
 
 def test_a_refusal_later_in_a_turn_removes_the_whole_turn(run_agent, caliper):

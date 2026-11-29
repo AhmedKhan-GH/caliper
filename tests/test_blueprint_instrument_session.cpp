@@ -61,10 +61,10 @@ TEST_CASE("instrument.save writes what the loader lists, validates and reads bac
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.code << ": " << opened.error.message);
     caliper_builder::Session& s = *opened.session;
     run(s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    run(s, "blueprint.new", {{"id", "loss_view"}, {"title", "Loss view"}, {"description", "Loss over steps."}});
+    run(s, "blueprint.new", {{"title", "Loss view"}, {"description", "Loss over steps."}});
     run(s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     run(s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
-    run(s, "instrument.save");
+    run(s, "instrument.save", {{"id", "loss_view"}});
     // A copy under a second id, and a library instrument's files dropped into
     // the workspace's folder beside them, which the loader must refuse.
     run(s, "instrument.save", {{"id", "copy"}});
@@ -103,7 +103,9 @@ TEST_CASE("instrument.save writes what the loader lists, validates and reads bac
     REQUIRE(copy >= 0);
     CHECK(L.at(copy).status == InstrumentStatus::Ready);
     CHECK(L.check_blueprint(copy));
-    CHECK(read_blueprint_file(L.at(copy).blueprint_path).blueprint.instrument.id == "copy");
+    const BlueprintFile copy_file = read_blueprint_file(L.at(copy).blueprint_path);
+    REQUIRE(copy_file.ok);
+    CHECK(copy_file.blueprint == saved);
 
     const int intruder = entry_of(L, "local.intruder");
     REQUIRE(intruder >= 0);
@@ -124,7 +126,7 @@ TEST_CASE("rescan_workspace lists an instrument saved after the scan, at the wor
     auto opened = caliper_builder::Session::open(ws.string());
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
     caliper_builder::Session& s = *opened.session;
-    run(s, "blueprint.new", {{"id", "first"}, {"title", "First"}});
+    run(s, "blueprint.new", {{"title", "First"}});
     run(s, "panel.create", {{"id", "t"}, {"primitive", "text"}, {"options", {{"text", "one"}}}});
     run(s, "instrument.save");
 
@@ -139,7 +141,7 @@ TEST_CASE("rescan_workspace lists an instrument saved after the scan, at the wor
 
     // A second instrument saved during the session appears without a new scan;
     // the first is not listed twice.
-    run(s, "blueprint.new", {{"id", "second"}, {"title", "Second"}});
+    run(s, "blueprint.new", {{"title", "Second"}});
     run(s, "panel.create", {{"id", "t"}, {"primitive", "text"}, {"options", {{"text", "two"}}}});
     run(s, "instrument.save");
     CHECK(L.rescan_workspace() == 2);

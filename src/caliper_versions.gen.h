@@ -17,8 +17,8 @@
 #define CALIPER_VERSION_WIRE_PROTOCOL_3_1 "3.1"
 #define CALIPER_VERSION_WIRE_PROTOCOL_3_1_MAJOR 3
 #define CALIPER_VERSION_WIRE_PROTOCOL_3_1_MINOR 1
-#define CALIPER_VERSION_BLUEPRINT_FORMAT 3
-#define CALIPER_VERSION_BLUEPRINT_FORMAT_STR "3"
+#define CALIPER_VERSION_BLUEPRINT_FORMAT 4
+#define CALIPER_VERSION_BLUEPRINT_FORMAT_STR "4"
 #define CALIPER_VERSION_PYTHON_PACKAGE "0.1.0"
 #define CALIPER_VERSION_PYTHON_PACKAGE_MAJOR 0
 #define CALIPER_VERSION_PYTHON_PACKAGE_MINOR 1
@@ -39,7 +39,7 @@ inline constexpr int kWireProtocolMinor = 2;
 inline constexpr char kWireProtocol3_1[] = "3.1";
 inline constexpr int kWireProtocol3_1Major = 3;
 inline constexpr int kWireProtocol3_1Minor = 1;
-inline constexpr std::int64_t kBlueprintFormat = 3;
+inline constexpr std::int64_t kBlueprintFormat = 4;
 inline constexpr char kPythonPackage[] = "0.1.0";
 inline constexpr int kPythonPackageMajor = 0;
 inline constexpr int kPythonPackageMinor = 1;

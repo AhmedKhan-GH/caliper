@@ -128,7 +128,18 @@ int main(int argc, char** argv) {
     o.cache_dir = data_dir;
     o.keys = &keys;
     o.python = python;
-    o.source = agent_dir.empty() ? std::string() : fs::path(agent_dir).parent_path().string();
+    if (!agent_dir.empty()) {
+        fs::path p(agent_dir);
+        while (!p.empty()) {
+            if (fs::is_directory(p / "python" / "caliper" / "agent", ec)) {
+                o.source = p.string();
+                break;
+            }
+            const fs::path up = p.parent_path();
+            if (up == p) break;
+            p = up;
+        }
+    }
     o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}};
     const bool live = scenario == "gpu-note";
     o.live_attached = [live] { return live; };

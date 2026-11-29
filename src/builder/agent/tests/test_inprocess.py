@@ -14,11 +14,11 @@ from pydantic_ai.models.test import TestModel
 
 from conftest import COMMAND_TABLE, general_tool_count
 
-from caliper_agent.caliper_api import CaliperApi
-from caliper_agent.loop import SessionState, TurnRunner, build_agent
-from caliper_agent.prompt import SYSTEM_PROMPT
-from caliper_agent.provider import Capabilities, Settings
-from caliper_agent.tools import derive_tools, load_command_table
+from caliper.agent.caliper_api import CaliperApi
+from caliper.agent.loop import SessionState, TurnRunner, build_agent
+from caliper.agent.prompt import SYSTEM_PROMPT
+from caliper.agent.provider import Capabilities, Settings
+from caliper.agent.tools import derive_tools, load_command_table
 
 
 class FakeConn:

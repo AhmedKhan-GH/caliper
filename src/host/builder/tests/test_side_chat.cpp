@@ -502,7 +502,6 @@ TEST_CASE("side chat: the handoff from ⌘K is a draft the person sends, shaped 
          {{"type", "text"}, {"text", "<caliper-data part=\"source\" about=\"1\">\nrows\n</caliper-data>"}},
          {{"type", "image"}, {"mimeType", "image/png"}, {"data", "iVBORw0KGgo="}}});
     caliper_builder::blueprint::Blueprint blueprint;
-    blueprint.instrument.id = "run42-dashboard";
     caliper_builder::blueprint::Source metrics;
     metrics.id = "metrics";
     metrics.catalog = "table:run42_metrics";
@@ -625,9 +624,7 @@ TEST_CASE("side chat: the stop words and the tool status words") {
 }
 
 TEST_CASE("side chat: the compact diff of a blueprint file's edit, as the cards show it") {
-    const std::string before = R"(caliper_blueprint = 3
-[instrument]
-id = "d"
+    const std::string before = R"(caliper_blueprint = 4
 [[source]]
 id = "metrics"
 catalog = "table:run42_metrics"
@@ -807,7 +804,7 @@ TEST_CASE("side chat: caliper-agent's turn that does not fit its context ends wi
     o.settings.custom_name = "Caliper agent";
     o.settings.custom_command = "/usr/bin/env 'PYTHONPATH=" + std::string(CALIPER_AGENT_SOURCE) +
                                 "' PYTHONDONTWRITEBYTECODE=1 CALIPER_AGENT_OFFLINE=1 '" + python +
-                                "' -P -m caliper_agent --preset ollama --base-url http://127.0.0.1:9/v1 --model m "
+                                "' -P -m caliper.agent --preset ollama --base-url http://127.0.0.1:9/v1 --model m "
                                 "--context-length 4096";
     SideChat chat(o);
     say(chat, "Plot attention entropy per layer while it trains");

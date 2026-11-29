@@ -1,5 +1,5 @@
 # The sidecar's offline switch for every test of a build tree
-# (src/builder/agent/caliper_agent/offline.py, CALIPER_AGENT_OFFLINE=1): with
+# (python/caliper/agent/offline.py, CALIPER_AGENT_OFFLINE=1): with
 # it, caliper-agent never builds a client for a model server off loopback and
 # refuses every connection off loopback, whatever started it: a test of the
 # builder, the hidden app, a capture tool or a script.

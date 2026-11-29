@@ -1,5 +1,5 @@
 #pragma once
-// caliper_builder::blueprint: the value types of a blueprint, format version 3
+// caliper_builder::blueprint: the value types of a blueprint, format version 4
 // (design/blueprint-format.md).
 //
 // A blueprint describes an instrument built from data: its sources, its panels, its
@@ -235,7 +235,6 @@ struct LayoutNode {
 };
 
 struct Instrument {
-    std::string id;
     std::optional<std::string> title;
     std::optional<std::string> description;
     std::optional<bool> layout_locked;       // default false when absent

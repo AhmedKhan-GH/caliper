@@ -99,7 +99,7 @@ from .udiff import apply_unified_diff
 from .widget import (HANDOFF_KINDS, MAX_HANDOFF_REASON, WIDGET_MAX_REQUESTS, WIDGET_MAX_TOKENS,
                      WIDGET_MAX_TOOL_CALLS, WidgetSpec)
 
-log = logging.getLogger("caliper_agent.loop")
+log = logging.getLogger("caliper.agent.loop")
 
 MAX_REQUESTS_PER_TURN = 50
 MAX_PANE_TEXT = 4096

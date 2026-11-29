@@ -17,7 +17,7 @@ Follow these steps to add a minimal read or session command:
 
 ## Transport and Agent Exposure
 
-After table registration and session binding, every surface exposes the command automatically with zero transport edits. Caliper MCP (`caliper-mcp`, `src/builder/mcp/`) exposes descriptors as Model Context Protocol tools, and `ApiServer` (`src/host/api/api_server.cpp`) serves them over Caliper HTTP API. Caliper Agent (`caliper-agent`, `src/builder/agent/caliper_agent/tools.py`) derives tool definitions from `src/builder/commands/command_table.json`, and ACP side chat (`src/host/builder/side_chat.cpp`) calls the same session queue.
+After table registration and session binding, every surface exposes the command automatically with zero transport edits. Caliper MCP (`caliper-mcp`, `src/builder/mcp/`) exposes descriptors as Model Context Protocol tools, and `ApiServer` (`src/host/api/api_server.cpp`) serves them over Caliper HTTP API. Caliper Agent (`caliper-agent`, `python/caliper/agent/tools.py`) derives tool definitions from `src/builder/commands/command_table.json`, and ACP side chat (`src/host/builder/side_chat.cpp`) calls the same session queue.
 
 ## Specialized Command Categories
 
@@ -41,4 +41,4 @@ Command names must match `group.verb` within 64 characters (`check_command_name(
 
 Schema property names in `args` and `result` must never contain secret words: `token`, `secret`, `password`, `api_key`, `apikey`, `authorization`, or `key`. `src/builder/commands/tests/test_command_table.cpp` fails on any match outside the allowlist (`key`, `keys`, `positive_token`, `negative_token`). Every schema also stays inside the 16 JSON Schema keywords enforced by `src/builder/commands/schema.cpp`. Those keywords are `type`, `properties`, `required`, `additionalProperties`, `items`, `minItems`, `maxItems`, `enum`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `description`, `title`, and `default`. All object schemas set `additionalProperties: false` unless their result path appears in `command_table_open_paths()`.
 
-In `src/builder/agent/caliper_agent/tools.py`, `choose_strict()` selects at most 20 strict tools (`MAX_STRICT_TOOLS = 20`, `MAX_STRICT_OPTIONAL = 24`, `MAX_STRICT_UNION = 16`). Selection places write commands (`mutates = true`) first and breaks ties by index in `src/builder/commands/command_table.json`. Always append new rows at the end of `kRows[]` in `src/builder/commands/command_table.cpp` to keep prior strict-tool assignments and prompt cache prefixes stable.
+In `python/caliper/agent/tools.py`, `choose_strict()` selects at most 20 strict tools (`MAX_STRICT_TOOLS = 20`, `MAX_STRICT_OPTIONAL = 24`, `MAX_STRICT_UNION = 16`). Selection places write commands (`mutates = true`) first and breaks ties by index in `src/builder/commands/command_table.json`. Always append new rows at the end of `kRows[]` in `src/builder/commands/command_table.cpp` to keep prior strict-tool assignments and prompt cache prefixes stable.

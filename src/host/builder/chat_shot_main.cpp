@@ -82,10 +82,9 @@ using caliper_builder::CommandResult;
 
 namespace {
 
-const char* const kDashboard = R"(caliper_blueprint = 3
+const char* const kDashboard = R"(caliper_blueprint = 4
 
 [instrument]
-id = "run42-dashboard"
 title = "Run 42"
 description = "Loss and accuracy of run 42, the attention of its first layer, and the metrics as a table."
 
@@ -188,11 +187,11 @@ std::string make_dashboard(caliper_builder::Session& s, const std::string& ws, c
     }
     if (!r.ok) return "data.import: " + r.error.code + ": " + r.error.message;
     if (!r.result.value("refused", json::array()).empty()) return "data.import refused " + r.result["refused"].dump();
-    r = invoke(s, "blueprint.new", {{"id", "run42-dashboard"}, {"title", "Run 42"}});
+    r = invoke(s, "blueprint.new", {{"title", "Run 42"}});
     if (!r.ok) return "blueprint.new: " + r.error.code + ": " + r.error.message;
     r = invoke(s, "blueprint.set_text", {{"text", kDashboard}});
     if (!r.ok) return "blueprint.set_text: " + r.error.code + ": " + r.error.message;
-    r = invoke(s, "instrument.save", {{"overwrite", true}});
+    r = invoke(s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
     if (!r.ok) return "instrument.save: " + r.error.code + ": " + r.error.message;
     return {};
 }

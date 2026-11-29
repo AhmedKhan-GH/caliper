@@ -1,9 +1,9 @@
 """Shared fixtures: the sidecar as a child process, a fake Caliper API and scripts.
 
 No test calls a real model or needs a key: the sidecar runs with a fake key and
-a script (caliper_agent/scripted.py), answered either by Pydantic AI's
+a script (caliper/agent/scripted.py), answered either by Pydantic AI's
 FunctionModel ("function" route, the default) or as Claude API events under
-the real Anthropic model (the "anthropic" route, caliper_agent/stub_transport.py).
+the real Anthropic model (the "anthropic" route, caliper/agent/stub_transport.py).
 Every file a test writes is under pytest's tmp_path.
 """
 
@@ -34,7 +34,9 @@ class _LoopbackHTTPServer(ThreadingHTTPServer):
         self.server_port = self.server_address[1]
 
 AGENT_DIR = Path(__file__).resolve().parent.parent
-# No test reaches a model server off loopback (caliper_agent/offline.py): the
+ROOT = AGENT_DIR.parents[2]
+PYTHON_DIR = ROOT / "python"
+# No test reaches a model server off loopback (python/caliper/agent/offline.py): the
 # switch is on in this process, for the code that runs in it, and in every
 # sidecar a test starts.
 OFFLINE_ENV = "CALIPER_AGENT_OFFLINE"
@@ -43,18 +45,18 @@ COMMAND_TABLE = AGENT_DIR.parent / "commands" / "command_table.json"
 FAKE_KEY = "sk-ant-api03-TESTONLY-" + "Zx9" * 20 + "-fakeAA"
 FAKE_TOKEN = "fakeSessionToken_0123456789abcdef"
 
-sys.path.insert(0, str(AGENT_DIR))
+sys.path.insert(0, str(PYTHON_DIR))
 
 # The guard in this process too: no proxy variables, and no socket or name
 # lookup off loopback for the code the tests run in it.
-from caliper_agent._versions import (  # noqa: E402
+from caliper._versions_gen import (  # noqa: E402
     ABI_EPOCH,
     BLUEPRINT_FORMAT,
     HTTP_API_PREFIX,
     SDK_VERSION,
     WIRE_PROTOCOL_MAJOR,
 )
-from caliper_agent.offline import enter_offline  # noqa: E402
+from caliper.agent.offline import enter_offline  # noqa: E402
 
 enter_offline()
 
@@ -81,7 +83,7 @@ class FakeCaliper:
         self.calls: list[dict] = []
         self.command_layer = command_layer
         self.capture_status = capture_status
-        self.blueprint_text = f'caliper_blueprint = {BLUEPRINT_FORMAT}\n\n[instrument]\nid = "demo"\ntitle = "Demo"\n'
+        self.blueprint_text = f'caliper_blueprint = {BLUEPRINT_FORMAT}\n\n[instrument]\ntitle = "Demo"\n'
         self.handlers: dict[str, Callable[[dict], dict]] = {}
         self._lock = threading.Lock()
         fake = self
@@ -249,7 +251,7 @@ def widget_meta(target: dict | None = None, preview: str = "widget-1", scope: li
 def write_script(folder: Path, steps: list[dict], route: str = "function", **extra) -> tuple[Path, Path]:
     """A script for the sidecar's test switch. `route` "function" answers with
     Pydantic AI's FunctionModel; "anthropic" answers as the Claude API's wire
-    format, under the real Anthropic model (caliper_agent/scripted.py)."""
+    format, under the real Anthropic model (caliper/agent/scripted.py)."""
     record = folder / "requests.jsonl"
     script = folder / "script.json"
     script.write_text(json.dumps({"steps": steps, "record": str(record), "backoff_scale": 0, "route": route,
@@ -267,18 +269,18 @@ def read_requests(record: Path) -> list[dict]:
 
 
 class AgentProcess:
-    """Runs `python -P -m caliper_agent` and speaks ACP to it, as a client would."""
+    """Runs `python -P -m caliper.agent` and speaks ACP to it, as a client would."""
 
     def __init__(self, *, script: Path | None, api_file: Path | None, key: str | None = FAKE_KEY,
                  extra_args: list[str] | None = None, cwd: Path | None = None) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_") and k != "CALIPER_AGENT_TEST_SCRIPT"}
-        env["PYTHONPATH"] = str(AGENT_DIR)
+        env["PYTHONPATH"] = str(PYTHON_DIR)
         env[OFFLINE_ENV] = "1"
         if key is not None:
             env["ANTHROPIC_API_KEY"] = key
         if script is not None:
             env["CALIPER_AGENT_TEST_SCRIPT"] = str(script)
-        argv = [sys.executable, "-P", "-m", "caliper_agent", "--command-table", str(COMMAND_TABLE)]
+        argv = [sys.executable, "-P", "-m", "caliper.agent", "--command-table", str(COMMAND_TABLE)]
         if api_file is not None:
             argv += ["--api-file", str(api_file)]
         argv += extra_args or []
@@ -444,5 +446,5 @@ def general_tool_count() -> int:
     that derive_tools() keeps, which leaves out the app's own groups and the
     commands whose `agents` flag is false (tools.offered_to_the_model). The tests compare
     against this instead of a number, so a new command does not break them."""
-    from caliper_agent.tools import derive_tools, load_command_table
+    from caliper.agent.tools import derive_tools, load_command_table
     return len(derive_tools(load_command_table(COMMAND_TABLE)))

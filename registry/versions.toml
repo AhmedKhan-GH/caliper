@@ -17,18 +17,18 @@ copies = [
     { file = "sdk/include/caliper/abi.h", pattern = '^/\* Caliper ABI, epoch (?P<value>\d+)\.' },
     { file = "sdk/include/caliper/abi.h", pattern = '^/\* Every epoch-(?P<value>\d+) instrument exports' },
     { file = "examples/hello_world/hello_world.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
-    { file = "examples/mnist/instrument/mnist.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
+    { file = "examples/mnist/mnist.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
 ]
 
 [entries.sdk_version]
 title = "Caliper SDK"
 value = "0.3.0"
 summary = "Semantic version that tracks the caliper-sdk CMake package."
-source = "CMakeLists.txt sets CALIPER_SDK_VERSION for the caliper-sdk package. Version 0.3.0 aligns the SDK with ABI epoch 4 under SameMajorVersion compatibility."
+source = "cmake/caliper_versions.gen.cmake sets CALIPER_SDK_VERSION for the caliper-sdk package. Version 0.3.0 aligns the SDK with ABI epoch 4 under SameMajorVersion compatibility."
 status = "active"
 copies = [
-    { file = "examples/hello_world/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<major>\d+)\.(?P<minor>\d+) CONFIG REQUIRED\)' },
-    { file = "examples/mnist/instrument/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<major>\d+)\.(?P<minor>\d+) CONFIG REQUIRED\)' },
+    { file = "examples/hello_world/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED\)' },
+    { file = "examples/mnist/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED\)' },
 ]
 
 [entries.embed_api]
@@ -67,21 +67,21 @@ copies = [
 
 [entries.blueprint_format]
 title = "Blueprint Format"
-value = 3
+value = 4
 summary = "Integer version that governs the TOML and JSON schema of blueprints."
-source = "src/builder/include/caliper_builder/blueprint/blueprint.h defines kFormatVersion and kLatestFormatVersion. Version 3 sets the canonical schema in caliper-blueprint-v3.schema.json for blueprint instruments."
+source = "registry/versions.toml generates kBlueprintFormat and CALIPER_VERSION_BLUEPRINT_FORMAT_STR in src/caliper_versions.gen.h. Version 4 sets the canonical schema in caliper-blueprint-v4.schema.json for blueprint instruments."
 status = "active"
 copies = [
-    { file = "src/builder/blueprint/schema/caliper-blueprint-v3.schema.json", pattern = '"\$id": "urn:caliper:schema:blueprint:v(?P<value>\d+)"' },
-    { file = "src/builder/blueprint/schema/caliper-blueprint-v3.schema.json", pattern = '"caliper_blueprint": \{ "const": (?P<value>\d+) \}' },
-    { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an \[instrument\] table' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"\$id": "urn:caliper:schema:blueprint:v(?P<value>\d+)"' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"caliper_blueprint": \{ "const": (?P<value>\d+) \}' },
+    { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
 ]
 
 [entries.python_package]
 title = "Caliper Python"
 value = "0.1.0"
 summary = "Semantic version that tracks the caliper Python package and Caliper Agent."
-source = "registry/versions.toml generates PYTHON_PACKAGE in python/caliper/_versions_gen.py for pyproject.toml, python/caliper, and caliper_agent."
+source = "registry/versions.toml generates PYTHON_PACKAGE in python/caliper/_versions_gen.py for pyproject.toml, python/caliper, and python/caliper/agent."
 status = "active"
 copies = []
 

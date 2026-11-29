@@ -42,7 +42,7 @@ The instrument is `ACTIVE` in the list while its page shows, and `READY` again a
 
 ## Command Script
 
-A testing and demo aid drives the session without Caliper HTTP API. `CALIPER_COMMAND_SCRIPT` names a file of JSON lines, one command each, such as `{"name": "blueprint.new", "args": {"id": "board", "title": "Board"}}`. The origin is `ui` unless a line gives another. The script skips empty lines and lines that start with `#`. The app, `dev` and `shot` read the variables only when they start.
+A testing and demo aid drives the session without Caliper HTTP API. `CALIPER_COMMAND_SCRIPT` names a file of JSON lines, one command each, such as `{"name": "blueprint.new", "args": {"title": "Board"}}`. The origin is `ui` unless a line gives another. The script skips empty lines and lines that start with `#`. The app, `dev` and `shot` read the variables only when they start.
 
 When the workspace is open, the commands run one after another through the command queue, as a client's commands do. If `CALIPER_COMMAND_RESULTS` names a file, each result goes there as one JSON line: `{"line", "name", "id", "ok", "result"}`, or with `error` in place of `result`. The last line is `{"done": true, "commands", "failed"}`. Standard error ends with `[session] script done: <n> commands, <m> failed`. With a script, the workspace opens after the first frame even when it is the default, and `shot` keeps drawing frames until the script is done.
 

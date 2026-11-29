@@ -121,6 +121,8 @@ interface Composite {
  */
 type AppDraws = Record<string, { state: string; step: number; draws: number; instances: number }>;
 
+const INSTRUMENT_ID = 'mnist_parity';
+
 /** The recording as the mock app's instruments and answers. */
 function recording(): { app: MockApp; blueprint: Json; step: number } {
   const blueprint = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'blueprint.json'), 'utf8')) as Json;
@@ -132,7 +134,7 @@ function recording(): { app: MockApp; blueprint: Json; step: number } {
     for (const p of a.data?.programs ?? []) for (const r of p.resources ?? []) step = Math.max(step, r.step);
     data[f.slice(0, -5)] = a;
   }
-  return { app: { blueprints: { [blueprint.instrument.id]: blueprint }, data: { [blueprint.instrument.id]: data }, requests: [] }, blueprint, step };
+  return { app: { blueprints: { [INSTRUMENT_ID]: blueprint }, data: { [INSTRUMENT_ID]: data }, requests: [] }, blueprint, step };
 }
 
 /** The hang guard of each wait of the capture: for every program to run, then for the frames that it drew. */
@@ -493,7 +495,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
   page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: W, height: 800 });
-  await openBlueprint(page, blueprint.instrument.id);
+  await openBlueprint(page, INSTRUMENT_ID);
   const shot = await composite(page, step, nPrograms, consoleLines, appDraws);
   const web = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
   expect(web.length).toBe(W * H * 4);

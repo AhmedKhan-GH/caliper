@@ -26,7 +26,7 @@ A custom agent has a name and one command line. The app splits the line into wor
 Caliper Agent (`caliper-agent`), which powers ⌘K ([Caliper Agent](widget-agent.md#side-chat-use)), can also run as the custom agent. It then runs the side chat on a local model without an account. It needs a Python interpreter with its dependencies and an Ollama model that supports tool calls. The command line is:
 
 ```text
-/usr/bin/env PYTHONPATH=/path/to/caliper/src/builder/agent /path/to/python -P -m caliper_agent --preset ollama --base-url http://127.0.0.1:11434/v1 --model <model>
+/usr/bin/env PYTHONPATH=/path/to/caliper/python /path/to/python -P -m caliper.agent --preset ollama --base-url http://127.0.0.1:11434/v1 --model <model>
 ```
 
 You can wrap this line in a small shell script and enter its absolute path as the custom command. When the app starts from the Finder, it gives agents only the system `PATH`. Thus set environment variables in the command line itself with `/usr/bin/env`. Caliper Agent connects to Caliper HTTP API through the connection file of its session. Thus its edits wait on approval cards like those of any other chat agent.

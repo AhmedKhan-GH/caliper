@@ -46,7 +46,7 @@ TEST_CASE("widget app: ⌘K on the hidden app's blueprint page, through the side
     const std::string ws = root + "/ws";
     {
         auto s = dashboard_workspace(ws, root + "/data-files");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     const std::string shots = root + "/shots", script = root + "/script.json", record = root + "/requests.jsonl";
@@ -159,7 +159,7 @@ AppRun run_target(const std::string& name, const json& steps, const std::string&
     out.ws = out.root + "/ws";
     {
         auto s = dashboard_workspace(out.ws, out.root + "/data-files");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     out.shots = out.root + "/shots";
@@ -369,7 +369,7 @@ QuitRun quit_while_open(const std::string& name, const std::string& ui, const js
     const std::string ws = root + "/ws";
     {
         auto s = dashboard_workspace(ws, root + "/data-files");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     std::filesystem::create_directories(root + "/data");

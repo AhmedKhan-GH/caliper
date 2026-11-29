@@ -24,7 +24,7 @@ The folder holds these items:
 
 | Path | What it holds |
 |---|---|
-| `instruments/` | The user instruments folder: instrument libraries and their `.caliper.toml` manifests, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. The host searches it after the development folders and before the `instruments/` folder next to the executable, and `caliper install` copies into it. See [Caliper CLI](cli.md#search-order). |
+| `instruments/` | The user instruments folder: library instruments and their `.caliper.toml` manifests, plus installed blueprint instruments in `<stem>/` subfolders, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. The host searches it after the development folders and before the `instruments/` folder next to the executable, and `caliper install` copies into it. See [Caliper CLI](cli.md#search-order). |
 | `data/<id>/` | One folder per library instrument, named by the manifest `id`. The host passes it to the instrument as `host.data_dir()`. For an instrument that declares `[data].schema`, `.caliper-data.toml` records the highest schema that has opened the folder. |
 | `hub.json` | The hub file, while `caliper serve` runs: the hub's port and session token, for producers on this machine (mode 0600). See [Shot and Serve Commands](shot-and-serve-commands.md#caliper-serve). |
 | `api.json` | The Caliper HTTP API file while the app or `caliper shot` serves [Caliper HTTP API](../agents/http-api.md) (mode 0600). It holds the address, an outside-agent token for reviewed commands, and the blueprint page link. The process removes it on exit, and it never holds your session token. Without `CALIPER_DATA_DIR`, `shot` writes it in its temporary folder. |
@@ -62,7 +62,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
 | `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper Agent to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
-| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `agent/caliper_agent` and `commands/command_table.json` for Caliper Agent. |
+| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the repository folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper Agent. |
 | `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper Agent for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |
 | `CALIPER_RUN_PYTHON` | `path` | Unset | Sets the Python interpreter that the model runner in Caliper App uses for managed runs. |
 | `CALIPER_RUN_ID` | `string` | Unset | Carries the unique workspace run id from the model runner in Caliper App to a managed run. |

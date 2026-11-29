@@ -67,7 +67,7 @@ interp = [
 ]
 
 [project.scripts]
-caliper-agent = "caliper_agent.cli:main"
+caliper-agent = "caliper.agent.cli:main"
 
 [tool.scikit-build]
 minimum-version = "0.10"
@@ -80,7 +80,7 @@ cmake.build-type = "Release"
 # component (the root's SDK install rules stay out of the wheel).
 build.targets = ["_native", "_live", "_netio", "_producer", "caliper_viewer"]
 install.components = ["python"]
-wheel.packages = ["python/caliper", "src/builder/agent/caliper_agent"]
+wheel.packages = ["python/caliper"]
 # The browser's WebAssembly views (python/caliper/_web/caliper-views*) are git-ignored
 # build outputs; naming them includes them in the sdist and the wheel whenever they are
 # there (python/check_web_views.cmake warns, or fails in CI, when a wheel lacks them).
@@ -88,7 +88,6 @@ sdist.include = [
     "python",
     "pyproject.toml",
     "python/caliper/_web/caliper-views*",
-    "src/builder/agent/caliper_agent",
     "src/builder/commands/command_table.json",
     "src/builder/commands/widget_scopes.json",
 ]
@@ -106,8 +105,6 @@ CALIPER_BUILD_INSTRUMENTS = "OFF"
 CALIPER_BUILD_EXAMPLES = "OFF"
 BUILD_TESTS = "OFF"
 USE_CUDA = "OFF"
-# Drop the chrome-only deps (slang) from the wheel configure.
-CALIPER_WITH_SLANG = "OFF"
 # macOS 14.0 (Sonoma) or later, as cmake/CaliperMacOSTarget.cmake explains:
 # scikit-build-core also takes the wheel's platform tag from this define, so
 # the tag is macosx_14_0_arm64 on any build machine (it is ignored elsewhere).

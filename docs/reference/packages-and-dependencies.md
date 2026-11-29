@@ -14,9 +14,9 @@ The **Caliper Application** builds the native `caliper` desktop host and the `ca
 The `caliper` executable opens the desktop workspace, runs [Caliper CLI](cli.md) subcommands, and opens instruments.
 The `caliper-mcp` executable ships beside `caliper` and exposes the tools in [MCP Command Reference](mcp-commands.md) over stdio.
 
-The **`caliper` Python Package** (`caliper` `0.1.0`, Python `>=3.12`) ships `caliper` and `caliper_agent` from `pyproject.toml`.
+The **`caliper` Python Package** (`caliper` `0.1.0`, Python `>=3.12`) ships `caliper`, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`.
 The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.
-The `[project.scripts]` table exposes `caliper-agent` (`caliper_agent.cli:main`), which runs with the `caliper[agent]` extra.
+The `[project.scripts]` table exposes `caliper-agent` (`caliper.agent.cli:main`), which runs with the `caliper[agent]` extra.
 See [Python API](../python/caliper-lib-api.md) for Python view calls and [Viewer](../python/viewer.md) for `caliper-viewer` options.
 
 The **Browser Module** (`@caliper/view` `0.1.0` from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements.
@@ -46,7 +46,7 @@ The `[test]` and `[docs]` extras are for contributors only and never ship as use
 | Extra | Audience | What It Adds | When to Install |
 |---|---|---|---|
 | `caliper[torch]` | Users | PyTorch (`torch`) for tensor views and model hooks. | Install when a script streams PyTorch tensors and does not already install PyTorch. |
-| `caliper[examples]` | Users | PyTorch (`torch`) and `torchvision` for the shipped training examples. | Install when you run `examples/mnist/train.py` or any other shipped example. |
+| `caliper[examples]` | Users | PyTorch (`torch`) and `torchvision` for the shipped training examples. | Install when you run `python -m caliper.examples.mnist` or any other shipped example. |
 | `caliper[notebook]` | Users | `anywidget` interactive notebook widgets. | Install when you display Caliper views inside JupyterLab or notebook cells. |
 | `caliper[interp]` | Users | PyTorch, Hugging Face libraries, `transformer-lens`, `sae-lens`, `nnsight`, and `circuit-tracer`. | Install when you run mechanistic interpretability captures, dictionary queries, or circuit traces. |
 | `caliper[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for the `caliper-agent` CLI. | Install when you run the Caliper side chat agent outside a source checkout. |
@@ -133,7 +133,6 @@ The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) f
 | `third_party/ImTerm` | `c720144e5b03b068257309f9e5391af26b903c9e` | `https://github.com/Organic-Code/ImTerm.git` | Header-only terminal and console widget for ImGui. |
 | `third_party/ImGuiColorTextEdit` | `ca2f9f1462e3b60e56351bc466acda448c5ea50d` | `https://github.com/BalazsJako/ImGuiColorTextEdit.git` | Syntax-highlighted text editor widget for ImGui. |
 | `third_party/duckdb` | `069cc9f9b5be802405797faecc284961b07c70ef` (branch `v1.5-variegata`) | `https://github.com/duckdb/duckdb.git` | Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions. |
-| `third_party/slang` | `8b408a3e9b9fb7c300a4b7363b74638b7ddc9304` | `https://github.com/MikePopoloski/slang.git` | SystemVerilog compiler library, optional and gated by `CALIPER_WITH_SLANG`. |
 
 ### C++ Downloaded Dependencies
 

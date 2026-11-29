@@ -48,8 +48,8 @@ export function rng(seed: number): () => number {
 
 /** The dashboard fixture's blueprint (src/builder/blueprint/tests/fixtures/dashboard.blueprint.toml) in its JSON form. */
 export const DASHBOARD: Json = {
-  caliper_blueprint: 3,
-  instrument: { id: 'run42-dashboard', title: 'Run 42', description: 'Loss and accuracy of run 42.' },
+  caliper_blueprint: 4,
+  instrument: { title: 'Run 42', description: 'Loss and accuracy of run 42.' },
   source: [
     { id: 'metrics', catalog: 'table:run42_metrics' },
     { id: 'attn', catalog: 'tensor:attn_weights', transform: [
@@ -141,11 +141,11 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
       return;
     }
     if (name === 'instrument.list') {
-      await ok({ instruments: Object.entries(app.blueprints).map(([id, s]) => ({ id, title: s.instrument.title ?? id, path: `instruments/${id}`, updated_at: null })) });
+      await ok({ instruments: Object.entries(app.blueprints).map(([id, s]) => ({ id, title: s.instrument?.title ?? id, path: `instruments/${id}`, updated_at: null })) });
     } else if (name === 'blueprint.get') {
       const s = app.blueprints[args.instrument];
       if (!s) await fail('instrument.not_found');
-      else await ok({ id: s.instrument.id, path: `instruments/${args.instrument}/${args.instrument}.blueprint.toml`, dirty: false, text: JSON.stringify(s), json: s,
+      else await ok({ id: args.instrument, path: `instruments/${args.instrument}/${args.instrument}.blueprint.toml`, dirty: false, text: JSON.stringify(s), json: s,
         ...(app.openInApp && args.instrument in app.openInApp ? { open_in_app: app.openInApp[args.instrument] } : {}) });
     } else if (name === 'panel.data') {
       const d = app.data[args.instrument]?.[args.panel];

@@ -84,7 +84,7 @@ TEST_CASE("annotations: a series panel draws a band, a threshold, a marker and l
     // Three labels at almost one point of the curve, the case that drew
     // labels on top of each other, beside a band, a threshold and a marker.
     const caliper_builder::blueprint::Blueprint s = parse(
-        "caliper_blueprint = 3\n[instrument]\nid = \"t\"\n[[source]]\nid = \"w\"\ncatalog = \"tensor:w\"\n"
+        "caliper_blueprint = 4\n[[source]]\nid = \"w\"\ncatalog = \"tensor:w\"\n"
         "[[panel]]\nid = \"p\"\nprimitive = \"series\"\ntitle = \"Loss\"\nbind = { y = \"w\" }\n"
         "[[panel.annotation]]\nid = \"window\"\nkind = \"band\"\naxis = \"x\"\nrange = [20.0, 45.0]\ntext = \"Window\"\n"
         "[[panel.annotation]]\nid = \"floor\"\nkind = \"threshold\"\naxis = \"y\"\nvalue = 30.0\ntext = \"Floor {f:.1f}\"\n"
@@ -217,9 +217,7 @@ TEST_CASE("annotations: the item labels of a scene keep off the view's own texts
 
 TEST_CASE("annotations: the layout shares at 2560 by 1440 and at 1440 by 900") {
     if (!canvas()) return;
-    const caliper_builder::blueprint::Blueprint s = parse(R"toml(caliper_blueprint = 3
-[instrument]
-id = "shares"
+    const caliper_builder::blueprint::Blueprint s = parse(R"toml(caliper_blueprint = 4
 [[source]]
 id = "w"
 catalog = "tensor:w"

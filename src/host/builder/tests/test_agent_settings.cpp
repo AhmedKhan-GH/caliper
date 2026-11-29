@@ -160,13 +160,15 @@ protected:
     }
 };
 
-// A stand-in for caliper-agent's probe: a package of the same name under
-// `source`/agent that writes its process id to FAKE_PROBE_PID_FILE, waits
+// A stand-in for caliper-agent's probe: a package caliper.agent under
+// `source`/python that writes its process id to FAKE_PROBE_PID_FILE, waits
 // until the file FAKE_PROBE_GATE exists (at most ten minutes), then prints
 // FAKE_PROBE_ANSWER as its answer.
 void write_fake_probe(const std::string& source) {
-    const fs::path pkg = fs::path(source) / "agent" / "caliper_agent";
+    const fs::path caliper_pkg = fs::path(source) / "python" / "caliper";
+    const fs::path pkg = caliper_pkg / "agent";
     fs::create_directories(pkg);
+    std::ofstream(caliper_pkg / "__init__.py") << "";
     std::ofstream(pkg / "__init__.py") << "";
     std::ofstream(pkg / "__main__.py") << R"(import os, time
 pid_file = os.environ.get("FAKE_PROBE_PID_FILE", "")
@@ -403,7 +405,7 @@ TEST_CASE("agent settings: the app's agent from the settings, and its environmen
     env.hidden = true;
     env.workspace = dir;
     env.python = "python3";
-    env.source = CALIPER_BUILDER_SOURCE_DIR;
+    env.source = CALIPER_REPO_ROOT;
     env.api_file = (fs::path(dir) / "api.json").string();
     env.settings_path = (fs::path(dir) / "widget-agent.json").string();
     env.cache_dir = dir;
@@ -671,7 +673,7 @@ TEST_CASE("agent settings: List and Probe through caliper-agent on a fake local 
     AgentSettings::Options o = options_in(dir, &keys);
     o.now = {};
     o.python = python;
-    o.source = CALIPER_BUILDER_SOURCE_DIR;
+    o.source = CALIPER_REPO_ROOT;
     o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}};
     s.start(o);
     s.choose_preset("ollama");
@@ -755,7 +757,7 @@ TEST_CASE("agent settings: the probe never passes on a key or an endpoint from t
         AgentSettings::Options o = options_in(tmp_dir("probe-env-" + name), keys);
         o.now = {};
         o.python = python;
-        o.source = CALIPER_BUILDER_SOURCE_DIR;
+        o.source = CALIPER_REPO_ROOT;
         o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}};
         return o;
     };

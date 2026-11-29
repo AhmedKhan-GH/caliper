@@ -122,9 +122,10 @@ TEST_CASE("the canonical JSON of every valid fixture passes the schema") {
 
 TEST_CASE("more valid blueprints pass the schema, canonical or not") {
     const std::vector<std::string> documents = {
-        R"({"caliper_blueprint": 3, "instrument": {"id": "a"}, "source": [], "panel": [], "x": {}})",
-        R"({"caliper_blueprint": 3.0, "instrument": {"id": "a", "title": "A", "description": ""}})",
-        R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
+        R"({"caliper_blueprint": 4})",
+        R"({"caliper_blueprint": 4, "instrument": {}, "source": [], "panel": [], "x": {}})",
+        R"({"caliper_blueprint": 4.0, "instrument": {"title": "A", "description": ""}})",
+        R"({"caliper_blueprint": 4,
             "source": [{"id": "t", "catalog": "tensor:t", "transform": [
                 {"op": "slice", "axis": 0, "index": -1},
                 {"op": "reduce", "axis": [2.0], "fn": "argmax", "keepdims": true},
@@ -132,13 +133,13 @@ TEST_CASE("more valid blueprints pass the schema, canonical or not") {
             "panel": [{"id": "v", "primitive": "text", "bind": {"value": "t"}},
                       {"id": "h", "primitive": "histogram", "bind": {"values": "t"}}],
             "layout": {"split": "horizontal", "children": ["v", "h"], "title": "Both"}})",
-        R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
+        R"({"caliper_blueprint": 4,
             "source": [{"id": "m", "catalog": "metric:run/loss"}],
             "panel": [{"id": "p", "primitive": "points",
                        "bind": {"x": "m.step", "y": "m.value", "z": "m.value", "color": "m.step", "size": "m.value"},
                        "options": {"colormap": "greys", "z_label": "", "x": {"k": [1, "two", true, {"n": null}]}}}],
             "layout": "p"})",
-        R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
+        R"({"caliper_blueprint": 4,
             "source": [{"id": "m", "sql": "SELECT 1 AS v"}],
             "panel": [{"id": "a1", "primitive": "table", "bind": {"rows": "m"}},
                       {"id": "a2", "primitive": "series", "bind": {"y": "m.v"}},
@@ -166,18 +167,18 @@ TEST_CASE("more valid blueprints pass the schema, canonical or not") {
 }
 
 TEST_CASE("documents the schema refuses are refused by the library too") {
-    const std::string head = R"("caliper_blueprint": 3, "instrument": {"id": "a"})";
+    const std::string head = R"("caliper_blueprint": 4)";
     auto doc = [&](const std::string& rest) { return json::parse("{" + head + (rest.empty() ? "" : ", " + rest) + "}"); };
     const std::string tensor = R"("source": [{"id": "t", "catalog": "tensor:t"}])";
     const std::string table = R"("source": [{"id": "m", "catalog": "table:m"}])";
     const std::vector<json> documents = {
         json::parse(R"({"caliper_blueprint": 0, "instrument": {"id": "a"}})"),
         json::parse(R"({"caliper_blueprint": 1, "instrument": {"id": "a"}})"),
+        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a"}})"),
+        json::parse(R"({"caliper_blueprint": 5})"),
+        json::parse(R"({"caliper_blueprint": 4, "applet": {"title": "a"}})"),
         json::parse(R"({"caliper_blueprint": 4, "instrument": {"id": "a"}})"),
-        json::parse(R"({"caliper_blueprint": 3, "applet": {"id": "a"}})"),
-        json::parse(R"({"caliper_blueprint": 3})"),
-        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "Bad"}})"),
-        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a", "title": ""}})"),
+        json::parse(R"({"caliper_blueprint": 4, "instrument": {"title": ""}})"),
         doc(R"("panels": [])"),
         doc(R"("x": 3)"),
         doc(R"("source": [{"id": "s", "catalog": "tensor:t", "sql": "SELECT 1"}])"),
@@ -213,7 +214,7 @@ TEST_CASE("documents the schema refuses are refused by the library too") {
         doc(tensor + R"(, "panel": [{"id": "p", "primitive": "histogram", "bind": {"values": "t"}}], "layout": {"tabs": []})"),
         doc(tensor + R"(, "panel": [{"id": "p", "primitive": "histogram", "bind": {"values": "t"}}], "layout": {"tabs": ["p"], "split": "vertical"})"),
         doc(tensor + R"(, "panel": [{"id": "p", "primitive": "histogram", "bind": {"values": "t"}}], "layout": 3)"),
-        doc(R"("instrument": {"id": "a", "title": null})"),
+        doc(R"("instrument": {"title": null})"),
     };
     for (const json& d : documents) {
         CAPTURE(d.dump());
@@ -227,7 +228,7 @@ TEST_CASE("documents the schema refuses are refused by the library too") {
 
 TEST_CASE("the text control schema accepts parameter bindings at the byte limit") {
     const auto document = [](const char* bind, int limit) {
-        return json{{"caliper_blueprint", 3}, {"instrument", {{"id", "text-control"}}},
+        return json{{"caliper_blueprint", 4},
                     {"control", json::array({{{"id", "prompt"}, {"kind", "text"}, {"bind", bind},
                         {"options", {{"max_length", limit}}}}})}};
     };
@@ -294,7 +295,7 @@ TEST_CASE("the schema accepts the instruments fixture and every valid fixture") 
 }
 
 TEST_CASE("scene and control documents refused by the schema are refused by the library too") {
-    const std::string head = R"("caliper_blueprint": 3, "instrument": {"id": "a"})";
+    const std::string head = R"("caliper_blueprint": 4)";
     auto doc = [&](const std::string& rest) { return json::parse("{" + head + ", " + rest + "}"); };
     const std::string scene = R"("panel": [{"id": "w", "primitive": "scene", "bind": {"scene": "live:model"}}])";
     const std::vector<json> documents = {
@@ -314,7 +315,7 @@ TEST_CASE("scene and control documents refused by the schema are refused by the 
         doc(R"("panel": [{"id": "w", "primitive": "scene", "bind": {"scene": "live:model"}, "options": {"include": []}}])"),
         doc(R"("panel": [{"id": "w", "primitive": "scene", "bind": {"scene": "live:model"}, "options": {"view_camera": {"elevation": 90}}}])"),
         doc(R"("panel": [{"id": "w", "primitive": "scene", "bind": {"scene": "live:model"}, "options": {"colormap": "magma"}}])"),
-        json::parse(R"({"caliper_blueprint": 1, "instrument": {"id": "a"}, "control": [{"id": "k", "kind": "button", "bind": "run:pause"}]})"),
+        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a"}, "control": [{"id": "k", "kind": "button", "bind": "run:pause"}]})"),
     };
     for (const json& d : documents) {
         CAPTURE(d.dump());
@@ -337,7 +338,7 @@ TEST_CASE("the schema takes programs and provenance, and refuses what the librar
     std::vector<std::string> errors = checker().errors(canonical);
     CHECK_MESSAGE(errors.empty(), join_errors(errors));
 
-    const std::string head = R"("caliper_blueprint": 3, "instrument": {"id": "a"}, "panel": [{"id": "w", "primitive": "scene", "bind": {"scene": "live:model"}}])";
+    const std::string head = R"("caliper_blueprint": 4, "panel": [{"id": "w", "primitive": "scene", "bind": {"scene": "live:model"}}])";
     auto doc = [&](const std::string& rest) { return json::parse("{" + head + ", " + rest + "}"); };
     const std::string geometry = R"({"kind": "geometry", "panel": "w", "max_count": 8, "arrays": ["positions"]})";
     auto program = [&](const std::string& output, const std::string& more = "") {
@@ -381,10 +382,10 @@ TEST_CASE("the schema takes programs and provenance, and refuses what the librar
     }
 }
 
-TEST_CASE("closable and layout_locked validate and round-trip in version 3") {
-    const json v2_doc = {
-        {"caliper_blueprint", 3},
-        {"instrument", {{"id", "locked-instrument"}, {"layout_locked", true}}},
+TEST_CASE("closable and layout_locked validate and round-trip in version 4") {
+    const json v4_doc = {
+        {"caliper_blueprint", 4},
+        {"instrument", {{"layout_locked", true}}},
         {"panel", json::array({
                       {{"id", "notes"}, {"primitive", "text"}, {"closable", false}, {"options", {{"text", "Fixed"}}}},
                       {{"id", "scene"}, {"primitive", "scene"}, {"closable", true}, {"bind", {{"scene", "live:model"}}}},
@@ -394,11 +395,11 @@ TEST_CASE("closable and layout_locked validate and round-trip in version 3") {
                     })},
         {"layout", {{"split", "horizontal"}, {"children", json::array({"notes", "scene", "gain"})}}},
     };
-    const auto schema_errors = checker().errors(v2_doc);
+    const auto schema_errors = checker().errors(v4_doc);
     CHECK_MESSAGE(schema_errors.empty(), join_errors(schema_errors));
-    CHECK(library_accepts(v2_doc));
+    CHECK(library_accepts(v4_doc));
 
-    const auto parsed = cs::from_json(v2_doc);
+    const auto parsed = cs::from_json(v4_doc);
     REQUIRE(parsed.ok());
     CHECK(parsed.blueprint.instrument.layout_locked == std::optional<bool>(true));
     REQUIRE(parsed.blueprint.panels.size() == 2);
@@ -414,20 +415,18 @@ TEST_CASE("closable and layout_locked validate and round-trip in version 3") {
     const auto reparsed = cs::parse_toml(toml);
     REQUIRE(reparsed.ok());
     CHECK(reparsed.blueprint == parsed.blueprint);
-    CHECK_MESSAGE(checker().errors(cs::to_json(reparsed.blueprint)).empty(), "round-tripped JSON fails v2 schema");
+    CHECK_MESSAGE(checker().errors(cs::to_json(reparsed.blueprint)).empty(), "round-tripped JSON fails v4 schema");
 
     // Patching closable round-trips through merge patch.
     const auto base = cs::parse_toml(R"(
-caliper_blueprint = 3
-[instrument]
-id = "base"
+caliper_blueprint = 4
 [[panel]]
 id = "note"
 primitive = "text"
 options = { text = "hi" }
 )");
     REQUIRE(base.ok());
-    CHECK(cs::required_version(base.blueprint) == 3);
+    CHECK(cs::required_version(base.blueprint) == 4);
     const auto patched = cs::patch_panel(base.blueprint, "note", json{{"closable", false}});
     REQUIRE(patched.ok());
     CHECK(patched.blueprint.version == cs::kFormatVersion);
@@ -439,12 +438,12 @@ options = { text = "hi" }
     // Retired versions and non-boolean values fail both schema and library.
     const std::vector<json> refused = {
         json::parse(R"({"caliper_blueprint": 0, "instrument": {"id": "a", "layout_locked": true}})"),
-        json::parse(R"({"caliper_blueprint": 1, "instrument": {"id": "a"},
+        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
                         "panel": [{"id": "n", "primitive": "text", "closable": false, "options": {"text": "x"}}]})"),
-        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a", "layout_locked": "yes"}})"),
-        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
+        json::parse(R"({"caliper_blueprint": 4, "instrument": {"layout_locked": "yes"}})"),
+        json::parse(R"({"caliper_blueprint": 4,
                         "panel": [{"id": "n", "primitive": "text", "closable": 0, "options": {"text": "x"}}]})"),
-        json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
+        json::parse(R"({"caliper_blueprint": 4,
                         "control": [{"id": "c", "kind": "slider", "closable": "no", "bind": "value"}]})"),
     };
     for (const json& d : refused) {

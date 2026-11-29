@@ -136,6 +136,7 @@ if(BUILD_TESTS)
         endif()
         set(_builder_py_candidates
             "${CMAKE_CURRENT_SOURCE_DIR}/agent/.venv/${_venv_py}"
+            "${_caliper_repo_root}/.venv/${_venv_py}"
             "${CMAKE_SOURCE_DIR}/.venv/${_venv_py}")
         if(CALIPER_ACCEPTANCE_PYTHON)
             list(APPEND _builder_py_candidates "${CALIPER_ACCEPTANCE_PYTHON}")

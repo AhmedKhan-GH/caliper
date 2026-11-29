@@ -43,7 +43,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
-from ._versions import HTTP_API_PREFIX
+from .._versions_gen import HTTP_API_PREFIX
 from .keyguard import SCRUBBER, describe_exception
 
 MAX_API_FILE_BYTES = 64 << 10

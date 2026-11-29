@@ -12,7 +12,7 @@
 // environment the variables that could make the child use another credential,
 // another endpoint or extra headers.
 //
-// A provider is named by an id from the presets (caliper_agent/presets.json,
+// A provider is named by an id from the presets (caliper/agent/presets.json,
 // embedded here at build time and read by the sidecar too): "anthropic" (the
 // Claude preset), "openai", "gemini" and "openrouter" take a key; "ollama" and
 // "lmstudio" are local servers that take none, so set() refuses them and
@@ -35,7 +35,7 @@
 //                            call fails with keystore.unsupported.
 //
 // The offline switch of the tests, CALIPER_AGENT_OFFLINE: with it the sidecar
-// reaches no model server off loopback (caliper_agent/offline.py). Every test
+// reaches no model server off loopback (caliper/agent/offline.py). Every test
 // and tool of src/builder/ that starts the sidecar sets it. When this process
 // has it, place_key_in_environment() passes it to the child with this
 // process's value, even if `spawn` removes or replaces it, so code under test
@@ -68,7 +68,7 @@ constexpr const char* kOfflineVariable = "CALIPER_AGENT_OFFLINE";
 // Whether a provider takes a key.
 enum class KeyNeed { required, optional, none };
 
-// One preset of caliper_agent/presets.json.
+// One preset of caliper/agent/presets.json.
 struct ProviderPreset {
     std::string id;            // "anthropic", "openai", ...; also the key's account
     std::string name;          // "Claude", "OpenAI", ...
@@ -95,7 +95,7 @@ const ProviderPreset* find_preset(const std::string& id);
 
 // The id of a Custom entry's key: "custom-" and the first 12 hexadecimal
 // digits of the SHA-256 of its base URL without trailing slashes, as the
-// sidecar computes it (caliper_agent/presets.py).
+// sidecar computes it (caliper/agent/presets.py).
 std::string custom_key_account(const std::string& base_url);
 
 // Whether a provider id is one the store knows, and whether it takes a key.

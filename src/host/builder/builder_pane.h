@@ -405,9 +405,8 @@ public:
     // What an empty canvas says in build mode under "No panels": how to
     // start. "" outside build mode and once the open blueprint has a panel.
     std::string canvas_hint() const;
-    // The blueprint's own instrument id, title and description (no focus), sent as
+    // The blueprint's own instrument title and description (no focus), sent as
     // blueprint.set_text.
-    bool set_blueprint_id(const std::string& id);
     bool set_blueprint_title(const std::string& title);
     bool set_blueprint_description(const std::string& description);
     // Removes the focused panel, or the focused blueprint source.

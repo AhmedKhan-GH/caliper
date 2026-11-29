@@ -396,7 +396,7 @@ def render_registries_index(
         f"{_github_link('src/builder/include/caliper_builder/blueprint/piece.h')}, "
         f"{_github_link('src/builder/include/caliper_builder/programs/pieces.h')}, "
         f"{_github_link('src/builder/programs/piece_checks.cpp')}, and "
-        f"{_github_link('src/builder/blueprint/schema/caliper-blueprint-v3.schema.json')}"
+        f"{_github_link('src/builder/blueprint/schema/caliper-blueprint-v4.schema.json')}"
     )
     packages_sources = (
         f"{_github_link('pyproject.toml')}, "

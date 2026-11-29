@@ -10,7 +10,6 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTS": "ON",
-        "CALIPER_WITH_SLANG": "OFF",
         "CALIPER_WGSL_FROM_SOURCE": "ON"
       }
     },
@@ -23,7 +22,6 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "BUILD_TESTS": "ON",
-        "CALIPER_WITH_SLANG": "OFF",
         "CALIPER_WGSL_FROM_SOURCE": "ON"
       }
     },
@@ -37,7 +35,6 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTS": "ON",
         "CALIPER_WITH_TORCH": "OFF",
-        "CALIPER_WITH_SLANG": "OFF",
         "CALIPER_WGSL_FROM_SOURCE": "ON",
         "USE_CUDA": "OFF"
       }

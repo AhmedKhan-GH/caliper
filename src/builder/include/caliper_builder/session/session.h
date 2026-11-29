@@ -234,6 +234,7 @@ enum class RuleScope { session, saved };
 // The open blueprint as the app reads it.
 struct OpenBlueprint {
     blueprint::Blueprint blueprint;
+    std::optional<std::string> id;    // saved instrument id under instruments/<id>/; empty when unsaved or unassociated
     std::optional<std::string> path;  // relative to the workspace; empty when never saved
     bool dirty = true;                // changed since it was opened or saved
     std::string text;                 // its canonical TOML

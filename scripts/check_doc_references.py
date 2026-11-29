@@ -11,8 +11,9 @@ README.md outside fenced code blocks and fails when a page contains:
      group that does not exist in command_table.json or the codebase;
   4. an inline-code `caliper <subcommand>` CLI invocation whose subcommand is
      not parsed by src/host/host_cli.h;
-  5. an inline-code `caliper.<symbol>`, `caliper.live.<symbol>`, or
-     `caliper.interp.<symbol>` Python symbol that does not exist.
+  5. an inline-code `caliper.<symbol>` or `caliper.<subpackage>.<symbol>`
+     Python symbol (including `caliper.live`, `caliper.interp`,
+     `caliper.examples`, and `caliper.agent`) that does not exist.
 
 Usage:
   check_doc_references.py [--root <repo_root>]
@@ -345,13 +346,17 @@ def load_python_symbols(root: pathlib.Path) -> tuple[dict[str, set[str]], set[st
             if py.name != "__init__.py":
                 top.add(py.stem)
                 modules["caliper." + py.stem] = ast_exports(py)
-        interp_dir = pkg / "interp"
-        if interp_dir.is_dir():
-            modules["caliper.interp"] = ast_exports(interp_dir / "__init__.py")
-            for py in interp_dir.glob("*.py"):
+        for sub in sorted(pkg.iterdir()):
+            if not sub.is_dir() or not (sub / "__init__.py").is_file():
+                continue
+            top.add(sub.name)
+            sub_mod = "caliper." + sub.name
+            sub_exports = ast_exports(sub / "__init__.py")
+            for py in sub.glob("*.py"):
                 if py.name != "__init__.py":
-                    modules["caliper.interp"].add(py.stem)
-                    modules["caliper.interp." + py.stem] = ast_exports(py)
+                    sub_exports.add(py.stem)
+                    modules[sub_mod + "." + py.stem] = ast_exports(py)
+            modules[sub_mod] = sub_exports
 
     service_ids: set[str] = set()
     svc_dir = root / "sdk/include/caliper/services"
@@ -491,6 +496,11 @@ def check(root: pathlib.Path) -> list[str]:
                         attr2 = parts[2]
                         if mod2 in py_modules and attr2 not in py_modules[mod2]:
                             problems.append("%s:%d: unknown Python symbol `%s`" % (rel_file, line_no, sym))
+                        elif len(parts) >= 4:
+                            mod3 = ".".join(parts[:3])
+                            attr3 = parts[3]
+                            if mod3 in py_modules and attr3 not in py_modules[mod3]:
+                                problems.append("%s:%d: unknown Python symbol `%s`" % (rel_file, line_no, sym))
                     continue
 
                 # 5. Command-layer `<group>.<verb>` names.
