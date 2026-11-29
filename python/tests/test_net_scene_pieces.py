@@ -71,6 +71,8 @@ class Viewer:
                                 close_timeout=1).__aenter__()
         await self.ws.send(w.encode(w.Hello("viewer", self.caps)))
         self.welcome = await self.next(lambda m: isinstance(m, w.Welcome))
+        # The connection ends at the VIEWS that confirms the attachment (net_helpers.py).
+        await self.next(lambda m: isinstance(m, w.Views) and m.session is not None)
         return self
 
     async def __aexit__(self, *exc):
