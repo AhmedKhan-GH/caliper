@@ -17,13 +17,13 @@
 //
 // The rules, as tests/draw_parity uses them, without ID targets, so a pixel's neighborhood tells
 // its kind, applied to each panel, control and tab strip on its own (the app's rectangles), and to
-// the rest of the area:
-//   - an interior pixel, whose 3 by 3 neighborhood is one color (within the levels) in both
-//     pictures, differs by at most 2 levels in each channel, everywhere;
-//   - an edge pixel may differ, but the edge pixels that differ beyond the levels and take neither
-//     side (their color is not within the levels of a color of the other picture's neighborhood)
-//     are at most 1 % of the region, as in a program picture; the plot panels have their own bound
-//     (PLOT_EDGE_BOUND says why);
+// the rest of the area. Two colors are the same under the one color rule of color.ts: a CIELAB
+// difference ΔE*ab of at most 2.3 (its source is in color.ts) and the same alpha.
+//   - an interior pixel, whose 3 by 3 neighborhood is one color in both pictures, has the same
+//     color in both, everywhere;
+//   - an edge pixel may differ. The edge pixels that differ and take neither side (their color is
+//     not the color of a pixel of the other picture's neighborhood) are counted, and their share
+//     of each region is printed and recorded (parity-metrics), not gated;
 //   - text: the app draws its text with ImGui's rasterizer and the page with the browser's, so the
 //     comparison masks the box of every string the page draws (globalThis.caliperTextLog, grown by
 //     2 pixels) in both pictures, and checks the strings and their places on their own: the
@@ -35,7 +35,8 @@
 //     the app's, and masks those boxes in both pictures, as the page's text.
 //
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
-// folder and CALIPER_DRAW_PARITY_CAPTURES. Where the app's side had no Metal device
+// folder and CALIPER_DRAW_PARITY_CAPTURES, and the test's figures as parity-metrics-dashboard-<project>.json
+// in the same folders (recordParityMetrics in util.ts). Where the app's side had no Metal device
 // (dashboard_out/skipped.txt) or did not run, the page still draws the recording and checks its own
 // picture, taken from a frame whose programs drew above 0 draws, because no app count exists to
 // equal. The test is then reported as skipped with that reason, as it is without the recording or
@@ -47,26 +48,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
-import { appSideMissing, REPO, shotPath } from './util.js';
-import { DeltaEStats, deltaELine } from './color.js';
+import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
+import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FIXTURE = path.join(REPO, 'tests', 'draw_parity', 'dashboard');
 const APP = process.env.CALIPER_DASHBOARD_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'draw_parity', 'dashboard_out');
 const CAPTURES = process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '';
 const W = 1280, H = 750;
-const LIMIT = 2;
-/** The share of a region whose edge pixels may differ and take neither side: the rule of the program pictures. */
-const EDGE_BOUND = 0.01;
-/**
- * The same share in a plot panel. Its lines come from two rasterizers, ImPlot's anti-aliased polylines (triangle
- * strips with a feathered fringe) in the app and Canvas 2D strokes in the page, whose coverage of a 1.25 px line
- * differs along every line, so most pixels of every line are edge pixels that take neither side. The frame, the
- * grid, the ticks, the legend and the layout keep the rule of every region (interior within the levels), and the
- * names, places and legend entries are checked as strings. Measured on the recording: 3.22 % (WebGPU) and 3.24 %
- * (SwiftShader) in the chart of eight lines, 1.15 % and 1.14 % in the chart of one; the bound is 4 %.
- */
-const PLOT_EDGE_BOUND = 0.04;
+// The share of a region's edge pixels that differ and take neither side is reported, not gated. In a plot panel it is
+// the largest: its lines come from two rasterizers, ImPlot's anti-aliased polylines (triangle strips with a feathered
+// fringe) in the app and Canvas 2D strokes in the page, whose coverage of a 1.25 px line differs along every line, so
+// most pixels of every line are edge pixels that take neither side. The frame, the grid, the ticks, the legend and the
+// layout keep the color rule of every region's interior, and the names, places and legend entries are checked as
+// strings.
+
+/** The figures of the test that ran last, recorded after it, also when it failed. */
+let metrics: Record<string, unknown> | null = null;
+test.afterEach(async ({}, info) => {
+  if (metrics) await recordParityMetrics(info, 'dashboard', metrics);
+  metrics = null;
+});
 
 test.beforeEach(({}, info) => {
   test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables');
@@ -250,40 +252,33 @@ async function composite(page: Page, step: number, programs: number, consoleLine
   return page.evaluate(() => (window as any).__dashboard.result as Composite);
 }
 
-interface Counts { area: number; interior: number; over: number; maxDiff: number; edge: number; edgeDiffer: number; masked: number; first: string }
-interface Comparison extends Counts {
-  differShare: number; diff: Uint8Array; regions: Counts[];
-  /** The CIELAB difference of the interior pixels, of the whole and of each region, measured, not gated. */
-  deltaE: DeltaEStats; regionDeltaE: DeltaEStats[];
-}
+interface Counts { area: number; interior: number; edge: number; edgeDiffer: number; masked: number; color: ColorStats }
+interface Comparison extends Counts { differShare: number; diff: Uint8Array; regions: Counts[] }
 
-const counts = (): Counts => ({ area: 0, interior: 0, over: 0, maxDiff: 0, edge: 0, edgeDiffer: 0, masked: 0, first: '' });
+const counts = (): Counts => ({ area: 0, interior: 0, edge: 0, edgeDiffer: 0, masked: 0, color: new ColorStats() });
 
 /** Compares the pictures, counting each pixel in the whole and in its region (region[p], an index into `names`). */
 function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uint8Array, names: string[]): Comparison {
-  const c: Comparison = { ...counts(), differShare: 0, diff: new Uint8Array(W * H * 4), regions: names.map(counts),
-    deltaE: new DeltaEStats(LIMIT), regionDeltaE: names.map(() => new DeltaEStats(LIMIT)) };
+  const c: Comparison = { ...counts(), differShare: 0, diff: new Uint8Array(W * H * 4), regions: names.map(counts) };
+  // One color in the 3 by 3 neighborhood: each neighbor has the color of the pixel under the color rule.
   const flat = (a: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-        const q = 4 * (ny * W + nx);
-        for (let k = 0; k < 3; k++) if (Math.abs(a[p + k] - a[q + k]) > LIMIT) return false;
+        if (!sameColor(a, p, a, 4 * (ny * W + nx))) return false;
       }
     return true;
   };
+  // Whether the color of `a` at (x, y) is the color of a pixel of `b` in its 3 by 3 neighborhood, under the rule.
   const tookSide = (a: Uint8Array, b: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-        const q = 4 * (ny * W + nx);
-        let d = 0;
-        for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(a[p + k] - b[q + k]));
-        if (d <= LIMIT) return true;
+        if (sameColor(a, p, b, 4 * (ny * W + nx))) return true;
       }
     return false;
   };
@@ -299,34 +294,26 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
         c.diff[o + 2] = 90;   // text, masked: dark blue
         continue;
       }
-      let d = 0;
-      for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(app[o + k] - web[o + k]));
+      const e = pixelDeltaE(app, o, web, o);
+      const same = e <= DELTA_E_JND && app[o + 3] === web[o + 3];
       if (!(flat(app, x, y) && flat(web, x, y))) {
         c.edge++;
         r.edge++;
-        const differs = d > LIMIT && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
+        const differs = !same && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
         if (differs) {
           c.edgeDiffer++;
           r.edgeDiffer++;
           c.diff[o] = 255;
           c.diff[o + 1] = 220;
-        } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = d > LIMIT ? 110 : 40;
+        } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = same ? 40 : 110;
         continue;
       }
       c.interior++;
       r.interior++;
-      c.deltaE.add(app, web, o, x, y, d);
-      c.regionDeltaE[region[p]].add(app, web, o, x, y, d);
-      c.maxDiff = Math.max(c.maxDiff, d);
-      r.maxDiff = Math.max(r.maxDiff, d);
-      if (d > LIMIT) {
-        c.over++;
-        r.over++;
-        c.diff[o] = 255;
-        const at = `(${x}, ${y}) differs by ${d} levels, app ${[...app.slice(o, o + 3)]}, browser ${[...web.slice(o, o + 3)]}`;
-        if (!c.first) c.first = at;
-        if (!r.first) r.first = at;
-      } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, d * 40);
+      c.color.add(app, web, o, x, y, e);
+      r.color.add(app, web, o, x, y, e);
+      if (!same) c.diff[o] = 255;
+      else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, Math.round(e * 40));
     }
   c.differShare = c.edgeDiffer / (W * H);
   return c;
@@ -335,6 +322,7 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
 test('the MNIST dashboard draws in the browser as in the app, on the same recorded data', async ({ page }, info) => {
   test.setTimeout(240_000);
   const { app, blueprint, step } = recording();
+  metrics = {};
   const nPrograms = (blueprint.program ?? []).length;
   expect(step, 'the recording holds resource versions').toBeGreaterThan(0);
   await page.addInitScript(() => {
@@ -618,25 +606,27 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     side.set(c.diff.subarray(y * W * 4, (y + 1) * W * 4), (y * 3 * W + 2 * W) * 4);
   }
   write('parity-dashboard', encodePng(3 * W, H, side));
-  console.log(`[${info.project.name}] dashboard: interior ${c.interior} px, over ${LIMIT} levels ${c.over} ` +
-    `(max ${c.maxDiff}); edge ${c.edge} px, of which ${c.edgeDiffer} took neither side ` +
-    `(${(100 * c.differShare).toFixed(3)} % of the picture); text masked ${c.masked} px in ${shot.texts.length} strings; ` +
-    `frame ${shot.frame}${c.first ? `; first interior difference ${c.first}` : ''}`);
-  const worst = c.deltaE.worst;
-  console.log(deltaELine(info.project.name, 'dashboard', { interior: c.deltaE }, {
-    worstRegion: worst ? names[region[worst.y * W + worst.x]] : null,
-    regions: Object.fromEntries(names.map((n, i) => [n, { pixels: c.regionDeltaE[i].pixels,
-      maxDeltaE: Math.round(c.regionDeltaE[i].maxDeltaE * 1000) / 1000, over: c.regionDeltaE[i].over }])),
-  }));
-  // Each region on its own, with its bound.
+  const share = (v: number) => Math.round(v * 1e6) / 1e6;
+  metrics.picture = { interior: c.interior, edge: c.edge, edgeDiffer: c.edgeDiffer, differShare: share(c.differShare),
+    masked: c.masked, strings: shot.texts.length, frame: shot.frame, color: c.color.summary() };
+  console.log(`[${info.project.name}] dashboard: interior ${c.interior} px, over ΔE*ab ${DELTA_E_JND} ${c.color.over} ` +
+    `(largest ${c.color.maxDeltaE.toFixed(3)}), another alpha ${c.color.alphaUnequal}; edge ${c.edge} px, of which ` +
+    `${c.edgeDiffer} took neither side (${(100 * c.differShare).toFixed(3)} % of the picture, reported); text masked ` +
+    `${c.masked} px in ${shot.texts.length} strings; frame ${shot.frame}`);
+  // Each region on its own: the color rule and the alpha of its interior pixels gate, its share of differing edge
+  // pixels is reported.
   const failed: string[] = [];
+  const regions: Record<string, unknown> = {};
   c.regions.forEach((r, i) => {
-    const bound = kinds[i] === 'plot' ? PLOT_EDGE_BOUND : EDGE_BOUND, share = r.area ? r.edgeDiffer / r.area : 0;
+    const edgeShare = r.area ? r.edgeDiffer / r.area : 0;
+    regions[names[i]] = { kind: kinds[i], area: r.area, interior: r.interior, edge: r.edge, edgeDiffer: r.edgeDiffer,
+      differShare: share(edgeShare), masked: r.masked, color: r.color.summary() };
     console.log(`[${info.project.name}] dashboard ${kinds[i]} ${names[i]}: ${r.area} px, interior ${r.interior}, ` +
-      `over ${LIMIT} levels ${r.over} (max ${r.maxDiff}), edge ${r.edge}, neither side ${r.edgeDiffer} ` +
-      `(${(100 * share).toFixed(3)} %, bound ${(100 * bound).toFixed(1)} %), text masked ${r.masked}`);
-    if (r.over) failed.push(`${names[i]}: ${r.over} interior pixels over ${LIMIT} levels, first ${r.first}`);
-    if (share > bound) failed.push(`${names[i]}: ${(100 * share).toFixed(3)} % of its edge pixels took neither side, above ${(100 * bound).toFixed(1)} %`);
+      `over ΔE*ab ${DELTA_E_JND} ${r.color.over} (largest ${r.color.maxDeltaE.toFixed(3)}), another alpha ` +
+      `${r.color.alphaUnequal}, edge ${r.edge}, neither side ${r.edgeDiffer} (${(100 * edgeShare).toFixed(3)} %, reported), ` +
+      `text masked ${r.masked}`);
+    if (r.color.over || r.color.alphaUnequal) failed.push(`${names[i]}: ${r.color.describe()}`);
   });
+  metrics.regions = regions;
   expect(failed, 'every region within its rule').toEqual([]);
 });

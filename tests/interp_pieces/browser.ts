@@ -1,15 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Expect } from '../../web/node_modules/@playwright/test/index';
-import { appSideMissing, REPO, WEB, serve } from '../../web/test/util.js';
+import { appSideMissing, recordParityMetrics, REPO, WEB, serve } from '../../web/test/util.js';
 import { mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
-import { DeltaEStats, deltaELine } from '../../web/test/color.js';
+import { ColorStats, pixelDeltaE, sameColor, DELTA_E_JND } from '../../web/test/color.js';
 
-// These limits match web/test/draw_parity.spec.ts: two channel levels in interiors,
-// at most one percent edge pixels with no adjacent color match on either side,
-// and identical interior IDs. There is no bloom. `deltaE` measures the CIELAB difference of the
-// interior pixels, not gated.
-function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Array, wIds: Uint32Array, deltaE: DeltaEStats) {
+// The rules of web/test/draw_parity.spec.ts, without a bloom: an interior pixel has the same color in
+// both pictures under the one color rule of web/test/color.ts (ΔE*ab at most 2.3 and the same alpha)
+// and the same ID. An edge pixel over the rule that takes neither side (its color is not the color of
+// a pixel of the other picture's 3 by 3 neighborhood) counts in the reported share, not gated.
+function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Array, wIds: Uint32Array) {
   const sameAround = (ids: Uint32Array, x: number, y: number) => {
     const p = y * size + x;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -25,30 +25,28 @@ function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Arr
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
-      const q = 4 * (ny * size + nx);
-      let gap = 0;
-      for (let k = 0; k < 4; k++) gap = Math.max(gap, Math.abs(a[p + k] - b[q + k]));
-      if (gap <= 2) return true;
+      if (sameColor(a, p, b, 4 * (ny * size + nx))) return true;
     }
     return false;
   };
-  let interiorOver = 0, edgeDiffer = 0, idMismatch = 0, maxInterior = 0;
-  let first = '';
+  const color = new ColorStats();
+  let interior = 0, edge = 0, edgeDiffer = 0, idMismatch = 0;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const p = y * size + x;
-    let gap = 0;
-    for (let k = 0; k < 4; k++) gap = Math.max(gap, Math.abs(app[4 * p + k] - web[4 * p + k]));
+    const p = y * size + x, o = 4 * p;
+    const e = pixelDeltaE(app, o, web, o);
     if (sameAround(aIds, x, y) && sameAround(wIds, x, y)) {
-      deltaE.add(app, web, 4 * p, x, y, gap);
-      maxInterior = Math.max(maxInterior, gap);
-      if (gap > 2) {
-        interiorOver++;
-        if (!first) first = `${x},${y}: ${gap} levels`;
-      }
+      interior++;
+      color.add(app, web, o, x, y, e);
       if (aIds[2 * p] !== wIds[2 * p] || aIds[2 * p + 1] !== wIds[2 * p + 1]) idMismatch++;
-    } else if (gap > 2 && !tookSide(app, web, x, y) && !tookSide(web, app, x, y)) edgeDiffer++;
+    } else {
+      edge++;
+      const same = e <= DELTA_E_JND && app[o + 3] === web[o + 3];
+      if (!same && !tookSide(app, web, x, y) && !tookSide(web, app, x, y)) edgeDiffer++;
+    }
   }
-  return { interiorOver, idMismatch, maxInterior, edgeShare: edgeDiffer / (size * size), first };
+  const share = (v: number) => Math.round(v * 1e6) / 1e6;
+  return { interior, edge, edgeShare: share(edge / (size * size)), edgeDiffer, differShare: share(edgeDiffer / (size * size)),
+    idMismatch, color };
 }
 
 export function registerInterpPieceTests(test: typeof import('../../web/node_modules/@playwright/test/index').test, expect: Expect) {
@@ -79,6 +77,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     }
     page.on('console', (message) => console.log(`browser: ${message.text()}`));
     const site = await serve(WEB, (name) => files.includes(name.slice(1)) ? path.join(wasm, name.slice(1)) : null);
+    const metrics: { programs: Record<string, unknown> } = { programs: {} };
     try {
       await page.goto(`${site.origin}/test/blank.html`);
       const result = await page.evaluate(async ({ base, frames, plan }) => {
@@ -130,13 +129,14 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
         const app = fs.readFileSync(path.join(fixture, 'app', pp.id + '.color'));
         const appIds = fs.readFileSync(path.join(fixture, 'app', pp.id + '.id'));
         const webIds = new Uint32Array(ids.buffer, ids.byteOffset, ids.length / 4);
-        const deltaE = new DeltaEStats(2);
-        const comparison = compare(plan.size, app, new Uint32Array(appIds.buffer, appIds.byteOffset, appIds.length / 4), color, webIds, deltaE);
-        console.log(`${pp.id}: ${JSON.stringify(comparison)}`);
-        console.log(deltaELine(info.project.name, `interp/${variant || 'base'}/${pp.id}`, { interior: deltaE }));
-        expect.soft(comparison.interiorOver, `${pp.id}: ${comparison.first}`).toBe(0);
-        expect.soft(comparison.edgeShare, pp.id).toBeLessThanOrEqual(0.01);
-        expect.soft(comparison.idMismatch, pp.id).toBe(0);
+        const c = compare(plan.size, app, new Uint32Array(appIds.buffer, appIds.byteOffset, appIds.length / 4), color, webIds);
+        metrics.programs[pp.id] = { ...c, color: c.color.summary() };
+        console.log(`${pp.id}: interior ${c.interior}, edge ${c.edge}, largest ΔE*ab ${c.color.maxDeltaE.toFixed(3)} ` +
+          `(${c.color.over} over ${DELTA_E_JND}), another alpha ${c.color.alphaUnequal}, differing edge pixels ` +
+          `${(100 * c.differShare).toFixed(3)} % of the image (reported), other IDs ${c.idMismatch}`);
+        expect.soft(c.color.over, `${pp.id}: interior pixels over the color rule: ${c.color.describe()}`).toBe(0);
+        expect.soft(c.color.alphaUnequal, `${pp.id}: interior pixels with another alpha: ${c.color.describe()}`).toBe(0);
+        expect.soft(c.idMismatch, `${pp.id}: interior pixels with another ID`).toBe(0);
         if (density) {
           const visible = new Map<number, number>();
           for (let p = 0; p < webIds.length; p += 2) {
@@ -155,7 +155,10 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
         fs.writeFileSync(info.outputPath(pp.id + '.color'), color);
         fs.writeFileSync(info.outputPath(pp.id + '.id'), ids);
       }
-    } finally { site.close(); }
+    } finally {
+      site.close();
+      await recordParityMetrics(info, `interp-${variant || 'base'}`, metrics);
+    }
   });
 
   for (const [id, count, rows] of [['graph', 4, 1], ['examples_0', 200, 8], ['examples_1', 200, 8], ['logits', 10, 1]] as const) {

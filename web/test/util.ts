@@ -88,6 +88,25 @@ export function appSideMissing(info: TestInfo, why: string): never {
   throw new Error(`the app side is required (CALIPER_REQUIRE_PARITY_APP=1) but is missing: ${why}`);
 }
 
+/**
+ * Records the figures of a test of the app against the browser, the gated ones and those that are only reported
+ * (shares, gaps, histograms): attached to the test as `parity-metrics`, written as
+ * parity-metrics-<test>-<project>.json under SHOTS and under CALIPER_DRAW_PARITY_CAPTURES when it is set, and printed
+ * as one line `metrics <project> <test> <json>` without the histograms, pixels and layout boxes, which only the file holds.
+ */
+export async function recordParityMetrics(info: TestInfo, test: string, metrics: object): Promise<void> {
+  const body = JSON.stringify(metrics);
+  await info.attach('parity-metrics', { body, contentType: 'application/json' });
+  const name = `parity-metrics-${test}-${info.project.name}.json`;
+  for (const dir of [SHOTS, process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '']) {
+    if (!dir) continue;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), body);
+  }
+  const line = JSON.stringify(metrics, (k, v) => (['bins', 'worst', 'firstAlpha', 'layout'].includes(k) ? undefined : v));
+  console.log(`metrics ${info.project.name} ${test} ${line}`);
+}
+
 // --- golden frames -------------------------------------------------------------
 
 /**
