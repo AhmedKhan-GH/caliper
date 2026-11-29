@@ -1,6 +1,7 @@
 // The API file of Caliper API (api_file.h).
 #include <caliper_builder/mcp/api_file.h>
 
+#include "../../caliper_versions.gen.h"
 #include "codec.h"
 #include "names_gen.h"
 
@@ -104,7 +105,7 @@ ApiFileRead parse_api_file(const std::string& text, const std::string& where) {
     out.endpoint.token = t;
     const auto url = j.find("url");
     if (url == j.end() || !url->is_string()) return bad("it has no url");
-    const std::string expected = "http://127.0.0.1:" + std::to_string(p) + "/v0";
+    const std::string expected = "http://127.0.0.1:" + std::to_string(p) + "/" CALIPER_VERSION_HTTP_API_PREFIX;
     if (url->get_ref<const std::string&>() != expected)
         return bad("its url is not " + expected + "; caliper-mcp talks only to 127.0.0.1 on the file's port");
     out.endpoint.url = expected;

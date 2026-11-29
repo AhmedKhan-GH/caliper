@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+
+import registry_binding
 
 import registry
 
@@ -411,6 +414,49 @@ class DriftDetectionTest(RegistryFixtureMixin, unittest.TestCase):
         finally:
             registry.HANDLERS["codes"] = original
 
+    def test_generated_version_files_missing_drifted_and_recovered(self):
+        version_files = (
+            registry.VERSIONS_CMAKE_REL,
+            registry.VERSIONS_CPP_REL,
+            registry.VERSIONS_PYTHON_REL,
+            registry.VERSIONS_TS_REL,
+        )
+        for rel in version_files:
+            with self.subTest(missing=rel):
+                (self.root / rel).unlink()
+                self._assert_drift(f"{rel}: generated file is missing")
+                code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+                self.assertEqual(code, 0, stderr)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+                self.assertEqual(code, 0, stderr)
+
+            with self.subTest(drifted=rel):
+                self._write(self.root, rel, "tampered content\n")
+                self._assert_drift(f"{rel}: drifted from registry/versions.toml")
+                code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+                self.assertEqual(code, 0, stderr)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+                self.assertEqual(code, 0, stderr)
+
+    def test_registries_index_missing_drifted_and_recovered(self):
+        index_path = self.root / registry.REGISTRIES_INDEX_REL
+        index_path.unlink()
+        self._assert_drift(f"{registry.REGISTRIES_INDEX_REL}: generated file is missing")
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue(index_path.is_file())
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+
+        self._write(self.root, registry.REGISTRIES_INDEX_REL, "# Stale Registries\n")
+        self._assert_drift(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/")
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+
 
 class BadInputTest(RegistryFixtureMixin, unittest.TestCase):
     def setUp(self):
@@ -704,7 +750,25 @@ copies = [
             ["versions", "codes"],
         )
 
-        # Full check and targeted check pass.
+        # Before --write regenerates docs/reference/registries.md, full --check
+        # reports index drift while targeted single-registry checks still pass.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/", stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+        self.assertEqual(code, 0, stderr)
+
+        # Full --write updates docs/reference/registries.md in KNOWN_REGISTRIES order.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(registry.REGISTRIES_INDEX_REL, stdout)
+
+        index_text = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+        versions_pos = index_text.index("registry/versions.toml")
+        codes_pos = index_text.index("registry/codes.toml")
+        self.assertLess(versions_pos, codes_pos)
+
+        # Full check and targeted checks pass.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
         self.assertEqual(code, 0, stderr)
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
@@ -740,6 +804,431 @@ copies = [
             "src/codes.cpp: E_NOT_FOUND is 'E_MISSING', expected 'E_NOT_FOUND' from registry/codes.toml",
             stderr,
         )
+
+
+CANONICAL_VERSIONS_DATA = {
+    "schema_version": 1,
+    "entries": {
+        "abi_epoch": {
+            "title": "Instrument ABI Epoch",
+            "value": 4,
+            "summary": "ABI epoch.",
+            "source": "abi.h",
+            "status": "active",
+            "copies": [],
+        },
+        "sdk_version": {
+            "title": "Caliper SDK",
+            "value": "0.3.0",
+            "summary": "SDK version.",
+            "source": "CMakeLists.txt",
+            "status": "active",
+            "copies": [],
+        },
+        "embed_api": {
+            "title": "Caliper Embed API",
+            "value": 2,
+            "summary": "Embed API.",
+            "source": "embed.h",
+            "status": "active",
+            "copies": [],
+        },
+        "wire_protocol": {
+            "title": "Wire Protocol",
+            "value": "3.2",
+            "summary": "Wire protocol.",
+            "source": "live_net.h",
+            "status": "active",
+            "copies": [],
+        },
+        "wire_protocol_3_1": {
+            "title": "Wire Protocol (3.1 Baseline)",
+            "value": "3.1",
+            "summary": "Wire baseline.",
+            "source": "live_net.h",
+            "status": "active",
+            "copies": [],
+        },
+        "blueprint_format": {
+            "title": "Blueprint Format",
+            "value": 3,
+            "summary": "Blueprint format.",
+            "source": "blueprint.h",
+            "status": "active",
+            "copies": [],
+        },
+        "python_package": {
+            "title": "Caliper Python",
+            "value": "0.1.0",
+            "summary": "Python version.",
+            "source": "versions.toml",
+            "status": "active",
+            "copies": [],
+        },
+        "http_api_prefix": {
+            "title": "Caliper HTTP API Prefix",
+            "value": "v0",
+            "summary": "HTTP prefix.",
+            "source": "versions.toml",
+            "status": "active",
+            "copies": [],
+        },
+        "legacy_socket_v1": {
+            "title": "Legacy Socket v1",
+            "value": 1,
+            "summary": "Retired protocol.",
+            "source": "Replaced.",
+            "status": "retired",
+            "replaced_by": "wire_protocol",
+            "copies": [],
+        },
+        "retired_semver": {
+            "title": "Retired Semver",
+            "value": "9.8.7",
+            "summary": "Retired version string.",
+            "source": "Replaced.",
+            "status": "retired",
+            "replaced_by": "sdk_version",
+            "copies": [],
+        },
+    },
+}
+
+
+class VersionBindingRenderersTest(unittest.TestCase):
+    def test_constant_name_conversions(self):
+        cases = (
+            ("abi_epoch", "ABI_EPOCH", "kAbiEpoch"),
+            ("sdk_version", "SDK_VERSION", "kSdkVersion"),
+            ("embed_api", "EMBED_API", "kEmbedApi"),
+            ("wire_protocol", "WIRE_PROTOCOL", "kWireProtocol"),
+            ("wire_protocol_3_1", "WIRE_PROTOCOL_3_1", "kWireProtocol3_1"),
+            ("blueprint_format", "BLUEPRINT_FORMAT", "kBlueprintFormat"),
+            ("python_package", "PYTHON_PACKAGE", "kPythonPackage"),
+            ("http_api_prefix", "HTTP_API_PREFIX", "kHttpApiPrefix"),
+            ("v3_2_beta", "V3_2_BETA", "kV3_2Beta"),
+        )
+        for entry_id, want_upper, want_cpp in cases:
+            with self.subTest(entry_id=entry_id):
+                self.assertEqual(registry_binding.upper_const_name(entry_id), want_upper)
+                self.assertEqual(registry_binding.cpp_const_name(entry_id), want_cpp)
+
+    def test_render_versions_cmake_canonical_and_retired(self):
+        out = registry_binding.render_versions_cmake(CANONICAL_VERSIONS_DATA)
+        expected = """\
+# Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+
+set(CALIPER_VERSION_ABI_EPOCH "4")
+set(CALIPER_VERSION_SDK_VERSION "0.3.0")
+set(CALIPER_VERSION_SDK_VERSION_MAJOR "0")
+set(CALIPER_VERSION_SDK_VERSION_MINOR "3")
+set(CALIPER_VERSION_SDK_VERSION_PATCH "0")
+set(CALIPER_VERSION_EMBED_API "2")
+set(CALIPER_VERSION_WIRE_PROTOCOL "3.2")
+set(CALIPER_VERSION_WIRE_PROTOCOL_MAJOR "3")
+set(CALIPER_VERSION_WIRE_PROTOCOL_MINOR "2")
+set(CALIPER_VERSION_WIRE_PROTOCOL_3_1 "3.1")
+set(CALIPER_VERSION_WIRE_PROTOCOL_3_1_MAJOR "3")
+set(CALIPER_VERSION_WIRE_PROTOCOL_3_1_MINOR "1")
+set(CALIPER_VERSION_BLUEPRINT_FORMAT "3")
+set(CALIPER_VERSION_PYTHON_PACKAGE "0.1.0")
+set(CALIPER_VERSION_PYTHON_PACKAGE_MAJOR "0")
+set(CALIPER_VERSION_PYTHON_PACKAGE_MINOR "1")
+set(CALIPER_VERSION_PYTHON_PACKAGE_PATCH "0")
+set(CALIPER_VERSION_HTTP_API_PREFIX "v0")
+
+set(CALIPER_SDK_ABI_EPOCH "4")
+set(CALIPER_SDK_VERSION "0.3.0")
+set(CALIPER_EMBED_API_VERSION "2")
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("RETIRED_SEMVER", out)
+        self.assertNotIn("HTTP_API_PREFIX_MAJOR", out)
+
+    def test_render_versions_cmake_omits_absent_aliases(self):
+        data = tomllib.loads(SAMPLE_VERSIONS_TOML)
+        out = registry_binding.render_versions_cmake(data)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION "0.1.0")', out)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION_MAJOR "0")', out)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION_MINOR "1")', out)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION_PATCH "0")', out)
+        self.assertIn('set(CALIPER_VERSION_LIVE_WIRE_PROTOCOL "3")', out)
+        self.assertNotIn("CALIPER_SDK_ABI_EPOCH", out)
+        self.assertNotIn("CALIPER_SDK_VERSION", out)
+        self.assertNotIn("CALIPER_EMBED_API_VERSION", out)
+        self.assertNotIn("LEGACY_SOCKET", out)
+
+    def test_render_versions_cpp_canonical_and_retired(self):
+        out = registry_binding.render_versions_cpp(CANONICAL_VERSIONS_DATA)
+        expected = """\
+// Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+#pragma once
+
+#include <cstdint>
+
+#define CALIPER_VERSION_ABI_EPOCH 4
+#define CALIPER_VERSION_ABI_EPOCH_STR "4"
+#define CALIPER_VERSION_SDK_VERSION "0.3.0"
+#define CALIPER_VERSION_SDK_VERSION_MAJOR 0
+#define CALIPER_VERSION_SDK_VERSION_MINOR 3
+#define CALIPER_VERSION_SDK_VERSION_PATCH 0
+#define CALIPER_VERSION_EMBED_API 2
+#define CALIPER_VERSION_EMBED_API_STR "2"
+#define CALIPER_VERSION_WIRE_PROTOCOL "3.2"
+#define CALIPER_VERSION_WIRE_PROTOCOL_MAJOR 3
+#define CALIPER_VERSION_WIRE_PROTOCOL_MINOR 2
+#define CALIPER_VERSION_WIRE_PROTOCOL_3_1 "3.1"
+#define CALIPER_VERSION_WIRE_PROTOCOL_3_1_MAJOR 3
+#define CALIPER_VERSION_WIRE_PROTOCOL_3_1_MINOR 1
+#define CALIPER_VERSION_BLUEPRINT_FORMAT 3
+#define CALIPER_VERSION_BLUEPRINT_FORMAT_STR "3"
+#define CALIPER_VERSION_PYTHON_PACKAGE "0.1.0"
+#define CALIPER_VERSION_PYTHON_PACKAGE_MAJOR 0
+#define CALIPER_VERSION_PYTHON_PACKAGE_MINOR 1
+#define CALIPER_VERSION_PYTHON_PACKAGE_PATCH 0
+#define CALIPER_VERSION_HTTP_API_PREFIX "v0"
+
+namespace caliper_versions {
+
+inline constexpr std::int64_t kAbiEpoch = 4;
+inline constexpr char kSdkVersion[] = "0.3.0";
+inline constexpr int kSdkVersionMajor = 0;
+inline constexpr int kSdkVersionMinor = 3;
+inline constexpr int kSdkVersionPatch = 0;
+inline constexpr std::int64_t kEmbedApi = 2;
+inline constexpr char kWireProtocol[] = "3.2";
+inline constexpr int kWireProtocolMajor = 3;
+inline constexpr int kWireProtocolMinor = 2;
+inline constexpr char kWireProtocol3_1[] = "3.1";
+inline constexpr int kWireProtocol3_1Major = 3;
+inline constexpr int kWireProtocol3_1Minor = 1;
+inline constexpr std::int64_t kBlueprintFormat = 3;
+inline constexpr char kPythonPackage[] = "0.1.0";
+inline constexpr int kPythonPackageMajor = 0;
+inline constexpr int kPythonPackageMinor = 1;
+inline constexpr int kPythonPackagePatch = 0;
+inline constexpr char kHttpApiPrefix[] = "v0";
+
+}  // namespace caliper_versions
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("kLegacySocket", out)
+        self.assertNotIn("kHttpApiPrefixMajor", out)
+
+    def test_render_versions_python_canonical_and_pyproject_regex(self):
+        out = registry_binding.render_versions_python(CANONICAL_VERSIONS_DATA)
+        expected = """\
+# Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+
+ABI_EPOCH = 4
+SDK_VERSION = "0.3.0"
+SDK_VERSION_MAJOR = 0
+SDK_VERSION_MINOR = 3
+SDK_VERSION_PATCH = 0
+EMBED_API = 2
+WIRE_PROTOCOL = "3.2"
+WIRE_PROTOCOL_MAJOR = 3
+WIRE_PROTOCOL_MINOR = 2
+WIRE_PROTOCOL_3_1 = "3.1"
+WIRE_PROTOCOL_3_1_MAJOR = 3
+WIRE_PROTOCOL_3_1_MINOR = 1
+BLUEPRINT_FORMAT = 3
+PYTHON_PACKAGE = "0.1.0"
+PYTHON_PACKAGE_MAJOR = 0
+PYTHON_PACKAGE_MINOR = 1
+PYTHON_PACKAGE_PATCH = 0
+HTTP_API_PREFIX = "v0"
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("HTTP_API_PREFIX_MAJOR", out)
+        match = re.search(r'^PYTHON_PACKAGE = "(?P<value>[^"]+)"$', out, re.MULTILINE)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group("value"), "0.1.0")
+
+    def test_render_versions_ts_canonical_and_retired(self):
+        out = registry_binding.render_versions_ts(CANONICAL_VERSIONS_DATA)
+        expected = """\
+// Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+
+export const ABI_EPOCH = 4;
+export const SDK_VERSION = '0.3.0';
+export const SDK_VERSION_MAJOR = 0;
+export const SDK_VERSION_MINOR = 3;
+export const SDK_VERSION_PATCH = 0;
+export const EMBED_API = 2;
+export const WIRE_PROTOCOL = '3.2';
+export const WIRE_PROTOCOL_MAJOR = 3;
+export const WIRE_PROTOCOL_MINOR = 2;
+export const WIRE_PROTOCOL_3_1 = '3.1';
+export const WIRE_PROTOCOL_3_1_MAJOR = 3;
+export const WIRE_PROTOCOL_3_1_MINOR = 1;
+export const BLUEPRINT_FORMAT = 3;
+export const PYTHON_PACKAGE = '0.1.0';
+export const PYTHON_PACKAGE_MAJOR = 0;
+export const PYTHON_PACKAGE_MINOR = 1;
+export const PYTHON_PACKAGE_PATCH = 0;
+export const HTTP_API_PREFIX = 'v0';
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("HTTP_API_PREFIX_MAJOR", out)
+
+
+class RegistriesIndexTest(RegistryFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._stage_versions_repo(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_index_lists_versions_and_reference_pages_without_missing_toml_paths(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+
+        index = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+        self.assertTrue(index.startswith("<!-- Generated by scripts/registry.py. Do not edit by hand. -->\n"))
+        self.assertIn(
+            "[`registry/versions.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/versions.toml)",
+            index,
+        )
+        self.assertIn("[Compatibility and Epochs](../development/compatibility-and-epochs.md)", index)
+        self.assertIn("Edit `registry/versions.toml`, then run `python scripts/registry.py --write`.", index)
+
+        # Generated version code targets are listed.
+        for rel in (
+            registry.VERSIONS_CMAKE_REL,
+            registry.VERSIONS_CPP_REL,
+            registry.VERSIONS_PYTHON_REL,
+            registry.VERSIONS_TS_REL,
+        ):
+            self.assertIn(f"`{rel}`", index)
+
+        # Non-existent TOML files must not appear in inline code paths.
+        for absent in ("registry/env.toml", "registry/names.toml", "registry/limits.toml", "registry/codes.toml"):
+            self.assertNotIn(absent, index)
+
+        # Existing generated reference pages are listed.
+        self.assertIn("| MCP Commands |", index)
+        self.assertIn("[MCP Command Reference](mcp-commands.md)", index)
+        self.assertIn("| Piece Format |", index)
+        self.assertIn("[Piece Format Reference](piece-format.md)", index)
+        self.assertIn("| Packages and Dependencies |", index)
+        self.assertIn("[Packages and Dependencies](packages-and-dependencies.md)", index)
+
+    def test_index_discovers_all_five_registries_and_generated_doc_targets(self):
+        self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
+        self._write(
+            self.root,
+            "registry/limits.toml",
+            """\
+schema_version = 1
+
+[limit.history_budget]
+summary = "Memory that step history may hold."
+source = "Share of physical RAM."
+status = "active"
+class = "memory_budget"
+floor = "768 MiB"
+derive = { rule = "ram_share", share = 0.02 }
+env = "CALIPER_HISTORY_BUDGET"
+copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGET" }]
+""",
+        )
+
+        self._write(self.root, "registry/names.toml", SAMPLE_NAMES_TOML)
+        self._write(self.root, registry.NAMES_GLOSSARY_DOC_REL, SAMPLE_GLOSSARY_DOC_TEMPLATE)
+        self._write(
+            self.root,
+            "src/agent_name.h",
+            'inline constexpr const char* kAgentBin = "caliper-agent";\n',
+        )
+        self._write(
+            self.root,
+            "src/manifest_id.h",
+            'inline constexpr const char* kIdPrefix = "ai.caliperapp.";\n'
+            'inline constexpr const char* kEnvPrefix = "CALIPER_";\n'
+            'inline constexpr const char* kManifestExt = ".caliper.toml";\n',
+        )
+        self._write(
+            self.root,
+            "web/src/element.ts",
+            "customElements.define('caliper-view', class extends HTMLElement {});\n",
+        )
+
+        self._write(
+            self.root,
+            "registry/env.toml",
+            SAMPLE_ENV_TOML.replace(
+                "schema_version = 1\n",
+                'schema_version = 1\n\n[false_positives]\nCALIPER_ = "Shared prefix from names registry."\n',
+                1,
+            ),
+        )
+        self._write(self.root, registry.ENV_DOC_REL, SAMPLE_ENV_DOC_TEMPLATE)
+        self._write(self.root, "src/app_paths.cpp", 'const char* dir = std::getenv("CALIPER_DATA_DIR");\n')
+        self._write(self.root, "src/hub.cpp", 'const char* url = std::getenv("CALIPER_HUB_URL");\n')
+        self._write(self.root, "src/theme.cpp", 'const char* theme = std::getenv("CALIPER_THEME");\n')
+        self._write(self.root, "src/metal_renderer.mm", 'bool stats = std::getenv("CALIPER_METAL_STATS") != nullptr;\n')
+        self._write(self.root, "src/embed_example.cpp", 'const char* off = std::getenv("CALIPER_EMBED_OFFSCREEN");\n')
+        self._write(self.root, "include/test_guard.h", 'inline bool f() { return std::getenv("CALIPER_TEST_RUN") != nullptr; }\n')
+        self._write(self.root, "python/caliper/__init__.py", 'import os\nSESSION = os.environ.get("CALIPER_SESSION", "1")\n')
+        self._write(self.root, "src/host/machine_budget.h", 'inline constexpr const char* kHistoryEnv = "CALIPER_HISTORY_BUDGET";\n')
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+
+        index = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+        positions = [
+            index.index(f"[`registry/{name}.toml`]")
+            for name in ("versions", "env", "names", "limits", "codes")
+        ]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("[Folders and Environment](folders-and-environment.md)", index)
+        self.assertIn("[Naming](naming.md), [Glossary](glossary.md)", index)
+        self.assertIn("[Product Limits](limits.md)", index)
+        self.assertIn("None (verified in place)", index)
+        for name in ("versions", "env", "names", "limits", "codes"):
+            self.assertIn(
+                f"[`registry/{name}.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/{name}.toml)",
+                index,
+            )
+            self.assertIn(
+                f"Edit `registry/{name}.toml`, then run `python scripts/registry.py --write`.",
+                index,
+            )
+
+    def test_single_registry_cli_skips_index_write_and_check(self):
+        # Targeted --write versions should not create docs/reference/registries.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "versions"])
+        self.assertEqual(code, 0, stderr)
+        self.assertFalse((self.root / registry.REGISTRIES_INDEX_REL).exists())
+
+        # Targeted --check versions passes even when docs/reference/registries.md is missing.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "versions"])
+        self.assertEqual(code, 0, stderr)
+
+        # Generate everything including the index, then add codes.toml without updating index.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
+
+        # Targeted --check codes and --write versions stay scoped and pass.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "versions"])
+        self.assertEqual(code, 0, stderr)
+
+        # Full --check fails until full --write regenerates docs/reference/registries.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/", stderr)
 
 
 SAMPLE_ENV_TOML = """\
@@ -1520,6 +2009,8 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
 
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
         code, _, stderr = self._run_main(["--root", str(self.root)])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
@@ -2476,15 +2967,21 @@ class LimitsRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("already up to date", stdout)
 
-        # --check, default mode, and unfiltered check all pass with exit 0.
+        # Targeted --check and default mode pass before full index write; full --write updates index.
         for argv in (
             ["--root", str(self.root), "--check", "limits"],
             ["--root", str(self.root), "limits"],
-            ["--root", str(self.root), "--check"],
         ):
             code, _, stderr = self._run_main(argv)
             self.assertEqual(code, 0, stderr)
             self.assertEqual(stderr, "")
+
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(registry.REGISTRIES_INDEX_REL, stdout)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
 
     def test_rendered_limits_page_sections_and_formatting(self):
         code, _, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])

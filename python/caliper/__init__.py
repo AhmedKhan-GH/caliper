@@ -54,6 +54,7 @@ from . import _dataview
 from ._dataview import DataViewError
 from ._ring import (DEFAULT_RATE_HZ, KIND_HEATMAP, KIND_HISTOGRAM, KIND_IMAGE, KIND_POINTS,
                     KIND_SERIES, LOCK, Publisher, SnapshotRing, rate_interval)
+from ._versions_gen import PYTHON_PACKAGE
 
 if TYPE_CHECKING:
     # Scene is imported on first use (__getattr__ below); this names it for type checkers and the API reference.
@@ -66,7 +67,7 @@ __all__ = [
     "live_view_info", "live_view_values", "live_view_readback", "live_pause", "live_paused",
     "ShowStats", "CMAPS", "SERIES_CAPACITY", "DEFAULT_RATE_HZ",
 ]
-__version__ = "0.1.0"
+__version__ = PYTHON_PACKAGE
 
 _KIND_NAMES = {KIND_HEATMAP: "heatmap", KIND_IMAGE: "image", KIND_POINTS: "points",
                KIND_SERIES: "series", KIND_HISTOGRAM: "histogram"}

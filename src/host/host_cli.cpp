@@ -41,7 +41,7 @@ int run_new(const CommandLine& cl, const CliContext& ctx, std::ostream& out,
     }
     std::string upper_stem = n.stem;
     for (char& c : upper_stem) c = (char)std::toupper((unsigned char)c);
-    // A known SDK version becomes the find_package() floor; "0.3.0 " keeps
+    // A known SDK version becomes the find_package() floor; "<version> " keeps
     // the template's spacing when it is there and when it is not.
     const std::string sdk = ctx.sdk_version.empty() ? "" : ctx.sdk_version + " ";
     auto fill = [&](std::string_view sv) {

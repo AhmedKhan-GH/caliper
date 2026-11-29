@@ -1,6 +1,8 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/registry.h>
 
+#include "../../caliper_versions.gen.h"
+
 #include <algorithm>
 #include <exception>
 #include <map>
@@ -918,14 +920,14 @@ const Row kRows[] = {
      "open blueprint stays as it was. Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
      R"json({"type": "object", "additionalProperties": false, "required": ["text"],
       "properties": {
-        "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "The whole blueprint as TOML text, with caliper_blueprint = 4, an optional [instrument] table, [[source]] and [[panel]] tables and a [layout] table."},
+        "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "The whole blueprint as TOML text, with caliper_blueprint = )json" CALIPER_VERSION_BLUEPRINT_FORMAT_STR R"json(, an optional [instrument] table, [[source]] and [[panel]] tables and a [layout] table."},
         "dry_run": {"$use": "dry_run"}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["warnings", "diff", "applied"],
       "properties": {
         "warnings": {"$use": "warnings"},
         "diff": {"$use": "diff"},
         "applied": {"$use": "applied"}}})json",
-     R"json({"text": "caliper_blueprint = 4\n[instrument]\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"})json"},
+     R"json({"text": "caliper_blueprint = )json" CALIPER_VERSION_BLUEPRINT_FORMAT_STR R"json(\n[instrument]\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"})json"},
     {"blueprint.validate", false, false, true,
      "Checks a blueprint and lists its errors and warnings, each with a code, a message and where it is. It checks the "
      "given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an "

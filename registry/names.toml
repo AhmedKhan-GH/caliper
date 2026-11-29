@@ -110,7 +110,7 @@ glossary = "Local HTTP interface (`/v0/...`) to an active instance of Caliper Ap
 source = "src/host/api/api_server.cpp routes loopback endpoints under the `/v0/` prefix."
 status = "active"
 copies = [
-    { file = "src/host/api/api_server.cpp", pattern = '^const char kPrefix\[\] = "/v0/";$' },
+    { file = "src/host/api/api_server.cpp", pattern = '^const char kPrefix\[\] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/";$' },
 ]
 
 [products.wire_protocol]
