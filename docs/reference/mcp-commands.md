@@ -5,7 +5,7 @@
 The `caliper-mcp` server exposes every agent-enabled command in `src/builder/commands/command_table.json` as one Model Context Protocol tool.
 The script `scripts/generate_mcp_reference.py` generates this page directly from `src/builder/commands/command_table.json`.
 Continuous integration runs `python scripts/generate_mcp_reference.py --check` and fails when this page drifts from the command table.
-After any edit to `src/builder/commands/command_table.cpp`, run `caliper_builder_command_table --write` and then run `python3 scripts/generate_mcp_reference.py --write`.
+After any edit to `src/builder/commands/command_table.cpp`, run `caliper-builder-command-table --write` and then run `python3 scripts/generate_mcp_reference.py --write`.
 
 ## Tool Mapping and Execution
 
@@ -14,7 +14,7 @@ For example, `panel.create` becomes `panel_create`, while its MCP `title` keeps 
 The tool input schema matches the command `args` schema, and the structured output schema matches `result`.
 Commands that return `png_base64` (`capture_frame` and `panel_render`) return MCP `image/png` content alongside the JSON metadata.
 The server marks a tool with `readOnlyHint: true` only when `mutates` is false, `effect` is not `run`, and the command is not `app.launch`.
-See [MCP Server](../agents/mcp-server.md) and [Caliper API](../agents/http-api.md) for transport, token, and approval rules.
+See [Caliper MCP](../agents/mcp-server.md) and [Caliper HTTP API](../agents/http-api.md) for transport, token, and approval rules.
 
 ## Group Summary
 
@@ -57,7 +57,7 @@ Application commands inspect host versions, list instruments, and switch the act
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
-| `app_info` | `app.info` | `read` | `read-only` | None | Describes the running Caliper app: its version, the ABI epoch its instrument libraries must be built for, the services it offers, and the versions of the SDK, libtorch and its interface libraries. It changes nothing. |
+| `app_info` | `app.info` | `read` | `read-only` | None | Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing. |
 | `app_instruments` | `app.instruments` | `read` | `read-only`, `frame-thread` | None | Lists the instruments the app found, as caliper list shows them: each instrument's manifest id, its version, its kind (library or blueprint), its folder, its status (READY, ACTIVE for the one open now, REFUSED, SHADOWED) and the reason when it cannot run. The id is what app.launch takes. It changes nothing. |
 | `app_launch` | `app.launch` | `change` | `frame-thread` | `id` (string, required) | Opens the page of one instrument, as a click on its row on the app's landing screen does; an attached live session stays attached. The id is an instrument's manifest id from app.instruments. An instrument with a library replaces the page shown at once. An instrument written as a blueprint in the workspace opens with an instrument.open from your origin, and the page changes only when that has run: when it would replace the open blueprint's unsaved changes it waits for the person's approval, the status is PENDING_APPROVAL rather than ACTIVE, its note says how to check whether it opened, and if the person denies it nothing changes. |
 
@@ -68,7 +68,7 @@ Catalog commands list, describe, and sample data sources across workspace stores
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
 | `catalog_list` | `catalog.list` | `read` | `read-only` | `kind` (enum), `limit` (integer), `prefix` (string) | Lists the sources in the catalog: every table, tensor, live view, feed channel and metric that a blueprint can bind, with its schema, shape and rate. A source id is &lt;kind&gt;:&lt;name&gt;, such as table:run42_metrics or live:attn.weights; a blueprint source names it in its catalog field. Filter by kind or by the start of the name. It changes nothing. |
-| `catalog_describe` | `catalog.describe` | `read` | `read-only` | `id` (string, required) | Gives one catalog source in full: its kind, where it comes from, its columns and row count for a table, feed or metric, its dtype and shape for a tensor or live view, its rate, its size, whether it can run in the browser viewer, and any warnings. The id comes from catalog.list. |
+| `catalog_describe` | `catalog.describe` | `read` | `read-only` | `id` (string, required) | Gives one catalog source in full: its kind, where it comes from, its columns and row count for a table, feed or metric, its dtype and shape for a tensor or live view, its rate, its size, whether it can run in Caliper Web, and any warnings. The id comes from catalog.list. |
 | `catalog_sample` | `catalog.sample` | `read` | `read-only` | `count` (array), `id` (string, required), `limit` (integer), `start` (array) | Shows a little of a source's data, to learn what it holds before binding it. A table, feed or metric gives up to limit rows (20 by default). A tensor or live view gives its statistics (min, max, mean, standard deviation and the count of non-finite values) and a box of its values, at most 64 per axis and 4096 in all, placed with start and count. The id comes from catalog.list. It changes nothing. |
 
 ## Data Store Commands
@@ -125,7 +125,7 @@ Panel commands create, patch, remove, render, and read data from blueprint panel
 | `panel_patch` | `panel.patch` | `edit` | `mutates`, `frame-thread` | `dry_run` (boolean), `id` (string, required), `patch` (object, required) | Changes a panel of the open blueprint with a JSON merge patch (RFC 7386) of its title, primitive, bindings and options: the keys given replace the panel's own, a key set to null is removed, and bind and options merge key by key. The id cannot change. The id comes from blueprint.get. Undo restores the panel. The result holds the change as a diff; with dry_run true the change is only checked and not applied. |
 | `panel_remove` | `panel.remove` | `edit` | `mutates`, `frame-thread` | `dry_run` (boolean), `id` (string, required) | Removes a panel from the open blueprint and from its layout. Refuses with panel.not_closable when the panel sets closable to false, and with layout.locked when the layout is locked. The id comes from blueprint.get. Undo restores it in its place. The result holds the change as a diff; with dry_run true the change is only checked and not applied. |
 | `panel_render` | `panel.render` | `read` | `read-only`, `frame-thread`, `png-image` | `height` (integer), `id` (string, required), `width` (integer) | Draws one panel of the open blueprint off screen and returns it as a PNG image, so that you can check what it looks like. width and height are in pixels, 800 by 500 by default. The id comes from blueprint.get. It changes nothing. |
-| `panel_data` | `panel.data` | `read` | `read-only`, `frame-thread` | `instrument` (string), `known` (string), `panel` (string, required) | Returns the data of one panel as the browser viewer draws it: the panel's data after its sources' transforms, within the bounds of what a panel can show (long lines as a min/max envelope, large grids and clouds sampled at a stride, a histogram's bin counts, the first 1,000 rows of a table), with a version. Pass the version you have as known, and the answer is unchanged, with no data, until the panel's sources, the blueprint or the catalog change. It reads a saved instrument with instrument, else the open blueprint. It changes nothing. |
+| `panel_data` | `panel.data` | `read` | `read-only`, `frame-thread` | `instrument` (string), `known` (string), `panel` (string, required) | Returns the data of one panel as Caliper Web draws it: the panel's data after its sources' transforms, within the bounds of what a panel can show (long lines as a min/max envelope, large grids and clouds sampled at a stride, a histogram's bin counts, the first 1,000 rows of a table), with a version. Pass the version you have as known, and the answer is unchanged, with no data, until the panel's sources, the blueprint or the catalog change. It reads a saved instrument with instrument, else the open blueprint. It changes nothing. |
 
 ## Layout Commands
 
@@ -143,7 +143,7 @@ Preview commands stage, diff, commit, or discard multi-step blueprint edits befo
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
-| `preview_begin` | `preview.begin` | `read` | `read-only`, `frame-thread` | `id` (string), `panel` (string), `source` (string) | Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview when its call names the preview's id, which Caliper API takes in the X-Caliper-Preview header; blueprint.get, blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to that target: its edits may change only the target, the sources a target panel binds and the items the preview adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview ends when it is committed or discarded, or after 30 minutes without use. |
+| `preview_begin` | `preview.begin` | `read` | `read-only`, `frame-thread` | `id` (string), `panel` (string), `source` (string) | Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview when its call names the preview's id, which Caliper HTTP API takes in the X-Caliper-Preview header; blueprint.get, blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to that target: its edits may change only the target, the sources a target panel binds and the items the preview adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview ends when it is committed or discarded, or after 30 minutes without use. |
 | `preview_diff` | `preview.diff` | `read` | `read-only`, `frame-thread` | `id` (string, required) | Shows what a preview would change: the diff of the open blueprint's canonical TOML against the preview with every edit stacked on it, how many edits it holds and what the validator warns about. When the open blueprint changed since the edits were made, they are applied to it again first, and when one no longer applies the call fails with history.conflict. It changes nothing. |
 | `preview_commit` | `preview.commit` | `edit` | `mutates`, `frame-thread` | `id` (string, required) | Applies every edit of a preview to the open blueprint, in order, as one step that one undo reverts, and ends the preview. Only the person commits a preview, with Accept in Caliper: a call from an agent, from caliper-mcp or from a program is refused with preview.not_allowed. When the open blueprint changed since the edits were made, they are applied to it again, and when one no longer applies the commit is refused with history.conflict and nothing changes. |
 | `preview_discard` | `preview.discard` | `read` | `read-only`, `frame-thread` | `id` (string, required) | Ends a preview and drops its edits. The open blueprint, the undo history and the journal stay as they were, as if the preview had never been made. |
@@ -262,7 +262,7 @@ Run commands inspect and steer attached scripts and start, fork, or stop managed
 
 ## Event Stream Commands
 
-Event commands wait for live run, pick, and program events from the host ring.
+Event commands wait for live run, pick, and program events from the Caliper App event ring.
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
@@ -349,5 +349,5 @@ The `caliper-mcp` server omits them from `tools/list` and refuses them for `mcp`
 
 | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|
-| `history.undo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first. |
+| `history.undo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper HTTP API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first. |
 | `history.redo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Redoes the step that was undone most recently, or the given number of steps. Any new change to the workspace clears what can be redone. Redo is the person's tool, as undo is: an agent may not redo. |

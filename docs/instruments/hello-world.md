@@ -2,7 +2,7 @@
 
 An instrument written in C++ is a shared library that Caliper App loads at runtime. This page walks through the **Hello World** instrument (`ai.caliperapp.hello-world`) on Instrument ABI epoch 4. It explains each library source, the Caliper CLI `caliper new` loop, and the landing screen. For the canonical ML instrument with LibTorch, see [MNIST Example](mnist-example.md).
 
-The host owns the window, renderer, ImGui context, frame loop, job system, stores, docked desktop, persistence, and crash containment ([Architecture](../introduction/architecture.md)). An instrument never creates a window, a graphics context, or an ImGui context. Instead, an instrument supplies three items:
+Caliper App owns the window, renderer, ImGui context, frame loop, job system, stores, docked desktop, persistence, and crash containment ([Architecture](../introduction/architecture.md)). An instrument never creates a window, a graphics context, or an ImGui context. Instead, an instrument supplies three items:
 
 - UI calls through ImGui, ImPlot, and ImPlot3D in `on_frame`.
 - Background compute submitted through `caliper.jobs.v1`.
@@ -30,13 +30,13 @@ examples/hello_world/
 
 ## Library Sources
 
-Install platform toolchains and build the host first, as [Installation](../introduction/installation.md) describes. CMake links each C++ instrument dependency from a fixed source:
+Install platform toolchains and build Caliper App first, as [Installation](../introduction/installation.md) describes. CMake links each C++ instrument dependency from a fixed source:
 
 | Library | Source | Link Target | Notes |
 |---|---|---|---|
 | Caliper SDK headers | Installed `caliper-sdk` package (`sdk/include/`) | `caliper::sdk` | Header-only INTERFACE target for Instrument ABI, services, sugar, and adapters. |
 | ImGui, ImPlot, ImPlot3D, FileDialog | Pinned sources inside `caliper-sdk` | `caliper::ui_stack` | Compiled in the instrument build without a graphics backend. Do not supply another copy because the pin is part of Instrument ABI ([Compatibility and Epochs](../development/compatibility-and-epochs.md)). |
-| LibTorch | Prebuilt archive named by Caliper SDK | `caliper_add_instrument(... TORCH)` | Links the host LibTorch version and records it in the manifest. `caliper` and `libcaliper` do not link LibTorch ([Architecture](../introduction/architecture.md#design-decisions)). |
+| LibTorch | Prebuilt archive named by Caliper SDK | `caliper_add_instrument(... TORCH)` | Links the LibTorch version of Caliper App and records it in the manifest. `caliper` and `libcaliper` do not link LibTorch ([Architecture](../introduction/architecture.md#design-decisions)). |
 | curl, zlib | Platform system libraries | `CURL::libcurl`, `ZLIB::ZLIB` | Optional for instruments that download or decompress data. |
 | DuckDB | Host-internal | Not exposed | No DuckDB type crosses Instrument ABI. Use `caliper.metrics.v1`, `caliper.artifacts.v1`, and `caliper.data.v1` instead. |
 
@@ -44,13 +44,13 @@ Install platform toolchains and build the host first, as [Installation](../intro
 
 ## Manifest
 
-The host reads `hello_world.caliper.toml` before it loads any instrument code. The manifest declares the instrument identity, Instrument ABI epoch, minimum host version, and required framework services:
+Caliper App reads `hello_world.caliper.toml` before it loads any instrument code. The manifest declares the instrument identity, Instrument ABI epoch, minimum host version, and required framework services:
 
 ```toml
 --8<-- "examples/hello_world/hello_world.caliper.toml"
 ```
 
-The `required` list acts as a gate. If the host cannot provide `caliper.ui.v1` or `caliper.log.v1`, it refuses to load the instrument. The `id`, `version`, and `services` fields must match the arguments in `CALIPER_INSTRUMENT` byte for byte, or the loader rejects the instrument. [Manifest](manifest.md) gives the full schema.
+The `required` list acts as a gate. If the app cannot provide `caliper.ui.v1` or `caliper.log.v1`, it refuses to load the instrument. The `id`, `version`, and `services` fields must match the arguments in `CALIPER_INSTRUMENT` byte for byte, or the loader rejects the instrument. [Manifest](manifest.md) gives the full schema.
 
 ## Macro
 
@@ -60,14 +60,14 @@ One header and one class form the C++ surface. `#include <caliper/caliper.hpp>` 
 --8<-- "examples/hello_world/hello_world.cpp"
 ```
 
-`CALIPER_INSTRUMENT(HelloWorldInstrument, ...)` generates the Instrument ABI glue for epoch 4 without manual `extern "C"` code. It exports `caliper_instrument_descriptor` and wraps every entry point in an exception wall. It also calls `ui::connect()` to share the host UI contexts and allocators. The argument order is fixed: `id`, `version`, `name`, `summary`, `tag`, and `services`.
+`CALIPER_INSTRUMENT(HelloWorldInstrument, ...)` generates the Instrument ABI glue for epoch 4 without manual `extern "C"` code. It exports `caliper_instrument_descriptor` and wraps every entry point in an exception wall. It also calls `ui::connect()` to share the UI contexts and allocators of Caliper App. The argument order is fixed: `id`, `version`, `name`, `summary`, `tag`, and `services`.
 
 ## Instrument Lifecycle
 
 An instrument class overrides three methods from `caliper::Instrument`:
 
 - **`on_init(Host& host)`:** Runs once when the instrument opens. Keep the `Host*` pointer for the instrument lifetime and probe required and optional services. Log through `host.log_info(...)` instead of `printf` ([Instrument Debugging](instrument-debugging.md)). Return `false` to abort loading.
-- **`on_frame(const Frame& f)`:** Runs on the frame thread on each frame. Keep it fast because it shares the frame thread with the host. `f.fb_width` and `f.fb_height` are physical pixels, and `f.dpi_scale` converts them to logical ImGui units. Drive animation from `f.time_sec` and `f.delta_sec`, never from wall-clock sleeps.
+- **`on_frame(const Frame& f)`:** Runs on the frame thread on each frame. Keep it fast because it shares the frame thread with Caliper App. `f.fb_width` and `f.fb_height` are physical pixels, and `f.dpi_scale` converts them to logical ImGui units. Drive animation from `f.time_sec` and `f.delta_sec`, never from wall-clock sleeps.
 - **`on_cleanup()`:** Runs when the instrument closes. Cancel jobs, wait with a bound, release textures, persist state, and return. Do not call host services after `on_cleanup()` returns.
 
 Hello World also checks two test environment variables in `on_init`. `CALIPER_HELLO_WORLD_CRASH` triggers a fault on the first frame for quarantine tests, and `CALIPER_HELLO_WORLD_INIT_FAIL` makes `on_init` return `false` for load-failure tests. Normal instruments do not need those hooks.
@@ -91,7 +91,7 @@ if (playing_) phase_ += (float)f.delta_sec;
 
 ## Build
 
-Build C++ instruments against the installed Caliper SDK in a folder outside the Caliper repository. First build the host and install the package from the checkout ([Installation](../introduction/installation.md)):
+Build C++ instruments against the installed Caliper SDK in a folder outside the Caliper repository. First build Caliper App and install the package from the checkout ([Installation](../introduction/installation.md)):
 
 ```bash
 cmake --preset release
@@ -131,15 +131,15 @@ cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
 CALIPER="$PWD/cmake-build-release/caliper"
 
 # 2. Create a standalone instrument project
-"$CALIPER" new my-viewer "$HOME/caliper-instruments/my-viewer"
+"$CALIPER" new my-viewer "$HOME/caliper-instruments/my_viewer"
 
 # 3. Configure, build, and run the fixture-host unit test
-cd "$HOME/caliper-instruments/my-viewer"
+cd "$HOME/caliper-instruments/my_viewer"
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/caliper-sdk" -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build
 
-# 4. Check and run in the host
+# 4. Check and run in Caliper App
 "$CALIPER" check build/instruments
 "$CALIPER" dev build/instruments
 ```
@@ -175,7 +175,7 @@ Then start the app with the build folder searched first:
 "$CALIPER" dev build/instruments
 ```
 
-On Windows the executable is `cmake-build-release\caliper.exe`. `caliper dev` searches the given folder before every other instrument folder, ahead of `--instruments <dir>` and `CALIPER_INSTRUMENT_PATH`. At equal versions, the host loads the first copy and marks duplicates `SHADOWED`. The host keeps a library mapped until exit. Quit the app and run `caliper dev` again after each rebuild.
+On Windows the executable is `cmake-build-release\caliper.exe`. `caliper dev` searches the given folder before every other instrument folder, ahead of `--instruments <dir>` and `CALIPER_INSTRUMENT_PATH`. At equal versions, Caliper App loads the first copy and marks duplicates `SHADOWED`. The app keeps a library mapped until exit. Quit the app and run `caliper dev` again after each rebuild.
 
 To install the instrument for regular use, run `"$CALIPER" install build/instruments`. That command checks and copies the library and manifest into the user instruments folder ([Caliper CLI](../reference/cli.md)).
 
@@ -192,7 +192,7 @@ Start `./cmake-build-release/caliper` to open the landing screen. It holds a com
 | **Projects** | Workspace instruments written as blueprints, one per row, plus `F2 Open folder` (disabled), `F3 New dashboard` ([Builder Pane](../builder/builder-pane.md)), and `F4 Attach to process` ([Training Script Attachment](#training-script-attachment)). |
 | **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. |
 | **Inspector** | Selected instrument manifest and `⏎ Launch` button, or the refusal reason beside a disabled button. |
-| **Activity** | Active jobs followed by the host log, newest first. |
+| **Activity** | Active jobs followed by the app log, newest first. |
 
 The command bar filters Projects and Instruments as you type. Every space-separated term must match name, id, or tag in any case. If the filter hides the selected row, selection moves to the top match, and Enter launches the highlighted row.
 
@@ -222,7 +222,7 @@ A script that calls `caliper.show()` in Caliper Python opens a live session on m
 | **State** | `running`, `starting`, `closing`, `viewed by <pid>`, `protocol v<N>`, `stream`, or `attached` |
 | **Views** | Names of views the script published |
 
-Only `running`, `starting`, and `stream` rows attach. The host removes stale session files from killed scripts on the next listing. Attachment opens a live page without a stall in the script, and `⌘D Detach` detaches while training continues. When the script exits, views retain their last frames and the bar shows `SESSION ENDED`. `CALIPER_AUTOATTACH=<pid>` and `CALIPER_HOME_AFTER=<seconds>` automate attachment and Home return for screenshots and headless tests.
+Only `running`, `starting`, and `stream` rows attach. Caliper App removes stale session files from killed scripts on the next listing. Attachment opens a live page without a stall in the script, and `⌘D Detach` detaches while training continues. When the script exits, views retain their last frames and the bar shows `SESSION ENDED`. `CALIPER_AUTOATTACH=<pid>` and `CALIPER_HOME_AFTER=<seconds>` automate attachment and Home return for screenshots and headless tests.
 
 ### Jobs and Window Layout
 

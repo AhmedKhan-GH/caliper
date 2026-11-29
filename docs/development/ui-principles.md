@@ -22,7 +22,7 @@ These rules apply to Caliper App and to every instrument. They describe structur
 - **Panes are shares of the window, not fixed pixel sizes.** Each pane has a minimum that grows with the text scale and has no maximum. A larger window thus gives every pane more room.
 - **A view's content fills its view.** A 3-D or 2-D view fits its content when it opens, when the window resizes and after the data changes. The fit does not jump.
 - **Different questions get different tabs** and not more panes.
-- **The host's chrome takes its own space.** The page bar, the status bar and the jobs tray are strips at the window edges. The panes fill only the space the strips leave. Nothing the host shows covers a pane unless the user opens it, as with a popup. A strip that comes and goes waits a moment before it takes its space and before it gives the space back, so the panes do not jump.
+- **Caliper App chrome takes its own space.** The page bar, the status bar and the jobs tray are strips at the window edges. The panes fill only the space the strips leave. Nothing the app shows covers a pane unless the user opens it, as with a popup. A strip that comes and goes waits a moment before it takes its space and before it gives the space back, so the panes do not jump.
 
 ## Behavior
 

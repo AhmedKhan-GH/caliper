@@ -78,7 +78,7 @@ EXTRA_INFO = {
     "agent": (
         "Users",
         "`pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for the `caliper-agent` CLI.",
-        "Install when you run the Caliper side chat agent outside a source checkout.",
+        "Install when you run Caliper Agent outside a source checkout.",
     ),
     "test": (
         "**Contributors only**",
@@ -95,10 +95,10 @@ EXTRA_INFO = {
 SUBMODULE_ROLES = {
     "third_party/glfw": "Window creation, input events, and graphics surface setup for `libcaliper`.",
     "third_party/glm": "Header-only vector and matrix mathematics for 3-D scenes and cameras.",
-    "third_party/imgui": "Immediate-mode UI library (part of the ABI-pinned UI stack).",
-    "third_party/implot": "2-D plotting library for ImGui (part of the ABI-pinned UI stack).",
-    "third_party/ImGuiFileDialog": "File open and save dialog widget for ImGui (part of the ABI-pinned UI stack).",
-    "third_party/implot3d": "3-D plotting library for ImGui (part of the ABI-pinned UI stack).",
+    "third_party/imgui": "Immediate-mode UI library (part of the Instrument ABI UI stack).",
+    "third_party/implot": "2-D plotting library for ImGui (part of the Instrument ABI UI stack).",
+    "third_party/ImGuiFileDialog": "File open and save dialog widget for ImGui (part of the Instrument ABI UI stack).",
+    "third_party/implot3d": "3-D plotting library for ImGui (part of the Instrument ABI UI stack).",
     "third_party/ImTerm": "Header-only terminal and console widget for ImGui.",
     "third_party/ImGuiColorTextEdit": "Syntax-highlighted text editor widget for ImGui.",
     "third_party/duckdb": "Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions.",
@@ -875,7 +875,7 @@ def render_markdown(parsed: dict) -> str:
         "## Shipped Packages",
         "",
         "Caliper builds five deliverables from this repository for desktop users, Python developers, browser pages, native hosts, and instrument authors.",
-        "The **Caliper Application** builds the native `caliper` desktop host and the `caliper-mcp` server from the C++ core.",
+        "**Caliper App** builds the native `caliper` desktop application and the `caliper-mcp` server from the C++ core.",
         "The `caliper` executable opens the desktop workspace, runs [Caliper CLI](cli.md) subcommands, and opens instruments.",
         "The `caliper-mcp` executable ships beside `caliper` and exposes the tools in [MCP Command Reference](mcp-commands.md) over stdio.",
         "",
@@ -883,15 +883,15 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(py_name), md_code(py_ver), md_code(py_req)),
         "The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.",
         scripts_sentence,
-        "See [Python API](../python/caliper-lib-api.md) for Python view calls and [Viewer](../python/viewer.md) for `caliper-viewer` options.",
+        "See [Caliper Python Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.",
         "",
-        "The **Browser Module** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
+        "**Caliper Web** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
         % (md_code(web_name), md_code(web_ver)),
         "When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten %s from `web/wasm/emscripten-version.txt`."
         % md_code(emsdk_ver),
         "**Caliper Embed** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
-        "See [Browser Elements](../web/browser-elements.md), [Program Embedding](../web/program-embedding.md), and [SDK Package](../instruments/sdk-package.md) for integration details.",
+        "See [Caliper Web Elements](../web/browser-elements.md), [Program Embedding](../web/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
         "### Shipped Package Summary",
         "",
@@ -899,10 +899,10 @@ def render_markdown(parsed: dict) -> str:
         "",
         "| Deliverable | Package or Artifact | Version or Pin | Primary Interface |",
         "|---|---|---|---|",
-        "| Caliper Application | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
+        "| Caliper App | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
         "| Python Package | %s | %s (Python %s) | %s |"
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
-        "| Browser Module | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
+        "| Caliper Web | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
         "| Caliper Embed | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |",
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
@@ -910,7 +910,7 @@ def render_markdown(parsed: dict) -> str:
         "### Python Package Extras",
         "",
         "The `[project.optional-dependencies]` table in `pyproject.toml` splits optional Python packages by workflow.",
-        "User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or the side chat agent.",
+        "User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or Caliper Agent.",
         "The `[test]` and `[docs]` extras are for contributors only and never ship as user runtime requirements.",
         "",
         "| Extra | Audience | What It Adds | When to Install |",
@@ -974,7 +974,7 @@ def render_markdown(parsed: dict) -> str:
             "",
             "Caliper tracks third-party C++ source trees as Git submodules in `.gitmodules` under `third_party/`.",
             "Each submodule pins an exact 40-character Git commit in the repository index.",
-            "The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) form part of the frozen instrument ABI epoch.",
+            "The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) form part of the frozen Instrument ABI epoch.",
             "",
             "| Submodule | Pinned Commit | Repository | Role |",
             "|---|---|---|---|",

@@ -37,7 +37,7 @@ Caliper Wire Protocol carries live data from a script to viewers over one WebSoc
 
 ## Files and Settings
 
-Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves that folder. [Folders and Environment](folders-and-environment.md) lists each platform path, every environment variable, and startup log lines. When the host checks an instrument manifest, a failed check produces one refusal message. [Refusal Messages](refusal-messages.md) lists each message, its cause, and the fix.
+Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves that folder. [Folders and Environment](folders-and-environment.md) lists each platform path, every environment variable, and startup log lines. When Caliper App checks an instrument manifest, a failed check produces one refusal message. [Refusal Messages](refusal-messages.md) lists each message, its cause, and the fix.
 
 ## Glossary
 
