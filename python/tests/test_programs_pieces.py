@@ -462,7 +462,8 @@ def test_the_arcs_piece_publishes_its_resources_in_the_cadence(attached):
     steps = [f.meta["step"] for f in arcs]
     assert steps == sorted(steps) and steps[-1] == st["last_step"]
 
-    # The cadence: every pass of the piece is a pass of the shared cadence, inside its share.
+    # Each pass follows the shared cadence. The test measures and reports the overhead share against
+    # P.SHARE (docs/agents/gpu-programs.md:100).
     assert st["every"] >= P.N_MIN
     failure = overhead_targets.overhead_share("tower_arcs", st["overhead_share"], P.SHARE)
     assert failure is None, failure
@@ -592,9 +593,9 @@ def test_an_optional_tensor_input_left_unbound_reads_as_empty_and_a_required_one
 
 @needs_device
 def test_a_piece_that_publishes_64_mib_every_pass_keeps_its_overhead_share(attached):
-    """A published buffer of 4,194,304 vec4<u32>, 64 MiB, written at every pass: it goes to the viewer
-    in eight parts, one a step while the viewer drains its queue, and the cadence keeps the passes, the
-    copies and the parts within the share of the training time."""
+    """The piece writes a 64 MiB buffer (4,194,304 vec4<u32>) on each pass and sends it in eight
+    parts while the viewer drains its queue. The test checks the reassembled data and measures and
+    reports the overhead share against P.SHARE (docs/agents/gpu-programs.md:100)."""
     model, opt, ctl = attached
     ln = ctl.link
     queued = [0]
