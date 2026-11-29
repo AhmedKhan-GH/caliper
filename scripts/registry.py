@@ -19,6 +19,33 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+try:
+    from registry_binding import (
+        REGISTRIES_INDEX_REL,
+        VERSIONS_CMAKE_REL,
+        VERSIONS_CPP_REL,
+        VERSIONS_PYTHON_REL,
+        VERSIONS_TS_REL,
+        render_registries_index,
+        render_versions_cmake,
+        render_versions_cpp,
+        render_versions_python,
+        render_versions_ts,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_binding import (
+        REGISTRIES_INDEX_REL,
+        VERSIONS_CMAKE_REL,
+        VERSIONS_CPP_REL,
+        VERSIONS_PYTHON_REL,
+        VERSIONS_TS_REL,
+        render_registries_index,
+        render_versions_cmake,
+        render_versions_cpp,
+        render_versions_python,
+        render_versions_ts,
+    )
+
 REGISTRY_DIR_REL = "registry"
 KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "codes")
 
@@ -420,6 +447,12 @@ HANDLERS: dict[str, RegistryHandler] = {
     "versions": RegistryHandler(
         name="versions",
         validate=validate_versions,
+        full_targets=(
+            FullTarget(rel=VERSIONS_CMAKE_REL, render=render_versions_cmake),
+            FullTarget(rel=VERSIONS_CPP_REL, render=render_versions_cpp),
+            FullTarget(rel=VERSIONS_PYTHON_REL, render=render_versions_python),
+            FullTarget(rel=VERSIONS_TS_REL, render=render_versions_ts),
+        ),
         block_targets=(
             BlockTarget(
                 rel=VERSIONS_DOC_REL,
@@ -499,21 +532,28 @@ def load_registry(root: pathlib.Path, name: str) -> dict[str, Any]:
     return data
 
 
-def check_registries(root: pathlib.Path, selected: list[str] | None = None) -> list[str]:
+def check_registries(
+    root: pathlib.Path,
+    selected: list[str] | None = None,
+    *,
+    include_index: bool | None = None,
+) -> list[str]:
     """Validate selected registries and report any generated or copy drift."""
     names = selected if selected is not None else resolve_registries(root)
     loaded = [(HANDLERS[name], load_registry(root, name)) for name in names]
 
     issues: list[str] = []
+    rendered_full: dict[str, str] = {}
     for handler, data in loaded:
         source_rel = f"{REGISTRY_DIR_REL}/{handler.name}.toml"
         for target in handler.full_targets:
+            expected = target.render(data)
+            rendered_full[target.rel] = expected
             path = root / target.rel
             if not path.is_file():
                 issues.append(f"{target.rel}: generated file is missing")
                 continue
             actual = path.read_text(encoding="utf-8")
-            expected = target.render(data)
             if actual != expected:
                 issues.append(f"{target.rel}: drifted from {source_rel}")
 
@@ -536,10 +576,28 @@ def check_registries(root: pathlib.Path, selected: list[str] | None = None) -> l
         if handler.check_copies is not None:
             issues.extend(handler.check_copies(root, data))
 
+    if include_index is None:
+        include_index = selected is None
+    if include_index:
+        index_names = names if selected is None else resolve_registries(root)
+        index_path = root / REGISTRIES_INDEX_REL
+        expected_index = render_registries_index(
+            root, index_names, HANDLERS, rendered_docs=rendered_full
+        )
+        if not index_path.is_file():
+            issues.append(f"{REGISTRIES_INDEX_REL}: generated file is missing")
+        elif index_path.read_text(encoding="utf-8") != expected_index:
+            issues.append(f"{REGISTRIES_INDEX_REL}: drifted from {REGISTRY_DIR_REL}/")
+
     return issues
 
 
-def write_registries(root: pathlib.Path, selected: list[str] | None = None) -> list[str]:
+def write_registries(
+    root: pathlib.Path,
+    selected: list[str] | None = None,
+    *,
+    include_index: bool | None = None,
+) -> list[str]:
     """Validate selected registries and write all generated files and blocks."""
     names = selected if selected is not None else resolve_registries(root)
     loaded = [(HANDLERS[name], load_registry(root, name)) for name in names]
@@ -559,6 +617,14 @@ def write_registries(root: pathlib.Path, selected: list[str] | None = None) -> l
             outputs[target.rel] = _replace_marked_block(
                 existing, target.begin, target.end, target.render(data), target.rel
             )
+
+    if include_index is None:
+        include_index = selected is None
+    if include_index:
+        index_names = names if selected is None else resolve_registries(root)
+        outputs[REGISTRIES_INDEX_REL] = render_registries_index(
+            root, index_names, HANDLERS, rendered_docs=outputs
+        )
 
     changed: list[str] = []
     for rel, content in outputs.items():
@@ -604,14 +670,15 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         selected = resolve_registries(root, args.registry)
+        include_index = args.registry is None
         if args.write:
-            changed = write_registries(root, selected)
+            changed = write_registries(root, selected, include_index=include_index)
             if changed:
                 print(f"Updated {len(changed)} file(s): {', '.join(changed)}")
             else:
                 print(f"All generated registry files are already up to date ({', '.join(selected)}).")
             return 0
-        issues = check_registries(root, selected)
+        issues = check_registries(root, selected, include_index=include_index)
     except (FileNotFoundError, ValueError, tomllib.TOMLDecodeError) as exc:
         notes = getattr(exc, "__notes__", ())
         detail = f"{notes[0]}: {exc}" if notes else str(exc)
