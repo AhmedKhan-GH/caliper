@@ -196,6 +196,8 @@ if(BUILD_TESTS)
     endif()
 endif()
 
+include_directories("${_caliper_repo_root}/src")
+
 foreach(_module blueprint programs text operators catalog commands loaders acp session mcp agent)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_module}/CMakeLists.txt")
         add_subdirectory(${_module})

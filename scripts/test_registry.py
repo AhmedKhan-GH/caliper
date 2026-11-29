@@ -1279,6 +1279,13 @@ copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGE
         )
         for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
             self.assertTrue((self.root / rel).is_file())
+        self.assertIn(
+            f"- From `registry/codes.toml`, `scripts/registry.py` generates "
+            f"`{registry.CODES_HEADER_REL}`, `{registry.CODES_PYTHON_REL}`, and `{registry.CODES_TS_REL}`.",
+            index,
+        )
+        for rel in (registry.CODES_HEADER_REL, registry.CODES_PYTHON_REL, registry.CODES_TS_REL):
+            self.assertTrue((self.root / rel).is_file())
         for name in ("versions", "env", "names", "limits", "codes"):
             self.assertIn(
                 f"[`registry/{name}.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/{name}.toml)",
@@ -1309,10 +1316,16 @@ copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGE
             'const char* kBadBinding = "blueprint.bad_binding";\n',
         )
 
-        # Targeted --write codes writes refusal-codes.md without touching registries.md.
+        # Targeted --write codes writes generated code bindings and refusal-codes.md without touching registries.md.
         code, _, stderr = self._run_main(["--root", str(self.root), "--write", "codes"])
         self.assertEqual(code, 0, stderr)
-        self.assertTrue((self.root / registry.CODES_DOC_REL).is_file())
+        for rel in (
+            registry.CODES_HEADER_REL,
+            registry.CODES_PYTHON_REL,
+            registry.CODES_TS_REL,
+            registry.CODES_DOC_REL,
+        ):
+            self.assertTrue((self.root / rel).is_file())
         self.assertNotIn(
             "registry/codes.toml",
             (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8"),

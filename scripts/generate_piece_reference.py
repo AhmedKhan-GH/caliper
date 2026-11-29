@@ -26,6 +26,7 @@ import sys
 
 PIECE_H_REL = "src/builder/include/caliper_builder/blueprint/piece.h"
 PIECES_H_REL = "src/builder/include/caliper_builder/programs/pieces.h"
+CODES_H_REL = "src/caliper_codes.gen.h"
 CHECKS_CPP_REL = "src/builder/programs/piece_checks.cpp"
 SCHEMA_REL = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json"
 OUTPUT_REL = "docs/reference/piece-format.md"
@@ -34,7 +35,11 @@ LIMIT_RE = re.compile(
     r"^\s*inline constexpr\s+[A-Za-z0-9_:]+\s+(k[A-Za-z0-9_]+)\s*=\s*([^;]+);(?:\s*//\s*(.*))?$"
 )
 CODE_RE = re.compile(
-    r'^\s*inline constexpr const char\*\s+(k[A-Za-z0-9_]+)\s*=\s*"([^"]+)";(?:\s*//\s*(.*))?$'
+    r'^\s*inline constexpr const char\*\s+(k[A-Za-z0-9_]+)\s*=\s*'
+    r'(?:"([^"]+)"|(?:(?:::)?caliper_codes::(k[A-Za-z0-9_]+)));(?:\s*//\s*(.*))?$'
+)
+CODES_GEN_RE = re.compile(
+    r'^\s*inline constexpr (?:const char\*|char)\s+(k[A-Za-z0-9_]+)(?:\[\])?\s*=\s*"([^"]+)";(?:\s*//.*)?$'
 )
 ENUM_RE = re.compile(r"^\s*enum class\s+([A-Za-z0-9_]+)\s*\{\s*([^}]+)\};")
 ARRAY_STR_RE = re.compile(
@@ -107,9 +112,23 @@ def parse_piece_h(text: str) -> tuple[list[tuple[str, str, str]], dict[str, list
     return limits, arrays, enums
 
 
-def parse_pieces_h(text: str) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+def parse_codes_gen_h(text: str) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for line in text.splitlines():
+        m = CODES_GEN_RE.match(line)
+        if m:
+            mapping[m.group(1)] = m.group(2)
+    return mapping
+
+
+def parse_pieces_h(
+    text: str,
+    codes_map: dict[str, str] | None = None,
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
     codes: list[tuple[str, str, str]] = []
     bindings: list[tuple[str, str, str]] = []
+    unresolved: list[str] = []
+    resolved_map: dict[str, str] | None = codes_map
     pending_comment: list[str] = []
     in_bindings = False
     for line in text.splitlines():
@@ -125,10 +144,27 @@ def parse_pieces_h(text: str) -> tuple[list[tuple[str, str, str]], list[tuple[st
             continue
         cm = CODE_RE.match(line)
         if cm:
-            note = (cm.group(3) or "").strip()
+            note = (cm.group(4) or "").strip()
             if not note and pending_comment:
                 note = " ".join(pending_comment)
-            codes.append((cm.group(1), cm.group(2), note))
+            code_lit = cm.group(2)
+            code_ref = cm.group(3)
+            if code_lit is not None:
+                code_val = code_lit
+            else:
+                if resolved_map is None:
+                    default_codes_h = pathlib.Path(__file__).resolve().parent.parent / CODES_H_REL
+                    if default_codes_h.is_file():
+                        resolved_map = parse_codes_gen_h(default_codes_h.read_text(encoding="utf-8"))
+                    else:
+                        resolved_map = {}
+                if code_ref in resolved_map:
+                    code_val = resolved_map[code_ref]
+                else:
+                    unresolved.append("caliper_codes::%s" % code_ref)
+                    pending_comment.clear()
+                    continue
+            codes.append((cm.group(1), code_val, note))
             pending_comment.clear()
             continue
         if in_bindings:
@@ -140,6 +176,11 @@ def parse_pieces_h(text: str) -> tuple[list[tuple[str, str, str]], list[tuple[st
                 continue
         if not stripped:
             pending_comment.clear()
+    if unresolved:
+        raise ValueError(
+            "unresolved code constant(s): %s (check %s)"
+            % (", ".join(unresolved), CODES_H_REL)
+        )
     return codes, bindings
 
 
@@ -220,8 +261,17 @@ def load_and_check(root: pathlib.Path) -> tuple[dict, list[str]]:
     checks_cpp = (root / CHECKS_CPP_REL).read_text(encoding="utf-8")
     schema = json.loads((root / SCHEMA_REL).read_text(encoding="utf-8"))
 
+    codes_map: dict[str, str] = {}
+    codes_h_path = root / CODES_H_REL
+    if codes_h_path.is_file():
+        codes_map = parse_codes_gen_h(codes_h_path.read_text(encoding="utf-8"))
+
     limits, arrays, enums = parse_piece_h(piece_h)
-    codes, bindings = parse_pieces_h(pieces_h)
+    try:
+        codes, bindings = parse_pieces_h(pieces_h, codes_map=codes_map)
+    except ValueError as exc:
+        problems.append("%s: %s" % (PIECES_H_REL, exc))
+        return {}, problems
     if not limits:
         problems.append("%s: no piece_limits constants parsed" % PIECE_H_REL)
     if not codes:
