@@ -39,6 +39,7 @@ std::shared_ptr<JobOwner> JobOwnerScope::current() {
 struct ControlBlock {
     CaliperJobControl ctl{};
     std::atomic<bool> cancelled{false};
+    std::atomic<bool> pressure_stopped{false};
     std::atomic<float> progress{0.0f};
     std::mutex msg_mutex;
     std::string message;
@@ -74,7 +75,8 @@ void ctl_progress(const CaliperJobControl* ctl, float frac, const char* msg) {
         // views() would both block on it forever.
         std::string text(msg);
         std::lock_guard<std::mutex> lk(b->msg_mutex);
-        b->message = std::move(text);
+        if (!b->pressure_stopped.load(std::memory_order_acquire))
+            b->message = std::move(text);
     }
 }
 } // namespace
@@ -100,6 +102,18 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
     job->block.ctl.struct_size = sizeof(CaliperJobControl);
     job->block.ctl.cancelled = &ctl_cancelled;
     job->block.ctl.progress = &ctl_progress;
+    if (critical_pressure_.load(std::memory_order_acquire) ||
+        current_memory_pressure_level() == MemoryPressureLevel::kCritical) {
+        job->block.message = "refused: critical system memory pressure";
+        job->failed.store(true);
+        job->running.store(false);
+        const uint64_t id = job->id;
+        std::fprintf(stderr,
+                     "[jobs] job #%" PRIu64 " \"%s\" refused: critical system memory pressure\n",
+                     id, job->label.c_str());
+        jobs_.push_back(std::move(job));
+        return id;
+    }
     Job* raw = job.get();
     job->thread = std::thread([raw, fn, user, guarded, owner = std::move(owner)] {
         // A fn that threw or faulted: flag it, put the reason where the Jobs
@@ -138,6 +152,13 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
             } catch (...) {
                 fail("non-std exception");
             }
+        }
+        if (raw->block.pressure_stopped.load(std::memory_order_acquire)) {
+            {
+                std::lock_guard<std::mutex> lk(raw->block.msg_mutex);
+                raw->block.message = "refused: stopped due to critical system memory pressure";
+            }
+            raw->failed.store(true);
         }
         raw->running.store(false);
     });
@@ -274,6 +295,28 @@ void JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline) {
                  "[jobs] %d job(s) still running %lld ms after cancel; "
                  "detaching: %s\n",
                  n, static_cast<long long>(deadline.count()), names.c_str());
+}
+
+void JobSystem::on_memory_pressure(MemoryPressureLevel level) {
+    if (level != MemoryPressureLevel::kCritical) {
+        critical_pressure_.store(false, std::memory_order_release);
+        return;
+    }
+    critical_pressure_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (auto& j : jobs_) {
+        if (!j->running.load()) continue;
+        j->block.pressure_stopped.store(true, std::memory_order_release);
+        j->block.cancelled.store(true);
+        {
+            std::lock_guard<std::mutex> mk(j->block.msg_mutex);
+            j->block.message = "refused: stopped due to critical system memory pressure";
+        }
+        j->failed.store(true);
+        std::fprintf(stderr,
+                     "[jobs] job #%" PRIu64 " \"%s\" refused: stopped due to critical system memory pressure\n",
+                     j->id, j->label.c_str());
+    }
 }
 
 } // namespace caliper_host

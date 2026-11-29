@@ -11,7 +11,9 @@ add_library(caliper_builder_acp STATIC
     jsonrpc.cpp
     acp_client.cpp
     agents.cpp)
-target_include_directories(caliper_builder_acp PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
+target_include_directories(caliper_builder_acp
+    PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}"
+    PRIVATE "${_caliper_repo_root}/src/host")
 target_link_libraries(caliper_builder_acp PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
 target_compile_features(caliper_builder_acp PUBLIC cxx_std_17)
 
