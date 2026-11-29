@@ -22,7 +22,7 @@ body { background: transparent; }
 .hero { display: flex; align-items: center; min-height: calc(100svh - 160px); padding: 48px 0 12svh; text-align: center; }
 .hero .inner { display: flex; flex-direction: column; align-items: center; }
 .hero-heading { margin: 0; max-width: 15em; font: 400 64px/1.08 var(--text); letter-spacing: -.015em; color: var(--parchment); text-wrap: balance; }
-.hero-subtitle { margin: 20px 0 0; max-width: 36em; font: 20px/1.5 var(--text); color: var(--parchment); }
+.hero-subtitle { margin: 24px 0 0; max-width: 28em; font: 20px/1.55 var(--text); color: var(--parchment); text-wrap: pretty; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 36px; }
 
 /* Buttons, square like the header Download. */
