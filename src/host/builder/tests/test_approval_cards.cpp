@@ -124,7 +124,7 @@ TEST_CASE("approval cards: an mcp blueprint edit waits as a card with its diff, 
     r.frame();
     const ApprovalCard& c = r.only();
     CHECK(c.state == ApprovalState::waiting);
-    CHECK(c.who == "MCP agent");
+    CHECK(c.who == "Caliper MCP");
     CHECK(c.origin == "mcp");
     CHECK(c.what == "panel.patch \xC2\xB7 Loss and accuracy");
     CHECK(c.review);
@@ -219,7 +219,7 @@ TEST_CASE("approval cards: a governed agent's card offers its rules; Always allo
     in.width = 1440;
     in.window_h = 900;
     ApprovalCardShape shape;
-    shape.who = "MCP agent";
+    shape.who = "Caliper MCP";
     shape.rules = true;
     shape.what_command = "panel.patch";
     in.cards = {shape};
@@ -314,7 +314,7 @@ TEST_CASE("approval cards: a destructive command's card says what is lost, and a
     CHECK(save.loss.empty());
     CHECK(save.diff.empty());
     CHECK(save.time_left);
-    CHECK(gone.who == "API");
+    CHECK(gone.who == "Caliper HTTP API");
     CHECK(gone.what == "loader.delete \xC2\xB7 m");
     CHECK(gone.loss == "Loader m and its tables deleted");
     CHECK_FALSE(gone.time_left);
@@ -385,9 +385,9 @@ TEST_CASE("approval cards: a new panel's card lists its keys, and the origins re
     inv.origin = CommandOrigin::agent;
     CHECK(approval_who(inv) == "Side chat");
     inv.preview = "widget-1";
-    CHECK(approval_who(inv) == "Widget agent");
+    CHECK(approval_who(inv) == "Caliper Agent");
     inv.origin = CommandOrigin::api;
-    CHECK(approval_who(inv) == "API");
+    CHECK(approval_who(inv) == "Caliper HTTP API");
     inv.name = "history.undo";
     inv.args = {{"steps", 2}};
     CHECK(approval_what(inv, nullptr) == "history.undo \xC2\xB7 2 steps");
@@ -474,7 +474,7 @@ WidgetMeasure measure(float scale = 1.0f) {
 
 ApprovalCardShape review_shape(int lines = 3, bool warnings = true) {
     ApprovalCardShape s;
-    s.who = "MCP agent";
+    s.who = "Caliper MCP";
     s.review = true;
     s.diff_lines = lines;
     s.warnings = warnings;
@@ -483,7 +483,7 @@ ApprovalCardShape review_shape(int lines = 3, bool warnings = true) {
 
 ApprovalCardShape loss_shape() {
     ApprovalCardShape s;
-    s.who = "API";
+    s.who = "Caliper HTTP API";
     return s;
 }
 

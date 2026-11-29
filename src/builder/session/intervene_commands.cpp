@@ -15,6 +15,7 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
 #include "../../../include/caliper/live_net.h"
+#include "names_gen.h"
 #include <set>
 #include <cmath>
 #include <algorithm>
@@ -295,8 +296,9 @@ CommandOutput intervene_command(const CommandContext& context, RunControl* contr
     const std::string& name = context.invocation.name;
     if (!control)
         return CommandOutput::fail(fail("command.not_available",
-                                        "Intervention commands act on the script that the Caliper app is attached "
-                                        "to, and this session has no app with a script.",
+                                        "Intervention commands act on the script that " +
+                                            std::string(caliper_names::kProductAppTitle) +
+                                            " is attached to, and this session has no app with a script.",
                                         name));
     try {
         const json& args = context.invocation.args;

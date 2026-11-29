@@ -591,7 +591,7 @@ TEST_CASE("builder app: only a link of the browser viewer on loopback goes to th
     CHECK_FALSE(viewer_link_openable("http://127.0.0.1:7341/v0/blueprint?token=a b"));
     std::string why;
     CHECK_FALSE(caliper_host::open_in_default_browser("file:///etc/hosts", &why));
-    CHECK(why == "not a link of the browser viewer");
+    CHECK(why == "not a link of Caliper Web");
     // The instrument a link names is a workspace's instrument id: a lower-case letter,
     // then lower-case letters, digits, _ or -, 64 at most; never . or ..
     using caliper_host::viewer_instrument_id;
@@ -795,7 +795,7 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
     CHECK(run.err.find("[ui] done") != std::string::npos);
     // The API was started for the browser, on loopback, with the line --api
     // prints; the person's session token is on that line and not in the link.
-    CHECK(run.err.find("[browser] Caliper API started on 127.0.0.1:" + std::to_string(port)) != std::string::npos);
+    CHECK(run.err.find("[browser] Caliper HTTP API started on 127.0.0.1:" + std::to_string(port)) != std::string::npos);
     const std::string person = token_after(run.out, "with the session token ");
     CHECK(person.size() == 32);   // caliper_net::random_token(), as above
     CHECK(person != token);
@@ -811,7 +811,7 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
     CHECK(refused.status.success());
     CHECK(refused.err.find("[ui] done") != std::string::npos);
     CHECK(refused.err.find("[browser] not opened: the app runs hidden") != std::string::npos);
-    CHECK(refused.out.find("[api] Caliper API on") == std::string::npos);
+    CHECK(refused.out.find("[api] Caliper HTTP API on") == std::string::npos);
     CHECK_FALSE(std::filesystem::exists(link_file));
 }
 
@@ -836,8 +836,8 @@ TEST_CASE("builder app: Open in browser stops the API it started when no link is
         return;
     }
     CHECK(run.status.success());
-    CHECK(run.err.find("[browser] Caliper API started on 127.0.0.1:") != std::string::npos);
-    CHECK(run.err.find("[browser] Caliper API stopped on 127.0.0.1:") != std::string::npos);
+    CHECK(run.err.find("[browser] Caliper HTTP API started on 127.0.0.1:") != std::string::npos);
+    CHECK(run.err.find("[browser] Caliper HTTP API stopped on 127.0.0.1:") != std::string::npos);
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(root + "/data/api.json"));
 }

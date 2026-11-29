@@ -6,6 +6,7 @@
 // carry a second copy of them.
 
 import type { StreamClient } from '../client/stream.js';
+import { PRODUCTS } from '../names.gen.js';
 import { kindName, type ViewEntry } from '../protocol/messages.js';
 
 export interface PageParts {
@@ -44,7 +45,7 @@ export function mountViewer(client: StreamClient, parts: PageParts, attach: (el:
     const name = client.session?.script ?? '';
     parts.script.textContent = name;
     parts.script.title = name;
-    document.title = name ? `${name} · Caliper` : 'Caliper';
+    document.title = name ? `${name} · ${PRODUCTS.web.title}` : PRODUCTS.web.title;
     setState();
   };
   const setViews = (views: readonly ViewEntry[]) => {

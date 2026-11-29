@@ -145,6 +145,10 @@ public:
     std::string permission_mode() const;
     void set_allow_all(bool on);
     bool undo_applied(const std::string& command);
+    // Answers the oldest open agent permission request with the first option
+    // matching `policy` ("allow" or "deny"), as a click on that button does;
+    // returns the answered card's label, or "" when no request is open.
+    std::string answer_permission(const std::string& policy);
 
     // Before the session and the UI context go: stops the agent.
     void shutdown();

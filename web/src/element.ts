@@ -27,6 +27,7 @@
 import { acquire, release } from './client/socket.js';
 import { ReplaySource } from './client/replay.js';
 import type { StreamClient, StreamListener } from './client/stream.js';
+import { PRODUCTS } from './names.gen.js';
 import {
   CAP, KIND_IDS, kindName, LIMITS, type ControlReplyMsg, type DataView, type Kind, type SelectionMsg, type SeriesMsg,
   type SnapshotMsg, type ViewEntry,
@@ -107,7 +108,7 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 1px s
 `;
 
 /** What a scene's plate says where the WebAssembly views cannot draw it. */
-const SCENE_NOTICE = 'A scene needs WebGPU and Caliper\'s WebAssembly views, which this browser or server does not have';
+const SCENE_NOTICE = `A scene needs WebGPU and ${PRODUCTS.web.title} WebAssembly views, which this browser or server does not have`;
 const HOVER_MS = 1000 / 30;
 
 export class CaliperView extends HTMLElement {

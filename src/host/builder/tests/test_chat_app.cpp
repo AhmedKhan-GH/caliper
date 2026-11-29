@@ -209,14 +209,14 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
     CHECK(run.err.find("chat draft of") != std::string::npos);
     // The chat started Caliper API on loopback, whatever the settings say,
     // and stopped it when its agent ended.
-    const std::string started = "[chat] Caliper API started on 127.0.0.1:";
+    const std::string started = "[chat] Caliper HTTP API started on 127.0.0.1:";
     REQUIRE(run.err.find(started) != std::string::npos);
     const std::string port = run.err.substr(run.err.find(started) + started.size(), 5);
     CHECK(port.rfind("80\n", 0) != 0);
-    CHECK(run.out.find("[api] Caliper API on http://127.0.0.1:") != std::string::npos);   // the line --api prints
+    CHECK(run.out.find("[api] Caliper HTTP API on http://127.0.0.1:") != std::string::npos);   // the line --api prints
     CHECK(run.out.find("0.0.0.0") == std::string::npos);
     CHECK(run.err.find("0.0.0.0") == std::string::npos);
-    CHECK(run.err.find("[chat] Caliper API stopped on 127.0.0.1:") != std::string::npos);
+    CHECK(run.err.find("[chat] Caliper HTTP API stopped on 127.0.0.1:") != std::string::npos);
     CHECK_FALSE(fs::exists(data / "api.json"));
     // The agent reached Caliper with a token of its own, origin agent, in an
     // API file of its own, which went when its session ended; the person's
@@ -356,8 +356,8 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
     REQUIRE(a.w > 0);
     CHECK(differ_left(a, b, 0.6) > 500);
     // The person started the API with --api: the chat neither started nor stopped it.
-    CHECK(run.err.find("[chat] Caliper API started") == std::string::npos);
-    CHECK(run.err.find("[chat] Caliper API stopped") == std::string::npos);
+    CHECK(run.err.find("[chat] Caliper HTTP API started") == std::string::npos);
+    CHECK(run.err.find("[chat] Caliper HTTP API stopped") == std::string::npos);
 }
 
 TEST_CASE("chat app: the Shared GPU note while a live run is attached and the agent is marked as local" *

@@ -3,11 +3,13 @@
 
 #include "../../caliper_versions.gen.h"
 #include "codec.h"
+#include "names_gen.h"
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
 
 #include <algorithm>
+#include <string>
 
 namespace caliper_builder::mcp {
 
@@ -37,9 +39,10 @@ std::string seconds(int ms) {
 // A transport fault, or an API file fault, as a tool error.
 Error transport_error(const Error& http, int timeout_ms) {
     const std::string& c = http.code;
+    const std::string api_name(caliper_names::kProductHttpApiTitle);
     if (c == "http.connect_refused")
         return {"mcp.app_unreachable",
-                "Caliper API does not answer on " + http.where +
+                api_name + " does not answer on " + http.where +
                     ": the app named in the API file may have exited. Start the app with --api.",
                 http.where};
     if (c == "http.connect_timeout" || c == "http.read_timeout" || c == "http.timeout")
@@ -47,25 +50,27 @@ Error transport_error(const Error& http, int timeout_ms) {
     if (c == "http.cancelled") return {"mcp.cancelled", "The call was cancelled.", ""};
     if (c == "http.too_large") return {"mcp.response_too_large", http.message, http.where};
     if (c == "http.bad_response" || c == "http.redirect")
-        return {"mcp.bad_response", "Caliper API gave an answer caliper-mcp does not take: " + http.message, http.where};
-    return {"mcp.app_unreachable", "Caliper API could not be reached: " + http.message, http.where};
+        return {"mcp.bad_response", api_name + " gave an answer caliper-mcp does not take: " + http.message,
+                http.where};
+    return {"mcp.app_unreachable", api_name + " could not be reached: " + http.message, http.where};
 }
 
 // The tool error of an HTTP status that is not success, common to every route.
 Error status_error(const HttpResponse& r, const std::string& what) {
     const std::string msg = server_message(r);
+    const std::string api_name(caliper_names::kProductHttpApiTitle);
     switch (r.status) {
         case 401:
             return {"mcp.unauthorized",
-                    "Caliper API refused the session token from the API file; the app may have restarted. Retry the call.",
+                    api_name + " refused the session token from the API file; the app may have restarted. Retry the call.",
                     what};
-        case 403: return {"mcp.forbidden", "Caliper API refused the request (403): " + msg, what};
+        case 403: return {"mcp.forbidden", api_name + " refused the request (403): " + msg, what};
         case 503: return {"mcp.app_busy", "The app is busy or closing (503): " + msg + ". Retry in a moment.", what};
         case 504:
             return {"mcp.app_timeout", "The app did not take the request in time (504): " + msg + ". Retry in a moment.",
                     what};
         default:
-            return {"mcp.http_error", "Caliper API answered " + std::to_string(r.status) + ": " + msg, what};
+            return {"mcp.http_error", api_name + " answered " + std::to_string(r.status) + ": " + msg, what};
     }
 }
 

@@ -6,12 +6,15 @@
 #include <atomic>
 #include <mutex>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <istream>
 #include <iterator>
 #include <map>
+#include <memory>
 // With the builder, the full validation of a kind = "blueprint" instrument's blueprint
 // (check_blueprint) uses the blueprint library through instrument_blueprint.h; the build defines
 // CALIPER_HOST_BLUEPRINT_RUNTIME for this library only then (CMakeLists.txt).
@@ -103,28 +106,50 @@ long process_id() {
 #endif
 }
 
-// An exclusive lock on <data_dir>/.caliper-data.lock for the stamp's
-// read-modify-write, held until destruction. The OS drops it when the
-// process ends, so a crash never leaves the folder locked. The lock file
-// stays in the folder: removing it while another process waits on it would
-// let a third one take a second lock.
+// Serializes every stamp reader and writer in this process before taking the
+// cross-process lock file.
+std::mutex& stamp_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+// A shared or exclusive lock on <data_dir>/.caliper-data.lock, held until
+// destruction. The OS drops it when the process ends, so a crash never leaves
+// the folder locked. The lock file stays in the folder: removing it while
+// another process waits on it would let a third one take a second lock.
 class StampLock {
 public:
-    explicit StampLock(const fs::path& dir) {
-        const std::string path = (dir / ".caliper-data.lock").string();
+    enum class Mode { Shared, Exclusive };
+
+    StampLock(const fs::path& dir, Mode mode) {
+        const fs::path lock_path = dir / ".caliper-data.lock";
 #ifdef _WIN32
-        h_ = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        const std::wstring wpath = lock_path.wstring();
+        constexpr DWORD kShare =
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        h_ = CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, kShare,
                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h_ == INVALID_HANDLE_VALUE && mode == Mode::Shared) {
+            // Read-only folder: open an existing lock file read-only so a
+            // shared LockFileEx lock can still synchronize with writers.
+            h_ = CreateFileW(wpath.c_str(), GENERIC_READ, kShare,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
         if (h_ != INVALID_HANDLE_VALUE) {
             OVERLAPPED ov{};
-            locked_ = LockFileEx(h_, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov) != 0;
+            const DWORD flags = mode == Mode::Exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0;
+            locked_ = LockFileEx(h_, flags, 0, 1, 0, &ov) != 0;
         }
 #else
+        const std::string path = lock_path.string();
         fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd_ < 0 && mode == Mode::Shared && (errno == EACCES || errno == EROFS)) {
+            fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        }
         if (fd_ >= 0) {
+            const int op = mode == Mode::Exclusive ? LOCK_EX : LOCK_SH;
             int rc;
-            do rc = ::flock(fd_, LOCK_EX); while (rc != 0 && errno == EINTR);
+            do rc = ::flock(fd_, op); while (rc != 0 && errno == EINTR);
             locked_ = rc == 0;
         }
 #endif
@@ -158,65 +183,206 @@ private:
     bool locked_ = false;
 };
 
-} // namespace
+uint32_t parse_stamp_table(const toml::table& t) {
+    const auto* n = t["schema"].as_integer();
+    if (!n || n->get() < 1 || n->get() > INT32_MAX) return 0;
+    return (uint32_t)n->get();
+}
 
-uint32_t read_data_schema_stamp(const std::string& data_dir) {
-    const fs::path stamp = fs::path(data_dir) / kDataStampName;
+// Reads and parses the stamp file. Callers must hold stamp_mutex() and
+// StampLock. On Windows, opens the file with FILE_SHARE_DELETE and closes the
+// handle before parsing so a concurrent writer on a non-locking filesystem is
+// never blocked by std::ifstream's default share mode.
+uint32_t read_data_schema_stamp_locked(const fs::path& stamp) {
     std::error_code ec;
     if (!fs::is_regular_file(stamp, ec)) return 0;
+#ifdef _WIN32
+    const std::wstring wpath = stamp.wstring();
+    HANDLE h = CreateFileW(
+        wpath.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    std::string text;
+    constexpr size_t kMaxStampBytes = 64 * 1024;
+    char buf[1024];
+    bool ok = false;
+    for (;;) {
+        DWORD got = 0;
+        if (ReadFile(h, buf, (DWORD)sizeof(buf), &got, nullptr) == 0) break;
+        if (got == 0) {
+            ok = true;
+            break;
+        }
+        if (text.size() + got > kMaxStampBytes) break;
+        text.append(buf, got);
+    }
+    CloseHandle(h);
+    if (!ok) return 0;
     try {
-        const toml::table t = toml::parse_file(stamp.string());
-        const auto* n = t["schema"].as_integer();
-        if (!n || n->get() < 1 || n->get() > INT32_MAX) return 0;
-        return (uint32_t)n->get();
+        return parse_stamp_table(toml::parse(text));
     } catch (...) {
         return 0;
     }
+#else
+    try {
+        return parse_stamp_table(toml::parse_file(stamp.string()));
+    } catch (...) {
+        return 0;
+    }
+#endif
 }
 
-bool raise_data_schema_stamp(const std::string& data_dir, uint32_t schema) {
-    if (schema == 0) return true;
-    if (read_data_schema_stamp(data_dir) >= schema) return true;
-    std::error_code ec;
-    fs::create_directories(data_dir, ec);
-    const fs::path stamp = fs::path(data_dir) / kDataStampName;
-    // Two processes (or threads) raising the stamp at once would each read
-    // the old value and the later rename would win, possibly with the lower
-    // schema. The read-modify-write therefore runs under a lock on the
-    // folder. Each write also goes through a temporary file of its own
-    // (process id and a counter), and the stamp is read back after the
-    // rename, in case the lock is not honoured, as on some network file
-    // systems.
-    static std::mutex in_process;
-    std::lock_guard<std::mutex> guard(in_process);
-    StampLock lock(data_dir);
-    static std::atomic<unsigned> counter{0};
-    for (int attempt = 0; attempt < 8; attempt++) {
-        if (read_data_schema_stamp(data_dir) >= schema) return true;
-        const fs::path tmp =
-            fs::path(data_dir) / (std::string(kDataStampName) + "." +
-                                  std::to_string(process_id()) + "." +
-                                  std::to_string(counter.fetch_add(1)) + ".tmp");
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) return false;
-            out << "# Written by the Caliper host. The highest data schema that has\n"
-                   "# opened this folder; an instrument with a lower schema is refused.\n"
-                   "schema = " << schema << "\n";
-            out.flush();
-            if (!out) {
-                out.close();
-                fs::remove(tmp, ec);
-                return false;
-            }
+#ifdef _WIN32
+std::wstring full_win_path(const fs::path& p) {
+    const std::wstring raw = p.wstring();
+    const DWORD needed = GetFullPathNameW(raw.c_str(), 0, nullptr, nullptr);
+    if (needed == 0) return raw;
+    std::wstring out(needed, L'\0');
+    const DWORD written = GetFullPathNameW(raw.c_str(), needed, out.data(), nullptr);
+    if (written == 0 || written >= needed) return raw;
+    out.resize(written);
+    return out;
+}
+#endif
+
+// Writes `body` to `tmp`, flushes it, and atomically replaces `stamp` with it.
+// Removes `tmp` on failure.
+bool write_and_replace_stamp(const fs::path& tmp, const fs::path& stamp,
+                             const std::string& body) {
+#ifdef _WIN32
+    const std::wstring tmp_w = tmp.wstring();
+    const std::wstring stamp_w = stamp.wstring();
+    // Open with DELETE so the handle can rename itself in place without a
+    // close-then-reopen window, and share all modes including DELETE.
+    HANDLE h = CreateFileW(
+        tmp_w.c_str(),
+        GENERIC_WRITE | DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    const char* p = body.data();
+    size_t remaining = body.size();
+    while (remaining > 0) {
+        DWORD written = 0;
+        if (WriteFile(h, p, (DWORD)remaining, &written, nullptr) == 0 || written == 0) {
+            CloseHandle(h);
+            DeleteFileW(tmp_w.c_str());
+            return false;
         }
-        fs::rename(tmp, stamp, ec);   // replaces the old stamp in one step
-        if (ec) {
+        p += written;
+        remaining -= written;
+    }
+    if (FlushFileBuffers(h) == 0) {
+        CloseHandle(h);
+        DeleteFileW(tmp_w.c_str());
+        return false;
+    }
+
+    // Prefer FileRenameInfoEx with POSIX semantics (Windows 10 1607+ NTFS).
+    // It replaces an existing target atomically even when another handle holds
+    // the target open with FILE_SHARE_DELETE, leaving no temporary files behind.
+    bool fallback_move = true;
+#if defined(FILE_RENAME_FLAG_POSIX_SEMANTICS) && defined(FILE_RENAME_FLAG_REPLACE_IF_EXISTS)
+    {
+        const std::wstring dst_full = full_win_path(stamp);
+        const size_t name_bytes = dst_full.size() * sizeof(wchar_t);
+        const size_t buf_bytes =
+            offsetof(FILE_RENAME_INFO, FileName) + name_bytes + sizeof(wchar_t);
+        std::unique_ptr<unsigned char[]> buf(new unsigned char[buf_bytes]());
+        auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buf.get());
+        info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        info->RootDirectory = nullptr;
+        info->FileNameLength = (DWORD)name_bytes;
+        std::memcpy(info->FileName, dst_full.data(), name_bytes);
+
+        if (SetFileInformationByHandle(h, FileRenameInfoEx, info, (DWORD)buf_bytes) != 0) {
+            CloseHandle(h);
+            return true;
+        }
+        const DWORD err = GetLastError();
+        // Fall back to MoveFileExW only when the volume or OS does not support
+        // FileRenameInfoEx. Other errors are real failures.
+        fallback_move = (err == ERROR_INVALID_PARAMETER ||
+                         err == ERROR_NOT_SUPPORTED ||
+                         err == ERROR_INVALID_FUNCTION);
+    }
+#endif
+    CloseHandle(h);
+    if (fallback_move) {
+        if (MoveFileExW(tmp_w.c_str(), stamp_w.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+            return true;
+        }
+    }
+    DeleteFileW(tmp_w.c_str());
+    return false;
+#else
+    std::error_code ec;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(body.data(), (std::streamsize)body.size());
+        out.flush();
+        if (!out) {
+            out.close();
             fs::remove(tmp, ec);
             return false;
         }
     }
-    return read_data_schema_stamp(data_dir) >= schema;
+    fs::rename(tmp, stamp, ec);   // replaces the old stamp in one step
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+#endif
+}
+
+} // namespace
+
+uint32_t read_data_schema_stamp(const std::string& data_dir) {
+    const fs::path dir(data_dir);
+    std::lock_guard<std::mutex> guard(stamp_mutex());
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return 0;
+    StampLock lock(dir, StampLock::Mode::Shared);
+    return read_data_schema_stamp_locked(dir / kDataStampName);
+}
+
+bool raise_data_schema_stamp(const std::string& data_dir, uint32_t schema) {
+    if (schema == 0) return true;
+    const fs::path dir(data_dir);
+    const fs::path stamp = dir / kDataStampName;
+    // Two processes (or threads) raising the stamp at once would each read
+    // the old value and the later rename would win, possibly with the lower
+    // schema. Readers and writers also serialize under the same locks so a
+    // reader never holds the stamp open across a replacement on Windows. Each
+    // write goes through a temporary file of its own (process id and a
+    // counter), and the stamp is read back after the rename in case the lock
+    // is not honoured, as on some network file systems.
+    std::lock_guard<std::mutex> guard(stamp_mutex());
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    StampLock lock(dir, StampLock::Mode::Exclusive);
+    const std::string body =
+        "# Written by the Caliper host. The highest data schema that has\n"
+        "# opened this folder; an instrument with a lower schema is refused.\n"
+        "schema = " + std::to_string(schema) + "\n";
+    static std::atomic<unsigned> counter{0};
+    for (int attempt = 0; attempt < 8; attempt++) {
+        if (read_data_schema_stamp_locked(stamp) >= schema) return true;
+        const fs::path tmp =
+            dir / (std::string(kDataStampName) + "." +
+                   std::to_string(process_id()) + "." +
+                   std::to_string(counter.fetch_add(1)) + ".tmp");
+        if (!write_and_replace_stamp(tmp, stamp, body)) return false;
+    }
+    return read_data_schema_stamp_locked(stamp) >= schema;
 }
 
 std::vector<std::string> split_instrument_path(const std::string& value) {

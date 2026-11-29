@@ -43,8 +43,9 @@ TEST_CASE("the known agents have launch commands") {
         CHECK_FALSE(a.argv.empty());
         CHECK_FALSE(a.login_hint.empty());
     }
-    REQUIRE(find_agent_preset("gemini") != nullptr);
-    CHECK(find_agent_preset("gemini")->argv == std::vector<std::string>{"gemini", "--acp"});
+    REQUIRE(find_agent_preset("antigravity") != nullptr);
+    CHECK(find_agent_preset("antigravity")->argv == std::vector<std::string>{"agy", "acp"});
+    CHECK(find_agent_preset("gemini") == nullptr);
     CHECK(find_agent_preset("claude")->argv.back() == "@agentclientprotocol/claude-agent-acp");
     REQUIRE(find_agent_preset("opencode") != nullptr);
     CHECK(find_agent_preset("opencode")->argv == std::vector<std::string>{"opencode", "acp"});

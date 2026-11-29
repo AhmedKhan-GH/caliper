@@ -21,6 +21,7 @@
 // control changes the run or the app's values and the viewer origin only
 // reads (controls.ts).
 
+import { PRODUCTS } from '../names.gen.js';
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import { computeLayout, effectiveLayout, findControl, findPanel, leafId, metricsForTextScale, panelTitle, type Rect, type BlueprintLayout, type TabChoice } from './layout.js';
 import { drawControl, formatProgressStatus, progressElapsedSeconds, type ControlData } from './controls.js';
@@ -321,7 +322,7 @@ export class BlueprintPage {
       for (const id of [...this.panels.keys()]) if (!findPanel(this.blueprint, id) && !findControl(this.blueprint, id)) this.panels.delete(id);
       const t = this.blueprint.instrument?.title || this.instrument;
       this.parts.title.textContent = t;
-      document.title = `${t} · Caliper`;
+      document.title = `${t} · ${PRODUCTS.web.title}`;
     }
     this.setStatus('connected');
     this.draw();   // the layout of this blueprint, whose leaves the round fetches
@@ -504,7 +505,7 @@ export class BlueprintPage {
           active: true,
           error: false,
           stage: 'connecting',
-          label: 'Connecting to Caliper',
+          label: `Connecting to ${PRODUCTS.app.title}`,
           elapsedS: Math.max(0, (nowMs - this.startedAtMs) / 1000),
         }, { x: 0, y: 0, w, h }, nowMs);
         needsAnim = true;

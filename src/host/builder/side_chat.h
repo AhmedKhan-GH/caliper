@@ -2,8 +2,8 @@
 // ============================================================================
 // side_chat.h: the side chat (design/acp-integration.md, The design of the
 // side chat; design/builder-overview.md, item 8 and the placement sketch).
-// The person's own agent (Claude Code through its adapter, Codex, Gemini
-// CLI, opencode, or any ACP agent given by its command) runs as a child
+// The person's own agent (Claude Code through its adapter, Codex, Antigravity,
+// opencode, or any ACP agent given by its command) runs as a child
 // process over AcpClient, with this build's caliper-mcp handed to it in
 // session/new, and the pane shows the conversation: the person's messages,
 // the agent's streamed text, its thoughts collapsed to one line, its tool
@@ -124,7 +124,7 @@ struct BlueprintLook;
 
 // One agent the person can pick: a detected preset or their custom command.
 struct ChatAgent {
-    std::string id;                    // claude, codex, gemini, opencode; "custom" for the person's command
+    std::string id;                    // claude, codex, antigravity, opencode; "custom" for the person's command
     std::string title;                 // "Claude Code", ...; the custom agent's name
     std::vector<std::string> argv;     // the launch command, argv[0] absolute once found on PATH
     std::vector<std::string> needs;    // the commands looked for on PATH
@@ -136,7 +136,7 @@ struct ChatAgent {
 // The commands a preset needs on PATH: its launch command, and for an agent
 // started through an adapter the agent's own command as well, since the
 // adapter's launcher (npx) alone says nothing about the agent being there:
-// claude needs npx and claude, codex npx and codex, gemini gemini, opencode
+// claude needs npx and claude, codex npx and codex, antigravity agy, opencode
 // opencode.
 std::vector<std::string> chat_agent_needs(const caliper_builder::acp::AgentPreset& preset);
 
@@ -205,8 +205,10 @@ std::string find_caliper_mcp(const std::string& exe_dir);
 
 // The command a tool call runs when it is a call of the Caliper MCP server's
 // tool, as the agents name such calls in a title or in rawInput:
-// "mcp__caliper__panel_create" (Claude Code), "caliper__panel_create",
-// "caliper.panel_create", "caliper/panel_create", "caliper_panel_create",
+// "caliper: panel_create" / "mcp__caliper__panel_create" (Claude Code),
+// "mcp.caliper.panel_create" (Codex), "Run mcp_caliper_panel_create"
+// (Antigravity), "caliper__panel_create", "caliper.panel_create",
+// "caliper/panel_create", "caliper_panel_create",
 // "panel_create (caliper MCP Server)", or rawInput {"server": "caliper",
 // "tool": ...}; the tool name maps back to a command of the table
 // ("panel.create"). An agent that calls Caliper API itself rather than through
