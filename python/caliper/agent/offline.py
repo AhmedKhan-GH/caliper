@@ -44,10 +44,11 @@ import socket
 import sys
 from urllib.parse import urlsplit
 
+from .._codes_gen import AGENT_OFFLINE
 from .._env_gen import CALIPER_AGENT_OFFLINE, CALIPER_AGENT_TEST_SCRIPT
 
 OFFLINE_ENV = CALIPER_AGENT_OFFLINE
-OFFLINE_CODE = "agent.offline"
+OFFLINE_CODE = AGENT_OFFLINE
 _LOOPBACK_NAMES = frozenset({"localhost", "localhost.", "ip6-localhost", "ip6-loopback"})
 
 

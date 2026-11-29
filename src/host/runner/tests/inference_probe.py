@@ -38,6 +38,7 @@ def prepare(workspace, source, editable):
     (package.parent / "__init__.py").write_text("")
     (package / "__init__.py").write_text("")
     shutil.copyfile(Path(source) / "caliper" / "_env_gen.py", package.parent / "_env_gen.py")
+    shutil.copyfile(Path(source) / "caliper" / "_codes_gen.py", package.parent / "_codes_gen.py")
     shutil.copyfile(Path(source) / "caliper" / "interp" / "_entry.py", package / "_entry.py")
     shutil.copyfile(__file__, package / "_hosted.py")
     if editable:

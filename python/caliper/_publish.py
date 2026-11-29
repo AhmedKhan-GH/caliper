@@ -6,6 +6,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import re
 
+from ._codes_gen import INTERPRET_WATCH_CHANGED
+
 _TENSORS = {}
 _VERSIONS = {}
 _VERSION = 0
@@ -23,7 +25,7 @@ INTERPRETATION_TENSORS = frozenset({
 
 
 class _WatchChanged(RuntimeError):
-    code = "interpret.watch_changed"
+    code = INTERPRET_WATCH_CHANGED
 
 
 @dataclass(frozen=True)

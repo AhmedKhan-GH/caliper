@@ -6,6 +6,7 @@
 #include "builder/chat_pane.h"
 
 #if CALIPER_WITH_BUILDER
+#include "../../caliper_codes.gen.h"
 #include "builder/agent_settings.h"
 #include "builder/builder_pane.h"
 #include "builder/panel_renderer.h"
@@ -73,7 +74,7 @@ public:
             missed_ = true;
             cb::PanelData d;
             d.panel = std::string(panel_id);
-            d.error = cb::Error("resolve.busy", "A loader is running; the panel is resolved when it is done.",
+            d.error = cb::Error(caliper_codes::kResolveBusy, "A loader is running; the panel is resolved when it is done.",
                                 "worker");
             return d;
         }
@@ -137,7 +138,7 @@ private:
     cb::CommandOutput render_entities(const cb::blueprint::Panel& panel, const cb::PanelData& data, int width,
                                       int height) {
         auto refuse = [](const std::string& why) {
-            return cb::CommandOutput::fail(cb::Error("panel.render_failed", why));
+            return cb::CommandOutput::fail(cb::Error(caliper_codes::kPanelRenderFailed, why));
         };
 #if !defined(__APPLE__)
         (void)panel;
@@ -561,12 +562,12 @@ struct BlueprintPage::Impl {
         const std::string panel = args.value("panel", std::string());
         const std::optional<cb::blueprint::Blueprint>& blueprint = runtime->blueprint();
         const cb::blueprint::Panel* p = blueprint ? blueprint->find_panel(panel) : nullptr;
-        if (!p) return fail("panel.not_found", "The open blueprint has no panel " + panel + ".", "args.panel");
+        if (!p) return fail(caliper_codes::kPanelNotFound, "The open blueprint has no panel " + panel + ".", "args.panel");
         if (p->primitive != cb::blueprint::Primitive::scene)
-            return fail("camera.not_scene_panel", "The panel " + panel + " is not a scene panel.", "args.panel");
+            return fail(caliper_codes::kCameraNotScenePanel, "The panel " + panel + " is not a scene panel.", "args.panel");
         caliper_live_views::SceneView* view = runtime->scene_view_of(panel);
         if (!view)
-            return fail("command.not_available",
+            return fail(caliper_codes::kCommandNotAvailable,
                         "The scene panel " + panel + " has no scene view yet: it draws when the page shows it.");
         constexpr double kDeg = 180.0 / caliper_scene::kPi;
         auto orbit_json = [&](const caliper_scene::Orbit& o) {
@@ -576,7 +577,7 @@ struct BlueprintPage::Impl {
                                   {"elevation", o.elevation * kDeg}};
         };
         const caliper_scene::Orbit* now = std::get_if<caliper_scene::Orbit>(&view->camera());
-        if (!now) return fail("command.not_available", "The scene of " + panel + " is 2-D and has no orbit.");
+        if (!now) return fail(caliper_codes::kCommandNotAvailable, "The scene of " + panel + " is 2-D and has no orbit.");
         if (name == "camera.get") {
             nlohmann::json views = nlohmann::json::array();
             for (const cb::blueprint::SavedView& v : p->options.views)
@@ -587,7 +588,7 @@ struct BlueprintPage::Impl {
                                  {"elevation", v.elevation}});
             return cb::CommandOutput::ok({{"orbit", orbit_json(*now)}, {"views", views}});
         }
-        if (name != "camera.set") return fail("command.unknown", "The app does not answer " + name + ".");
+        if (name != "camera.set") return fail(caliper_codes::kCommandUnknown, "The app does not answer " + name + ".");
         caliper_scene::Orbit next = *now;
         if (args.contains("view") && args["view"].is_string()) {
             const std::string want = args["view"].get<std::string>();
@@ -595,7 +596,7 @@ struct BlueprintPage::Impl {
             for (const cb::blueprint::SavedView& v : p->options.views)
                 if (v.name == want) found = &v;
             if (!found)
-                return fail("camera.unknown_view", "The panel " + panel + " has no saved view " + want + ".", "args.view");
+                return fail(caliper_codes::kCameraUnknownView, "The panel " + panel + " has no saved view " + want + ".", "args.view");
             for (int i = 0; i < 3; ++i) next.target[i] = found->target[size_t(i)];
             next.distance = found->distance;
             next.azimuth = found->azimuth / kDeg;
@@ -608,9 +609,9 @@ struct BlueprintPage::Impl {
             if (auto a = o.find("azimuth"); a != o.end() && a->is_number()) next.azimuth = a->get<double>() / kDeg;
             if (auto e = o.find("elevation"); e != o.end() && e->is_number()) next.elevation = e->get<double>() / kDeg;
         } else {
-            return fail("command.invalid_args", "camera.set takes view or orbit.", "args");
+            return fail(caliper_codes::kCommandInvalidArgs, "camera.set takes view or orbit.", "args");
         }
-        if (!view->set_orbit(next)) return fail("command.invalid_args", "The orbit's distance is above 0.", "args.orbit");
+        if (!view->set_orbit(next)) return fail(caliper_codes::kCommandInvalidArgs, "The orbit's distance is above 0.", "args.orbit");
         return cb::CommandOutput::ok({{"orbit", orbit_json(std::get<caliper_scene::Orbit>(view->camera()))}});
     }
 

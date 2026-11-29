@@ -6,6 +6,7 @@
 #include <caliper_builder/blueprint/format.h>
 
 #include "internal.h"
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint {
 
@@ -37,14 +38,14 @@ PatchResult patch_item(const Blueprint& blueprint, Item item, std::string_view i
             }
         }
         if (!found) {
-            r.diagnostics.push_back({Severity::error, "blueprint.not_found",
+            r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintNotFound,
                                      std::string("The blueprint has no ") + noun + " " + detail::quote(id) + ".", ""});
             return r;
         }
         const std::string path = detail::index_path(noun, index);
         if (!patch.is_object()) {
             r.diagnostics.push_back(
-                {Severity::error, "blueprint.bad_patch", "A patch of one " + std::string(noun) + " must be a JSON object.",
+                {Severity::error, caliper_codes::kBlueprintBadPatch, "A patch of one " + std::string(noun) + " must be a JSON object.",
                  path});
             return r;
         }
@@ -54,7 +55,7 @@ PatchResult patch_item(const Blueprint& blueprint, Item item, std::string_view i
             std::size_t values = 0;
             if (!detail::check_values(patch, path, 2, values, sink, /*allow_null=*/true)) {
                 for (Diagnostic& d : found_errors) {
-                    d.code = d.code == "blueprint.too_deep" || d.code == "blueprint.too_many" ? std::string("blueprint.bad_patch")
+                    d.code = d.code == caliper_codes::kBlueprintTooDeep || d.code == caliper_codes::kBlueprintTooMany ? std::string(caliper_codes::kBlueprintBadPatch)
                                                                                     : d.code;
                     r.diagnostics.push_back(std::move(d));
                 }
@@ -67,7 +68,7 @@ PatchResult patch_item(const Blueprint& blueprint, Item item, std::string_view i
         const json merged = merge_patch(target, patch);
         auto new_id = merged.find("id");
         if (new_id == merged.end() || !new_id->is_string() || new_id->get<std::string>() != id) {
-            r.diagnostics.push_back({Severity::error, "blueprint.bad_patch",
+            r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintBadPatch,
                                      std::string("A patch cannot change or remove the id of a ") + noun +
                                          "; bindings and the layout name it.",
                                      path + ".id"});
@@ -104,7 +105,7 @@ PatchResult patch_item(const Blueprint& blueprint, Item item, std::string_view i
     } catch (...) {
         r.applied = false;
         r.blueprint = blueprint;
-        r.diagnostics.push_back({Severity::error, "blueprint.internal", "The blueprint library failed unexpectedly.", ""});
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintInternal, "The blueprint library failed unexpectedly.", ""});
     }
     return r;
 }

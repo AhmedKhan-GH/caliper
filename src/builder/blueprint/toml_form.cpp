@@ -9,6 +9,7 @@
 #include <toml++/toml.hpp>
 
 #include "internal.h"
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint {
 
@@ -121,12 +122,12 @@ public:
         const auto& begin = n.source().begin;
         positions_[path] = {static_cast<int>(begin.line), static_cast<int>(begin.column)};
         if (++count_ > limits::kValues) {
-            sink_.error("blueprint.too_many", "The document holds more than " + std::to_string(limits::kValues) + " values.",
+            sink_.error(caliper_codes::kBlueprintTooMany, "The document holds more than " + std::to_string(limits::kValues) + " values.",
                         path);
             return false;
         }
         if ((n.is_table() || n.is_array()) && depth > limits::kDepth) {
-            sink_.error("blueprint.too_deep",
+            sink_.error(caliper_codes::kBlueprintTooDeep,
                         path + " nests more than " + std::to_string(limits::kDepth) + " levels of tables and arrays.",
                         path);
             return false;
@@ -169,13 +170,13 @@ public:
             case toml::node_type::date:
             case toml::node_type::time:
             case toml::node_type::date_time:
-                sink_.error("blueprint.wrong_type",
+                sink_.error(caliper_codes::kBlueprintWrongType,
                             (path.empty() ? std::string("A value") : path) +
                                 " is a date or a time, which a blueprint cannot hold; write it as a string.",
                             path);
                 return false;
             default:
-                sink_.error("blueprint.wrong_type", path + " is not a value a blueprint can hold.", path);
+                sink_.error(caliper_codes::kBlueprintWrongType, path + " is not a value a blueprint can hold.", path);
                 return false;
         }
     }
@@ -455,7 +456,7 @@ ParseResult parse_toml(std::string_view text) {
     ParseResult r;
     try {
         if (text.size() > limits::kTextBytes) {
-            r.diagnostics.push_back({Severity::error, "blueprint.too_large",
+            r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintTooLarge,
                                      "The blueprint is " + std::to_string(text.size()) + " bytes long; the limit is " +
                                          std::to_string(limits::kTextBytes) + " bytes.",
                                      ""});
@@ -463,7 +464,7 @@ ParseResult parse_toml(std::string_view text) {
         }
         const Chain chain = longest_dotted_chain(text);
         if (chain.length >= static_cast<std::size_t>(limits::kDepth)) {
-            Diagnostic d{Severity::error, "blueprint.too_deep",
+            Diagnostic d{Severity::error, caliper_codes::kBlueprintTooDeep,
                          "A dotted key has more than " + std::to_string(limits::kDepth) + " parts.", ""};
             d.line = chain.at.line;
             d.column = chain.at.column;
@@ -476,7 +477,7 @@ ParseResult parse_toml(std::string_view text) {
         try {
             root = toml::parse(text);
         } catch (const toml::parse_error& e) {
-            Diagnostic d{Severity::error, "blueprint.syntax", "The text is not valid TOML: " + std::string(e.description()) + ".",
+            Diagnostic d{Severity::error, caliper_codes::kBlueprintSyntax, "The text is not valid TOML: " + std::string(e.description()) + ".",
                          ""};
             d.line = static_cast<int>(e.source().begin.line);
             d.column = static_cast<int>(e.source().begin.column);
@@ -487,7 +488,7 @@ ParseResult parse_toml(std::string_view text) {
         toml::parse_result parsed = toml::parse(text);
         if (!parsed) {
             const auto& e = parsed.error();
-            Diagnostic d{Severity::error, "blueprint.syntax", "The text is not valid TOML: " + std::string(e.description()) + ".",
+            Diagnostic d{Severity::error, caliper_codes::kBlueprintSyntax, "The text is not valid TOML: " + std::string(e.description()) + ".",
                          ""};
             d.line = static_cast<int>(e.source().begin.line);
             d.column = static_cast<int>(e.source().begin.column);
@@ -512,7 +513,7 @@ ParseResult parse_toml(std::string_view text) {
         }
         locate(r.diagnostics, r.positions);
     } catch (...) {
-        r.diagnostics.push_back({Severity::error, "blueprint.internal", "The blueprint library failed unexpectedly.", ""});
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintInternal, "The blueprint library failed unexpectedly.", ""});
     }
     if (!r.ok()) r.blueprint = Blueprint{};
     return r;
@@ -530,7 +531,7 @@ PieceParse piece_from_toml(std::string_view text) {
     PieceParse r;
     try {
         if (text.size() > limits::kTextBytes) {
-            r.diagnostics.push_back({Severity::error, "blueprint.too_large",
+            r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintTooLarge,
                                      "The manifest is " + std::to_string(text.size()) + " bytes long; the limit is " +
                                          std::to_string(limits::kTextBytes) + " bytes.",
                                      ""});
@@ -538,7 +539,7 @@ PieceParse piece_from_toml(std::string_view text) {
         }
         const Chain chain = longest_dotted_chain(text);
         if (chain.length >= static_cast<std::size_t>(limits::kDepth)) {
-            Diagnostic d{Severity::error, "blueprint.too_deep",
+            Diagnostic d{Severity::error, caliper_codes::kBlueprintTooDeep,
                          "A dotted key has more than " + std::to_string(limits::kDepth) + " parts.", ""};
             d.line = chain.at.line;
             d.column = chain.at.column;
@@ -550,7 +551,7 @@ PieceParse piece_from_toml(std::string_view text) {
         try {
             root = toml::parse(text);
         } catch (const toml::parse_error& e) {
-            Diagnostic d{Severity::error, "blueprint.syntax", "The text is not valid TOML: " + std::string(e.description()) + ".",
+            Diagnostic d{Severity::error, caliper_codes::kBlueprintSyntax, "The text is not valid TOML: " + std::string(e.description()) + ".",
                          ""};
             d.line = static_cast<int>(e.source().begin.line);
             d.column = static_cast<int>(e.source().begin.column);
@@ -561,7 +562,7 @@ PieceParse piece_from_toml(std::string_view text) {
         toml::parse_result parsed = toml::parse(text);
         if (!parsed) {
             const auto& e = parsed.error();
-            Diagnostic d{Severity::error, "blueprint.syntax", "The text is not valid TOML: " + std::string(e.description()) + ".",
+            Diagnostic d{Severity::error, caliper_codes::kBlueprintSyntax, "The text is not valid TOML: " + std::string(e.description()) + ".",
                          ""};
             d.line = static_cast<int>(e.source().begin.line);
             d.column = static_cast<int>(e.source().begin.column);
@@ -582,7 +583,7 @@ PieceParse piece_from_toml(std::string_view text) {
         positions[""] = {1, 1};
         locate(r.diagnostics, positions);
     } catch (...) {
-        r.diagnostics.push_back({Severity::error, "blueprint.internal", "The blueprint library failed unexpectedly.", ""});
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintInternal, "The blueprint library failed unexpectedly.", ""});
     }
     if (!r.ok()) r.piece = Piece{};
     return r;

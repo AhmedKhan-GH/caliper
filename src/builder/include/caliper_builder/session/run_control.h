@@ -27,6 +27,8 @@
 // This header is the interface of the run control: the commands are in
 // src/builder/session/run_commands.cpp, and the app has its own
 // implementation.
+#include "../../../../caliper_codes.gen.h"
+
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/error.h>
 
@@ -79,20 +81,20 @@ nlohmann::json run_state_json(const RunState& state);
 enum class RunPauseOp { pause, resume, step };
 
 // The error codes of the run commands, besides command.not_available.
-inline constexpr const char* kRunNotAttached = "run.not_attached";            // no script is attached
-inline constexpr const char* kRunControlNotAllowed = "run.control_not_allowed";  // the connection takes no control
-inline constexpr const char* kRunUnknownParam = "run.unknown_param";          // the script has no such parameter
-inline constexpr const char* kRunUnknownAction = "run.unknown_action";        // the script has no such action
-inline constexpr const char* kRunBadValue = "run.bad_value";                  // wrong type, or not a choice
-inline constexpr const char* kRunNoStep = "run.no_step";                      // pause or step before the first step
-inline constexpr const char* kRunRefused = "run.refused";                     // the script or the hub refused it
+inline constexpr const char* kRunNotAttached = caliper_codes::kRunNotAttached;              // no script is attached
+inline constexpr const char* kRunControlNotAllowed = caliper_codes::kRunControlNotAllowed;  // the connection takes no control
+inline constexpr const char* kRunUnknownParam = caliper_codes::kRunUnknownParam;            // the script has no such parameter
+inline constexpr const char* kRunUnknownAction = caliper_codes::kRunUnknownAction;          // the script has no such action
+inline constexpr const char* kRunBadValue = caliper_codes::kRunBadValue;                    // wrong type, or not a choice
+inline constexpr const char* kRunNoStep = caliper_codes::kRunNoStep;                        // pause or step before the first step
+inline constexpr const char* kRunRefused = caliper_codes::kRunRefused;                      // the script or the hub refused it
 
 // ---- interventions (design/gpu-programs.md, Interventions)
 // The error codes of the intervention commands.
-inline constexpr const char* kInterveneUnknownPoint = "intervene.unknown_point";  // the model has no such point
-inline constexpr const char* kInterveneOpReserved = "intervene.op_reserved";      // steer remains reserved
-inline constexpr const char* kInterveneBadRange = "intervene.bad_range";          // until_step not above from_step
-inline constexpr const char* kInterveneNotSupported = "intervene.not_supported";  // no capability interventions
+inline constexpr const char* kInterveneUnknownPoint = caliper_codes::kInterveneUnknownPoint;  // the model has no such point
+inline constexpr const char* kInterveneOpReserved = caliper_codes::kInterveneOpReserved;      // steer remains reserved
+inline constexpr const char* kInterveneBadRange = caliper_codes::kInterveneBadRange;          // until_step not above from_step
+inline constexpr const char* kInterveneNotSupported = caliper_codes::kInterveneNotSupported;  // no capability interventions
 
 // One intervention point, from the script's CONTROLS key interventions.points:
 // each module of model.named_modules() by its dotted name, and each head of
@@ -159,7 +161,7 @@ public:
     virtual Error pause(RunPauseOp op, std::int64_t count) = 0;
 
     virtual CommandOutput interpret(const std::string&, const nlohmann::json&, std::uint32_t) {
-        return CommandOutput::fail(Error("interpret.unsupported", "This run has no interpretation transport."));
+        return CommandOutput::fail(Error(caliper_codes::kInterpretUnsupported, "This run has no interpretation transport."));
     }
 
     // The interventions (design/gpu-programs.md, Intervention Wire). A script
@@ -179,13 +181,13 @@ public:
     // until_step}}}. The script applies it at its next step.
     virtual Error intervene_set(const Intervention& intervention) {
         (void)intervention;
-        return Error("command.not_available", "This run control takes no interventions.");
+        return Error(caliper_codes::kCommandNotAvailable, "This run control takes no interventions.");
     }
     // Sends {op: "intervene", intervene: {clear: point}}, or {clear_all: true}
     // when `point` is empty.
     virtual Error intervene_clear(const std::string& point) {
         (void)point;
-        return Error("command.not_available", "This run control takes no interventions.");
+        return Error(caliper_codes::kCommandNotAvailable, "This run control takes no interventions.");
     }
     // Structured progress JSON of the active run (from param output.progress, or synthesized
     // from the runner while a managed run starts or fails), or null when unavailable.

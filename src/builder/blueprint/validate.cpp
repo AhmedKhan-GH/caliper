@@ -13,6 +13,7 @@
 
 #include "internal.h"
 #include "validate_additions.h"
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint {
 
@@ -114,7 +115,7 @@ public:
 
     void run() {
         if (blueprint_.version < kFormatVersion || blueprint_.version > kLatestFormatVersion) {
-            sink_.error("blueprint.unsupported_version",
+            sink_.error(caliper_codes::kBlueprintUnsupportedVersion,
                         "This blueprint has format version " + std::to_string(blueprint_.version) +
                             ", and this reader knows format version " + std::to_string(kFormatVersion) + ".",
                         "caliper_blueprint");
@@ -162,27 +163,27 @@ private:
 
     void text(const std::string& s, const std::string& path, std::size_t limit, TextKind kind, bool allow_empty) {
         if (!valid_utf8(s)) {
-            sink_.error("blueprint.bad_value", path + " is not valid UTF-8.", path);
+            sink_.error(caliper_codes::kBlueprintBadValue, path + " is not valid UTF-8.", path);
             return;
         }
         if (code_points(s) > limit) {
-            sink_.error("blueprint.string_too_long",
+            sink_.error(caliper_codes::kBlueprintStringTooLong,
                         path + " is longer than " + std::to_string(limit) + " characters.", path);
             return;
         }
         if (has_control(s, kind)) {
-            sink_.error("blueprint.bad_value",
+            sink_.error(caliper_codes::kBlueprintBadValue,
                         path + (kind == TextKind::line ? " holds a control character."
                                                        : " holds a control character other than tab or a line break."),
                         path);
             return;
         }
-        if (!allow_empty && s.empty()) sink_.error("blueprint.bad_value", path + " is empty.", path);
+        if (!allow_empty && s.empty()) sink_.error(caliper_codes::kBlueprintBadValue, path + " is empty.", path);
     }
 
     void id(const std::string& value, const std::string& path) {
         if (valid_id(value)) return;
-        sink_.error("blueprint.bad_id",
+        sink_.error(caliper_codes::kBlueprintBadId,
                     (value.empty() ? path + " is empty" : quote(value) + " is not a valid id") +
                         "; an id is a lower-case letter followed by at most 63 lower-case letters, digits, _ or -.",
                     path);
@@ -191,7 +192,7 @@ private:
     void extension(const nlohmann::json& x, const std::string& path) {
         if (x.is_null()) return;
         if (!x.is_object()) {
-            sink_.error("blueprint.wrong_type", path + " must be a table.", path);
+            sink_.error(caliper_codes::kBlueprintWrongType, path + " must be a table.", path);
             return;
         }
         int depth = 1;
@@ -213,12 +214,12 @@ private:
 
     void ids() {
         if (blueprint_.sources.size() > limits::kSources)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "The blueprint has " + std::to_string(blueprint_.sources.size()) + " sources; the limit is " +
                             std::to_string(limits::kSources) + ".",
                         "source");
         if (blueprint_.panels.size() > limits::kPanels)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "The blueprint has " + std::to_string(blueprint_.panels.size()) + " panels; the limit is " +
                             std::to_string(limits::kPanels) + ".",
                         "panel");
@@ -227,17 +228,17 @@ private:
             const std::string& v = blueprint_.sources[i].id;
             id(v, path);
             if (!sources_.emplace(v, static_cast<int>(i)).second)
-                sink_.error("blueprint.duplicate_id", "Two sources have the id " + quote(v) + ".", path);
+                sink_.error(caliper_codes::kBlueprintDuplicateId, "Two sources have the id " + quote(v) + ".", path);
         }
         for (std::size_t i = 0; i < blueprint_.panels.size(); ++i) {
             const std::string path = index_path("panel", i) + ".id";
             const std::string& v = blueprint_.panels[i].id;
             id(v, path);
             if (!panels_.emplace(v, static_cast<int>(i)).second)
-                sink_.error("blueprint.duplicate_id", "Two panels have the id " + quote(v) + ".", path);
+                sink_.error(caliper_codes::kBlueprintDuplicateId, "Two panels have the id " + quote(v) + ".", path);
         }
         if (blueprint_.controls.size() > limits::kControls)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "The blueprint has " + std::to_string(blueprint_.controls.size()) + " controls; the limit is " +
                             std::to_string(limits::kControls) + ".",
                         "control");
@@ -246,17 +247,17 @@ private:
             const std::string& v = blueprint_.controls[i].id;
             id(v, path);
             if (panels_.count(v)) {
-                sink_.error("blueprint.duplicate_id",
+                sink_.error(caliper_codes::kBlueprintDuplicateId,
                             "The control id " + quote(v) + " is also a panel id; panels and controls share one set "
                             "of ids.",
                             path);
             } else if (!controls_.emplace(v, static_cast<int>(i)).second) {
-                sink_.error("blueprint.duplicate_id", "Two controls have the id " + quote(v) + ".", path);
+                sink_.error(caliper_codes::kBlueprintDuplicateId, "Two controls have the id " + quote(v) + ".", path);
             }
         }
         // Programs have their own set of ids.
         if (blueprint_.programs.size() > program_limits::kPrograms)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "The blueprint has " + std::to_string(blueprint_.programs.size()) + " programs; the limit is " +
                             std::to_string(program_limits::kPrograms) + ".",
                         "program");
@@ -266,14 +267,14 @@ private:
             const std::string& v = blueprint_.programs[i].id;
             id(v, path);
             if (valid_id(v) && v.size() > program_limits::kProgramIdChars)
-                sink_.error("blueprint.bad_value",
+                sink_.error(caliper_codes::kBlueprintBadValue,
                             "The program id " + quote(v) + " has " + std::to_string(v.size()) +
                                 " characters; a program id has at most " +
                                 std::to_string(program_limits::kProgramIdChars) +
                                 ", because its pixels output is the live view program.<id>.",
                             path);
             if (!programs.insert(v).second)
-                sink_.error("blueprint.duplicate_id", "Two programs have the id " + quote(v) + ".", path);
+                sink_.error(caliper_codes::kBlueprintDuplicateId, "Two programs have the id " + quote(v) + ".", path);
         }
     }
 
@@ -291,18 +292,18 @@ private:
         const std::optional<ControlTarget> target =
             unbound_readout ? std::nullopt : parse_control_target(c.bind);
         if (!target && !unbound_readout)
-            sink_.error("blueprint.bad_binding",
+            sink_.error(caliper_codes::kBlueprintBadBinding,
                         quote(c.bind) + " is not a target; a control binds param:<name>, action:<name>, run:pause, " +
                             "value, state:<id>, cursor or intervene:<point>, with a name of 1 to 63 bytes and a "
                             "point of 1 to 255.",
                         path + ".bind");
         if (!control_kind_built(c.kind)) {
-            sink_.error("blueprint.unsupported_control", "This Caliper does not draw a " + kind + " control yet.",
+            sink_.error(caliper_codes::kBlueprintUnsupportedControl, "This Caliper does not draw a " + kind + " control yet.",
                         path + ".kind");
             return;
         }
         if (target && !control_takes_target(c.kind, *target))
-            sink_.error("blueprint.control_mismatch",
+            sink_.error(caliper_codes::kBlueprintControlMismatch,
                         "A " + kind + " cannot bind " + quote(c.bind) + "; a " + kind + " binds " +
                             ((c.kind == ControlKind::slider || c.kind == ControlKind::text) ? "param:<name>, value or state:<id>."
                              : c.kind == ControlKind::toggle    ? "intervene:<point>, param:<name>, value or state:<id>."
@@ -322,7 +323,7 @@ private:
                                {"value", o.value.has_value()}};
             for (const Set& opt : set)
                 if (opt.second)
-                    sink_.error("blueprint.control_mismatch",
+                    sink_.error(caliper_codes::kBlueprintControlMismatch,
                                 quote(opt.first) + " is an option of a slider; a " + kind + " takes no options.",
                                 op + "." + opt.first);
             return;
@@ -334,17 +335,17 @@ private:
         bool bounded = true;
         for (const Num& n : nums)
             if (*n.second && !(std::fabs(**n.second) <= kSliderLimit)) {
-                sink_.error("blueprint.out_of_range", op + "." + n.first + " must be a finite number from -1e15 to 1e15.",
+                sink_.error(caliper_codes::kBlueprintOutOfRange, op + "." + n.first + " must be a finite number from -1e15 to 1e15.",
                             op + "." + n.first);
                 bounded = false;
             }
         if (!bounded) return;
         if (o.min && o.max && !(*o.min < *o.max))
-            sink_.error("blueprint.out_of_range", op + ".min must be below " + op + ".max.", op + ".min");
+            sink_.error(caliper_codes::kBlueprintOutOfRange, op + ".min must be below " + op + ".max.", op + ".min");
         if (o.step && !(*o.step > 0))
-            sink_.error("blueprint.out_of_range", op + ".step must be above 0.", op + ".step");
+            sink_.error(caliper_codes::kBlueprintOutOfRange, op + ".step must be above 0.", op + ".step");
         if (o.log && *o.log && o.min && !(*o.min > 0))
-            sink_.error("blueprint.out_of_range", "A log slider needs " + op + ".min above 0.", op + ".min");
+            sink_.error(caliper_codes::kBlueprintOutOfRange, "A log slider needs " + op + ".min above 0.", op + ".min");
     }
 
     // ---- programs and provenance (blueprint version 1, program.h) --------------
@@ -363,7 +364,7 @@ private:
     void scene_target(const std::string& panel, const std::string& path, const char* code, const char* what) {
         const Panel* p = blueprint_.find_panel(panel);
         if (!p) {
-            sink_.error("blueprint.unknown_panel",
+            sink_.error(caliper_codes::kBlueprintUnknownPanel,
                         what + std::string(" names the panel ") + quote(panel) + ", which is not a panel of this blueprint.",
                         path);
         } else if (p->primitive != Primitive::scene) {
@@ -404,7 +405,7 @@ private:
         const PieceRef& pin = *p.piece;
         verdict(programs::check_piece_name(pin.name, pin.version), path + ".piece");
         if (!pin.hash.empty() && !hash_form(pin.hash))
-            sink_.error("blueprint.bad_value", "A pin's hash is sha256: and 64 lowercase hex digits.", path + ".piece.hash");
+            sink_.error(caliper_codes::kBlueprintBadValue, "A pin's hash is sha256: and 64 lowercase hex digits.", path + ".piece.hash");
         if (p.panel) scene_target(*p.panel, path + ".panel", programs::kProgramBadTarget, "The program's draw half");
         for (const auto& [input, target] : p.bind) {
             const std::string bp = path + ".bind." + input;
@@ -433,17 +434,17 @@ private:
             }
         }
         if (p.params.size() > kParams)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "The program has " + std::to_string(p.params.size()) + " params; the limit is " +
                             std::to_string(kParams) + ".",
                         path + ".params");
         for (const auto& kv : p.params)
             if (!lower_id(kv.first))
-                sink_.error("blueprint.bad_value", quote(kv.first) + " is not the name of a parameter of a piece.",
+                sink_.error(caliper_codes::kBlueprintBadValue, quote(kv.first) + " is not the name of a parameter of a piece.",
                             path + ".params." + kv.first);
         if (pin.from == PieceFrom::inline_piece)
             if (const Piece* piece = inline_piece(pin.name, pin.version); piece && piece->draw && !p.panel)
-                sink_.error("blueprint.missing_key", "A program of a piece that draws needs the key \"panel\".",
+                sink_.error(caliper_codes::kBlueprintMissingKey, "A program of a piece that draws needs the key \"panel\".",
                             path + ".panel");
     }
 
@@ -453,7 +454,7 @@ private:
             const Piece& piece = blueprint_.pieces[i];
             const std::string path = index_path(kPiecesKey, i);
             if (!seen.insert({piece.name, piece.version}).second)
-                sink_.error("blueprint.duplicate_id",
+                sink_.error(caliper_codes::kBlueprintDuplicateId,
                             "Two inline pieces have the name " + quote(piece.name) + " and the version " +
                                 std::to_string(piece.version) + ".",
                             path + ".name");
@@ -505,7 +506,7 @@ private:
         extension(pv.x, "provenance.x");
         const std::size_t most = program_limits::kPrograms;
         if (pv.reviewed.size() > most)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "provenance.reviewed lists " + std::to_string(pv.reviewed.size()) + " sources; the limit is " +
                             std::to_string(most) + ".",
                         "provenance.reviewed");
@@ -514,13 +515,13 @@ private:
             const std::string path = index_path("provenance.reviewed", i);
             const bool program_target = r.target.rfind("program:", 0) == 0 && valid_id(r.target.substr(8));
             if (!program_target)
-                sink_.error("blueprint.bad_value",
+                sink_.error(caliper_codes::kBlueprintBadValue,
                             quote(r.target) + " is not a reviewed target; a target is program:<id>.",
                             path + ".target");
             bool hex = r.sha256.size() == 64;
             for (char c : r.sha256) hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
             if (!hex)
-                sink_.error("blueprint.bad_value", path + ".sha256 must be 64 lower-case hexadecimal digits.",
+                sink_.error(caliper_codes::kBlueprintBadValue, path + ".sha256 must be 64 lower-case hexadecimal digits.",
                             path + ".sha256");
         }
     }
@@ -531,27 +532,27 @@ private:
         for (const auto& [slot, value] : p.bind) {
             const std::string sp = path + ".bind." + slot;
             if (slot != kSceneSlot) {
-                sink_.error("blueprint.unknown_slot", quote(slot) + " is not a slot of a scene; its slots are \"scene\".",
+                sink_.error(caliper_codes::kBlueprintUnknownSlot, quote(slot) + " is not a slot of a scene; its slots are \"scene\".",
                             sp);
                 continue;
             }
             if (value.reference) continue;   // validate_references.cpp
             if (value.bindings.empty()) {
-                sink_.error("blueprint.missing_slot", sp + " holds no binding.", sp);
+                sink_.error(caliper_codes::kBlueprintMissingSlot, sp + " holds no binding.", sp);
                 continue;
             }
             if (value.list || value.bindings.size() > 1) {
-                sink_.error("blueprint.wrong_type", sp + " takes one binding, not a list.", sp);
+                sink_.error(caliper_codes::kBlueprintWrongType, sp + " takes one binding, not a list.", sp);
                 continue;
             }
             const std::string& binding = value.bindings[0];
             if (valid_utf8(binding) && code_points(binding) > 256) {
-                sink_.error("blueprint.string_too_long", sp + " holds a binding longer than 256 characters.", sp);
+                sink_.error(caliper_codes::kBlueprintStringTooLong, sp + " holds a binding longer than 256 characters.", sp);
                 continue;
             }
             const std::optional<std::string> name = live_scene_name(binding);
             if (!name) {
-                sink_.error("blueprint.bad_binding",
+                sink_.error(caliper_codes::kBlueprintBadBinding,
                             quote(binding) + " is not a live scene; the slot scene holds live:<scene name>, as "
                             "catalog.list names the scene.",
                             sp);
@@ -562,11 +563,11 @@ private:
             try {
                 r = resolver_(binding);
             } catch (...) {
-                sink_.error("blueprint.internal", "The source resolver failed for " + quote(binding) + ".", sp);
+                sink_.error(caliper_codes::kBlueprintInternal, "The source resolver failed for " + quote(binding) + ".", sp);
                 continue;
             }
             if (!r)
-                sink_.warning("blueprint.unresolved_source",
+                sink_.warning(caliper_codes::kBlueprintUnresolvedSource,
                               "The attached script does not send the scene " + quote(*name) +
                                   " now, so the panel shows that its source is offline until it does.",
                               sp);
@@ -577,7 +578,7 @@ private:
         for (const auto& prog : blueprint_.programs)
             programs = programs || (is_piece_instance(prog) && prog.panel && *prog.panel == p.id);
         if (!p.bind.count(kSceneSlot) && p.entities.empty() && !programs)
-            sink_.error("blueprint.missing_slot", "A scene panel needs the slot \"scene\", entities or a program of a piece.",
+            sink_.error(caliper_codes::kBlueprintMissingSlot, "A scene panel needs the slot \"scene\", entities or a program of a piece.",
                         path + ".bind.scene");
     }
 
@@ -588,11 +589,11 @@ private:
             const std::string cp = op + ".view_camera";
             if (auto d = o.view_camera.find("distance"); d != o.view_camera.end() && d->is_number() &&
                                                          !(d->get<double>() >= 0))
-                sink_.error("blueprint.out_of_range", cp + ".distance must not be below 0.", cp + ".distance");
+                sink_.error(caliper_codes::kBlueprintOutOfRange, cp + ".distance must not be below 0.", cp + ".distance");
             if (auto e = o.view_camera.find("elevation"); e != o.view_camera.end() && e->is_number()) {
                 const double v = e->get<double>();
                 if (!(v >= -89 && v <= 89))
-                    sink_.error("blueprint.out_of_range", cp + ".elevation must be from -89 to 89 degrees.",
+                    sink_.error(caliper_codes::kBlueprintOutOfRange, cp + ".elevation must be from -89 to 89 degrees.",
                                 cp + ".elevation");
             }
         }
@@ -601,7 +602,7 @@ private:
         for (const List& l : lists) {
             const std::string lp = op + "." + l.first;
             if (l.second->size() > limits::kScenePatterns) {
-                sink_.error("blueprint.too_many",
+                sink_.error(caliper_codes::kBlueprintTooMany,
                             lp + " lists " + std::to_string(l.second->size()) + " patterns; the limit is " +
                                 std::to_string(limits::kScenePatterns) + ".",
                             lp);
@@ -619,7 +620,7 @@ private:
         const std::string path = index_path("source", i);
         const int forms = (s.catalog ? 1 : 0) + (s.sql ? 1 : 0) + (s.from ? 1 : 0);
         if (forms != 1) {
-            sink_.error("blueprint.source_form",
+            sink_.error(caliper_codes::kBlueprintSourceForm,
                         "The source " + quote(s.id) +
                             (forms == 0 ? " has none of catalog, sql and from; it needs exactly one."
                                         : " has more than one of catalog, sql and from; it needs exactly one."),
@@ -635,7 +636,7 @@ private:
                 const bool good = colon != std::string::npos && colon + 1 < s.catalog->size() &&
                                   contains(catalog_kinds(), s.catalog->substr(0, colon));
                 if (!good)
-                    sink_.error("blueprint.bad_value",
+                    sink_.error(caliper_codes::kBlueprintBadValue,
                                 quote(*s.catalog) +
                                     " is not a catalog id; a catalog id is <kind>:<name>, with a kind of " +
                                     join(catalog_kinds()) + ".",
@@ -645,14 +646,14 @@ private:
         }
         if (s.sql) text(*s.sql, path + ".sql", limits::kSqlChars, TextKind::long_text, false);
         if (s.from && sources_.find(*s.from) == sources_.end()) {
-            sink_.error("blueprint.unknown_source",
+            sink_.error(caliper_codes::kBlueprintUnknownSource,
                         "The source " + quote(s.id) + " derives from " + quote(*s.from) +
                             ", which is not a source of this blueprint.",
                         path + ".from");
         }
         form_ok_[i] = ok;
         if (s.transforms.size() > limits::kTransforms)
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         "The source " + quote(s.id) + " has " + std::to_string(s.transforms.size()) +
                             " transforms; the limit is " + std::to_string(limits::kTransforms) + ".",
                         path + ".transform");
@@ -667,7 +668,7 @@ private:
         const std::string owner = std::string("a ") + to_string(t.op) + " transform";
         auto field = [&](bool set, const char* key) {
             if (set && !contains(allowed, key))
-                sink_.error("blueprint.unknown_key", quote(key) + " is not a key of " + owner + ".", path + "." + key);
+                sink_.error(caliper_codes::kBlueprintUnknownKey, quote(key) + " is not a key of " + owner + ".", path + "." + key);
         };
         field(!t.axis.empty(), "axis");
         field(t.index.has_value(), "index");
@@ -681,7 +682,7 @@ private:
         const std::string ap = path + ".axis";
         auto axis_range = [&](std::int64_t a, const std::string& p) {
             if (a < -limits::kMaxRank || a >= limits::kMaxRank)
-                sink_.error("blueprint.out_of_range",
+                sink_.error(caliper_codes::kBlueprintOutOfRange,
                             p + " is " + std::to_string(a) + "; an axis is from -8 to 7, since a tensor has at most 8 "
                                 "dimensions.",
                             p);
@@ -692,7 +693,7 @@ private:
             if (place.op != t.op) continue;
             const std::optional<std::int64_t>& v = t.*place.field;
             if (v && (*v < place.min || *v > place.max))
-                sink_.error("blueprint.out_of_range",
+                sink_.error(caliper_codes::kBlueprintOutOfRange,
                             path + "." + place.key + " is " + std::to_string(*v) + "; it is a whole number from " +
                                 std::to_string(place.min) + " to " + std::to_string(place.max) + ".",
                             path + "." + place.key);
@@ -700,54 +701,54 @@ private:
         switch (t.op) {
             case TransformOp::slice:
                 if (t.axis.empty()) {
-                    sink_.error("blueprint.missing_key", "A slice transform needs the key \"axis\".", ap);
+                    sink_.error(caliper_codes::kBlueprintMissingKey, "A slice transform needs the key \"axis\".", ap);
                 } else if (t.axis_list || t.axis.size() > 1) {
-                    sink_.error("blueprint.wrong_type", ap + " must be one integer.", ap);
+                    sink_.error(caliper_codes::kBlueprintWrongType, ap + " must be one integer.", ap);
                 } else {
                     axis_range(t.axis[0], ap);
                 }
                 if (t.index && (t.start || t.stop || t.step))
-                    sink_.error("blueprint.bad_transform",
+                    sink_.error(caliper_codes::kBlueprintBadTransform,
                                 "A slice has either index or a range of start, stop and step, not both.", path);
                 break;
             case TransformOp::reduce: {
                 if (t.axis.empty()) {
-                    sink_.error("blueprint.missing_key", "A reduce transform needs the key \"axis\".", ap);
+                    sink_.error(caliper_codes::kBlueprintMissingKey, "A reduce transform needs the key \"axis\".", ap);
                 } else if (t.axis.size() > limits::kReduceAxes) {
-                    sink_.error("blueprint.too_many", ap + " lists more than 8 axes.", ap);
+                    sink_.error(caliper_codes::kBlueprintTooMany, ap + " lists more than 8 axes.", ap);
                 } else {
                     std::set<std::int64_t> seen;
                     for (std::size_t k = 0; k < t.axis.size(); ++k) {
                         const std::string p = t.axis_list ? index_path(ap, k) : ap;
                         axis_range(t.axis[k], p);
                         if (!seen.insert(t.axis[k]).second)
-                            sink_.error("blueprint.bad_transform", ap + " names the axis " + std::to_string(t.axis[k]) +
+                            sink_.error(caliper_codes::kBlueprintBadTransform, ap + " names the axis " + std::to_string(t.axis[k]) +
                                                                   " twice.",
                                         p);
                     }
                 }
                 if (!t.fn) {
-                    sink_.error("blueprint.missing_key", "A reduce transform needs the key \"fn\".", path + ".fn");
+                    sink_.error(caliper_codes::kBlueprintMissingKey, "A reduce transform needs the key \"fn\".", path + ".fn");
                 } else if (!contains(reduce_fns(), *t.fn)) {
-                    sink_.error("blueprint.bad_value",
+                    sink_.error(caliper_codes::kBlueprintBadValue,
                                 quote(*t.fn) + " is not a reduction; the choices are " + join(reduce_fns()) + ".",
                                 path + ".fn");
                 } else if ((*t.fn == "argmax" || *t.fn == "argmin") && t.axis.size() > 1) {
-                    sink_.error("blueprint.bad_transform", *t.fn + " reduces over one axis only.", ap);
+                    sink_.error(caliper_codes::kBlueprintBadTransform, *t.fn + " reduces over one axis only.", ap);
                 }
                 break;
             }
             case TransformOp::normalise:
                 if (!t.mode) {
-                    sink_.error("blueprint.missing_key", "A normalise transform needs the key \"mode\".", path + ".mode");
+                    sink_.error(caliper_codes::kBlueprintMissingKey, "A normalise transform needs the key \"mode\".", path + ".mode");
                 } else if (!contains(normalise_modes(), *t.mode)) {
-                    sink_.error("blueprint.bad_value",
+                    sink_.error(caliper_codes::kBlueprintBadValue,
                                 quote(*t.mode) + " is not a normalise mode; the choices are " +
                                     join(normalise_modes()) + ".",
                                 path + ".mode");
                 }
                 if (t.axis_list || t.axis.size() > 1) {
-                    sink_.error("blueprint.wrong_type", ap + " must be one integer.", ap);
+                    sink_.error(caliper_codes::kBlueprintWrongType, ap + " must be one integer.", ap);
                 } else if (!t.axis.empty()) {
                     axis_range(t.axis[0], ap);
                 }
@@ -790,7 +791,7 @@ private:
                 if (in_cycle) names += quote(blueprint_.sources[k].id) + " -> ";
             }
             names += quote(blueprint_.sources[cur].id);
-            sink_.error("blueprint.cycle", "The sources derive from each other in a cycle: " + names + ".",
+            sink_.error(caliper_codes::kBlueprintCycle, "The sources derive from each other in a cycle: " + names + ".",
                         index_path("source", static_cast<std::size_t>(cur)) + ".from");
             for (int k : chain) {
                 report_.sources[k] = SourceInfo{};
@@ -836,11 +837,11 @@ private:
         try {
             r = resolver_(cat);
         } catch (...) {
-            sink_.error("blueprint.internal", "The source resolver failed for " + quote(cat) + ".", path);
+            sink_.error(caliper_codes::kBlueprintInternal, "The source resolver failed for " + quote(cat) + ".", path);
             return info;
         }
         if (!r) {
-            sink_.warning("blueprint.unresolved_source",
+            sink_.warning(caliper_codes::kBlueprintUnresolvedSource,
                           "The catalog does not know " + quote(cat) + ", so its shape is not checked.", path);
             return info;
         }
@@ -867,7 +868,7 @@ private:
         for (std::size_t j = 0; j < s.transforms.size(); ++j) {
             const std::string path = index_path(index_path("source", k) + ".transform", j);
             if (info.kind == DataKind::tabular) {
-                sink_.error("blueprint.bad_transform",
+                sink_.error(caliper_codes::kBlueprintBadTransform,
                             "Transforms apply only to tensors, and the source " + quote(s.id) + " is tabular.", path);
                 return;
             }
@@ -893,7 +894,7 @@ private:
         };
         auto norm_axis = [&](std::int64_t a, std::int64_t rank, const std::string& p, std::int64_t& out) {
             if (a < -rank || a >= rank) {
-                sink_.error("blueprint.bad_transform",
+                sink_.error(caliper_codes::kBlueprintBadTransform,
                             "The axis " + std::to_string(a) + " is out of range for a tensor of shape " +
                                 shape_text(*info.shape) + ".",
                             p);
@@ -911,7 +912,7 @@ private:
                 const std::int64_t n = shape[a];
                 if (t.index) {
                     if (n >= 0 && (*t.index < -n || *t.index >= n)) {
-                        sink_.error("blueprint.bad_transform",
+                        sink_.error(caliper_codes::kBlueprintBadTransform,
                                     "The index " + std::to_string(*t.index) + " is out of range for an axis of size " +
                                         std::to_string(n) + ".",
                                     path + ".index");
@@ -934,7 +935,7 @@ private:
                         std::int64_t a = 0;
                         if (!norm_axis(t.axis[k], rank, p, a)) return false;
                         if (reduced[a]) {
-                            sink_.error("blueprint.bad_transform",
+                            sink_.error(caliper_codes::kBlueprintBadTransform,
                                         "The axes of this reduce name the axis " + std::to_string(a) + " twice.", p);
                             return false;
                         }
@@ -980,12 +981,12 @@ private:
         std::string column = dot == std::string::npos ? std::string() : binding.substr(dot + 1);
         if (!valid_utf8(binding) || !valid_id(src) ||
             (dot != std::string::npos && (column.empty() || has_control(column, TextKind::line)))) {
-            sink_.error("blueprint.bad_binding",
+            sink_.error(caliper_codes::kBlueprintBadBinding,
                         quote(binding) + " is not a binding; a binding is <source> or <source>.<column>.", path);
             return b;
         }
         if (dot != std::string::npos && code_points(column) > limits::kColumnChars) {
-            sink_.error("blueprint.string_too_long",
+            sink_.error(caliper_codes::kBlueprintStringTooLong,
                         "The column name in " + path + " is longer than " + std::to_string(limits::kColumnChars) +
                             " characters.",
                         path);
@@ -993,7 +994,7 @@ private:
         }
         auto it = sources_.find(src);
         if (it == sources_.end()) {
-            sink_.error("blueprint.unknown_source",
+            sink_.error(caliper_codes::kBlueprintUnknownSource,
                         "The binding " + quote(binding) + " names " + quote(src) +
                             ", which is not a source of this blueprint.",
                         path);
@@ -1016,7 +1017,7 @@ private:
                 b.what = column == "value" ? Bound::What::tensor : Bound::What::unknown;
                 return b;
             }
-            sink_.error("blueprint.bad_binding",
+            sink_.error(caliper_codes::kBlueprintBadBinding,
                         "The binding " + quote(binding) + " names a column, but the source " + quote(src) +
                             " is a tensor" + (column == "value" || column == "step"
                                                   ? "; only a source whose chain holds a window has the columns step "
@@ -1044,7 +1045,7 @@ private:
                     }
                     names.push_back(quote(c.name));
                 }
-                sink_.error("blueprint.unknown_column",
+                sink_.error(caliper_codes::kBlueprintUnknownColumn,
                             "The source " + quote(src) + " has no column " + quote(column) +
                                 (names.empty() ? std::string(".") : "; its columns are " + join(names) + "."),
                             path);
@@ -1070,7 +1071,7 @@ private:
         return false;
     }
 
-    void mismatch(const Bound& b, const std::string& message) { sink_.error("blueprint.slot_mismatch", message, b.path); }
+    void mismatch(const Bound& b, const std::string& message) { sink_.error(caliper_codes::kBlueprintSlotMismatch, message, b.path); }
 
     // A slot that takes a vector: a column, or a tensor of rank 1 (or up to max_rank).
     void vector_slot(const Bound& b, const char* slot, bool temporal_ok, std::size_t max_rank) {
@@ -1117,7 +1118,7 @@ private:
         for (const auto& [slot, value] : p.bind) {
             const std::string sp = path + ".bind." + slot;
             if (!contains(slots_of(p.primitive), slot)) {
-                sink_.error("blueprint.unknown_slot",
+                sink_.error(caliper_codes::kBlueprintUnknownSlot,
                             quote(slot) + " is not a slot of a " + prim + "; its slots are " +
                                 join(slots_of(p.primitive)) + ".",
                             sp);
@@ -1126,15 +1127,15 @@ private:
             const bool list_ok = p.primitive == Primitive::series && slot == "y";
             if (value.reference) continue;   // validate_references.cpp
             if (value.bindings.empty()) {
-                sink_.error("blueprint.missing_slot", sp + " holds no binding.", sp);
+                sink_.error(caliper_codes::kBlueprintMissingSlot, sp + " holds no binding.", sp);
                 continue;
             }
             if ((value.list || value.bindings.size() > 1) && !list_ok) {
-                sink_.error("blueprint.wrong_type", sp + " takes one binding, not a list.", sp);
+                sink_.error(caliper_codes::kBlueprintWrongType, sp + " takes one binding, not a list.", sp);
                 continue;
             }
             if (value.bindings.size() > limits::kYBindings) {
-                sink_.error("blueprint.too_many",
+                sink_.error(caliper_codes::kBlueprintTooMany,
                             sp + " holds " + std::to_string(value.bindings.size()) + " bindings; the limit is " +
                                 std::to_string(limits::kYBindings) + ".",
                             sp);
@@ -1143,7 +1144,7 @@ private:
             std::vector<Bound>& list = bound[slot];
             for (std::size_t k = 0; k < value.bindings.size(); ++k) {
                 if (code_points(value.bindings[k]) > 320 && valid_utf8(value.bindings[k])) {
-                    sink_.error("blueprint.string_too_long", sp + " holds a binding longer than 320 characters.",
+                    sink_.error(caliper_codes::kBlueprintStringTooLong, sp + " holds a binding longer than 320 characters.",
                                 value.list ? index_path(sp, k) : sp);
                     continue;
                 }
@@ -1159,7 +1160,7 @@ private:
         };
         auto require = [&](const char* slot) {
             if (!has(slot))
-                sink_.error("blueprint.missing_slot", "A " + prim + " panel needs the slot " + quote(slot) + ".",
+                sink_.error(caliper_codes::kBlueprintMissingSlot, "A " + prim + " panel needs the slot " + quote(slot) + ".",
                             path + ".bind." + slot);
         };
 
@@ -1232,7 +1233,7 @@ private:
                         bool found = false;
                         for (const ResolvedColumn& c : *r.info->columns) found = found || c.name == cols[k];
                         if (!found)
-                            sink_.error("blueprint.unknown_column",
+                            sink_.error(caliper_codes::kBlueprintUnknownColumn,
                                         "The source " + quote(blueprint_.sources[r.source].id) + " has no column " +
                                             quote(cols[k]) + ".",
                                         index_path(path + ".options.columns", k));
@@ -1243,7 +1244,7 @@ private:
             case Primitive::scene: break;   // scene_panel() above
             case Primitive::text: {
                 if (!has("value") && !p.options.text)
-                    sink_.error("blueprint.missing_slot", "A text panel needs bind.value, options.text or both.",
+                    sink_.error(caliper_codes::kBlueprintMissingSlot, "A text panel needs bind.value, options.text or both.",
                                 path + ".bind");
                 const Bound v = one("value");
                 if (v.what == Bound::What::table) {
@@ -1270,14 +1271,14 @@ private:
         const bool has_pos = p.bind.count("positions") > 0;
         const bool has_xyz = p.bind.count("x") || p.bind.count("y") || p.bind.count("z");
         if (has_pos && has_xyz) {
-            sink_.error("blueprint.slot_mismatch", "positions excludes x, y and z; bind one or the other.",
+            sink_.error(caliper_codes::kBlueprintSlotMismatch, "positions excludes x, y and z; bind one or the other.",
                         path + ".bind.positions");
             return;
         }
         if (!has_pos) {
             for (const char* s : {"x", "y"})
                 if (!p.bind.count(s))
-                    sink_.error("blueprint.missing_slot",
+                    sink_.error(caliper_codes::kBlueprintMissingSlot,
                                 "A points panel needs the slots \"x\" and \"y\", or the slot \"positions\".",
                                 path + ".bind." + s);
         }
@@ -1326,7 +1327,7 @@ private:
         const auto& allowed = options_of(p.primitive);
         for (const std::string& name : o.set_names())
             if (!contains(allowed, name))
-                sink_.error("blueprint.unknown_option",
+                sink_.error(caliper_codes::kBlueprintUnknownOption,
                             quote(name) + " is not an option of a " + to_string(p.primitive) + "; its options are " +
                                 join(allowed) + ".",
                             op + "." + name);
@@ -1340,16 +1341,16 @@ private:
             if (!*r.second) continue;
             const double lo = (**r.second)[0], hi = (**r.second)[1];
             if (!std::isfinite(lo) || !std::isfinite(hi) || !(lo < hi))
-                sink_.error("blueprint.out_of_range",
+                sink_.error(caliper_codes::kBlueprintOutOfRange,
                             op + "." + r.first + " must be [min, max] with two finite numbers and min below max.",
                             op + "." + r.first);
         }
         if (o.colormap && !contains(colormaps(), *o.colormap))
-            sink_.error("blueprint.bad_value",
+            sink_.error(caliper_codes::kBlueprintBadValue,
                         quote(*o.colormap) + " is not a colormap; the choices are " + join(colormaps()) + ".",
                         op + ".colormap");
         if (o.bins && (*o.bins < 1 || *o.bins > limits::kMaxBins))
-            sink_.error("blueprint.out_of_range",
+            sink_.error(caliper_codes::kBlueprintOutOfRange,
                         op + ".bins is " + std::to_string(*o.bins) + "; it must be from 1 to " +
                             std::to_string(limits::kMaxBins) + ".",
                         op + ".bins");
@@ -1357,9 +1358,9 @@ private:
             const auto& cols = *o.columns;
             const std::string cp = op + ".columns";
             if (cols.empty()) {
-                sink_.error("blueprint.bad_value", cp + " lists no column; leave it out to show every column.", cp);
+                sink_.error(caliper_codes::kBlueprintBadValue, cp + " lists no column; leave it out to show every column.", cp);
             } else if (cols.size() > limits::kColumns) {
-                sink_.error("blueprint.too_many",
+                sink_.error(caliper_codes::kBlueprintTooMany,
                             cp + " lists " + std::to_string(cols.size()) + " columns; the limit is " +
                                 std::to_string(limits::kColumns) + ".",
                             cp);
@@ -1368,7 +1369,7 @@ private:
                 for (std::size_t k = 0; k < cols.size(); ++k) {
                     text(cols[k], index_path(cp, k), limits::kColumnChars, TextKind::line, false);
                     if (!seen.insert(cols[k]).second)
-                        sink_.error("blueprint.bad_value", cp + " lists " + quote(cols[k]) + " twice.", index_path(cp, k));
+                        sink_.error(caliper_codes::kBlueprintBadValue, cp + " lists " + quote(cols[k]) + " twice.", index_path(cp, k));
                 }
             }
         }
@@ -1388,7 +1389,7 @@ private:
             auto it = controls_.find(blueprint_.controls[i].id);
             if (it == controls_.end() || it->second != static_cast<int>(i)) continue;
             if (placed_controls_[i] == 0)
-                sink_.warning("blueprint.unplaced_panel",
+                sink_.warning(caliper_codes::kBlueprintUnplacedPanel,
                               "The layout does not place the control " + quote(blueprint_.controls[i].id) +
                                   ", so it is not drawn.",
                               index_path("control", i));
@@ -1397,7 +1398,7 @@ private:
             auto it = panels_.find(blueprint_.panels[i].id);
             if (it == panels_.end() || it->second != static_cast<int>(i)) continue;
             if (placed_[i] == 0)
-                sink_.warning("blueprint.unplaced_panel",
+                sink_.warning(caliper_codes::kBlueprintUnplacedPanel,
                               "The layout does not place the panel " + quote(blueprint_.panels[i].id) +
                                   ", so it is not drawn.",
                               index_path("panel", i));
@@ -1407,12 +1408,12 @@ private:
     void walk(const LayoutNode& n, const std::string& path, int depth) {
         if (++layout_nodes_ > limits::kLayoutNodes) {
             if (layout_nodes_ == limits::kLayoutNodes + 1)
-                sink_.error("blueprint.too_many",
+                sink_.error(caliper_codes::kBlueprintTooMany,
                             "The layout has more than " + std::to_string(limits::kLayoutNodes) + " nodes.", "layout");
             return;
         }
         if (depth > limits::kLayoutDepth) {
-            sink_.error("blueprint.too_deep",
+            sink_.error(caliper_codes::kBlueprintTooDeep,
                         "The layout nests more than " + std::to_string(limits::kLayoutDepth) + " nodes deep here.",
                         path);
             return;
@@ -1421,22 +1422,22 @@ private:
         extension(n.x, path + ".x");
         if (n.kind == LayoutNode::Kind::panel) {
             if (!n.children.empty() || n.ratio || n.title || !n.x.is_null())
-                sink_.error("blueprint.bad_layout", path + " places a panel, so it has no children, ratio, title or x.",
+                sink_.error(caliper_codes::kBlueprintBadLayout, path + " places a panel, so it has no children, ratio, title or x.",
                             path);
             auto it = panels_.find(n.panel);
             if (it == panels_.end()) {
                 auto c = controls_.find(n.panel);
                 if (c == controls_.end()) {
-                    sink_.error("blueprint.unknown_panel",
+                    sink_.error(caliper_codes::kBlueprintUnknownPanel,
                                 "The layout places " + quote(n.panel) +
                                     ", which is neither a panel nor a control of this blueprint.",
                                 path);
                 } else if (++placed_controls_[c->second] == 2) {
-                    sink_.error("blueprint.duplicate_placement",
+                    sink_.error(caliper_codes::kBlueprintDuplicatePlacement,
                                 "The layout places the control " + quote(n.panel) + " more than once.", path);
                 }
             } else if (++placed_[it->second] == 2) {
-                sink_.error("blueprint.duplicate_placement",
+                sink_.error(caliper_codes::kBlueprintDuplicatePlacement,
                             "The layout places the panel " + quote(n.panel) + " more than once.", path);
             }
             return;
@@ -1445,25 +1446,25 @@ private:
         const bool split = n.kind == LayoutNode::Kind::split;
         const std::string list = path + (split ? ".children" : ".tabs");
         if (split && count < 2) {
-            sink_.error("blueprint.bad_layout",
+            sink_.error(caliper_codes::kBlueprintBadLayout,
                         "A split needs at least two children, and " + path + " has " + std::to_string(count) + ".",
                         list);
         } else if (!split && count == 0) {
-            sink_.error("blueprint.bad_layout", "Tabs need at least one child, and " + path + " has none.", list);
+            sink_.error(caliper_codes::kBlueprintBadLayout, "Tabs need at least one child, and " + path + " has none.", list);
         } else if (count > limits::kLayoutChildren) {
-            sink_.error("blueprint.too_many",
+            sink_.error(caliper_codes::kBlueprintTooMany,
                         path + " has " + std::to_string(count) + " children; the limit is " +
                             std::to_string(limits::kLayoutChildren) + ".",
                         list);
         }
         if (n.ratio) {
             if (!split || count != 2) {
-                sink_.error("blueprint.bad_layout",
+                sink_.error(caliper_codes::kBlueprintBadLayout,
                             "ratio applies only to a split of exactly two children; a split of more shares its space "
                             "equally.",
                             path + ".ratio");
             } else if (!std::isfinite(*n.ratio) || *n.ratio < 0.05 || *n.ratio > 0.95) {
-                sink_.error("blueprint.out_of_range", path + ".ratio must be from 0.05 to 0.95.", path + ".ratio");
+                sink_.error(caliper_codes::kBlueprintOutOfRange, path + ".ratio must be from 0.05 to 0.95.", path + ".ratio");
             }
         }
         for (std::size_t k = 0; k < count && k < limits::kLayoutChildren; ++k)
@@ -1530,14 +1531,14 @@ private:
             auto it = sources_.find(s.id);
             if (it == sources_.end() || it->second != static_cast<int>(i)) continue;  // a duplicate id
             if (!used[i]) {
-                sink_.warning("blueprint.unused_source",
+                sink_.warning(caliper_codes::kBlueprintUnusedSource,
                               "No panel binds the source " + quote(s.id) + ", directly or through from.",
                               index_path("source", i));
                 continue;
             }
             const SourceInfo& info = report_.sources[i];
             if (root_[i] == static_cast<int>(i) && info.wire.has_value() && !*info.wire)
-                sink_.warning("blueprint.not_portable",
+                sink_.warning(caliper_codes::kBlueprintNotPortable,
                               "The catalog source " + quote(*s.catalog) +
                                   " has no wire form, so this blueprint runs in the app but not in the browser.",
                               index_path("source", i) + ".catalog");
@@ -1569,7 +1570,7 @@ ValidationReport validate(const Blueprint& blueprint, const SourceResolver& reso
     try {
         Validator(blueprint, resolver, report).run();
     } catch (...) {
-        report.diagnostics.push_back({Severity::error, "blueprint.internal", "The blueprint library failed unexpectedly.", ""});
+        report.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintInternal, "The blueprint library failed unexpectedly.", ""});
     }
     return report;
 }

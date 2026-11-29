@@ -1,6 +1,7 @@
 // agent_settings.cpp: the widget agent's settings in the app (agent_settings.h).
 #include "builder/agent_settings.h"
 
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "env_gen.h"
 #include "names_gen.h"
@@ -155,8 +156,8 @@ std::string list_key(const AgentChoice& c) { return c.preset ? c.preset->id + " 
 
 // Why the key store could not place a key, as the probe's tag.
 std::string key_failure(const caliper_builder::Error& e) {
-    if (e.code == "keystore.not_found") return "No key";
-    if (e.code == "keystore.bad_key") return "Malformed key";
+    if (e.code == caliper_codes::kKeystoreNotFound) return "No key";
+    if (e.code == caliper_codes::kKeystoreBadKey) return "Malformed key";
     return "Unreadable key";
 }
 
@@ -428,7 +429,7 @@ LocalOllamaOffer probe_local_ollama(const std::string& address, int timeout_ms, 
     }
     // Fallback when a very large /api/tags reply uses chunked transfer encoding:
     // GET /api/version is ~20 bytes with Content-Length and confirms Ollama.
-    if (resp.error.code == "http.bad_response" && resp.error.message.find("transfer coding") != std::string::npos) {
+    if (resp.error.code == caliper_codes::kHttpBadResponse && resp.error.message.find("transfer coding") != std::string::npos) {
         req.target = "/api/version";
         const caliper_builder::mcp::HttpResponse ver =
             caliper_builder::mcp::loopback_http_request("127.0.0.1", port, req, lim, cancel);
@@ -446,15 +447,15 @@ LocalOllamaOffer probe_local_ollama(const std::string& address, int timeout_ms, 
 // ---- the probe's answer -------------------------------------------------------------------
 
 std::string probe_problem_name(const std::string& code) {
-    if (code == "probe.unreachable") return "Server unreachable";
-    if (code == "probe.timeout") return "Timeout";
-    if (code == "probe.key_rejected") return "Key rejected";
-    if (code == "probe.forbidden") return "Access refused";
-    if (code == "probe.model_unavailable") return "Model unavailable";
-    if (code == "probe.server_error") return "Server error";
-    if (code == "probe.cut_off") return "Reply cut off";
-    if (code == "probe.no_key") return "No key";
-    if (code == "agent.offline") return "Offline";
+    if (code == caliper_codes::kProbeUnreachable) return "Server unreachable";
+    if (code == caliper_codes::kProbeTimeout) return "Timeout";
+    if (code == caliper_codes::kProbeKeyRejected) return "Key rejected";
+    if (code == caliper_codes::kProbeForbidden) return "Access refused";
+    if (code == caliper_codes::kProbeModelUnavailable) return "Model unavailable";
+    if (code == caliper_codes::kProbeServerError) return "Server error";
+    if (code == caliper_codes::kProbeCutOff) return "Reply cut off";
+    if (code == caliper_codes::kProbeNoKey) return "No key";
+    if (code == caliper_codes::kAgentOffline) return "Offline";
     return "Probe failed";
 }
 
@@ -1015,7 +1016,7 @@ bool AgentSettings::save_key() {
     const caliper_builder::Error e = options_.keys->set(c.account, key_text_);
     agent::wipe(&key_text_);
     if (e) {
-        key_problem_ = e.code == "keystore.bad_key" ? "Malformed key" : "Not saved";
+        key_problem_ = e.code == caliper_codes::kKeystoreBadKey ? "Malformed key" : "Not saved";
         return false;
     }
     key_problem_.clear();

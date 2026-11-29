@@ -2,6 +2,7 @@
 // bit, and WAVE_FORMAT_EXTENSIBLE, into [frames, channels] with rate_hz.
 #include <caliper_builder/loaders/tensor_readers.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 
 #include <cstring>
@@ -27,15 +28,15 @@ TensorReadResult read_wav(const std::string& path, const ReaderLimits& limits) {
     if ((result.error = f.open(path))) return result;
     uint8_t riff[12];
     if (f.size() < 12) {
-        result.error = Error("loader.truncated", "The file is too short to be a WAV file.", path);
+        result.error = Error(caliper_codes::kLoaderTruncated, "The file is too short to be a WAV file.", path);
         return result;
     }
     if ((result.error = f.read(0, 12, riff))) return result;
     if (std::memcmp(riff + 8, "WAVE", 4) != 0 || std::memcmp(riff, "RIFF", 4) != 0) {
         if (std::memcmp(riff, "RIFX", 4) == 0 || std::memcmp(riff, "RF64", 4) == 0) {
-            result.error = Error("loader.unsupported", "Big-endian (RIFX) and RF64 WAV files are not supported.", path);
+            result.error = Error(caliper_codes::kLoaderUnsupported, "Big-endian (RIFX) and RF64 WAV files are not supported.", path);
         } else {
-            result.error = Error("loader.malformed", "The file is not a RIFF WAVE file.", path);
+            result.error = Error(caliper_codes::kLoaderMalformed, "The file is not a RIFF WAVE file.", path);
         }
         return result;
     }
@@ -51,7 +52,7 @@ TensorReadResult read_wav(const std::string& path, const ReaderLimits& limits) {
         const uint64_t body = pos + 8;
         if (std::memcmp(head, "fmt ", 4) == 0 && !have_fmt) {
             if (size < 16) {
-                result.error = Error("loader.malformed", "The WAV format chunk is too short.", path);
+                result.error = Error(caliper_codes::kLoaderMalformed, "The WAV format chunk is too short.", path);
                 return result;
             }
             uint8_t fmt[40] = {};
@@ -65,12 +66,12 @@ TensorReadResult read_wav(const std::string& path, const ReaderLimits& limits) {
             valid_bits = bits;
             if (format == kExtensible) {
                 if (n < 40 || le16(fmt + 16) < 22) {
-                    result.error = Error("loader.malformed", "The WAV extensible format chunk is too short.", path);
+                    result.error = Error(caliper_codes::kLoaderMalformed, "The WAV extensible format chunk is too short.", path);
                     return result;
                 }
                 valid_bits = le16(fmt + 18);
                 if (std::memcmp(fmt + 26, kGuidTail, sizeof kGuidTail) != 0) {
-                    result.error = Error("loader.unsupported", "The WAV sub-format is not PCM or IEEE float.", path);
+                    result.error = Error(caliper_codes::kLoaderUnsupported, "The WAV sub-format is not PCM or IEEE float.", path);
                     return result;
                 }
                 format = le16(fmt + 24);
@@ -91,7 +92,7 @@ TensorReadResult read_wav(const std::string& path, const ReaderLimits& limits) {
         pos = body + size + (size & 1);
     }
     if (!have_fmt || !have_data) {
-        result.error = Error("loader.malformed", "The WAV file lacks a format chunk or a data chunk.", path);
+        result.error = Error(caliper_codes::kLoaderMalformed, "The WAV file lacks a format chunk or a data chunk.", path);
         return result;
     }
     DType dtype;
@@ -101,19 +102,19 @@ TensorReadResult read_wav(const std::string& path, const ReaderLimits& limits) {
     else if (format == kFloat && bits == 32) dtype = DType::f32;
     else if (format == kFloat && bits == 64) dtype = DType::f64;
     else {
-        result.error = Error("loader.unsupported",
+        result.error = Error(caliper_codes::kLoaderUnsupported,
                              "The WAV encoding (format " + std::to_string(format) + ", " + std::to_string(bits) +
                                  " bits) is not supported; PCM 8, 16, 24 and 32 bit and float 32 and 64 bit are.",
                              path);
         return result;
     }
     if (channels < 1 || channels > limits.max_wav_channels || rate == 0) {
-        result.error = Error("loader.malformed", "The WAV file has an invalid channel count or sample rate.", path);
+        result.error = Error(caliper_codes::kLoaderMalformed, "The WAV file has an invalid channel count or sample rate.", path);
         return result;
     }
     const uint64_t sample_bytes = bits / 8;
     if (block_align != channels * sample_bytes) {
-        result.error = Error("loader.malformed", "The WAV block size does not match its channels and sample size.", path);
+        result.error = Error(caliper_codes::kLoaderMalformed, "The WAV block size does not match its channels and sample size.", path);
         return result;
     }
     const uint64_t frames = data_size / block_align;
@@ -135,7 +136,7 @@ TensorReadResult read_wav(const std::string& path, const ReaderLimits& limits) {
     } else {
         const uint64_t samples = frames * channels;
         if (samples > limits.max_derived_bytes / 4) {
-            result.error = Error("loader.too_large", "The converted audio exceeds the reader's limit.", path);
+            result.error = Error(caliper_codes::kLoaderTooLarge, "The converted audio exceeds the reader's limit.", path);
             return result;
         }
         std::vector<uint8_t> raw;

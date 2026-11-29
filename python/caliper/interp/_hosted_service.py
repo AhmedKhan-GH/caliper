@@ -5,6 +5,7 @@ from copy import deepcopy
 import threading
 from typing import TYPE_CHECKING
 
+from .._codes_gen import INTERPRET_BUSY
 from .._intervention_protocol import internal_forward
 from ._graph import Tracer
 from ._hosted_resources import checkpoint_metadata
@@ -84,7 +85,7 @@ class HostedService(InterpretationService):
             with self.owner._inference_lock:
                 ready = self.owner._inference_ready
             if not ready:
-                raise Refused("interpret.busy", "Model resources are still loading.")
+                raise Refused(INTERPRET_BUSY, "Model resources are still loading.")
         status, result = super().submit(metadata, reply, acknowledge=acknowledge)
         if metadata["method"] == "trace.status":
             inference = self.owner.inference_status()
@@ -212,7 +213,7 @@ class HostedService(InterpretationService):
         super()._check_close_thread()
         with self.lock:
             if self.boundary_thread == threading.get_ident():
-                raise Refused("interpret.busy", "An active hosted boundary cannot close its own service.")
+                raise Refused(INTERPRET_BUSY, "An active hosted boundary cannot close its own service.")
 
     def close(self):
         with self.idle:

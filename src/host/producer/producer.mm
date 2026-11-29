@@ -16,6 +16,7 @@
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
 
+#include "../../caliper_codes.gen.h"
 #include "gfx/gfx.h"
 #include "gfx/metal_backend.h"
 
@@ -46,35 +47,35 @@ namespace {
 // ---- codes and limits (design/gpu-programs.md; the same strings and numbers as
 // caliper_builder/programs/sandbox.h and blueprint/program.h, which a build without the
 // builder lacks)
-constexpr const char* kTooLarge = "program.too_large";
-constexpr const char* kCompileFailed = "program.compile_failed";
-constexpr const char* kNoEntry = "program.no_entry";
-constexpr const char* kBindingUndeclared = "program.binding_undeclared";
-constexpr const char* kWritesInput = "program.writes_input";
-constexpr const char* kOutputMismatch = "program.output_mismatch";
-constexpr const char* kOverLimits = "program.over_limits";
-constexpr const char* kCompilerUnavailable = "program.compiler_unavailable";
-constexpr const char* kUnknownInput = "program.unknown_input";
-constexpr const char* kImportRefused = "program.import_refused";
-constexpr const char* kOverMemory = "program.over_memory";
-constexpr const char* kLayerRefused = "program.layer_refused";
-constexpr const char* kOverTime = "program.over_time";
-constexpr const char* kTimeout = "program.timeout";
-constexpr const char* kDeviceLost = "program.device_lost";
-constexpr const char* kUnavailable = "program.unavailable";
-constexpr const char* kParamsMismatch = "program.params_mismatch";
+constexpr const char* kTooLarge = caliper_codes::kProgramTooLarge;
+constexpr const char* kCompileFailed = caliper_codes::kProgramCompileFailed;
+constexpr const char* kNoEntry = caliper_codes::kProgramNoEntry;
+constexpr const char* kBindingUndeclared = caliper_codes::kProgramBindingUndeclared;
+constexpr const char* kWritesInput = caliper_codes::kProgramWritesInput;
+constexpr const char* kOutputMismatch = caliper_codes::kProgramOutputMismatch;
+constexpr const char* kOverLimits = caliper_codes::kProgramOverLimits;
+constexpr const char* kCompilerUnavailable = caliper_codes::kProgramCompilerUnavailable;
+constexpr const char* kUnknownInput = caliper_codes::kProgramUnknownInput;
+constexpr const char* kImportRefused = caliper_codes::kProgramImportRefused;
+constexpr const char* kOverMemory = caliper_codes::kProgramOverMemory;
+constexpr const char* kLayerRefused = caliper_codes::kProgramLayerRefused;
+constexpr const char* kOverTime = caliper_codes::kProgramOverTime;
+constexpr const char* kTimeout = caliper_codes::kProgramTimeout;
+constexpr const char* kDeviceLost = caliper_codes::kProgramDeviceLost;
+constexpr const char* kUnavailable = caliper_codes::kProgramUnavailable;
+constexpr const char* kParamsMismatch = caliper_codes::kProgramParamsMismatch;
 // The derive half of a piece (design/programmable-graphics.md, Check Codes); the same strings
 // as caliper_builder/programs/pieces.h.
-constexpr const char* kBadManifest = "piece.bad_manifest";
-constexpr const char* kBadBinding = "piece.bad_binding";
-constexpr const char* kBadResource = "program.bad_resource";
-constexpr const char* kBadLayout = "program.bad_layout";
-constexpr const char* kBadPass = "program.bad_pass";
-constexpr const char* kUnknownResource = "program.unknown_resource";
-constexpr const char* kEntryStage = "program.entry_stage";
-constexpr const char* kBindingNotAllowed = "program.binding_not_allowed";
-constexpr const char* kOverWebLimits = "program.over_web_limits";
-constexpr const char* kWorkgroupMemory = "program.workgroup_memory";
+constexpr const char* kBadManifest = caliper_codes::kPieceBadManifest;
+constexpr const char* kBadBinding = caliper_codes::kPieceBadBinding;
+constexpr const char* kBadResource = caliper_codes::kProgramBadResource;
+constexpr const char* kBadLayout = caliper_codes::kProgramBadLayout;
+constexpr const char* kBadPass = caliper_codes::kProgramBadPass;
+constexpr const char* kUnknownResource = caliper_codes::kProgramUnknownResource;
+constexpr const char* kEntryStage = caliper_codes::kProgramEntryStage;
+constexpr const char* kBindingNotAllowed = caliper_codes::kProgramBindingNotAllowed;
+constexpr const char* kOverWebLimits = caliper_codes::kProgramOverWebLimits;
+constexpr const char* kWorkgroupMemory = caliper_codes::kProgramWorkgroupMemory;
 // The storage buffers that one derive pass binds, WebGPU's maxStorageBuffersPerShaderStage.
 constexpr uint32_t kPassStorageMax = 8;
 constexpr size_t kParamsMax = 16;
@@ -149,12 +150,13 @@ caliper_producer_status fail(caliper_producer_error* e, caliper_producer_status 
     static const char* const kKnown[] = {
         kTooLarge, kCompileFailed, kNoEntry, kBindingUndeclared, kWritesInput, kOutputMismatch, kOverLimits,
         kCompilerUnavailable, kUnknownInput, kImportRefused, kOverMemory, kLayerRefused, kOverTime, kTimeout,
-        kDeviceLost, kUnavailable, kParamsMismatch, "program.directive_not_allowed", "program.needs_review",
-        kBadManifest, kBadBinding, kBadResource, kBadLayout, kBadPass, kUnknownResource, kEntryStage,
-        kBindingNotAllowed, "program.reserved_name", "piece.unknown_import", kOverWebLimits, kWorkgroupMemory};
+        kDeviceLost, kUnavailable, kParamsMismatch, caliper_codes::kProgramDirectiveNotAllowed,
+        caliper_codes::kProgramNeedsReview, kBadManifest, kBadBinding, kBadResource, kBadLayout, kBadPass,
+        kUnknownResource, kEntryStage, kBindingNotAllowed, caliper_codes::kProgramReservedName,
+        caliper_codes::kPieceUnknownImport, kOverWebLimits, kWorkgroupMemory};
     for (const char* k : kKnown)
         if (code == k) return k;
-    return "program.compile_failed";
+    return caliper_codes::kProgramCompileFailed;
 }
 
 uint64_t align4(uint64_t n) { return (n + 3) & ~uint64_t(3); }
@@ -609,7 +611,7 @@ sp::Program to_blueprint(const caliper_producer_program_desc* d, const std::vect
 // command.not_implemented; the runtime's own binder and the layer's read_only flag then
 // hold the rule, thus that answer passes here.
 bool sandbox_refused(const sb::Verdict& v, caliper_producer_error* error, caliper_producer_status* out) {
-    if (v.ok() || v.code == "command.not_implemented") return false;
+    if (v.ok() || v.code == caliper_codes::kCommandNotImplemented) return false;
     *out = fail(error, CALIPER_PRODUCER_REFUSED, static_code(v.code), v.message, v.line, v.column);
     return true;
 }
@@ -875,7 +877,7 @@ caliper_producer_status check_derive_desc(const caliper_producer_derive_desc* d,
         const std::string h = d->piece_hash;
         const bool hex = h.size() == 71 && h.rfind("sha256:", 0) == 0 &&
                          h.find_first_not_of("0123456789abcdef", 7) == std::string::npos;
-        if (!hex) return refuse("piece.hash_mismatch", "The piece hash is not sha256: and 64 lowercase hex digits.");
+        if (!hex) return refuse(caliper_codes::kPieceHashMismatch, "The piece hash is not sha256: and 64 lowercase hex digits.");
     }
     return CALIPER_PRODUCER_OK;
 }

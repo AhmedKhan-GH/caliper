@@ -1,5 +1,6 @@
 #include "catalog_providers/feed_catalog.h"
 
+#include "../../caliper_codes.gen.h"
 #include "catalog_providers/catalog_util.h"
 #include "feed_store.h"
 
@@ -125,7 +126,7 @@ CatalogSampleResult FeedCatalog::sample(const std::string& id, const CatalogSamp
     std::uint32_t capacity = 0;
     std::uint64_t newest = 0;
     if (!channel_of(id, &channel, &index) || !store_.ring_state(channel, &capacity, &newest)) {
-        out.error = Error("catalog.not_found", "No feed channel has the id " + id + ".", "id");
+        out.error = Error(caliper_codes::kCatalogNotFound, "No feed channel has the id " + id + ".", "id");
         return out;
     }
     const std::uint32_t limit = static_cast<std::uint32_t>(std::clamp<std::size_t>(request.limit, 1, 1000));
@@ -160,11 +161,11 @@ ServedData FeedCatalog::read(const std::string& id, const ServedRequest& request
     std::uint32_t capacity = 0;
     std::uint64_t newest = 0;
     if (parsed.error || parsed.kind != CatalogKind::feed || !store_.ring_state(parsed.name, &capacity, &newest)) {
-        out.error = Error("resolve.unavailable", "No feed channel has the id " + id + ".");
+        out.error = Error(caliper_codes::kResolveUnavailable, "No feed channel has the id " + id + ".");
         return out;
     }
     if (newest == 0) {
-        out.error = Error("resolve.unavailable", "The feed channel " + id + " has no samples yet.");
+        out.error = Error(caliper_codes::kResolveUnavailable, "The feed channel " + id + " has no samples yet.");
         return out;
     }
     const std::uint64_t held = buffered(capacity, newest);

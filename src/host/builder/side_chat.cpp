@@ -2,6 +2,7 @@
 // machine over AcpClient, worker-thread lifecycle, event handling, approvals,
 // permissions, stalls, and conversation row grouping.
 #include "builder/side_chat.h"
+#include "../../caliper_codes.gen.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
 #include "names_gen.h"
@@ -406,7 +407,7 @@ Error SideChat::set_custom_agent(const std::string& name, const std::string& lin
     agents_.push_back(probe);
     if (!probe.found) {
         if (hooks_.settings_changed) hooks_.settings_changed(options_.settings);
-        return {"chat.no_agent", "The command " + probe.needs.front() + " is not on PATH."};
+        return {caliper_codes::kChatNoAgent, "The command " + probe.needs.front() + " is not on PATH."};
     }
     // The custom agent replaces the chosen one even when its id stays "custom".
     options_.settings.agent.clear();
@@ -634,7 +635,7 @@ void SideChat::finish_start() {
         client_.reset();
         if (hooks_.agent_ended) hooks_.agent_ended();
         error_ = job->error;
-        if (error_.code == "acp.auth_required") {
+        if (error_.code == caliper_codes::kAcpAuthRequired) {
             state_ = ChatState::needs_login;
             // The agent's own login methods, and the commands of the preset's hint.
             std::vector<std::string> lines;
@@ -838,11 +839,11 @@ void SideChat::end_turn(const acp::AcpEvent& e) {
             it.tool.status = "cancelled";
     }
     stalled_ = false;
-    if (e.error.code == "acp.agent_exited") return;   // the agent_exited event follows and says it
+    if (e.error.code == caliper_codes::kAcpAgentExited) return;   // the agent_exited event follows and says it
     ChatItem& s = add(ChatItem::Kind::stop);
     s.text = chat_stop_word(e.stop_reason, e.error);
     s.detail = e.error.code;
-    if (e.error.code == "acp.cancel_unanswered") offer_restart_ = true;
+    if (e.error.code == caliper_codes::kAcpCancelUnanswered) offer_restart_ = true;
     state_ = ChatState::ready;
 }
 

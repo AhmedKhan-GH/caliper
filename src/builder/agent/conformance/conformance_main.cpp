@@ -47,6 +47,7 @@
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
+#include "caliper_codes.gen.h"
 #include "env_gen.h"
 #include "names_gen.h"
 
@@ -501,10 +502,10 @@ bool sidecar_env(const Provider& p, acp::SpawnOptions* spawn, std::string* secre
 class RenderHost final : public SessionHost {
 public:
     std::atomic<int> colour{0};
-    CommandOutput app_info() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
-    CommandOutput app_instruments() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
-    CommandOutput app_launch(const std::string&) override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
-    CommandOutput capture_frame() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
+    CommandOutput app_info() override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
+    CommandOutput app_instruments() override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
+    CommandOutput app_launch(const std::string&) override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
+    CommandOutput capture_frame() override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
     // The suite's stand-in for drawing a panel: a small picture of one colour,
     // which the vision task asks the model to name.
     CommandOutput render_panel(const blueprint::Blueprint&, const PanelData&, int, int) override {
@@ -912,7 +913,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
             if (!client.wait(&ev, 500)) {
                 if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(o.timeout_s)) {
                     client.cancel();
-                    failure = {"conformance.timeout", "no answer within the time limit"};
+                    failure = {caliper_codes::kConformanceTimeout, "no answer within the time limit"};
                     done = true;
                 }
                 continue;
@@ -935,7 +936,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
                     break;
                 case acp::AcpEventKind::agent_exited:
                 case acp::AcpEventKind::stalled:
-                    failure = ev.error.ok() ? Error{"conformance.agent_ended", "the agent ended or stalled"} : ev.error;
+                    failure = ev.error.ok() ? Error{caliper_codes::kConformanceAgentEnded, "the agent ended or stalled"} : ev.error;
                     done = true;
                     break;
                 default: break;

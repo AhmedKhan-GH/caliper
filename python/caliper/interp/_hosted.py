@@ -11,6 +11,7 @@ from pathlib import Path
 import threading
 import time
 
+from .._codes_gen import INTERPRET_MISSING_TRACE
 from .._controls_spec import RUN_PAUSING, RUN_STEPPING, intervention_key
 from .._env_gen import CALIPER_FIXTURE_DISPLAY_MPS
 from .._intervention_protocol import internal_forward, specification
@@ -580,7 +581,7 @@ class HostedInference(_HostedProgressMixin, _HostedControlsMixin, _HostedPresets
     def validate(self) -> dict:
         from ._validate import validate_trace
         if self.service.graph is None:
-            raise Refused("interpret.missing_trace", "No completed trace is available.")
+            raise Refused(INTERPRET_MISSING_TRACE, "No completed trace is available.")
         with internal_forward(), self.interventions.temporary_state(self.traced_state or []) as replay:
             return validate_trace(
                 self.backend, replay, self.service.graph,

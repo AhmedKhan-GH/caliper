@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from collections import deque
 
+from ._codes_gen import PROGRAM_IMPORT_REFUSED, PROGRAM_LAYER_REFUSED, PROGRAM_OVER_TIME
+
 _ARRAYS = ("positions", "colors", "values", "radii")
 _STOP_TEXT = {
-    "program.over_time": "The program went over limits.time_ms on 3 passes in a row.",
-    "program.import_refused": "An input of the program was released.",
-    "program.layer_refused": "The graphics layer refused the pass.",
+    PROGRAM_OVER_TIME: "The program went over limits.time_ms on 3 passes in a row.",
+    PROGRAM_IMPORT_REFUSED: "An input of the program was released.",
+    PROGRAM_LAYER_REFUSED: "The graphics layer refused the pass.",
 }
 
 RESOURCE_TYPE = 0x0082  # RESOURCE (include/caliper/live_net.h), one published resource

@@ -1,6 +1,7 @@
 // blueprint_prepare.cpp: the data of one blueprint panel made ready to draw
 // (blueprint_prepare.h).
 #include "blueprint_runtime/blueprint_prepare.h"
+#include "../../caliper_codes.gen.h"
 #include "gfx/colormap_tables.h"
 #include <caliper_builder/blueprint/colormaps.h>
 #include <optional>
@@ -773,17 +774,19 @@ std::string blueprint_source_origin(const blueprint::Blueprint& s, const std::st
 
 PanelState panel_state_for_error(const std::string& code, const std::string& detail) {
     const std::string d = detail.empty() ? code : detail;
-    if (code == "resolve.unavailable") return {PanelStateKind::offline, "Source offline", d};
-    if (code == "resolve.too_large") return {PanelStateKind::too_large, "Data too large", d};
-    if (code == "resolve.query_failed" || code == "resolve.timeout") return {PanelStateKind::query_error, "Query error", d};
-    if (code == "resolve.unknown_column") return {PanelStateKind::missing, "Missing column", d};
-    if (code == "resolve.unknown_source" || code == "resolve.cycle") return {PanelStateKind::missing, "Missing source", d};
-    if (code == "resolve.out_of_range") return {PanelStateKind::error, "Value out of range", d};
-    if (code == "panel.not_found") return {PanelStateKind::no_blueprint, "Missing panel", d};
-    if (code == "blueprint.no_open_blueprint") return {PanelStateKind::no_blueprint, "No blueprint", d};
-    if (code == "resolve.not_tabular" || code == "resolve.not_a_tensor") return mismatch(d);
-    if (code.rfind("transform.", 0) == 0) return {PanelStateKind::mismatch, "Transform error", d};
-    if (code.rfind("loader.", 0) == 0) return {PanelStateKind::missing, "Missing data", d};
+    if (code == caliper_codes::kResolveUnavailable) return {PanelStateKind::offline, "Source offline", d};
+    if (code == caliper_codes::kResolveTooLarge) return {PanelStateKind::too_large, "Data too large", d};
+    if (code == caliper_codes::kResolveQueryFailed || code == caliper_codes::kResolveTimeout)
+        return {PanelStateKind::query_error, "Query error", d};
+    if (code == caliper_codes::kResolveUnknownColumn) return {PanelStateKind::missing, "Missing column", d};
+    if (code == caliper_codes::kResolveUnknownSource || code == caliper_codes::kResolveCycle)
+        return {PanelStateKind::missing, "Missing source", d};
+    if (code == caliper_codes::kResolveOutOfRange) return {PanelStateKind::error, "Value out of range", d};
+    if (code == caliper_codes::kPanelNotFound) return {PanelStateKind::no_blueprint, "Missing panel", d};
+    if (code == caliper_codes::kBlueprintNoOpenBlueprint) return {PanelStateKind::no_blueprint, "No blueprint", d};
+    if (code == caliper_codes::kResolveNotTabular || code == caliper_codes::kResolveNotATensor) return mismatch(d);
+    if (code.rfind(caliper_codes::kPrefixTransform, 0) == 0) return {PanelStateKind::mismatch, "Transform error", d};
+    if (code.rfind(caliper_codes::kPrefixLoader, 0) == 0) return {PanelStateKind::missing, "Missing data", d};
     return {PanelStateKind::error, "Data error", d};
 }
 

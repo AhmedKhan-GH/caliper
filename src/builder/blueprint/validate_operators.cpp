@@ -12,6 +12,7 @@
 
 #include <caliper_builder/programs/operator_kernels.h>
 #include <caliper_builder/programs/sandbox.h>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -26,22 +27,22 @@ bool is_operator(TransformOp op) { return op == TransformOp::surface || op == Tr
 void operator_step(const Transform& t, const std::string& path, Sink& sink) {
     if (t.op == TransformOp::surface) {
         if (t.max_cells && (*t.max_cells < 1 || *t.max_cells > k::kMaxCellsMax))
-            sink.error("blueprint.out_of_range",
+            sink.error(caliper_codes::kBlueprintOutOfRange,
                        "max_cells is from 1 to 262,144, not " + std::to_string(*t.max_cells) + ".",
                        path + ".max_cells");
         if (t.pool && *t.pool != "mean" && *t.pool != "max" && *t.pool != "min")
-            sink.error("blueprint.bad_value", "pool is mean, max or min, not \"" + *t.pool + "\".", path + ".pool");
+            sink.error(caliper_codes::kBlueprintBadValue, "pool is mean, max or min, not \"" + *t.pool + "\".", path + ".pool");
         return;
     }
     if (!t.columns.empty() && (t.columns.size() < 2 || t.columns.size() > 3))
-        sink.error("blueprint.bad_value",
+        sink.error(caliper_codes::kBlueprintBadValue,
                    "columns names two or three column indices, not " + std::to_string(t.columns.size()) + ".",
                    path + ".columns");
     for (std::size_t c = 0; c < t.columns.size(); ++c)
         if (t.columns[c] < 0)
-            sink.error("blueprint.out_of_range", "A column index is at least 0.", index_path(path + ".columns", c));
+            sink.error(caliper_codes::kBlueprintOutOfRange, "A column index is at least 0.", index_path(path + ".columns", c));
     if (t.max_points && (*t.max_points < 2 || *t.max_points > k::kMaxPointsMax))
-        sink.error("blueprint.out_of_range",
+        sink.error(caliper_codes::kBlueprintOutOfRange,
                    "max_points is from 2 to 1,048,576, not " + std::to_string(*t.max_points) + ".",
                    path + ".max_points");
 }
@@ -67,7 +68,7 @@ void validate_operators(const AdditionsCheck& c) {
             const Transform& t = s.transforms[j];
             const std::string path = index_path(base, j);
             if (geometry) {
-                c.sink.error("blueprint.bad_transform",
+                c.sink.error(caliper_codes::kBlueprintBadTransform,
                              std::string("The step ") + to_string(t.op) +
                                  " follows an operator, whose result is geometry and not a tensor; an operator is the "
                                  "last step of a source.",
@@ -91,7 +92,7 @@ bool apply_operator_shape(const Transform& t, SourceInfo& info, const std::strin
     if (info.shape) {
         const std::vector<std::int64_t>& shape = *info.shape;
         if (shape.size() != 2) {
-            sink.error("blueprint.operator_shape",
+            sink.error(caliper_codes::kBlueprintOperatorShape,
                        std::string("The operator ") + to_string(t.op) + " takes a tensor of rank 2, and its input has rank " +
                            std::to_string(shape.size()) + ".",
                        path);
@@ -100,7 +101,7 @@ bool apply_operator_shape(const Transform& t, SourceInfo& info, const std::strin
         }
         if (t.op == TransformOp::path && shape[1] >= 0) {
             if (shape[1] < 2) {
-                sink.error("blueprint.operator_shape",
+                sink.error(caliper_codes::kBlueprintOperatorShape,
                            "The operator path takes a tensor (R, D) with D at least 2, and its input has D = " +
                                std::to_string(shape[1]) + ".",
                            path);
@@ -109,7 +110,7 @@ bool apply_operator_shape(const Transform& t, SourceInfo& info, const std::strin
             }
             for (std::size_t c = 0; c < t.columns.size(); ++c)
                 if (t.columns[c] >= shape[1]) {
-                    sink.error("blueprint.operator_shape",
+                    sink.error(caliper_codes::kBlueprintOperatorShape,
                                "The path reads the column " + std::to_string(t.columns[c]) + ", and its input has " +
                                    std::to_string(shape[1]) + " columns.",
                                index_path(path + ".columns", c));

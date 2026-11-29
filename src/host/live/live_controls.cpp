@@ -1,6 +1,7 @@
 // live_controls.cpp: see live_controls.h.
 #include "live/live_controls.h"
 
+#include "../../caliper_codes.gen.h"
 #include "caliper/live_net.h"
 #include "net/wire.h"
 #include "live/live_views_scene.h"   // scene views: links per batch
@@ -494,12 +495,12 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
         Json out = Json::object(), e = Json::object();
         e.set("code",code); e.set("message",message); out.set("error",e); return out;
     };
-    if (!src_) return error("run.not_attached", "No stream is attached.");
+    if (!src_) return error(caliper_codes::kRunNotAttached, "No stream is attached.");
     sync_interpretation_session(src_);
     if (request && (!params.is_object() || params.size() != 0))
-        return error("command.invalid_args", "A reply query accepts only request_id.");
+        return error(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id.");
     if (!request) {
-        if (!src_->producer_alive()) return error("run.not_attached", "The run connection closed.");
+        if (!src_->producer_alive()) return error(caliper_codes::kRunNotAttached, "The run connection closed.");
         caliper_net::wire::Control outbound;
         outbound.request_id = 1; // Validate before the source allocates a transport ID.
         outbound.op = CALIPER_NET_OP_INTERPRET;
@@ -509,14 +510,15 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
         outbound.interpretation.set("params", params);
         std::vector<uint8_t> bytes;
         std::string reason;
-        if (!caliper_net::wire::encode(outbound, &bytes, &reason)) return error("command.invalid_args", reason);
+        if (!caliper_net::wire::encode(outbound, &bytes, &reason)) return error(caliper_codes::kCommandInvalidArgs, reason);
         if (!src_->supports_interpretation())
-            return error("interpret.unsupported", "The script did not announce interpretation.");
+            return error(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
         if (interpretations_.size() >= 64) {
             auto it = std::find_if(interpretations_.begin(), interpretations_.end(), [](const auto& item) {
                 return item.second.second.status != "queued";
             });
-            if (it == interpretations_.end()) return error("interpret.busy", "Too many requests await completion.");
+            if (it == interpretations_.end())
+                return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
             interpretations_.erase(it);
         }
         request = src_->send_control(CALIPER_NET_OP_INTERPRET, "", outbound.interpretation, 0, &reason);
@@ -524,7 +526,7 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
             if (reason.empty()) reason = "The stream refused the request; check the connection and retry.";
             const char* end = ImTextFindValidUtf8CodepointEnd(reason.data(), reason.data() + reason.size(),
                 reason.data() + std::min<std::size_t>(reason.size(), CALIPER_NET_TEXT_MAX));
-            return error("interpret.refused", reason.substr(0, static_cast<std::size_t>(end - reason.data())));
+            return error(caliper_codes::kInterpretRefused, reason.substr(0, static_cast<std::size_t>(end - reason.data())));
         }
         ControlReply pending;
         pending.request_id = request; pending.status = "queued";
@@ -532,7 +534,7 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
     }
     auto it = interpretations_.find(request);
     if (it == interpretations_.end() || it->second.first != method)
-        return error("interpret.unknown_request", "No matching request is retained.");
+        return error(caliper_codes::kInterpretUnknownRequest, "No matching request is retained.");
     const auto& reply = it->second.second;
     if (reply.status == "error") return error(reply.error_code, reply.error_message);
     Json out = Json::object();

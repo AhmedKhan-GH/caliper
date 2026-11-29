@@ -14,6 +14,8 @@
 // copy into JSON; it formats as that shape.
 #include <caliper_builder/text/bound_text.h>
 
+#include "../../caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -41,7 +43,7 @@ std::size_t code_points(std::string_view s) {
     return n;
 }
 
-Error bad(const std::string& message) { return Error("blueprint.bad_format", message); }
+Error bad(const std::string& message) { return Error(caliper_codes::kBlueprintBadFormat, message); }
 
 std::string at(std::size_t pos) { return " at character " + std::to_string(pos + 1); }
 

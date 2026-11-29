@@ -48,6 +48,14 @@ from typing import Any
 
 from pydantic_ai import Agent as GraphAgent
 
+from caliper._codes_gen import (
+    AGENT_BAD_KEY,
+    AGENT_BAD_WIDGET,
+    AGENT_NO_KEY,
+    AGENT_NO_SESSION_API_FILE,
+    AGENT_NO_TOOLS,
+    AGENT_OFFLINE,
+)
 from caliper._names_gen import PRODUCT_TITLES
 
 from . import __version__
@@ -218,7 +226,7 @@ class Agent:
     def _refuse_if_offline(self) -> None:
         if self._refusal is not None:
             raise RpcError(INTERNAL_ERROR, str(self._refusal),
-                           {"code": getattr(self._refusal, "code", "agent.offline"), "retryable": False})
+                           {"code": getattr(self._refusal, "code", AGENT_OFFLINE), "retryable": False})
 
     def _new_session(self, params: Any) -> dict:
         if not isinstance(params, dict):
@@ -232,7 +240,7 @@ class Agent:
         try:
             widget = parse_widget_meta(params.get("_meta"), self._commands, self._scope_rule)
         except WidgetError as exc:
-            raise RpcError(INVALID_PARAMS, str(exc), {"code": "agent.bad_widget"}) from None
+            raise RpcError(INVALID_PARAMS, str(exc), {"code": AGENT_BAD_WIDGET}) from None
         sid = ("widget-" if widget is not None else "byok-") + uuid.uuid4().hex[:16]
         model, effort = self._default_model, self._default_effort
         if widget is not None and self._claude:
@@ -246,7 +254,7 @@ class Agent:
                 # is made, and the reason is one the pane can show.
                 raise RpcError(INVALID_PARAMS, f"The model {model} cannot call tools, so it cannot drive Caliper. "
                                                "Choose a model that supports tool calling.",
-                               {"code": "agent.no_tools", "model": model, "capability": "tools",
+                               {"code": AGENT_NO_TOOLS, "model": model, "capability": "tools",
                                 "source": caps.sources.get("tools", "default"), "retryable": False})
             caliper_meta["model"] = caps.as_meta(model)
         caliper_server, api_file = session_api_file(params.get("mcpServers"))
@@ -256,7 +264,7 @@ class Agent:
             # its commands run under another origin.
             raise RpcError(INVALID_PARAMS, f"The {PRODUCT_TITLES['mcp']} server of this session names no API file of its own "
                                            "(--api-file with an absolute path), so this agent cannot reach Caliper "
-                                           "with the session's own token.", {"code": "agent.no_session_api_file"})
+                                           "with the session's own token.", {"code": AGENT_NO_SESSION_API_FILE})
         state = SessionState(id=sid, cwd=cwd.rstrip("/") or "/", settings=Settings(model=model, effort=effort),
                              widget=widget)
         if self._widget_requests:
@@ -338,8 +346,8 @@ class Agent:
             raise RpcError(INVALID_PARAMS, str(exc)) from None
         if self._key_status == KeyStatus.MALFORMED or (self._key_required and self._key_status != KeyStatus.PRESENT):
             message = _BAD_KEY_MESSAGE if self._key_status == KeyStatus.MALFORMED else _NO_KEY_MESSAGE
-            raise RpcError(AUTH_REQUIRED, message, {"code": "agent.bad_key" if self._key_status == KeyStatus.MALFORMED
-                                                    else "agent.no_key"})
+            raise RpcError(AUTH_REQUIRED, message, {"code": AGENT_BAD_KEY if self._key_status == KeyStatus.MALFORMED
+                                                    else AGENT_NO_KEY})
         assert self._provider is not None
         graph, tools = self._turn_tools(session.state)
         runner = TurnRunner(self._conn, self._provider, graph, session.api, tools, session.state, self._usage_log)

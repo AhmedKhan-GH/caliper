@@ -46,6 +46,7 @@ else:
         spec.loader.exec_module(module)
         return module
 
+    _codes_gen = _load_sibling("_codes_gen")
     _versions_gen = _load_sibling("_versions_gen")
     _interpret_protocol = _load_sibling("_interpret_protocol")
     _intervention_protocol = _load_sibling("_intervention_protocol")

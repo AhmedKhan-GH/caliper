@@ -78,6 +78,17 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from .._codes_gen import (
+    PROBE_CUT_OFF,
+    PROBE_FAILED,
+    PROBE_FORBIDDEN,
+    PROBE_KEY_REJECTED,
+    PROBE_MODEL_UNAVAILABLE,
+    PROBE_NO_KEY,
+    PROBE_SERVER_ERROR,
+    PROBE_TIMEOUT,
+    PROBE_UNREACHABLE,
+)
 from .._env_gen import (
     CALIPER_PROBE_HEARTBEAT,
     CALIPER_PROBE_SILENCE_MS,
@@ -197,18 +208,18 @@ def _failure_code(exc: BaseException) -> str:
     name = type(exc).__name__
     status = getattr(exc, "status_code", None)
     if "Timeout" in name:
-        return "probe.timeout"
+        return PROBE_TIMEOUT
     if "Connection" in name:
-        return "probe.unreachable"
+        return PROBE_UNREACHABLE
     if status == 401:
-        return "probe.key_rejected"
+        return PROBE_KEY_REJECTED
     if status == 403:
-        return "probe.forbidden"
+        return PROBE_FORBIDDEN
     if status == 404:
-        return "probe.model_unavailable"
+        return PROBE_MODEL_UNAVAILABLE
     if isinstance(status, int) and status >= 500:
-        return "probe.server_error"
-    return "probe.failed"
+        return PROBE_SERVER_ERROR
+    return PROBE_FAILED
 
 
 def _names_tools(message: str) -> bool:
@@ -539,8 +550,8 @@ async def _probe_tools(client: Any, result: ProbeResult, *, silence_s: float | N
                 elif reply.finish == "length":
                     # A thinking model can spend the output limit before it calls the
                     # tool; that says nothing about tool calling.
-                    result.error("tools", "probe.cut_off", "The reply reached the probe's output limit before it "
-                                                           "called the tool.")
+                    result.error("tools", PROBE_CUT_OFF, "The reply reached the probe's output limit before it "
+                                                         "called the tool.")
                 else:
                     result.tools = Capability(False, "probe", "The model answered in text instead of calling the tool.")
                 break
@@ -574,7 +585,7 @@ async def _probe_vision(client: Any, result: ProbeResult, colour: str, *, silenc
             result.quirks["reasoning_field"] = reply.reasoning_field
         words = "".join(c if c.isalpha() else " " for c in _visible_text(reply.text).lower()).split()
         if colour not in words and reply.finish == "length":
-            result.error("vision", "probe.cut_off", "The reply reached the probe's output limit before it named a colour.")
+            result.error("vision", PROBE_CUT_OFF, "The reply reached the probe's output limit before it named a colour.")
             return
         if colour in words:
             result.vision = Capability(True, "probe", f"The model named the colour of a {colour} image.")
@@ -648,7 +659,7 @@ async def probe_claude(model: str, key: Secret | None, *, transport: Any = None,
         result.error("models", exc.code, str(exc))
         return result
     if key is None:
-        result.error("models", "probe.no_key", "No Claude API key is set.")
+        result.error("models", PROBE_NO_KEY, "No Claude API key is set.")
         return result
     client = AsyncAnthropic(api_key=key.reveal(), base_url=API_BASE_URL, max_retries=0,
                             timeout=anthropic.Timeout(LIST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
@@ -678,7 +689,7 @@ async def probe_claude(model: str, key: Secret | None, *, transport: Any = None,
         except Exception as exc:
             code = _failure_code(exc)
             result.error("vision", code, _status_and_message(exc)[1])
-            if code == "probe.model_unavailable":
+            if code == PROBE_MODEL_UNAVAILABLE:
                 result.tools = Capability(None, "unknown", "The Claude API does not offer this model to this key.")
             return result
         finally:

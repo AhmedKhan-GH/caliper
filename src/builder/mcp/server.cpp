@@ -1,6 +1,7 @@
 // The MCP protocol engine of caliper-mcp (server.h).
 #include <caliper_builder/mcp/server.h>
 
+#include "caliper_codes.gen.h"
 #include "codec.h"
 #include "names_gen.h"
 
@@ -395,7 +396,7 @@ struct Server::Impl {
         }
         ResourceContent rc = resources.read(u);
         const std::string shown = u.size() <= 1024 ? u : u.substr(0, 1024);
-        if (rc.error.code == "mcp.resource_not_found")
+        if (rc.error.code == caliper_codes::kMcpResourceNotFound)
             return Reply::error(modern ? kInvalidParams : kLegacyResourceNotFound, "Resource not found",
                                 json{{"uri", shown}, {"reason", rc.error.message}});
         if (rc.error) return Reply::error(kInternalError, rc.error.message, json{{"uri", shown}});
@@ -664,9 +665,9 @@ Server::~Server() { shutdown(); }
 
 Error Server::open() {
     if (impl_->opt.origin != "mcp" && impl_->opt.origin != "agent")
-        return {"mcp.bad_option", "The origin is mcp or agent.", "--origin"};
+        return {caliper_codes::kMcpBadOption, "The origin is mcp or agent.", "--origin"};
     if (impl_->opt.command_timeout_ms < 1000)
-        return {"mcp.bad_option", "The command time limit is at least one second.", "--command-timeout"};
+        return {caliper_codes::kMcpBadOption, "The command time limit is at least one second.", "--command-timeout"};
     ResourceOptions ro;
     ro.docs_dir = impl_->opt.docs_dir;
     ro.sdk_dir = impl_->opt.sdk_dir;

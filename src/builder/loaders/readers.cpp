@@ -3,6 +3,8 @@
 
 #include <caliper_builder/loaders/python_loader.h>
 
+#include "caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -121,7 +123,7 @@ bool reader_for_format(const std::string& format, ReaderKind* out) {
 namespace {
 
 Error bad_value(const std::string& key, const std::string& message) {
-    return Error("loader.bad_value", message, "reader." + key);
+    return Error(caliper_codes::kLoaderBadValue, message, "reader." + key);
 }
 
 bool printable(const std::string& s, bool allow_tab) {
@@ -148,7 +150,7 @@ Error validate_reader_options(ReaderKind reader, const nlohmann::json& options) 
         return parse_python_options(options.is_null() ? nlohmann::json::object() : options, nullptr);
     }
     if (options.is_null()) return {};
-    if (!options.is_object()) return Error("loader.bad_value", "The reader options are a table.", "reader");
+    if (!options.is_object()) return Error(caliper_codes::kLoaderBadValue, "The reader options are a table.", "reader");
     for (auto it = options.begin(); it != options.end(); ++it) {
         const std::string& key = it.key();
         const nlohmann::json& v = it.value();
@@ -184,7 +186,7 @@ Error validate_reader_options(ReaderKind reader, const nlohmann::json& options) 
                 return bad_value(key, "`channels` is 0, 1, 2, 3 or 4.");
             }
         } else {
-            return Error("loader.unknown_key",
+            return Error(caliper_codes::kLoaderUnknownKey,
                          std::string("The ") + reader_name(reader) + " reader has no option `" + key + "`.",
                          "reader." + key);
         }

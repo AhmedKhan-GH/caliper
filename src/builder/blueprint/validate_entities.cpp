@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <set>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -98,12 +99,12 @@ private:
         if (p.entities.empty()) return;
         const std::string ep = path + ".entity";
         if (p.primitive != Primitive::scene) {
-            error("blueprint.bad_value", "Only a scene panel draws entities; " + quote(p.id) + " is not a scene panel.",
+            error(caliper_codes::kBlueprintBadValue, "Only a scene panel draws entities; " + quote(p.id) + " is not a scene panel.",
                   ep);
             return;
         }
         if (p.entities.size() > limits::kEntities) {
-            error("blueprint.too_many",
+            error(caliper_codes::kBlueprintTooMany,
                   "A scene panel draws at most " + std::to_string(limits::kEntities) + " entities; " + quote(p.id) +
                       " has " + std::to_string(p.entities.size()) + ".",
                   ep);
@@ -114,17 +115,17 @@ private:
             const Entity& e = p.entities[j];
             const std::string at = index_path(ep, j);
             if (!valid_entity_path(e.path)) {
-                error("blueprint.bad_value",
+                error(caliper_codes::kBlueprintBadValue,
                       quote(e.path) +
                           " is not an entity path; a path is 1 to 8 segments of a-z, 0-9, _ and -, joined by /.",
                       at + ".path");
             } else if (!seen.insert(e.path).second) {
-                error("blueprint.duplicate_id", "Two entities of the panel " + quote(p.id) + " have the path " +
+                error(caliper_codes::kBlueprintDuplicateId, "Two entities of the panel " + quote(p.id) + " have the path " +
                                                quote(e.path) + ".",
                       at + ".path");
             }
             if (e.title && (e.title->empty() || code_points(*e.title) > 128 || has_control(*e.title, TextKind::line)))
-                error("blueprint.bad_value", "An entity's title is 1 to 128 characters on one line.", at + ".title");
+                error(caliper_codes::kBlueprintBadValue, "An entity's title is 1 to 128 characters on one line.", at + ".title");
             bind(e, at);
             options(e, at);
             pose(e, at);
@@ -135,12 +136,12 @@ private:
         const std::size_t dot = b.find('.');
         const std::string src = b.substr(0, dot);
         if (!valid_id(src) || (dot != std::string::npos && dot + 1 >= b.size())) {
-            error("blueprint.bad_binding", quote(b) + " is not a binding; a binding is <source> or <source>.<column>.",
+            error(caliper_codes::kBlueprintBadBinding, quote(b) + " is not a binding; a binding is <source> or <source>.<column>.",
                   at);
             return;
         }
         if (!has_source(c_.blueprint, src))
-            error("blueprint.unknown_source",
+            error(caliper_codes::kBlueprintUnknownSource,
                   "The binding " + quote(b) + " names " + quote(src) + ", which is not a source of this blueprint.", at);
     }
 
@@ -151,14 +152,14 @@ private:
             return;
         }
         if (e.slots.empty()) {
-            error("blueprint.missing_slot", "An entity binds a source id or a table of slots.", bp);
+            error(caliper_codes::kBlueprintMissingSlot, "An entity binds a source id or a table of slots.", bp);
             return;
         }
         const std::vector<std::string>& known = entity_slots(e.draw);
         for (const auto& [slot, value] : e.slots) {
             const std::string sp = key_path(bp, slot);
             if (!contains(known, slot)) {
-                error("blueprint.unknown_slot",
+                error(caliper_codes::kBlueprintUnknownSlot,
                       "A " + std::string(draw_kind_name(e.draw)) + " entity has no slot " + quote(slot) +
                           "; its slots are " + join(known) + ".",
                       sp);
@@ -168,23 +169,23 @@ private:
         }
         auto has = [&](const char* s) { return e.slots.count(s) > 0; };
         if (e.draw == DrawKind::surface) {
-            if (!has("height")) error("blueprint.missing_slot", "A surface entity needs the slot height.", bp);
+            if (!has("height")) error(caliper_codes::kBlueprintMissingSlot, "A surface entity needs the slot height.", bp);
         } else if (!has("positions") && int(has("x")) + int(has("y")) + int(has("z")) < 2) {
-            error("blueprint.missing_slot", "A " + std::string(draw_kind_name(e.draw)) +
+            error(caliper_codes::kBlueprintMissingSlot, "A " + std::string(draw_kind_name(e.draw)) +
                                            " entity needs the slot positions, or at least two of x, y and z.",
                   bp);
         }
         if (has("colors") && has("values"))
-            error("blueprint.slot_mismatch", "An entity takes its colour from colors or from values, not both.", bp);
+            error(caliper_codes::kBlueprintSlotMismatch, "An entity takes its colour from colors or from values, not both.", bp);
         if (has("positions") && (has("x") || has("y") || has("z")))
-            error("blueprint.slot_mismatch", "An entity takes positions or x, y and z, not both.", bp);
+            error(caliper_codes::kBlueprintSlotMismatch, "An entity takes positions or x, y and z, not both.", bp);
     }
 
     void number_range(const nlohmann::json& v, const std::string& at, double lo, double hi, const char* what) {
         if (!v.is_number()) {
-            error("blueprint.bad_value", std::string(what) + " is a number.", at);
+            error(caliper_codes::kBlueprintBadValue, std::string(what) + " is a number.", at);
         } else if (const double d = v.get<double>(); !(d >= lo && d <= hi)) {
-            error("blueprint.out_of_range",
+            error(caliper_codes::kBlueprintOutOfRange,
                   std::string(what) + " is from " + num(lo) + " to " + num(hi) + "; it is " + num(d) + ".", at);
         }
     }
@@ -206,7 +207,7 @@ private:
             const nlohmann::json& v = it.value();
             const std::string kp = key_path(op, key);
             if (!contains(known, key)) {
-                error("blueprint.unknown_option",
+                error(caliper_codes::kBlueprintUnknownOption,
                       "A " + std::string(draw_kind_name(e.draw)) + " entity has no option " + quote(key) +
                           "; its options are " + join(known) + ".",
                       kp);
@@ -215,46 +216,46 @@ private:
             const bool ref = looks_like_reference(v);
             if (key == "colormap") {
                 if (!ref && !(v.is_string() && colormap_id(v.get<std::string>())))
-                    error("blueprint.bad_value", "colormap is one of " + join(colormap_names()) + ", or a reference.", kp);
+                    error(caliper_codes::kBlueprintBadValue, "colormap is one of " + join(colormap_names()) + ", or a reference.", kp);
             } else if (key == "vmin" || key == "vmax") {
-                if (!ref && !v.is_number()) error("blueprint.bad_value", key + " is a number or a reference.", kp);
+                if (!ref && !v.is_number()) error(caliper_codes::kBlueprintBadValue, key + " is a number or a reference.", kp);
             } else if (key == "size_px") {
                 number_range(v, kp, 0.5, 64, "size_px");
             } else if (key == "width_px") {
                 number_range(v, kp, 0.5, 32, "width_px");
             } else if (key == "shape") {
-                if (!(v == "disc" || v == "square")) error("blueprint.bad_value", "shape is disc or square.", kp);
+                if (!(v == "disc" || v == "square")) error(caliper_codes::kBlueprintBadValue, "shape is disc or square.", kp);
             } else if (key == "mode") {
-                if (!(v == "strip" || v == "segments")) error("blueprint.bad_value", "mode is strip or segments.", kp);
+                if (!(v == "strip" || v == "segments")) error(caliper_codes::kBlueprintBadValue, "mode is strip or segments.", kp);
             } else if (key == "x" || key == "y" || key == "z") {
                 if (!(v.is_number() || v == "min" || v == "max"))
-                    error("blueprint.bad_value", key + " is a number in data units, or min or max of the data box.", kp);
+                    error(caliper_codes::kBlueprintBadValue, key + " is a number in data units, or min or max of the data box.", kp);
             } else if (key == "own") {
                 std::set<std::string> axes;
                 bool ok = v.is_array() && v.size() <= 3;
                 if (ok)
                     for (const auto& a : v)
                         ok = ok && (a == "x" || a == "y" || a == "z") && axes.insert(a.get<std::string>()).second;
-                if (!ok) error("blueprint.bad_value", "own is a list of distinct axes among x, y and z.", kp);
+                if (!ok) error(caliper_codes::kBlueprintBadValue, "own is a list of distinct axes among x, y and z.", kp);
             } else if (key == "depth_offset") {
                 if (!v.is_number_integer())
-                    error("blueprint.bad_value", "depth_offset is an integer from -8 to 8.", kp);
+                    error(caliper_codes::kBlueprintBadValue, "depth_offset is an integer from -8 to 8.", kp);
                 else
                     number_range(v, kp, -8, 8, "depth_offset");
             } else if (key == "highlight") {
                 highlight(e, v, kp);
             } else if (key == "visible") {
-                if (!ref && !v.is_boolean()) error("blueprint.bad_value", "visible is true, false or a reference.", kp);
+                if (!ref && !v.is_boolean()) error(caliper_codes::kBlueprintBadValue, "visible is true, false or a reference.", kp);
             }
         }
         if (o.contains("vmin") && o.contains("vmax") && o["vmin"].is_number() && o["vmax"].is_number() &&
             !(o["vmin"].get<double>() < o["vmax"].get<double>()))
-            error("blueprint.out_of_range", "vmin is below vmax.", key_path(op, "vmin"));
+            error(caliper_codes::kBlueprintOutOfRange, "vmin is below vmax.", key_path(op, "vmin"));
     }
 
     void highlight(const Entity& e, const nlohmann::json& v, const std::string& kp) {
         if (!v.is_object()) {
-            error("blueprint.bad_value", "highlight is a reference with the key along.", kp);
+            error(caliper_codes::kBlueprintBadValue, "highlight is a reference with the key along.", kp);
             return;
         }
         auto along = v.find("along");
@@ -262,7 +263,7 @@ private:
                                                      ? std::vector<std::string>{"row", "column"}
                                                      : std::vector<std::string>{"index"};
         if (along == v.end() || !along->is_string() || !contains(allowed, along->get<std::string>())) {
-            error("blueprint.bad_value",
+            error(caliper_codes::kBlueprintBadValue,
                   "highlight of a " + std::string(draw_kind_name(e.draw)) + " entity takes along = " + join(allowed) +
                       ".",
                   key_path(kp, "along"));
@@ -271,7 +272,7 @@ private:
         nlohmann::json ref = v;
         ref.erase("along");
         if (!parse_reference(ref))
-            error("blueprint.bad_reference", "highlight names one control, selection or state, with along.", kp);
+            error(caliper_codes::kBlueprintBadReference, "highlight names one control, selection or state, with along.", kp);
     }
 
     void pose(const Entity& e, const std::string& at) {
@@ -280,11 +281,11 @@ private:
         const std::string pp = at + ".pose";
         const auto& q = p.rotation;
         if (!(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] > 1e-12))
-            error("blueprint.bad_value", "A pose's rotation is a quaternion [x, y, z, w] that is not zero.",
+            error(caliper_codes::kBlueprintBadValue, "A pose's rotation is a quaternion [x, y, z, w] that is not zero.",
                   pp + ".rotation");
         for (double s : p.scale)
             if (!(std::fabs(s) > 0)) {
-                error("blueprint.out_of_range", "Each scale of a pose is not zero.", pp + ".scale");
+                error(caliper_codes::kBlueprintOutOfRange, "Each scale of a pose is not zero.", pp + ".scale");
                 break;
             }
     }
@@ -294,25 +295,25 @@ private:
         if (b.is_null()) return;
         const std::string bp = path + ".options.box";
         if (p.primitive != Primitive::scene) {
-            error("blueprint.unknown_option", "Only a scene panel has the option box.", bp);
+            error(caliper_codes::kBlueprintUnknownOption, "Only a scene panel has the option box.", bp);
             return;
         }
         if (b == "auto") return;
         bool ok = b.is_array() && b.size() == 3;
         if (ok)
             for (const auto& v : b) ok = ok && v.is_number() && v.get<double>() > 0 && std::isfinite(v.get<double>());
-        if (!ok) error("blueprint.bad_value", "box is auto, or three positive numbers: the proportions of the box.", bp);
+        if (!ok) error(caliper_codes::kBlueprintBadValue, "box is auto, or three positive numbers: the proportions of the box.", bp);
     }
 
     void views(const Panel& p, const std::string& path) {
         if (p.options.views.empty()) return;
         const std::string vp = path + ".options.views";
         if (p.primitive != Primitive::scene) {
-            error("blueprint.unknown_option", "Only a scene panel has the option views.", vp);
+            error(caliper_codes::kBlueprintUnknownOption, "Only a scene panel has the option views.", vp);
             return;
         }
         if (p.options.views.size() > limits::kSavedViews) {
-            error("blueprint.too_many", "A scene panel keeps at most " + std::to_string(limits::kSavedViews) +
+            error(caliper_codes::kBlueprintTooMany, "A scene panel keeps at most " + std::to_string(limits::kSavedViews) +
                                        " saved views.",
                   vp);
             return;
@@ -322,15 +323,15 @@ private:
             const SavedView& v = p.options.views[k];
             const std::string at = index_path(vp, k);
             if (v.name.empty() || code_points(v.name) > 64 || has_control(v.name, TextKind::line))
-                error("blueprint.bad_value", "A saved view's name is 1 to 64 characters on one line.", at + ".name");
+                error(caliper_codes::kBlueprintBadValue, "A saved view's name is 1 to 64 characters on one line.", at + ".name");
             else if (!names.insert(v.name).second)
-                error("blueprint.duplicate_id", "Two saved views of " + quote(p.id) + " have the name " + quote(v.name) + ".",
+                error(caliper_codes::kBlueprintDuplicateId, "Two saved views of " + quote(p.id) + " have the name " + quote(v.name) + ".",
                       at + ".name");
             if (!(v.distance > 0) || !std::isfinite(v.distance))
-                error("blueprint.out_of_range", "A saved view's distance is above 0.", at + ".distance");
+                error(caliper_codes::kBlueprintOutOfRange, "A saved view's distance is above 0.", at + ".distance");
             if (!(v.elevation >= -89 && v.elevation <= 89))
-                error("blueprint.out_of_range", "A saved view's elevation is from -89 to 89 degrees.", at + ".elevation");
-            if (!std::isfinite(v.azimuth)) error("blueprint.bad_value", "A saved view's azimuth is finite.", at + ".azimuth");
+                error(caliper_codes::kBlueprintOutOfRange, "A saved view's elevation is from -89 to 89 degrees.", at + ".elevation");
+            if (!std::isfinite(v.azimuth)) error(caliper_codes::kBlueprintBadValue, "A saved view's azimuth is finite.", at + ".azimuth");
         }
     }
 

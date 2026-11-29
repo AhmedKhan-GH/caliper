@@ -2,6 +2,8 @@
 // (widget_agent.h).
 #include "builder/widget_agent.h"
 
+#include "../../caliper_codes.gen.h"
+
 #include <utility>
 
 namespace caliper_host {
@@ -157,7 +159,7 @@ void ScriptedWidgetAgent::prompt(const std::string& text, const json& context) {
     if (!open_) {
         WidgetAgentEvent e;
         e.kind = WidgetAgentEvent::Kind::failed;
-        e.error = {"acp.no_session", "No widget session is open.", ""};
+        e.error = {caliper_codes::kAcpNoSession, "No widget session is open.", ""};
         events_.push_back(std::move(e));
         return;
     }
@@ -245,7 +247,7 @@ void ScriptedWidgetAgent::advance() {
         WidgetAgentEvent e;
         if (turn.exit) {
             e.kind = WidgetAgentEvent::Kind::exited;
-            e.error = {"acp.agent_exited", "The agent stopped during the turn.", "session/prompt"};
+            e.error = {caliper_codes::kAcpAgentExited, "The agent stopped during the turn.", "session/prompt"};
             events_.push_back(std::move(e));
             open_ = false;
             gone_ = true;

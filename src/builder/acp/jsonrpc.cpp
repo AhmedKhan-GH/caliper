@@ -1,5 +1,6 @@
 #include <caliper_builder/acp/jsonrpc.h>
 
+#include "caliper_codes.gen.h"
 #include "machine_budget.h"
 #include "progress_watchdog.h"
 
@@ -120,7 +121,7 @@ ChannelPair make_pipe_channel_pair() {
     if (!detail::make_pipe(ab) || !detail::make_pipe(ba)) {
         for (int fd : {ab[0], ab[1], ba[0], ba[1]})
             if (fd >= 0) ::close(fd);
-        pair.error = {"process.spawn_failed", "Could not create a pipe."};
+        pair.error = {caliper_codes::kProcessSpawnFailed, "Could not create a pipe."};
         return pair;
     }
     for (int fd : {ab[0], ab[1], ba[0], ba[1]}) detail::set_nonblocking(fd);
@@ -129,7 +130,7 @@ ChannelPair make_pipe_channel_pair() {
     pair.a = std::make_unique<FdChannel>(ba[0], ab[1]);
     pair.b = std::make_unique<FdChannel>(ab[0], ba[1]);
 #else
-    pair.error = {"process.unsupported", "In-process pipes are not implemented on Windows yet."};
+    pair.error = {caliper_codes::kProcessUnsupported, "In-process pipes are not implemented on Windows yet."};
 #endif
     return pair;
 }
@@ -205,14 +206,14 @@ Error JsonRpcPeer::enqueue(const json& msg) {
     try {
         line = dump_line(msg);
     } catch (...) {
-        return {"rpc.bad_argument", "The message could not be written as JSON."};
+        return {caliper_codes::kRpcBadArgument, "The message could not be written as JSON."};
     }
     line += '\n';
     {
         std::lock_guard<std::mutex> lock(out_mutex_);
-        if (closed_ || stop_) return {"rpc.closed", "The connection is closed."};
+        if (closed_ || stop_) return {caliper_codes::kRpcClosed, "The connection is closed."};
         if (out_bytes_ + line.size() > options_.max_queued_bytes)
-            return {"rpc.queue_full", "The other side is not reading; the outgoing queue is full."};
+            return {caliper_codes::kRpcQueueFull, "The other side is not reading; the outgoing queue is full."};
         out_bytes_ += line.size();
         out_queue_.push_back(std::move(line));
     }
@@ -229,7 +230,7 @@ std::int64_t JsonRpcPeer::call_async(const std::string& method, const json& para
         if (callback) callback(std::move(r));
     };
     if (closed_ || stop_) {
-        fail({"rpc.closed", "The connection is closed."});
+        fail({caliper_codes::kRpcClosed, "The connection is closed."});
         return -1;
     }
     std::int64_t id = 0;
@@ -252,7 +253,7 @@ std::int64_t JsonRpcPeer::call_async(const std::string& method, const json& para
         }
     }
     if (id < 0) {
-        fail({"rpc.queue_full", "Too many calls are waiting for an answer."});
+        fail({caliper_codes::kRpcQueueFull, "Too many calls are waiting for an answer."});
         return -1;
     }
     json msg = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}};
@@ -282,7 +283,7 @@ std::int64_t JsonRpcPeer::call_async(const std::string& method, const json& para
 RpcResult JsonRpcPeer::call_sync(const std::string& method, const json& params, int timeout_ms) {
     if (started_ && std::this_thread::get_id() == reader_id_) {
         RpcResult r;
-        r.error = {"rpc.bad_argument", "A handler cannot wait for a call on the reader thread.", method};
+        r.error = {caliper_codes::kRpcBadArgument, "A handler cannot wait for a call on the reader thread.", method};
         return r;
     }
     auto promise = std::make_shared<std::promise<RpcResult>>();
@@ -333,7 +334,7 @@ void JsonRpcPeer::close() {
     if (on_reader) return;  // the reader finishes by itself; the destructor joins it
     if (channel_) channel_->close_write();
     if (reader_.joinable()) reader_.join();
-    finish(Error("rpc.closed", "The connection was closed."));
+    finish(Error(caliper_codes::kRpcClosed, "The connection was closed."));
 }
 
 void JsonRpcPeer::finish(const Error& reason) {
@@ -354,7 +355,7 @@ void JsonRpcPeer::finish(const Error& reason) {
         (void)id;
         if (!p.callback) continue;
         RpcResult r;
-        r.error = {"rpc.closed", "The connection closed before the answer came: " + reason.message, p.method};
+        r.error = {caliper_codes::kRpcClosed, "The connection closed before the answer came: " + reason.message, p.method};
         try {
             p.callback(std::move(r));
         } catch (...) {
@@ -395,7 +396,7 @@ void JsonRpcPeer::expire_calls() {
     for (auto& p : expired) {
         if (!p.callback) continue;
         RpcResult r;
-        r.error = {"rpc.timeout", "No answer came in time.", p.method};
+        r.error = {caliper_codes::kRpcTimeout, "No answer came in time.", p.method};
         try {
             p.callback(std::move(r));
         } catch (...) {
@@ -438,7 +439,7 @@ void JsonRpcPeer::writer_loop() {
         }
         out_cv_.notify_all();
         if (failed) {
-            fault("rpc.closed", "The other side stopped reading its input.");
+            fault(caliper_codes::kRpcClosed, "The other side stopped reading its input.");
             stop_ = true;  // the reader sees it and finishes the connection
             break;
         }
@@ -453,18 +454,18 @@ void JsonRpcPeer::reader_loop() {
     bool discarding = false;
     std::size_t discarded = 0;
     std::vector<char> buf(64 * 1024);
-    Error reason("rpc.closed", "The connection was closed.");
+    Error reason(caliper_codes::kRpcClosed, "The connection was closed.");
     auto last_expiry = clock_type::now();
 
     while (!stop_) {
         std::size_t got = 0;
         const IoStatus st = channel_->read(buf.data(), buf.size(), &got, options_.poll_ms);
         if (st == IoStatus::eof) {
-            reason = {"rpc.closed", "The other side closed its output."};
+            reason = {caliper_codes::kRpcClosed, "The other side closed its output."};
             break;
         }
         if (st == IoStatus::error) {
-            reason = {"rpc.closed", "Reading from the other side failed."};
+            reason = {caliper_codes::kRpcClosed, "Reading from the other side failed."};
             break;
         }
         if (st == IoStatus::ok && got > 0) {
@@ -486,7 +487,7 @@ void JsonRpcPeer::reader_loop() {
                 }
                 if (!nl) break;
                 if (discarding) {
-                    fault("rpc.message_too_large",
+                    fault(caliper_codes::kRpcMessageTooLarge,
                           "A message of " + std::to_string(discarded) + " bytes is larger than the limit of " +
                               std::to_string(options_.max_message_bytes) + " bytes and was dropped.");
                     discarding = false;
@@ -521,36 +522,36 @@ void JsonRpcPeer::handle_line(std::string& line) {
     if (line.find_first_not_of(" \t\r") == std::string::npos) return;
     const int depth = json_nesting_depth(line, options_.max_depth);
     if (depth > options_.max_depth) {
-        fault("rpc.too_deep", "A message nested deeper than " + std::to_string(options_.max_depth) +
+        fault(caliper_codes::kRpcTooDeep, "A message nested deeper than " + std::to_string(options_.max_depth) +
                                   " levels was dropped.");
         return;
     }
     json msg = json::parse(line, nullptr, /*allow_exceptions=*/false);
     if (msg.is_discarded()) {
-        fault("rpc.parse_error", "A line of " + std::to_string(line.size()) + " bytes is not valid JSON.");
+        fault(caliper_codes::kRpcParseError, "A line of " + std::to_string(line.size()) + " bytes is not valid JSON.");
         return;
     }
     try {
         handle_message(msg);
     } catch (const std::exception& e) {
-        fault("rpc.invalid_message", std::string("A message could not be handled: ") + e.what());
+        fault(caliper_codes::kRpcInvalidMessage, std::string("A message could not be handled: ") + e.what());
     } catch (...) {
-        fault("rpc.invalid_message", "A message could not be handled.");
+        fault(caliper_codes::kRpcInvalidMessage, "A message could not be handled.");
     }
 }
 
 void JsonRpcPeer::handle_message(json& msg) {
     if (msg.is_array()) {
-        fault("rpc.invalid_message", "A batch of messages was dropped; batches are not used.");
+        fault(caliper_codes::kRpcInvalidMessage, "A batch of messages was dropped; batches are not used.");
         return;
     }
     if (!msg.is_object()) {
-        fault("rpc.invalid_message", "A message that is not a JSON object was dropped.");
+        fault(caliper_codes::kRpcInvalidMessage, "A message that is not a JSON object was dropped.");
         return;
     }
     auto jr = msg.find("jsonrpc");
     if (jr == msg.end() || !jr->is_string() || jr->get<std::string>() != "2.0") {
-        fault("rpc.invalid_message", "A message without \"jsonrpc\": \"2.0\" was dropped.");
+        fault(caliper_codes::kRpcInvalidMessage, "A message without \"jsonrpc\": \"2.0\" was dropped.");
         return;
     }
     auto id_it = msg.find("id");
@@ -560,20 +561,20 @@ void JsonRpcPeer::handle_message(json& msg) {
 
     if (method_it != msg.end()) {
         if (!method_it->is_string()) {
-            fault("rpc.invalid_message", "A message whose method is not a string was dropped.");
+            fault(caliper_codes::kRpcInvalidMessage, "A message whose method is not a string was dropped.");
             if (good_id) respond_error(*id_it, rpc_code::invalid_request, "The method must be a string.");
             return;
         }
         const std::string method = method_it->get<std::string>();
         json params = msg.contains("params") ? msg["params"] : json();
         if (!params.is_null() && !params.is_object() && !params.is_array()) {
-            fault("rpc.invalid_message", "A message whose params are not an object was dropped.", method);
+            fault(caliper_codes::kRpcInvalidMessage, "A message whose params are not an object was dropped.", method);
             if (good_id) respond_error(*id_it, rpc_code::invalid_params, "The params must be an object.");
             return;
         }
         if (has_id) {
             if (!good_id) {
-                fault("rpc.invalid_message", "A request whose id is neither a string nor an integer was dropped.",
+                fault(caliper_codes::kRpcInvalidMessage, "A request whose id is neither a string nor an integer was dropped.",
                       method);
                 return;
             }
@@ -594,7 +595,7 @@ void JsonRpcPeer::handle_message(json& msg) {
             try {
                 h->second(params);
             } catch (...) {
-                fault("rpc.invalid_message", "A notification could not be handled.", method);
+                fault(caliper_codes::kRpcInvalidMessage, "A notification could not be handled.", method);
             }
         }
         return;  // unknown notifications are ignored, as JSON-RPC allows
@@ -603,11 +604,11 @@ void JsonRpcPeer::handle_message(json& msg) {
     const bool has_result = msg.contains("result");
     const bool has_error = msg.contains("error");
     if (!has_id || (has_result == has_error)) {
-        fault("rpc.invalid_message", "A message that is neither a request, a notification nor a response was dropped.");
+        fault(caliper_codes::kRpcInvalidMessage, "A message that is neither a request, a notification nor a response was dropped.");
         return;
     }
     if (!id_it->is_number_integer()) {
-        fault("rpc.unknown_response", "A response to an id this side never sent was dropped.");
+        fault(caliper_codes::kRpcUnknownResponse, "A response to an id this side never sent was dropped.");
         return;
     }
     const std::int64_t id = id_it->get<std::int64_t>();
@@ -623,13 +624,13 @@ void JsonRpcPeer::handle_message(json& msg) {
         }
     }
     if (!found) {
-        fault("rpc.unknown_response", "A response to id " + std::to_string(id) + ", which is not pending, was dropped.");
+        fault(caliper_codes::kRpcUnknownResponse, "A response to id " + std::to_string(id) + ", which is not pending, was dropped.");
         return;
     }
     RpcResult r;
     if (has_error) {
         const json& e = msg["error"];
-        r.error.code = "rpc.remote_error";
+        r.error.code = caliper_codes::kRpcRemoteError;
         r.error.where = p.method;
         if (e.is_object()) {
             if (e.contains("code") && e["code"].is_number_integer()) r.rpc_code = e["code"].get<int>();

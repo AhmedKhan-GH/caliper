@@ -2,6 +2,7 @@
 // into an offscreen canvas and written as a PNG.
 #include "app/shot.h"
 
+#include "../../caliper_codes.gen.h"
 #include "api/app_api.h"
 #include "app_paths.h"
 #include "instrument_loader.h"
@@ -270,12 +271,12 @@ int run_shot(const CommandLine& cl) {
         if (want < 0)
             return {404,
                     "no instrument with the id " + want_id + " in the search folders (GET /v0/instruments lists them)",
-                    "app.instrument_not_found"};
+                    caliper_codes::kAppInstrumentNotFound};
         const InstrumentEntry& w = loader.at(want);
         if (want == current) return {200, launched_json(w.manifest.id, w.manifest.version, true), ""};
         if (w.status != InstrumentStatus::Ready)
             return {409, want_id + " cannot be launched (" + instrument_status_word(w.status) + "): " + w.status_text,
-                    "app.launch_refused"};
+                    caliper_codes::kAppLaunchRefused};
         host_job_system().cancel_all_and_join();
         if (current >= 0) loader.teardown(current);
         {
@@ -291,7 +292,7 @@ int run_shot(const CommandLine& cl) {
             ui_checkpoint.recover();
         }
         const LaunchOutcome failed{409, want_id + " failed to launch: " + loader.at(want).status_text,
-                                   "app.launch_failed"};
+                                   caliper_codes::kAppLaunchFailed};
         if (current < 0) return failed;   // the blueprint page stays
         const UiCheckpoint ui_checkpoint = UiCheckpoint::store();
         if (loader.launch(current, instrument_host_proto())) {

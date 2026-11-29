@@ -1,6 +1,8 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/permissions.h>
 
+#include "../../caliper_codes.gen.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -320,7 +322,7 @@ Error write_agent_permissions(const std::string& path, const AgentPermissionsFil
     tmp += ".tmp-" + std::to_string(pid) + "-" + std::to_string(counter++);
     auto failed = [&](const std::string& why) {
         fs::remove(tmp, ec);
-        return Error("permissions.write_failed", "The agent permissions could not be saved: " + why, path);
+        return Error(caliper_codes::kPermissionsWriteFailed, "The agent permissions could not be saved: " + why, path);
     };
 #ifndef _WIN32
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, 0600);
@@ -356,14 +358,14 @@ AgentPermissionsLock::AgentPermissionsLock(const std::string& path) {
     if (!parent.empty()) fs::create_directories(parent, ec);
     fd_ = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd_ < 0) {
-        error_ = Error("permissions.lock_failed", "The agent permissions could not be saved: their lock file cannot be opened.",
+        error_ = Error(caliper_codes::kPermissionsLockFailed, "The agent permissions could not be saved: their lock file cannot be opened.",
                        lock);
         return;
     }
     if (::flock(fd_, LOCK_EX) != 0) {
         ::close(fd_);
         fd_ = -1;
-        error_ = Error("permissions.lock_failed", "The agent permissions could not be saved: their lock cannot be taken.",
+        error_ = Error(caliper_codes::kPermissionsLockFailed, "The agent permissions could not be saved: their lock cannot be taken.",
                        lock);
     }
 #else

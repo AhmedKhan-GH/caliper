@@ -2,6 +2,8 @@
 // The ImGui side is in builder_pane_draw.cpp.
 #include "builder/builder_pane.h"
 
+#include "../../caliper_codes.gen.h"
+
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/blueprint/format.h>
@@ -220,7 +222,7 @@ void BuilderPane::update() {
                     }
             refused_.clear();
             for (const auto& f : r.result.value("refused", json::array()))
-                refused_.push_back({f.value("path", ""), f.value("code", "loader.refused"), f.value("message", "")});
+                refused_.push_back({f.value("path", ""), f.value("code", caliper_codes::kLoaderRefused), f.value("message", "")});
             if (!refused_.empty()) error_ = Error(refused_[0].code, refused_[0].message, refused_[0].path);
             else error_ = {};
             refresh_catalog();
@@ -521,18 +523,18 @@ bool BuilderPane::refuse(Error e) {
 // True, with error(), when no gesture may run now.
 bool BuilderPane::blocked() {
     if (!port_->ready()) {
-        refuse(Error("builder.busy", "A loader is running; the change waits until it is done.", ""));
+        refuse(Error(caliper_codes::kBuilderBusy, "A loader is running; the change waits until it is done.", ""));
         return true;
     }
     if (!open_) {
         update();
         if (!open_) {
-            refuse(Error("blueprint.no_open_blueprint", "No blueprint is open.", ""));
+            refuse(Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", ""));
             return true;
         }
     }
     if (draft_pending()) {
-        refuse(Error("builder.draft", "The blueprint text has an edit that does not validate.", "text"));
+        refuse(Error(caliper_codes::kBuilderDraft, "The blueprint text has an edit that does not validate.", "text"));
         return true;
     }
     return false;
@@ -551,7 +553,7 @@ PanePlan BuilderPane::simulate(std::vector<CommandInvocation> commands) const {
     PanePlan plan;
     plan.commands = std::move(commands);
     if (!open_) {
-        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
+        plan.refusal = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", "");
         return plan;
     }
     blueprint::Blueprint s = open_->blueprint;
@@ -572,7 +574,7 @@ PanePlan BuilderPane::simulate(std::vector<CommandInvocation> commands) const {
 bool BuilderPane::run_plan(PanePlan plan, const std::string& merge) {
     if (blocked()) return false;
     if (plan.refusal) return refuse(plan.refusal);
-    if (plan.commands.empty()) return refuse(Error("builder.nothing", "The gesture changes nothing.", ""));
+    if (plan.commands.empty()) return refuse(Error(caliper_codes::kBuilderNothing, "The gesture changes nothing.", ""));
     if (plan.after && open_ && *plan.after == open_->blueprint && !in_gesture()) {
         error_ = {};
         return true;   // nothing to change
@@ -613,7 +615,7 @@ BuilderPane::Resolved BuilderPane::resolve_row(const std::string& key) const {
     Resolved out;
     const PaneSource* row = find_source(key);
     if (!row) {
-        out.error = Error("builder.no_source", "Select a source first.", "");
+        out.error = Error(caliper_codes::kBuilderNoSource, "Select a source first.", "");
         return out;
     }
     if (!row->blueprint_id.empty()) {
@@ -641,7 +643,7 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
         return plan_piece(*row, primitive, hit);
     PanePlan plan;
     if (!open_) {
-        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
+        plan.refusal = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", "");
         return plan;
     }
     const blueprint::Blueprint& s = open_->blueprint;
@@ -679,7 +681,7 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
             after_layout = pane_place_next_to(root ? std::optional<blueprint::LayoutNode>(*root) : std::nullopt, id,
                                               hit.panel, "left");
             if (!after_layout) {
-                plan.refusal = Error("panel.not_found", "The layout has no panel " + hit.panel + ".", "");
+                plan.refusal = Error(caliper_codes::kPanelNotFound, "The layout has no panel " + hit.panel + ".", "");
                 return plan;
             }
         } else {
@@ -709,7 +711,7 @@ PanePlan BuilderPane::plan_new_panel(const std::string& key, const std::string& 
 PanePlan BuilderPane::plan_piece(const PaneSource& row, std::optional<Primitive> primitive, const DropHit& hit) const {
     PanePlan plan;
     if (!open_) {
-        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
+        plan.refusal = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", "");
         return plan;
     }
     // The pane binds no input: a tensor or a buffer to bind is the person's
@@ -717,14 +719,14 @@ PanePlan BuilderPane::plan_piece(const PaneSource& row, std::optional<Primitive>
     if (!row.inputs.empty()) {
         std::string names;
         for (const auto& n : row.inputs) names += (names.empty() ? "" : ", ") + n;
-        plan.refusal = Error("piece.bad_binding",
+        plan.refusal = Error(caliper_codes::kPieceBadBinding,
                              "The piece " + row.name + " reads the input" + (row.inputs.size() > 1 ? "s " : " ") +
                                  names + ", which its program binds; write that program in the blueprint text.",
                              "bind");
         return plan;
     }
     if (primitive) {
-        plan.refusal = Error("program.bad_target",
+        plan.refusal = Error(caliper_codes::kProgramBadTarget,
                              "A piece makes no panel; drag it onto a scene panel, or focus one and use Add.", "panel");
         return plan;
     }
@@ -735,7 +737,7 @@ PanePlan BuilderPane::plan_piece(const PaneSource& row, std::optional<Primitive>
         if (hit.zone == DropZone::centre || hit.zone == DropZone::slot) panel = hit.panel;
         else if (hit.zone == DropZone::none) panel = focus_panel_;
         if (panel.empty()) {
-            plan.refusal = Error("program.bad_target",
+            plan.refusal = Error(caliper_codes::kProgramBadTarget,
                                  hit.zone == DropZone::none
                                      ? "Focus a scene panel first; the piece draws in it."
                                      : "Drop the piece in the middle of a scene panel; it draws there.",
@@ -766,7 +768,7 @@ bool BuilderPane::add_primitive(Primitive p) {
 
 bool BuilderPane::add_selected() {
     if (blocked()) return false;
-    if (selected_.empty()) return refuse(Error("builder.no_source", "Select a source first.", ""));
+    if (selected_.empty()) return refuse(Error(caliper_codes::kBuilderNoSource, "Select a source first.", ""));
     return run_plan(plan_new_panel(selected_, selected_column_, std::nullopt, DropHit{}));
 }
 
@@ -780,17 +782,17 @@ std::vector<PaneSlot> BuilderPane::drop_slots(const std::string& panel_id) const
 PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) {
     PanePlan plan;
     if (!open_) {
-        plan.refusal = Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
+        plan.refusal = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", "");
         return plan;
     }
     const blueprint::Blueprint& s = open_->blueprint;
     if (hit.zone == DropZone::none) {
-        plan.refusal = Error("builder.no_target", "Nothing to drop on there.", "");
+        plan.refusal = Error(caliper_codes::kBuilderNoTarget, "Nothing to drop on there.", "");
         return plan;
     }
     switch (payload.kind) {
         case DragPayload::Kind::none:
-            plan.refusal = Error("builder.nothing", "Nothing is dragged.", "");
+            plan.refusal = Error(caliper_codes::kBuilderNothing, "Nothing is dragged.", "");
             return plan;
         case DragPayload::Kind::source:
         case DragPayload::Kind::column: {
@@ -799,7 +801,7 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
             const blueprint::Panel* p = s.find_panel(hit.panel);
             const std::vector<PaneSlot> slots = drop_slots(hit.panel);
             if (!p || hit.slot < 0 || hit.slot >= (int)slots.size()) {
-                plan.refusal = Error("panel.not_found", "The blueprint has no panel " + hit.panel + ".", "");
+                plan.refusal = Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + hit.panel + ".", "");
                 return plan;
             }
             Resolved r = resolve_row(payload.source);
@@ -833,7 +835,7 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
             const std::optional<blueprint::LayoutNode> root = cb::effective_layout(s);
             if ((hit.zone == DropZone::edge || hit.zone == DropZone::centre || hit.zone == DropZone::slot) &&
                 hit.panel == moved) {
-                plan.refusal = Error("layout.same_panel", "A panel cannot be placed next to itself.", "");
+                plan.refusal = Error(caliper_codes::kLayoutSamePanel, "A panel cannot be placed next to itself.", "");
                 return plan;
             }
             if ((hit.zone == DropZone::edge || hit.zone == DropZone::centre) && hit.where != "left") {
@@ -843,7 +845,7 @@ PanePlan BuilderPane::plan_drop(const DragPayload& payload, const DropHit& hit) 
                 if (hit.zone == DropZone::root) next = pane_place_at_root(root, moved, hit.where);
                 else if (hit.zone == DropZone::edge) next = pane_place_next_to(root, moved, hit.panel, "left");
                 if (!next) {
-                    plan.refusal = Error("layout.invalid", "The panel cannot go there.", "");
+                    plan.refusal = Error(caliper_codes::kLayoutInvalid, "The panel cannot go there.", "");
                     return plan;
                 }
                 cmds.push_back(invocation("layout.set", {{"layout", cb::layout_to_flat(*next, s)}}));
@@ -876,7 +878,7 @@ PanePlan BuilderPane::plan_blueprint_text(const blueprint::Blueprint& s) const {
 bool BuilderPane::set_panel_id(const std::string& id) {
     if (blocked()) return false;
     const blueprint::Panel* p = panel();
-    if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
+    if (!p) return refuse(Error(caliper_codes::kPanelNotFound, "No panel is focused.", ""));
     if (id == p->id) return true;
     PanePlan plan = plan_blueprint_text(pane_rename_panel(open_->blueprint, p->id, id));
     plan.focus_panel = id;
@@ -886,7 +888,7 @@ bool BuilderPane::set_panel_id(const std::string& id) {
 bool BuilderPane::set_title(const std::string& title) {
     if (blocked()) return false;
     const blueprint::Panel* p = panel();
-    if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
+    if (!p) return refuse(Error(caliper_codes::kPanelNotFound, "No panel is focused.", ""));
     const json value = title.empty() ? json(nullptr) : json(title);
     return run_plan(simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"title", value}}}})}), "title");
 }
@@ -894,7 +896,7 @@ bool BuilderPane::set_title(const std::string& title) {
 bool BuilderPane::set_closable(bool closable) {
     if (blocked()) return false;
     const blueprint::Panel* p = panel();
-    if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
+    if (!p) return refuse(Error(caliper_codes::kPanelNotFound, "No panel is focused.", ""));
     if (p->closable.value_or(true) == closable) return true;
     const json value = closable ? json(nullptr) : json(false);
     return run_plan(simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"closable", value}}}})}));
@@ -919,7 +921,7 @@ bool BuilderPane::set_layout_locked(bool locked) {
 bool BuilderPane::set_primitive(Primitive prim) {
     if (blocked()) return false;
     const blueprint::Panel* p = panel();
-    if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
+    if (!p) return refuse(Error(caliper_codes::kPanelNotFound, "No panel is focused.", ""));
     if (p->primitive == prim) return true;
     json patch = {{"primitive", blueprint::to_string(prim)}};
     // The slots and options the new primitive does not take are dropped;
@@ -1024,10 +1026,10 @@ const std::vector<PaneBindingChoice>& BuilderPane::binding_choices(const std::st
 bool BuilderPane::set_binding(const std::string& slot, size_t index, const std::string& binding) {
     if (blocked()) return false;
     const blueprint::Panel* p = panel();
-    if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
+    if (!p) return refuse(Error(caliper_codes::kPanelNotFound, "No panel is focused.", ""));
     for (const auto& c : binding_choices(slot, index)) {
         if (c.binding != binding) continue;
-        if (!c.fits) return refuse(Error("blueprint.slot_mismatch", c.message, "bind." + slot));
+        if (!c.fits) return refuse(Error(caliper_codes::kBlueprintSlotMismatch, c.message, "bind." + slot));
         break;
     }
     const bool list = slot_takes_list(p->primitive, slot);
@@ -1055,7 +1057,7 @@ bool BuilderPane::remove_binding(const std::string& slot, size_t index) { return
 bool BuilderPane::set_option(const std::string& name, const json& value) {
     if (blocked()) return false;
     const blueprint::Panel* p = panel();
-    if (!p) return refuse(Error("panel.not_found", "No panel is focused.", ""));
+    if (!p) return refuse(Error(caliper_codes::kPanelNotFound, "No panel is focused.", ""));
     return run_plan(simulate({invocation("panel.patch", {{"id", p->id}, {"patch", {{"options", {{name, value}}}}}})}),
                     "option." + name);
 }
@@ -1082,7 +1084,7 @@ bool BuilderPane::set_source_id(const std::string& id) {
         return ok;
     }
     const PaneSource* r = find_source(focus_source_);
-    if (!r) return refuse(Error("source.not_found", "No source is focused.", ""));
+    if (!r) return refuse(Error(caliper_codes::kSourceNotFound, "No source is focused.", ""));
     if (!pane_valid_id(id)) {
         blueprint::Blueprint trial = open_ ? open_->blueprint : blueprint::Blueprint{};
         blueprint::Source probe;
@@ -1091,11 +1093,11 @@ bool BuilderPane::set_source_id(const std::string& id) {
         trial.sources.push_back(probe);
         const blueprint::ValidationReport rep = blueprint::validate(trial);
         for (const auto& d : rep.diagnostics)
-            if (d.code == "blueprint.bad_id") return refuse(d.to_error());
-        return refuse(Error("blueprint.bad_id", "The id " + id + " is not an id.", ""));
+            if (d.code == caliper_codes::kBlueprintBadId) return refuse(d.to_error());
+        return refuse(Error(caliper_codes::kBlueprintBadId, "The id " + id + " is not an id.", ""));
     }
     if (open_ && open_->blueprint.find_source(id))
-        return refuse(Error("source.exists", "The blueprint already has a source " + id + "; choose another id.", ""));
+        return refuse(Error(caliper_codes::kSourceExists, "The blueprint already has a source " + id + "; choose another id.", ""));
     pending_ids_[r->key] = id;
     primitive_plans_.clear();
     error_ = {};
@@ -1126,7 +1128,7 @@ bool BuilderPane::add_transform(blueprint::TransformOp op) {
         case blueprint::TransformOp::window:
         case blueprint::TransformOp::surface:
         case blueprint::TransformOp::path:
-            return refuse(Error("blueprint.bad_transform",
+            return refuse(Error(caliper_codes::kBlueprintBadTransform,
                                 std::string("The builder pane adds slice, reduce and normalise steps; a ") +
                                     blueprint::to_string(op) + " step comes from source.add or source.patch.",
                                 ""));
@@ -1141,7 +1143,7 @@ bool BuilderPane::add_transform(blueprint::TransformOp op) {
     }
     // A catalog source not in the blueprint: its first transform adds it.
     const PaneSource* r = find_source(focus_source_);
-    if (!r || r->catalog.empty()) return refuse(Error("source.not_found", "No source is focused.", ""));
+    if (!r || r->catalog.empty()) return refuse(Error(caliper_codes::kSourceNotFound, "No source is focused.", ""));
     const std::string id = source_id();
     PanePlan plan = simulate({invocation("source.add", {{"id", id}, {"catalog", r->catalog}, {"transform", json::array({t})}})});
     plan.focus_source = "blueprint:" + id;
@@ -1157,7 +1159,7 @@ bool BuilderPane::add_transform(blueprint::TransformOp op) {
 bool BuilderPane::set_transform(size_t index, const json& transform) {
     if (blocked()) return false;
     const blueprint::Source* s = blueprint_source();
-    if (!s || index >= s->transforms.size()) return refuse(Error("source.not_found", "No transform there.", ""));
+    if (!s || index >= s->transforms.size()) return refuse(Error(caliper_codes::kSourceNotFound, "No transform there.", ""));
     json all = json::array();
     for (size_t i = 0; i < s->transforms.size(); ++i) all.push_back(i == index ? transform : transform_json(s->transforms[i]));
     PanePlan plan = simulate({invocation("source.patch", {{"id", s->id}, {"patch", {{"transform", all}}}})});
@@ -1212,7 +1214,7 @@ bool BuilderPane::set_slice_index(size_t index, int64_t value) {
     if (blocked()) return false;
     const blueprint::Source* s = blueprint_source();
     if (!s || index >= s->transforms.size() || s->transforms[index].op != blueprint::TransformOp::slice)
-        return refuse(Error("source.not_found", "No slice there.", ""));
+        return refuse(Error(caliper_codes::kSourceNotFound, "No slice there.", ""));
     const int64_t axis = s->transforms[index].axis.empty() ? 0 : s->transforms[index].axis.front();
     const int64_t size = axis_size(transform_shapes(), index, axis);
     bool clamped = false;
@@ -1233,7 +1235,7 @@ bool BuilderPane::set_slice_index(size_t index, int64_t value) {
 bool BuilderPane::set_transform_axis(size_t index, int64_t axis) {
     if (blocked()) return false;
     const blueprint::Source* s = blueprint_source();
-    if (!s || index >= s->transforms.size()) return refuse(Error("source.not_found", "No transform there.", ""));
+    if (!s || index >= s->transforms.size()) return refuse(Error(caliper_codes::kSourceNotFound, "No transform there.", ""));
     const blueprint::Transform& was = s->transforms[index];
     json t = transform_json(was);
     if (was.op == blueprint::TransformOp::reduce) {
@@ -1273,7 +1275,7 @@ std::string BuilderPane::canvas_hint() const {
 bool BuilderPane::remove_transform(size_t index) {
     if (blocked()) return false;
     const blueprint::Source* s = blueprint_source();
-    if (!s || index >= s->transforms.size()) return refuse(Error("source.not_found", "No transform there.", ""));
+    if (!s || index >= s->transforms.size()) return refuse(Error(caliper_codes::kSourceNotFound, "No transform there.", ""));
     json all = json::array();
     for (size_t i = 0; i < s->transforms.size(); ++i)
         if (i != index) all.push_back(transform_json(s->transforms[i]));
@@ -1302,7 +1304,7 @@ bool BuilderPane::remove_panel(const std::string& id) {
     update();   // outside build mode the pane is not drawn, so read the open blueprint now
     if (blocked()) return false;
     if (!open_->blueprint.find_panel(id))
-        return refuse(Error("blueprint.unknown_panel", "The open blueprint has no panel " + id + ".", "id"));
+        return refuse(Error(caliper_codes::kBlueprintUnknownPanel, "The open blueprint has no panel " + id + ".", "id"));
     if (!build_) end_gesture();
     const cb::CommandOrigin before = origin_;
     origin_ = build_ ? CommandOrigin::builder : CommandOrigin::ui;
@@ -1323,7 +1325,7 @@ bool BuilderPane::remove_focused() {
             for (const auto& [slot, v] : pp.bind)
                 for (const auto& b : v.bindings)
                     if (b.substr(0, b.find('.')) == s->id)
-                        return refuse(Error("source.in_use",
+                        return refuse(Error(caliper_codes::kSourceInUse,
                                             "The panel " + pp.id + " binds the source " + s->id +
                                                 "; change or remove that panel first.",
                                             "bind." + slot));
@@ -1332,16 +1334,16 @@ bool BuilderPane::remove_focused() {
         if (ok) clear_focus();
         return ok;
     }
-    return refuse(Error("builder.nothing", "Nothing is focused.", ""));
+    return refuse(Error(caliper_codes::kBuilderNothing, "Nothing is focused.", ""));
 }
 
 bool BuilderPane::set_ratio(const std::string& path, double ratio) {
     if (blocked()) return false;
     const std::optional<blueprint::LayoutNode> root = cb::effective_layout(open_->blueprint);
-    if (!root) return refuse(Error("layout.invalid", "The blueprint has no layout.", ""));
+    if (!root) return refuse(Error(caliper_codes::kLayoutInvalid, "The blueprint has no layout.", ""));
     const blueprint::LayoutNode* n = pane_layout_node(*root, path);
     if (!n || n->kind != blueprint::LayoutNode::Kind::split || n->children.size() != 2)
-        return refuse(Error("layout.invalid", "No split of two panels there.", path));
+        return refuse(Error(caliper_codes::kLayoutInvalid, "No split of two panels there.", path));
     const blueprint::LayoutNode next = pane_with_ratio(*root, path, pane_snap_ratio(ratio));
     if (open_->blueprint.layout && next == *open_->blueprint.layout) return true;
     return run_plan(simulate({invocation("layout.set", {{"layout", cb::layout_to_flat(next, open_->blueprint)}})}),
@@ -1370,7 +1372,7 @@ bool BuilderPane::set_draft(std::string text) {
     draft_ = std::move(text);
     if (!port_->ready()) {
         draft_pending_ = true;
-        return refuse(Error("builder.busy", "A loader is running; the change waits until it is done.", ""));
+        return refuse(Error(caliper_codes::kBuilderBusy, "A loader is running; the change waits until it is done.", ""));
     }
     const cb::BlueprintTextCheck check = cb::check_blueprint_text(draft_, port_->resolver());
     diagnostics_.clear();
@@ -1407,7 +1409,7 @@ bool BuilderPane::set_draft(std::string text) {
 // ---- history and saving -----------------------------------------------------------------
 
 bool BuilderPane::undo() {
-    if (!port_->ready()) return refuse(Error("builder.busy", "A loader is running.", ""));
+    if (!port_->ready()) return refuse(Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
     end_gesture();
     if (editing_ && draft_pending_) set_editing(false);
     const CommandResult r = send(invocation("history.undo", json::object()), {}, {});
@@ -1419,7 +1421,7 @@ bool BuilderPane::undo() {
 }
 
 bool BuilderPane::redo() {
-    if (!port_->ready()) return refuse(Error("builder.busy", "A loader is running.", ""));
+    if (!port_->ready()) return refuse(Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
     end_gesture();
     if (editing_ && draft_pending_) set_editing(false);
     const CommandResult r = send(invocation("history.redo", json::object()), {}, {});
@@ -1449,8 +1451,8 @@ bool BuilderPane::save() {
 // ---- files ------------------------------------------------------------------------------
 
 bool BuilderPane::drop_files(const std::vector<std::string>& paths, CommandOrigin origin) {
-    if (paths.empty()) return refuse(Error("builder.nothing", "No files.", ""));
-    if (import_) return refuse(Error("builder.busy", "An import is running.", ""));
+    if (paths.empty()) return refuse(Error(caliper_codes::kBuilderNothing, "No files.", ""));
+    if (import_) return refuse(Error(caliper_codes::kBuilderBusy, "An import is running.", ""));
     json list = json::array();
     for (const auto& p : paths) list.push_back(p);
     CommandInvocation inv = invocation("data.import", {{"paths", list}, {"run", true}});

@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "internal.h"
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint {
 
@@ -58,7 +59,7 @@ public:
 
     bool table(const json& v, const std::string& path, const std::string& what) {
         if (v.is_object()) return true;
-        sink_.error("blueprint.wrong_type", what + " must be a table, not " + type_name(v) + ".", path);
+        sink_.error(caliper_codes::kBlueprintWrongType, what + " must be a table, not " + type_name(v) + ".", path);
         return false;
     }
 
@@ -67,13 +68,13 @@ public:
               const std::string& owner) {
         for (auto it = o.begin(); it != o.end(); ++it) {
             if (it.key() == "x" || contains(allowed, it.key())) continue;
-            sink_.error("blueprint.unknown_key", quote(it.key()) + " is not a key of " + owner + ".",
+            sink_.error(caliper_codes::kBlueprintUnknownKey, quote(it.key()) + " is not a key of " + owner + ".",
                         key_path(path, it.key()));
         }
     }
 
     void missing(const std::string& path, std::string_view key, const std::string& owner) {
-        sink_.error("blueprint.missing_key", owner + " needs the key " + quote(key) + ".", key_path(path, key));
+        sink_.error(caliper_codes::kBlueprintMissingKey, owner + " needs the key " + quote(key) + ".", key_path(path, key));
     }
 
     // A binding reference at a key that takes a literal is
@@ -81,14 +82,14 @@ public:
     // Places); any other value of the wrong type is blueprint.wrong_type.
     void wrong(const std::string& path, const json& v, const std::string& expected) {
         if (looks_like_reference(v)) {
-            sink_.error("blueprint.reference_not_allowed",
+            sink_.error(caliper_codes::kBlueprintReferenceNotAllowed,
                         path + " takes " + expected +
                             " only; a reference stands only where a value changes data, never where it changes the "
                             "shape of the blueprint.",
                         path);
             return;
         }
-        sink_.error("blueprint.wrong_type", path + " must be " + expected + ", not " + type_name(v) + ".", path);
+        sink_.error(caliper_codes::kBlueprintWrongType, path + " must be " + expected + ", not " + type_name(v) + ".", path);
     }
 
     std::optional<std::string> string(const json& o, const char* key, const std::string& path) {
@@ -136,7 +137,7 @@ public:
                                           const std::vector<std::string>& values, const char* what) {
         auto s = string(o, key, path);
         if (s && !contains(values, *s)) {
-            sink_.error("blueprint.bad_value", quote(*s) + " is not " + what + "; the choices are " + join(values) + ".",
+            sink_.error(caliper_codes::kBlueprintBadValue, quote(*s) + " is not " + what + "; the choices are " + join(values) + ".",
                         key_path(path, key));
             return std::nullopt;
         }
@@ -147,7 +148,7 @@ public:
         auto it = o.find(key);
         if (it == o.end()) return std::nullopt;
         if (!it->is_array() || it->size() != 2 || !(*it)[0].is_number() || !(*it)[1].is_number()) {
-            sink_.error("blueprint.wrong_type", key_path(path, key) + " must be [min, max], two numbers.",
+            sink_.error(caliper_codes::kBlueprintWrongType, key_path(path, key) + " must be [min, max], two numbers.",
                         key_path(path, key));
             return std::nullopt;
         }
@@ -187,7 +188,7 @@ public:
             if (ok) out = std::move(*r);
         }
         if (!ok) {
-            sink_.error("blueprint.bad_reference",
+            sink_.error(caliper_codes::kBlueprintBadReference,
                         (path.empty() ? std::string("A reference") : path) +
                             " is not a binding reference; it needs one of control, selection and state with a text "
                             "value, and may add field, entity and default.",
@@ -294,7 +295,7 @@ public:
         bool ok = it->is_array() && it->size() == N;
         for (std::size_t i = 0; ok && i < N; ++i) ok = (*it)[i].is_number();
         if (!ok) {
-            sink_.error("blueprint.wrong_type", kp + " must be a list of " + std::to_string(N) + " numbers.", kp);
+            sink_.error(caliper_codes::kBlueprintWrongType, kp + " must be a list of " + std::to_string(N) + " numbers.", kp);
             return;
         }
         for (std::size_t i = 0; i < N; ++i) out[i] = (*it)[i].get<double>();
@@ -303,7 +304,7 @@ public:
     Blueprint blueprint(const json& root) {
         Blueprint s;
         if (!root.is_object()) {
-            sink_.error("blueprint.wrong_type", std::string("A blueprint must be a table, not ") + type_name(root) + ".", "");
+            sink_.error(caliper_codes::kBlueprintWrongType, std::string("A blueprint must be a table, not ") + type_name(root) + ".", "");
             return s;
         }
         auto version = root.find("caliper_blueprint");
@@ -314,7 +315,7 @@ public:
             if (!as_integer(*version, v)) {
                 wrong("caliper_blueprint", *version, "an integer");
             } else if (v < kFormatVersion || v > kLatestFormatVersion) {
-                sink_.error("blueprint.unsupported_version",
+                sink_.error(caliper_codes::kBlueprintUnsupportedVersion,
                             "This blueprint has format version " + std::to_string(v) +
                                 ", and this reader knows format version " + std::to_string(kFormatVersion) +
                                 (v > kLatestFormatVersion ? "; open it with a newer Caliper." : "."),
@@ -340,7 +341,7 @@ public:
 
         if (auto it = root.find("source"); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type", "source must be an array of tables; write each one as [[source]].",
+                sink_.error(caliper_codes::kBlueprintWrongType, "source must be an array of tables; write each one as [[source]].",
                             "source");
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -349,7 +350,7 @@ public:
         }
         if (auto it = root.find("panel"); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type", "panel must be an array of tables; write each one as [[panel]].",
+                sink_.error(caliper_codes::kBlueprintWrongType, "panel must be an array of tables; write each one as [[panel]].",
                             "panel");
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -358,7 +359,7 @@ public:
         }
         if (auto it = root.find("control"); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type",
+                sink_.error(caliper_codes::kBlueprintWrongType,
                             "control must be an array of tables; write each one as [[control]].", "control");
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -367,7 +368,7 @@ public:
         }
         if (auto it = root.find("state"); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type", "state must be an array of tables; write each one as [[state]].",
+                sink_.error(caliper_codes::kBlueprintWrongType, "state must be an array of tables; write each one as [[state]].",
                             "state");
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -376,7 +377,7 @@ public:
         }
         if (auto it = root.find("program"); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type",
+                sink_.error(caliper_codes::kBlueprintWrongType,
                             "program must be an array of tables; write each one as [[program]].", "program");
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -386,7 +387,7 @@ public:
         // Inline pieces (design/programmable-graphics.md, Piece Files).
         if (auto it = root.find(kPiecesKey); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type", "piece must be an array of tables; write each one as [[piece]].",
+                sink_.error(caliper_codes::kBlueprintWrongType, "piece must be an array of tables; write each one as [[piece]].",
                             kPiecesKey);
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -395,7 +396,7 @@ public:
         }
         if (auto it = root.find("stage"); it != root.end()) {
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type", "stage must be an array of tables; write each one as [[stage]].",
+                sink_.error(caliper_codes::kBlueprintWrongType, "stage must be an array of tables; write each one as [[stage]].",
                             "stage");
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i) {
@@ -421,7 +422,7 @@ public:
                      const std::string& owner) {
         for (auto it = o.begin(); it != o.end(); ++it) {
             if (contains(allowed, it.key())) continue;
-            sink_.error("blueprint.unknown_key", quote(it.key()) + " is not a key of " + owner + ".",
+            sink_.error(caliper_codes::kBlueprintUnknownKey, quote(it.key()) + " is not a key of " + owner + ".",
                         key_path(path, it.key()));
         }
     }
@@ -432,7 +433,7 @@ public:
         auto v = integer(o, key, path);
         if (!v) return std::nullopt;
         if (*v < 0 || *v > 0xFFFFFFFFll) {
-            sink_.error("blueprint.out_of_range", key_path(path, key) + " must be from 0 to 4294967295.",
+            sink_.error(caliper_codes::kBlueprintOutOfRange, key_path(path, key) + " must be from 0 to 4294967295.",
                         key_path(path, key));
             return std::nullopt;
         }
@@ -502,7 +503,7 @@ public:
             if (ok) {
                 p.workgroups = w;
             } else {
-                sink_.error("blueprint.wrong_type", wp + " must be [x, y, z], three workgroup counts.", wp);
+                sink_.error(caliper_codes::kBlueprintWrongType, wp + " must be [x, y, z], three workgroup counts.", wp);
             }
         }
         p.params = params(o, path);
@@ -520,7 +521,7 @@ public:
         }
         auto k = output_kind_from_name(*kind);
         if (!k) {
-            sink_.error("blueprint.bad_value", quote(*kind) + " is not a kind of output; the kinds are geometry, pixels and tensor.",
+            sink_.error(caliper_codes::kBlueprintBadValue, quote(*kind) + " is not a kind of output; the kinds are geometry, pixels and tensor.",
                         key_path(path, "kind"));
             return out;
         }
@@ -534,7 +535,7 @@ public:
                 if (auto gp = geometry_part_from_name(*part)) {
                     out.part = *gp;
                 } else {
-                    sink_.error("blueprint.bad_value",
+                    sink_.error(caliper_codes::kBlueprintBadValue,
                                 quote(*part) + " is not a part of a geometry output; the parts are points and lines.",
                                 key_path(path, "part"));
                 }
@@ -555,7 +556,7 @@ public:
                     if (a) {
                         out.arrays.push_back(*a);
                     } else {
-                        sink_.error("blueprint.bad_value",
+                        sink_.error(caliper_codes::kBlueprintBadValue,
                                     "An array of a geometry output is positions, colors, values or radii.",
                                     index_path(key_path(path, "arrays"), i));
                     }
@@ -600,7 +601,7 @@ public:
                 if (auto pf = pixel_format_from_name(*f)) {
                     out.format = *pf;
                 } else {
-                    sink_.error("blueprint.bad_value", quote(*f) + " is not a pixel format; the format is rgba8unorm.",
+                    sink_.error(caliper_codes::kBlueprintBadValue, quote(*f) + " is not a pixel format; the format is rgba8unorm.",
                                 key_path(path, "format"));
                 }
             }
@@ -618,7 +619,7 @@ public:
         static const std::vector<std::string> one_pass = {"wgsl", "entry", "inputs", "output", "limits", "workgroups"};
         for (const std::string& k : one_pass)
             if (o.find(k) != o.end())
-                sink_.error("program.form_mixed",
+                sink_.error(caliper_codes::kProgramFormMixed,
                             "A program that pins a piece holds none of the keys of the one-pass form; " + quote(k) +
                                 " belongs to that form.",
                             key_path(path, k));
@@ -706,7 +707,7 @@ public:
         for (std::size_t i = 0; i < fields.size(); ++i) {
             const std::size_t colon = fields[i].find(": ");
             if (colon == std::string::npos) {
-                sink_.error("blueprint.bad_value", "A field is written name: type, as \"weight: f32\".",
+                sink_.error(caliper_codes::kBlueprintBadValue, "A field is written name: type, as \"weight: f32\".",
                             index_path(key_path(path, "fields"), i));
                 continue;
             }
@@ -726,7 +727,7 @@ public:
             if (ok) w[i] = static_cast<std::uint32_t>(v);
         }
         if (!ok)
-            sink_.error("blueprint.wrong_type", key_path(path, "workgroups") + " must be [x, y, z], three workgroup counts.",
+            sink_.error(caliper_codes::kBlueprintWrongType, key_path(path, "workgroups") + " must be [x, y, z], three workgroup counts.",
                         key_path(path, "workgroups"));
         return w;
     }
@@ -804,7 +805,7 @@ public:
                     if (ok) target.clear[i] = (*it)[i].get<float>();
                 }
                 if (!ok)
-                    sink_.error("blueprint.wrong_type", key_path(tp, "clear") + " must be [r, g, b, a], four numbers.",
+                    sink_.error(caliper_codes::kBlueprintWrongType, key_path(tp, "clear") + " must be [r, g, b, a], four numbers.",
                                 key_path(tp, "clear"));
             }
             d.targets.push_back(std::move(target));
@@ -891,7 +892,7 @@ public:
                 in.kind = *k;
             if (auto d = string(t, "dtype", ip)) {
                 if (tensor_dtypes(*d).empty())
-                    sink_.error("blueprint.bad_value",
+                    sink_.error(caliper_codes::kBlueprintBadValue,
                                 quote(*d) + " is not a dtype; the choices are f32, i32, u32, u8 and u16, or two to "
                                             "five of them joined by |, each once.",
                                 key_path(ip, "dtype"));
@@ -992,7 +993,7 @@ public:
                 }
             }
             if (!p.sample.emplace(input, std::move(s)).second)
-                sink_.error("blueprint.duplicate_id", "Two samples name the input " + quote(input) + ".", sp);
+                sink_.error(caliper_codes::kBlueprintDuplicateId, "Two samples name the input " + quote(input) + ".", sp);
         });
         if (auto v = string(o, "hash", path)) p.hash = *v;
         if (auto it = o.find("files"); it != o.end()) {
@@ -1059,7 +1060,7 @@ public:
                 c.kind = *k;
                 kind_known = true;
             } else {
-                sink_.error("blueprint.unknown_control_kind",
+                sink_.error(caliper_codes::kBlueprintUnknownControlKind,
                             quote(*kind) + " is not a kind of control; the kinds are " + join(control_kind_names()) +
                                 ".",
                             key_path(path, "kind"));
@@ -1081,7 +1082,7 @@ public:
                 ControlOptions& out = c.options;
                 for (auto k = opts.begin(); k != opts.end(); ++k) {
                     if (k.key() == "x" || contains(control_option_names(), k.key())) continue;
-                    sink_.error("blueprint.unknown_option",
+                    sink_.error(caliper_codes::kBlueprintUnknownOption,
                                 quote(k.key()) + " is not an option of a control; its options are " +
                                     join(control_option_names()) + ".",
                                 key_path(op, k.key()));
@@ -1144,7 +1145,7 @@ public:
             out.push_back(std::move(c));
         }
         if (list.empty())
-            sink_.error("blueprint.bad_value", path + " lists no choice; leave it out to give the control none.", path);
+            sink_.error(caliper_codes::kBlueprintBadValue, path + " lists no choice; leave it out to give the control none.", path);
         return out;
     }
 
@@ -1166,7 +1167,7 @@ public:
             }
         }
         if (list.empty())
-            sink_.error("blueprint.bad_value", lp + " lists no pattern; leave it out to draw every entity.", lp);
+            sink_.error(caliper_codes::kBlueprintBadValue, lp + " lists no pattern; leave it out to draw every entity.", lp);
         return out;
     }
 
@@ -1183,7 +1184,7 @@ public:
         if (auto t = v.find("target"); t != v.end()) {
             if (!t->is_array() || t->size() != 3 || !(*t)[0].is_number() || !(*t)[1].is_number() ||
                 !(*t)[2].is_number()) {
-                sink_.error("blueprint.wrong_type", key_path(path, "target") + " must be [x, y, z], three numbers.",
+                sink_.error(caliper_codes::kBlueprintWrongType, key_path(path, "target") + " must be [x, y, z], three numbers.",
                             key_path(path, "target"));
             } else {
                 out["target"] = *t;
@@ -1192,7 +1193,7 @@ public:
         for (const char* k : {"distance", "azimuth", "elevation"})
             if (auto n = number(v, k, path)) out[k] = *n;
         if (v.find("x") != v.end())
-            sink_.error("blueprint.unknown_key", "\"x\" is not a key of an orbit table.", key_path(path, "x"));
+            sink_.error(caliper_codes::kBlueprintUnknownKey, "\"x\" is not a key of an orbit table.", key_path(path, "x"));
         return out;
     }
 
@@ -1212,7 +1213,7 @@ public:
         if (auto it = o.find("transform"); it != o.end()) {
             const std::string tp = key_path(path, "transform");
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type",
+                sink_.error(caliper_codes::kBlueprintWrongType,
                             tp + " must be an array of tables; write each one as [[source.transform]].", tp);
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -1232,7 +1233,7 @@ public:
             return t;
         }
         if (!transform_op_from_string(*op, t.op)) {
-            sink_.error("blueprint.unknown_transform",
+            sink_.error(caliper_codes::kBlueprintUnknownTransform,
                         quote(*op) +
                             " is not a transform; the transforms are slice, reduce, normalise, window, surface and "
                             "path.",
@@ -1298,7 +1299,7 @@ public:
                         }
                     }
                     if (it->empty())
-                        sink_.error("blueprint.bad_value", cp + " lists no column; leave it out to take the default.", cp);
+                        sink_.error(caliper_codes::kBlueprintBadValue, cp + " lists no column; leave it out to take the default.", cp);
                 }
             }
         }
@@ -1328,7 +1329,7 @@ public:
         if (auto prim = string(o, "primitive", path)) {
             known = primitive_from_string(*prim, p.primitive);
             if (!known)
-                sink_.error("blueprint.unknown_primitive",
+                sink_.error(caliper_codes::kBlueprintUnknownPrimitive,
                             quote(*prim) + " is not a primitive; the primitives are " + join(all_primitive_names()) +
                                 ".",
                             key_path(path, "primitive"));
@@ -1347,7 +1348,7 @@ public:
                 for (auto s = it->begin(); s != it->end(); ++s) {
                     const std::string sp = key_path(bp, s.key());
                     if (!contains(slots_of(p.primitive), s.key())) {
-                        sink_.error("blueprint.unknown_slot",
+                        sink_.error(caliper_codes::kBlueprintUnknownSlot,
                                     quote(s.key()) + " is not a slot of a " + prim_name + "; its slots are " +
                                         join(slots_of(p.primitive)) + ".",
                                     sp);
@@ -1387,7 +1388,7 @@ public:
                 const std::vector<std::string>& allowed = options_of(p.primitive);
                 for (auto k = opts.begin(); k != opts.end(); ++k) {
                     if (k.key() == "x" || contains(allowed, k.key())) continue;
-                    sink_.error("blueprint.unknown_option",
+                    sink_.error(caliper_codes::kBlueprintUnknownOption,
                                 quote(k.key()) + " is not an option of a " + prim_name + "; its options are " +
                                     join(allowed) + ".",
                                 key_path(op, k.key()));
@@ -1424,7 +1425,7 @@ public:
                     if (l.is_boolean() || (l.is_string() && l.get<std::string>() == "auto")) {
                         out.legend = l;
                     } else if (l.is_string()) {
-                        sink_.error("blueprint.bad_value", lp + " must be \"auto\", true or false.", lp);
+                        sink_.error(caliper_codes::kBlueprintBadValue, lp + " must be \"auto\", true or false.", lp);
                     } else {
                         wrong(lp, l, "\"auto\", true or false");
                     }
@@ -1437,7 +1438,7 @@ public:
                     if (numbers_ok || (b.is_string() && b.get<std::string>() == "auto")) {
                         out.box = b;
                     } else if (b.is_string()) {
-                        sink_.error("blueprint.bad_value", bp + " must be \"auto\" or [x, y, z], three numbers.", bp);
+                        sink_.error(caliper_codes::kBlueprintBadValue, bp + " must be \"auto\" or [x, y, z], three numbers.", bp);
                     } else {
                         wrong(bp, b, "\"auto\" or [x, y, z], three numbers");
                     }
@@ -1468,7 +1469,7 @@ public:
         if (auto it = o.find("entity"); it != o.end()) {
             const std::string ep = key_path(path, "entity");
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type",
+                sink_.error(caliper_codes::kBlueprintWrongType,
                             ep + " must be an array of tables; write each one as [[panel.entity]].", ep);
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -1478,7 +1479,7 @@ public:
         if (auto it = o.find("annotation"); it != o.end()) {
             const std::string ap = key_path(path, "annotation");
             if (!it->is_array()) {
-                sink_.error("blueprint.wrong_type",
+                sink_.error(caliper_codes::kBlueprintWrongType,
                             ap + " must be an array of tables; write each one as [[panel.annotation]].", ap);
             } else {
                 for (std::size_t i = 0; i < it->size(); ++i)
@@ -1512,7 +1513,7 @@ public:
             out.push_back(std::move(v));
         }
         if (list.empty())
-            sink_.error("blueprint.bad_value", path + " lists no view; leave it out to save none.", path);
+            sink_.error(caliper_codes::kBlueprintBadValue, path + " lists no view; leave it out to save none.", path);
         return out;
     }
 
@@ -1541,7 +1542,7 @@ public:
             if (auto t = state_type_from_name(*type)) {
                 s.type = *t;
             } else {
-                sink_.error("blueprint.bad_value",
+                sink_.error(caliper_codes::kBlueprintBadValue,
                             quote(*type) + " is not a type of state variable; the types are number, integer, "
                                            "boolean, text, range and list.",
                             key_path(path, "type"));
@@ -1559,7 +1560,7 @@ public:
             } else {
                 for (const json& v : *it) s.choices.push_back(v);
                 if (it->empty())
-                    sink_.error("blueprint.bad_value", cp + " lists no value; leave it out to allow any.", cp);
+                    sink_.error(caliper_codes::kBlueprintBadValue, cp + " lists no value; leave it out to allow any.", cp);
             }
         }
         s.x = extension(o, path);
@@ -1575,7 +1576,7 @@ public:
             if (auto d = draw_kind_from_name(*draw)) {
                 e.draw = *d;
             } else {
-                sink_.error("blueprint.bad_value",
+                sink_.error(caliper_codes::kBlueprintBadValue,
                             quote(*draw) + " is not a draw kind; the kinds are points, lines and surface.",
                             key_path(path, "draw"));
             }
@@ -1634,7 +1635,7 @@ public:
             if (auto k = annotation_kind_from_name(*kind)) {
                 a.kind = *k;
             } else {
-                sink_.error("blueprint.bad_value",
+                sink_.error(caliper_codes::kBlueprintBadValue,
                             quote(*kind) + " is not a kind of annotation; the kinds are label, threshold, band and "
                                            "marker.",
                             key_path(path, "kind"));
@@ -1661,7 +1662,7 @@ public:
             return n;
         }
         if (!v.is_object()) {
-            sink_.error("blueprint.wrong_type",
+            sink_.error(caliper_codes::kBlueprintWrongType,
                         path + " must be a panel id or a table with split or tabs, not " + type_name(v) + ".", path);
             return n;
         }
@@ -1670,7 +1671,7 @@ public:
         if (v.find("panel") != v.end()) {
             // A leaf table { panel, min }.
             if (has_split || has_tabs) {
-                sink_.error("blueprint.bad_layout", path + " has panel together with split or tabs; a layout table has one.",
+                sink_.error(caliper_codes::kBlueprintBadLayout, path + " has panel together with split or tabs; a layout table has one.",
                             path);
                 return n;
             }
@@ -1684,14 +1685,14 @@ public:
                     as_integer((*it)[1], lines)) {
                     n.min = std::array<std::int64_t, 2>{columns, lines};
                 } else {
-                    sink_.error("blueprint.wrong_type", mp + " must be [columns, lines], two integers.", mp);
+                    sink_.error(caliper_codes::kBlueprintWrongType, mp + " must be [columns, lines], two integers.", mp);
                 }
             }
             n.x = extension(v, path);
             return n;
         }
         if (has_split == has_tabs) {
-            sink_.error("blueprint.bad_layout",
+            sink_.error(caliper_codes::kBlueprintBadLayout,
                         has_split ? path + " has both split and tabs; a layout table has one of them."
                                   : path + " needs split, with children, or tabs.",
                         path);
@@ -1719,7 +1720,7 @@ public:
                         }
                     }
                     if (sh->empty())
-                        sink_.error("blueprint.bad_value", sp + " lists no share; leave it out to split by ratio.", sp);
+                        sink_.error(caliper_codes::kBlueprintBadValue, sp + " lists no share; leave it out to split by ratio.", sp);
                 }
             }
             auto it = v.find("children");
@@ -1822,7 +1823,7 @@ Decoded<T> decode_item(const json& item, const std::string& path, int depth, F d
         T value = decode(item, path, sink);
         if (sink.errors() == 0) out.value = std::move(value);
     } catch (...) {
-        out.diagnostics.push_back({Severity::error, "blueprint.internal", "The blueprint library failed unexpectedly.", path});
+        out.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintInternal, "The blueprint library failed unexpectedly.", path});
     }
     return out;
 }
@@ -1838,7 +1839,7 @@ ParseResult from_json(const json& document) {
         Blueprint blueprint = detail::Decoder(sink).blueprint(document);
         if (sink.errors() == 0) r.blueprint = std::move(blueprint);
     } catch (...) {
-        r.diagnostics.push_back({Severity::error, "blueprint.internal", "The blueprint library failed unexpectedly.", ""});
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintInternal, "The blueprint library failed unexpectedly.", ""});
     }
     return r;
 }
@@ -1846,7 +1847,7 @@ ParseResult from_json(const json& document) {
 ParseResult from_json_text(std::string_view text) {
     ParseResult r;
     if (text.size() > limits::kTextBytes) {
-        r.diagnostics.push_back({Severity::error, "blueprint.too_large",
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintTooLarge,
                                  "The blueprint is " + std::to_string(text.size()) + " bytes long; the limit is " +
                                      std::to_string(limits::kTextBytes) + " bytes.",
                                  ""});
@@ -1879,24 +1880,24 @@ ParseResult from_json_text(std::string_view text) {
         };
         doc = json::parse(text.begin(), text.end(), callback);
     } catch (const TooDeep&) {
-        r.diagnostics.push_back({Severity::error, "blueprint.too_deep",
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintTooDeep,
                                  "The document nests more than " + std::to_string(limits::kDepth) +
                                      " levels of tables and arrays.",
                                  ""});
         return r;
     } catch (const json::parse_error& e) {
-        Diagnostic d{Severity::error, "blueprint.syntax", "The text is not valid JSON.", ""};
+        Diagnostic d{Severity::error, caliper_codes::kBlueprintSyntax, "The text is not valid JSON.", ""};
         const Position p = position_of_byte(text, e.byte > 0 ? e.byte - 1 : 0);
         d.line = p.line;
         d.column = p.column;
         r.diagnostics.push_back(d);
         return r;
     } catch (const DuplicateKey& e) {
-        r.diagnostics.push_back({Severity::error, "blueprint.syntax",
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintSyntax,
                                  "The JSON text repeats the key " + detail::quote(e.key) + " in one object.", ""});
         return r;
     } catch (...) {
-        r.diagnostics.push_back({Severity::error, "blueprint.syntax", "The text is not valid JSON.", ""});
+        r.diagnostics.push_back({Severity::error, caliper_codes::kBlueprintSyntax, "The text is not valid JSON.", ""});
         return r;
     }
     return from_json(doc);
@@ -1938,7 +1939,7 @@ Diagnostic stage_replaced(const json& stage, const std::string& path) {
         how = "put the stage's color into the color function of its draw.wgsl (point_color in points@1)";
     Diagnostic d;
     d.severity = Severity::warning;
-    d.code = "blueprint.stage_replaced";
+    d.code = caliper_codes::kBlueprintStageReplaced;
     d.path = path;
     d.message = "Stages were replaced by pieces, thus " + what +
                 " no longer runs. Write the same look as a piece program: copy points@1, or lines@1 for lines, into "

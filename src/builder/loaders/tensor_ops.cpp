@@ -1,6 +1,8 @@
 // The CPU reference implementation of the tensor transforms and statistics.
 #include <caliper_builder/loaders/tensor_ops.h>
 
+#include "caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -31,8 +33,8 @@ bool json_int(const json& v, int64_t* out) {
     return false;
 }
 
-Error bad(const std::string& code, const std::string& message, const std::string& where) {
-    return Error("transform." + code, message, where);
+Error bad(const char* code, const std::string& message, const std::string& where) {
+    return Error(code, message, where);
 }
 
 // Resolves axes against a rank: negative axes count from the end, none may repeat.
@@ -41,12 +43,12 @@ Error resolve_axes(const std::vector<int64_t>& axes, int rank, std::vector<int>*
     for (int64_t a : axes) {
         const int64_t r = a < 0 ? a + rank : a;
         if (r < 0 || r >= rank) {
-            return bad("axis_out_of_range",
+            return bad(caliper_codes::kTransformAxisOutOfRange,
                        "Axis " + std::to_string(a) + " does not exist in a tensor of rank " + std::to_string(rank) + ".",
                        "axis");
         }
         if (std::find(out->begin(), out->end(), static_cast<int>(r)) != out->end()) {
-            return bad("duplicate_axis", "Axis " + std::to_string(a) + " is listed twice.", "axis");
+            return bad(caliper_codes::kTransformDuplicateAxis, "Axis " + std::to_string(a) + " is listed twice.", "axis");
         }
         out->push_back(static_cast<int>(r));
     }
@@ -335,10 +337,10 @@ const char* normalise_mode_name(NormaliseMode mode) {
 }
 
 Error transform_from_json(const json& record, TensorTransform* out) {
-    if (!record.is_object()) return bad("bad_record", "A transform is a table with an `op` key.", "");
+    if (!record.is_object()) return bad(caliper_codes::kTransformBadRecord, "A transform is a table with an `op` key.", "");
     auto op_it = record.find("op");
-    if (op_it == record.end()) return bad("missing_key", "A transform needs `op`.", "op");
-    if (!op_it->is_string()) return bad("bad_value", "`op` is a string.", "op");
+    if (op_it == record.end()) return bad(caliper_codes::kTransformMissingKey, "A transform needs `op`.", "op");
+    if (!op_it->is_string()) return bad(caliper_codes::kTransformBadValue, "`op` is a string.", "op");
     const std::string op = op_it->get<std::string>();
     TensorTransform t;
     std::vector<std::string> allowed;
@@ -352,11 +354,11 @@ Error transform_from_json(const json& record, TensorTransform* out) {
         t.op = TransformOp::normalise;
         allowed = {"op", "axis", "mode"};
     } else {
-        return bad("unknown_op", "`op` is one of slice, reduce and normalise, not \"" + op + "\".", "op");
+        return bad(caliper_codes::kTransformUnknownOp, "`op` is one of slice, reduce and normalise, not \"" + op + "\".", "op");
     }
     for (auto it = record.begin(); it != record.end(); ++it) {
         if (std::find(allowed.begin(), allowed.end(), it.key()) == allowed.end()) {
-            return bad("unknown_key", "A " + op + " transform has no key `" + it.key() + "`.", it.key());
+            return bad(caliper_codes::kTransformUnknownKey, "A " + op + " transform has no key `" + it.key() + "`.", it.key());
         }
     }
     auto axis_it = record.find("axis");
@@ -365,29 +367,29 @@ Error transform_from_json(const json& record, TensorTransform* out) {
         if (json_int(*axis_it, &a)) {
             t.axes = {a};
         } else if (axis_it->is_array() && t.op != TransformOp::slice) {
-            if (axis_it->empty()) return bad("bad_value", "`axis` lists at least one axis.", "axis");
+            if (axis_it->empty()) return bad(caliper_codes::kTransformBadValue, "`axis` lists at least one axis.", "axis");
             if (axis_it->size() > static_cast<std::size_t>(kMaxTensorRank)) {
-                return bad("bad_value", "`axis` lists at most 8 axes.", "axis");
+                return bad(caliper_codes::kTransformBadValue, "`axis` lists at most 8 axes.", "axis");
             }
             for (const json& v : *axis_it) {
-                if (!json_int(v, &a)) return bad("bad_value", "`axis` lists integers.", "axis");
+                if (!json_int(v, &a)) return bad(caliper_codes::kTransformBadValue, "`axis` lists integers.", "axis");
                 t.axes.push_back(a);
             }
             t.axis_is_list = true;
         } else {
-            return bad("bad_value",
+            return bad(caliper_codes::kTransformBadValue,
                        t.op == TransformOp::slice ? "`axis` is an integer." : "`axis` is an integer or a list of integers.",
                        "axis");
         }
     } else if (t.op != TransformOp::normalise) {
-        return bad("missing_key", "A " + op + " transform needs `axis`.", "axis");
+        return bad(caliper_codes::kTransformMissingKey, "A " + op + " transform needs `axis`.", "axis");
     }
     if (t.op == TransformOp::slice) {
         auto get = [&](const char* key, std::optional<int64_t>* dst) -> Error {
             auto it = record.find(key);
             if (it == record.end()) return {};
             int64_t v = 0;
-            if (!json_int(*it, &v)) return bad("bad_value", std::string("`") + key + "` is an integer.", key);
+            if (!json_int(*it, &v)) return bad(caliper_codes::kTransformBadValue, std::string("`") + key + "` is an integer.", key);
             *dst = v;
             return {};
         };
@@ -396,13 +398,13 @@ Error transform_from_json(const json& record, TensorTransform* out) {
         if (Error e = get("stop", &t.stop)) return e;
         if (Error e = get("step", &t.step)) return e;
         if (t.index && (t.start || t.stop || t.step)) {
-            return bad("bad_value", "A slice takes either `index` or `start`, `stop` and `step`, not both.", "index");
+            return bad(caliper_codes::kTransformBadValue, "A slice takes either `index` or `start`, `stop` and `step`, not both.", "index");
         }
-        if (t.step && *t.step < 1) return bad("bad_value", "`step` is at least 1.", "step");
+        if (t.step && *t.step < 1) return bad(caliper_codes::kTransformBadValue, "`step` is at least 1.", "step");
     } else if (t.op == TransformOp::reduce) {
         auto fn_it = record.find("fn");
-        if (fn_it == record.end()) return bad("missing_key", "A reduce transform needs `fn`.", "fn");
-        if (!fn_it->is_string()) return bad("bad_value", "`fn` is a string.", "fn");
+        if (fn_it == record.end()) return bad(caliper_codes::kTransformMissingKey, "A reduce transform needs `fn`.", "fn");
+        if (!fn_it->is_string()) return bad(caliper_codes::kTransformBadValue, "`fn` is a string.", "fn");
         const std::string fn = fn_it->get<std::string>();
         bool found = false;
         for (ReduceFn f : kReduceFns) {
@@ -412,23 +414,23 @@ Error transform_from_json(const json& record, TensorTransform* out) {
             }
         }
         if (!found) {
-            return bad("bad_value",
+            return bad(caliper_codes::kTransformBadValue,
                        "`fn` is one of mean, sum, min, max, std, var, norm, argmax, argmin and entropy, not \"" + fn +
                            "\".",
                        "fn");
         }
         auto kd = record.find("keepdims");
         if (kd != record.end()) {
-            if (!kd->is_boolean()) return bad("bad_value", "`keepdims` is true or false.", "keepdims");
+            if (!kd->is_boolean()) return bad(caliper_codes::kTransformBadValue, "`keepdims` is true or false.", "keepdims");
             t.keepdims = kd->get<bool>();
         }
         if ((t.fn == ReduceFn::argmax || t.fn == ReduceFn::argmin) && t.axes.size() != 1) {
-            return bad("bad_value", std::string("`") + reduce_fn_name(t.fn) + "` takes exactly one axis.", "axis");
+            return bad(caliper_codes::kTransformBadValue, std::string("`") + reduce_fn_name(t.fn) + "` takes exactly one axis.", "axis");
         }
     } else {
         auto mode_it = record.find("mode");
-        if (mode_it == record.end()) return bad("missing_key", "A normalise transform needs `mode`.", "mode");
-        if (!mode_it->is_string()) return bad("bad_value", "`mode` is a string.", "mode");
+        if (mode_it == record.end()) return bad(caliper_codes::kTransformMissingKey, "A normalise transform needs `mode`.", "mode");
+        if (!mode_it->is_string()) return bad(caliper_codes::kTransformBadValue, "`mode` is a string.", "mode");
         const std::string mode = mode_it->get<std::string>();
         bool found = false;
         for (NormaliseMode m : kModes) {
@@ -438,7 +440,7 @@ Error transform_from_json(const json& record, TensorTransform* out) {
             }
         }
         if (!found) {
-            return bad("bad_value", "`mode` is one of minmax, zscore, softmax and l2, not \"" + mode + "\".", "mode");
+            return bad(caliper_codes::kTransformBadValue, "`mode` is one of minmax, zscore, softmax and l2, not \"" + mode + "\".", "mode");
         }
     }
     *out = std::move(t);
@@ -483,14 +485,14 @@ Error transform_result_shape(const std::vector<int64_t>& shape, DType dtype, con
     if (Error e = resolve_axes(t.axes, rank, &axes)) return e;
     switch (t.op) {
         case TransformOp::slice: {
-            if (axes.size() != 1) return bad("bad_value", "A slice takes exactly one axis.", "axis");
+            if (axes.size() != 1) return bad(caliper_codes::kTransformBadValue, "A slice takes exactly one axis.", "axis");
             const int a = axes[0];
             const int64_t n = shape[a];
             std::vector<int64_t> s = shape;
             if (t.index) {
                 const int64_t i = *t.index < 0 ? *t.index + n : *t.index;
                 if (i < 0 || i >= n) {
-                    return bad("index_out_of_range",
+                    return bad(caliper_codes::kTransformIndexOutOfRange,
                                "Index " + std::to_string(*t.index) + " is outside an axis of size " + std::to_string(n) +
                                    ".",
                                "index");
@@ -506,14 +508,14 @@ Error transform_result_shape(const std::vector<int64_t>& shape, DType dtype, con
             return {};
         }
         case TransformOp::reduce: {
-            if (axes.empty()) return bad("missing_key", "A reduce transform needs `axis`.", "axis");
+            if (axes.empty()) return bad(caliper_codes::kTransformMissingKey, "A reduce transform needs `axis`.", "axis");
             if (t.fn == ReduceFn::argmax || t.fn == ReduceFn::argmin) {
                 if (axes.size() != 1) {
-                    return bad("bad_value", std::string("`") + reduce_fn_name(t.fn) + "` takes exactly one axis.",
+                    return bad(caliper_codes::kTransformBadValue, std::string("`") + reduce_fn_name(t.fn) + "` takes exactly one axis.",
                                "axis");
                 }
                 if (shape[axes[0]] == 0) {
-                    return bad("empty_reduce", std::string("`") + reduce_fn_name(t.fn) + "` over an empty axis has no answer.",
+                    return bad(caliper_codes::kTransformEmptyReduce, std::string("`") + reduce_fn_name(t.fn) + "` over an empty axis has no answer.",
                                "axis");
                 }
             }
@@ -536,7 +538,7 @@ Error transform_result_shape(const std::vector<int64_t>& shape, DType dtype, con
 }
 
 TensorResult apply_transform(const TensorData& in, const TensorTransform& t) {
-    if (!in.valid()) return {bad("no_input", "The transform has no input tensor.", ""), {}};
+    if (!in.valid()) return {bad(caliper_codes::kTransformNoInput, "The transform has no input tensor.", ""), {}};
     std::vector<int64_t> out_shape;
     DType out_dtype = in.dtype();
     if (Error e = transform_result_shape(in.shape(), in.dtype(), t, &out_shape, &out_dtype)) return {e, {}};

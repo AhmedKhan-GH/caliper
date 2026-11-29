@@ -1,5 +1,6 @@
 #include "catalog_providers/metrics_catalog.h"
 
+#include "../../caliper_codes.gen.h"
 #include "catalog_providers/catalog_util.h"
 #include "metrics_store.h"
 
@@ -137,7 +138,7 @@ CatalogSampleResult MetricsCatalog::sample(const std::string& id, const CatalogS
     CatalogSampleResult out;
     Series s;
     if (!find(id, &s)) {
-        out.error = Error("catalog.not_found", "No metric has the id " + id + ".", "id");
+        out.error = Error(caliper_codes::kCatalogNotFound, "No metric has the id " + id + ".", "id");
         return out;
     }
     const std::size_t limit = std::max<std::size_t>(1, request.limit);
@@ -145,11 +146,11 @@ CatalogSampleResult MetricsCatalog::sample(const std::string& id, const CatalogS
     try {
         points = store_.scalars(s.run, s.tag, static_cast<std::uint64_t>(limit) + 1);
     } catch (const std::exception& e) {
-        out.error = Error("catalog.provider_failed", std::string("The metrics store failed: ") + e.what(), "id");
+        out.error = Error(caliper_codes::kCatalogProviderFailed, std::string("The metrics store failed: ") + e.what(), "id");
         return out;
     }
     if (points.empty()) {
-        out.error = Error("catalog.no_data", "The metric " + id + " has no points now; its run may be gone.", "id");
+        out.error = Error(caliper_codes::kCatalogNoData, "The metric " + id + " has no points now; its run may be gone.", "id");
         return out;
     }
     const bool cut = points.size() > limit;
@@ -182,7 +183,7 @@ ServedData MetricsCatalog::read(const std::string& id, const ServedRequest& requ
     ServedData out;
     Series s;
     if (!find(id, &s)) {
-        out.error = Error("resolve.unavailable",
+        out.error = Error(caliper_codes::kResolveUnavailable,
                           "No metric has the id " + id + ": its run or tag is gone, or it has no points yet.");
         return out;
     }
@@ -192,11 +193,11 @@ ServedData MetricsCatalog::read(const std::string& id, const ServedRequest& requ
     try {
         points = store_.scalars(s.run, s.tag, n + 1);
     } catch (const std::exception& e) {
-        out.error = Error("resolve.unavailable", std::string("The metrics store failed: ") + e.what());
+        out.error = Error(caliper_codes::kResolveUnavailable, std::string("The metrics store failed: ") + e.what());
         return out;
     }
     if (points.empty()) {
-        out.error = Error("resolve.unavailable", "The metric " + id + " has no points now; its run may be gone.");
+        out.error = Error(caliper_codes::kResolveUnavailable, "The metric " + id + " has no points now; its run may be gone.");
         return out;
     }
     const bool cut = points.size() > n;

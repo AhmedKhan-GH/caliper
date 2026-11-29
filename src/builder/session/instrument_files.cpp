@@ -1,3 +1,4 @@
+#include "caliper_codes.gen.h"
 #include "instrument_files.h"
 
 #include <cstdio>
@@ -12,8 +13,10 @@ namespace caliper_builder::session_detail {
 ManifestInfo read_manifest(const std::string& path) {
     ManifestInfo out;
     std::string text;
-    if (Error e = read_file_bounded(path, kMaxManifestBytes, &text, "instrument.not_blueprint")) {
-        out.error = e.code == "session.io" ? Error("instrument.not_found", "The instrument's manifest could not be read.", path) : e;
+    if (Error e = read_file_bounded(path, kMaxManifestBytes, &text, caliper_codes::kInstrumentNotBlueprint)) {
+        out.error = e.code == caliper_codes::kSessionIo
+                        ? Error(caliper_codes::kInstrumentNotFound, "The instrument's manifest could not be read.", path)
+                        : e;
         return out;
     }
     toml::table table;
@@ -21,20 +24,21 @@ ManifestInfo read_manifest(const std::string& path) {
     try {
         table = toml::parse(text);
     } catch (const toml::parse_error& e) {
-        out.error = Error("instrument.not_blueprint", "The manifest is not valid TOML: " + std::string(e.description()) + ".", path);
+        out.error = Error(caliper_codes::kInstrumentNotBlueprint,
+                          "The manifest is not valid TOML: " + std::string(e.description()) + ".", path);
         return out;
     }
 #else
     toml::parse_result parsed = toml::parse(text);
     if (!parsed) {
-        out.error = Error("instrument.not_blueprint", "The manifest is not valid TOML.", path);
+        out.error = Error(caliper_codes::kInstrumentNotBlueprint, "The manifest is not valid TOML.", path);
         return out;
     }
     table = std::move(parsed).table();
 #endif
     const toml::table* instrument = table["instrument"].as_table();
     if (!instrument) {
-        out.error = Error("instrument.not_blueprint", "The manifest has no [instrument] table.", path);
+        out.error = Error(caliper_codes::kInstrumentNotBlueprint, "The manifest has no [instrument] table.", path);
         return out;
     }
     auto text_of = [&](const char* key) { return (*instrument)[key].value<std::string>().value_or(std::string()); };

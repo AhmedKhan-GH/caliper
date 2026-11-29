@@ -2,6 +2,7 @@
 // the one file of the module that includes duckdb.hpp.
 #include "db.h"
 
+#include "caliper_codes.gen.h"
 #include "duckdb_sizing.h"
 #include "progress_watchdog.h"
 
@@ -45,10 +46,10 @@ std::string message_of(const std::exception& e) {
 
 Error error_of(duckdb::ExceptionType type, const std::string& message) {
     if (type == duckdb::ExceptionType::PERMISSION) {
-        return Error("loader.path_not_allowed", "The database refused to read a path: " + message);
+        return Error(caliper_codes::kLoaderPathNotAllowed, "The database refused to read a path: " + message);
     }
-    if (type == duckdb::ExceptionType::INTERRUPT) return Error("query.timeout", "The query was interrupted.");
-    return Error("loader.sql", message);
+    if (type == duckdb::ExceptionType::INTERRUPT) return Error(caliper_codes::kQueryTimeout, "The query was interrupted.");
+    return Error(caliper_codes::kLoaderSql, message);
 }
 
 Error error_of(duckdb::QueryResult& r) { return error_of(r.GetErrorType(), r.GetError()); }
@@ -58,7 +59,7 @@ Error error_of(const std::exception& e) {
         duckdb::ErrorData data(e);
         return error_of(data.Type(), data.Message());
     } catch (...) {
-        return Error("loader.sql", e.what());
+        return Error(caliper_codes::kLoaderSql, e.what());
     }
 }
 
@@ -144,7 +145,7 @@ Error Db::open(const std::string& path, const DbOptions& options, std::unique_pt
         db->impl_->db = std::make_unique<duckdb::DuckDB>(path.empty() ? nullptr : path.c_str(), &config);
         db->impl_->con = std::make_unique<duckdb::Connection>(*db->impl_->db);
     } catch (const std::exception& e) {
-        return Error("loader.database", "The workspace database could not be opened: " + message_of(e), path);
+        return Error(caliper_codes::kLoaderDatabase, "The workspace database could not be opened: " + message_of(e), path);
     }
     *out = std::move(db);
     return {};
@@ -189,7 +190,7 @@ Error Db::scalar(const std::string& sql, int64_t* out) {
     json r;
     if (Error e = rows(sql, &r)) return e;
     if (r.empty() || r[0].empty() || !r[0][0].is_number_integer()) {
-        return Error("loader.sql", "The query did not return an integer.");
+        return Error(caliper_codes::kLoaderSql, "The query did not return an integer.");
     }
     *out = r[0][0].get<int64_t>();
     return {};
@@ -213,10 +214,10 @@ Error check_one(duckdb::Connection& con, const std::string& sql, duckdb::Stateme
     try {
         auto statements = con.ExtractStatements(sql);
         if (statements.size() != 1 || statements[0]->type != type) {
-            return Error("loader.sql_not_select", std::string("The SQL must be exactly one ") + what + " statement.");
+            return Error(caliper_codes::kLoaderSqlNotSelect, std::string("The SQL must be exactly one ") + what + " statement.");
         }
     } catch (const std::exception& e) {
-        return Error("loader.sql", "The SQL does not parse: " + message_of(e));
+        return Error(caliper_codes::kLoaderSql, "The SQL does not parse: " + message_of(e));
     }
     return {};
 }
@@ -241,11 +242,11 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
     try {
         statements = con.ExtractStatements(sql);
     } catch (const std::exception& e) {
-        result.error = Error("loader.sql", "The SQL does not parse: " + message_of(e));
+        result.error = Error(caliper_codes::kLoaderSql, "The SQL does not parse: " + message_of(e));
         return result;
     }
     if (statements.size() != 1 || statements[0]->type != duckdb::StatementType::SELECT_STATEMENT) {
-        result.error = Error("loader.sql_not_select", "The SQL must be exactly one SELECT statement.");
+        result.error = Error(caliper_codes::kLoaderSqlNotSelect, "The SQL must be exactly one SELECT statement.");
         return result;
     }
     try {
@@ -378,7 +379,7 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
     } catch (...) {
     }
     if (result.error && fired) {
-        result.error = Error("query.timeout",
+        result.error = Error(caliper_codes::kQueryTimeout,
                              "The query made no progress within its silence limit of " + std::to_string(timeout_ms) + " ms.");
     }
     if (result.error) {

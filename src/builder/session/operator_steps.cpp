@@ -2,6 +2,8 @@
 // and `path` through their CPU references (caliper_builder/operators/
 // operators.h), and the rule that places the first operator of a live tensor
 // source in the script (design/instrument-interface.md, Operator Placement).
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/chain_hooks.h>
 
 #include <caliper_builder/operators/operators.h>
@@ -50,13 +52,14 @@ Error apply_operator(const blueprint::Transform& step, const TensorData& input, 
                      GeometryArrays* out) {
     const char* name = blueprint::to_string(step.op);
     if (!is_operator(step.op))
-        return Error("resolve.bad_transform", std::string("The step ") + name + " is not an operator.");
-    if (!out) return Error("resolve.bad_transform", "The operator has nowhere to write its geometry.");
+        return Error(caliper_codes::kResolveBadTransform, std::string("The step ") + name + " is not an operator.");
+    if (!out)
+        return Error(caliper_codes::kResolveBadTransform, "The operator has nowhere to write its geometry.");
     if (!input.valid() || input.rank() != 2)
-        return Error("resolve.operator_shape", std::string("The operator ") + name +
-                                                   " takes a tensor of rank 2, and its input has the shape " +
-                                                   shape_text(input.valid() ? input.shape() : std::vector<int64_t>{}) +
-                                                   ".");
+        return Error(caliper_codes::kResolveOperatorShape,
+                     std::string("The operator ") + name +
+                         " takes a tensor of rank 2, and its input has the shape " +
+                         shape_text(input.valid() ? input.shape() : std::vector<int64_t>{}) + ".");
     const int64_t rows = input.shape()[0], cols = input.shape()[1];
     const std::vector<float> data = floats_of(input);
     std::vector<float> steps;
@@ -91,14 +94,17 @@ Error apply_operator(const blueprint::Transform& step, const TensorData& input, 
         for (int c = 0; c < ncolumns; ++c) wanted[static_cast<std::size_t>(c)] = step.columns[c];
     }
     if (cols < 2)
-        return Error("resolve.operator_shape", "The operator path takes a tensor (R, D) with D at least 2, and its "
-                                               "input has the shape " + shape_text(input.shape()) + ".");
+        return Error(caliper_codes::kResolveOperatorShape,
+                     "The operator path takes a tensor (R, D) with D at least 2, and its "
+                     "input has the shape " +
+                         shape_text(input.shape()) + ".");
     std::array<int, 3> columns{0, 1, 2};
     for (int c = 0; c < ncolumns; ++c) {
         const int64_t col = wanted[static_cast<std::size_t>(c)];
         if (col < 0 || col >= cols)
-            return Error("resolve.operator_shape", "The path reads the column " + std::to_string(col) +
-                                                       ", and its input has " + std::to_string(cols) + " columns.");
+            return Error(caliper_codes::kResolveOperatorShape,
+                         "The path reads the column " + std::to_string(col) + ", and its input has " +
+                             std::to_string(cols) + " columns.");
         columns[static_cast<std::size_t>(c)] = static_cast<int>(col);
     }
     if (rows < 1) {

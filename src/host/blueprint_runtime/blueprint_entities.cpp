@@ -10,6 +10,7 @@
 #include "blueprint_runtime/blueprint_prepare.h"
 #include "blueprint_runtime/blueprint_runtime.h"   // house_blueprint_look
 
+#include "../../caliper_codes.gen.h"
 #include "draw/scene_pieces.h"
 #include "live/live_scene.h"
 #include "net/wire.h"
@@ -129,7 +130,7 @@ struct Staged {
 };
 
 Error shape_error(const std::string& path, const std::string& what) {
-    return Error("entity.shape", "The entity " + path + " has the wrong shape: " + what + ".");
+    return Error(caliper_codes::kEntityShape, "The entity " + path + " has the wrong shape: " + what + ".");
 }
 
 // Reads the slots of a points or lines entity. False with the entity's error.
@@ -149,9 +150,9 @@ bool stage_items(Staged& st, const EntityData& d) {
         const int64_t items = per > 0 ? int64_t(x.v.size()) / per : int64_t(x.v.size());
         if (n < 0) n = items;
         if (items != n) {
-            o.error = Error("entity.length", "The slots of the entity " + o.entity + " have different lengths: " +
-                                                 name + " has " + std::to_string(items) + " items, others " +
-                                                 std::to_string(n) + ".");
+            o.error = Error(caliper_codes::kEntityLength, "The slots of the entity " + o.entity + " have different lengths: " +
+                                                              name + " has " + std::to_string(items) + " items, others " +
+                                                              std::to_string(n) + ".");
             return false;
         }
         return true;
@@ -179,9 +180,9 @@ bool stage_items(Staged& st, const EntityData& d) {
         return false;
     }
     if (n > blueprint::limits::kEntityItems) {
-        o.error = Error("entity.limit", "The entity " + o.entity + " has " + std::to_string(n) +
-                                            " items, over the limit of " + std::to_string(blueprint::limits::kEntityItems) +
-                                            ".");
+        o.error = Error(caliper_codes::kEntityLimit, "The entity " + o.entity + " has " + std::to_string(n) +
+                                                         " items, over the limit of " + std::to_string(blueprint::limits::kEntityItems) +
+                                                         ".");
         return false;
     }
     for (int a = 0; a < 3; ++a)
@@ -217,8 +218,8 @@ bool stage_surface(Staged& st, const EntityData& d) {
     const int64_t R = h.shape[0], C = h.shape[1];
     if (R < 1 || C < 1 || R > blueprint::limits::kSurfaceSide || C > blueprint::limits::kSurfaceSide ||
         R * C > blueprint::limits::kSurfaceCells) {
-        o.error = Error("entity.limit", "The surface " + o.entity + " has " + std::to_string(R) + " x " +
-                                            std::to_string(C) + " cells, over the limit of 262,144 and 4,096 a side.");
+        o.error = Error(caliper_codes::kEntityLimit, "The surface " + o.entity + " has " + std::to_string(R) + " x " +
+                                                         std::to_string(C) + " cells, over the limit of 262,144 and 4,096 a side.");
         return false;
     }
     o.rows = R;
@@ -230,8 +231,8 @@ bool stage_surface(Staged& st, const EntityData& d) {
     if (const SlotData* s = find_slot(d, "values")) vals = numbers_of(*s);
     if ((xs.present && int64_t(xs.v.size()) != R) || (ys.present && int64_t(ys.v.size()) != C) ||
         (vals.present && int64_t(vals.v.size()) != R * C)) {
-        o.error = Error("entity.length", "The slots of the surface " + o.entity +
-                                             " do not fit its height: x has R items, y has C and values R x C.");
+        o.error = Error(caliper_codes::kEntityLength, "The slots of the surface " + o.entity +
+                                                          " do not fit its height: x has R items, y has C and values R x C.");
         return false;
     }
     o.row_coord.resize(size_t(R));
@@ -304,7 +305,7 @@ EntityScene build_entity_scene(const blueprint::Panel& panel, const PanelData& d
         for (const EntityData& x : data.entities)
             if (x.path == e.path) d = &x;
         if (!d) {
-            st.out.error = Error("entity.no_data", "The entity " + e.path + " has no data yet.");
+            st.out.error = Error(caliper_codes::kEntityNoData, "The entity " + e.path + " has no data yet.");
         } else if (d->error) {
             st.out.error = d->error;
         } else {

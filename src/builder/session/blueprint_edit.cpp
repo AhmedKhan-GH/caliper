@@ -1,3 +1,5 @@
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/session/interactive_commands.h>
 #include <caliper_builder/session/program_commands.h>
@@ -36,7 +38,7 @@ Error fail(std::string code, std::string message, std::string where = {}) {
 bool layout_is_locked(const blueprint::Blueprint& s) { return s.instrument.layout_locked.value_or(false); }
 
 Error layout_locked_error(const char* what) {
-    return fail("layout.locked",
+    return fail(caliper_codes::kLayoutLocked,
                 std::string("The instrument's layout is locked, so you cannot ") + what +
                     "; unlock the layout with layout.lock first.",
                 "instrument.layout_locked");
@@ -166,7 +168,8 @@ std::string str_arg(const json& args, const char* key) {
 BlueprintEdit source_add(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const std::string id = str_arg(args, "id");
     if (s.find_source(id))
-        return refuse(fail("source.exists", "The blueprint already has a source " + id + "; choose another id.", "args.id"));
+        return refuse(fail(caliper_codes::kSourceExists,
+                           "The blueprint already has a source " + id + "; choose another id.", "args.id"));
     auto decoded = blueprint::source_from_json(args, index_path("source", s.sources.size()));
     if (!decoded.ok()) return refuse(first_blueprint_error(decoded.diagnostics));
     blueprint::Blueprint next = s;
@@ -175,12 +178,13 @@ BlueprintEdit source_add(const blueprint::Blueprint& s, const json& args, const 
 }
 
 // Maps the patch library's refusals to the command layer's codes.
-Error patch_refusal(const std::vector<blueprint::Diagnostic>& diagnostics, const char* noun) {
+Error patch_refusal(const std::vector<blueprint::Diagnostic>& diagnostics, const char* not_found_code,
+                    const char* id_immutable_code) {
     Error err = first_blueprint_error(diagnostics);
-    const std::string n(noun);
-    if (err.code == "blueprint.not_found") return fail(n + ".not_found", err.message, "args.id");
-    if (err.code == "blueprint.bad_patch" && err.where.size() > 3 && err.where.compare(err.where.size() - 3, 3, ".id") == 0)
-        return fail(n + ".id_immutable", err.message, "args.patch.id");
+    if (err.code == caliper_codes::kBlueprintNotFound) return fail(not_found_code, err.message, "args.id");
+    if (err.code == caliper_codes::kBlueprintBadPatch && err.where.size() > 3 &&
+        err.where.compare(err.where.size() - 3, 3, ".id") == 0)
+        return fail(id_immutable_code, err.message, "args.patch.id");
     return err;
 }
 
@@ -188,7 +192,8 @@ BlueprintEdit source_patch(const blueprint::Blueprint& s, const json& args, cons
     const std::string id = str_arg(args, "id");
     const json patch = args.contains("patch") ? args["patch"] : json::object();
     blueprint::PatchResult r = blueprint::patch_source(s, id, patch, resolver);
-    if (!r.applied || !r.ok()) return refuse(patch_refusal(r.diagnostics, "source"));
+    if (!r.applied || !r.ok())
+        return refuse(patch_refusal(r.diagnostics, caliper_codes::kSourceNotFound, caliper_codes::kSourceIdImmutable));
     const blueprint::Source* src = r.blueprint.find_source(id);
     json result{{"source", src ? source_result_json(*src) : json::object()}};
     BlueprintEdit out;
@@ -204,18 +209,19 @@ BlueprintEdit source_remove(const blueprint::Blueprint& s, const json& args, con
     std::size_t index = s.sources.size();
     for (std::size_t i = 0; i < s.sources.size(); ++i)
         if (s.sources[i].id == id) index = i;
-    if (index == s.sources.size()) return refuse(fail("source.not_found", "The blueprint has no source " + id + ".", "args.id"));
+    if (index == s.sources.size())
+        return refuse(fail(caliper_codes::kSourceNotFound, "The blueprint has no source " + id + ".", "args.id"));
     for (std::size_t p = 0; p < s.panels.size(); ++p)
         for (const auto& [slot, value] : s.panels[p].bind)
             for (const auto& b : value.bindings)
                 if (binding_source(b) == id)
-                    return refuse(fail("source.in_use",
+                    return refuse(fail(caliper_codes::kSourceInUse,
                                        "The panel " + s.panels[p].id + " binds the source " + id +
                                            "; change or remove that panel first.",
                                        index_path("panel", p) + ".bind." + slot));
     for (std::size_t i = 0; i < s.sources.size(); ++i)
         if (s.sources[i].from && *s.sources[i].from == id)
-            return refuse(fail("source.in_use",
+            return refuse(fail(caliper_codes::kSourceInUse,
                                "The source " + s.sources[i].id + " derives from " + id + "; change or remove it first.",
                                index_path("source", i) + ".from"));
     blueprint::Blueprint next = s;
@@ -237,7 +243,8 @@ BlueprintEdit panel_create(const blueprint::Blueprint& s, const json& args, cons
     if (layout_is_locked(s)) return refuse(layout_locked_error("add a panel"));
     const std::string id = str_arg(args, "id");
     if (s.find_panel(id))
-        return refuse(fail("panel.exists", "The blueprint already has a panel " + id + "; choose another id.", "args.id"));
+        return refuse(fail(caliper_codes::kPanelExists,
+                           "The blueprint already has a panel " + id + "; choose another id.", "args.id"));
     json item = args;
     item.erase("place");
     auto decoded = blueprint::panel_from_json(item, index_path("panel", s.panels.size()));
@@ -250,7 +257,8 @@ BlueprintEdit panel_create(const blueprint::Blueprint& s, const json& args, cons
         const std::string where = str_arg(place, "where");
         const double share = place.contains("ratio") && place["ratio"].is_number() ? place["ratio"].get<double>() : 0.5;
         if (!layout || !layout_places(*layout, target))
-            return refuse(fail("panel.not_found", "The layout has no panel " + target + " to place the new panel next to.",
+            return refuse(fail(caliper_codes::kPanelNotFound,
+                               "The layout has no panel " + target + " to place the new panel next to.",
                                "args.place.target"));
         place_next_to(*layout, target, id, where, share);
     } else if (!layout) {
@@ -301,7 +309,8 @@ BlueprintEdit panel_patch(const blueprint::Blueprint& s, const json& args, const
     const std::string id = str_arg(args, "id");
     const json patch = args.contains("patch") ? args["patch"] : json::object();
     blueprint::PatchResult r = blueprint::patch_panel(s, id, patch, resolver);
-    if (!r.applied || !r.ok()) return refuse(patch_refusal(r.diagnostics, "panel"));
+    if (!r.applied || !r.ok())
+        return refuse(patch_refusal(r.diagnostics, caliper_codes::kPanelNotFound, caliper_codes::kPanelIdImmutable));
     const blueprint::Panel* panel = r.blueprint.find_panel(id);
     json result{{"panel", panel ? panel_result_json(*panel) : json::object()}};
     BlueprintEdit out;
@@ -317,10 +326,11 @@ BlueprintEdit panel_remove(const blueprint::Blueprint& s, const json& args, cons
     std::size_t index = s.panels.size();
     for (std::size_t i = 0; i < s.panels.size(); ++i)
         if (s.panels[i].id == id) index = i;
-    if (index == s.panels.size()) return refuse(fail("panel.not_found", "The blueprint has no panel " + id + ".", "args.id"));
+    if (index == s.panels.size())
+        return refuse(fail(caliper_codes::kPanelNotFound, "The blueprint has no panel " + id + ".", "args.id"));
     if (layout_is_locked(s)) return refuse(layout_locked_error("remove a panel"));
     if (!s.panels[index].closable.value_or(true))
-        return refuse(fail("panel.not_closable",
+        return refuse(fail(caliper_codes::kPanelNotClosable,
                            "The panel " + id + " is not closable; set closable to true before removing it.",
                            "args.id"));
     blueprint::Blueprint next = s;
@@ -343,19 +353,23 @@ BlueprintEdit layout_place(const blueprint::Blueprint& s, const json& args, cons
     const double share = args.contains("ratio") && args["ratio"].is_number() ? args["ratio"].get<double>() : 0.5;
     // From blueprint version 1 a leaf names a panel or a control.
     if (!s.find_panel(panel) && !s.find_control(panel))
-        return refuse(fail("panel.not_found", "The blueprint has no panel or control " + panel + ".", "args.panel"));
+        return refuse(
+            fail(caliper_codes::kPanelNotFound, "The blueprint has no panel or control " + panel + ".", "args.panel"));
     if (panel == target)
-        return refuse(fail("layout.same_panel", "A panel cannot be placed next to itself.", "args.target"));
+        return refuse(
+            fail(caliper_codes::kLayoutSamePanel, "A panel cannot be placed next to itself.", "args.target"));
     if (!s.find_panel(target) && !s.find_control(target))
-        return refuse(fail("panel.not_found", "The blueprint has no panel or control " + target + ".", "args.target"));
+        return refuse(fail(caliper_codes::kPanelNotFound, "The blueprint has no panel or control " + target + ".",
+                           "args.target"));
     std::optional<LayoutNode> layout = effective_layout(s);
     if (!layout || !layout_places(*layout, target))
-        return refuse(fail("panel.not_found", "The panel " + target + " is not in the layout, so nothing can be placed next to it.",
+        return refuse(fail(caliper_codes::kPanelNotFound,
+                           "The panel " + target + " is not in the layout, so nothing can be placed next to it.",
                            "args.target"));
     bool drop = false;
     remove_leaf(*layout, panel, &drop);
     // The target is another panel, so the layout keeps at least its leaf.
-    if (drop) return refuse(fail("layout.invalid", "The layout would be empty.", "args.panel"));
+    if (drop) return refuse(fail(caliper_codes::kLayoutInvalid, "The layout would be empty.", "args.panel"));
     place_next_to(*layout, target, panel, where, share);
     blueprint::Blueprint next = s;
     next.layout = std::move(layout);
@@ -376,7 +390,7 @@ BlueprintEdit layout_set(const blueprint::Blueprint& s, const json& args, const 
 BlueprintEdit layout_lock(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const auto it = args.find("locked");
     if (it == args.end() || !it->is_boolean())
-        return refuse(fail("command.invalid_args", "locked must be true or false.", "args.locked"));
+        return refuse(fail(caliper_codes::kCommandInvalidArgs, "locked must be true or false.", "args.locked"));
     const bool locked = it->get<bool>();
     blueprint::Blueprint next = s;
     if (locked) {
@@ -393,7 +407,7 @@ BlueprintEdit set_text(const blueprint::Blueprint& s, const json& args, const bl
     BlueprintTextCheck checked = check_blueprint_text(str_arg(args, "text"), resolver);
     if (checked.error) return refuse(std::move(checked.error));
     if (!(checked.blueprint.provenance == s.provenance))
-        return refuse(fail("blueprint.provenance_locked",
+        return refuse(fail(caliper_codes::kBlueprintProvenanceLocked,
                            s.provenance.empty()
                                ? std::string("No command writes a provenance table; only the app marks a blueprint that "
                                              "came from outside the workspace. Remove [provenance] from the text.")
@@ -454,7 +468,8 @@ struct Unflattener {
         const auto it = index.find(name);
         if (it == index.end()) {
             if (!panels.count(name)) {
-                error = fail("panel.not_found", "The layout names " + name + ", which is neither a node of the layout nor a panel of the blueprint.",
+                error = fail(caliper_codes::kPanelNotFound,
+                             "The layout names " + name + ", which is neither a node of the layout nor a panel of the blueprint.",
                              where);
                 return false;
             }
@@ -462,7 +477,8 @@ struct Unflattener {
             return true;
         }
         if (used[it->second] || depth > kMaxWalkDepth) {
-            error = fail("layout.invalid", "The node " + name + " is used more than once, or the nodes form a cycle.", where);
+            error = fail(caliper_codes::kLayoutInvalid,
+                         "The node " + name + " is used more than once, or the nodes form a cycle.", where);
             return false;
         }
         used[it->second] = true;
@@ -472,14 +488,14 @@ struct Unflattener {
         const bool has_ratio = node.contains("ratio") && node["ratio"].is_number();
         if (split == "tabs") {
             if (has_ratio) {
-                error = fail("layout.invalid", "Tabs take no ratio; set it to null.", base + ".ratio");
+                error = fail(caliper_codes::kLayoutInvalid, "Tabs take no ratio; set it to null.", base + ".ratio");
                 return false;
             }
             out.kind = LayoutNode::Kind::tabs;
         } else {
             out.kind = LayoutNode::Kind::split;
             if (!blueprint::split_from_string(split, out.split)) {
-                error = fail("layout.invalid", "A node splits horizontal, vertical or tabs.", base + ".split");
+                error = fail(caliper_codes::kLayoutInvalid, "A node splits horizontal, vertical or tabs.", base + ".split");
                 return false;
             }
             if (has_ratio) out.ratio = node["ratio"].get<double>();
@@ -487,7 +503,7 @@ struct Unflattener {
         if (node.contains("title") && node["title"].is_string()) out.title = node["title"].get<std::string>();
         if (node.contains("shares") && node["shares"].is_array()) {
             if (split == "tabs" || has_ratio) {
-                error = fail("layout.invalid", "Shares belong to a split without a ratio.", base + ".shares");
+                error = fail(caliper_codes::kLayoutInvalid, "Shares belong to a split without a ratio.", base + ".shares");
                 return false;
             }
             for (const json& v : node["shares"]) out.shares.push_back(v.is_number() ? v.get<double>() : 0.0);
@@ -496,7 +512,8 @@ struct Unflattener {
         const json& children = node.contains("children") ? node["children"] : json::array();
         for (std::size_t i = 0; i < children.size(); ++i) {
             if (!children[i].is_string()) {
-                error = fail("layout.invalid", "A child is a panel id or a node id.", base + ".children[" + std::to_string(i) + "]");
+                error = fail(caliper_codes::kLayoutInvalid, "A child is a panel id or a node id.",
+                             base + ".children[" + std::to_string(i) + "]");
                 return false;
             }
             LayoutNode child;
@@ -506,7 +523,8 @@ struct Unflattener {
             if (min != mins.end()) {
                 if (child.kind != LayoutNode::Kind::panel || !min->is_array() || min->size() != 2 ||
                     !(*min)[0].is_number_integer() || !(*min)[1].is_number_integer()) {
-                    error = fail("layout.invalid", "A minimum is [columns, lines] for a panel or control leaf.",
+                    error = fail(caliper_codes::kLayoutInvalid,
+                                 "A minimum is [columns, lines] for a panel or control leaf.",
                                  base + ".mins." + children[i].get<std::string>());
                     return false;
                 }
@@ -607,7 +625,8 @@ FlatLayoutParse layout_from_flat(const json& flat, const blueprint::Blueprint& s
     try {
         if (!flat.is_object() || !flat.contains("root") || !flat["root"].is_string() || !flat.contains("nodes") ||
             !flat["nodes"].is_array()) {
-            out.error = fail("layout.invalid", "A layout is {\"root\": \"<id>\", \"nodes\": [...]}.", "args.layout");
+            out.error = fail(caliper_codes::kLayoutInvalid, "A layout is {\"root\": \"<id>\", \"nodes\": [...]}.",
+                             "args.layout");
             return out;
         }
         const std::set<std::string> panels = panel_ids(s);
@@ -616,16 +635,18 @@ FlatLayoutParse layout_from_flat(const json& flat, const blueprint::Blueprint& s
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             const std::string where = "args.layout.nodes[" + std::to_string(i) + "].id";
             if (!nodes[i].is_object() || !nodes[i].contains("id") || !nodes[i]["id"].is_string()) {
-                out.error = fail("layout.invalid", "Each node has an id.", where);
+                out.error = fail(caliper_codes::kLayoutInvalid, "Each node has an id.", where);
                 return out;
             }
             const std::string id = nodes[i]["id"].get<std::string>();
             if (panels.count(id)) {
-                out.error = fail("layout.invalid", "The node id " + id + " is also a panel's id; node ids must differ from panel ids.", where);
+                out.error = fail(caliper_codes::kLayoutInvalid,
+                                 "The node id " + id + " is also a panel's id; node ids must differ from panel ids.",
+                                 where);
                 return out;
             }
             if (!u.index.emplace(id, i).second) {
-                out.error = fail("layout.invalid", "Two nodes have the id " + id + ".", where);
+                out.error = fail(caliper_codes::kLayoutInvalid, "Two nodes have the id " + id + ".", where);
                 return out;
             }
         }
@@ -635,12 +656,14 @@ FlatLayoutParse layout_from_flat(const json& flat, const blueprint::Blueprint& s
         }
         for (std::size_t i = 0; i < nodes.size(); ++i)
             if (!u.used[i]) {
-                out.error = fail("layout.invalid", "The node " + nodes[i]["id"].get<std::string>() + " cannot be reached from the root.",
+                out.error = fail(caliper_codes::kLayoutInvalid,
+                                 "The node " + nodes[i]["id"].get<std::string>() + " cannot be reached from the root.",
                                  "args.layout.nodes[" + std::to_string(i) + "]");
                 return out;
             }
     } catch (const std::exception& e) {
-        out.error = fail("layout.invalid", std::string("The layout could not be read: ") + e.what(), "args.layout");
+        out.error = fail(caliper_codes::kLayoutInvalid, std::string("The layout could not be read: ") + e.what(),
+                         "args.layout");
     }
     return out;
 }
@@ -698,9 +721,10 @@ BlueprintEdit apply_blueprint_edit(const blueprint::Blueprint& s, std::string_vi
         if (name == "annotation.set" || name == "annotation.remove")
             return apply_annotation_edit(s, name, args, resolver);
         if (name == "camera.save") return apply_camera_edit(s, name, args, resolver);
-        return refuse(fail("command.unknown", "This is not a command that edits the open blueprint.", std::string(name)));
+        return refuse(
+            fail(caliper_codes::kCommandUnknown, "This is not a command that edits the open blueprint.", std::string(name)));
     } catch (const std::exception& e) {
-        return refuse(fail("blueprint.internal", std::string("The edit failed unexpectedly: ") + e.what()));
+        return refuse(fail(caliper_codes::kBlueprintInternal, std::string("The edit failed unexpectedly: ") + e.what()));
     }
 }
 
@@ -730,7 +754,7 @@ BlueprintTextCheck check_blueprint_text(std::string_view text, const blueprint::
         out.error = first_blueprint_error(out.diagnostics);
         if (!out.error) out.blueprint = std::move(parsed.blueprint);
     } catch (const std::exception& e) {
-        out.error = fail("blueprint.internal", std::string("The blueprint could not be checked: ") + e.what());
+        out.error = fail(caliper_codes::kBlueprintInternal, std::string("The blueprint could not be checked: ") + e.what());
     }
     return out;
 }

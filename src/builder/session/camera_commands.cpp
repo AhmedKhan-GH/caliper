@@ -3,6 +3,8 @@
 // session adds the argument `orbit` from the app before the edit runs; without
 // it, as in a replay of the journal with no app, the edit is refused with
 // camera.no_orbit. The validator refuses a 17th view.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/interactive_commands.h>
 
 #include <utility>
@@ -33,15 +35,17 @@ BlueprintEdit camera_save(const blueprint::Blueprint& s, const json& args, const
     const auto nit = args.find("name");
     const std::string view_name = nit != args.end() && nit->is_string() ? nit->get<std::string>() : std::string();
     const blueprint::Panel* found = s.find_panel(id);
-    if (!found) return refuse_with(Error("panel.not_found", "The blueprint has no panel " + id + ".", "args.panel"));
+    if (!found)
+        return refuse_with(Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + id + ".", "args.panel"));
     if (found->primitive != blueprint::Primitive::scene)
-        return refuse_with(Error("camera.not_scene_panel",
+        return refuse_with(Error(caliper_codes::kCameraNotScenePanel,
                                  "The panel " + id + " is a " + blueprint::to_string(found->primitive) +
                                      " panel; name a scene panel.",
                                  "args.panel"));
     const auto oit = args.find("orbit");
     if (oit == args.end() || !oit->is_object())
-        return refuse_with(Error("camera.no_orbit", "camera.save needs the app's current orbit.", "args.orbit"));
+        return refuse_with(
+            Error(caliper_codes::kCameraNoOrbit, "camera.save needs the app's current orbit.", "args.orbit"));
 
     blueprint::SavedView view;
     view.name = view_name;

@@ -1,6 +1,8 @@
 // The tabular readers through DuckDB.
 #include "tabular.h"
 
+#include "caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -79,12 +81,12 @@ std::string cut_terminator(const std::string& sql) {
 }  // namespace
 
 Error tabular_relation(Db& db, const TabularRead& read, std::string* sql) {
-    if (read.files.empty()) return Error("loader.no_match", "The reader has no files to read.");
+    if (read.files.empty()) return Error(caliper_codes::kLoaderNoMatch, "The reader has no files to read.");
     if (Error e = validate_reader_options(read.reader, read.options)) return e;
     std::string files = "[";
     for (std::size_t i = 0; i < read.files.size(); ++i) {
         if (!sql_text_ok(read.files[i], false)) {
-            return Error("loader.bad_value", "A file path holds a control character.", read.files[i]);
+            return Error(caliper_codes::kLoaderBadValue, "A file path holds a control character.", read.files[i]);
         }
         if (i) files += ", ";
         files += sql_literal(read.files[i]);
@@ -100,11 +102,11 @@ Error tabular_relation(Db& db, const TabularRead& read, std::string* sql) {
         case ReaderKind::csv:
             function = "read_csv";
             if (!read.csv_columns.empty()) {
-                if (!o.empty()) return Error("loader.bad_value", "A typed CSV file takes no reader options.");
+                if (!o.empty()) return Error(caliper_codes::kLoaderBadValue, "A typed CSV file takes no reader options.");
                 std::string columns;
                 for (const ColumnInfo& c : read.csv_columns) {
                     if (!sql_text_ok(c.name, false) || !sql_text_ok(c.type, false)) {
-                        return Error("loader.malformed", "A column name holds a control character.", read.files[0]);
+                        return Error(caliper_codes::kLoaderMalformed, "A column name holds a control character.", read.files[0]);
                     }
                     columns += (columns.empty() ? "" : ", ") + sql_literal(c.name) + ": " + sql_literal(c.type);
                 }
@@ -124,7 +126,7 @@ Error tabular_relation(Db& db, const TabularRead& read, std::string* sql) {
         case ReaderKind::json:
         case ReaderKind::jsonl:
             if (!db.has_table_function("read_json")) {
-                return Error("loader.json_not_available",
+                return Error(caliper_codes::kLoaderJsonNotAvailable,
                              "This build's DuckDB has no JSON extension, so it cannot read JSON files; convert the "
                              "file to CSV or Parquet.");
             }
@@ -133,11 +135,11 @@ Error tabular_relation(Db& db, const TabularRead& read, std::string* sql) {
             else if (o.contains("format")) add("format = " + sql_literal(o["format"].get<std::string>()));
             break;
         case ReaderKind::arrow:
-            return Error("loader.arrow_not_available",
+            return Error(caliper_codes::kLoaderArrowNotAvailable,
                          "Arrow IPC files are not read natively yet; convert the file to Parquet, or use the Python "
                          "loader.");
         default:
-            return Error("loader.bad_value", std::string("The ") + reader_name(read.reader) + " reader is not tabular.");
+            return Error(caliper_codes::kLoaderBadValue, std::string("The ") + reader_name(read.reader) + " reader is not tabular.");
     }
     *sql = "SELECT * FROM " + function + "(" + files + params + ")";
     return {};
@@ -157,7 +159,7 @@ Error make_table_output(Db& db, const TabularRead& read, const TableOutput& outp
     const std::string name = sql_identifier(output.name);
     const std::string statement = std::string("CREATE ") + (output.copy ? "TABLE " : "VIEW ") + name + " AS " + body;
     if (Error e = db.check_create(statement)) {
-        return Error("loader.sql", "The output's SQL does not fit inside a view; write it as one plain SELECT.", "sql");
+        return Error(caliper_codes::kLoaderSql, "The output's SQL does not fit inside a view; write it as one plain SELECT.", "sql");
     }
     if (Error e = db.drop_relation(output.name)) return e;
     if (Error e = db.execute(statement)) return e;

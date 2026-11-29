@@ -1,6 +1,7 @@
 // The app's model runner (model_runner.h, design/hosted-runs.md).
 #include "model_runner.h"
 
+#include "../../caliper_codes.gen.h"
 #include "../env_gen.h"
 #include "run_connection.h"
 
@@ -425,7 +426,7 @@ public:
         cb::CatalogSampleResult out;
         std::vector<float> values;
         if (!copy(id, &values, nullptr)) {
-            out.error = fail("catalog.not_found", "The run source " + id + " is not there.", id);
+            out.error = fail(caliper_codes::kCatalogNotFound, "The run source " + id + " is not there.", id);
             return out;
         }
         const std::vector<std::int64_t> shape{static_cast<std::int64_t>(values.size())};
@@ -467,11 +468,12 @@ public:
         std::vector<float> values;
         std::uint64_t gen = 0;
         if (!copy(id, &values, &gen)) {
-            out.error = fail("resolve.unavailable", "The run source " + id + " has no data: the run or its series is not there yet.", id);
+            out.error =
+                fail(caliper_codes::kResolveUnavailable, "The run source " + id + " has no data: the run or its series is not there yet.", id);
             return out;
         }
         if (values.size() * sizeof(float) > request.max_bytes) {
-            out.error = fail("resolve.too_large", "The run source " + id + " is past the byte limit of the request.", id);
+            out.error = fail(caliper_codes::kResolveTooLarge, "The run source " + id + " is past the byte limit of the request.", id);
             return out;
         }
         cb::TensorResult t = cb::TensorData::allocate(cb::DType::f32, {static_cast<std::int64_t>(values.size())});
