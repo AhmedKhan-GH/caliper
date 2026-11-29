@@ -131,3 +131,23 @@ copies = [
     { file = "web/src/blueprint/page.ts", pattern = 'new URL\(`/(?P<value>v\d+)/commands/\$\{name\}`, base\)' },
     { file = "web/src/blueprint/programs.ts", pattern = "new URL\\('/(?P<value>v\\d+)/blueprint/', this\\.base\\)" },
 ]
+
+[entries.libtorch]
+title = "LibTorch"
+value = "2.5.1"
+summary = "Pinned prebuilt LibTorch version that C++ instruments and torch adapter tests link."
+source = "cmake/Dependencies.cmake sets PYTORCH_VERSION for the shared LibTorch cache. The CI workflow, README, and documentation pin the same version."
+status = "active"
+copies = [
+    { file = "cmake/Dependencies.cmake", pattern = '^set\(PYTORCH_VERSION "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"\)$' },
+    { file = ".github/workflows/build.yml", pattern = '^  LIBTORCH_VERSION: (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
+    { file = "README.md", pattern = 'alt="LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
+    { file = "README.md", pattern = 'img\.shields\.io/badge/LibTorch-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)-' },
+    { file = "README.md", pattern = 'Caliper instruments use \*\*LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\*\*\.' },
+    { file = "docs/development/setup-and-build.md", pattern = '^\| LibTorch \| `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`' },
+    { file = "docs/development/setup-and-build.md", pattern = 'Resolves LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+) for instruments' },
+    { file = "docs/development/setup-and-build.md", pattern = 'resolves LibTorch `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)` in a fixed order:' },
+    { file = "docs/development/setup-and-build.md", pattern = 'libtorch-macos-arm64-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.zip' },
+    { file = "docs/reference/packages-and-dependencies.md", pattern = 'pre-built LibTorch `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)` archives' },
+    { file = "docs/web/embedding-api.md", pattern = 'uses the cached LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.' },
+]
