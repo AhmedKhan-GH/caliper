@@ -135,6 +135,7 @@ TEST_CASE("feed provider: live smoke — each guaranteed channel yields a sample
     for (const char* id : kGuaranteed) {
         bool got = false;
         float value = 0.0f;
+        // Hang guard: stops a stuck sensor wait, not a speed bar.
         for (int i = 0; i < 100 && !got; ++i) {
             uint64_t cur = 0;
             CaliperFeedSample buf[16];

@@ -28,7 +28,7 @@ test('auto draws every view with the TypeScript views when the WebAssembly views
     await page.waitForFunction(() => {
       const els = [...document.querySelectorAll('caliper-view')] as El[];
       return els.length > 0 && els.every((e) => e.debugState().status === 'connected' && e.debugState().renderer);
-    }, null, { timeout: 30_000 });
+    }, null, { timeout: 30_000 }); // hang guard
     const got = await page.evaluate(() => [...document.querySelectorAll('caliper-view')].map((e) => {
       const s = (e as El).debugState();
       return [s.view, s.kind, s.drawer, s.renderer] as [string, string, string, string];

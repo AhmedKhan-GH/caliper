@@ -24,7 +24,7 @@ async def sessions(url: str) -> list:
     async with websockets.connect(url, compression=None, ping_interval=None) as ws:
         await ws.send(W.encode(W.Hello(W.ROLE_VIEWER)))
         while True:
-            msg = W.decode(await asyncio.wait_for(ws.recv(), 10))
+            msg = W.decode(await asyncio.wait_for(ws.recv(), 10))  # hang guard
             if isinstance(msg, W.Sessions):
                 await ws.send(W.encode(W.Bye(W.BYE_NORMAL, "done")))
                 return msg.sessions
@@ -50,7 +50,7 @@ async def watch(url: str, session: str | None, seconds: float, *, max_rate: floa
             await ws.send(W.encode(W.Attach(session)))
         end = None
         while end is None or time.monotonic() < end:
-            timeout = 10.0 if end is None else max(0.0, end - time.monotonic())
+            timeout = 10.0 if end is None else max(0.0, end - time.monotonic())  # hang guard
             try:
                 frame = await asyncio.wait_for(ws.recv(), timeout)
             except asyncio.TimeoutError:
@@ -132,7 +132,7 @@ async def control(url: str, session: str, lr: float, seconds: float = 8.0) -> di
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             try:
-                msg = W.decode(await asyncio.wait_for(ws.recv(), max(0.0, end - time.monotonic())))
+                msg = W.decode(await asyncio.wait_for(ws.recv(), max(0.0, end - time.monotonic())))  # hang guard
             except asyncio.TimeoutError:
                 break
             if isinstance(msg, W.Welcome):
@@ -187,7 +187,7 @@ async def pause_order(url: str, session: str, seconds: float = 8.0, after: int =
             if settle_until is not None and time.monotonic() >= settle_until:
                 break
             try:
-                msg = W.decode(await asyncio.wait_for(ws.recv(), 0.25))
+                msg = W.decode(await asyncio.wait_for(ws.recv(), 0.25))  # hang guard: bounds an idle recv wait
             except asyncio.TimeoutError:
                 continue
             if isinstance(msg, W.Views) and state == "start" and any(v["name"] == "loss" for v in msg.views):
@@ -204,7 +204,7 @@ async def pause_order(url: str, session: str, seconds: float = 8.0, after: int =
             if state == "paused" and settle_until is None and out["step"] is not None and total >= out["step"]:
                 # the paused step's values are all here (waited for, not timed); a
                 # short window then shows whether any value past it follows
-                settle_until = time.monotonic() + 0.5
+                settle_until = time.monotonic() + 0.5  # hang guard: bounds the post-pause observation window
             elif isinstance(msg, W.Ping):
                 await ws.send(W.encode(W.Pong(msg.nonce)))
             elif isinstance(msg, W.Error):

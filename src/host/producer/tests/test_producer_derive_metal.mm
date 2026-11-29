@@ -690,7 +690,7 @@ TEST_CASE("sizes, layouts, passes and the memory budget are refused before alloc
 
 TEST_CASE("the watchdog stops a derive program over its time, and a timeout goes without a wait") {
     using clock = std::chrono::steady_clock;
-    const auto settle = clock::now() + std::chrono::seconds(20);   // the reaper of earlier cases
+    const auto settle = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper of earlier cases
     while (caliper_producer_reaping() != 0 && clock::now() < settle)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     REQUIRE(caliper_producer_reaping() == 0);
@@ -751,7 +751,7 @@ fn last() { a[2] = a[1]; }
     // returned, and its objects wait in the reaper until it ends. The wall times are reported, not
     // held to a bound, because they depend on the runner.
     const bool running_after = caliper_producer_reaping() != 0;
-    const auto deadline = clock::now() + std::chrono::seconds(20);
+    const auto deadline = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper to finish
     while (caliper_producer_reaping() != 0 && clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const auto t3 = clock::now();

@@ -66,6 +66,7 @@ export { expect };
  * three-core CI runner a page stalls for seconds while its GPU views start
  * (SwiftShader compiles their pipelines), so a round trip gets 30 s. It still
  * waits on the state and ends as soon as it holds; the suite's default stays.
+ * Hang guard: stops a stuck test, not a speed bar.
  */
 export const roundTrip = expect.configure({ timeout: 30_000 });
 
@@ -246,6 +247,7 @@ type ViewEl = HTMLElement & { debugState(): Record<string, unknown>; settled(): 
  * pass the module's 30 start-up frames, over which the windows are laid out
  * (it publishes every 250 ms after them, every 15 frames before); then it must
  * grow by frames - 1 more.
+ * Hang guard: timeout stops a stuck test, not a speed bar.
  */
 export async function drawn(page: Page, selector = 'caliper-view', frames = 2, timeout = 30_000): Promise<void> {
   const settled = page.evaluate(async (sel) => {
@@ -280,6 +282,7 @@ export async function drawn(page: Page, selector = 'caliper-view', frames = 2, t
  * Waits until the view has received k more snapshots from its stream (the
  * TypeScript views' seq, the WebAssembly views' count of applied updates as
  * the module publishes it).
+ * Hang guard: timeout stops a stuck test, not a speed bar.
  */
 export async function snapshotsPass(page: Page, selector: string, k: number, timeout = 30_000): Promise<void> {
   const count = (sel: string) => {

@@ -98,6 +98,9 @@ def test_a_thousand_steps_stay_within_the_limit_and_span_the_run(tmp_path):
         ks.keep(step, lambda: b"abc")
         most = max(most, len(ks.kept))
     steps = [s for s, _ in ks.kept]
+    # Limit is 8, and KeptCheckpoints.keep (python/caliper/_managed.py:255-265) holds at most
+    # limit + 1 = 9 entries before thinning. KeptCheckpoints.due (line 226) keeps again once
+    # step >= last + stride, so the newest kept step stays strictly above 1000 - ks.stride.
     assert most <= 9 and len(steps) <= 9
     assert steps[0] == 1
     assert steps[-1] > 1000 - ks.stride
@@ -253,7 +256,7 @@ def _start(tmp_path, name, interventions=None, resume=None, parent=None):
     proc = subprocess.Popen([sys.executable, str(src)], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     try:
-        out, _ = proc.communicate(timeout=90)
+        out, _ = proc.communicate(timeout=90)  # hang guard
     except subprocess.TimeoutExpired:
         proc.kill()                           # by its own pid
         out, _ = proc.communicate()

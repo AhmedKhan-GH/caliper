@@ -1122,13 +1122,37 @@ class RegistriesIndexTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertIn("[Packages and Dependencies](packages-and-dependencies.md)", index)
 
     def test_index_discovers_all_five_registries_and_generated_doc_targets(self):
-        for name in ("codes", "limits", "names"):
+        for name in ("codes", "limits"):
             self._write(self.root, f"registry/{name}.toml", "schema_version = 1\n")
+
+        self._write(self.root, "registry/names.toml", SAMPLE_NAMES_TOML)
+        self._write(self.root, registry.NAMES_GLOSSARY_DOC_REL, SAMPLE_GLOSSARY_DOC_TEMPLATE)
+        self._write(
+            self.root,
+            "src/agent_name.h",
+            'inline constexpr const char* kAgentBin = "caliper-agent";\n',
+        )
+        self._write(
+            self.root,
+            "src/manifest_id.h",
+            'inline constexpr const char* kIdPrefix = "ai.caliperapp.";\n'
+            'inline constexpr const char* kEnvPrefix = "CALIPER_";\n'
+            'inline constexpr const char* kManifestExt = ".caliper.toml";\n',
+        )
+        self._write(
+            self.root,
+            "web/src/element.ts",
+            "customElements.define('caliper-view', class extends HTMLElement {});\n",
+        )
 
         self._write(
             self.root,
             "registry/env.toml",
-            SAMPLE_ENV_TOML,
+            SAMPLE_ENV_TOML.replace(
+                "schema_version = 1\n",
+                'schema_version = 1\n\n[false_positives]\nCALIPER_ = "Shared prefix from names registry."\n',
+                1,
+            ),
         )
         self._write(self.root, registry.ENV_DOC_REL, SAMPLE_ENV_DOC_TEMPLATE)
         self._write(self.root, "src/app_paths.cpp", 'const char* dir = std::getenv("CALIPER_DATA_DIR");\n')
@@ -1147,11 +1171,12 @@ class RegistriesIndexTest(RegistryFixtureMixin, unittest.TestCase):
 
         index = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
         positions = [
-            index.index(f"registry/{name}.toml")
+            index.index(f"[`registry/{name}.toml`]")
             for name in ("versions", "env", "names", "limits", "codes")
         ]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("[Folders and Environment](folders-and-environment.md)", index)
+        self.assertIn("[Naming](naming.md), [Glossary](glossary.md)", index)
         self.assertIn("None (verified in place)", index)
         for name in ("versions", "env", "names", "limits", "codes"):
             self.assertIn(
@@ -1584,6 +1609,21 @@ export function read(loader: { CALIPER_VIEWS_KINDS?: string[] }, s: string) {
         self._write(self.root, "python/caliper/_web/bundle.js", 'const x = "CALIPER_IGNORED_WEB";\n')
         self._write(self.root, "src/table.inc", 'const char* x = "CALIPER_IGNORED_INC";\n')
         self._write(self.root, "docs/example.py", 'X = "CALIPER_IGNORED_OUTSIDE_SCAN_DIRS"\n')
+        self._write(
+            self.root,
+            "src/host/names_gen.h",
+            'inline constexpr const char* kFixedEnvPrefix = "CALIPER_UNREGISTERED_GEN";\n',
+        )
+        self._write(
+            self.root,
+            "python/caliper/_names_gen.py",
+            'ENV_PREFIX = "CALIPER_UNREGISTERED_GEN"\n',
+        )
+        self._write(
+            self.root,
+            "web/src/names.gen.ts",
+            'export const FIXED = { env_prefix: "CALIPER_UNREGISTERED_GEN" } as const;\n',
+        )
 
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
         self.assertEqual(code, 0, stderr)
@@ -1711,6 +1751,1053 @@ CALIPER_UNUSED_FP = "Allow-listed token not referenced in this fixture."
                 code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
                 self.assertEqual(code, 2, f"{case_name}: expected exit 2, got {code}; stderr={stderr!r}")
                 self.assertIn("registry: ", stderr)
+
+
+SAMPLE_NAMES_TOML = """\
+schema_version = 1
+
+[products.wire_protocol]
+title = "Caliper Wire Protocol"
+code_names = []
+summary = "Binary WebSocket stream for live sessions."
+source = "Defines /v3/stream messages."
+status = "active"
+copies = []
+
+[products.agent]
+title = "Caliper Agent"
+code_names = ["caliper-agent", "caliper.agent"]
+glossary = "The agent executable (`caliper-agent`) that powers inline sessions."
+summary = "Agent executable for inline widget sessions."
+source = "Defined in pyproject.toml."
+status = "active"
+copies = [
+    { file = "src/agent_name.h", pattern = 'kAgentBin = "(?P<value>[^"]+)"' },
+]
+
+[products.app]
+title = "Caliper App"
+code_names = ["caliper"]
+summary = "Native desktop application."
+source = "Defined in CMakeLists.txt."
+status = "active"
+copies = []
+
+[products.http_api]
+title = "Caliper HTTP API"
+code_names = ["/v0/"]
+summary = "Local HTTP command interface."
+source = "Served by Caliper App."
+status = "active"
+copies = []
+
+[kinds.dot_hierarchy]
+title = "Dot Hierarchy"
+separator = "."
+pattern = '^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$'
+examples = ["app.info", "session.open"]
+summary = "Structured command names use one dot between domain and verb."
+source = "Enforced on command_table.json."
+status = "active"
+copies = []
+
+[kinds.pascal_type]
+title = "Pascal Type"
+separator = "case"
+pattern = '^[A-Z][A-Za-z0-9]*$'
+examples = ["CaliperTensor", "HostRenderer"]
+summary = "C++ and TypeScript types use PascalCase."
+source = "Code convention across C++ and TypeScript."
+status = "active"
+copies = []
+
+[fixed.id_prefix]
+category = "prefix"
+value = "ai.caliperapp."
+summary = "Reverse-DNS prefix for manifest identifiers."
+source = "Checked by manifest loader."
+status = "active"
+copies = [
+    { file = "src/manifest_id.h", pattern = 'kIdPrefix = "(?P<value>[^"]+)"' },
+]
+
+[fixed.env_prefix]
+category = "prefix"
+value = "CALIPER_"
+summary = "Shared prefix for environment variables."
+source = "Checked by env registry."
+status = "active"
+copies = [
+    { file = "src/manifest_id.h", pattern = 'kEnvPrefix = "(?P<value>[^"]+)"' },
+]
+
+[fixed.element_view]
+category = "element"
+value = "caliper-view"
+summary = "Primary custom element for browser views."
+source = "Registered in web/src/element.ts."
+status = "active"
+copies = [
+    { file = "web/src/element.ts", pattern = "customElements\\\\.define\\\\('(?P<value>[^']+)'" },
+]
+
+[fixed.instrument_manifest_ext]
+category = "extension"
+value = ".caliper.toml"
+summary = "Filename suffix for instrument manifests."
+source = "Discovered by instrument scanner."
+status = "active"
+copies = [
+    { file = "src/manifest_id.h", pattern = 'kManifestExt = "(?P<value>[^"]+)"' },
+]
+
+[retired.applet]
+term = "applet"
+retired_on = "2026-11-28"
+case_sensitive = false
+allowed_paths = ["docs/legacy.md", "docs/archive"]
+summary = "Old name for an instrument."
+source = "Renamed during ABI epoch 4."
+status = "retired"
+replaced_by = "instrument"
+copies = []
+
+[retired.spec]
+term = "spec"
+retired_on = "2026-11-28"
+case_sensitive = false
+allowed_paths = []
+summary = "Old name for a blueprint."
+source = "Renamed when blueprints replaced specs."
+status = "retired"
+replaced_by = "blueprint"
+copies = []
+
+[retired.caliper_lib]
+term = "Caliper LIB"
+retired_on = "2026-11-28"
+case_sensitive = true
+allowed_paths = []
+summary = "Old capitalization for Caliper Python."
+source = "Standardized product titles."
+status = "retired"
+replaced_by = "Caliper Python"
+copies = []
+
+[retired.dev_prefix]
+term = "dev.caliper."
+retired_on = "2026-11-28"
+case_sensitive = true
+allowed_paths = ["src/compat_ids.cpp"]
+summary = "Old reverse-DNS manifest prefix."
+source = "Moved to ai.caliperapp."
+status = "retired"
+replaced_by = "ai.caliperapp."
+copies = []
+"""
+
+SAMPLE_GLOSSARY_DOC_TEMPLATE = """\
+# Glossary
+
+Introductory prose before product surfaces.
+
+## Products
+
+<!-- BEGIN generated glossary products -->
+stale glossary products
+<!-- END generated glossary products -->
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Core | Runtime code. |
+"""
+
+
+class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._stage_names_repo(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _stage_names_repo(
+        self,
+        root: Path,
+        names_toml: str = SAMPLE_NAMES_TOML,
+        glossary_doc: str = SAMPLE_GLOSSARY_DOC_TEMPLATE,
+    ) -> None:
+        self._write(root, "registry/names.toml", names_toml)
+        self._write(root, registry.NAMES_GLOSSARY_DOC_REL, glossary_doc)
+        self._write(
+            root,
+            "src/agent_name.h",
+            'inline constexpr const char* kAgentBin = "caliper-agent";\n',
+        )
+        self._write(
+            root,
+            "src/manifest_id.h",
+            'inline constexpr const char* kIdPrefix = "ai.caliperapp.";\n'
+            'inline constexpr const char* kEnvPrefix = "CALIPER_";\n'
+            'inline constexpr const char* kManifestExt = ".caliper.toml";\n',
+        )
+        self._write(
+            root,
+            "web/src/element.ts",
+            "customElements.define('caliper-view', class extends HTMLElement {});\n",
+        )
+
+    def test_snake_to_pascal_helper(self):
+        self.assertEqual(registry.snake_to_pascal("http_api"), "HttpApi")
+        self.assertEqual(
+            registry.snake_to_pascal("instrument_manifest_ext"),
+            "InstrumentManifestExt",
+        )
+        self.assertEqual(registry.snake_to_pascal("app"), "App")
+
+    def test_write_then_check_round_trip_and_default_mode(self):
+        # Before --write, generated targets are missing and glossary block is stale -> exit 1.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertIn(registry.NAMES_HEADER_REL, stderr)
+        self.assertIn(registry.NAMES_PYTHON_REL, stderr)
+        self.assertIn(registry.NAMES_TS_REL, stderr)
+        self.assertIn(registry.NAMES_DOC_REL, stderr)
+        self.assertIn(registry.NAMES_GLOSSARY_DOC_REL, stderr)
+
+        # --write generates all 5 targets and exits 0 without printing report-mode output.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        for rel in (
+            registry.NAMES_HEADER_REL,
+            registry.NAMES_PYTHON_REL,
+            registry.NAMES_TS_REL,
+            registry.NAMES_DOC_REL,
+            registry.NAMES_GLOSSARY_DOC_REL,
+        ):
+            self.assertIn(rel, stdout)
+            self.assertTrue((self.root / rel).is_file())
+        self.assertNotIn("report mode", stdout)
+
+        # Second --write is idempotent.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("already up to date", stdout)
+
+        # --check and default mode pass with exit 0.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root)])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+
+    def test_exact_content_of_all_five_generated_targets(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        # 1. C++17 header
+        header = (self.root / registry.NAMES_HEADER_REL).read_text(encoding="utf-8")
+        self.assertTrue(
+            header.startswith(
+                "// names_gen.h: canonical product names and shared naming constants.\n"
+                "// Generated by scripts/registry.py from registry/names.toml; do not edit by hand.\n"
+                "#pragma once\n"
+            )
+        )
+        self.assertIn("#include <array>", header)
+        self.assertIn("#include <string_view>", header)
+        self.assertIn("namespace caliper_names {", header)
+        self.assertIn("struct ProductSurface {", header)
+        self.assertIn(
+            'inline constexpr std::string_view kProductWireProtocolTitle = "Caliper Wire Protocol";',
+            header,
+        )
+        self.assertIn(
+            'inline constexpr std::string_view kProductWireProtocolCodeName = "";',
+            header,
+        )
+        self.assertIn(
+            'inline constexpr std::string_view kProductAgentCodeName = "caliper-agent";',
+            header,
+        )
+        self.assertIn(
+            'inline constexpr std::string_view kProductHttpApiTitle = "Caliper HTTP API";',
+            header,
+        )
+        self.assertIn("inline constexpr std::array<ProductSurface, 4> kProducts = {{", header)
+        self.assertIn(
+            'inline constexpr std::string_view kFixedIdPrefix = "ai.caliperapp.";',
+            header,
+        )
+        self.assertIn(
+            'inline constexpr std::string_view kFixedInstrumentManifestExt = ".caliper.toml";',
+            header,
+        )
+
+        # 2. Python generated module executes cleanly and exposes exact objects/constants
+        py_src = (self.root / registry.NAMES_PYTHON_REL).read_text(encoding="utf-8")
+        self.assertTrue(
+            py_src.startswith(
+                '"""Canonical product names and shared naming constants. '
+                'Generated by scripts/registry.py from registry/names.toml; do not edit by hand."""'
+            )
+        )
+        self.assertIn("from __future__ import annotations", py_src)
+        ns: dict[str, object] = {}
+        exec(compile(py_src, registry.NAMES_PYTHON_REL, "exec"), ns)  # noqa: S102
+        self.assertEqual(
+            list(ns["PRODUCTS"].keys()),
+            ["wire_protocol", "agent", "app", "http_api"],
+        )
+        self.assertEqual(ns["PRODUCTS"]["wire_protocol"], ("Caliper Wire Protocol", ()))
+        self.assertEqual(ns["PRODUCTS"]["agent"], ("Caliper Agent", ("caliper-agent", "caliper.agent")))
+        self.assertEqual(ns["PRODUCTS"]["app"], ("Caliper App", ("caliper",)))
+        self.assertEqual(
+            ns["PRODUCT_TITLES"],
+            {
+                "wire_protocol": "Caliper Wire Protocol",
+                "agent": "Caliper Agent",
+                "app": "Caliper App",
+                "http_api": "Caliper HTTP API",
+            },
+        )
+        self.assertEqual(
+            ns["FIXED"],
+            {
+                "id_prefix": "ai.caliperapp.",
+                "env_prefix": "CALIPER_",
+                "element_view": "caliper-view",
+                "instrument_manifest_ext": ".caliper.toml",
+            },
+        )
+        self.assertEqual(ns["ID_PREFIX"], "ai.caliperapp.")
+        self.assertEqual(ns["ENV_PREFIX"], "CALIPER_")
+        self.assertEqual(ns["ELEMENT_VIEW"], "caliper-view")
+        self.assertEqual(ns["INSTRUMENT_MANIFEST_EXT"], ".caliper.toml")
+
+        # 3. TypeScript generated module
+        ts_src = (self.root / registry.NAMES_TS_REL).read_text(encoding="utf-8")
+        self.assertTrue(
+            ts_src.startswith(
+                "// Generated by scripts/registry.py from registry/names.toml; do not edit by hand.\n"
+            )
+        )
+        self.assertIn("export interface ProductSurface {", ts_src)
+        self.assertIn("  readonly title: string;", ts_src)
+        self.assertIn("  readonly codeNames: readonly string[];", ts_src)
+        self.assertIn(
+            '  wire_protocol: { title: "Caliper Wire Protocol", codeNames: [] },',
+            ts_src,
+        )
+        self.assertIn(
+            '  agent: { title: "Caliper Agent", codeNames: ["caliper-agent", "caliper.agent"] },',
+            ts_src,
+        )
+        self.assertIn("} as const satisfies Readonly<Record<string, ProductSurface>>;", ts_src)
+        self.assertIn('  id_prefix: "ai.caliperapp.",', ts_src)
+        self.assertIn("} as const satisfies Readonly<Record<string, string>>;", ts_src)
+
+        # 4. Generated docs/reference/naming.md
+        naming_doc = (self.root / registry.NAMES_DOC_REL).read_text(encoding="utf-8")
+        self.assertTrue(
+            naming_doc.startswith(
+                "<!-- Generated by scripts/registry.py from registry/names.toml; do not edit by hand. -->\n"
+                "# Naming\n"
+            )
+        )
+        self.assertIn("## Product Surfaces\n", naming_doc)
+        self.assertIn(
+            "| Caliper Wire Protocol | — | Binary WebSocket stream for live sessions. |",
+            naming_doc,
+        )
+        self.assertIn(
+            "| Caliper Agent | `caliper-agent`, `caliper.agent` | Agent executable for inline widget sessions. |",
+            naming_doc,
+        )
+        self.assertIn("## Identifier Rules\n", naming_doc)
+        self.assertIn(
+            "| Dot Hierarchy | `.` | `^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$` | `app.info`, `session.open` |",
+            naming_doc,
+        )
+        self.assertIn(
+            "| Pascal Type | case | `^[A-Z][A-Za-z0-9]*$` | `CaliperTensor`, `HostRenderer` |",
+            naming_doc,
+        )
+        self.assertIn("## Shared Strings\n", naming_doc)
+        self.assertIn(
+            "| `id_prefix` | `prefix` | `ai.caliperapp.` | Reverse-DNS prefix for manifest identifiers. |",
+            naming_doc,
+        )
+        self.assertIn("## Retired Names\n", naming_doc)
+        self.assertIn(
+            "| `applet` | `instrument` | 2026-11-28 | `docs/legacy.md`, `docs/archive` | Old name for an instrument. |",
+            naming_doc,
+        )
+        self.assertIn(
+            "| `spec` | `blueprint` | 2026-11-28 | — | Old name for a blueprint. |",
+            naming_doc,
+        )
+
+        # 5. Managed block in docs/reference/glossary.md sorted alphabetically by title
+        glossary_doc = (self.root / registry.NAMES_GLOSSARY_DOC_REL).read_text(encoding="utf-8")
+        expected_glossary_block = (
+            "<!-- BEGIN generated glossary products -->\n"
+            "<!-- Generated by scripts/registry.py from registry/names.toml; do not edit by hand. -->\n"
+            "| Product | Code Name | Meaning |\n"
+            "|---|---|---|\n"
+            "| Caliper Agent | `caliper-agent`, `caliper.agent` | The agent executable (`caliper-agent`) that powers inline sessions. |\n"
+            "| Caliper App | `caliper` | Native desktop application. |\n"
+            "| Caliper HTTP API | `/v0/` | Local HTTP command interface. |\n"
+            "| Caliper Wire Protocol | — | Binary WebSocket stream for live sessions. |\n"
+            "<!-- END generated glossary products -->"
+        )
+        self.assertIn("Introductory prose before product surfaces.", glossary_doc)
+        self.assertIn(expected_glossary_block, glossary_doc)
+        self.assertIn("| Core | Runtime code. |", glossary_doc)
+
+    def test_drift_detection_on_all_targets_and_copies(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        full_targets = (
+            registry.NAMES_HEADER_REL,
+            registry.NAMES_PYTHON_REL,
+            registry.NAMES_TS_REL,
+            registry.NAMES_DOC_REL,
+        )
+        for rel in full_targets:
+            with self.subTest(full_target=rel):
+                path = self.root / rel
+                original = path.read_text(encoding="utf-8")
+                try:
+                    path.write_text(original + "// drifted\n", encoding="utf-8")
+                    code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"{rel}: drifted from registry/names.toml", stderr)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+        # Drifted glossary block -> exit 1
+        glossary_path = self.root / registry.NAMES_GLOSSARY_DOC_REL
+        original_glossary = glossary_path.read_text(encoding="utf-8")
+        try:
+            glossary_path.write_text(
+                original_glossary.replace("Caliper App", "Caliper Drifted"),
+                encoding="utf-8",
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                f"{registry.NAMES_GLOSSARY_DOC_REL}: generated block drifted from registry/names.toml",
+                stderr,
+            )
+        finally:
+            glossary_path.write_text(original_glossary, encoding="utf-8")
+
+        # Drifted copy target -> exit 1
+        manifest_h = self.root / "src/manifest_id.h"
+        original_h = manifest_h.read_text(encoding="utf-8")
+        try:
+            manifest_h.write_text(
+                original_h.replace("ai.caliperapp.", "dev.caliper."),
+                encoding="utf-8",
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/manifest_id.h: id_prefix (value) is 'dev.caliper.', "
+                "expected 'ai.caliperapp.' from registry/names.toml",
+                stderr,
+            )
+        finally:
+            manifest_h.write_text(original_h, encoding="utf-8")
+
+    def test_schema_validation_errors_exit_two(self):
+        def _build_toml(
+            *,
+            schema_version: str = "1",
+            extra_top: str = "",
+            include_retired: bool = True,
+            product_section: str | None = None,
+            kind_section: str | None = None,
+            fixed_section: str | None = None,
+            retired_section: str | None = None,
+        ) -> str:
+            prod = (
+                product_section
+                if product_section is not None
+                else """\
+[products.app]
+title = "Caliper App"
+code_names = ["caliper"]
+summary = "Desktop app."
+source = "CMakeLists.txt."
+status = "active"
+copies = []
+"""
+            )
+            kind = (
+                kind_section
+                if kind_section is not None
+                else """\
+[kinds.dot_hierarchy]
+title = "Dot Hierarchy"
+separator = "."
+pattern = '^[a-z]+\\.[a-z]+$'
+examples = ["app.info"]
+summary = "Dot separated."
+source = "command_table.json."
+status = "active"
+copies = []
+"""
+            )
+            fixed = (
+                fixed_section
+                if fixed_section is not None
+                else """\
+[fixed.id_prefix]
+category = "prefix"
+value = "ai.caliperapp."
+summary = "Manifest prefix."
+source = "Manifest loader."
+status = "active"
+copies = [{ file = "src/manifest_id.h", pattern = 'kIdPrefix = "(?P<value>[^"]+)"' }]
+"""
+            )
+            retired = (
+                retired_section
+                if retired_section is not None
+                else """\
+[retired.applet]
+term = "applet"
+retired_on = "2026-11-28"
+case_sensitive = false
+allowed_paths = []
+summary = "Old term."
+source = "Renamed."
+status = "retired"
+replaced_by = "instrument"
+copies = []
+"""
+            )
+            parts = [f"schema_version = {schema_version}\n", extra_top, prod, kind, fixed]
+            if include_retired:
+                parts.append(retired)
+            return "\n".join(parts)
+
+        bad_cases = {
+            "wrong_schema_version": _build_toml(schema_version="2"),
+            "unknown_top_level_key": _build_toml(extra_top='extra = "bad"\n'),
+            "missing_required_section": _build_toml(include_retired=False),
+            "empty_products_section": _build_toml(product_section="[products]\n"),
+            "bad_entry_id_uppercase": _build_toml(
+                product_section="""\
+[products.BadId]
+title = "Bad"
+code_names = []
+summary = "Bad."
+source = "Bad."
+status = "active"
+copies = []
+"""
+            ),
+            "unknown_product_key": _build_toml(
+                product_section="""\
+[products.app]
+title = "Caliper App"
+code_names = ["caliper"]
+summary = "Desktop app."
+source = "CMakeLists.txt."
+status = "active"
+copies = []
+typo_key = "nope"
+"""
+            ),
+            "product_retired_status": _build_toml(
+                product_section="""\
+[products.app]
+title = "Caliper App"
+code_names = ["caliper"]
+summary = "Desktop app."
+source = "CMakeLists.txt."
+status = "retired"
+copies = []
+"""
+            ),
+            "product_empty_code_name_item": _build_toml(
+                product_section="""\
+[products.app]
+title = "Caliper App"
+code_names = [""]
+summary = "Desktop app."
+source = "CMakeLists.txt."
+status = "active"
+copies = []
+"""
+            ),
+            "product_empty_glossary": _build_toml(
+                product_section="""\
+[products.app]
+title = "Caliper App"
+code_names = []
+glossary = "   "
+summary = "Desktop app."
+source = "CMakeLists.txt."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_invalid_regex": _build_toml(
+                kind_section="""\
+[kinds.dot_hierarchy]
+title = "Dot Hierarchy"
+separator = "."
+pattern = '[unclosed'
+examples = ["app.info"]
+summary = "Dot separated."
+source = "command_table.json."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_example_does_not_match_pattern": _build_toml(
+                kind_section="""\
+[kinds.dot_hierarchy]
+title = "Dot Hierarchy"
+separator = "."
+pattern = '^[a-z]+\\.[a-z]+$'
+examples = ["app.info", "bad-name"]
+summary = "Dot separated."
+source = "command_table.json."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_empty_examples": _build_toml(
+                kind_section="""\
+[kinds.dot_hierarchy]
+title = "Dot Hierarchy"
+separator = "."
+pattern = '^[a-z]+$'
+examples = []
+summary = "Dot separated."
+source = "command_table.json."
+status = "active"
+copies = []
+"""
+            ),
+            "fixed_empty_copies": _build_toml(
+                fixed_section="""\
+[fixed.id_prefix]
+category = "prefix"
+value = "ai.caliperapp."
+summary = "Manifest prefix."
+source = "Manifest loader."
+status = "active"
+copies = []
+"""
+            ),
+            "fixed_bad_category": _build_toml(
+                fixed_section="""\
+[fixed.id_prefix]
+category = "suffix"
+value = "ai.caliperapp."
+summary = "Manifest prefix."
+source = "Manifest loader."
+status = "active"
+copies = [{ file = "src/manifest_id.h", pattern = 'ai\\.caliperapp\\.' }]
+"""
+            ),
+            "fixed_reserved_upper_name": _build_toml(
+                fixed_section="""\
+[fixed.products]
+category = "prefix"
+value = "ai.caliperapp."
+summary = "Collides with PRODUCTS."
+source = "Manifest loader."
+status = "active"
+copies = [{ file = "src/manifest_id.h", pattern = 'ai\\.caliperapp\\.' }]
+"""
+            ),
+            "retired_active_status": _build_toml(
+                retired_section="""\
+[retired.applet]
+term = "applet"
+retired_on = "2026-11-28"
+case_sensitive = false
+allowed_paths = []
+summary = "Old term."
+source = "Renamed."
+status = "active"
+copies = []
+"""
+            ),
+            "retired_missing_replaced_by": _build_toml(
+                retired_section="""\
+[retired.applet]
+term = "applet"
+retired_on = "2026-11-28"
+case_sensitive = false
+allowed_paths = []
+summary = "Old term."
+source = "Renamed."
+status = "retired"
+copies = []
+"""
+            ),
+            "retired_bad_date_format": _build_toml(
+                retired_section="""\
+[retired.applet]
+term = "applet"
+retired_on = "2026/11/28"
+case_sensitive = false
+allowed_paths = []
+summary = "Old term."
+source = "Renamed."
+status = "retired"
+replaced_by = "instrument"
+copies = []
+"""
+            ),
+            "retired_invalid_calendar_date": _build_toml(
+                retired_section="""\
+[retired.applet]
+term = "applet"
+retired_on = "2026-02-30"
+case_sensitive = false
+allowed_paths = []
+summary = "Old term."
+source = "Renamed."
+status = "retired"
+replaced_by = "instrument"
+copies = []
+"""
+            ),
+            "retired_non_bool_case_sensitive": _build_toml(
+                retired_section="""\
+[retired.applet]
+term = "applet"
+retired_on = "2026-11-28"
+case_sensitive = "false"
+allowed_paths = []
+summary = "Old term."
+source = "Renamed."
+status = "retired"
+replaced_by = "instrument"
+copies = []
+"""
+            ),
+            "retired_path_traversal_allowed_path": _build_toml(
+                retired_section="""\
+[retired.applet]
+term = "applet"
+retired_on = "2026-11-28"
+case_sensitive = false
+allowed_paths = ["../outside.md"]
+summary = "Old term."
+source = "Renamed."
+status = "retired"
+replaced_by = "instrument"
+copies = []
+"""
+            ),
+            "product_section_error_context": _build_toml(
+                product_section="""\
+[products.app]
+title = "Caliper App"
+code_names = ["caliper"]
+summary = ""
+source = "CMakeLists.txt."
+status = "active"
+copies = []
+"""
+            ),
+        }
+
+        for case_name, toml_text in bad_cases.items():
+            with self.subTest(case=case_name):
+                self._write(self.root, "registry/names.toml", toml_text)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+                self.assertEqual(code, 2, f"{case_name}: expected exit 2, got {code}; stderr={stderr!r}")
+                self.assertIn("registry: ", stderr)
+                if case_name == "product_section_error_context":
+                    self.assertIn("[products.app]", stderr)
+
+    def test_report_mode_retired_names_and_structured_separators_exit_zero(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        # --- Retired names in docs and README ---
+        self._write(
+            self.root,
+            "README.md",
+            "# Caliper\n\nLaunch an applet from the CLI.\n",
+        )
+        self._write(
+            self.root,
+            "docs/guide.md",
+            """\
+# Guide
+
+Edit the spec and keep `wasm.spec.ts` plus `intervention_spec` untouched.
+Also avoid `dev.caliper.demo` in manifests.
+Use Caliper LIB no longer, whereas caliper lib in lowercase is ignored.
+<!-- applet hidden in HTML comment -->
+```cpp
+// applet hidden in fenced code block
+const char* old_id = "dev.caliper.fenced";
+```
+""",
+        )
+        # Allowed paths (exact file and directory prefix) must NOT be reported for applet.
+        self._write(self.root, "docs/legacy.md", "Historical applet migration note.\n")
+        self._write(self.root, "docs/archive/old.md", "Archived applet reference.\n")
+
+        # --- Retired names in user-facing code strings ---
+        self._write(
+            self.root,
+            "src/msg.cpp",
+            'const char* kErr = "Failed to load applet.";\n'
+            'const char* kToken = "applet";\n'
+            'const char* kOldId = "dev.caliper.legacy";\n',
+        )
+        self._write(
+            self.root,
+            "python/mod.py",
+            '"""Docstring mentioning applet and spec should be ignored."""\n'
+            'MSG = "Invalid spec provided."\n'
+            'TOKEN = "intervention_spec"\n',
+        )
+        self._write(
+            self.root,
+            "web/src/ui.ts",
+            'export const LABEL = "Open Caliper LIB docs";\n'
+            'export const OK = "open caliper lib docs";\n',
+        )
+        # Allowed path for dev.caliper. and test files must NOT be reported.
+        self._write(self.root, "src/compat_ids.cpp", 'const char* kCompat = "dev.caliper.compat";\n')
+        self._write(self.root, "src/tests/test_ui.cpp", 'const char* kTest = "Test applet msg";\n')
+        self._write(self.root, "python/test_helper.py", 'MSG = "Test applet msg"\n')
+        self._write(self.root, "web/src/wasm.spec.ts", 'export const M = "Test applet msg";\n')
+
+        # --- Structured separator violations across all 7 sources ---
+        # 1. command_table.json
+        self._write(
+            self.root,
+            "src/builder/commands/command_table.json",
+            '{"commands": [{"name": "app.info"}, {"name": "bad-cmd"}]}\n',
+        )
+        # 2. piece.toml (versioned <piece>/1/piece.toml and unversioned <piece>/piece.toml)
+        self._write(
+            self.root,
+            "src/pieces/good_piece/1/piece.toml",
+            'name = "good_piece"\nversion = 1\n',
+        )
+        self._write(
+            self.root,
+            "src/pieces/bad-piece/1/piece.toml",
+            '[piece]\nname = "wrong_name"\n',
+        )
+        self._write(
+            self.root,
+            "src/pieces/flat_piece/piece.toml",
+            'name = "mismatched_flat"\n',
+        )
+        # 3. CMakeLists.txt add_executable (plus skipped test/imported/variable targets)
+        self._write(
+            self.root,
+            "CMakeLists.txt",
+            """\
+# add_executable(commented_out src/a.cpp)
+add_executable(caliper src/main.cpp)
+add_executable(caliper-mcp src/mcp.cpp)
+add_executable(caliper_viewer src/viewer.mm)
+add_executable(caliper_unit_tests tests/unit.cpp)
+add_executable(caliper_stub_agent src/stub.cpp)
+add_executable(caliper_${NAME}_tool src/var.cpp)
+add_executable(external_tool IMPORTED)
+add_executable(alias_tool ALIAS caliper)
+""",
+        )
+        self._write(
+            self.root,
+            "tests/CMakeLists.txt",
+            "add_executable(probe probe.cpp)\n",
+        )
+        # 4. pyproject.toml [project.scripts]
+        self._write(
+            self.root,
+            "pyproject.toml",
+            '[project.scripts]\ncaliper-agent = "a:main"\ncaliper_bad = "b:main"\n',
+        )
+        # 5. customElements.define in web/src/el.ts (commented call must be ignored)
+        self._write(
+            self.root,
+            "web/src/el.ts",
+            "// customElements.define('ignored_comment', X);\n"
+            "customElements.define('caliper-controls', Controls);\n"
+            "customElements.define('bad_element', BadEl);\n",
+        )
+        # 6. Single-segment CALIPER_SINGLE env var literal (no registry/env.toml present)
+        self._write(
+            self.root,
+            "src/env_use.cpp",
+            'const char* ok = std::getenv("CALIPER_HOST_PORT");\n'
+            'const char* bad = std::getenv("CALIPER_SINGLE");\n',
+        )
+        # 7. Manifest IDs vs folder/stem (.caliper.toml and .blueprint.toml)
+        self._write(
+            self.root,
+            "examples/hello_world/hello_world.caliper.toml",
+            '[instrument]\nid = "ai.caliperapp.hello-world"\n',
+        )
+        self._write(
+            self.root,
+            "examples/mnist/instrument/mnist.caliper.toml",
+            '[instrument]\nid = "ai.caliperapp.mnist"\n',
+        )
+        self._write(
+            self.root,
+            "examples/my_tool/my_tool.caliper.toml",
+            '[instrument]\nid = "ai.caliperapp.other-tool"\n',
+        )
+        self._write(
+            self.root,
+            "examples/pure_workspace/workspace.blueprint.toml",
+            "caliper_blueprint = 3\n",
+        )
+
+        # --check prints all expected violations to stdout and still exits 0!
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn("names: reported ", stdout)
+        self.assertIn("naming violation(s) (report mode):", stdout)
+
+        # Retired-name violations expected
+        self.assertIn("retired name 'applet' (-> 'instrument') in README.md:3", stdout)
+        self.assertIn("retired name 'spec' (-> 'blueprint') in docs/guide.md:3", stdout)
+        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in docs/guide.md:4", stdout)
+        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in docs/guide.md:5", stdout)
+        self.assertIn("retired name 'applet' (-> 'instrument') in src/msg.cpp (1 string literal(s))", stdout)
+        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in src/msg.cpp (1 string literal(s))", stdout)
+        self.assertIn("retired name 'spec' (-> 'blueprint') in python/mod.py (1 string literal(s))", stdout)
+        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in web/src/ui.ts (1 string literal(s))", stdout)
+
+        # Allowed paths, comments, fenced blocks, test files, and inline code must NOT be reported
+        self.assertNotIn("docs/legacy.md", stdout)
+        self.assertNotIn("docs/archive/old.md", stdout)
+        self.assertNotIn("docs/reference/naming.md", stdout)
+        self.assertNotIn("src/compat_ids.cpp", stdout)
+        self.assertNotIn("src/tests/test_ui.cpp", stdout)
+        self.assertNotIn("python/test_helper.py", stdout)
+        self.assertNotIn("web/src/wasm.spec.ts", stdout)
+        self.assertNotIn("docs/guide.md:6", stdout)
+        self.assertNotIn("docs/guide.md:8", stdout)
+        self.assertNotIn("docs/guide.md:9", stdout)
+
+        # Structured separator violations expected
+        self.assertIn(
+            "src/builder/commands/command_table.json: command 'bad-cmd' violates dot-hierarchy rule",
+            stdout,
+        )
+        self.assertIn(
+            "src/pieces/bad-piece/1/piece.toml: piece folder 'bad-piece' violates underscore rule",
+            stdout,
+        )
+        self.assertIn(
+            "src/pieces/bad-piece/1/piece.toml: piece name 'wrong_name' does not match folder 'bad-piece'",
+            stdout,
+        )
+        self.assertIn(
+            "src/pieces/flat_piece/piece.toml: piece name 'mismatched_flat' does not match folder 'flat_piece'",
+            stdout,
+        )
+        self.assertNotIn("good_piece", stdout)
+        self.assertIn(
+            "CMakeLists.txt: add_executable 'caliper_viewer' violates program dash rule 'caliper-<word>'",
+            stdout,
+        )
+        for skipped_target in (
+            "commented_out",
+            "caliper_unit_tests",
+            "caliper_stub_agent",
+            "external_tool",
+            "alias_tool",
+            "probe",
+        ):
+            self.assertNotIn(skipped_target, stdout)
+        self.assertIn(
+            "pyproject.toml: [project.scripts] 'caliper_bad' violates program dash rule 'caliper-<word>'",
+            stdout,
+        )
+        self.assertNotIn("caliper-agent", stdout)
+        self.assertIn(
+            "web/src/el.ts: customElements.define 'bad_element' violates custom element rule 'caliper-<word>'",
+            stdout,
+        )
+        self.assertNotIn("ignored_comment", stdout)
+        self.assertIn(
+            "src/env_use.cpp: env var 'CALIPER_SINGLE' violates 'CALIPER_<AREA>_<NAME>' rule",
+            stdout,
+        )
+        self.assertNotIn("CALIPER_HOST_PORT", stdout)
+        self.assertIn(
+            "examples/mnist/instrument/mnist.caliper.toml: manifest folder 'instrument' does not match stem 'mnist'",
+            stdout,
+        )
+        self.assertIn(
+            "examples/my_tool/my_tool.caliper.toml: instrument id leaf 'other-tool' does not match stem 'my_tool' (expected 'my-tool')",
+            stdout,
+        )
+        self.assertNotIn("hello_world.caliper.toml", stdout)
+        self.assertNotIn("workspace.blueprint.toml", stdout)
+
+        # When registry/env.toml exists, check 6 reads [entries] from env.toml instead of scanning source dirs.
+        self._write(
+            self.root,
+            "registry/env.toml",
+            """\
+schema_version = 1
+
+[entries.CALIPER_API]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Enables the HTTP API."
+source = "Read at startup."
+status = "active"
+copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
+""",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(
+            "registry/env.toml: env var 'CALIPER_API' violates 'CALIPER_<AREA>_<NAME>' rule",
+            stdout,
+        )
+        self.assertNotIn("CALIPER_SINGLE", stdout)
+
+    def test_inline_code_wasm_spec_ts_does_not_trigger_retired_spec(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        self._write(
+            self.root,
+            "docs/testing.md",
+            "# Testing\n\nRun `wasm.spec.ts` and check `intervention_spec` plus wasm.spec.ts.\n",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertNotIn("retired name 'spec'", stdout)
 
 
 if __name__ == "__main__":

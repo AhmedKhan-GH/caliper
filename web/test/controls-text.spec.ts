@@ -8,6 +8,7 @@ declare global {
 
 // One controls element, no network, producer, model, renderer, or WebGPU.
 test.use({ headless: true });
+// Hang guard: stops a stuck test, not a speed bar.
 test.setTimeout(20_000);
 test.beforeEach(async ({ page }) => {
   const bundle = await build({

@@ -149,6 +149,7 @@ CommandInvocation inv(const std::string& name, json args, CommandOrigin origin, 
 
 // Drains on this thread until every future is ready.
 void drain_until_ready(CommandQueue& queue, const std::vector<std::future<CommandResult>*>& futures) {
+    // Hang guard: the spin bound stops a stuck wait for futures, not a speed bar.
     for (int spin = 0; spin < 200000; ++spin) {
         queue.drain();
         bool all = true;
@@ -218,6 +219,7 @@ TEST_CASE("a worked session: two threads, a group, a drag, a failure, an approva
     });
 
     // Drain until everything but the approval has completed.
+    // Hang guard: the spin bound stops a stuck wait for futures, not a speed bar.
     for (int spin = 0; spin < 200000; ++spin) {
         queue.drain();
         bool done = ui_futures.size() == 13 && agent_futures.size() == 5;

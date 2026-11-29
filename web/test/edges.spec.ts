@@ -44,7 +44,7 @@ async function open(page: Page, prod: Producer, view: string, which: Renderer[])
   await page.waitForFunction(([v, ids]) => (ids as string[]).every((r) => {
     const s = (document.getElementById(`${v}-${r}`) as El | null)?.debugState();
     return !!s && s.status === 'connected' && !!s.renderer && (r !== 'wasm' || s.wasmReady) && !!s.area && !!s.window;
-  }), [view, which] as const, { timeout: 30_000 });
+  }), [view, which] as const, { timeout: 30_000 }); // hang guard
   await drawn(page);
 }
 
@@ -85,7 +85,7 @@ for (const [vmin, vmax] of RANGES) {
         }
         if (view === 'edges' && which.includes('wasm')) {
           // The module's own comparison of its texture with map_f32_to_rgba8: "edges:1:mismatches:maxdiff".
-          await expect.poll(async () => String(((await state(page, 'edges-wasm')).wasmStats ?? {}).checks ?? ''), { timeout: 20_000 })
+          await expect.poll(async () => String(((await state(page, 'edges-wasm')).wasmStats ?? {}).checks ?? ''), { timeout: 20_000 }) // hang guard
             .toMatch(/(^|,)edges:1:\d+:\d+/);
           const m = /(?:^|,)edges:1:(\d+):(\d+)/.exec(String((await state(page, 'edges-wasm')).wasmStats?.checks))!;
           expect(Number(m[1]), 'texels that differ from map_f32_to_rgba8').toBe(0);

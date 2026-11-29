@@ -13,6 +13,9 @@
 // fixed sleep, and every child is ended by its own process id, also when a
 // check fails. Where a slow machine could change the order of two events, a
 // gate holds the runner's passes (PassGate) and forces the order.
+// Every wait timeout in this file (runner.wait_for, child->wait, PassGate,
+// and the poll loops) is a hang guard that stops a stuck test, not a speed
+// bar.
 #include "runner/child_process.h"
 #include "runner/model_runner.h"
 #include "runner/run_connection.h"
@@ -93,6 +96,7 @@ TEST_CASE("runner: native interpretation validation and protocol errors need no 
         if (state_before != cr::RunConnection::State::closed && connection.state() == cr::RunConnection::State::closed)
             closure_announced = first_change || last_change;
     };
+    // Hang guard: stops a stuck loopback exchange, not a speed bar.
     const auto until = [&](const std::function<bool()>& ready) {
         for (unsigned i = 0; i < 200 && !ready(); ++i) pump();
         REQUIRE(ready());
@@ -313,6 +317,7 @@ const cb::RunEntry* find(const std::vector<cb::RunEntry>& runs, const std::strin
     return nullptr;
 }
 
+// Predicate for runner.wait_for. Every caller timeout is a hang guard, not a speed bar.
 auto state_is(const std::string& id, const std::string& state) {
     return [id, state](const std::vector<cb::RunEntry>& runs) {
         const cb::RunEntry* e = find(runs, id);
@@ -352,6 +357,7 @@ struct PassGate {
     // Lets exactly one pass of the held runner run, and returns once the
     // runner's thread waits before the next one.
     bool step(int timeout_ms) { return let_through(timeout_ms); }
+    // Hang guard: timeout_ms stops a stuck gate wait, not a speed bar.
     bool let_through(int timeout_ms) {
         std::unique_lock<std::mutex> lock(m);
         const std::uint64_t before = holds;
@@ -380,7 +386,7 @@ TEST_CASE("runner: a child process writes its output to the file and reports its
     auto child = cr::start_child(spec, &err);
     REQUIRE_MESSAGE(child, err);
     std::int64_t code = 0;
-    REQUIRE(child->wait(10000, &code));
+    REQUIRE(child->wait(10000, &code));   // hang guard
     CHECK(code == 3);
     const std::string out = read_file(spec.output);
     CHECK(out.find("out\n") != std::string::npos);
@@ -399,7 +405,7 @@ TEST_CASE("runner: a child process writes its output to the file and reports its
     REQUIRE_MESSAGE(sleeper, err);
     CHECK_FALSE(sleeper->poll(&code));
     sleeper->terminate();
-    REQUIRE(sleeper->wait(10000, &code));
+    REQUIRE(sleeper->wait(10000, &code));   // hang guard
     CHECK(code == -15);
 
     // A request to end reaches the child's whole process group: a process
@@ -409,13 +415,15 @@ TEST_CASE("runner: a child process writes its output to the file and reports its
     spec.args = {"-c", "sleep 120 & echo $! > grandchild.pid.tmp; mv grandchild.pid.tmp grandchild.pid; wait"};
     auto launcher = cr::start_child(spec, &err);
     REQUIRE_MESSAGE(launcher, err);
+    // Hang guard: polls up to 10 s for the child to write the PID file.
     for (int i = 0; i < 500 && !fs::exists(pid_file); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     REQUIRE(fs::exists(pid_file));
     const pid_t grandchild = static_cast<pid_t>(std::stol(read_file(pid_file)));
     REQUIRE(grandchild > 1);
     launcher->terminate();
-    REQUIRE(launcher->wait(10000, &code));
+    REQUIRE(launcher->wait(10000, &code));   // hang guard
     bool gone = false;
+    // Hang guard: polls up to 10 s for the grandchild to exit.
     for (int i = 0; i < 500 && !gone; ++i) {
         gone = ::kill(grandchild, 0) != 0 && errno == ESRCH;
         if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -468,13 +476,14 @@ TEST_CASE("runner: a start that writes no link fails at the start limit, and its
     CHECK(e.state == "starting");
     CHECK(fs::is_directory(w.ws + "/runs/silent-1"));
     bool printed = false;
+    // Hang guard: polls up to 60 s for the child to flush its first line.
     for (int i = 0; i < 3000 && !printed; ++i) {
         printed = read_file(w.ws + "/runs/silent-1/output.log").find("silent\n") != std::string::npos;
         if (!printed) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     REQUIRE(printed);
     gate.open();
-    REQUIRE(runner.wait_for(state_is("silent-1", "failed"), 20000));
+    REQUIRE(runner.wait_for(state_is("silent-1", "failed"), 20000));   // hang guard
     const cb::RunEntry got = runner.list().at(0);
     REQUIRE(got.error);
     CHECK(got.error->find("no stream link") != std::string::npos);
@@ -516,7 +525,7 @@ TEST_CASE("runner: a managed run starts, forks from a checkpoint with a lower lr
     cb::RunEntry base;
     REQUIRE(!runner.start(w.start({"100000", "0.01"}, json{{"lr", 0.05}}, "base"), &base));
     CHECK(base.state == "starting");
-    REQUIRE(runner.wait_for(state_is("base", "running"), 60000));
+    REQUIRE(runner.wait_for(state_is("base", "running"), 60000));   // hang guard: stops a stuck run, not a speed bar
     // The app attaches to the new run at its next frame.
     std::string link = runner.frame(false, "");
     CHECK(link.rfind("http://127.0.0.1:", 0) == 0);
@@ -787,6 +796,7 @@ TEST_CASE("runner: a fork starts when its parent exits in the pass of its checkp
     REQUIRE(!runner.fork(fr, &fork));
     REQUIRE(gate.step(60000));
     bool ended = false;
+    // Hang guard: polls up to 60 s for the parent process to exit.
     for (int i = 0; i < 3000 && !ended; ++i) {
         ended = runner.running_pids().empty();
         if (!ended) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -828,6 +838,7 @@ TEST_CASE("runner: a fork starts when its parent exits in the pass of its checkp
 #endif
         const unsigned char ping[] = {0x89, 0x80, 0, 0, 0, 0};   // a masked ping with no payload
         bool reset = false;
+        // Hang guard: polls up to 5 s for the closed peer socket to report reset.
         for (int i = 0; i < 5000 && !reset; ++i) {
             reset = ::send(sock, ping, sizeof ping, flags) < 0 && (errno == EPIPE || errno == ECONNRESET);
             if (!reset) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -888,6 +899,7 @@ TEST_CASE("runner: output.log moves to output.log.1 at its size limit, and run.l
     // The script printed about 290 KiB; the runner keeps the file near the
     // limit at each pass.
     bool done = false;
+    // Hang guard: polls up to 20 s for output rotation to settle.
     for (int i = 0; i < 1000 && !done; ++i) {
         std::vector<std::string> lines;
         std::error_code ec;
@@ -921,6 +933,7 @@ TEST_CASE("runner: output.log moves to output.log.1 at its size limit, and run.l
 namespace {
 
 // Starts the stand-in `base` at a pace of 0.02 seconds and waits until its step is at least `step`.
+// The 60000 ms timeouts are hang guards, not speed bars.
 void start_parent_at(StandIn& t, std::uint64_t step) {
     cb::RunEntry base;
     REQUIRE(!t.runner.start(t.w.start({"100000", "0.02"}, json::object(), "base"), &base));
@@ -1082,7 +1095,7 @@ TEST_CASE("runner: semantic probe metadata survives the managed connection") {
     struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
     cb::RunEntry entry;
     REQUIRE(!runner.start(workspace.start({}, json::object(), "probe-metadata"), &entry));
-    REQUIRE(runner.wait_for(state_is(entry.id, "running"), 30000));
+    REQUIRE(runner.wait_for(state_is(entry.id, "running"), 30000));   // hang guard
     cb::Error error;
     auto* control = runner.control_of(entry.id, &error);
     REQUIRE(control);
@@ -1168,6 +1181,7 @@ TEST_CASE("runner: intervention discriminators survive the managed route") {
         }
     };
     const auto until = [&](const std::function<bool()>& ready) {
+        // Hang guard: stops a stuck wire exchange, not a speed bar.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (!ready() && std::chrono::steady_clock::now() < deadline) pump();
         REQUIRE(ready());
@@ -1222,7 +1236,7 @@ while True:
     struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
     cb::RunEntry entry;
     REQUIRE(!runner.start(w.start({}, json::object(), "interpretation"), &entry));
-    REQUIRE(runner.wait_for(state_is(entry.id, "running"), 30000));
+    REQUIRE(runner.wait_for(state_is(entry.id, "running"), 30000));   // hang guard
     cb::Error error;
     auto* control = runner.control_of(entry.id, &error);
     REQUIRE(control);
@@ -1289,7 +1303,7 @@ threading.Event().wait()
     struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
     cb::RunEntry entry;
     REQUIRE(!runner.start(w.start({}, json::object(), "interpretation-replies"), &entry));
-    REQUIRE(runner.wait_for(state_is(entry.id, "running"), 30000));
+    REQUIRE(runner.wait_for(state_is(entry.id, "running"), 30000));   // hang guard
     cb::Error error;
     auto* control = runner.control_of(entry.id, &error);
     REQUIRE(control);
@@ -1337,7 +1351,7 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
         ~ChildGuard() { child.kill(); std::int64_t code = 0; child.wait(2000, &code); }
     } child_guard{*child};
     std::int64_t code = 0;
-    REQUIRE(child->wait(15000, &code));
+    REQUIRE(child->wait(15000, &code));   // hang guard
     REQUIRE_MESSAGE(code == 0, read_file(setup.output));
 
     struct Environment {
@@ -1375,6 +1389,7 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
         environment.set("CALIPER_TEST_INFERENCE_HOLD", hold);
     }
     const auto wait_for_output = [&](const std::string& id) {
+        // Hang guard: stops a stuck inference probe, not a speed bar.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
         do {
             if (runner.wait_for([&](const auto&) {
@@ -1427,7 +1442,7 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
         CHECK(forked.at("resume") == w.ws + "/runs/" + child_entry.id + "/resume-3.json");
         CHECK(forked.at("interventions") == fork.interventions);
         fs::remove(hold);
-        REQUIRE(runner.wait_for(state_is(child_entry.id, "exited"), 15000));
+        REQUIRE(runner.wait_for(state_is(child_entry.id, "exited"), 15000));   // hang guard
     }
     REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));
     CHECK(runner.running_pids().empty());

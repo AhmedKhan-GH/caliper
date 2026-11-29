@@ -66,7 +66,7 @@ Run run_shot(const std::string& name, const std::string& review) {
               "--out-dir", r.out_dir, "--size", "960x600", "--frames", "3", "--review", review, "--mcp", CALIPER_MCP_EXE};
     o.env = {{"CALIPER_AGENT_OFFLINE", "1"}};
     caliper_builder::acp::RunLimits lim;
-    lim.timeout_ms = 240000;
+    lim.timeout_ms = 240000;   // hang guard: stops a stuck child process, not a speed bar
     const auto run = caliper_builder::acp::run_process(o, lim);
     INFO("stderr: " << run.err);
     REQUIRE(run.error.ok());

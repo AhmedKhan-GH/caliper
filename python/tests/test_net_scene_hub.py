@@ -53,7 +53,7 @@ def hub(tmp_path, monkeypatch):
     proc = subprocess.Popen([EXE, "serve", "--port", "0"], env=env, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
     info = None
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 30  # hang guard
     while info is None:                       # the hub writes its file once it listens
         assert proc.poll() is None, "caliper serve exited"
         assert time.monotonic() < deadline, "caliper serve wrote no hub file"
@@ -69,10 +69,10 @@ def hub(tmp_path, monkeypatch):
     caliper.close()
     proc.terminate()
     try:
-        proc.wait(10)
+        proc.wait(10)  # hang guard
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(10)
+        proc.wait(10)  # hang guard
 
 
 def _kind(m) -> str:
@@ -156,7 +156,7 @@ def test_scene_parts_through_the_hub(hub, monkeypatch):
                 whole = pieces[0]
                 np.testing.assert_array_equal(whole.arrays["positions"].array(), big.numpy())
 
-    run(go(), timeout=60)
+    run(go(), timeout=60)  # hang guard
 
 
 def test_a_31_viewer_through_the_hub_sees_no_scene(hub):
@@ -172,7 +172,7 @@ def test_a_31_viewer_through_the_hub_sees_no_scene(hub):
             r = await v.expect(w.ViewReply, lambda m: m.request_id == 101)
             assert r.error["code"] == w.ERR_UNKNOWN_VIEW
 
-    run(go(), timeout=60)
+    run(go(), timeout=60)  # hang guard
 
 
 def test_a_viewer_without_scene_pieces_through_the_hub_gets_the_structure(hub):
@@ -189,4 +189,4 @@ def test_a_viewer_without_scene_pieces_through_the_hub_gets_the_structure(hub):
             assert [_kind(m) for m in state] == ["reset", "cam:camera"]
             assert not [m for m in old.inbox if isinstance(m, (w.Resource, w.SceneUpdate))]
 
-    run(go(), timeout=60)
+    run(go(), timeout=60)  # hang guard

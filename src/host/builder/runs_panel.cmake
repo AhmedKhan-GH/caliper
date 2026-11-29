@@ -49,11 +49,13 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         CALIPER_RUNS_PANEL_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/runs-panel-test-tmp")
     set_target_properties(caliper_runs_panel_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_runs_panel COMMAND caliper_runs_panel_tests)
+    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_runs_panel PROPERTIES LABELS "builder" TIMEOUT 300
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
     add_test(NAME caliper_runs_panel_shot COMMAND caliper-runs-panel-shot --scenario fork-card
         --workspace ${CMAKE_CURRENT_BINARY_DIR}/runs-panel-shot-workspace
         --out ${CMAKE_CURRENT_BINARY_DIR}/runs-panel-shot.png)
+    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_runs_panel_shot PROPERTIES LABELS "builder" TIMEOUT 120
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1" SKIP_REGULAR_EXPRESSION "caliper_runs_panel_shot skipped"
         PASS_REGULAR_EXPRESSION "\"card\":\"Fork the run train-1")

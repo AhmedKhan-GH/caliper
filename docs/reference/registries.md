@@ -16,10 +16,14 @@ When an entry retires, it stays in the TOML file with a `replaced_by` pointer in
 As a result, contributors and tools trace every change from the canonical source to each consumer.
 
 Generated code files carry the active values directly into each build and runtime language.
-From `registry/versions.toml`, `scripts/registry.py` generates `cmake/caliper_versions.gen.cmake`, `src/caliper_versions.gen.h`, `python/caliper/_versions_gen.py`, and `web/src/versions.gen.ts`.
 CMake targets include the generated CMake file to export SDK, ABI, and embed versions without regex scrapes.
 C++, Python, and TypeScript modules import their generated files, and thus every layer reads the same constant value.
 Hand-written files that cannot import a generated header or module stay in the `copies` list for exact regex verification.
+
+The generator writes these bound code files:
+
+- From `registry/versions.toml`, `scripts/registry.py` generates `cmake/caliper_versions.gen.cmake`, `src/caliper_versions.gen.h`, `python/caliper/_versions_gen.py`, and `web/src/versions.gen.ts`.
+- From `registry/names.toml`, `scripts/registry.py` generates `src/host/names_gen.h`, `python/caliper/_names_gen.py`, and `web/src/names.gen.ts`.
 
 Drift verification protects both generated files and standalone literal copies during local work and continuous integration.
 In check mode, `scripts/registry.py` renders every full generated file, every marked Markdown block, and this index page in memory.
@@ -36,6 +40,7 @@ Each row below links to the canonical source file on GitHub, lists its generated
 |---|---|---|---|---|
 | Versions and Epochs | [`registry/versions.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/versions.toml) | Active contract epochs, package versions, protocol versions, and format versions. | [Compatibility and Epochs](../development/compatibility-and-epochs.md) | Edit `registry/versions.toml`, then run `python scripts/registry.py --write`. |
 | Environment Variables | [`registry/env.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/env.toml) | Environment variables that configure host paths, sessions, renderers, tests, and agents. | [Folders and Environment](folders-and-environment.md) | Edit `registry/env.toml`, then run `python scripts/registry.py --write`. |
+| Product and Surface Names | [`registry/names.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/names.toml) | Canonical product, component, CLI, and protocol names across code and documentation. | [Naming](naming.md), [Glossary](glossary.md) | Edit `registry/names.toml`, then run `python scripts/registry.py --write`. |
 
 ## Generated Reference Pages
 

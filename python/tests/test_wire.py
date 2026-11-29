@@ -572,6 +572,8 @@ def test_mosaic_layout():
     t, rows, cols = lay["axes"]
     assert (t["dim"], t["size"], rows["size"], cols["size"]) == ("channel", 10, 170, 128)
     assert lay["extent"] == [3 * 170, 4 * 128]
+    # Default max_extent is 512 (CALIPER_NET_DEFAULT_MAX_EXTENT, docs/python/data-view-calls.md:37,
+    # docs/reference/wire-protocol.md:179).
     assert max(lay["extent"]) <= 512
 
 

@@ -50,6 +50,7 @@ bool python_ok(const std::string& code) {
     acp::SpawnOptions so;
     so.argv = {kPython, "-I", "-c", code};
     acp::RunLimits limits;
+    // Hang guard: stops a stuck interpreter check, not a speed bar.
     limits.timeout_ms = 120000;
     return acp::run_process(so, limits).status.success();
 }
@@ -77,6 +78,7 @@ struct Workspace {
         root = fresh_dir("python_" + name);
         ws = root + "/ws";
         fs::create_directories(ws);
+        // Hang guard: caps the SIGTERM wait before SIGKILL on a stuck child.
         options.python.kill_grace_ms = 500;
         open();
     }
@@ -427,6 +429,7 @@ TEST_CASE("a Python loader without numpy is not available") {
     acp::SpawnOptions so;
     so.argv = {kPython, "-I", "-m", "venv", "--without-pip", w.root + "/bare"};
     acp::RunLimits limits;
+    // Hang guard: stops a stuck venv subprocess, not a speed bar.
     limits.timeout_ms = 120000;
     acp::RunResult made = acp::run_process(so, limits);
     REQUIRE_MESSAGE(made.status.success(), made.err);
@@ -662,6 +665,7 @@ TEST_CASE("a real torch checkpoint loads weights-only when torch is installed") 
                "dtype=torch.bfloat16)}, sys.argv[1])",
                w.ws + "/model.pt"};
     acp::RunLimits limits;
+    // Hang guard: stops a stuck checkpoint script, not a speed bar.
     limits.timeout_ms = 120000;
     REQUIRE(acp::run_process(so, limits).status.success());
     w.file("s.py", "def load(path, out):\n    out.torch_weights(path)\n");
@@ -722,11 +726,13 @@ def load(path, out):
     r = w.run("hang");
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     CHECK(r.error.code == "loader.python_timeout");
+    // Hang guard: stops a stuck timeout check, not a speed bar.
     CHECK(seconds < 15);
     const std::string pid_text = read_text(w.ws + "/data/child.pid");
     REQUIRE_FALSE(pid_text.empty());
     const pid_t child = static_cast<pid_t>(std::stol(pid_text));
     bool gone = false;
+    // Hang guard: stops a stuck poll for child exit, not a speed bar.
     for (int i = 0; i < 100 && !gone; ++i) {
         gone = kill(child, 0) != 0 && errno == ESRCH;
         if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));

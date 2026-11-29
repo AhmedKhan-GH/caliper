@@ -97,6 +97,10 @@ class CheckDocReferencesTest(unittest.TestCase):
         self.assertTrue(any("unknown Python symbol `caliper.examples.missing`" in p for p in problems), problems)
         self.assertTrue(any("unknown Python symbol `caliper.agent.missing`" in p for p in problems), problems)
 
+    def test_canonical_agent_and_names_gen_symbols_pass(self):
+        self._write("docs/guide.md", "# Guide\n\nUse `caliper.agent` and `caliper._names_gen`.\n")
+        self.assertEqual(chk.check(self.root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

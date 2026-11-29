@@ -1687,6 +1687,9 @@ entries:
   ids:
   - SPC-50
   - REN-76
+- page: docs/reference/naming.md
+  item: Generated reference of canonical product names, identifier separator rules, shared constants, and retired terms.
+  reason: context
 - page: docs/python/interpretability-layer.md
   item: Architecture of model probes, SAELens and circuit-tracer dictionaries, feature indexes, attribution graphs, and steered outputs.
   ids:

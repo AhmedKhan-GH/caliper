@@ -61,6 +61,7 @@ struct Raw {
             raw_close(fd);
             fd = RAW_BAD;
         }
+        // Hang guard: bounds a stuck socket read inside polling loops, not a speed bar.
 #ifdef _WIN32
         DWORD ms = 100;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
@@ -116,6 +117,7 @@ struct Pump {
             for (auto& x : e) cev[i].push_back(std::move(x));
         }
     }
+    // Hang guard: stops a stuck wait for done, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 5000) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (std::chrono::steady_clock::now() < end) {
@@ -423,7 +425,7 @@ TEST_CASE("net/ws: refusals reach the client as an HTTP status (token, Host, Ori
             client.close();
             REQUIRE(p.until([&] { return Pump::find(p.cev[0], Type::Closed) != nullptr; }));
         }
-        p.until([&] { return server.connections() == 0; }, 1000);
+        p.until([&] { return server.connections() == 0; }, 1000);   // hang guard
     }
 }
 
@@ -443,7 +445,7 @@ TEST_CASE("net/ws: large and fragmented messages, both directions") {
     REQUIRE(a.server.send(a.conn, mid.data(), mid.size()));
     REQUIRE(a.pump.until([&] {
         return Pump::count(a.pump.sev, Type::Message) == 4 && Pump::count(a.pump.cev[0], Type::Message) == 2;
-    }, 20000));
+    }, 20000));   // hang guard
     std::vector<const Event*> s, c;
     for (const auto& e : a.pump.sev)
         if (e.type == Type::Message) s.push_back(&e);
@@ -484,7 +486,7 @@ TEST_CASE("net/ws: frames that break RFC 6455 close with 1002, an oversized mess
         p.until([&] {
             got += r.recv_some();
             return got.size() >= 4;
-        }, 3000);
+        }, 3000);   // hang guard
         if (got.size() < 4 || (uint8_t)got[0] != 0x88) return -1;
         return ((uint8_t)got[2] << 8) | (uint8_t)got[3];
     };
@@ -556,7 +558,7 @@ TEST_CASE("net/ws: plain HTTP is answered with a body; bad and oversized heads a
             resp += r.recv_some(&now_eof);
             eof |= now_eof;
             return eof;
-        }, 3000);
+        }, 3000);   // hang guard
         return resp;
     };
     const std::string port = std::to_string(server.port());
@@ -583,7 +585,7 @@ TEST_CASE("net/ws: plain HTTP is answered with a body; bad and oversized heads a
     CHECK(resp.rfind("HTTP/1.1 400", 0) == 0);
     resp = exchange("GET / HTTP/1.1\r\nX-Big: " + std::string(20000, 'x') + "\r\n\r\n");
     CHECK(resp.rfind("HTTP/1.1 431", 0) == 0);
-    p.until([&] { return server.connections() == 0; }, 1000);
+    p.until([&] { return server.connections() == 0; }, 1000);   // hang guard
     CHECK(server.connections() == 0);
 }
 
@@ -692,7 +694,7 @@ TEST_CASE("net/ws: a slow reader never blocks the sender; back-pressure is visib
     CHECK(max_queued >= 256 * chunk->size() - kernel_bytes);
     CHECK(server.queued_messages(slow_id) > 0);
     // The fast client gets everything meanwhile.
-    REQUIRE(p.until([&] { return Pump::count(p.cev[1], Type::Message) == 257; }, 20000));
+    REQUIRE(p.until([&] { return Pump::count(p.cev[1], Type::Message) == 257; }, 20000));   // hang guard
     CHECK(server.queued_bytes(fast_id) == 0);
     CHECK(server.queued_bytes(slow_id) > 0);
 
@@ -714,7 +716,7 @@ TEST_CASE("net/ws: a slow reader never blocks the sender; back-pressure is visib
     p.clients[0] = &slow;
     REQUIRE(p.until([&] {
         return Pump::count(p.cev[0], Type::Message) == 257 && server.queued_bytes(slow_id) == 0;
-    }, 30000));
+    }, 30000));   // hang guard
     size_t k = 0;
     for (const auto& e : p.cev[0]) {
         if (e.type != Type::Message) continue;
@@ -758,11 +760,12 @@ TEST_CASE("net/ws: a peer that sends pings and never reads keeps at most one pon
     const bool read_all = p.until([&] {
         peak = std::max(peak, s.queued_bytes(c));
         return Pump::find(p.sev, Type::Message, c) != nullptr;
-    }, 60000);
+    }, 60000);   // hang guard
     writer.join();
     MESSAGE("after 40,000 pings the server's queue holds " << s.queued_bytes(c) << " bytes; at most " << peak);
     REQUIRE(read_all);
-    // A pong partly written to the full socket, and the newest one behind it.
+    // At most two unmasked server pongs wait: one in flight on the full socket and the newest behind it
+    // (RFC 6455 section 5.5.3). Each control frame takes 2 header bytes and at most 125 payload bytes (RFC 6455 section 5.5).
     CHECK(s.queued_bytes(c) <= 2 * (2 + 125));
     CHECK(peak <= 2 * (2 + 125));
     CHECK(Pump::find(p.sev, Type::Closed, c) == nullptr);
@@ -786,7 +789,7 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     }
     CHECK(s.queued_bytes(c) + 15 > so.max_queued_bytes);
     r.send_all(client_frame(0x89, std::string(125, 'x')));
-    REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Closed, c) != nullptr; }, 10000));
+    REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Closed, c) != nullptr; }, 10000));   // hang guard
     const Event* e = Pump::find(p.sev, Type::Closed, c);
     CHECK(e->code == kClosePolicy);
     CHECK(e->reason == "send queue full");
@@ -830,7 +833,7 @@ TEST_CASE("net/ws: connect failures, header timeout, wake from another thread") 
         r.recv_some(&now);
         eof |= now;
         return eof;
-    }, 3000);
+    }, 3000);   // hang guard
     CHECK(eof);
     CHECK(q.sev.empty());   // never reported: no complete request
 
@@ -905,7 +908,7 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
             resp += r.recv_some(&now_eof);
             eof |= now_eof;
             return eof;
-        }, 3000);
+        }, 3000);   // hang guard
         return resp;
     };
     const std::string host = "Host: 127.0.0.1:" + std::to_string(server.port()) + "\r\n";
@@ -1023,7 +1026,7 @@ struct ResetPeer {
         ::close(sfd);
         sfd = -1;
         bool reset = false;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // hang guard
         while (!reset && std::chrono::steady_clock::now() < until) {
             pollfd pf{cfd, POLLIN | POLLOUT, 0};
             reset = ::poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP);

@@ -15,10 +15,11 @@ def test_native_handshake_tracks_service_registration_and_removal(monkeypatch):
     services = []
 
     def announced():
+        # Hang guard: websocket open, close, and recv timeouts stop a stuck test, not a speed bar.
         with connect(server.stream_url, open_timeout=5, close_timeout=1, compression=None) as client:
             client.send(_wire.encode(_wire.Hello('viewer', [_wire.CAP_CONTROLS, _wire.CAP_INTERPRETATION],
                                                   {'name': 'fixture', 'version': '0'})))
-            reply = _wire.decode(client.recv(timeout=5))
+            reply = _wire.decode(client.recv(timeout=5))  # hang guard
             assert isinstance(reply, _wire.Welcome)
             return _wire.CAP_INTERPRETATION in reply.capabilities
 

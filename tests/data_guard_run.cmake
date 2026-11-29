@@ -52,6 +52,7 @@ set(base_env --unset=CALIPER_DATA_DIR --unset=CALIPER_TEST_RUN --unset=CALIPER_U
 function(step name)
     cmake_parse_arguments(PARSE_ARGV 1 s "" "EXIT" "ENV;ARGS")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${base_env} ${s_ENV} ${s_ARGS}
+        # TIMEOUT is a hang guard that stops a stuck step, not a speed bar.
         RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 120
         WORKING_DIRECTORY "${WORK_DIR}")
     message(STATUS "step ${name}: exit ${code}\n--- stdout\n${out}--- stderr\n${err}---")
