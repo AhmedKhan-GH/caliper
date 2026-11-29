@@ -41,7 +41,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     add_test(NAME caliper_runner COMMAND caliper_runner_tests)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_runner PROPERTIES LABELS "builder" TIMEOUT 300
-        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
+        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_runner")
 endif()
 
 if(BUILD_TESTS AND NOT WIN32)

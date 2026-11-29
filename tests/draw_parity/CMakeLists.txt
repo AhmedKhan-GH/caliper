@@ -40,7 +40,8 @@ function(caliper_draw_parity_targets)
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_draw_parity_app
         COMMAND caliper_draw_parity_app "${CMAKE_BINARY_DIR}/tests/draw_parity/out")
-    set_tests_properties(caliper_draw_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120)
+    set_tests_properties(caliper_draw_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120
+        RESOURCE_LOCK draw_parity_out)
     # The scene comparison (scene_parity.h): the scene fixtures drawn by the app's scene view with the
     # library pieces into <out>/scene, which draw_parity.spec.ts compares with the browser module's.
     # The scene view (src/host/live/live_scene.cpp, with the piece form reader scene_piece_form.cpp) is
@@ -57,7 +58,8 @@ function(caliper_draw_parity_targets)
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
         add_test(NAME caliper_scene_parity_app
             COMMAND caliper_scene_parity_app "${CMAKE_BINARY_DIR}/tests/draw_parity/out")
-        set_tests_properties(caliper_scene_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120)
+        set_tests_properties(caliper_scene_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120
+            RESOURCE_LOCK draw_parity_out)
     endif()
     # The whole dashboard: the recorded MNIST run in tests/draw_parity/dashboard,
     # drawn by the app's blueprint runtime offscreen on Metal into <build>/tests/draw_parity/dashboard_out,

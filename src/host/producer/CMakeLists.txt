@@ -56,4 +56,6 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         endif()
     endif()
     add_test(NAME caliper_producer_tests COMMAND caliper_producer_tests)
+    # Runs calibrated long Metal compute passes to trip the 50 ms watchdog and checks reaper timing.
+    set_tests_properties(caliper_producer_tests PROPERTIES RUN_SERIAL TRUE)
 endif()

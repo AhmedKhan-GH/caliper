@@ -2191,7 +2191,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     // that of the last change of state).
     int64_t step = 0, state_step = 0;
     p->send_controls(CALIPER_NET_RUN_RUNNING, 0.001, state_step);
-    const fs::path dir = fs::temp_directory_path() / (std::string("caliper-app-live-") + (allow_control ? "a" : "b"));
+    const fs::path dir = caliper_test::unique_temp_path(std::string("caliper-app-live-") + (allow_control ? "a" : "b"));
     fs::remove_all(dir);
     fs::create_directories(dir / "data");
     fs::create_directories(dir / "user");

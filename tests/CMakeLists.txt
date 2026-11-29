@@ -228,8 +228,9 @@ add_executable(caliper_colormap_exhaustive
 target_include_directories(caliper_colormap_exhaustive PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_colormap_exhaustive PRIVATE caliper_tensor_bridge caliper::sdk Threads::Threads)
 set_target_properties(caliper_colormap_exhaustive PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-add_test(NAME caliper_colormap_exhaustive COMMAND caliper_colormap_exhaustive)
-set_tests_properties(caliper_colormap_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+    add_test(NAME caliper_colormap_exhaustive COMMAND caliper_colormap_exhaustive)
+    set_tests_properties(caliper_colormap_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 1800
+        RUN_SERIAL TRUE)
 # The generated colormap_texture on Metal, through the layer as it compiles it, against the
 # reference for all 2^32 inputs on the same ranges, also under the label slow (Apple only).
 if(APPLE)
@@ -241,7 +242,8 @@ if(APPLE)
     set_target_properties(caliper_colormap_gpu_exhaustive PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_colormap_gpu_exhaustive COMMAND caliper_colormap_gpu_exhaustive)
-    set_tests_properties(caliper_colormap_gpu_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 3600)
+    set_tests_properties(caliper_colormap_gpu_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 3600
+        RUN_SERIAL TRUE)
 endif()
 
 # caliper_colormap_cases <file> writes the colormap's boundary cases, with the C++ reference's
@@ -271,7 +273,7 @@ if(TARGET caliper)
         set(data "${_cli_work}/app-data-${name}")
         set(env "--unset=CALIPER_INSTRUMENT_PATH|CALIPER_DATA_DIR=${data}")
         if(NOT t_DEFAULT_USER_INSTRUMENTS)
-            string(APPEND env "|CALIPER_USER_INSTRUMENTS_DIR=${_cli_work}/user-instruments")
+            string(APPEND env "|CALIPER_USER_INSTRUMENTS_DIR=${_cli_work}/user-instruments-${name}")
         endif()
         if(DEFINED t_ENV)   # more of the run's environment, "|"-separated
             string(APPEND env "|${t_ENV}")
@@ -313,8 +315,8 @@ if(TARGET caliper)
     caliper_cli_test(check_missing ARGS "check|${_cli_work}/nowhere" EXIT 1
         ERROR "not a folder")
     caliper_cli_test(install ARGS "install|${CMAKE_BINARY_DIR}/test-instruments" EXIT 0
-        MATCH "installed ai\\.caliperapp\\.test\\.throwing 0\\.1\\.0 in .*user-instruments"
-        CLEAN "${_cli_work}/user-instruments")
+        MATCH "installed ai\\.caliperapp\\.test\\.throwing 0\\.1\\.0 in .*user-instruments-install"
+        CLEAN "${_cli_work}/user-instruments-install")
     # Without CALIPER_USER_INSTRUMENTS_DIR install writes instruments/ under the
     # app-data folder, and nothing else there.
     caliper_cli_test(install_default ARGS "install|${CMAKE_BINARY_DIR}/test-instruments" EXIT 0
@@ -338,7 +340,8 @@ if(TARGET caliper)
         "-DBUILD_TYPE=$<CONFIG>"
         "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_new_build.cmake")
-    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900)
+    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900
+        RESOURCE_LOCK cmake_install)
 
     # `caliper build`: the template configured, built and checked against
     # this build's installed SDK, then its clear errors for a missing SDK,
@@ -356,20 +359,21 @@ if(TARGET caliper)
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_build.cmake")
-        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900)
+        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900
+            RESOURCE_LOCK cmake_install)
     endif()
 
     # `caliper shot`: the command-line errors first, which need no GPU and
     # create nothing; an unknown id is found before any folder is made.
-    caliper_cli_test(shot_needs_launch ARGS "shot|--out|${_cli_work}/x.png" EXIT 2
+    caliper_cli_test(shot_needs_launch ARGS "shot|--out|${_cli_work}/x-shot_needs_launch.png" EXIT 2
         ERROR "shot needs --launch <id>")
     caliper_cli_test(shot_bad_size
-        ARGS "shot|--launch|ai.caliperapp.hello-world|--size|0x10|--out|${_cli_work}/x.png" EXIT 2
+        ARGS "shot|--launch|ai.caliperapp.hello-world|--size|0x10|--out|${_cli_work}/x-shot_bad_size.png" EXIT 2
         ERROR "--size takes <W>x<H>")
     caliper_cli_test(shot_option_elsewhere ARGS "list|--frames|3" EXIT 2
         ERROR "--frames applies only to shot")
     caliper_cli_test(shot_unknown_instrument
-        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|dev.example.nowhere|--out|${CMAKE_CURRENT_BINARY_DIR}/x.png"
+        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|dev.example.nowhere|--out|${CMAKE_CURRENT_BINARY_DIR}/x-shot_unknown_instrument.png"
         EXIT 1 ERROR "no instrument with the id dev\\.example\\.nowhere")
 
     # No fallback renderer (renderer core, step 5). Where the platform's
@@ -391,11 +395,11 @@ if(TARGET caliper)
     caliper_cli_test(app_renderer_gl ARGS "--hidden" EXIT 1 EMPTY_DATA_DIR
         ENV "CALIPER_RENDERER=gl|CALIPER_EXIT_AFTER=2" ERROR "caliper: ${_gl_removed}")
     caliper_cli_test(shot_no_renderer
-        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x.png"
+        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x-shot_no_renderer.png"
         EXIT 1 EMPTY_DATA_DIR ENV "--unset=CALIPER_RENDERER|CALIPER_TEST_RENDERER_FAIL=1"
         ERROR "caliper: shot cannot draw offscreen: ${_no_renderer}")
     caliper_cli_test(shot_renderer_gl
-        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x.png"
+        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x-shot_renderer_gl.png"
         EXIT 1 EMPTY_DATA_DIR ENV "CALIPER_RENDERER=gl"
         ERROR "caliper: shot cannot draw offscreen: ${_gl_removed}")
 
@@ -467,7 +471,7 @@ if(TARGET caliper)
     # shot runs do. POSIX only.
     caliper_cli_test(api_elsewhere ARGS "list|--api" EXIT 2
         ERROR "--api applies only to starting the app, dev and shot")
-    caliper_cli_test(hidden_elsewhere ARGS "shot|--hidden|--launch|x|--out|${_cli_work}/x.png" EXIT 2
+    caliper_cli_test(hidden_elsewhere ARGS "shot|--hidden|--launch|x|--out|${_cli_work}/x-hidden_elsewhere.png" EXIT 2
         ERROR "--hidden applies only to starting the app and dev")
     caliper_cli_test(workspace_elsewhere ARGS "info|--workspace|${_cli_work}/ws" EXIT 2
         ERROR "--workspace applies only to starting the app, dev, shot and list")
@@ -482,7 +486,7 @@ if(TARGET caliper)
         caliper_cli_test(windows_api ARGS "--api|--api-port|0" EXIT 1
             ERROR "Caliper API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_shot_api
-            ARGS "shot|--launch|ai.caliperapp.hello-world|--out|${_cli_work}/x.png|--api" EXIT 1
+            ARGS "shot|--launch|ai.caliperapp.hello-world|--out|${_cli_work}/x-windows_shot_api.png|--api" EXIT 1
             ERROR "Caliper API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_url ARGS "--url|ws://127.0.0.1:9/v3/stream?token=x" EXIT 1
             ERROR "attaching to a stream \\(--url\\) is not available on Windows yet")
@@ -850,7 +854,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER)
             --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/instrument-work")
         set_tests_properties(caliper_instrument_acceptance PROPERTIES LABELS "instruments;acceptance" TIMEOUT 300
-            SKIP_RETURN_CODE 77)
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
     endif()
 endif()
 
@@ -869,7 +873,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/instrument-building-captures")
     set_tests_properties(caliper_instrument_building_acceptance PROPERTIES LABELS "instrument_building;acceptance"
         # TIMEOUT stays 60 s or more above the driver's --limit-s (540), which leaves room for its cleanup.
-        TIMEOUT 600 SKIP_RETURN_CODE 77)
+        TIMEOUT 600 SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The acceptance test of hosted runs (design/hosted-runs.md): the hidden app with no script, and caliper-mcp as a
@@ -882,7 +886,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/hosted-runs-work")
     set_tests_properties(caliper_hosted_runs_acceptance PROPERTIES LABELS "hosted_runs;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The acceptance test of GPU programs (design/gpu-programs.md): the hidden app with no script, and caliper-mcp as a
@@ -901,7 +905,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/gpu-programs-work"
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/gpu-programs-captures")
     set_tests_properties(caliper_gpu_programs_acceptance PROPERTIES LABELS "gpu_programs;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The path of a piece with both halves (design/programmable-graphics.md): the hidden app and caliper-mcp as above,
@@ -916,7 +920,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/piece-path-work"
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/piece-path-captures")
     set_tests_properties(caliper_piece_path_acceptance PROPERTIES LABELS "pieces;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The MNIST agent instrument and first-layer filter intervention acceptance test: drives the hidden
@@ -932,7 +936,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/mnist-agent-work" --ctest)
     set_tests_properties(caliper_mnist_agent_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The tests of programmable graphics (design/programmable-graphics.md), each
