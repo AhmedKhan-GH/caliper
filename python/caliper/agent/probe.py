@@ -78,6 +78,11 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from .._env_gen import (
+    CALIPER_PROBE_HEARTBEAT,
+    CALIPER_PROBE_SILENCE_MS,
+    CALIPER_PROBE_SILENCE_S,
+)
 from ._watchdog import DEFAULT_SILENCE_S, ProgressWatchdog, resolve_silence_s
 from .keyguard import Secret, scrub
 from .offline import OfflineError, check_provider, is_loopback_host, trust_env
@@ -227,17 +232,17 @@ def _context_from_entry(entry: Any) -> int | None:
 
 
 def _probe_silence_s() -> float:
-    if os.environ.get("CALIPER_PROBE_SILENCE_S", "").strip():
-        return resolve_silence_s("CALIPER_PROBE_SILENCE_S", PROBE_SILENCE_S)
-    if os.environ.get("CALIPER_PROBE_SILENCE_MS", "").strip():
-        return resolve_silence_s("CALIPER_PROBE_SILENCE_MS", PROBE_SILENCE_S)
-    return resolve_silence_s("CALIPER_PROBE_SILENCE_S", PROBE_SILENCE_S)
+    if os.environ.get(CALIPER_PROBE_SILENCE_S, "").strip():
+        return resolve_silence_s(CALIPER_PROBE_SILENCE_S, PROBE_SILENCE_S)
+    if os.environ.get(CALIPER_PROBE_SILENCE_MS, "").strip():
+        return resolve_silence_s(CALIPER_PROBE_SILENCE_MS, PROBE_SILENCE_S)
+    return resolve_silence_s(CALIPER_PROBE_SILENCE_S, PROBE_SILENCE_S)
 
 
 def _emit_progress(stage: str) -> None:
     """Emit a stderr progress line when CALIPER_PROBE_HEARTBEAT=1; never writes to stdout."""
     global _last_token_heartbeat
-    if os.environ.get("CALIPER_PROBE_HEARTBEAT") != "1":
+    if os.environ.get(CALIPER_PROBE_HEARTBEAT) != "1":
         return
     now = time.monotonic()
     if stage == "token":

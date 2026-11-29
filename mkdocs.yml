@@ -29,6 +29,8 @@ hooks:
   - docs-theme/hooks/replay_assets.py
   # Links the header product name to the Caliper site, and adds "Documentation" (the docs home) atop the sidebar.
   - docs-theme/hooks/header_links.py
+  # Keeps legacy URLs working after documentation moves.
+  - docs-theme/hooks/redirects.py
 # A local `mkdocs serve` rebuilds when the registry, Caliper Python, C headers, or dependency manifests change.
 watch:
   - roadmap

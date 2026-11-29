@@ -3,6 +3,7 @@
 // states; the whole runtime over a blueprint with tabs, previews and overlays; and
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
+#include "../../env_gen.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 
@@ -47,7 +48,7 @@ Drawn draw_one(const blueprint::Blueprint& s, const PanelData& d, int w = 640, i
     out.img = render(w, h, [&](const ImRect& area) { out.frame = draw_blueprint_panel(view, area, c->look(), c->textures()); });
     c->with_context([&] { c->textures().release(view.texture); });
     // CALIPER_BLUEPRINT_TEST_DUMP=<folder> keeps each image, to look at.
-    if (const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP"); dir && *dir && !out.img.px.empty()) {
+    if (const char* dir = std::getenv(caliper_env::kBlueprintTestDump); dir && *dir && !out.img.px.empty()) {
         static int n = 0;
         export_write_png_atomic(std::string(dir) + "/draw-" + std::to_string(n++) + "-" + s.panels[0].id + ".png",
                                 out.img.px.data(), (uint32_t)w, (uint32_t)h);

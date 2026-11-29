@@ -12,6 +12,7 @@
 // applies on Return, a picker sets a choice from its menu, a toggle bound to a
 // state holds a boolean, a pick writes its state, and the app's single keys
 // are reserved shortcuts. The suite "gpu" draws one row of each new kind.
+#include "../../env_gen.h"
 #include "blueprint_runtime/blueprint_live_host.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
@@ -500,7 +501,7 @@ TEST_CASE("blueprint controls: a slider row and a button row in the house look")
         caliper_host::draw_blueprint_control(save, ImRect(ImVec2(area.Min.x, area.Min.y + row), area.Max), look, host);
     });
     REQUIRE(img.w == w);
-    if (const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP"); dir && *dir)
+    if (const char* dir = std::getenv(caliper_env::kBlueprintTestDump); dir && *dir)
         caliper_host::export_write_png_atomic(std::string(dir) + "/controls-slider-button.png", img.px.data(),
                                               (uint32_t)w, (uint32_t)h);
     // The grab of lr = 0.01 on its log range 1e-5 to 0.1 stands three
@@ -890,7 +891,7 @@ TEST_CASE("blueprint controls: a range, a picker, a text field, a segmented grou
         }
     });
     REQUIRE(img.w == w);
-    if (const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP"); dir && *dir)
+    if (const char* dir = std::getenv(caliper_env::kBlueprintTestDump); dir && *dir)
         caliper_host::export_write_png_atomic(std::string(dir) + "/controls-instrument.png", img.px.data(),
                                               (uint32_t)w, (uint32_t)h);
     const int r = (int)row;
@@ -942,7 +943,7 @@ TEST_CASE("blueprint controls: texts wider than a narrow row end in an ellipsis 
         }
     });
     REQUIRE(img.w == w);
-    if (const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP"); dir && *dir)
+    if (const char* dir = std::getenv(caliper_env::kBlueprintTestDump); dir && *dir)
         caliper_host::export_write_png_atomic(std::string(dir) + "/controls-cut-text.png", img.px.data(), (uint32_t)w,
                                               (uint32_t)h);
     // The readout's text reaches into the row's right part and stops before its edge.

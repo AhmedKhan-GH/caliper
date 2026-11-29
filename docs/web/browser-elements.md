@@ -1,6 +1,8 @@
 # Caliper Web Elements
 
-Caliper Web (`web/`) defines two custom elements, `<caliper-view>` and `<caliper-controls>`. The browser page that `caliper.serve()` serves and the notebook widgets of Caliper Python use them. Both elements read a [Caliper Wire Protocol](../reference/wire-protocol.md) stream. Elements with the same `src` on one page share one WebSocket. The module `caliper-view.js` registers both elements and exports `connect(src)`, the shared stream client. The `web/` package uses the Apache 2.0 license, like the core.
+Caliper Web (`web/`) defines three custom elements: `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>`. The browser page that `caliper.serve()` serves, the `caliper serve --assets` hub page, and the notebook widgets of Caliper Python use `<caliper-view>` and `<caliper-controls>`. Both live elements read a [Caliper Wire Protocol](../reference/wire-protocol.md) stream, and elements with the same `src` on one page share one WebSocket. The module `caliper-view.js` registers `<caliper-view>` and `<caliper-controls>` and exports `CaliperView`, `CaliperControls`, `connect`, `parseRecording`, and `ReplaySource`. The module `web/docs-embed/caliper-replay.js` registers `<caliper-replay>` and `<caliper-view>` for static `.calrec` recordings. The `web/` package uses the Apache 2.0 license, like the core.
+
+See [Live View Pages](live-page-embed.md), [Recording Replay](recording-replay.md), [Hub Streams](hub-streaming.md), and [WebGPU and Renderers](webgpu-and-renderers.md) for task guides and renderer details.
 
 ```html
 <script type="module" src="http://127.0.0.1:7341/caliper-view.js"></script>
@@ -16,14 +18,16 @@ One live view of the stream. It has a header and a drawing area. The header show
 
 | Attribute | Meaning |
 |---|---|
-| `src` | The stream's `ws://` URL, with the session token. `session=<id>` in its query picks a session of a hub |
+| `src` | The stream's `ws://` URL with the session token (`session=<id>` selects a hub session), or a static `.calrec` recording URL |
 | `view` | The view's name. Several series share one plate when the names are separated by commas |
 | `kind` | `heatmap`, `image`, `points`, `series`, `histogram`, or `scene`. Without it, the kind comes from the stream. Only the WebAssembly views draw a scene (the wire protocol `version 3.2` draft) on WebGPU. Where they cannot draw it, the plate shows a notice in its place |
-| `height` | The element's height in CSS pixels, header included. Default 320 |
+| `height` | The element's height in CSS pixels, header included. Default 320 (also configurable through `--caliper-view-height`) |
 | `renderer` | `auto` (the default), `wasm` or `ts`: which renderer draws the view, as [Renderer Selection](#renderer-selection) describes |
 | `run-controls` | The header shows Pause or Resume and Step beside the run state if the producer has [controls](../reference/run-control-messages.md#controls) |
 | `link` | [Linked selection](../reference/linked-selection-messages.md#linked-selection): The view sends a selection with its item space and items. It also draws the producer's selections when one of its axes carries their space |
 | `details` | With `link`, the details of a selection made in this view show under it, with one row per item |
+| `wasm-base` | Folder URL that holds `caliper-views-loader.js`, `caliper-views.js`, and `caliper-views.wasm`. Defaults to the stream origin or recording folder |
+| `no-scrubber` | Hides the built-in Play button and step slider when `src` or `source` points to a multi-step `.calrec` recording |
 
 The header shows the run state, such as `running` or `paused at 1200`, when the producer announces a state other than `none`. This is true with or without `run-controls`. Pause, Resume and Step are disabled, with the reason as their tooltip, in three cases: the server does not let this viewer control the run, the session has ended, or the script has not reached a checkpoint yet.
 
@@ -54,6 +58,7 @@ If the WebSocket connection drops or fails to open, `<caliper-view>` retries ind
 | `renderer` | What draws the view: `wasm` for the WebAssembly views, `canvas2d` for the views of the element |
 | `pause()`, `resume()`, `step(n = 1)` | Send the control and resolve with the reply of the producer, or with null if this viewer may not control the run |
 | `retry()` | Cancels the active reconnect timer and opens a fresh socket at once |
+| `resetView()` | Returns a WebAssembly view to its initial camera fit, axis state, and empty selection. Returns `false` on Canvas 2D |
 | `settled()` | Resolves once pending drawing is done |
 | `debugState()` | Read-only state for tests |
 
@@ -68,7 +73,7 @@ If the WebSocket connection drops or fails to open, `<caliper-view>` retries ind
 
 ## `<caliper-controls>`
 
-The controls of the session: the run state with Pause or Resume and Step, every parameter the script registered and every action. A `number` or `integer` parameter with a range shows a slider and a field for an exact value. The slider uses a log scale if the parameter says so. A parameter without a range shows the field only. A `boolean` shows a toggle and a `choice` shows a menu. An action shows a button and its last result. The button is marked busy while the action is queued or running. The controls travel on the WebSocket of the stream, so they work while a notebook cell runs.
+The controls of the session: the run state with Pause or Resume and Step, every parameter the script registered and every action. A `number` or `integer` parameter with a range shows a slider and a field for an exact value. The slider uses a log scale if the parameter says so. A parameter without a range shows the field only. A `boolean` shows a toggle, a `choice` shows a menu, and a `text` parameter shows a text area (up to 4,096 UTF-8 bytes, where Return submits and Shift+Return inserts a new line). An action shows a button and its last result. The button is marked busy while the action is queued or running. The controls travel on the WebSocket of the stream, so they work while a notebook cell runs.
 
 A change is sent as CONTROL. The control then shows the value it asked for, marked `sending`, until the CONTROLS of the producer shows the value as pending (marked `at the next step`) or applied. As a result, every viewer shows what the producer holds. While the user drags a slider, the value goes out at most 30 times a second and ends with the value where the drag stops. Every control is disabled, with the reason as its tooltip, when this viewer may not control the run.
 
@@ -96,6 +101,34 @@ A change is sent as CONTROL. The control then shows the value it asked for, mark
 |---|---|
 | `caliper-controls-change` | The run state, a parameter or an action changed. The value is the CONTROLS message, or null if the session has none |
 | `caliper-reply` | A CONTROL_REPLY to a control this element sent, `queued` included |
+
+## `<caliper-replay>`
+
+Static replay shell for a recorded Caliper run (`.calrec`) with no server and no WebSocket. The bundle `web/docs-embed/caliper-replay.js` registers `<caliper-replay>` and `<caliper-view>`, and exports `CaliperReplay`, `defineReplay`, `CaliperView`, and `ReplaySource`. `<caliper-replay>` checks WebGPU availability first and loads the recording and WebAssembly views in parallel. It then renders a transport bar (Play or Pause, Reset, step slider, and step label) above a grid of `<caliper-view>` plates. If WebGPU or the WebAssembly module cannot run, the element displays a notice above the fallback screenshot. It also falls back if any plate fails to start within 30 seconds of visible time. See [Recording Replay](recording-replay.md) for setup and fallback details.
+
+### Replay Attributes
+
+| Attribute | Meaning |
+|---|---|
+| `src` | Path to the `.calrec` recording file, resolved relative to the page |
+| `wasm-base` | Folder URL of `caliper-views-loader.js`, `caliper-views.js`, and `caliper-views.wasm`. Defaults to the folder of `caliper-replay.js` |
+| `views` | Comma-separated list of view names to render in order. Without it, every supported view in the recording renders in recording order |
+| `height` | Height of each view plate in CSS pixels. Default `280`, minimum `160` |
+| `step` | Initial step shown on load: `first` (default), `last`, or a numeric step value |
+| `fallback` | Path to a static screenshot image shown when WebGPU or the WebAssembly bundle cannot run |
+| `alt` | Alternative text for the fallback image. Default `Recorded Caliper run` |
+| `fallback-text` | Custom notice text that replaces the default fallback cause message |
+
+### Replay Properties and Methods
+
+| Member | Meaning |
+|---|---|
+| `source` | Active `ReplaySource` instance once live replay starts, or `null` |
+| `play()`, `pause()` | Start or pause step playback (one recorded step per display frame) |
+| `reset()` | Pause playback, return to the first step, and reset every plate camera, axis fit, and selection |
+| `seekIndex(index)` | Move the replay cursor to step array index `0..steps.length - 1` |
+| `seekStep(step)` | Move the replay cursor to the latest recorded step at or before `step` |
+| `debugState()` | Read-only state for tests (`mode`, `reason`, `steps`, `stepIndex`, `currentStep`, `playing`, `readyMs`, `fallbackShown`, `views`) |
 
 ## Viewer Page and Widgets
 

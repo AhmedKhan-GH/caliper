@@ -1,6 +1,7 @@
 // The instruments of the blueprint runtime (design/instruments.md) without a
 // window: the events of a scene panel's picks and selections, and the test
 // seam that asks for a pick.
+#include "../../env_gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "live/live_views_scene.h"   // scene_path_matches
 
@@ -163,7 +164,7 @@ bool all_inside(const caliper_live_views::SceneView& v, const std::vector<std::v
 }
 
 void keep_picture(caliper_live_views::SceneView& v, const char* name) {
-    const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP");
+    const char* dir = std::getenv(caliper_env::kBlueprintTestDump);
     if (!dir || !*dir) return;
     std::vector<uint8_t> rgba;
     std::string why;
@@ -265,7 +266,7 @@ TEST_CASE("scene panel: a panel bound to a live scene opens on its view_camera a
         });
     };
     const auto keep = [](const blueprint_test::Image& img, const char* name) {
-        const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP");
+        const char* dir = std::getenv(caliper_env::kBlueprintTestDump);
         if (dir && *dir && !img.px.empty())
             caliper_host::export_write_png_atomic(std::string(dir) + "/" + name, img.px.data(), (uint32_t)img.w,
                                                   (uint32_t)img.h);

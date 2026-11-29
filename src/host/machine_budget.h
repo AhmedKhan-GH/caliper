@@ -20,6 +20,8 @@
 //     <windows.h>, using exact SDK parameter tags so translation units that
 //     also include <windows.h> or <winsock2.h> compile cleanly.
 //   - Emscripten: returns 0 for RAM and GPU probes so the floors apply.
+#include "env_gen.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -346,13 +348,13 @@ inline uint64_t probe_os_physical_ram_bytes() {
 // Linux). Overridable via CALIPER_MACHINE_RAM_BYTES for testing and expert
 // sizing; an invalid override logs one stderr line and falls back to the OS.
 inline uint64_t physical_ram_bytes() {
-    if (const char* v = std::getenv("CALIPER_MACHINE_RAM_BYTES"); v && *v) {
+    if (const char* v = std::getenv(caliper_env::kMachineRamBytes); v && *v) {
         uint64_t parsed = 0;
         if (parse_byte_size(v, &parsed)) return parsed;
         std::fprintf(stderr,
-                     "[budget] ignoring CALIPER_MACHINE_RAM_BYTES=\"%s\" "
+                     "[budget] ignoring %s=\"%s\" "
                      "(want positive byte size, e.g. \"64GiB\"); using detected physical RAM\n",
-                     v);
+                     caliper_env::kMachineRamBytes, v);
     }
     return machine_budget_detail::probe_os_physical_ram_bytes();
 }
@@ -363,7 +365,7 @@ inline uint64_t physical_ram_bytes() {
 inline MachineMemory machine_memory() {
     MachineMemory m;
     m.ram_bytes = physical_ram_bytes();
-    if (const char* v = std::getenv("CALIPER_GPU_MEMORY_BYTES"); v && *v) {
+    if (const char* v = std::getenv(caliper_env::kGpuMemoryBytes); v && *v) {
         uint64_t parsed = 0;
         if (parse_byte_size(v, &parsed)) {
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
@@ -375,9 +377,9 @@ inline MachineMemory machine_memory() {
             return m;
         }
         std::fprintf(stderr,
-                     "[budget] ignoring CALIPER_GPU_MEMORY_BYTES=\"%s\" "
+                     "[budget] ignoring %s=\"%s\" "
                      "(want positive byte size, e.g. \"16GiB\"); using detected GPU memory\n",
-                     v);
+                     caliper_env::kGpuMemoryBytes, v);
     }
     const auto& gpu = machine_budget_detail::cached_gpu_probe();
     m.metal_working_set_bytes = gpu.metal_working_set_bytes;
@@ -431,7 +433,7 @@ inline uint64_t resolve_ram_budget(const BudgetShareRule& rule,
 inline constexpr BudgetShareRule kHistoryBudgetRule{
     0.02,
     768ull << 20,
-    "CALIPER_HISTORY_BUDGET",
+    caliper_env::kHistoryBudget,
 };
 
 // WebSocket per-connection send queue budget: 1% of physical RAM; floor is the
@@ -439,7 +441,7 @@ inline constexpr BudgetShareRule kHistoryBudgetRule{
 inline constexpr BudgetShareRule kWsQueueBudgetRule{
     0.01,
     512ull << 20,
-    "CALIPER_WS_QUEUE_BYTES",
+    caliper_env::kWsQueueBytes,
 };
 
 // Hub per-connection send queue budget: 0.5% of physical RAM; floor is the
@@ -447,7 +449,7 @@ inline constexpr BudgetShareRule kWsQueueBudgetRule{
 inline constexpr BudgetShareRule kHubQueueBudgetRule{
     0.005,
     160ull << 20,
-    "CALIPER_HUB_QUEUE_BYTES",
+    caliper_env::kHubQueueBytes,
 };
 
 // Hub retained snapshots, series, scene state, and resources budget: 2% of
@@ -455,7 +457,7 @@ inline constexpr BudgetShareRule kHubQueueBudgetRule{
 inline constexpr BudgetShareRule kHubRetainedBudgetRule{
     0.02,
     1ull << 30,
-    "CALIPER_HUB_RETAINED_BYTES",
+    caliper_env::kHubRetainedBytes,
 };
 
 // ACP JSON-RPC outgoing queue budget: 0.2% of physical RAM; floor is the
@@ -463,7 +465,7 @@ inline constexpr BudgetShareRule kHubRetainedBudgetRule{
 inline constexpr BudgetShareRule kAcpQueueBudgetRule{
     0.002,
     64ull << 20,
-    "CALIPER_ACP_QUEUE_BYTES",
+    caliper_env::kAcpQueueBytes,
 };
 
 // Native Python sender control-frame queue budget: 0.1% of physical RAM; floor
@@ -471,7 +473,7 @@ inline constexpr BudgetShareRule kAcpQueueBudgetRule{
 inline constexpr BudgetShareRule kControlQueueBudgetRule{
     0.001,
     16ull << 20,
-    "CALIPER_CONTROL_QUEUE_BYTES",
+    caliper_env::kControlQueueBytes,
 };
 
 inline uint64_t history_budget_bytes(uint64_t ram_bytes = physical_ram_bytes()) {

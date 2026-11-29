@@ -39,10 +39,20 @@ import torch
 
 import caliper
 from caliper import _scene, _wire as w
+from caliper._env_gen import (
+    CALIPER_DATA_DIR,
+    CALIPER_NETIO,
+    CALIPER_SCENE_CAPTURE_DIR,
+    CALIPER_SESSION,
+    CALIPER_TEST_CALIPER_EXE,
+    CALIPER_TEST_UI,
+    CALIPER_USER_INSTRUMENTS_DIR,
+    CALIPER_WINDOW_SIZE,
+)
 
-EXE = os.environ.get("CALIPER_TEST_CALIPER_EXE", "")
+EXE = os.environ.get(CALIPER_TEST_CALIPER_EXE, "")
 pytestmark = pytest.mark.skipif(sys.platform != "darwin" or not EXE or not os.path.exists(EXE),
-                                reason="needs the Caliper app (CALIPER_TEST_CALIPER_EXE) on macOS")
+                                reason=f"needs the Caliper app ({CALIPER_TEST_CALIPER_EXE}) on macOS")
 websockets = pytest.importorskip("websockets")
 from websockets.sync.client import connect  # noqa: E402
 
@@ -250,12 +260,16 @@ class Subscriber(threading.Thread):
 
 class App:
     def __init__(self, url, data, ui):
-        env = dict(os.environ, CALIPER_DATA_DIR=os.path.join(data, "data"),
-                   CALIPER_USER_INSTRUMENTS_DIR=os.path.join(data, "user"), CALIPER_TEST_UI=ui,
-                   CALIPER_WINDOW_SIZE=f"{WINDOW[0]}x{WINDOW[1]}")
-        os.makedirs(env["CALIPER_DATA_DIR"])
-        os.makedirs(env["CALIPER_USER_INSTRUMENTS_DIR"])
-        self.data = env["CALIPER_DATA_DIR"]
+        env = {
+            **os.environ,
+            CALIPER_DATA_DIR: os.path.join(data, "data"),
+            CALIPER_USER_INSTRUMENTS_DIR: os.path.join(data, "user"),
+            CALIPER_TEST_UI: ui,
+            CALIPER_WINDOW_SIZE: f"{WINDOW[0]}x{WINDOW[1]}",
+        }
+        os.makedirs(env[CALIPER_DATA_DIR])
+        os.makedirs(env[CALIPER_USER_INSTRUMENTS_DIR])
+        self.data = env[CALIPER_DATA_DIR]
         self.p = subprocess.Popen([EXE, "--hidden", "--url", url, "--api", "--api-port", "0"], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.lines: list[str] = []
@@ -296,15 +310,15 @@ class App:
 
 
 def keep(name, png):
-    folder = os.environ.get("CALIPER_SCENE_CAPTURE_DIR")
+    folder = os.environ.get(CALIPER_SCENE_CAPTURE_DIR)
     if folder:
         with open(os.path.join(folder, name), "wb") as f:
             f.write(png)
 
 
 def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
-    monkeypatch.setenv("CALIPER_SESSION", "0")
-    monkeypatch.setenv("CALIPER_NETIO", "0")
+    monkeypatch.setenv(CALIPER_SESSION, "0")
+    monkeypatch.setenv(CALIPER_NETIO, "0")
     s = caliper.serve(port=0)
     tmp = tempfile.mkdtemp(prefix="caliper-scene-app-")
     app = sub = None

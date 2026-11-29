@@ -11,6 +11,7 @@
 //   CALIPER_TEST_INSTRUMENT_DIR=<folder> \
 //       ./cmake-build-release/tests/caliper_tests -tc="acceptance: instruments*"
 #include <doctest/doctest.h>
+#include "../src/host/env_gen.h"
 #include "instrument_loader.h"
 #include "test_temp.h"
 #include <cstdio>
@@ -21,7 +22,7 @@ namespace fs = std::filesystem;
 using namespace caliper_host;
 
 namespace {
-const char* instrument_dir() { return std::getenv("CALIPER_TEST_INSTRUMENT_DIR"); }
+const char* instrument_dir() { return std::getenv(caliper_env::kTestInstrumentDir); }
 const char* status_word(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:       return "ACCEPTED";

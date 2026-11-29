@@ -24,14 +24,18 @@
 //
 // DuckDB-free on purpose: duckdb_config.h applies the result to a DBConfig,
 // and the tests pin the rule here without DuckDB on their include path.
+#include "env_gen.h"
 #include "machine_budget.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 
 namespace caliper_host {
 
@@ -80,9 +84,13 @@ inline DuckDBLimits duckdb_default_limits(const DuckDBSizing& s,
 
 namespace duckdb_config_detail {
 
-inline const char* env_first(const std::string& a, const std::string& b) {
-    if (const char* v = std::getenv(a.c_str()); v && *v) return v;
-    if (const char* v = std::getenv(b.c_str()); v && *v) return v;
+inline const char* env_first(const char* a, const char* b) {
+    if (a && *a) {
+        if (const char* v = std::getenv(a); v && *v) return v;
+    }
+    if (b && *b) {
+        if (const char* v = std::getenv(b); v && *v) return v;
+    }
     return nullptr;
 }
 
@@ -96,23 +104,72 @@ inline bool parse_threads(const char* s, int64_t& out) {
 
 } // namespace duckdb_config_detail
 
-// The limits one store opens with: its defaults, overridden by the environment.
-// `store` is the upper-case name used in the per-store variables.
-inline DuckDBLimits duckdb_limits_for(const char* store, DuckDBLimits defaults) {
+// The limits one store opens with: its defaults, overridden by explicit
+// per-store and global environment variable constants.
+inline DuckDBLimits duckdb_limits_for(const char* store,
+                                      const char* threads_env,
+                                      const char* memory_env,
+                                      DuckDBLimits defaults) {
     using namespace duckdb_config_detail;
-    DuckDBLimits lim = defaults;
-    const std::string per = std::string("CALIPER_DUCKDB_") + store + "_";
-    if (const char* t = env_first(per + "THREADS", "CALIPER_DUCKDB_THREADS")) {
+    DuckDBLimits lim = std::move(defaults);
+    if (const char* t = env_first(threads_env, caliper_env::kDuckdbThreads)) {
         if (!parse_threads(t, lim.threads))
             std::fprintf(stderr,
                          "[duckdb] %s: ignoring threads override \"%s\" "
                          "(want an integer 1..1024); using %lld\n",
                          store, t, static_cast<long long>(lim.threads));
     }
-    if (const char* m = env_first(per + "MEMORY_LIMIT",
-                                  "CALIPER_DUCKDB_MEMORY_LIMIT"))
+    if (const char* m = env_first(memory_env, caliper_env::kDuckdbMemoryLimit))
         lim.memory_limit = m;   // validated by DuckDB in duckdb_apply_limits
     return lim;
+}
+
+// The limits one store opens with: its defaults, overridden by the environment.
+// `store` is the upper-case name ("METRICS", "DATA", or "ARTIFACTS").
+inline DuckDBLimits duckdb_limits_for(const char* store, DuckDBLimits defaults) {
+    const char* threads_env = nullptr;
+    const char* memory_env  = nullptr;
+    if (store) {
+        const std::string_view key(store);
+        if (key == "METRICS") {
+            threads_env = caliper_env::kDuckdbMetricsThreads;
+            memory_env  = caliper_env::kDuckdbMetricsMemoryLimit;
+        } else if (key == "DATA") {
+            threads_env = caliper_env::kDuckdbDataThreads;
+            memory_env  = caliper_env::kDuckdbDataMemoryLimit;
+        } else if (key == "ARTIFACTS") {
+            threads_env = caliper_env::kDuckdbArtifactsThreads;
+            memory_env  = caliper_env::kDuckdbArtifactsMemoryLimit;
+        }
+    }
+    return duckdb_limits_for(store ? store : "", threads_env, memory_env,
+                             std::move(defaults));
+}
+
+// Resolve and apply limits via callbacks so duckdb_sizing.h stays DuckDB-free
+// while each store passes its bound per-store environment constants directly.
+template <typename SetThreadsFn, typename SetMemoryFn>
+inline void duckdb_apply_resolved_limits(const char* store,
+                                         const char* threads_env,
+                                         const char* memory_env,
+                                         const DuckDBSizing& sizing,
+                                         SetThreadsFn&& set_threads,
+                                         SetMemoryFn&& set_memory) {
+    const DuckDBLimits defaults =
+        duckdb_default_limits(sizing, machine_resources());
+    const DuckDBLimits lim =
+        duckdb_limits_for(store, threads_env, memory_env, defaults);
+    set_threads(lim.threads);
+    try {
+        set_memory(lim.memory_limit);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr,
+                     "[duckdb] %s: ignoring memory_limit override \"%s\" (%s); "
+                     "using %s\n",
+                     store, lim.memory_limit.c_str(), e.what(),
+                     defaults.memory_limit.c_str());
+        set_memory(defaults.memory_limit);
+    }
 }
 
 } // namespace caliper_host

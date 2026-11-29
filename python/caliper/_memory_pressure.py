@@ -24,6 +24,8 @@ import threading
 import time
 from typing import Callable
 
+from ._env_gen import CALIPER_MEMORY_PRESSURE_OVERRIDE
+
 __all__ = [
     "PressureLevel",
     "parse_pressure_level",
@@ -43,7 +45,7 @@ __all__ = [
     "current_pressure",
 ]
 
-ENV_PRESSURE_OVERRIDE = "CALIPER_MEMORY_PRESSURE_OVERRIDE"
+ENV_PRESSURE_OVERRIDE = CALIPER_MEMORY_PRESSURE_OVERRIDE
 
 # XNU <sys/kern_memorystatus.h> VM pressure levels.
 _XNU_VM_PRESSURE_NORMAL = 1

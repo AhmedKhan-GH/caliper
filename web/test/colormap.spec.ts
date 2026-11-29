@@ -14,6 +14,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { CALIPER_COLORMAP_CASES } from '../src/env.gen.js';
 import { colormapLut, lutIndex } from '../src/render/colormap.js';
 import { colormapInto } from '../src/render/heatmap-2d.js';
 import { readColormapCases } from './colormap_cases.js';
@@ -59,11 +60,11 @@ test('the Canvas 2D heatmap gives every case of the table the native reference\'
   expect(wrong).toEqual([]);
 });
 
-const CASES = process.env.CALIPER_COLORMAP_CASES;
+const CASES = process.env[CALIPER_COLORMAP_CASES];
 
 test('the Canvas 2D colormap matches the C++ reference on every boundary input', async ({}, info) => {
   test.skip(info.project.name !== 'canvas2d', 'no browser needed: runs once');
-  test.skip(!CASES, 'needs CALIPER_COLORMAP_CASES, the file that caliper_colormap_cases writes');
+  test.skip(!CASES, `needs ${CALIPER_COLORMAP_CASES}, the file that caliper_colormap_cases writes`);
   const cases = readColormapCases(CASES!);
   let total = 0;
   const bad: string[] = [];

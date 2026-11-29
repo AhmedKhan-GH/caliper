@@ -4,6 +4,7 @@
 // ============================================================================
 
 #include "ui/sternbild_fonts.h"
+#include "../env_gen.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>   // ImFileLoadToMemory: IM_ALLOC'd bytes the atlas can own
@@ -201,7 +202,7 @@ FontPaths default_font_paths() {
     FontPaths paths;
 
     std::vector<std::string> candidates;
-    if (const char* env = std::getenv("CALIPER_FONTS_DIR"); env && *env)
+    if (const char* env = std::getenv(caliper_env::kFontsDir); env && *env)
         candidates.emplace_back(env);
     if (const std::string dir = exe_dir(); !dir.empty())
         candidates.push_back((fs::path(dir) / "assets" / "fonts").string());
@@ -223,7 +224,7 @@ FontPaths default_font_paths() {
             g_searched += (g_searched.empty() ? "" : ", ") + dir;
     }
 
-    if (const char* env = std::getenv("CALIPER_DISPLAY_FONT"); env && *env)
+    if (const char* env = std::getenv(caliper_env::kDisplayFont); env && *env)
         paths.display_font = env;
     else if (!paths.assets_dir.empty())
         paths.display_font = (fs::path(paths.assets_dir) / k_display_file).string();
@@ -259,7 +260,7 @@ bool load_fonts(const FontPaths& paths) {
         std::string where = paths.assets_dir;
         if (where.empty()) where = g_searched.empty() ? "(no directory)" : g_searched;
         std::cerr << "[fonts] " << missing << " not found in " << where
-                  << "; using ImGui's built-in font (set CALIPER_FONTS_DIR)"
+                  << "; using ImGui's built-in font (set " << caliper_env::kFontsDir << ")"
                   << std::endl;
     }
     if (!g_fonts.display && !paths.display_font.empty()) {

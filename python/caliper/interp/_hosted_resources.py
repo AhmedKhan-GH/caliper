@@ -9,6 +9,7 @@ from pathlib import Path
 
 import torch
 
+from .._env_gen import CALIPER_AGENT_OFFLINE, CALIPER_FEATURE_INDEX
 from ._backend import load_backend
 from ._index import FeatureIndex, LiveFeatureIndex, build_index
 from ._memory import MemoryGuard, autorelease_scope
@@ -147,7 +148,7 @@ def load_resources(model_name: str, dictionary_path: str | Path, *, device=None,
     backend = load_backend(model_name, dictionary_path, device=dev, guard=guard, progress=progress)
     if callable(progress):
         progress(stage="index", label="Loading example index (stage 3/3)", done=None, total=None)
-    env_index = os.environ.get("CALIPER_FEATURE_INDEX", "").strip()
+    env_index = os.environ.get(CALIPER_FEATURE_INDEX, "").strip()
     resolved_index = Path(env_index).expanduser() if env_index else FeatureIndex.resolve(dictionary_path)
     if resolved_index is not None:
         index = FeatureIndex(
@@ -158,7 +159,7 @@ def load_resources(model_name: str, dictionary_path: str | Path, *, device=None,
             memory=guard,
         )
     else:
-        index = LiveFeatureIndex(backend, memory=guard, allow_online=os.environ.get("CALIPER_AGENT_OFFLINE") != "1")
+        index = LiveFeatureIndex(backend, memory=guard, allow_online=os.environ.get(CALIPER_AGENT_OFFLINE) != "1")
     if callable(progress):
         progress(stage="index", label="Model resources ready (3/3)", done=3, total=3)
     return backend, index, guard

@@ -19,6 +19,12 @@ import pytest
 
 import caliper
 from caliper import _assets
+from caliper._env_gen import (
+    CALIPER_E2E_OUT,
+    CALIPER_SESSION,
+    CALIPER_TEST_ARTIFACTS,
+    CALIPER_WEB_DIR,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 TRAITS = {"src", "view", "kind", "height", "data_view", "selection"}
@@ -167,7 +173,7 @@ def test_missing_widget_module_names_the_build_command(tmp_path):
             "caliper._server = types.SimpleNamespace(port=1, token='t')\n"
             "try:\n    caliper.widget('loss')\n"
             "except FileNotFoundError as e:\n    print(e)\n")
-    r = run_python(code, CALIPER_WEB_DIR=str(tmp_path))
+    r = run_python(code, **{CALIPER_WEB_DIR: str(tmp_path)})
     assert r.returncode == 0, r.stderr
     assert "caliper-widget.js" in r.stdout and "scripts/build_web.py" in r.stdout
 
@@ -180,14 +186,13 @@ def test_missing_widget_module_names_the_build_command(tmp_path):
 # a 4-D tensor with named dims 30 times a second (a thread, so the kernel stays
 # idle and traits can travel while the view updates); the second shows it with
 # caliper.widget().
-CELL_PRODUCER = r"""
-import json, os, threading, time
-from pathlib import Path
-import torch
-import caliper
-
-OUT = Path(os.environ["CALIPER_E2E_OUT"])
-server = caliper.serve()
+CELL_PRODUCER = (
+    "import json, os, threading, time\n"
+    "from pathlib import Path\n"
+    "import torch\n"
+    "import caliper\n\n"
+    f"OUT = Path(os.environ[{CALIPER_E2E_OUT!r}])\n"
+    r"""server = caliper.serve()
 g = torch.Generator().manual_seed(0)
 base = torch.rand(2, 3, 24, 32, generator=g)
 
@@ -201,7 +206,7 @@ def produce():
         time.sleep(1 / 30)
 
 threading.Thread(target=produce, daemon=True).start()
-"""
+""")
 
 CELL_WIDGET = r"""
 w = caliper.widget("heat")
@@ -264,7 +269,7 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
     from tests.headless.notebook import notebook_session
     from tests.headless.screenshot import png_stats
     from tests.headless.views import drawn, snapshots_pass
-    shots = Path(os.environ.get("CALIPER_TEST_ARTIFACTS") or tmp_path / "shots")
+    shots = Path(os.environ.get(CALIPER_TEST_ARTIFACTS) or tmp_path / "shots")
     shots.mkdir(parents=True, exist_ok=True)
     out = tmp_path / "out"
     out.mkdir()
@@ -272,7 +277,7 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
     path.write_text(json.dumps(notebook(CELL_PRODUCER, CELL_WIDGET)))
     env = {"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO / "python"),
                                                        os.environ.get("PYTHONPATH")])),
-           "CALIPER_E2E_OUT": str(out), "CALIPER_SESSION": "0"}
+           CALIPER_E2E_OUT: str(out), CALIPER_SESSION: "0"}
     with notebook_session(path, env=env, mode=mode, viewport=(1100, 900)) as nb:
         nb.wait("() => { const v = __caliperHarness.deepQueryAll('caliper-view')[0];"
                 " return !!v && v.debugState().status === 'connected'; }", timeout=90)  # hang guard

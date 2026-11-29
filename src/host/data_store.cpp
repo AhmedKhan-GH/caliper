@@ -1,6 +1,7 @@
 #include "data_store.h"
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also metrics.v1_1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
+#include "env_gen.h"
 
 #include <duckdb.hpp>
 
@@ -54,7 +55,11 @@ bool DataStore::open(const std::string& path) {
     try {
         const char* target = (path == ":memory:") ? nullptr : path.c_str();
         duckdb::DBConfig cfg;
-        duckdb_apply_limits(cfg, "DATA", kDataDuckDBLimits);
+        duckdb_apply_resolved_limits(
+            "DATA", caliper_env::kDuckdbDataThreads,
+            caliper_env::kDuckdbDataMemoryLimit, kDataDuckDBLimits,
+            [&](int64_t n) { cfg.SetOptionByName("threads", duckdb::Value::BIGINT(n)); },
+            [&](const std::string& m) { cfg.SetOptionByName("memory_limit", duckdb::Value(m)); });
         impl_->db  = std::make_unique<duckdb::DuckDB>(target, &cfg);
         impl_->con = std::make_unique<duckdb::Connection>(*impl_->db);
         impl_->opened = true;

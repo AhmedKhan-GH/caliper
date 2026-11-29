@@ -1,5 +1,7 @@
 #include "core_lifecycle.h"
 
+#include "env_gen.h"
+
 #include <cstdlib>
 #include <cstring>
 
@@ -24,10 +26,11 @@ std::unique_ptr<HostRenderer> core_select_renderer(std::string* why) {
     // Renderer seam (docs/instruments/rendering.md): backend hints run before
     // the window exists; init() runs after. Metal on Apple and Vulkan on
     // Windows (device-resident CUDA tensors through external-memory interop).
-    const char* want = std::getenv("CALIPER_RENDERER");
+    const char* want = std::getenv(caliper_env::kRenderer);
     if (want && std::strcmp(want, "gl") == 0) {
         if (why)
-            *why = "CALIPER_RENDERER=gl asks for the OpenGL renderer, which was removed; "
+            *why = std::string(caliper_env::kRenderer) +
+                   "=gl asks for the OpenGL renderer, which was removed; "
                    "unset it, and Caliper draws with Metal on macOS and Vulkan on Windows";
         return nullptr;
     }

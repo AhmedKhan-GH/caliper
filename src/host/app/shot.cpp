@@ -9,6 +9,7 @@
 #include "builder/app_hooks.h"
 #include "builder/blueprint_page.h"
 #include "core_lifecycle.h"
+#include "env_gen.h"
 #include "export_service.h"
 #include "host_services.h"
 #include "job_system.h"
@@ -144,7 +145,7 @@ int run_shot(const CommandLine& cl) {
     // is a temporary one.
     const std::string user_dir = caliper::user_instruments_dir();
     const std::string shipped_dir = caliper::shipped_instruments_dir();
-    const char* data_env = std::getenv("CALIPER_DATA_DIR");
+    const char* data_env = std::getenv(caliper_env::kDataDir);
     const bool own_root = !(data_env && *data_env);
 
     ShotSession s;
@@ -159,11 +160,11 @@ int run_shot(const CommandLine& cl) {
     // The instrument, found as the app finds it, the workspace's blueprint-based
     // instruments included. Scanning reads manifests only and creates nothing.
     const std::string workspace =
-        workspace_choice(cl, std::getenv("CALIPER_WORKSPACE"), (data_root / "workspace").string()).dir;
+        workspace_choice(cl, std::getenv(caliper_env::kWorkspace), (data_root / "workspace").string()).dir;
     s.loader = std::make_unique<InstrumentLoader>(host_caps(), (data_root / "data").string());
     InstrumentLoader& loader = *s.loader;
     loader.set_workspace(workspace);
-    loader.scan(instrument_search_dirs(cl.instrument_dirs, std::getenv("CALIPER_INSTRUMENT_PATH"),
+    loader.scan(instrument_search_dirs(cl.instrument_dirs, std::getenv(caliper_env::kInstrumentPath),
                                        user_dir, shipped_dir, workspace));
     int idx = loader.find(id);
     if (idx >= 0 && loader.at(idx).status != InstrumentStatus::Ready)
@@ -217,7 +218,7 @@ int run_shot(const CommandLine& cl) {
     sternbild::FontPaths fonts = sternbild::default_font_paths();
     // The display face draws only the landing's wordmark, which the instrument
     // page has not; it is loaded only when CALIPER_DISPLAY_FONT names it.
-    if (const char* f = std::getenv("CALIPER_DISPLAY_FONT"); !f || !*f)
+    if (const char* f = std::getenv(caliper_env::kDisplayFont); !f || !*f)
         fonts.display_font.clear();
     sternbild::load_fonts(fonts);
     sternbild::apply_style();
@@ -240,7 +241,7 @@ int run_shot(const CommandLine& cl) {
     services_set_renderer(s.renderer.get());
 
     bool chromeless = false;
-    if (const char* c = std::getenv("CALIPER_CHROMELESS")) chromeless = std::strcmp(c, "1") == 0;
+    if (const char* c = std::getenv(caliper_env::kChromeless)) chromeless = std::strcmp(c, "1") == 0;
 
     // Launched as CALIPER_AUTOLAUNCH launches it, before the first frame.
     if (!blueprint_shot) {

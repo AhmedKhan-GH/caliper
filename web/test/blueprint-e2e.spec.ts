@@ -18,6 +18,13 @@ import { test, expect } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  CALIPER_AGENT_OFFLINE,
+  CALIPER_COMMAND_RESULTS,
+  CALIPER_COMMAND_SCRIPT,
+  CALIPER_DATA_DIR,
+  CALIPER_WINDOW_SIZE,
+} from '../src/env.gen.js';
 import { pageState, settled } from './blueprint-mock.js';
 import { REPO, WEB } from './util.js';
 
@@ -71,8 +78,12 @@ async function startApp(root: string): Promise<App> {
   const results = path.join(root, 'results.jsonl');
   const proc = spawn(BIN, ['--hidden', '--api', '--api-port', '0', '--workspace', ws], {
     env: {
-      ...process.env, CALIPER_AGENT_OFFLINE: '1', CALIPER_DATA_DIR: dataDir, CALIPER_WINDOW_SIZE: '1280x800',
-      CALIPER_COMMAND_SCRIPT: path.join(root, 'build.jsonl'), CALIPER_COMMAND_RESULTS: results,
+      ...process.env,
+      [CALIPER_AGENT_OFFLINE]: '1',
+      [CALIPER_DATA_DIR]: dataDir,
+      [CALIPER_WINDOW_SIZE]: '1280x800',
+      [CALIPER_COMMAND_SCRIPT]: path.join(root, 'build.jsonl'),
+      [CALIPER_COMMAND_RESULTS]: results,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

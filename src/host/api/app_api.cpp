@@ -5,6 +5,7 @@
 #include "../app_paths.h"   // executable_dir, for the blueprint page's views
 #include "open_url.h"
 
+#include "env_gen.h"
 #include "export_service.h"
 #include "names_gen.h"
 #include "negotiation.h"
@@ -30,7 +31,7 @@ bool api_wanted(const CommandLine& cl) {
 #ifdef _WIN32
     return false;   // CALIPER_API is ignored on Windows (host_cli.h, windows_unavailable)
 #else
-    const char* v = std::getenv("CALIPER_API");
+    const char* v = std::getenv(caliper_env::kApi);
     return v && std::strcmp(v, "1") == 0;
 #endif
 }
@@ -47,7 +48,7 @@ namespace {
 std::string find_blueprint_assets_dir() {
     namespace fs = std::filesystem;
     std::vector<fs::path> tries;
-    if (const char* env = std::getenv("CALIPER_WEB_DIR"); env && *env) tries.emplace_back(fs::path(env));
+    if (const char* env = std::getenv(caliper_env::kWebDir); env && *env) tries.emplace_back(fs::path(env));
     const std::string exe = caliper::executable_dir();
     if (!exe.empty()) {
         tries.push_back(fs::path(exe) / ".." / "Resources" / "web");

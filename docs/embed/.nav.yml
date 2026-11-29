@@ -1,0 +1,10 @@
+nav:
+  - index.md
+  - Quickstart: program-embedding.md
+  - Guides:
+      - Package Linking: linking.md
+      - Core Frame Loop: frame-loop.md
+      - Windowless Mode: windowless-mode.md
+      - Host Services: host-services.md
+  - Reference:
+      - Caliper Embed Reference: embedding-api.md

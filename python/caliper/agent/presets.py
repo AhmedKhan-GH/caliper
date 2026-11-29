@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .._env_gen import CALIPER_MODEL_API_KEY
 from .offline import is_loopback_host
 
 PRESETS_FILE = Path(__file__).resolve().with_name("presets.json")
@@ -65,7 +66,7 @@ def check_base_url(url: str) -> str:
         raise BaseUrlError("--base-url must be an http or https address, such as http://127.0.0.1:11434/v1.")
     if parts.username or parts.password:
         raise BaseUrlError("--base-url must not carry a user name or password; pass a key in "
-                           "CALIPER_MODEL_API_KEY instead.")
+                           f"{CALIPER_MODEL_API_KEY} instead.")
     if parts.query or parts.fragment or url.endswith(("?", "#")):
         raise BaseUrlError("--base-url must not carry a query or a fragment.")
     del port

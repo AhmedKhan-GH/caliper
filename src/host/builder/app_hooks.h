@@ -7,6 +7,7 @@
 // capture.frame. The app adds the instruments, the launch, the capture and the
 // Activity pane itself. Header-only; built with the builder on or off.
 // ============================================================================
+#include "../env_gen.h"
 #include "app_paths.h"
 #include "builder/app_session.h"
 #include "export_service.h"
@@ -35,13 +36,13 @@ namespace caliper_host {
 inline AppSession::Options app_session_options(const CommandLine& cl, bool scripts_allowed = false,
                                                std::string* refused = nullptr) {
     const WorkspaceChoice w =
-        workspace_choice(cl, std::getenv("CALIPER_WORKSPACE"), caliper::default_workspace_dir());
+        workspace_choice(cl, std::getenv(caliper_env::kWorkspace), caliper::default_workspace_dir());
     AppSession::Options o;
     o.workspace = w.dir;
     o.chosen = w.chosen;
     o.from = w.from;
-    if (const char* s = std::getenv("CALIPER_COMMAND_SCRIPT"); s && *s) o.script = s;
-    if (const char* r = std::getenv("CALIPER_COMMAND_RESULTS"); r && *r) o.results = r;
+    if (const char* s = std::getenv(caliper_env::kCommandScript); s && *s) o.script = s;
+    if (const char* r = std::getenv(caliper_env::kCommandResults); r && *r) o.results = r;
     // The person's agent permissions live beside the app's other settings.
     // With them, no command may write the settings that set what an agent may
     // do: the side chat's agent and its command line (side-chat.json, a

@@ -3,6 +3,7 @@
 
 #include "../../caliper_versions.gen.h"
 #include "codec.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <nlohmann/json.hpp>
@@ -32,7 +33,7 @@ std::string env(const char* name) {
 // A test or hidden run by the app's rule (src/app_paths.h, THE GUARD):
 // CALIPER_HIDDEN=1, or a CALIPER_TEST_* variable that is set and not empty.
 bool test_or_hidden_run() {
-    if (env("CALIPER_HIDDEN") == "1") return true;
+    if (env(caliper_env::kHidden) == "1") return true;
 #if defined(_WIN32)
     char** e = _environ;
 #elif defined(__APPLE__)
@@ -55,7 +56,7 @@ bool token_char(char c) {
 
 std::string default_api_file_path() {
     namespace fs = std::filesystem;
-    const std::string data_dir = env("CALIPER_DATA_DIR");
+    const std::string data_dir = env(caliper_env::kDataDir);
     if (!data_dir.empty()) return (fs::path(data_dir) / "api.json").string();
     // A test or hidden run never reads your own app's API file, so it never
     // drives the app you are using.
@@ -128,9 +129,11 @@ ApiFileRead read_api_file(const std::string& path) {
     if (path.empty()) {
         out.error = {"mcp.no_api_file",
                      test_or_hidden_run()
-                         ? "No API file path is known: a test or hidden run reads no API file of your own app; set "
-                           "CALIPER_DATA_DIR or pass --api-file."
-                         : "No API file path is known: set CALIPER_DATA_DIR or pass --api-file.",
+                         ? std::string("No API file path is known: a test or hidden run reads no API file of your own "
+                                       "app; set ") +
+                               caliper_env::kDataDir + " or pass --api-file."
+                         : std::string("No API file path is known: set ") + caliper_env::kDataDir +
+                               " or pass --api-file.",
                      ""};
         return out;
     }

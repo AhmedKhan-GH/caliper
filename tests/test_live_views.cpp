@@ -13,6 +13,7 @@
 // CALIPER_REQUIRE_GPU=1 (gpu_skip.h).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "../src/host/env_gen.h"
 #include "gpu_skip.h"
 
 #include <caliper/embed.h>
@@ -688,7 +689,7 @@ TEST_CASE("live_views/points: 3-D points draw a box with ticks, nearer points la
 }
 
 TEST_CASE("live_views/points: screenshots of a 3-D cluster scene from three angles (CALIPER_TEST_SHOTS)") {
-    const char* dir = std::getenv("CALIPER_TEST_SHOTS");
+    const char* dir = std::getenv(caliper_env::kTestShots);
     if (!dir || !*dir) return;
     Core c(900, 640);
     if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
@@ -1687,7 +1688,7 @@ TEST_CASE("live_views/frame stats: CALIPER_METAL_STATS records frame and GPU tim
         caliper_host::HostRenderer::FrameStats fs;
         CHECK_FALSE(caliper_stats::frame_stats(off.core, &fs, false));   // off by default
     }
-    setenv("CALIPER_METAL_STATS", "1", 1);
+    setenv(caliper_env::kMetalStats, "1", 1);
     {
         Core c(320, 240);
         REQUIRE(c.gpu);
@@ -1741,7 +1742,7 @@ TEST_CASE("live_views/frame stats: CALIPER_METAL_STATS records frame and GPU tim
         CHECK(fs.frames == 0);
         CHECK(fs.updates.empty());
     }
-    unsetenv("CALIPER_METAL_STATS");
+    unsetenv(caliper_env::kMetalStats);
 }
 
 TEST_CASE("live_clock: producer stamps map into the viewer's clock from the fastest message") {
@@ -1868,7 +1869,7 @@ TEST_CASE("live_views/scene: the key U switches the mode, and the scale bar is d
         return px;
     };
     auto shot = [&](const char* name, const std::vector<uint8_t>& px) {
-        const char* dir = std::getenv("CALIPER_TEST_SHOTS");
+        const char* dir = std::getenv(caliper_env::kTestShots);
         if (!dir || !*dir) return;
         const std::string file = std::string(dir) + "/" + name;
         CHECK(stbi_write_png(file.c_str(), 900, 640, 4, px.data(), 900 * 4) != 0);
@@ -1958,7 +1959,7 @@ TEST_CASE("live_views/scene: a 2-D scene has no up-axis segments and an exact sc
     const double upp = 2.0 * std::get<cs::PanZoom>(sv->camera()).half_height / v->geo_area[3];
     // Half-pixel bound matches whole-pixel rounding of a drawn scale bar (src/host/live/live_views_draw.cpp).
     CHECK(std::fabs(bar.pixels - bar.length / upp) <= 0.5);
-    if (const char* dir = std::getenv("CALIPER_TEST_SHOTS"); dir && *dir) {
+    if (const char* dir = std::getenv(caliper_env::kTestShots); dir && *dir) {
         std::vector<uint8_t> px(900 * 640 * 4);
         REQUIRE(caliper_core_read_pixels(c.core, px.data(), 900 * 4) == 1);
         const std::string file = std::string(dir) + "/scene-2d.png";

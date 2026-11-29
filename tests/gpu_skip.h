@@ -24,6 +24,8 @@
 // CALIPER_TEST_FORCE_NO_GPU=1 (test-only) makes the device environments
 // report no device, so the skip path itself can be exercised on a machine that
 // has one. Plain C++17, no ObjC: two of the including TUs compile as ObjC++.
+#include "../src/host/env_gen.h"
+
 #include <doctest/doctest.h>
 
 #include <atomic>
@@ -52,8 +54,8 @@ inline bool env_is_1(const char* name) {
     const char* v = std::getenv(name);
     return v && std::strcmp(v, "1") == 0;
 }
-inline bool require_gpu()  { return env_is_1("CALIPER_REQUIRE_GPU"); }
-inline bool force_no_gpu() { return env_is_1("CALIPER_TEST_FORCE_NO_GPU"); }
+inline bool require_gpu()  { return env_is_1(caliper_env::kRequireGpu); }
+inline bool force_no_gpu() { return env_is_1(caliper_env::kTestForceNoGpu); }
 
 // Counts test cases as they start, so the summary can say "N of M".
 struct CaseCounter : doctest::IReporter {
@@ -94,7 +96,7 @@ inline int finish(int res) {
     do {                                                                       \
         ::caliper_test::skipped_no_gpu()++;                                    \
         if (::caliper_test::require_gpu())                                     \
-            FAIL("CALIPER_REQUIRE_GPU=1 but " << why);                         \
+            FAIL(::caliper_env::kRequireGpu << "=1 but " << why);              \
         MESSAGE(why << " — skipping");                                         \
     } while (0)
 

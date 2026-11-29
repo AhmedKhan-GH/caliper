@@ -56,8 +56,8 @@ Caliper organizes its desktop application, libraries, web components, and automa
 | **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
 | **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
 | **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
-| **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/web/embedding-api.md) |
-| **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`) and WebAssembly views | [Caliper Web Elements](docs/web/browser-elements.md) |
+| **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/embed/index.md) |
+| **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper Web](docs/web/index.md) |
 | **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |
 | **Caliper HTTP API** | Local HTTP interface (`/v0/...`) to a running Caliper App instance | [Caliper HTTP API](docs/agents/http-api.md) |
 | **Caliper Wire Protocol** | Stream format (`version 3.2`, `/v3/stream`) between producers, hubs, and viewers | [Caliper Wire Protocol](docs/reference/wire-protocol.md) |

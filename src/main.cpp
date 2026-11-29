@@ -14,6 +14,7 @@
 #include "ui/ui_recovery.h"
 #include "host/instrument_loader.h"
 #include "host/host_cli.h"
+#include "host/env_gen.h"
 #include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/shot.h"
@@ -193,7 +194,7 @@ public:
         // coordinates) overrides the 95%-of-work-area size, so screenshots and
         // layout checks are reproducible on any display. Malformed values are
         // ignored and the default stands.
-        if (const char* ws = std::getenv("CALIPER_WINDOW_SIZE")) {
+        if (const char* ws = std::getenv(caliper_env::kWindowSize)) {
             int w = 0, h = 0;
             char tail = 0;
             if (std::sscanf(ws, "%dx%d%c", &w, &h, &tail) == 2 &&
@@ -266,14 +267,14 @@ public:
         // yet stays uncreated.
         loader_.set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
-                 instrument_dirs_, std::getenv("CALIPER_INSTRUMENT_PATH"),
+                 instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
                  caliper::user_instruments_dir(), caliper::shipped_instruments_dir(), workspace_dir_))
             log_scan(dir, loader_.scan(dir));
 
         // Dev hook: CALIPER_AUTOLAUNCH=<manifest id> skips the landing page
         // and launches that instrument immediately — reproduces a row launch
         // for headless debugging/CI and seeds the future `caliper dev` workflow.
-        if (const char* want_id = std::getenv("CALIPER_AUTOLAUNCH")) {
+        if (const char* want_id = std::getenv(caliper_env::kAutolaunch)) {
             const int i = loader_.find(want_id);
             if (i >= 0) {
                 std::cerr << "[autolaunch] " << want_id << std::endl;
@@ -286,37 +287,37 @@ public:
         // neither its page bar nor its status bar, so the dock space and the
         // instrument's windows fill the whole window. Esc still goes Home;
         // the landing and the live page keep their bars.
-        if (const char* c = std::getenv("CALIPER_CHROMELESS"))
+        if (const char* c = std::getenv(caliper_env::kChromeless))
             chromeless_ = std::strcmp(c, "1") == 0;
 
         // Dev hook: CALIPER_AUTOATTACH=<pid> attaches to that process's live
         // session as soon as the landing lists it (F4, then Enter on its row),
         // for screenshots and headless checks of the live page. Once: a
         // session that cannot attach is left alone.
-        if (const char* aa = std::getenv("CALIPER_AUTOATTACH"))
+        if (const char* aa = std::getenv(caliper_env::kAutoattach))
             autoattach_pid_ = std::atoi(aa);
 
         // Testing aid: CALIPER_TEST_UI=<script> plays scripted mouse and key
         // input into the live page (live/live_ui_driver.h), only while the
         // window is hidden, so a test clicks the real widgets and nothing
         // appears on the screen.
-        if (const char* ui = std::getenv("CALIPER_TEST_UI")) {
+        if (const char* ui = std::getenv(caliper_env::kTestUi)) {
             if (hidden_ && *ui) {
                 ui_driver_ = std::make_unique<caliper_live::UiDriver>(ui);
                 give_ui_driver_blueprint_hooks();
             }
-            else if (*ui) std::cerr << "[ui] CALIPER_TEST_UI needs --hidden; ignored" << std::endl;
+            else if (*ui) std::cerr << "[ui] " << caliper_env::kTestUi << " needs --hidden; ignored" << std::endl;
         }
         // The same for the blueprint page (builder/blueprint_ui_driver.h), whose shots
         // go to CALIPER_TEST_BLUEPRINT_UI_SHOTS.
-        if (const char* su = std::getenv("CALIPER_TEST_BLUEPRINT_UI")) {
-            const char* dir = std::getenv("CALIPER_TEST_BLUEPRINT_UI_SHOTS");
+        if (const char* su = std::getenv(caliper_env::kTestBlueprintUi)) {
+            const char* dir = std::getenv(caliper_env::kTestBlueprintUiShots);
             if (hidden_ && *su) blueprint_ui_ = std::make_unique<caliper_host::BlueprintUiDriver>(su, dir ? dir : ".");
-            else if (*su) std::cerr << "[ui] CALIPER_TEST_BLUEPRINT_UI needs --hidden; ignored" << std::endl;
+            else if (*su) std::cerr << "[ui] " << caliper_env::kTestBlueprintUi << " needs --hidden; ignored" << std::endl;
         }
         // CALIPER_FRAME_LOG=<file>: one line per frame of the visible or hidden app
         // (host/frame_log.h, log_frame()), for a person who records a stall.
-        if (const char* fl = std::getenv("CALIPER_FRAME_LOG"); fl && *fl) {
+        if (const char* fl = std::getenv(caliper_env::kFrameLog); fl && *fl) {
             if (frame_log_.open(fl, kFrameLogHeader)) std::cerr << "[frame log] " << fl << std::endl;
             else std::cerr << "[frame log] cannot open " << fl << std::endl;
         }
@@ -330,7 +331,7 @@ public:
         // (on_cleanup, dlclose policy, renderer/context destruction) that
         // aliveness kill-checks skip. Clean-exit regressions hide there.
         double exit_after = 0.0;
-        if (const char* ea = std::getenv("CALIPER_EXIT_AFTER"))
+        if (const char* ea = std::getenv(caliper_env::kExitAfter))
             exit_after = std::atof(ea);
         const double t0 = glfwGetTime();
 
@@ -466,7 +467,7 @@ public:
                 bool go_back = false;
                 // Dev hook: CALIPER_HOME_AFTER=<sec>, as on the other pages:
                 // Home once, N sec after the blueprint page opened.
-                if (const char* ha = std::getenv("CALIPER_HOME_AFTER")) {
+                if (const char* ha = std::getenv(caliper_env::kHomeAfter)) {
                     static double page_t0 = -1.0;
                     static bool fired = false;   // once: a blueprint page opened later stays
                     if (page_t0 < 0) page_t0 = glfwGetTime();
@@ -480,7 +481,7 @@ public:
                 // Dev hook: CALIPER_HOME_AFTER=<sec> forces Home once, N sec
                 // after the instrument page opened — reproduces "click Home
                 // during training" headlessly (for the SIGSEGV repro).
-                if (const char* ha = std::getenv("CALIPER_HOME_AFTER")) {
+                if (const char* ha = std::getenv(caliper_env::kHomeAfter)) {
                     static double page_t0 = -1.0;
                     static bool fired = false;   // once: an instrument page opened later stays
                     if (page_t0 < 0) page_t0 = glfwGetTime();
@@ -713,7 +714,7 @@ public:
         session_.start(caliper_host::app_session_options(cl, hidden_, &refused), std::move(h));
         if (!refused.empty()) {
             std::cerr << "[session] " << refused << std::endl;
-            landing_.log("command script refused", "CALIPER_COMMAND_SCRIPT", "needs --hidden");
+            landing_.log("command script refused", caliper_env::kCommandScript, "needs --hidden");
         }
         blueprint_page_.set_hidden(hidden_);
         // The attached script's run (design/instruments.md, Run Control in
@@ -760,7 +761,7 @@ public:
         // test decides through CALIPER_TEST_APPROVALS, read only when hidden.
         caliper_host::ApprovalTray::Hooks ah;
         ah.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
-        if (const char* d = std::getenv("CALIPER_TEST_APPROVALS"); d && hidden_) ah.decisions = d;
+        if (const char* d = std::getenv(caliper_env::kTestApprovals); d && hidden_) ah.decisions = d;
         approvals_.start(std::move(ah));
         jobs_tray_.set_next_strip([this] { approvals_.draw_strip(); });
         blueprint_page_.set_panel_overlay([this](const std::string& id, const std::string& title, float x, float y, float w,
@@ -864,7 +865,7 @@ public:
             // CALIPER_TEST_OLLAMA_URL names a local test server.
             if (!hidden_) {
                 ao.ollama_detect_url = "http://localhost:11434/v1";
-            } else if (const char* u = std::getenv("CALIPER_TEST_OLLAMA_URL"); u && *u) {
+            } else if (const char* u = std::getenv(caliper_env::kTestOllamaUrl); u && *u) {
                 ao.ollama_detect_url = u;
             }
             agent_settings_.start(std::move(ao));
@@ -960,10 +961,10 @@ public:
     // no link is handed over. "" when the link went out, or why not. The
     // token is never written to Activity or standard error.
     std::string open_in_browser(const std::string& instrument) {
-        const char* hook = hidden_ ? std::getenv("CALIPER_TEST_OPEN_URL") : nullptr;
+        const char* hook = hidden_ ? std::getenv(caliper_env::kTestOpenUrl) : nullptr;
         if (hidden_ && (!hook || !*hook)) {
-            std::cerr << "[browser] not opened: the app runs hidden, and CALIPER_TEST_OPEN_URL names no file for the link"
-                      << std::endl;
+            std::cerr << "[browser] not opened: the app runs hidden, and " << caliper_env::kTestOpenUrl
+                      << " names no file for the link" << std::endl;
             landing_.log("browser refused", instrument, "the app runs hidden");
             return "the app runs hidden";
         }
@@ -994,8 +995,8 @@ public:
             if (out) out << url << "\n";
             out.close();
             if (!out) return refuse("the test hook's file cannot be written");
-            std::cerr << "[browser] the link of " << instrument << " on " << api_address()
-                      << " went to CALIPER_TEST_OPEN_URL" << std::endl;
+            std::cerr << "[browser] the link of " << instrument << " on " << api_address() << " went to "
+                      << caliper_env::kTestOpenUrl << std::endl;
         } else if (!caliper_host::open_in_default_browser(url, &why)) {
             return refuse(why);
         } else {
@@ -1985,7 +1986,7 @@ private:
         // Dev hook: CALIPER_HOME_AFTER=<sec>, as on the instrument page: Home
         // once, N sec after the live page first opened; the session stays
         // attached, and the live page opened again (F5) stays.
-        if (const char* ha = std::getenv("CALIPER_HOME_AFTER")) {
+        if (const char* ha = std::getenv(caliper_env::kHomeAfter)) {
             static double page_t0 = -1.0;
             static bool fired = false;
             if (page_t0 < 0) page_t0 = glfwGetTime();
@@ -2343,9 +2344,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "caliper: %s\n", caliper_host::windows_unavailable_message(what).c_str());
         return 1;
     }
-    if (const char* v = std::getenv("CALIPER_API"); v && std::strcmp(v, "1") == 0) {
+    if (const char* v = std::getenv(caliper_env::kApi); v && std::strcmp(v, "1") == 0) {
         const std::string api_name(caliper_names::kProductHttpApiTitle);
-        std::fprintf(stderr, "caliper: CALIPER_API is ignored: %s\n",
+        std::fprintf(stderr, "caliper: %s is ignored: %s\n", caliper_env::kApi,
                      caliper_host::windows_unavailable_message(api_name.c_str()).c_str());
     }
 #endif
@@ -2372,14 +2373,14 @@ int main(int argc, char** argv) {
             ctx.data_root =
                 (std::filesystem::path(caliper::app_data_location()) / "data").string();
         }
-        ctx.instrument_path_env = std::getenv("CALIPER_INSTRUMENT_PATH");
+        ctx.instrument_path_env = std::getenv(caliper_env::kInstrumentPath);
         if (cl.command == Command::List)   // the blueprint-based instruments the app would list
             ctx.workspace_dir =
-                caliper_host::workspace_choice(cl, std::getenv("CALIPER_WORKSPACE"), caliper::default_workspace_dir()).dir;
+                caliper_host::workspace_choice(cl, std::getenv(caliper_env::kWorkspace), caliper::default_workspace_dir()).dir;
         ctx.exe_dir = caliper::executable_dir();   // build: the SDK may be installed beside it
         if (cl.command == Command::Serve) {
             // Producers on this machine find the hub here (0600, removed on exit).
-            const char* hub_file = std::getenv("CALIPER_HUB_FILE");
+            const char* hub_file = std::getenv(caliper_env::kHubFile);
             ctx.hub_file = hub_file && *hub_file ? std::string(hub_file)
                                                  : caliper::app_data_path("hub.json");
         }
@@ -2399,10 +2400,13 @@ int main(int argc, char** argv) {
     // --hidden or CALIPER_HIDDEN=1: the real app with its window never shown,
     // a testing aid, which never uses your own app-data folder: without
     // CALIPER_DATA_DIR it stops at the first lookup (app_paths.h, THE GUARD).
-    const char* hidden_env = std::getenv("CALIPER_HIDDEN");
+    const char* hidden_env = std::getenv(caliper_env::kHidden);
     const bool hidden = cl.hidden || (hidden_env && std::strcmp(hidden_env, "1") == 0);
-    if (hidden)
-        caliper::app_data_guard(cl.hidden ? "the hidden app (--hidden)" : "the hidden app (CALIPER_HIDDEN=1)");
+    if (hidden) {
+        static const std::string hidden_env_guard =
+            std::string("the hidden app (") + caliper_env::kHidden + "=1)";
+        caliper::app_data_guard(cl.hidden ? "the hidden app (--hidden)" : hidden_env_guard.c_str());
+    }
     CaliperApp app(cl.instrument_dirs, hidden);
     app.set_workspace(caliper_host::app_session_options(cl).workspace);
     // initialize() prints its own refusal, such as the renderer's.

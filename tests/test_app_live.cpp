@@ -24,6 +24,7 @@
 // sets the window's size in points: the capture script uses both.
 #include <doctest/doctest.h>
 
+#include "../src/host/env_gen.h"
 #include "test_proc.h"
 #include "test_temp.h"
 
@@ -194,15 +195,15 @@ struct Env {
 
 Env test_env() {
     Env e;
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
-    const char* producer = std::getenv("CALIPER_TEST_PRODUCER_EXE");
-    const char* instruments = std::getenv("CALIPER_TEST_INSTRUMENTS");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const char* producer = std::getenv(caliper_env::kTestProducerExe);
+    const char* instruments = std::getenv(caliper_env::kTestInstruments);
     if (!exe || !*exe || !producer || !*producer || !instruments || !*instruments) return e;
     e.exe = exe;
     e.producer = producer;
     e.instruments = instruments;
-    if (const char* w = std::getenv("CALIPER_TEST_WINDOW"); w && *w) e.window = w;
-    if (const char* d = std::getenv("CALIPER_TEST_SHOTS"); d && *d) e.shots = d;
+    if (const char* w = std::getenv(caliper_env::kTestWindow); w && *w) e.window = w;
+    if (const char* d = std::getenv(caliper_env::kTestShots); d && *d) e.shots = d;
     e.ok = true;
     return e;
 }
@@ -257,9 +258,11 @@ std::string shot_name(const Env& env, const std::string& what) {
 // input script and its shots folder.
 std::vector<std::string> app_env(const Env& env, const TempDir& t, const std::string& script,
                                  const std::string& shots) {
-    return {"CALIPER_DATA_DIR=" + t.str("data"), "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
-            "CALIPER_WINDOW_SIZE=" + (env.window.empty() ? std::string("800x500") : env.window),
-            "CALIPER_TEST_BLUEPRINT_UI=" + script, "CALIPER_TEST_BLUEPRINT_UI_SHOTS=" + shots};
+    return {std::string(caliper_env::kDataDir) + "=" + t.str("data"),
+            std::string(caliper_env::kUserInstrumentsDir) + "=" + t.str("user-instruments"),
+            std::string(caliper_env::kWindowSize) + "=" + (env.window.empty() ? std::string("800x500") : env.window),
+            std::string(caliper_env::kTestBlueprintUi) + "=" + script,
+            std::string(caliper_env::kTestBlueprintUiShots) + "=" + shots};
 }
 
 // Skips the case without Metal; true when it runs.
@@ -287,8 +290,8 @@ bool eventually(Proc& app, F pred, int ms = 20000) {
 TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and Enter attaches it without its link") {
     const Env env = test_env();
     if (!env.ok) {
-        MESSAGE("CALIPER_TEST_CALIPER_EXE, CALIPER_TEST_PRODUCER_EXE or CALIPER_TEST_INSTRUMENTS is not set: run the "
-                "ctest entry caliper_app_live_f4_stream");
+        MESSAGE(caliper_env::kTestCaliperExe << ", " << caliper_env::kTestProducerExe << " or "
+                << caliper_env::kTestInstruments << " is not set: run the ctest entry caliper_app_live_f4_stream");
         return;
     }
     TempDir t("f4");
@@ -577,7 +580,7 @@ TEST_CASE("app live: CALIPER_HOME_AFTER goes Home once, and the live page opened
     // and the page stays for the 120 frames after.
     std::vector<std::string> e = app_env(env, t, "page live;page landing;key f5;page live;wait 120;page live;touch " +
                                                      t.str("stayed"), t.str(""));
-    e.push_back("CALIPER_HOME_AFTER=1");
+    e.push_back(std::string(caliper_env::kHomeAfter) + "=1");
     Proc app;
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--url", link, "--workspace", t.str("ws")}, e));
     if (!has_metal(app)) {
@@ -931,7 +934,7 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
     SaveApp a;
     {
         std::vector<std::string> e = app_env(env, t, "wait 1", t.str(""));
-        e.push_back("CALIPER_TEST_APPROVALS=" + decisions);
+        e.push_back(std::string(caliper_env::kTestApprovals) + "=" + decisions);
         REQUIRE(a.app.start(env.exe,
                             {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                             e));
@@ -1025,7 +1028,7 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
     SaveApp a;
     {
         std::vector<std::string> e = app_env(env, t, "wait 1", t.str(""));
-        e.push_back("CALIPER_TEST_APPROVALS=" + decisions);
+        e.push_back(std::string(caliper_env::kTestApprovals) + "=" + decisions);
         REQUIRE(a.app.start(env.exe,
                             {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                             e));
@@ -1147,8 +1150,8 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     std::ofstream(decisions).flush();
     Proc app;
     std::vector<std::string> e = app_env(env, t, "wait 1", t.str(""));
-    e.push_back("CALIPER_COMMAND_SCRIPT=" + script);
-    e.push_back("CALIPER_TEST_APPROVALS=" + decisions);
+    e.push_back(std::string(caliper_env::kCommandScript) + "=" + script);
+    e.push_back(std::string(caliper_env::kTestApprovals) + "=" + decisions);
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                       e));
     REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
@@ -1166,16 +1169,16 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
 }
 
 TEST_CASE("app live: attention entropy per layer, from a live stream, on the blueprint page while it trains") {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
-    const char* producer_exe = std::getenv("CALIPER_TEST_PRODUCER_EXE");
-    const char* instruments = std::getenv("CALIPER_TEST_INSTRUMENTS");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const char* producer_exe = std::getenv(caliper_env::kTestProducerExe);
+    const char* instruments = std::getenv(caliper_env::kTestInstruments);
     if (!exe || !*exe || !producer_exe || !*producer_exe || !instruments || !*instruments) {
-        MESSAGE("CALIPER_TEST_CALIPER_EXE, CALIPER_TEST_PRODUCER_EXE or CALIPER_TEST_INSTRUMENTS is not set: run the "
-                "ctest entry caliper_app_live_entropy");
+        MESSAGE(caliper_env::kTestCaliperExe << ", " << caliper_env::kTestProducerExe << " or "
+                << caliper_env::kTestInstruments << " is not set: run the ctest entry caliper_app_live_entropy");
         return;
     }
-    const char* window = std::getenv("CALIPER_TEST_WINDOW");
-    const char* shots = std::getenv("CALIPER_TEST_SHOTS");
+    const char* window = std::getenv(caliper_env::kTestWindow);
+    const char* shots = std::getenv(caliper_env::kTestShots);
     TempDir t("app");
     const std::string ws = t.str("ws");
     const std::string data = t.str("data");
@@ -1192,8 +1195,9 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     Proc app;
     REQUIRE(app.start(exe,
                       {"--hidden", "--instruments", instruments, "--url", link, "--api", "--api-port", "0", "--workspace", ws},
-                      {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
-                       std::string("CALIPER_WINDOW_SIZE=") + (window && *window ? window : "800x500")}));
+                      {std::string(caliper_env::kDataDir) + "=" + data,
+                       std::string(caliper_env::kUserInstrumentsDir) + "=" + t.str("user-instruments"),
+                       std::string(caliper_env::kWindowSize) + "=" + (window && *window ? window : "800x500")}));
     REQUIRE_MESSAGE(app.read_until("[api] Caliper HTTP API on ", 60000), app.text);
     REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 10000), app.text);   // after the start line
     if (app.text.find("[renderer] metal") == std::string::npos) {
@@ -1421,7 +1425,7 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
                                t.str("streaming") + ";wait-file " + t.str("ended") + ";wait 30;" + pan + orbit +
                                "menu panel:world;wait 10;touch " + t.str("menu") + ";key escape;wait 5";
     std::vector<std::string> e = app_env(env, t, script, shots);
-    e.push_back("CALIPER_FRAME_LOG=" + t.str("frames.tsv"));
+    e.push_back(std::string(caliper_env::kFrameLog) + "=" + t.str("frames.tsv"));
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -1546,7 +1550,7 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
                                "drag panel:world 0.35 0.45 to panel:world 0.65 0.55 right stale" + step_words +
                                "wait 10;touch " + t.str("dragged");
     std::vector<std::string> e = app_env(env, t, script, shots);
-    e.push_back("CALIPER_FRAME_LOG=" + t.str("frames.tsv"));
+    e.push_back(std::string(caliper_env::kFrameLog) + "=" + t.str("frames.tsv"));
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -1682,7 +1686,7 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
                                "click remove:world;wait 10;touch " +
                                t.str("menu") + ";wait 5";
     std::vector<std::string> e = app_env(env, t, script, shots);
-    e.push_back("CALIPER_FRAME_LOG=" + t.str("frames.tsv"));
+    e.push_back(std::string(caliper_env::kFrameLog) + "=" + t.str("frames.tsv"));
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",

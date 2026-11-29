@@ -13,6 +13,7 @@
 // entry) and a Metal device; without them it says it is skipped.
 #include <stb_image.h>
 
+#include "../../env_gen.h"
 #include "blueprint_test_workspace.h"
 
 #include "metrics_store.h"
@@ -197,20 +198,20 @@ caliper_builder::acp::RunResult run_app(const std::string& exe, const std::strin
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
     for (auto& a : args) o.argv.push_back(a);
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "1440x900"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", script},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", root + "/shots"},
-             {"CALIPER_EXIT_AFTER", "150"}};
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "1440x900"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, script},
+             {caliper_env::kTestBlueprintUiShots, root + "/shots"},
+             {caliper_env::kExitAfter, "150"}};
     // A variable of `env` replaces the default of the same name.
     for (auto& e : env) {
         auto same = std::find_if(o.env.begin(), o.env.end(), [&](const auto& d) { return d.name == e.name; });
         if (same != o.env.end()) *same = e;
         else o.env.push_back(e);
     }
-    o.env_remove = {"CALIPER_API"};
+    o.env_remove = {caliper_env::kApi};
     caliper_builder::acp::RunLimits lim;
     lim.timeout_ms = 200000;
     lim.max_output_bytes = 16u << 20;
@@ -221,7 +222,7 @@ caliper_builder::acp::RunResult run_app(const std::string& exe, const std::strin
 // cannot run here (it says why).
 std::string app_root(const char* exe, const std::string& name) {
     if (!exe || !*exe) {
-        std::printf("caliper_builder_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return {};
     }
     const std::string root = fresh_dir(name);
@@ -234,12 +235,12 @@ std::string app_root(const char* exe, const std::string& name) {
 
 TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and opened again" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_builder_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("builder-app");
     const std::string ws = root + "/ws", data = root + "/files", shots = root + "/shots";
@@ -255,13 +256,13 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
 
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", ws};
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "1440x900"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", acceptance_script(data)},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots},
-             {"CALIPER_EXIT_AFTER", "200"}};
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "1440x900"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, acceptance_script(data)},
+             {caliper_env::kTestBlueprintUiShots, shots},
+             {caliper_env::kExitAfter, "200"}};
     caliper_builder::acp::RunLimits lim;
     lim.timeout_ms = 300000;
     lim.max_output_bytes = 64u << 20;
@@ -320,12 +321,12 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
 // line's own text won over the cleared buffer, and the instruments came back
 // filtered by it.
 TEST_CASE("builder app: New dashboard leaves the landing's command line empty" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_builder_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("builder-app-new");
     for (const auto& d : {root + "/data", root + "/apps"}) std::filesystem::create_directories(d);
@@ -338,12 +339,12 @@ TEST_CASE("builder app: New dashboard leaves the landing's command line empty" *
         "quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "1440x900"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", script},
-             {"CALIPER_EXIT_AFTER", "120"}};
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "1440x900"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, script},
+             {caliper_env::kExitAfter, "120"}};
     caliper_builder::acp::RunLimits lim;
     lim.timeout_ms = 180000;
     lim.max_output_bytes = 16u << 20;
@@ -370,12 +371,12 @@ TEST_CASE("builder app: New dashboard leaves the landing's command line empty" *
 // CALIPER_TEST_WINDOW sets the window size (1440x900) and CALIPER_TEST_SHOTS
 // a folder for the captures, metric-runs-<collapsed|expanded>-<W>x<H>.png.
 TEST_CASE("builder app: a panel from a metric of a run opened in Sources" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-metric-runs");
     if (root.empty()) return;
     std::string window = "1440x900", shots = root + "/shots";
-    if (const char* w = std::getenv("CALIPER_TEST_WINDOW"); w && *w) window = w;
-    if (const char* d = std::getenv("CALIPER_TEST_SHOTS"); d && *d) shots = d;
+    if (const char* w = std::getenv(caliper_env::kTestWindow); w && *w) window = w;
+    if (const char* d = std::getenv(caliper_env::kTestShots); d && *d) shots = d;
     std::uint64_t newest = 0;
     {
         caliper_host::MetricsStore store;
@@ -396,7 +397,7 @@ TEST_CASE("builder app: a panel from a metric of a run opened in Sources" * doct
                                "; click run:" + run + "; click source:" + metric +
                                " 0.6 0.5; click primitive:series; pane focus series; wait 20; leave; wait 10; "
                                "shot metric-runs-expanded-" + window + "; quit";
-    const auto result = run_app(exe, root, script, {{"CALIPER_WINDOW_SIZE", window}, {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots}});
+    const auto result = run_app(exe, root, script, {{caliper_env::kWindowSize, window}, {caliper_env::kTestBlueprintUiShots, shots}});
     INFO("stderr tail: " << result.err.substr(result.err.size() > 4000 ? result.err.size() - 4000 : 0));
     REQUIRE(result.error.ok());
     if (result.err.find("[renderer] metal") == std::string::npos) {
@@ -421,12 +422,12 @@ TEST_CASE("builder app: a panel from a metric of a run opened in Sources" * doct
 // CALIPER_TEST_WINDOW sets the window size (1440x900) and CALIPER_TEST_SHOTS
 // a folder for the capture, pieces-<W>x<H>.png.
 TEST_CASE("builder app: the workspace's pieces in Sources" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-pieces");
     if (root.empty()) return;
     std::string window = "1440x900", shots = root + "/shots";
-    if (const char* w = std::getenv("CALIPER_TEST_WINDOW"); w && *w) window = w;
-    if (const char* d = std::getenv("CALIPER_TEST_SHOTS"); d && *d) shots = d;
+    if (const char* w = std::getenv(caliper_env::kTestWindow); w && *w) window = w;
+    if (const char* d = std::getenv(caliper_env::kTestShots); d && *d) shots = d;
     auto piece = [&](const std::string& name, const std::string& manifest, const std::string& draw) {
         const std::string dir = root + "/ws/pieces/" + name + "/1";
         std::filesystem::create_directories(dir);
@@ -444,7 +445,7 @@ TEST_CASE("builder app: the workspace's pieces in Sources" * doctest::test_suite
     const std::string key = "piece:workspace/glow@1";
     const std::string script = "wait 60; page landing; key f3; page blueprint; pane source " + key + "; click source:" +
                                key + " 0.3 0.5; wait 10; leave; wait 5; shot pieces-" + window + "; quit";
-    const auto result = run_app(exe, root, script, {{"CALIPER_WINDOW_SIZE", window}, {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots}});
+    const auto result = run_app(exe, root, script, {{caliper_env::kWindowSize, window}, {caliper_env::kTestBlueprintUiShots, shots}});
     INFO("stderr tail: " << result.err.substr(result.err.size() > 4000 ? result.err.size() - 4000 : 0));
     REQUIRE(result.error.ok());
     if (result.err.find("[renderer] metal") == std::string::npos) {
@@ -463,12 +464,12 @@ TEST_CASE("builder app: the workspace's pieces in Sources" * doctest::test_suite
 // the capture is panel-remove-hover-<W>x<H>.png, the × on the hovered panel.
 TEST_CASE("builder app: a panel removed with its x, its menu and the delete key, and brought back with undo" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-remove-panel");
     if (root.empty()) return;
     std::string window = "1440x900", shots = root + "/shots";
-    if (const char* w = std::getenv("CALIPER_TEST_WINDOW"); w && *w) window = w;
-    if (const char* d = std::getenv("CALIPER_TEST_SHOTS"); d && *d) shots = d;
+    if (const char* w = std::getenv(caliper_env::kTestWindow); w && *w) window = w;
+    if (const char* d = std::getenv(caliper_env::kTestShots); d && *d) shots = d;
     std::filesystem::create_directories(root + "/ws/data");
     {
         std::ofstream csv(root + "/ws/data/run42_metrics.csv");
@@ -497,8 +498,8 @@ TEST_CASE("builder app: a panel removed with its x, its menu and the delete key,
         "menu panel:accuracy; wait 5; click menu:remove; wait 10; key cmd+z; wait 10; "
         "focus curves; key backspace; wait 10; key cmd+z; wait 10; leave; wait 5; quit";
     const auto result = run_app(exe, root, script,
-                                {{"CALIPER_COMMAND_SCRIPT", root + "/build.jsonl"}, {"CALIPER_WINDOW_SIZE", window},
-                                 {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots}});
+                                {{caliper_env::kCommandScript, root + "/build.jsonl"}, {caliper_env::kWindowSize, window},
+                                 {caliper_env::kTestBlueprintUiShots, shots}});
     INFO("stderr tail: " << result.err.substr(result.err.size() > 4000 ? result.err.size() - 4000 : 0));
     REQUIRE(result.error.ok());
     if (result.err.find("[renderer] metal") == std::string::npos) {
@@ -524,12 +525,12 @@ TEST_CASE("builder app: a panel removed with its x, its menu and the delete key,
 
 TEST_CASE("builder app: non-closable panel and Lock Layout hide close controls and refuse removal" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-lock-closable");
     if (root.empty()) return;
     std::string window = "1440x900", shots = root + "/shots";
-    if (const char* w = std::getenv("CALIPER_TEST_WINDOW"); w && *w) window = w;
-    if (const char* d = std::getenv("CALIPER_TEST_SHOTS"); d && *d) shots = d;
+    if (const char* w = std::getenv(caliper_env::kTestWindow); w && *w) window = w;
+    if (const char* d = std::getenv(caliper_env::kTestShots); d && *d) shots = d;
     std::filesystem::create_directories(root + "/ws/data");
     {
         std::ofstream csv(root + "/ws/data/run42_metrics.csv");
@@ -555,8 +556,8 @@ TEST_CASE("builder app: non-closable panel and Lock Layout hide close controls a
         "click bar:lock; wait 10; focus rows; key backspace; wait 10; "
         "click bar:lock; wait 10; click remove:rows; wait 10; key cmd+z; wait 10; leave; wait 5; quit";
     const auto result = run_app(exe, root, script,
-                                {{"CALIPER_COMMAND_SCRIPT", root + "/build.jsonl"}, {"CALIPER_WINDOW_SIZE", window},
-                                 {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots}});
+                                {{caliper_env::kCommandScript, root + "/build.jsonl"}, {caliper_env::kWindowSize, window},
+                                 {caliper_env::kTestBlueprintUiShots, shots}});
     INFO("stderr tail: " << result.err.substr(result.err.size() > 4000 ? result.err.size() - 4000 : 0));
     REQUIRE(result.error.ok());
     if (result.err.find("[renderer] metal") == std::string::npos) {
@@ -646,12 +647,12 @@ TEST_CASE("builder app: the browser's opener gets only the standard descriptors"
 // dashboard, not the first instrument, and Projects lists it, the
 // workspace's own dashboard, while Instruments keeps the installed instruments.
 TEST_CASE("builder app: Home from a new dashboard selects it and lists it under Projects" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_builder_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("builder-app-home");
     const std::string data = root + "/files", shots = root + "/shots";
@@ -668,13 +669,13 @@ TEST_CASE("builder app: Home from a new dashboard selects it and lists it under 
         "leave; wait 5; shot home; quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "1440x900"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", script},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots},
-             {"CALIPER_EXIT_AFTER", "150"}};
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "1440x900"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, script},
+             {caliper_env::kTestBlueprintUiShots, shots},
+             {caliper_env::kExitAfter, "150"}};
     caliper_builder::acp::RunLimits lim;
     lim.timeout_ms = 200000;
     lim.max_output_bytes = 16u << 20;
@@ -700,12 +701,12 @@ TEST_CASE("builder app: Home from a new dashboard selects it and lists it under 
 // Without the hook, a hidden app refuses, says so, and starts nothing.
 TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it starts, to the test hook" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_builder_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("builder-app-browser");
     const std::string shots = root + "/shots", link_file = root + "/link.txt", done = root + "/done";
@@ -714,16 +715,16 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
     auto spawn = [&](bool hook, const std::string& script) {
         caliper_builder::acp::SpawnOptions o;
         o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
-        o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-                 {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-                 {"CALIPER_WINDOW_SIZE", "1440x900"},
-                 {"CALIPER_AGENT_OFFLINE", "1"},
-                 {"CALIPER_COMMAND_SCRIPT", root + "/build.jsonl"},
-                 {"CALIPER_TEST_BLUEPRINT_UI", script},
-                 {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots},
-                 {"CALIPER_EXIT_AFTER", "150"}};
-        if (hook) o.env.push_back({"CALIPER_TEST_OPEN_URL", link_file});
-        o.env_remove = {"CALIPER_API"};
+        o.env = {{caliper_env::kDataDir, root + "/data"},
+                 {caliper_env::kUserInstrumentsDir, root + "/apps"},
+                 {caliper_env::kWindowSize, "1440x900"},
+                 {caliper_env::kAgentOffline, "1"},
+                 {caliper_env::kCommandScript, root + "/build.jsonl"},
+                 {caliper_env::kTestBlueprintUi, script},
+                 {caliper_env::kTestBlueprintUiShots, shots},
+                 {caliper_env::kExitAfter, "150"}};
+        if (hook) o.env.push_back({caliper_env::kTestOpenUrl, link_file});
+        o.env_remove = {caliper_env::kApi};
         caliper_builder::acp::RunLimits lim;
         lim.timeout_ms = 200000;
         lim.max_output_bytes = 16u << 20;
@@ -820,15 +821,15 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
 // alone started, and its API file goes with it, while the app runs on.
 TEST_CASE("builder app: Open in browser stops the API it started when no link is handed over" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-browser-refused");
     if (root.empty()) return;
     saved_dashboard(root);
     const auto run = run_app(exe, root,
                              "wait 60; page blueprint; wait 20; click page:browser; wait 20; files " + root +
                                  "/data api.json 0; quit",
-                             {{"CALIPER_COMMAND_SCRIPT", root + "/build.jsonl"},
-                              {"CALIPER_TEST_OPEN_URL", root + "/no-such-folder/link.txt"}});
+                             {{caliper_env::kCommandScript, root + "/build.jsonl"},
+                              {caliper_env::kTestOpenUrl, root + "/no-such-folder/link.txt"}});
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());
     if (run.err.find("[renderer] metal") == std::string::npos) {
@@ -847,7 +848,7 @@ TEST_CASE("builder app: Open in browser stops the API it started when no link is
 // already ACTIVE.
 TEST_CASE("builder app: an agent's instrument.open of the dashboard on screen keeps its row ACTIVE" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-active");
     if (root.empty()) return;
     saved_dashboard(root);
@@ -856,7 +857,7 @@ TEST_CASE("builder app: an agent's instrument.open of the dashboard on screen ke
     std::atomic<bool> ended{false};
     std::thread app([&] {
         run = run_app(exe, root, "wait 60; page blueprint; wait 30; touch " + ready + "; wait-file " + done + "; quit",
-                      {{"CALIPER_COMMAND_SCRIPT", root + "/build.jsonl"}}, {"--api", "--api-port", "0"});
+                      {{caliper_env::kCommandScript, root + "/build.jsonl"}}, {"--api", "--api-port", "0"});
         ended = true;
     });
     for (int i = 0; i < 1800 && !ended && !std::filesystem::exists(ready); ++i)
@@ -904,7 +905,7 @@ TEST_CASE("builder app: an agent's instrument.open of the dashboard on screen ke
 // the app says so; Home, then F6 Dashboard on the landing, shows it. The
 // instrument is the first one with a library beside the app.
 TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument page" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-agent-instrument");
     if (root.empty()) return;
     // An instrument with a library beside the app, whichever the build made: the host
@@ -930,9 +931,9 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
     const auto run = run_app(exe, root,
                              "wait 30; page instrument; wait-file " + results + "; wait 30; page instrument; leave; wait 5; "
                              "shot instrument; key escape; page landing; wait 10; key f6; page blueprint; wait 10; shot back; quit",
-                             {{"CALIPER_AUTOLAUNCH", instrument},
-                              {"CALIPER_COMMAND_SCRIPT", root + "/agent.jsonl"},
-                              {"CALIPER_COMMAND_RESULTS", results}});
+                             {{caliper_env::kAutolaunch, instrument},
+                              {caliper_env::kCommandScript, root + "/agent.jsonl"},
+                              {caliper_env::kCommandResults, results}});
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());
     if (run.err.find("[renderer] metal") == std::string::npos) {
@@ -949,7 +950,7 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
 // unsaved changes, the page says that the browser shows the saved dashboard.
 TEST_CASE("builder app: with unsaved changes the page says the browser shows the saved dashboard" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-browser-note");
     if (root.empty()) return;
     saved_dashboard(root);
@@ -959,7 +960,7 @@ TEST_CASE("builder app: with unsaved changes the page says the browser shows the
                                  "; browser note none; key cmd+b; wait 10; click prop:blueprint.title; key cmd+a; "
                                  "type Run 43; key enter; browser note the browser shows the saved dashboard; "
                                  "leave; wait 5; shot note; quit",
-                             {{"CALIPER_COMMAND_SCRIPT", root + "/build.jsonl"}, {"CALIPER_TEST_OPEN_URL", link}});
+                             {{caliper_env::kCommandScript, root + "/build.jsonl"}, {caliper_env::kTestOpenUrl, link}});
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());
     if (run.err.find("[renderer] metal") == std::string::npos) {

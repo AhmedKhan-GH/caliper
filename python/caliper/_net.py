@@ -52,6 +52,13 @@ from typing import Any, Callable
 from urllib.parse import parse_qs
 
 from . import _wire
+from ._env_gen import (
+    CALIPER_DATA_DIR,
+    CALIPER_HIDDEN,
+    CALIPER_HUB_FILE,
+    CALIPER_HUB_URL,
+    CALIPER_NETIO,
+)
 from ._machine_budget import control_queue_bytes
 from ._names_gen import PRODUCT_TITLES
 from ._net_ring import Group, NetRing, canonical
@@ -1580,7 +1587,7 @@ def _make_server(port: int, control: bool = True) -> NetServer:
     sender, which says once what that costs. ``CALIPER_NETIO=0`` forces the
     Python sender."""
     global _said_python_sender
-    if os.environ.get("CALIPER_NETIO", "1") != "0":
+    if os.environ.get(CALIPER_NETIO, "1") != "0":
         try:
             from . import _netio  # noqa: F401
         except ImportError:
@@ -1653,8 +1660,8 @@ def _test_run_reason() -> str:
     app's rule (src/app_paths.h, THE GUARD): CALIPER_HIDDEN=1, or a
     CALIPER_TEST_* variable that is set and not empty, such as the
     CALIPER_TEST_RUN=1 that ctest and the package's own tests set."""
-    if os.environ.get("CALIPER_HIDDEN") == "1":
-        return "the hidden app (CALIPER_HIDDEN=1)"
+    if os.environ.get(CALIPER_HIDDEN) == "1":
+        return f"the hidden app ({CALIPER_HIDDEN}=1)"
     for k in sorted(os.environ):
         if k.startswith("CALIPER_TEST_") and os.environ[k]:
             return f"a test run ({k} is set)"
@@ -1667,7 +1674,7 @@ def app_data_dir() -> str:
     A test or hidden run never gets the folder of the OS: it raises
     AppDataRefused, so that serve() and connect() fail with that message
     rather than writing into your own app-data folder."""
-    d = os.environ.get("CALIPER_DATA_DIR")
+    d = os.environ.get(CALIPER_DATA_DIR)
     if d:
         return d
     home = os.path.expanduser("~")
@@ -1681,7 +1688,7 @@ def app_data_dir() -> str:
     why = _test_run_reason()
     if why:
         raise AppDataRefused(f"caliper: {why} has no data folder of its own and would use your app-data "
-                             f"folder {folder}; set CALIPER_DATA_DIR to a folder of its own")
+                             f"folder {folder}; set {CALIPER_DATA_DIR} to a folder of its own")
     return folder
 
 
@@ -1820,7 +1827,7 @@ def _host_name() -> str:
 def hub_file() -> str:
     """Where `caliper serve` writes its hub file: $CALIPER_HUB_FILE, else
     hub.json in Caliper's app-data folder (the hub's own rule)."""
-    p = os.environ.get("CALIPER_HUB_FILE")
+    p = os.environ.get(CALIPER_HUB_FILE)
     if p:
         return p
     return os.path.join(app_data_dir(), "hub.json")
@@ -1830,7 +1837,7 @@ def hub_stream_url(url: str | None = None) -> str:
     """The hub's stream URL with its token: ``url`` (a ws:// stream URL, or the
     http:// viewer link the hub prints), else $CALIPER_HUB_URL, else the hub file."""
     from urllib.parse import parse_qs, urlsplit
-    src = url or os.environ.get("CALIPER_HUB_URL")
+    src = url or os.environ.get(CALIPER_HUB_URL)
     if not src:
         path = hub_file()
         try:
@@ -1874,7 +1881,7 @@ def connect(url: str | None = None):
             _add_route(p)
         elif not hasattr(p, "connect_hub"):
             raise RuntimeError("caliper.connect() needs the native sender, and caliper.serve() runs "
-                               "on the Python sender (CALIPER_NETIO=0)")
+                               f"on the Python sender ({CALIPER_NETIO}=0)")
         return p.connect_hub(ws_url)
 
 

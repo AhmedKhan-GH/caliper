@@ -26,6 +26,7 @@
 
 #include "embed/embed_core.h"
 #include "embed/render_stats.h"   // copy counters
+#include "env_gen.h"
 #include "live/live_points.h"
 #include "live/live_scene.h"
 #include "live/live_views_scene.h"
@@ -649,7 +650,7 @@ void set_stream_state(CaliperCore* core, int stream) {
 
 bool views_debug(const CaliperCore* core) {
     static const bool env = [] {
-        const char* e = std::getenv("CALIPER_VIEWS_DEBUG");
+        const char* e = std::getenv(caliper_env::kViewsDebug);
         return e && std::strcmp(e, "1") == 0;
     }();
     return env || (core && core->views_debug);

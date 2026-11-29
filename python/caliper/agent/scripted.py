@@ -52,11 +52,12 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter
 from pydantic_ai.models.function import AgentInfo, DeltaThinkingPart, DeltaToolCall, FunctionModel, FunctionStreamedResponse
 from pydantic_ai.usage import RequestUsage
 
+from .._env_gen import CALIPER_AGENT_TEST_SCRIPT
 from .claude import DEFAULT_MODEL, MODELS, claude_settings
 from .keyguard import scrub
 from .provider import Capabilities, Settings
 
-SCRIPT_ENV = "CALIPER_AGENT_TEST_SCRIPT"
+SCRIPT_ENV = CALIPER_AGENT_TEST_SCRIPT
 MAX_SCRIPT_BYTES = 4 << 20
 
 _FINISH = {"end_turn": "stop", "stop_sequence": "stop", "tool_use": "tool_call", "max_tokens": "length",

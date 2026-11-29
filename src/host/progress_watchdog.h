@@ -13,6 +13,8 @@
 //                            (CALIPER_NET_IDLE_TIMEOUT_MS: 3 missed heartbeats)
 //
 // Header-only C++17, zero background threads, zero link dependencies.
+#include "env_gen.h"
+
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -123,7 +125,7 @@ inline bool parse_duration_ms(const char* text, int64_t* out_ms) {
 // non-null and non-empty), then `CALIPER_WATCHDOG_SILENCE_MS`, then falls back
 // to `default_ms`. Logs a one-line warning to stderr on a malformed value.
 inline int64_t resolve_silence_ms(const char* env_var, int64_t default_ms = kDefaultSilenceMs) {
-    constexpr const char* kGlobalVar = "CALIPER_WATCHDOG_SILENCE_MS";
+    constexpr const char* kGlobalVar = caliper_env::kWatchdogSilenceMs;
     auto try_env = [](const char* name, int64_t* out) -> bool {
         if (!name || !*name) return false;
         const char* v = std::getenv(name);
@@ -146,10 +148,10 @@ inline int64_t resolve_silence_ms(const char* env_var, int64_t default_ms = kDef
     return default_ms;
 }
 
-inline int64_t acp_silence_ms() { return resolve_silence_ms("CALIPER_ACP_SILENCE_MS", kDefaultSilenceMs); }
-inline int64_t mcp_silence_ms() { return resolve_silence_ms("CALIPER_MCP_SILENCE_MS", kDefaultSilenceMs); }
-inline int64_t query_silence_ms() { return resolve_silence_ms("CALIPER_QUERY_SILENCE_MS", kDefaultSilenceMs); }
-inline int64_t probe_silence_ms() { return resolve_silence_ms("CALIPER_PROBE_SILENCE_MS", kDefaultSilenceMs); }
+inline int64_t acp_silence_ms() { return resolve_silence_ms(caliper_env::kAcpSilenceMs, kDefaultSilenceMs); }
+inline int64_t mcp_silence_ms() { return resolve_silence_ms(caliper_env::kMcpSilenceMs, kDefaultSilenceMs); }
+inline int64_t query_silence_ms() { return resolve_silence_ms(caliper_env::kQuerySilenceMs, kDefaultSilenceMs); }
+inline int64_t probe_silence_ms() { return resolve_silence_ms(caliper_env::kProbeSilenceMs, kDefaultSilenceMs); }
 
 // Clamps a millisecond silence duration to `[1, INT_MAX]` for APIs taking `int`.
 inline int clamp_silence_int_ms(int64_t ms) {

@@ -20,12 +20,17 @@ import pytest
 
 from conftest import (COMMAND_TABLE, FAKE_KEY, FAKE_TOKEN, PYTHON_DIR, FakeCaliper, message, read_requests, text,
                       thinking, tool_use, write_script)
+from caliper._env_gen import (
+    CALIPER_ACP_HARNESS,
+    CALIPER_AGENT_OFFLINE,
+    CALIPER_AGENT_TEST_SCRIPT,
+)
 
-HARNESS = os.environ.get("CALIPER_ACP_HARNESS", "")
+HARNESS = os.environ.get(CALIPER_ACP_HARNESS, "")
 
 
 @pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_file(),
-                    reason="CALIPER_ACP_HARNESS does not name a built caliper-acp-harness")
+                    reason=f"{CALIPER_ACP_HARNESS} does not name a built caliper-acp-harness")
 def test_a_turn_through_the_cpp_client(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -48,12 +53,12 @@ def test_a_turn_through_the_cpp_client(tmp_path):
                                                "--command-table", str(COMMAND_TABLE), "--api-file", str(fake.api_file)])
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
     env["PYTHONPATH"] = str(PYTHON_DIR)
-    env["CALIPER_AGENT_OFFLINE"] = "1"
+    env[CALIPER_AGENT_OFFLINE] = "1"
     try:
         proc = subprocess.run(
             [HARNESS, "--agent", agent, "--cwd", str(workspace),
-             "--env", f"ANTHROPIC_API_KEY={FAKE_KEY}", "--env", f"CALIPER_AGENT_TEST_SCRIPT={script}",
-             "--env", "PYTHONPATH", "--env", "CALIPER_AGENT_OFFLINE", "--prompt", "Plot the loss and save the instrument.",
+             "--env", f"ANTHROPIC_API_KEY={FAKE_KEY}", "--env", f"{CALIPER_AGENT_TEST_SCRIPT}={script}",
+             "--env", "PYTHONPATH", "--env", CALIPER_AGENT_OFFLINE, "--prompt", "Plot the loss and save the instrument.",
              "--permission", "allow", "--timeout", "90"],
             capture_output=True, text=True, env=env, timeout=120)
     finally:
@@ -67,8 +72,8 @@ def test_a_turn_through_the_cpp_client(tmp_path):
     for line in lines:
         by_type.setdefault(line["type"], []).append(line)
 
-    assert by_type["harness"][0]["env_names"] == ["ANTHROPIC_API_KEY", "CALIPER_AGENT_TEST_SCRIPT", "PYTHONPATH",
-                                                   "CALIPER_AGENT_OFFLINE"]
+    assert by_type["harness"][0]["env_names"] == ["ANTHROPIC_API_KEY", CALIPER_AGENT_TEST_SCRIPT, "PYTHONPATH",
+                                                  CALIPER_AGENT_OFFLINE]
     init = by_type["initialized"][0]
     assert init["protocol_version"] == 1 and init["agent"]["name"] == "caliper-agent"
     assert by_type["session"][0]["session_id"].startswith("byok-")

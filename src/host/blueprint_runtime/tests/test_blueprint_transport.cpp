@@ -6,6 +6,7 @@
 // cursor line, on the offscreen canvas.
 #include <doctest/doctest.h>
 
+#include "../../env_gen.h"
 #include "blueprint_runtime/blueprint_transport.h"
 
 #include "blueprint_runtime/blueprint_offscreen.h"
@@ -223,7 +224,7 @@ TEST_CASE("blueprint transport: a held transport beside a paused run, and a held
         caliper_host::draw_blueprint_control(t, area, look, host);
     });
     REQUIRE(bar.w == w);
-    const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP");
+    const char* dir = std::getenv(caliper_env::kBlueprintTestDump);
     if (dir && *dir)
         caliper_host::export_write_png_atomic(std::string(dir) + "/transport-held-paused.png", bar.px.data(),
                                               (uint32_t)w, (uint32_t)h);
