@@ -75,6 +75,19 @@ export function shotPath(info: TestInfo, name: string): string {
   return path.join(SHOTS, `${name}-${info.project.name}.png`);
 }
 
+/**
+ * Ends a test of the app against the browser that cannot compare: the app's side drew nothing (no
+ * Metal device) or a fixture or the WebAssembly views are absent. With CALIPER_REQUIRE_PARITY_APP=1,
+ * as in CI, the test fails. Otherwise Playwright reports it as skipped with the reason, never as passed.
+ */
+export function appSideMissing(info: TestInfo, why: string): never {
+  if (process.env.CALIPER_REQUIRE_PARITY_APP !== '1') {
+    console.log(`[${info.project.name}] comparison skipped: ${why}`);
+    info.skip(true, `comparison skipped: ${why}`);   // throws: the test ends here as skipped
+  }
+  throw new Error(`the app side is required (CALIPER_REQUIRE_PARITY_APP=1) but is missing: ${why}`);
+}
+
 // --- golden frames -------------------------------------------------------------
 
 /**
