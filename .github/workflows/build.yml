@@ -89,12 +89,12 @@ jobs:
           import os, pathlib, sysconfig
           purelib = pathlib.Path(sysconfig.get_path("purelib"))
           (purelib / "caliper_repo.pth").write_text(
-              f"{os.getcwd()}/python\n{os.getcwd()}/src/builder/agent\n",
+              f"{os.getcwd()}/python\n",
               encoding="utf-8",
           )
           PY
           "$RUNNER_TEMP/acceptance-py/bin/python" scripts/build_netio.py
-          PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, torchvision, circuit_tracer, transformer_lens, sae_lens, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, anywidget, yaml, caliper, caliper._netio, caliper_agent; print('Test Python ready, torch', torch.__version__)"
+          PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, torchvision, circuit_tracer, transformer_lens, sae_lens, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, anywidget, yaml, caliper, caliper._netio, caliper.agent; print('Test Python ready, torch', torch.__version__)"
       # The runtime WGSL compiler (tools/shaders/caliper-wgsl) is built from source in this job
       # (CALIPER_WGSL_FROM_SOURCE=ON below), so the programs of the GPU programs tests compile and run.
       # The hosted macOS image carries a Rust toolchain; nothing is installed or pinned here. Cargo's
@@ -114,8 +114,6 @@ jobs:
             ~/.cargo/registry/cache
             cmake-build-release/caliper-wgsl/source/cargo-target
           key: caliper-wgsl-source-macos-arm64-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
-      # slang (SystemVerilog) is vendored but linked by nothing; its submodule pin is not always
-      # fetchable, and the fallback is a newer slang that needs C++20, so CI skips configuring it.
       # The Metal backend is Objective-C++, so the OBJC/OBJCXX launchers are set as well.
       # The core build compiles no instruments. The caliper_sdk_install test installs
       # the SDK and builds a copy of examples/hello_world in CALIPER_SDK_PROBE_DIR,
@@ -124,7 +122,7 @@ jobs:
       # CALIPER_EMBED_PROBE_DIR, outside the checkout, then runs the copy in its
       # offscreen mode (Skipped when the runner has no usable GPU).
       - run: >-
-          cmake --preset release -DCALIPER_WITH_SLANG=OFF
+          cmake --preset release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
           -DCALIPER_SDK_PROBE_DIR="$RUNNER_TEMP/sdk-probe"
@@ -144,7 +142,7 @@ jobs:
         run: |
           set -e
           cmake -S . -B cmake-build-python -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
-            -DCALIPER_WITH_SLANG=OFF -DCALIPER_WITH_TORCH=OFF \
+            -DCALIPER_WITH_TORCH=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache \
             -DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a" \
@@ -271,7 +269,7 @@ jobs:
             exit 1
           fi
       # The programmable graphics acceptance test on its own. The agent builds the MNIST probe dashboard from
-      # pieces through caliper-mcp on a managed run of examples/mnist/train.py, with the same two build
+      # pieces through caliper-mcp on a managed run of caliper.examples.mnist, with the same two build
       # folders as the step above. It picks a digit column, ablates fc1, forks the run from an early step and warns on a
       # draw that is over its time. A skip because the runner has no Metal device is accepted. Any other skip,
       # and any outcome that is neither a pass nor a Metal skip, is a setup error.
@@ -345,14 +343,14 @@ jobs:
       # improves over 10-class uniform random chance (loss < ln(10), accuracy > 10%).
       - name: Canonical MNIST example
         env:
-          PYTHONPATH: python
           CALIPER_DATA_DIR: ${{ runner.temp }}/mnist-example-data
         run: |
           set -euo pipefail
           mkdir -p "$CALIPER_DATA_DIR"
           log="$RUNNER_TEMP/mnist-example.log"
+          "$RUNNER_TEMP/acceptance-py/bin/python" -m caliper.examples.mnist --help >/dev/null
           CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            "$RUNNER_TEMP/acceptance-py/bin/python" examples/mnist/train.py --mode none --steps 20 | tee "$log"
+            "$RUNNER_TEMP/acceptance-py/bin/python" -m caliper.examples.mnist --mode none --steps 20 | tee "$log"
           "$RUNNER_TEMP/acceptance-py/bin/python" - "$log" <<'PY'
           import math, re, sys
           text = open(sys.argv[1], encoding="utf-8").read()
@@ -542,12 +540,28 @@ jobs:
           CMAKE_GENERATOR: Ninja
           CMAKE_C_COMPILER_LAUNCHER: sccache
           CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      # Generate a starter instrument with `caliper new`, configure and build it
+      # against the installed SDK, and run its fixture test.
+      - name: Starter project build against installed SDK
+        env:
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/starter-check" "$RUNNER_TEMP/starter-check-build"
+          cmake-build-release/caliper new starter-check "$RUNNER_TEMP/starter-check"
+          cmake -S "$RUNNER_TEMP/starter-check" -B "$RUNNER_TEMP/starter-check-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/instruments/caliper-sdk"
+          cmake --build "$RUNNER_TEMP/starter-check-build" --parallel
+          ctest --test-dir "$RUNNER_TEMP/starter-check-build" --output-on-failure
       # What was built against the installed packages carries their minimum
       # macOS too: the instruments above, and the copies of examples/hello_world and
       # examples/embed_host that the install tests built.
       - run: >-
           python3 scripts/check_macos_min.py 14.0
           "$RUNNER_TEMP"/instruments/build/*/instruments/*.dylib
+          "$RUNNER_TEMP/starter-check-build/instruments/libstarter_check.dylib"
           "$RUNNER_TEMP/sdk-probe/hello_world-build/instruments/libhello_world.dylib"
           "$RUNNER_TEMP/embed-probe/embed_host-build/embed_host"
       # The host must name no instrument: no instrument id, name or window title may
@@ -581,15 +595,13 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
-      # slang (SystemVerilog) is vendored but linked by nothing; its submodule pin is not always
-      # fetchable, and the fallback is a newer slang that needs C++20, so CI skips configuring it.
       # sccache cannot cache MSVC compiles that write a PDB (/Zi). Release builds have no /Zi
       # (CMP0141 is NEW, so debug info is only requested for Debug and RelWithDebInfo).
       # It cannot cache precompiled-header compiles (/Yc, /Yu /Fp) either; glslang's
       # MachineIndependent target is the only one using them, so PCH is switched off here.
       # The SDK and embed install tests work outside the checkout, as on macOS.
       - run: >-
-          cmake --preset release -DCALIPER_WITH_SLANG=OFF
+          cmake --preset release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           -DCALIPER_SDK_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/sdk-probe"
@@ -610,6 +622,24 @@ jobs:
           CMAKE_GENERATOR: Ninja
           CMAKE_C_COMPILER_LAUNCHER: sccache
           CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      # Generate a starter instrument with `caliper new`, configure and build it
+      # against the installed SDK, and run its fixture test.
+      - name: Starter project build against installed SDK
+        env:
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+        run: |
+          set -euo pipefail
+          starter_dir="$(cygpath -m "$RUNNER_TEMP")/starter-check"
+          starter_build="$(cygpath -m "$RUNNER_TEMP")/starter-check-build"
+          sdk_prefix="$(cygpath -m "$RUNNER_TEMP")/instruments/caliper-sdk"
+          rm -rf "$RUNNER_TEMP/starter-check" "$RUNNER_TEMP/starter-check-build"
+          cmake-build-release/caliper.exe new starter-check "$starter_dir"
+          cmake -S "$starter_dir" -B "$starter_build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk_prefix"
+          cmake --build "$starter_build" --parallel
+          ctest --test-dir "$starter_build" --output-on-failure
       # The host must name no instrument, checked here as on macOS. The runner's
       # Python is `python`; `python3` is not on PATH in every Windows image.
       - run: python scripts/check_host_names_no_instrument.py
