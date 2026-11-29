@@ -286,3 +286,40 @@ TEST_CASE("M8 command schemas retain inference resources and structured interven
         CHECK_FALSE(cb::validate_command_value(descriptor->args,descriptor->examples.front(),"args"));
     }
 }
+
+TEST_CASE("data.query schema supports unbounded cursor paging and silence timeout") {
+    const auto* query = cb::find_command_descriptor("data.query");
+    REQUIRE(query);
+    const json& arg_props = query->args["properties"];
+    CHECK(arg_props["limit"]["minimum"] == 1);
+    CHECK(arg_props["limit"]["default"] == 1000);
+    CHECK_FALSE(arg_props["limit"].contains("maximum"));
+    CHECK(arg_props["cursor"]["minimum"] == 0);
+    CHECK(arg_props["cursor"]["default"] == 0);
+    CHECK(arg_props["timeout_ms"]["minimum"] == 100);
+    CHECK(arg_props["timeout_ms"]["default"] == 30000);
+    CHECK_FALSE(arg_props["timeout_ms"].contains("maximum"));
+
+    CHECK(cb::validate_command_value(query->args,
+                                     json{{"sql", "SELECT 1"}, {"limit", 250000}, {"cursor", 150000}, {"timeout_ms", 120000}},
+                                     "args")
+              .ok());
+    CHECK_FALSE(cb::validate_command_value(query->args, json{{"sql", "SELECT 1"}, {"limit", 0}}, "args").ok());
+    CHECK_FALSE(cb::validate_command_value(query->args, json{{"sql", "SELECT 1"}, {"cursor", -1}}, "args").ok());
+    CHECK_FALSE(cb::validate_command_value(query->args, json{{"sql", "SELECT 1"}, {"timeout_ms", 50}}, "args").ok());
+
+    const json page = {{"columns", {{{"name", "i"}, {"type", "BIGINT"}}}},
+                       {"rows", {{0}, {1}}},
+                       {"total_rows", 10},
+                       {"next_cursor", 2},
+                       {"truncated", true},
+                       {"elapsed_ms", 1.5}};
+    CHECK(cb::validate_command_value(query->result, page, "result").ok());
+    json last_page = page;
+    last_page["next_cursor"] = nullptr;
+    last_page["truncated"] = false;
+    CHECK(cb::validate_command_value(query->result, last_page, "result").ok());
+    json bad_cursor = page;
+    bad_cursor["next_cursor"] = -1;
+    CHECK_FALSE(cb::validate_command_value(query->result, bad_cursor, "result").ok());
+}

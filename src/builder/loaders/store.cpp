@@ -1383,9 +1383,9 @@ LoaderStore::Sample LoaderStore::sample(const std::string& source_id, uint64_t l
     return r;
 }
 
-QueryResult LoaderStore::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms) {
+QueryResult LoaderStore::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms, uint64_t cursor) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->db->query(sql, row_limit, timeout_ms);
+    return impl_->db->query(sql, row_limit, timeout_ms, cursor);
 }
 
 Error LoaderStore::rebuild() {

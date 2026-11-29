@@ -1024,3 +1024,58 @@ def test_pump_native_counts_only_the_frames_a_connection_took():
     assert nio.calls == 1
     assert link.stats["scenes_sent"] == 0
     assert link.stats["scenes_refused"] == 1
+
+
+def test_frame_bytes_and_batch_limits(monkeypatch):
+    """_frame_bytes matches actual wire/snapshot byte sizes across image and texture forms,
+    META_MARGIN is gone, batches up to MAX_UPDATE_BYTES pass, and exceeding batch or single
+    resource version limits raises ValueError at call time."""
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    assert not hasattr(_scene, "META_MARGIN")
+    sc = caliper.scene("bytes", space="2d")
+    h, wd = 16, 20
+    cases = [
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_COLOR},
+                      extra={"pixels": torch.zeros(h, wd, 3, dtype=torch.uint8)}), h * wd * 4),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_COLOR},
+                      extra={"pixels": torch.zeros(h, wd, 4, dtype=torch.uint8)}), h * wd * 4),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_COLOR},
+                      extra={"pixels": torch.zeros(h, wd, dtype=torch.uint8)}), h * wd * 1),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_DEPTH, "scale": 0.001},
+                      extra={"pixels": torch.zeros(h, wd, dtype=torch.uint16)}, depth=True), h * wd * 2),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_DEPTH, "scale": 1.0},
+                      extra={"pixels": torch.zeros(h, wd, dtype=torch.float32)}, depth=True), h * wd * 4),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_DEPTH, "scale": 1.0},
+                      extra={"pixels": torch.zeros(h, wd, dtype=torch.float16)}, depth=True), h * wd * 4),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_SEGMENTATION},
+                      extra={"pixels": torch.zeros(h, wd, dtype=torch.uint8)}, segmentation=True), h * wd * 1),
+        (_scene._Spec(w.PART_IMAGE, None, None, None, 0, None, None, {"form": w.FORM_SEGMENTATION},
+                      extra={"pixels": torch.zeros(h, wd, dtype=torch.int64)}, segmentation=True), h * wd * 2),
+        (_scene._Spec(w.PART_MESH, torch.zeros(3, 2), None, None, 0, None, None, {},
+                      extra={"uvs": torch.zeros(3, 2), "texture": torch.zeros(h, wd, 3, dtype=torch.uint8)}),
+         3 * 2 * 4 + 3 * 2 * 4 + h * wd * 4),
+    ]
+    for spec, want in cases:
+        assert _scene._frame_bytes(spec) == want
+        snap = _scene._snapshot(sc._s, "p", spec, False)
+        _net_scene.finish(snap)
+        wire_bytes = sum(a.nbytes for a in snap.arrays.values())
+        assert wire_bytes == want
+
+    # A >64 MiB image (72 MiB) passes _log (unwatched -> False without raising or copying).
+    big = torch.empty(1, 1, 4, dtype=torch.uint8).expand(4608, 4096, 4)
+    assert sc.image("big", big) is False
+
+    # Exceeding MAX_UPDATE_BYTES raises ValueError at call time.
+    monkeypatch.setattr(w, "MAX_UPDATE_BYTES", 1024)
+    with pytest.raises(ValueError, match="scene batch"):
+        sc.image("over_batch", torch.zeros(32, 32, 4, dtype=torch.uint8))
+
+    # Exceeding single buffer or texture resource version limits raises ValueError at call time.
+    monkeypatch.undo()
+    monkeypatch.setattr(w, "RESOURCE_VERSION_MAX_BYTES", 1024)
+    with pytest.raises(ValueError, match="buffer resource"):
+        sc.points("over_buf", torch.zeros(64, 2))
+    monkeypatch.setattr(w, "RESOURCE_TEXTURE_VERSION_MAX_BYTES", 1024)
+    with pytest.raises(ValueError, match="texture resource"):
+        sc.image("over_tex", torch.zeros(32, 32, dtype=torch.uint8))

@@ -722,19 +722,23 @@ const Row kRows[] = {
     // data
     {"data.query", false, false, false,
      "Runs one read-only SQL SELECT, in DuckDB's dialect, over the workspace's tables, which are the table: sources "
-     "of the catalog named without the table: prefix. It returns at most limit rows (1000 by default) and stops "
-     "after timeout_ms (5000 by default). Use it to explore data or to try the SQL of a blueprint source. It changes "
-     "nothing.",
+     "of the catalog named without the table: prefix. It returns a page of up to limit rows (1000 by default) "
+     "starting at cursor (0 by default), along with total_rows and next_cursor for paging through larger results, "
+     "and stops only after timeout_ms of silence without progress (30000 by default). Use it to explore data or to "
+     "try the SQL of a blueprint source. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": ["sql"],
       "properties": {
         "sql": {"type": "string", "minLength": 1, "maxLength": 65536, "description": "One SELECT statement, such as SELECT step, loss FROM run42_metrics ORDER BY step."},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100000, "default": 1000, "description": "The most rows to return, from 1 to 100000; 1000 when absent."},
-        "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000, "default": 5000, "description": "The time limit in milliseconds, from 100 to 30000; 5000 when absent."}}})json",
-     R"json({"type": "object", "additionalProperties": false, "required": ["columns", "rows", "truncated", "elapsed_ms"],
+        "limit": {"type": "integer", "minimum": 1, "default": 1000, "description": "The page size in rows, at least 1; 1000 when absent. Pages larger than 8 MiB of JSON stop early and return next_cursor."},
+        "cursor": {"type": "integer", "minimum": 0, "default": 0, "description": "Zero-based row offset from a previous result's next_cursor; 0 when absent."},
+        "timeout_ms": {"type": "integer", "minimum": 100, "default": 30000, "description": "Silence limit in milliseconds while the query makes no progress; 30000 when absent."}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": ["columns", "rows", "total_rows", "next_cursor", "truncated", "elapsed_ms"],
       "properties": {
         "columns": {"type": "array", "items": {"$use": "column"}, "description": "The result's columns, in order."},
         "rows": {"type": "array", "items": {"type": "array", "items": {"$use": "cell"}}, "description": "The rows, each a list of cells in column order. NaN and infinities are the strings nan, inf and -inf; dates are ISO 8601 strings; nested values are their JSON text."},
-        "truncated": {"type": "boolean", "description": "Whether the query had more rows than limit, or more than 8 MiB of them."},
+        "total_rows": {"type": "integer", "minimum": 0, "description": "Total rows produced by the SELECT across all pages."},
+        "next_cursor": {"type": ["integer", "null"], "minimum": 0, "description": "Cursor to pass to the next data.query call when more rows remain, or null at the end."},
+        "truncated": {"type": "boolean", "description": "Whether more rows remain after this page (true when next_cursor is non-null)."},
         "elapsed_ms": {"type": "number", "description": "How long the query took, in milliseconds."}}})json",
      R"json({"sql": "SELECT step, loss FROM run42_metrics ORDER BY step", "limit": 100})json"},
     {"data.import", true, false, false,

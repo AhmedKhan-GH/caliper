@@ -10,10 +10,6 @@ docs/reference/wire-protocol-3-2.md.
 Needs numpy and pytest only: ``pytest --noconftest python/tests/test_wire_32.py``."""
 from __future__ import annotations
 
-import legacy_scene_encoder
-legacy_scene_encoder.install()
-
-
 import json
 import re
 import struct
@@ -681,6 +677,49 @@ def test_split_update_of_a_large_mesh():
     with pytest.raises(ValueError):
         w.split_update(u, 9, max_frame=16 * 1024)       # more than 16 pieces
     assert w.split_update(u, 9) == [u]                  # fits one frame
+
+
+def test_split_update_native_over_64_mib_round_trips():
+    """caliper._wire.split_update works directly without legacy_scene_encoder.install()
+    and splits a >64 MiB multi-array SceneUpdate into <= MAX_FRAME_BYTES pieces that
+    SplitUpdates reassembles to the exact original arrays."""
+    assert "split_update" in w.__all__
+    assert w.split_update.__module__ == "caliper._wire_scenes"
+    assert w.SceneUpdate.to_sections.__module__ == "caliper._wire_scenes"
+
+    n = 3_000_000                                       # 36 MiB positions + 36 MiB indices = 72 MiB > 64 MiB
+    pos = np.arange(n * 3, dtype=np.float32).reshape(n, 3)
+    tri = np.arange(n * 3, dtype=np.int32).reshape(n, 3)
+    stamp = np.array([42, 1763200000123456789], dtype=np.int64)
+    u = w.SceneUpdate(1, "world", 7, 99, "big_mesh", "mesh",
+                      {"positions": pos, "indices": tri},
+                      {"color": [10, 20, 30, 255]}, stamp=stamp)
+    pieces = w.split_update(u, update=3)
+    assert 2 <= len(pieces) <= w.MAX_PIECES
+    assert [p.split["piece"] for p in pieces] == list(range(len(pieces)))
+    assert all(p.split["pieces"] == len(pieces) and p.split["update"] == 3 for p in pieces)
+    assert pieces[0].params == {"color": [10, 20, 30, 255]}
+    assert all(p.params == {} for p in pieces[1:])
+
+    su = w.SplitUpdates()
+    got = []
+    for p in pieces:
+        buf = w.encode(p)
+        assert len(buf) <= w.MAX_FRAME_BYTES
+        got.append(su.add(w.decode(buf)))
+    assert all(x is None for x in got[:-1]) and not su.open
+    whole = got[-1]
+    assert isinstance(whole, w.SceneUpdate) and whole.split is None
+    assert (whole.path, whole.part, whole.seq, whole.params) == (
+        "big_mesh", "mesh", 7, {"color": [10, 20, 30, 255]})
+    np.testing.assert_array_equal(whole.stamp.array(), stamp)
+    np.testing.assert_array_equal(whole.arrays["positions"].array(), pos)
+    np.testing.assert_array_equal(whole.arrays["indices"].array(), tri)
+
+    import legacy_scene_encoder
+    assert legacy_scene_encoder.split_update is w.split_update
+    assert legacy_scene_encoder.legacy_sections is w.SceneUpdate.to_sections
+    legacy_scene_encoder.install()
 
 
 # ---------------------------------------------------------------------------

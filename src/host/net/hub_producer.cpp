@@ -250,7 +250,7 @@ void Hub::Impl::remove_session(const std::string& id, bool reattach) {
     for (ConnId v : viewers) {
         auto pt = peers.find(v);
         if (pt == peers.end() || pt->second.closing) continue;
-        send(v, views_msg(nullptr, pt->second.cap_selection, pt->second.cap_scenes));
+        offer_views(pt->second, nullptr);
     }
     reconsider_defaults();
 }
@@ -315,6 +315,10 @@ void Hub::Impl::forget_program(Session& s, const std::string& id) {
     for (ConnId v : s.viewers) {
         auto pt = peers.find(v);
         if (pt == peers.end()) continue;
+        if (pt->second.pending_draw_halves.erase(id)) {
+            auto& ord = pt->second.pending_draw_order;
+            ord.erase(std::remove(ord.begin(), ord.end(), id), ord.end());
+        }
         auto& pending = pt->second.pending_resources;
         for (auto it = pending.lower_bound(prefix);
              it != pending.end() && it->first.compare(0, prefix.size(), prefix) == 0;)
@@ -356,11 +360,7 @@ void Hub::Impl::producer_program(Session& s, const wire::Program& m, SharedBytes
     for (ConnId v : s.viewers) {
         auto pt = peers.find(v);
         if (pt == peers.end() || pt->second.closing || !pt->second.cap_resources) continue;
-        if (!server.send(pt->second.conn, buf)) {
-            overflow(pt->second.conn);
-            continue;
-        }
-        ++c.program_relays_out;
+        offer_draw_half(pt->second, m.id, buf);
     }
     if (retained() > opt.max_retained_bytes) enforce_budget();
 }
@@ -496,8 +496,7 @@ void Hub::Impl::producer_program_state(Session& s, const wire::ProgramState& m, 
     for (ConnId v : s.viewers) {
         auto pt = peers.find(v);
         if (pt == peers.end() || pt->second.closing || !pt->second.cap_programs) continue;
-        if (!server.send(pt->second.conn, buf)) overflow(pt->second.conn);
-        ++c.program_states_out;
+        offer_program_state(pt->second, buf);
     }
     if (retained() > opt.max_retained_bytes) enforce_budget();
 }
@@ -591,10 +590,10 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
             auto shared = std::make_shared<const Bytes>(std::move(b));
             for (ConnId v : s.viewers) {
                 auto pt = peers.find(v);
-                if (pt == peers.end() || pt->second.cap_selection != with_items ||
+                if (pt == peers.end() || pt->second.closing || pt->second.cap_selection != with_items ||
                     pt->second.cap_scenes != with_scenes)
                     continue;
-                if (!server.send(v, shared)) overflow(v);
+                offer_views(pt->second, shared);
             }
         }
     if (s.views.size() != before) broadcast_sessions();
