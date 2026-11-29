@@ -254,9 +254,19 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       return (JSON.parse(raw) as [string, ...number[]][]).map((label) => label[0]);
     }, panel);
     await expect.poll(labels).toContain('label 36');
+    // The feature discs that the scan must find, from the fixture: the nodes of kind 1 (the `kind` field of
+    // `nodes`, after `position: vec4<f32>` and `index: u32`, at byte 20), less the selected one. node_fs of
+    // attribution_graph@1 draws a feature disc in palette[1], (0.25, 0.82, 0.65), which the mask below takes, and
+    // mixes the selected node with white by 0.65, which the mask leaves out.
+    const nodes = program.resources.find((r: { resource: string }) => r.resource === 'nodes');
+    const nodeBytes = Buffer.from(nodes.base64, 'base64');
+    const selected = blueprint.program[0].params.selected_node.default;
+    let discs = 0;
+    for (let i = 0; i < nodes.count; ++i)
+      if (nodeBytes.readUInt32LE(i * nodes.stride + 20) === 1 && i !== selected) ++discs;
     // Feature discs have green pixels. Connected components give actual visible node centers.
     // The later click proves the hovered node's ID without a synthetic hover parameter.
-    const centers = await page.evaluate(async (id) => {
+    const scan = await page.evaluate(async ({ id, discs }) => {
       const canvas = (window as any).caliperBlueprint.programs.canvasOf(id) as HTMLCanvasElement;
       const probe = document.createElement('canvas'); probe.width = canvas.width; probe.height = canvas.height;
       const context = probe.getContext('2d', { willReadFrequently: true })!;
@@ -282,19 +292,25 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
               if (mask[next]) { mask[next] = 0; todo.push(next); }
             }
           }
-          if (count >= 4) found.push({ x: bounds.left + (x / count + 0.5) * bounds.width / probe.width,
+          found.push({ x: bounds.left + (x / count + 0.5) * bounds.width / probe.width,
             y: bounds.top + (y / count + 0.5) * bounds.height / probe.height, count });
         }
         return found.sort((a, b) => b.count - a.count);
       };
+      // Each component is a disc: the wait ends at a frame that shows every disc, and the frame cap is a hang guard.
+      let found: { x: number; y: number; count: number }[] = [];
       for (let frame = 0; frame < 120; ++frame) {
         await new Promise((resolve) => requestAnimationFrame(resolve));
-        const found = sample();
-        if (found.length >= 2) return found;
+        found = sample();
+        if (found.length === discs) return { found, frame };
       }
-      return [];
-    }, panel);
-    expect(centers.length).toBeGreaterThanOrEqual(2);
+      return { found, frame: -1 };
+    }, { id: panel, discs });
+    const centers = scan.found;
+    console.log(`[${info.project.name}] hover discs: ${centers.length} components of the mask, ${discs} feature discs in the ` +
+      `fixture, at frame ${scan.frame}; sizes ${centers.map((c) => c.count).join(', ')} px`);
+    expect(centers.length, `the components of the mask are the fixture's feature discs (sizes ${centers.map((c) => c.count).join(', ')} px)`)
+      .toBe(discs);
     const hoverLabels = async () => (await labels()).filter((s) => /^label (3[2-9]|4[0-7])$/.test(s) && s !== 'label 36');
     await page.mouse.move(centers[0].x, centers[0].y);
     await expect.poll(hoverLabels).toHaveLength(1);

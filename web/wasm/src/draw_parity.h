@@ -19,11 +19,13 @@
 
 namespace caliper_web {
 
-// One program's result: its verdict, and its targets when it drew.
+// One program's result: its verdict, and its targets and draw counts when it drew.
 struct ParityResult {
     std::string id;
     std::string code, message, where;      // the refusal or the stop; code "" when it drew
     std::uint32_t line = 0, column = 0;
+    std::uint32_t draws = 0;               // the runtime's draw records of the frame read back
+    std::uint64_t instances = 0;           // and the sum of their instance counts (DrawStatus)
     std::vector<std::uint8_t> color;       // RGBA8, top row first
     std::vector<std::uint8_t> ids;         // RG32Uint, top row first
 };

@@ -65,7 +65,8 @@ public:
     // selection, cursor, latest step, live, cursor_moved and epoch).
     virtual void frame(DrawRuntime& runtime, FrameInputs* in) = 0;
     // The program's status changed: its state (installed, refused, running, stopped), its warning,
-    // its resource step or its frame time, or its frame count after each frame that it encoded.
+    // its resource step or its frame time, its frame count after each frame that it encoded, or the
+    // draw counts of its last encode.
     virtual void status(const DrawRuntime& runtime) = 0;
     // The checks that the view's runtimes run before they make anything.
     virtual DrawChecks checks() const { return DrawChecks::pieces(); }

@@ -14497,6 +14497,11 @@
                   "additionalProperties": false,
                   "description": "An instance whose piece draws: its draw half in the viewer; absent for another program.",
                   "properties": {
+                    "draws": {
+                      "description": "The draw records of its last frame in the viewer: one for each render pass that drew instances, a pass into an offscreen target too. 0 when the viewer's last try of a frame drew nothing.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "error": {
                       "additionalProperties": false,
                       "description": "The draw half's last error, or null.",
@@ -14534,6 +14539,11 @@
                         "number",
                         "null"
                       ]
+                    },
+                    "instances": {
+                      "description": "The sum of the instance counts of those draw records.",
+                      "minimum": 0,
+                      "type": "integer"
                     },
                     "memory_bytes": {
                       "description": "The bytes of its resources, buffer inputs, draw buffers and targets in the viewer.",
@@ -14599,6 +14609,8 @@
                     "memory_bytes",
                     "memory_limit_bytes",
                     "resource_step",
+                    "draws",
+                    "instances",
                     "error",
                     "warning"
                   ],
