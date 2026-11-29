@@ -76,6 +76,9 @@ body { background: transparent; }
   .start { padding: 64px 0 96px; }
   .site-foot .inner { flex-direction: column; align-items: flex-start; gap: 20px; }
 }
+@media (max-width: 460px) {
+  .hero { min-height: calc(100svh - 214px); }
+}
 @media (prefers-reduced-motion: reduce) {
   .btn, .foot-nav a, .hero-source { transition: none; }
 }

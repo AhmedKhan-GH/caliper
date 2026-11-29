@@ -35,6 +35,9 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 .sb-brand img { width: 60px; height: 60px; flex: none; }
 .sb-cta { margin-left: auto; display: inline-flex; align-items: center; height: 40px; padding: 0 20px; background: var(--parchment); color: var(--deep); font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background .15s; }
 .sb-cta:hover, .sb-cta:focus-visible { background: #f4efe6; }
+.sb-join { margin-left: auto; display: inline-flex; align-items: center; height: 40px; padding: 0 20px; border: 1px solid var(--parchment); color: var(--parchment); font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
+.sb-join.is-disabled { opacity: .45; cursor: not-allowed; user-select: none; }
+.sb-join + .sb-cta { margin-left: 12px; }
 .sb-name { font: 22px/1 var(--display); letter-spacing: .22em; text-transform: uppercase; padding-top: 2px; color: var(--parchment); }
 
 .cal-head { position: sticky; top: 0; z-index: 10; background: var(--ground); border-bottom: 1px solid var(--rule-faint); }
@@ -65,6 +68,8 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 @media (max-width: 760px) {
   .sb-bar .wrap { height: 60px; padding: 0 16px; }
   .sb-cta { height: 34px; padding: 0 14px; font-size: 12px; letter-spacing: .14em; }
+  .sb-join { height: 34px; padding: 0 12px; font-size: 12px; letter-spacing: .14em; }
+  .sb-join + .sb-cta { margin-left: 8px; }
   .sb-brand img { width: 50px; height: 50px; }
   .sb-name { font-size: 18px; }
   .cal-head .wrap { height: auto; flex-wrap: wrap; gap: 0; padding: 12px 16px 0; }
@@ -75,6 +80,12 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   .cal-actions .cal-demo { display: none; }
   .cal-nav .cal-demo { display: inline-flex; margin-left: auto; height: 30px; padding: 0 12px; font-size: 12px; letter-spacing: .14em; }
 }
+@media (max-width: 460px) {
+  .sb-bar .wrap { height: auto; flex-wrap: wrap; padding: 6px 16px 12px; }
+  .sb-brand { flex-basis: 100%; height: 50px; }
+  .sb-join, .sb-cta { flex: 1; justify-content: center; margin-top: 4px; }
+  .sb-join { margin-left: 0; }
+}
 </style>
 <link rel="stylesheet" href="landing.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
@@ -84,7 +95,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script type="module" src="ocean.js"></script>
 </head>
 <body>
-<div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="assets/sternbild-logo-web.svg" width="60" height="60" alt=""><span class="sb-name">Sternbild</span></a><a class="sb-cta" href="https://ahmedkhan-gh.github.io/organization/">Learn More</a></div></div>
+<div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="assets/sternbild-logo-web.svg" width="60" height="60" alt=""><span class="sb-name">Sternbild</span></a><span class="sb-join is-disabled" role="link" aria-disabled="true" title="Opens soon">Join Org</span><a class="sb-cta" href="https://ahmedkhan-gh.github.io/organization/">Learn More</a></div></div>
 <header class="cal-head">
   <div class="wrap">
     <a class="cal-brand" href="./">
@@ -107,7 +118,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   <section class="hero" id="top" data-ocean="hero">
     <div class="inner">
       <h1 class="hero-heading">Explore the depths of your machine learning models</h1>
-      <p class="hero-subtitle">Render custom graphics kernels directly from the GPU to observe and interact with your models in real time.</p>
+      <p class="hero-subtitle">Render custom graphics kernels directly from GPU tensors to observe and interact with your models in real time.</p>
       <div class="hero-actions">
         <span class="btn btn-solid is-disabled" role="link" aria-disabled="true" title="Download arrives with the packaged install">Download</span>
         <span class="btn btn-outline is-disabled" role="link" aria-disabled="true" title="Opens soon">Request Demo</span>
