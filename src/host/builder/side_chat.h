@@ -205,8 +205,10 @@ std::string find_caliper_mcp(const std::string& exe_dir);
 
 // The command a tool call runs when it is a call of the Caliper MCP server's
 // tool, as the agents name such calls in a title or in rawInput:
-// "mcp__caliper__panel_create" (Claude Code), "caliper__panel_create",
-// "caliper.panel_create", "caliper/panel_create", "caliper_panel_create",
+// "caliper: panel_create" / "mcp__caliper__panel_create" (Claude Code),
+// "mcp.caliper.panel_create" (Codex), "Run mcp_caliper_panel_create"
+// (Antigravity), "caliper__panel_create", "caliper.panel_create",
+// "caliper/panel_create", "caliper_panel_create",
 // "panel_create (caliper MCP Server)", or rawInput {"server": "caliper",
 // "tool": ...}; the tool name maps back to a command of the table
 // ("panel.create"). An agent that calls Caliper API itself rather than through

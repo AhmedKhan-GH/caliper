@@ -239,6 +239,10 @@ TEST_CASE("side chat: a Caliper tool's call names its command, as each agent nam
         return t;
     };
     CHECK(caliper_command_of(call("mcp__caliper__panel_create")) == "panel.create");
+    CHECK(caliper_command_of(call("caliper: panel_create")) == "panel.create");
+    CHECK(caliper_command_of(call("caliper: blueprint_new")) == "blueprint.new");
+    CHECK(caliper_command_of(call("mcp.caliper.panel_create")) == "panel.create");
+    CHECK(caliper_command_of(call("Run mcp_caliper_blueprint_new")) == "blueprint.new");
     CHECK(caliper_command_of(call("caliper__blueprint_get")) == "blueprint.get");
     CHECK(caliper_command_of(call("caliper.catalog_describe")) == "catalog.describe");
     CHECK(caliper_command_of(call("caliper/layout_set")) == "layout.set");
@@ -248,6 +252,10 @@ TEST_CASE("side chat: a Caliper tool's call names its command, as each agent nam
     CHECK(caliper_command_of(call("MCP", {{"server", "caliper"}, {"tool", "blueprint_validate"}})) == "blueprint.validate");
     // Another server's tool, a tool the table does not have, or no prefix.
     CHECK(caliper_command_of(call("mcp__github__create_issue")).empty());
+    CHECK(caliper_command_of(call("other: panel_create")).empty());
+    CHECK(caliper_command_of(call("mcp.other.panel_create")).empty());
+    CHECK(caliper_command_of(call("Run mcp_other_blueprint_new")).empty());
+    CHECK(caliper_command_of(call("caliper: Edit notes.txt")).empty());
     CHECK(caliper_command_of(call("mcp__caliper__no_such")).empty());
     CHECK(caliper_command_of(call("panel_create")).empty());
     CHECK(caliper_command_of(call("Edit demo.blueprint.toml")).empty());
