@@ -148,6 +148,7 @@ struct SceneView::ProgramSlot {
     int reported = -1;
     int64_t reported_step = -2;   // the resource step of the last report
     double reported_ms = -1;     // the completed draw timing of the last report
+    uint64_t reported_frames = 0; // the encoded frames of the last report
     std::string reported_warning; // the warning of the last report
     std::chrono::steady_clock::time_point installed;
 };
@@ -657,20 +658,22 @@ Aabb program_box() {
     return b;
 }
 
-// The feed receives changes of state, resource step, warning, and completed draw timing.
-// A timing can arrive after the report of its resource step. The host emits
-// an event only when the state or warning changes.
+// The feed receives each change of state, resource step, warning and completed draw timing, and
+// each encoded frame (its frame count). Thus after a frame, the status that a feed keeps is the
+// runtime's status, which the browser module publishes. A timing can arrive after the report of
+// its resource step. The host emits an event only when the state or warning changes.
 void report_state(caliper_draw::DrawFeed* feed, int* reported, int64_t* reported_step, double* reported_ms,
-                  std::string* reported_warning, const caliper_draw::DrawRuntime& rt) {
+                  uint64_t* reported_frames, std::string* reported_warning, const caliper_draw::DrawRuntime& rt) {
     const caliper_draw::DrawStatus st = rt.status();
     const std::string warn =
         st.warning.ok() ? std::string() : st.warning.code + ":" + st.warning.where + ":" + st.warning.message;
     if (int(st.state) == *reported && st.resource_step == *reported_step && st.frame_ms == *reported_ms &&
-        warn == *reported_warning)
+        st.frames == *reported_frames && warn == *reported_warning)
         return;
     *reported = int(st.state);
     *reported_step = st.resource_step;
     *reported_ms = st.frame_ms;
+    *reported_frames = st.frames;
     *reported_warning = warn;
     if (feed) feed->status(rt);
 }
@@ -720,7 +723,7 @@ void SceneView::reconcile_programs() {
                 if (shape) shapes_->installed(p.instance.program);
 #endif
                 report_state(feed, &slot->reported, &slot->reported_step, &slot->reported_ms,
-                             &slot->reported_warning, *slot->runtime);
+                             &slot->reported_frames, &slot->reported_warning, *slot->runtime);
             }
             next.push_back(std::move(slot));
         }
@@ -844,7 +847,8 @@ void SceneView::draw_programs() {
                 d->pending.emplace_back(s, std::chrono::steady_clock::now());
             }
         }
-        report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning, *d->runtime);
+        report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
+                     &d->reported_warning, *d->runtime);
     }
     refresh_piece_notes();
 #endif
@@ -877,8 +881,8 @@ void SceneView::poll_programs() {
         // render meanwhile kept a picture without this program's newest frame.
         if (was_late && !d->runtime->late()) changed();
         const int prev_state = d->reported;
-        report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning,
-                     *d->runtime);
+        report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
+                     &d->reported_warning, *d->runtime);
         if (d->reported != prev_state && d->runtime->status().state == caliper_draw::DrawState::stopped) changed();
     }
     refresh_piece_notes();
@@ -902,8 +906,8 @@ void SceneView::poll_programs() {
         for (auto& d : draws_) {
             if (!d->runtime) continue;
             d->runtime->clear_panel_warning();
-            report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning,
-                         *d->runtime);
+            report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
+                         &d->reported_warning, *d->runtime);
         }
         return;
     }

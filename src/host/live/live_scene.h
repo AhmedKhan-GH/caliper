@@ -239,7 +239,8 @@ public:
     // work. poll() gives each program the GPU time of its completed submits and the age of its
     // oldest pending one, which warns on a program over its budget and stops a hung program. When
     // the programs of the panel exceed 16.7 ms together on 30 polls in a row, the costliest
-    // program records a warning. Each change of a program's state or warning goes back to the feed.
+    // program records a warning. Each encoded frame of a program (its frame count) and each change
+    // of its state or warning go back to the feed.
     // Null draws no program. Without the draw layer in the build (CALIPER_HAVE_DRAW), the view
     // draws none.
     void set_draw_feed(caliper_draw::DrawFeed* feed);
