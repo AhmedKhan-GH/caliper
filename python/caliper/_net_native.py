@@ -76,6 +76,29 @@ def _asset_table() -> list:
     return out
 
 
+class _NativeTransport(NetTransport):
+    """The route's transport on the native sender. The native thread counts the attached
+    viewers (``nio.attached()``), and it counts a viewer before it sends the VIEWS that
+    confirms the attachment. The pump thread records the attachment only later. Thus
+    ``n_attached`` and ``attached()`` read the native count (an atomic load), so that a viewer
+    that has received that VIEWS finds the route attached on every thread."""
+
+    def __init__(self, nio):
+        super().__init__()
+        self.count = nio.attached               # close() sets _no_viewer
+
+    @property
+    def n_attached(self) -> int:
+        return self.count()
+
+    def attached(self) -> bool:
+        return self.count() > 0 and time.perf_counter() >= self.ring.next_due
+
+
+def _no_viewer() -> int:
+    return 0
+
+
 class _NativeLink(Link):
     """A connection of the native sender: Python sees only the messages it
     must answer; frames go out through the native side."""
@@ -105,6 +128,9 @@ class _NativeProducer(_Producer):
         self.by_conn: dict[int, _NativeLink] = {}
         self._gids = 0
         self._series_seen: set = set()
+
+    def attached_changed(self, delta: int) -> None:
+        self.ring.changed()                       # the native thread counts (_NativeTransport)
 
     # -- subscriptions: Python's groups (for the training thread) and the native side's
     def join(self, link: _NativeLink, s) -> None:
@@ -276,16 +302,16 @@ class NativeServer(NetServer):
                          "pid": pid, "start_unix_ms": int(time.time() * 1000)}
         from . import __version__
         self.software = {"name": "caliper-python", "version": __version__, "sender": "native"}
-        self.transport = NetTransport()
-        self.transport.server = self
         self._idle = True
         self.ring = NetRing(engine, wake=self._wake)
-        self.transport.ring = self.ring
         self.nio = _netio.Server(-1 if port is None else port, self.token,
                                  _wire.canonical_json(self.identity).decode(),
                                  _wire.canonical_json(self.software).decode(), _asset_table(),
                                  MAX_CONNECTIONS, SERIES_RETAIN, int(_wire.HANDSHAKE_TIMEOUT_MS),
                                  int(_wire.PING_INTERVAL_MS), int(_wire.IDLE_TIMEOUT_MS))
+        self.transport = _NativeTransport(self.nio)
+        self.transport.server = self
+        self.transport.ring = self.ring
         self.producer = _NativeProducer(self.ring, self.identity, self.transport, self.nio)
         self.transport.producer = self.producer
         from ._net_controls import ControlsPort
@@ -347,9 +373,10 @@ class NativeServer(NetServer):
             try:
                 wait = p.wait_ms()
                 self._idle = wait > POLL_MS               # a training thread's wake ends the wait
-                if self._idle and p.busy():
-                    # queued between the check and the flag, by a call whose wake
-                    # saw the pump busy: poll instead of waiting
+                if self._idle and (p.busy() or self.ring.views_version != p.views_version):
+                    # Queued between the check and the flag, or a change of the view list
+                    # during the last pass, by a call whose wake found the pump running (a
+                    # wake then does nothing): poll instead of waiting.
                     self._idle = False
                     wait = POLL_MS
                 msgs = nio.control(wait)
@@ -446,7 +473,7 @@ class NativeServer(NetServer):
         self.closed = True
         _SERVERS.discard(self)
         self.ring.close()
-        self.transport.n_attached = 0
+        self.transport.count = _no_viewer             # no viewer from now on
         _unroute(self)
         if not pump:
             self.nio.wake()

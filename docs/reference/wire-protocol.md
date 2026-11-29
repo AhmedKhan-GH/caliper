@@ -82,6 +82,8 @@ A viewer that has not sent ATTACH follows the default of the server. Whenever th
 
 ATTACH names a session id. The server answers with VIEWS for that session, which confirms the attachment. If the session is unknown, it answers with ERROR `unknown_session` and the viewer stays as it was. ATTACH with `session` null detaches the viewer. The server then ends the subscriptions of the viewer and sends VIEWS with `session` null and no views. Attaching to another session ends every subscription of the previous one.
 
+`caliper.serve()` counts a viewer as attached before it sends the VIEWS that confirms the attachment. Thus a view call that the script makes after the viewer receives that VIEWS finds the viewer attached.
+
 When an attached session ends, the hub keeps it in the list with the state `ended`, and the viewer keeps the last frames it drew. When the producer of `caliper.serve()` ends, it closes every connection with BYE `shutdown` and close code 1001.
 
 ### Producer Connection
