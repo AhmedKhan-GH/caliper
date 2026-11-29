@@ -38,8 +38,14 @@ struct QueryResult {
     }
 };
 
-// The bounds that query() clamps its arguments to.
+// Default silence limit (in milliseconds) for read-only database queries:
+// 30,000 ms (3 x 10 s protocol heartbeat), overridable via
+// CALIPER_QUERY_SILENCE_MS or CALIPER_WATCHDOG_SILENCE_MS.
+uint32_t default_query_silence_ms();
+
+// Row bound that query() clamps its row_limit argument to.
 constexpr uint64_t kMaxQueryRows = 100000;
+// Legacy compatibility constant; query() no longer clamps its silence limit.
 constexpr uint32_t kMaxQueryTimeoutMs = 60000;
 
 }  // namespace caliper_builder

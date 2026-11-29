@@ -30,6 +30,7 @@
 // input ends, after shutdown().
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/error.h>
+#include <caliper_builder/mcp/loopback_http.h>
 
 #include <cstddef>
 #include <functional>
@@ -51,7 +52,8 @@ struct ServerOptions {
     std::string sdk_dir;            // --sdk; empty: no SDK resources
     std::string origin = "mcp";     // X-Caliper-Origin: "mcp", or "agent" when the app's agent pane runs it
     int command_timeout_ms = 130000;
-    int app_timeout_ms = 15000;
+    int app_timeout_ms = default_mcp_silence_ms();
+    int table_timeout_ms = default_mcp_silence_ms();
     std::size_t max_message_bytes = 8u << 20;
     std::size_t max_in_flight = 32;
     std::size_t max_subscriptions = 16;

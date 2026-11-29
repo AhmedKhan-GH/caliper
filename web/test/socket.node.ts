@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { SocketClient } from '../src/client/socket.js';
+import { RECONNECT_BASE_MS, RECONNECT_CAP_MS, SocketClient } from '../src/client/socket.js';
+import type { ConnectionState } from '../src/client/stream.js';
 import { decode, encode, MessageError } from '../src/protocol/codec.js';
 import { CAP, CLOSE, type ControlMsg, type ControlReplyMsg, type InterpretationRequest, type Message } from '../src/protocol/messages.js';
 
@@ -8,6 +9,7 @@ import { CAP, CLOSE, type ControlMsg, type ControlReplyMsg, type InterpretationR
 class PeerSocket {
   static readonly OPEN = 1;
   static current: PeerSocket;
+  static instances: PeerSocket[] = [];
   readyState = 1;
   binaryType = '';
   onopen?: () => void;
@@ -16,7 +18,10 @@ class PeerSocket {
   sent: Message[] = [];
   failSend = false;
 
-  constructor() { PeerSocket.current = this; }
+  constructor() {
+    PeerSocket.current = this;
+    PeerSocket.instances.push(this);
+  }
   send(bytes: Uint8Array): void {
     if (this.failSend) throw new Error('Socket send failed');
     this.sent.push(decode(bytes) as Message);
@@ -289,4 +294,251 @@ test('Socket Send Failure Removes the Callback', (t) => {
   peer.failSend = false;
   peer.receive({ type: 'control_reply', request_id: 1, op: 'pause', status: 'ok' });
   assert.equal(calls, 0);
+});
+
+interface PendingTimer {
+  id: number;
+  fn: () => void;
+  delay: number;
+}
+
+function withFakeTimers(t: TestContext) {
+  const origWs = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  let nextId = 1;
+  const timeouts = new Map<number, PendingTimer>();
+  const intervals = new Map<number, PendingTimer>();
+  const scheduledDelays: number[] = [];
+
+  PeerSocket.instances = [];
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: PeerSocket });
+  (globalThis as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void, delay = 0) => {
+    const id = nextId++;
+    timeouts.set(id, { id, fn, delay });
+    scheduledDelays.push(delay);
+    return id as unknown as ReturnType<typeof setTimeout>;
+  };
+  (globalThis as unknown as { clearTimeout: unknown }).clearTimeout = (id: unknown) => {
+    timeouts.delete(Number(id));
+  };
+  (globalThis as unknown as { setInterval: unknown }).setInterval = (fn: () => void, delay = 0) => {
+    const id = nextId++;
+    intervals.set(id, { id, fn, delay });
+    return id as unknown as ReturnType<typeof setInterval>;
+  };
+  (globalThis as unknown as { clearInterval: unknown }).clearInterval = (id: unknown) => {
+    intervals.delete(Number(id));
+  };
+
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+    if (origWs) Object.defineProperty(globalThis, 'WebSocket', origWs);
+    else Reflect.deleteProperty(globalThis, 'WebSocket');
+  });
+
+  const fireNextTimeout = () => {
+    const first = timeouts.values().next().value as PendingTimer | undefined;
+    assert.ok(first, 'Expected a pending retry timer');
+    timeouts.delete(first.id);
+    first.fn();
+    return first;
+  };
+
+  return { timeouts, intervals, scheduledDelays, fireNextTimeout };
+}
+
+test('Socket Reconnects Indefinitely After Initial Failures With Capped Backoff', (t) => {
+  const timers = withFakeTimers(t);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+
+  const statuses: Array<{ state: ConnectionState; reconnecting: boolean; retryCount: number; nextDelay: number | null }> = [];
+  client.listen({
+    onStatus: (state) => {
+      statuses.push({
+        state,
+        reconnecting: client.reconnecting,
+        retryCount: client.retryCount,
+        nextDelay: client.nextRetryDelayMs,
+      });
+    },
+  });
+
+  client.connect();
+  assert.equal(client.state, 'connecting');
+  assert.equal(client.reconnecting, false);
+  assert.equal(client.retryCount, 0);
+  assert.equal(client.nextRetryDelayMs, null);
+
+  // Exceed both historical caps (3 initial tries and 10 post-open tries).
+  const totalFailures = 20;
+  for (let i = 0; i < totalFailures; i++) {
+    const expectedDelay = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** Math.min(i, 20));
+    const eventsBefore = statuses.length;
+    PeerSocket.current.close(1006);
+    assert.equal(client.state, 'connecting');
+    assert.equal(client.reconnecting, true);
+    assert.equal(client.retryCount, i + 1);
+    assert.equal(client.nextRetryDelayMs, expectedDelay);
+    assert.equal(statuses.length, eventsBefore + 1);
+    assert.deepEqual(statuses.at(-1), {
+      state: 'connecting',
+      reconnecting: true,
+      retryCount: i + 1,
+      nextDelay: expectedDelay,
+    });
+    const fired = timers.fireNextTimeout();
+    assert.equal(fired.delay, expectedDelay);
+    assert.equal(client.reconnecting, true);
+    assert.equal(client.nextRetryDelayMs, null);
+  }
+
+  assert.equal(PeerSocket.instances.length, totalFailures + 1);
+  assert.deepEqual(timers.scheduledDelays.slice(0, 8), [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+  assert.ok(timers.scheduledDelays.every((d) => Number.isFinite(d) && d >= RECONNECT_BASE_MS && d <= RECONNECT_CAP_MS));
+
+  // Verify very large retry counts stay finite and capped at RECONNECT_CAP_MS.
+  (client as unknown as { retries: number }).retries = 10_000;
+  PeerSocket.current.close(1006);
+  assert.equal(client.state, 'connecting');
+  assert.equal(client.nextRetryDelayMs, RECONNECT_CAP_MS);
+  timers.fireNextTimeout();
+
+  // Recovery clears reconnect state.
+  PeerSocket.current.onopen?.();
+  assert.equal(client.retryCount, 0);
+  assert.equal(client.reconnecting, false);
+  assert.equal(client.nextRetryDelayMs, null);
+  PeerSocket.current.receive({ type: 'welcome', role: 'producer', capabilities: [], minor: 1 });
+  PeerSocket.current.receive({ type: 'views', session: 'run-1', views: [] });
+  assert.equal(client.state, 'open');
+  assert.equal(client.reconnecting, false);
+});
+
+test('Socket Reconnects Indefinitely After Open Disconnects', (t) => {
+  const timers = withFakeTimers(t);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+
+  client.connect();
+  PeerSocket.current.onopen?.();
+  const session = { id: 'run-1', script: 'train.py', pid: 1, start_unix_ms: 1, state: 'live' as const, views: 0 };
+  PeerSocket.current.receive({ type: 'welcome', role: 'producer', capabilities: [], minor: 1, session });
+  PeerSocket.current.receive({ type: 'views', session: session.id, views: [] });
+  assert.equal(client.state, 'open');
+  assert.equal(client.reconnecting, false);
+
+  const transientCodes = [1006, CLOSE.idleTimeout, CLOSE.handshakeTimeout, CLOSE.serverFull];
+  for (let i = 0; i < 16; i++) {
+    PeerSocket.current.close(transientCodes[i % transientCodes.length]);
+    assert.equal(client.state, 'connecting');
+    assert.equal(client.reconnecting, true);
+    assert.equal(client.retryCount, i + 1);
+    const expectedDelay = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** Math.min(i, 20));
+    assert.equal(client.nextRetryDelayMs, expectedDelay);
+    timers.fireNextTimeout();
+  }
+
+  assert.equal(timers.scheduledDelays[0], RECONNECT_BASE_MS);
+  assert.equal(timers.scheduledDelays.at(-1), RECONNECT_CAP_MS);
+
+  PeerSocket.current.onopen?.();
+  PeerSocket.current.receive({ type: 'welcome', role: 'producer', capabilities: [], minor: 1, session });
+  PeerSocket.current.receive({ type: 'views', session: session.id, views: [] });
+  assert.equal(client.state, 'open');
+  assert.equal(client.reconnecting, false);
+  assert.equal(client.retryCount, 0);
+});
+
+for (const [label, code] of [
+  ['normal', CLOSE.normal],
+  ['goingAway', CLOSE.goingAway],
+  ['unsupportedMajor', CLOSE.unsupportedMajor],
+  ['roleRefused', CLOSE.roleRefused],
+  ['protocolError', CLOSE.protocolError],
+] as const) {
+  test(`Socket Stops Immediately on Final Close Code ${label}`, (t) => {
+    const timers = withFakeTimers(t);
+    const client = new SocketClient('ws://localhost/v3/stream');
+    t.after(() => client.close());
+
+    client.connect();
+    const countBefore = PeerSocket.instances.length;
+    PeerSocket.current.close(code);
+    assert.equal(client.state, 'ended');
+    assert.equal(client.reconnecting, false);
+    assert.equal(client.nextRetryDelayMs, null);
+    assert.equal(timers.timeouts.size, 0);
+
+    client.retryNow();
+    assert.equal(PeerSocket.instances.length, countBefore);
+    assert.equal(client.state, 'ended');
+  });
+}
+
+test('Socket close Cancels Pending Reconnect and Stays Ended', (t) => {
+  const timers = withFakeTimers(t);
+  const client = new SocketClient('ws://localhost/v3/stream');
+
+  client.connect();
+  PeerSocket.current.close(1006);
+  assert.equal(client.reconnecting, true);
+  assert.equal(timers.timeouts.size, 1);
+
+  const countBefore = PeerSocket.instances.length;
+  client.close();
+  assert.equal(client.state, 'ended');
+  assert.equal(client.reconnecting, false);
+  assert.equal(client.nextRetryDelayMs, null);
+  assert.equal(timers.timeouts.size, 0);
+
+  client.retryNow();
+  assert.equal(PeerSocket.instances.length, countBefore);
+});
+
+test('Socket retryNow Cancels Backoff Timer and Opens a Fresh WebSocket Immediately', (t) => {
+  const timers = withFakeTimers(t);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+
+  const statuses: Array<{ state: ConnectionState; reconnecting: boolean; nextDelay: number | null }> = [];
+  client.listen({
+    onStatus: (state) => {
+      statuses.push({ state, reconnecting: client.reconnecting, nextDelay: client.nextRetryDelayMs });
+    },
+  });
+
+  client.connect();
+  PeerSocket.current.close(1006);
+  assert.equal(timers.timeouts.size, 1);
+  assert.equal(client.nextRetryDelayMs, RECONNECT_BASE_MS);
+  assert.equal(client.reconnecting, true);
+
+  const socketsBefore = PeerSocket.instances.length;
+  const statusesBefore = statuses.length;
+  client.retryNow();
+
+  assert.equal(timers.timeouts.size, 0);
+  assert.equal(PeerSocket.instances.length, socketsBefore + 1);
+  assert.equal(client.nextRetryDelayMs, null);
+  assert.equal(client.reconnecting, true);
+  assert.equal(statuses.length, statusesBefore + 1);
+  assert.deepEqual(statuses.at(-1), { state: 'connecting', reconnecting: true, nextDelay: null });
+
+  // Calling retryNow while a connection attempt is already in flight is a no-op.
+  client.retryNow();
+  assert.equal(PeerSocket.instances.length, socketsBefore + 1);
+
+  PeerSocket.current.onopen?.();
+  PeerSocket.current.receive({ type: 'welcome', role: 'producer', capabilities: [], minor: 1 });
+  PeerSocket.current.receive({ type: 'views', session: 'run-1', views: [] });
+  assert.equal(client.state, 'open');
+  assert.equal(client.reconnecting, false);
+  assert.equal(client.retryCount, 0);
 });
