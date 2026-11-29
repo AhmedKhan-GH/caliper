@@ -842,9 +842,13 @@ TEST_CASE("cli: new writes a project from the template and never overwrites") {
     CHECK(source.find(".id       = \"com.example.my-viewer\"") != std::string::npos);
     CHECK(source.find("caliper::ui::dock_hint(host_, \"My Viewer\", CALIPER_DOCK_CENTRAL)") !=
           std::string::npos);
+    CHECK(source.find("CALIPER_MY_VIEWER_CRASH") != std::string::npos);
+    CHECK(source.find("my_viewer.on_init") != std::string::npos);
     CHECK(source.find('@') == std::string::npos);   // every placeholder filled
-    CHECK(slurp(t.path / "viewer" / "tests" / "test_my_viewer.cpp")
-              .find("#include \"../my_viewer.cpp\"") != std::string::npos);
+    const std::string test_src = slurp(t.path / "viewer" / "tests" / "test_my_viewer.cpp");
+    CHECK(test_src.find("#include \"../my_viewer.cpp\"") != std::string::npos);
+    CHECK(test_src.find("my_viewer.on_init") != std::string::npos);
+    CHECK(test_src.find('@') == std::string::npos);
 
     const Run again = run({"new", "com.example.my-viewer", dir.c_str()}, ctx);
     CHECK(again.code == 1);
@@ -856,6 +860,20 @@ TEST_CASE("cli: new writes a project from the template and never overwrites") {
     REQUIRE(run({"new", "other", t.str("other").c_str()}, unknown_sdk).code == 0);
     CHECK(slurp(t.path / "other" / "CMakeLists.txt")
               .find("find_package(caliper-sdk CONFIG REQUIRED)") != std::string::npos);
+}
+
+TEST_CASE("cli: new ai.caliperapp.hello-world matches examples/hello_world") {
+    TempDir t("new-hello");
+    const CliContext ctx = context(t);
+    const std::string dir = t.str("hello_world");
+    const Run r = run({"new", "ai.caliperapp.hello-world", dir.c_str()}, ctx);
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    const fs::path ref = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples" / "hello_world";
+    for (const char* rel : {"CMakeLists.txt", "hello_world.caliper.toml", "hello_world.cpp",
+                            "tests/test_hello_world.cpp"}) {
+        CAPTURE(rel);
+        CHECK(slurp(t.path / "hello_world" / rel) == slurp(ref / rel));
+    }
 }
 
 TEST_CASE("cli: check and install take a build folder whose instruments are in instruments/") {

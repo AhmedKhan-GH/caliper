@@ -402,6 +402,26 @@ add_library(caliper_blueprint_page STATIC "${_blueprint_page_cpp}")
 target_include_directories(caliper_blueprint_page PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
 set_target_properties(caliper_blueprint_page PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+# The template files that `caliper new` writes (src/host/new_template.h): embedded
+# at build time from examples/hello_world/ so the template and the worked example
+# stay identical.
+set(_new_template_dir "${CMAKE_SOURCE_DIR}/examples/hello_world")
+set(_new_template_cpp "${CMAKE_BINARY_DIR}/generated/caliper_new_template.cpp")
+add_custom_command(OUTPUT "${_new_template_cpp}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/generated"
+    COMMAND ${CMAKE_COMMAND} "-DSRC_DIR=${_new_template_dir}" "-DOUT=${_new_template_cpp}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/embed_new_template.cmake"
+    DEPENDS "${CMAKE_SOURCE_DIR}/cmake/embed_new_template.cmake"
+            "${_new_template_dir}/CMakeLists.txt"
+            "${_new_template_dir}/hello_world.caliper.toml"
+            "${_new_template_dir}/hello_world.cpp"
+            "${_new_template_dir}/tests/test_hello_world.cpp"
+    COMMENT "Embedding the caliper new template"
+    VERBATIM)
+add_library(caliper_new_template STATIC "${_new_template_cpp}")
+target_include_directories(caliper_new_template PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
+set_target_properties(caliper_new_template PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
 # ============================================================================
 # Tensor bridge and CPU colormap reference (compiled once)
 # ============================================================================
@@ -704,7 +724,7 @@ sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/asset
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
-target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_blueprint_page caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
 
 if(USE_CUDA)
     target_compile_definitions(caliper PRIVATE USE_CUDA)
@@ -984,8 +1004,8 @@ if(TARGET caliper_builder_session)
         target_include_directories(caliper_app_session_tests PRIVATE
             ${CMAKE_SOURCE_DIR}/src/host ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/third_party/stb)
         set_target_properties(caliper_app_session_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-        if(TARGET hello_world_instrument)
-            add_dependencies(caliper_app_session_tests hello_world_instrument)   # app.launch in the process test
+        if(TARGET hello_world)
+            add_dependencies(caliper_app_session_tests hello_world)   # app.launch in the process test
         endif()
         add_test(NAME caliper_app_session COMMAND caliper_app_session_tests "--test-case-exclude=*hidden app*")
         set_tests_properties(caliper_app_session PROPERTIES LABELS "builder" TIMEOUT 120)
@@ -1025,8 +1045,8 @@ if(TARGET caliper_builder_session)
                 ${CMAKE_SOURCE_DIR}/third_party/stb)
             set_target_properties(caliper_app_live_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
             add_dependencies(caliper_app_live_tests caliper caliper_attention_producer)
-            if(TARGET hello_world_instrument)
-                add_dependencies(caliper_app_live_tests hello_world_instrument)
+            if(TARGET hello_world)
+                add_dependencies(caliper_app_live_tests hello_world)
             endif()
             # One entry per case: the acceptance case, F4 listing a stream of
             # caliper.serve() from its stream file, the attachment kept across
