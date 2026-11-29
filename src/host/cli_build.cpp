@@ -2,10 +2,13 @@
 // the checks of caliper check.
 #include "cli_build.h"
 
+#include "names_gen.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
+#include <string>
 #include <system_error>
 #include <thread>
 
@@ -93,8 +96,8 @@ SdkSearch find_sdk_prefix(const char* sdk_dir_env, const std::string& exe_dir, c
         if (holds_sdk(sdk_dir_env))
             s.prefix = fs::absolute(sdk_dir_env, ec).lexically_normal().string();
         else
-            s.error = std::string("CALIPER_SDK_DIR is ") + sdk_dir_env + ", which holds no Caliper SDK (no " +
-                      sdk_config_file() + " in it)";
+            s.error = std::string("CALIPER_SDK_DIR is ") + sdk_dir_env + ", which holds no " +
+                      std::string(caliper_names::kProductSdkTitle) + " (no " + sdk_config_file() + " in it)";
         return s;
     }
     std::vector<fs::path> candidates;
@@ -183,8 +186,8 @@ int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, s
     (void)ctx;
     (void)out;
     err << "caliper: " << windows_unavailable_message("caliper build")
-        << "; configure and build the folder with CMake and the SDK's prefix on CMAKE_PREFIX_PATH, "
-           "then run caliper check on its build folder\n";
+        << "; configure and build the folder with CMake and the " << caliper_names::kProductSdkTitle
+        << " prefix on CMAKE_PREFIX_PATH, then run caliper check on its build folder\n";
     return 1;
 #else
     std::string why;
@@ -200,9 +203,9 @@ int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, s
         return 1;
     }
     if (!sdk.prefix.empty()) {
-        out << "using the Caliper SDK in " << sdk.prefix << "\n";
+        out << "using the " << caliper_names::kProductSdkTitle << " in " << sdk.prefix << "\n";
     } else {
-        out << "no Caliper SDK in";
+        out << "no " << caliper_names::kProductSdkTitle << " in";
         for (size_t i = 0; i < sdk.tried.size(); ++i) out << (i ? ", " : " ") << sdk.tried[i];
         out << "; CMake searches its own places\n";
     }
@@ -225,14 +228,16 @@ int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, s
                        "command line tools for make, or Ninja\n";
                 break;
             case BuildLack::Sdk:
-                err << "caliper: no Caliper SDK was found. Install it from a Caliper build with "
-                       "cmake --install <build folder> --prefix <prefix> --component sdk, then set "
+                err << "caliper: no " << caliper_names::kProductSdkTitle << " was found. Install it from a "
+                    << caliper_names::kProductAppTitle
+                    << " build with cmake --install <build folder> --prefix <prefix> --component sdk, then set "
                        "CALIPER_SDK_DIR=<prefix> or use the prefix ~/caliper-sdk\n";
                 break;
             case BuildLack::SdkVersion:
-                err << "caliper: the Caliper SDK found is older than the version the project asks for; "
-                       "install the SDK of this Caliper (" << (ctx.sdk_version.empty() ? "unknown" : ctx.sdk_version)
-                    << ")\n";
+                err << "caliper: the " << caliper_names::kProductSdkTitle
+                    << " found is older than the version the project asks for; install the "
+                    << caliper_names::kProductSdkTitle << " of this " << caliper_names::kProductAppTitle << " ("
+                    << (ctx.sdk_version.empty() ? "unknown" : ctx.sdk_version) << ")\n";
                 break;
             case BuildLack::Unknown:
                 if (rc < 0)

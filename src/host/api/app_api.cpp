@@ -6,6 +6,7 @@
 #include "open_url.h"
 
 #include "export_service.h"
+#include "names_gen.h"
 #include "negotiation.h"
 #include "net/json.h"
 
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <string>
 #include <vector>
 #ifdef _WIN32
 #include <process.h>   // _getpid
@@ -108,7 +110,8 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     }
     // The person's token is on this line only; the API file holds the token
     // for outside agents, whose commands are reviewed in the app.
-    out << "[api] Caliper API on " << server_->base_url() << " with the session token " << server_->token();
+    out << "[api] " << caliper_names::kProductHttpApiTitle << " on " << server_->base_url()
+        << " with the session token " << server_->token();
     if (!file_.empty()) out << " (agents read " << file_ << ", whose commands are reviewed)";
     out << std::endl;
     if (!caliper_api::blueprint_page_html().empty())
@@ -135,7 +138,7 @@ std::string AppApi::file_json(const std::string& token) const {
 
 std::string AppApi::issue_agent_file(std::string* why, const std::string& client) {
     if (!server_) {
-        if (why) *why = "Caliper API is not running";
+        if (why) *why = std::string(caliper_names::kProductHttpApiTitle) + " is not running";
         return {};
     }
 #ifdef _WIN32
@@ -174,11 +177,12 @@ void AppApi::revoke_agent_file(const std::string& path) {
 }
 
 bool AppApi::viewer_link_possible(const std::string& instrument, std::string* why) {
-    auto refuse = [&](const char* reason) {
+    auto refuse = [&](const std::string& reason) {
         if (why) *why = reason;
         return false;
     };
-    if (caliper_api::blueprint_page_html().empty()) return refuse("this build has no browser viewer");
+    if (caliper_api::blueprint_page_html().empty())
+        return refuse(std::string("this build has no ") + std::string(caliper_names::kProductWebTitle));
     // A workspace id, as instrument.save names the folder: nothing to escape,
     // and never "." or "..".
     if (!viewer_instrument_id(instrument)) return refuse("the instrument's id cannot be a link");
@@ -186,16 +190,17 @@ bool AppApi::viewer_link_possible(const std::string& instrument, std::string* wh
 }
 
 std::string AppApi::viewer_link(const std::string& instrument, std::string* why) const {
-    auto refuse = [&](const char* reason) {
+    auto refuse = [&](const std::string& reason) {
         if (why) *why = reason;
         return std::string();
     };
     if (!viewer_link_possible(instrument, why)) return {};
-    if (!server_) return refuse("Caliper API is not running");
+    if (!server_) return refuse(std::string(caliper_names::kProductHttpApiTitle) + " is not running");
     const std::string base = server_->blueprint_url();
     const std::string mark = std::string("?") + CALIPER_NET_TOKEN_PARAM + "=";
     const size_t at = base.find(mark);
-    if (base.empty() || at == std::string::npos) return refuse("Caliper API has no viewer token");
+    if (base.empty() || at == std::string::npos)
+        return refuse(std::string(caliper_names::kProductHttpApiTitle) + " has no viewer token");
     const std::string token = base.substr(at + mark.size());
     // The link is easily copied and kept in a browser's history: it carries
     // the viewer token alone.

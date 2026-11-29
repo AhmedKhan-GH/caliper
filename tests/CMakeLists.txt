@@ -480,10 +480,10 @@ if(TARGET caliper)
         caliper_cli_test(windows_build ARGS "build|${_cli_work}" EXIT 1
             ERROR "caliper build is not available on Windows yet")
         caliper_cli_test(windows_api ARGS "--api|--api-port|0" EXIT 1
-            ERROR "Caliper API \\(--api\\) is not available on Windows yet")
+            ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_shot_api
             ARGS "shot|--launch|ai.caliperapp.hello-world|--out|${_cli_work}/x.png|--api" EXIT 1
-            ERROR "Caliper API \\(--api\\) is not available on Windows yet")
+            ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_url ARGS "--url|ws://127.0.0.1:9/v3/stream?token=x" EXIT 1
             ERROR "attaching to a stream \\(--url\\) is not available on Windows yet")
     endif()

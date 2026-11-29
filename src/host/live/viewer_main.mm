@@ -61,6 +61,7 @@
 
 #include "embed/render_stats.h"   // copy counters and frame statistics (host-internal)
 #include "live/live_activity.h"
+#include "names_gen.h"
 
 #include <mach/mach.h>
 #include <signal.h>
@@ -529,16 +530,18 @@ static void mouse_xy(NSView* v, NSEvent* e, float* x, float* y) {
     CaliperInputEvent ev{}; ev.type = CALIPER_EVENT_FOCUS; ev.focused = 0; send(ev);
 }
 
-// "caliper: <script> (<pid>)" while attached (+ "session ended"), the list
+// "Caliper Viewer: <script> (<pid>)" while attached (+ "session ended"), the list
 // title otherwise. Set only when it changes.
 - (void)updateTitle {
     const CaliperLiveStatus st = live_status(0);
+    const std::string viewer_title(caliper_names::kProductViewerTitle);
     char b[256];
     if (st.attached) {
-        std::snprintf(b, sizeof b, "caliper: %s (%d)%s", st.script && st.script[0] ? st.script : st.session,
+        std::snprintf(b, sizeof b, "%s: %s (%d)%s", viewer_title.c_str(),
+                      st.script && st.script[0] ? st.script : st.session,
                       st.client_pid, !st.client_alive ? " - session ended" : (st.pending ? " - starting" : ""));
     } else {
-        std::snprintf(b, sizeof b, "caliper: live sessions");
+        std::snprintf(b, sizeof b, "%s: live sessions", viewer_title.c_str());
     }
     if (_title != b) {
         _title = b;
@@ -570,7 +573,8 @@ static void mouse_xy(NSView* v, NSEvent* e, float* x, float* y) {
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                             NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
                     backing:NSBackingStoreBuffered defer:NO];
-    [self.window setTitle:@"caliper"];
+    const std::string initial_title(caliper_names::kProductViewerTitle);
+    [self.window setTitle:[NSString stringWithUTF8String:initial_title.c_str()]];
     [self.window setDelegate:self];
     [self.window setAcceptsMouseMovedEvents:YES];
     [self.window setReleasedWhenClosed:NO];
@@ -705,9 +709,12 @@ static int run_headless() {
 }
 
 static void usage() {
-    std::fprintf(stderr, "usage: caliper-viewer [--session <token> | --url <link>] [--data-dir <root>] "
+    std::fprintf(stderr, "%.*s: standalone live session viewer\n"
+                         "usage: caliper-viewer [--session <token> | --url <link>] [--data-dir <root>] "
                          "[--exit-after <seconds>] [--stats] [--size <w>x<h>] [--latency-log <file>] "
-                         "[--headless --dump-dir <dir>] [--probe-file <file>]\n");
+                         "[--headless --dump-dir <dir>] [--probe-file <file>]\n",
+                 static_cast<int>(caliper_names::kProductViewerTitle.size()),
+                 caliper_names::kProductViewerTitle.data());
 }
 
 int main(int argc, const char* argv[]) {

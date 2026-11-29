@@ -2,6 +2,7 @@
 // and the server around an embedded hub.
 #include "api/api_server.h"
 
+#include "names_gen.h"
 #include "net/json.h"
 #include "net/wire.h"
 
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -342,8 +344,9 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     }
     if (v.routed.route == Route::None) {
         v.status = 404;
-        v.message = starts_with(r.path, kPrefix) ? "no such endpoint in Caliper API v0"
-                                                 : "Caliper API serves only /v0/";
+        v.message = starts_with(r.path, kPrefix)
+                        ? "no such endpoint in " + std::string(caliper_names::kProductHttpApiTitle) + " v0"
+                        : std::string(caliper_names::kProductHttpApiTitle) + " serves only /v0/";
         return v;
     }
     if (!v.routed.method_ok) {
@@ -429,7 +432,7 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     }
     if ((!length.empty() && length != "0") || !r.header("transfer-encoding").empty()) {
         v.status = 413;
-        v.message = "Caliper API v0 takes no request body";
+        v.message = std::string(caliper_names::kProductHttpApiTitle) + " v0 takes no request body";
         return v;
     }
     if (v.routed.route == Route::Launch && !plausible_instrument_id(v.routed.instrument_id)) {
@@ -687,7 +690,7 @@ struct Server::Impl {
                 call.origin = v.origin;
                 break;
             default:   // the stream path never reaches here (http_door.h)
-                answer_error(c, 404, "no such endpoint in Caliper API v0");
+                answer_error(c, 404, "no such endpoint in " + std::string(caliper_names::kProductHttpApiTitle) + " v0");
                 return;
         }
         std::string busy;
@@ -892,7 +895,7 @@ Server::~Server() { stop(); }
 
 bool Server::start(std::string* err) {
     if (impl_) {
-        *err = "Caliper API is running already";
+        *err = std::string(caliper_names::kProductHttpApiTitle) + " is running already";
         return false;
     }
     if (!caliper_net::valid_token(opt_.token)) {

@@ -1197,7 +1197,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
                      "--frames", "36000", "--out", out_png, "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
-    while (p.text.find("[api] Caliper API on ") == std::string::npos &&
+    while (p.text.find("[api] Caliper HTTP API on ") == std::string::npos &&
            p.text.find("shot cannot draw offscreen") == std::string::npos &&
            std::chrono::steady_clock::now() < deadline && p.pid > 0) {
         p.read_some(20);
@@ -1210,7 +1210,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
         MESSAGE("caliper shot --api: run skipped: no GPU");
         return;
     }
-    REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
+    REQUIRE_MESSAGE(p.text.find("[api] Caliper HTTP API on ") != std::string::npos, p.text);
 
     // The API file: owner only, with the port and the outside agents' token
     // (mcp), never the person's token that the start line printed.
@@ -1417,13 +1417,13 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
-    while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
+    while (p.text.find("[api] Caliper HTTP API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
            p.pid > 0) {
         p.read_some(20);
         if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
     p.read_some(50);
-    REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
+    REQUIRE_MESSAGE(p.text.find("[api] Caliper HTTP API on ") != std::string::npos, p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);

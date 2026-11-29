@@ -48,6 +48,7 @@
 #include "api/api_server.h"
 #include "api/session_gateway.h"
 #include "export_service.h"
+#include "names_gen.h"
 #include "net/hub.h"
 
 #include <caliper_builder/session/session.h>
@@ -279,7 +280,8 @@ int main(int argc, char** argv) {
     auto server = std::make_unique<caliper_api::Server>(ao);
     server->set_command_gateway(caliper_api::make_session_gateway(*session));
     std::string err;
-    if (!server->start(&err)) return fail("Caliper API did not start: " + err);
+    if (!server->start(&err))
+        return fail(std::string(caliper_names::kProductHttpApiTitle) + " did not start: " + err);
     const fs::path api_file = data_dir / "api.json";
     {
         json f{{"version", 1},       {"pid", (long long)::getpid()}, {"port", server->port()},
