@@ -1,7 +1,6 @@
 // Ocean backdrop: a descent from reef water to the deep, with bioluminescent plankton that flares
 // when disturbed. The CSS gradient on the root element is the fallback when WebGL is missing.
 import * as THREE from 'three';
-import { createSounding } from './sounding.js';
 
 // Total descent in world units from the top of the page to the bottom.
 const SINK_TOTAL = 22;
@@ -13,12 +12,6 @@ const TRAIL_LIFE = 1.6;
 // Sea surface seen from below: the camera starts SURF_H0 units under it, looking up PITCH0 radians.
 // The pitch eases to level by sink PITCH_END, and the surface fades out between sink FADE_A and FADE_B.
 const SURF_H0 = 4, PITCH0 = THREE.MathUtils.degToRad(30), PITCH_END = 4, FADE_A = 3, FADE_B = 6;
-
-// Fathom marks of a hand lead line (2, 3, 5, 7 and 10 fathoms are its first five marks), one per section.
-const MARKS = [
-  { id: 'stir-the-water', fathom: 2 }, { id: 'currents', fathom: 3 }, { id: 'schools', fathom: 5 },
-  { id: 'reef', fathom: 7 }, { id: 'start', fathom: 10 },
-];
 
 // Section presets. Values blend between section anchors while scrolling.
 const PRESETS = {
@@ -92,9 +85,6 @@ function start() {
   plankton.renderOrder = 1;
   scene.add(plankton);
 
-  // Sounding lead and its marked line, drawn after the plankton.
-  const sounding = createSounding(THREE, { scene, overlay: oceanEl });
-
   // ---- State ----
   const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const dpr = window.devicePixelRatio || 1;
@@ -140,17 +130,6 @@ function start() {
       const centre = r.top + window.scrollY + r.height / 2 - window.innerHeight / 2;
       anchors.push({ y: Math.min(maxScroll, Math.max(0, centre)), preset });
     });
-    // Each mark passes the lead when its section heading reaches 65% of the viewport height.
-    const marks = [];
-    for (const m of MARKS) {
-      const sec = document.getElementById(m.id);
-      const head = sec && sec.querySelector('h2');
-      if (!head) continue;
-      const reach = head.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.65;
-      const frac = maxScroll > 0 ? Math.min(1, Math.max(0, reach / maxScroll)) : 0;
-      marks.push({ fathom: m.fathom, label: head.textContent.trim(), sink: frac * SINK_TOTAL });
-    }
-    sounding.setMarks(marks);
   }
 
   const blend = {};
@@ -196,10 +175,6 @@ function start() {
     else U.uCount.value += (target - U.uCount.value) * (1 - Math.exp(-dt / 0.35));
     geo.instanceCount = Math.ceil(U.uCount.value);
     U.uTrailCount.value = Math.min(trailIndex, TRAIL_SIZE);
-    sounding.update({
-      sink, water, dim, time: oceanTime, dt, jump, still: reduced.matches,
-      width: cssW, height: cssH, aspect: U.uAspect.value, tanHalf: U.uTanHalf.value,
-    });
   }
 
   function draw() {

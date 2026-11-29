@@ -73,7 +73,3 @@ body { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .btn, .foot-nav a, .hero-source { transition: none; }
 }
-
-/* Sounding lead: fathom labels beside the marked line, positioned by sounding.js. */
-.sounding-label { position: absolute; top: 0; left: 0; white-space: nowrap; font: 12px/14px var(--text); letter-spacing: .08em; color: var(--secondary); opacity: 0; pointer-events: none; will-change: transform, opacity; }
-.sounding-label b { margin-right: .9em; font-weight: 400; color: var(--bronze); }
