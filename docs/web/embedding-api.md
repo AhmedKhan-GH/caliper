@@ -302,16 +302,15 @@ In a torch-free build the core carries no libtorch at all. The libtorch row of t
 
 | Option | Default | Effect |
 |---|---|---|
-| `CALIPER_WITH_TORCH` | ON | OFF skips the PyTorch dependency block (no download, no `find_package(Torch)`) and every target that links torch: `examples/mnist/instrument`, `caliper_torch_tests` and the MSVC torch-DLL copy. No binary carries a libtorch rpath. |
-| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist/instrument`) inside the core build. Each also builds on its own against the installed SDK. |
+| `CALIPER_WITH_TORCH` | ON | OFF skips the PyTorch dependency block (no download, no `find_package(Torch)`) and every target that links torch: `examples/mnist`, `caliper_torch_tests` and the MSVC torch-DLL copy. No binary carries a libtorch rpath. |
+| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist`) inside the core build. Each also builds on its own against the installed SDK. |
 | `CALIPER_BUILD_PYTHON` | OFF | Adds the nanobind extensions `caliper._native` and `caliper._live`. The wheel build sets it ON. |
-| `CALIPER_WITH_SLANG` | OFF | Configure the vendored slang (SystemVerilog) library. |
 | `CALIPER_BUILD_VIEWER` | ON | Builds `caliper_viewer`, the live-viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
 | `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into the host DuckDB, so `libcaliper`, the embedding library and the `caliper` exe carry that extension. The wheel sets it OFF. |
 
-slang is configured `EXCLUDE_FROM_ALL`, and nothing that `libcaliper`, the `caliper` exe or the tests need links it. At configure time slang clones boost_regex and mimalloc over the network, which a pip build should not do. `CALIPER_WITH_SLANG` thus defaults to OFF, and the configure presets and the Python build keep it OFF, so a fresh configure clones neither. Three FetchContent downloads remain in `cmake/Dependencies.cmake`: sternbild_tokens (`sternbild::tokens`), tomlplusplus (`caliper_host_lib`) and doctest (`caliper::sdk_testing` and tests). With `CALIPER_WITH_BUILDER` on, `cmake/Dependencies.cmake` also downloads the nlohmann/json archive.
+Three `FetchContent` downloads run in `cmake/Dependencies.cmake`: `sternbild_tokens` (`sternbild::tokens`), `tomlplusplus` (`caliper_host_lib`), and `doctest` (`caliper::sdk_testing` and tests). With `CALIPER_WITH_BUILDER` on, `cmake/Dependencies.cmake` also downloads the `nlohmann/json` archive.
 
-The wheel build sets `CALIPER_BUILD_PYTHON` ON. It sets `CALIPER_WITH_TORCH`, `CALIPER_BUILD_INSTRUMENTS`, `CALIPER_BUILD_EXAMPLES`, `BUILD_TESTS`, `USE_CUDA`, `CALIPER_WITH_SLANG` and `CALIPER_WITH_BUILDER` OFF. It builds only the `_native`, `_live`, `_netio` and `caliper_viewer` targets.
+The wheel build sets `CALIPER_BUILD_PYTHON` ON. It sets `CALIPER_WITH_TORCH`, `CALIPER_BUILD_INSTRUMENTS`, `CALIPER_BUILD_EXAMPLES`, `BUILD_TESTS`, `USE_CUDA`, and `CALIPER_WITH_BUILDER` OFF. It builds only the `_native`, `_live`, `_netio` and `caliper_viewer` targets.
 
 ### Embedder Link Lists
 
@@ -321,7 +320,7 @@ The split matters because `libcaliper` is a static library, and its private depe
 
 ### `release-notorch` Preset
 
-`CMakePresets.json` has configure, build and test presets named `release-notorch`: binary dir `cmake-build-notorch`, `CMAKE_BUILD_TYPE=Release`, `BUILD_TESTS=ON`, `CALIPER_WITH_TORCH=OFF`, `CALIPER_WITH_SLANG=OFF`, `CALIPER_WGSL_FROM_SOURCE=ON` and `USE_CUDA=OFF`. The Python extension builds against this configuration.
+`CMakePresets.json` has configure, build and test presets named `release-notorch`: binary dir `cmake-build-notorch`, `CMAKE_BUILD_TYPE=Release`, `BUILD_TESTS=ON`, `CALIPER_WITH_TORCH=OFF`, `CALIPER_WGSL_FROM_SOURCE=ON` and `USE_CUDA=OFF`. The Python extension builds against this configuration.
 
 ```sh
 cmake --preset release-notorch

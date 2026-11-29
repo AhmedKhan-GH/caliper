@@ -12,7 +12,7 @@ Caliper starts the agent as a child process and speaks ACP version 1 on its stan
 Python runtime through `CALIPER_AGENT_PYTHON` ([Environment variables](../reference/folders-and-environment.md)).
 
 ```sh
-<python> -I -m caliper_agent [--api-file <path>] [--command-table <path>] [--widget-scopes <path>] [options]
+<python> -I -m caliper.agent [--api-file <path>] [--command-table <path>] [--widget-scopes <path>] [options]
 ```
 
 | Option | Meaning |
@@ -71,7 +71,7 @@ transport and a server on a loopback address.
 when the person picks a model:
 
 ```sh
-<python> -I -m caliper_agent probe --preset ollama --model <id> --cache-dir <settings folder>
+<python> -I -m caliper.agent probe --preset ollama --model <id> --cache-dir <settings folder>
 ```
 
 For an OpenAI-compatible server, the probe lists the server's models. It then makes two streamed requests. One asks the

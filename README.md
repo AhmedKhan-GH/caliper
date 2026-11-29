@@ -92,9 +92,8 @@ The `release-notorch` preset builds the host without LibTorch in `cmake-build-no
 | `USE_MPS` | ON on macOS when the Metal compiler is found, otherwise OFF | Build the Metal Performance Shaders support |
 | `BUILD_TESTS` | OFF | Build the test suites. The `release`, `debug` and `release-notorch` presets set it ON. |
 | `CALIPER_WITH_TORCH` | ON | Download LibTorch for the adapter tests and for the SDK, which names it for the instruments that link it |
-| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist/instrument`) inside the core build |
+| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist`) inside the core build |
 | `CALIPER_BUILD_PYTHON` | OFF | Build the `caliper` Python extension (nanobind) |
-| `CALIPER_WITH_SLANG` | OFF | Configure the vendored slang library |
 | `CALIPER_WGSL_FROM_SOURCE` | OFF | Build the runtime WGSL compiler from source with cargo. The `release`, `debug`, and `release-notorch` presets set it ON unless `CALIPER_WGSL_LIBRARY` is set. |
 | `CALIPER_BUILD_VIEWER` | ON | Build `caliper_viewer`, the live viewer process (macOS) |
 | `CALIPER_BUILD_EXAMPLES` | ON | Build the embedding example, `examples/embed_host`. The example instruments build with the tests instead. |
@@ -142,7 +141,7 @@ At run time LibTorch chooses the device. The same archive runs on the CPU when n
 
 ## Python Package
 
-Caliper LIB, the `python/caliper` package, opens a live Caliper session from a training script, so that `caliper.show` and the other view calls draw into the viewer. See [`docs/python/caliper-lib-api.md`](docs/python/caliper-lib-api.md). It is built with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. To run the MNIST Python examples (`examples/mnist/train.py` and `examples/mnist/train.ipynb`), install the `examples` extra (`pip install -e ".[examples]"`), which adds `torch` and `torchvision`.
+Caliper LIB, the `python/caliper` package, opens a live Caliper session from a training script, so that `caliper.show` and the other view calls draw into the viewer. See [`docs/python/caliper-lib-api.md`](docs/python/caliper-lib-api.md). It is built with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. To run the MNIST Python examples (`python -m caliper.examples.mnist` and `examples/mnist/train.ipynb`), install the `examples` extra (`pip install -e ".[examples]"`), which adds `torch` and `torchvision`.
 
 ## Project Structure
 
@@ -181,7 +180,6 @@ caliper/
 - [ImTerm](https://github.com/Organic-Code/ImTerm) - Terminal widget
 - [ImGuiFileDialog](https://github.com/aiekick/ImGuiFileDialog) - File dialog
 - [DuckDB](https://github.com/duckdb/duckdb) - The host's query engine
-- [slang](https://github.com/MikePopoloski/slang) - SystemVerilog front end
 
 **Vendored:**
 - [stb](https://github.com/nothings/stb) - `stb_image_write.h` for PNG export, `stb_image.h` for tests (`third_party/stb/`)
@@ -264,7 +262,6 @@ Caliper uses the following open-source libraries. Their license texts can be fou
 | [ImGuiFileDialog](https://github.com/aiekick/ImGuiFileDialog) | MIT | 2018-2025 Stephane Cuillerdier (Aiekick) | Use, modify, and distribute freely provided the license notice is included. |
 | [DuckDB](https://github.com/duckdb/duckdb) | MIT | 2018-2026 Stichting DuckDB Foundation | Use, modify, and distribute freely provided the license notice is included. |
 | [LibTorch](https://pytorch.org) | BSD 3-Clause | 2016 Facebook Inc. | Use, modify, and distribute freely provided the license notice is included and the project name is not used for endorsement. |
-| [slang](https://github.com/MikePopoloski/slang) | MIT | Michael Popoloski | Use, modify, and distribute freely provided the license notice is included. |
 | [stb](https://github.com/nothings/stb) | MIT / public domain | Sean Barrett and contributors | Use, modify, and distribute freely. |
 | [toml++](https://github.com/marzer/tomlplusplus) | MIT | Mark Gillard | Use, modify, and distribute freely provided the license notice is included. |
 | [JSON for Modern C++](https://github.com/nlohmann/json) | MIT | 2013-2026 Niels Lohmann | Use, modify, and distribute freely provided the license notice is included. |

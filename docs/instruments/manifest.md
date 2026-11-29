@@ -25,7 +25,7 @@ The host scans these folders at startup, in this order:
 
 The host also finds blueprint-based instruments one folder down, as [Blueprint Search Order](#blueprint-search-order) says.
 
-To install an instrument with a library, put its manifest and library in the user instruments folder or run `caliper install <folder>`. When several folders hold copies of one instrument id, the host loads one of them, as [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) describes. [Caliper CLI](../reference/cli.md#search-order) gives the search order in full, and [Folders and Environment](../reference/folders-and-environment.md) gives the folders on each platform.
+To install a library or blueprint instrument into the user instruments folder, run `caliper install <folder>`. For a library instrument, you can also put its manifest and library in that folder directly. When several folders hold copies of one instrument id, the host loads one of them, as [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) describes. [Caliper CLI](../reference/cli.md#search-order) gives the search order in full, and [Folders and Environment](../reference/folders-and-environment.md) gives the folders on each platform.
 
 ## Schema
 
@@ -58,7 +58,7 @@ Notes:
 
 ## Blueprint-Based Instruments
 
-An instrument written as a blueprint is a folder that holds its manifest and its blueprint, and no library. The blueprint is a TOML file of sources, panels, controls, state and a layout, in version 3 of the blueprint format (`caliper_blueprint = 3`). The builder's `instrument.save` command writes a blueprint-based instrument into a workspace as `instruments/<id>/<id>.caliper.toml` and `instruments/<id>/<id>.blueprint.toml`:
+An instrument written as a blueprint is a folder that holds its manifest and its blueprint, and no library. The blueprint is a TOML file of sources, panels, controls, state and a layout, in version 4 of the blueprint format (`caliper_blueprint = 4`). The manifest is the sole source of a blueprint instrument's ID because version 4 blueprints carry no `id` key. The builder's `instrument.save` command writes a blueprint-based instrument into a workspace as `instruments/<id>/<id>.caliper.toml` and `instruments/<id>/<id>.blueprint.toml`:
 
 ```toml
 [instrument]
@@ -86,7 +86,7 @@ The keys have the same meaning as for a library instrument, with these differenc
 
 The host refuses the keys that only a library can honor instead of ignoring them. Thus a library manifest with `kind = "blueprint"` added by mistake is never taken for a blueprint-based instrument. A manifest without `kind`, or with `kind = "library"`, is an instrument with a library, and a `blueprint` key in it is an unknown key.
 
-A blueprint names the version of the blueprint format that it needs with the key `caliper_blueprint`, written before its first table, as `caliper_blueprint = 3`. The host reads that line when it lists the instrument. It refuses a version that it cannot read (see [Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
+A blueprint names the version of the blueprint format that it needs with the key `caliper_blueprint`, written before its first table, as `caliper_blueprint = 4`. The host reads that line when it lists the instrument. It refuses a version that it cannot read (see [Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
 
 ### Workspace Instrument IDs
 
@@ -102,6 +102,8 @@ The loader looks for blueprint-based instruments in the folders of the [search o
 - A manifest of kind `"blueprint"` one folder down, in `<folder>/<name>/`. This is how a workspace keeps its instruments.
 
 Outside a workspace, the loader does not look at any other manifest one folder down, because library instruments are flat. It skips folders whose names start with `.` and folders that are symbolic links. It also skips the folders after the first 4096 in one searched folder.
+
+Run `caliper install <folder>` to install a blueprint instrument into `<user instruments>/<stem>/`. The command copies `<stem>.caliper.toml`, its blueprint file, and any optional `assets/<stem>` folder.
 
 A host with an open workspace also searches the workspace's `instruments/` folder, after the development folders and before the user instruments folder. A workspace is data that anyone may hand to the user, so that folder holds blueprint-based instruments only. The host lists a library instrument's manifest there, at any depth that the loader looks at, as refused and never opens its library.
 

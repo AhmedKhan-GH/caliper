@@ -35,12 +35,14 @@ The CMake build wires the project dependencies together. Install the platform to
 
 ## Instrument Anatomy
 
-A C++ instrument is three files in one folder:
+A C++ instrument lives in one folder with its manifest, source, fixture test, and build file:
 
 ```
 examples/hello_world/
 ├── hello_world.caliper.toml    the manifest, checked before your code loads
 ├── hello_world.cpp             your instrument class and the CALIPER_INSTRUMENT macro
+├── tests/
+│   └── test_hello_world.cpp    the fixture-host test
 └── CMakeLists.txt              find_package(caliper-sdk) and caliper_add_instrument()
 ```
 
@@ -65,7 +67,7 @@ These listings are the files of `examples/hello_world/`, embedded verbatim. The 
 --8<-- "examples/hello_world/CMakeLists.txt"
 ```
 
-The instrument has no `main`, no window, no GL or Metal code, no ImGui context and no event loop. The macro and the host supply them. To add ML, add a `jobs.v1` training job and the tensor bridge, as `examples/mnist/instrument/` and [Torch per Platform](../instruments/torch-per-platform.md) show.
+The instrument has no `main`, no window, no GL or Metal code, no ImGui context and no event loop. The macro and the host supply them. To add ML, add a `jobs.v1` training job and the tensor bridge, as `examples/mnist/` and [Torch per Platform](../instruments/torch-per-platform.md) show.
 
 ## Development Loop
 
@@ -192,7 +194,7 @@ A suite that uses them ends with `CALIPER_GPU_TEST_MAIN()` in place of `DOCTEST_
 
 ## Instruments in This Repository
 
-`caliper_add_instrument()` is the same file in the core build and in the SDK package. The core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON` or `BUILD_TESTS=ON`. With tests enabled, `examples/hello_world` builds as the loader fixture, and `examples/mnist/instrument` builds when `CALIPER_WITH_TORCH=ON`.
+`caliper_add_instrument()` is the same file in the core build and in the SDK package. The core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON` or `BUILD_TESTS=ON`. With tests enabled, `examples/hello_world` builds as the loader fixture, and `examples/mnist` builds when `CALIPER_WITH_TORCH=ON`.
 
 Each example instrument folder under `examples/` also builds alone against the installed SDK. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs the SDK and builds them that way, as CI does.
 

@@ -25,7 +25,7 @@ Calls between the training script, its live session and a viewer, in the order o
 
 Apple Silicon, macOS 14 (Sonoma) or later, Python 3.12 and PyTorch with MPS are necessary. CMake and Ninja on `PATH` are also necessary.
 
-The canonical example is `examples/mnist/train.py` in `examples/mnist/`. The excerpts below show a minimal training loop with five live views.
+The canonical example is `python/caliper/examples/mnist.py`, which runs as `python -m caliper.examples.mnist`. The excerpts below show a minimal training loop with five live views.
 
 The training loop gets five kinds of live view. Two views show a weight matrix as a heatmap and the activations of a convolution as a channel mosaic. Three views show a hidden layer as a point cloud colored by class, the loss as a curve and a weight histogram.
 
@@ -44,14 +44,14 @@ MACOSX_DEPLOYMENT_TARGET=14.0 uv build --wheel --no-build-isolation --python .ve
 uv pip install --python .venv/bin/python --reinstall --no-deps dist/caliper-*.whl
 ```
 
-With plain pip, the command `pip install dist/caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl` does the same. To run the MNIST Python examples (`examples/mnist/train.py` and `examples/mnist/train.ipynb`), install the `examples` extra (`pip install -e ".[examples]"`), which adds `torch` and `torchvision`. The first build compiles `libcaliper` and its dependencies, DuckDB among them, from source for several minutes, and later builds reuse `build/<wheel tag>`. The build also compiles the runtime WGSL compiler with cargo, thus it needs Rust. The compiler goes into `caliper._producer`, which runs the derive halves of programs and pieces.
+With plain pip, the command `pip install dist/caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl` does the same. To run the MNIST Python examples (`python -m caliper.examples.mnist` and `examples/mnist/train.ipynb`), install the `examples` extra (`pip install -e ".[examples]"`), which adds `torch` and `torchvision`. The first build compiles `libcaliper` and its dependencies, DuckDB among them, from source for several minutes, and later builds reuse `build/<wheel tag>`. The build also compiles the runtime WGSL compiler with cargo, thus it needs Rust. The compiler goes into `caliper._producer`, which runs the derive halves of programs and pieces.
 
 ### Installation Check
 
 The wheel contains the `caliper` package, its two native modules and the viewer process, which it installs as `caliper/bin/caliper-viewer`. The `none` mode of the example trains for a few seconds, prints the throughput and the cost of each call, and thus checks the installation.
 
 ```sh
-.venv/bin/python examples/mnist/train.py --mode none --steps 50
+.venv/bin/python -m caliper.examples.mnist --mode none --steps 50
 ```
 
 ### Model Setup
@@ -110,7 +110,7 @@ handle.remove()          # takes the hooks off again
 The `app` mode of the example opens the live session before it trains. It waits two minutes by default for the Caliper app, and `--wait` changes the wait.
 
 ```sh
-.venv/bin/python examples/mnist/train.py --mode app
+.venv/bin/python -m caliper.examples.mnist --mode app
 ```
 
 Start the script, then attach from Caliper:
@@ -137,7 +137,7 @@ sess.wait_attached(15.0)                     # optional: wait for the first hear
 ```
 
 ```sh
-.venv/bin/python examples/mnist/train.py --mode attach --steps 200
+.venv/bin/python -m caliper.examples.mnist --mode attach --steps 200
 ```
 
 ## Result

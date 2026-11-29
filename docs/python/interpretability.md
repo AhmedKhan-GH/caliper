@@ -14,6 +14,7 @@ pip install -e ".[interp]"
 ```
 
 The build needs Rust (`cargo`), because it compiles the runtime WGSL compiler into `caliper._producer`, which runs the derive halves of the library pieces.
+If you import `caliper.interp` without that extra, Python raises `ModuleNotFoundError` and instructs you to install `caliper[interp]`.
 
 The `interp` extra installs compatible tested versions:
 

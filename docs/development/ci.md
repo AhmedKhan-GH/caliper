@@ -28,14 +28,14 @@ The Windows test executables that link libtorch need its DLLs beside them, becau
 Each lane runs these steps:
 1. **Check out,** then run `./init-submodules.sh`. The script wipes `third_party/` and the build directories, then initializes the submodules. It falls back to the default branch for pins that the remotes cannot supply.
 2. **Restore the caches.** This happens after the script, because the script would otherwise delete them.
-3. **Configure** with `cmake --preset release -DCALIPER_WITH_SLANG=OFF` and sccache as the compiler launcher. slang is vendored but nothing links it. `CALIPER_SDK_PROBE_DIR` and `CALIPER_EMBED_PROBE_DIR` point the `caliper_sdk_install` and `caliper_embed_install` tests at the runner's temporary folder, outside the checkout.
+3. **Configure** with `cmake --preset release` and sccache as the compiler launcher. `CALIPER_SDK_PROBE_DIR` and `CALIPER_EMBED_PROBE_DIR` point the `caliper_sdk_install` and `caliper_embed_install` tests at the runner's temporary folder, outside the checkout.
 4. **Build** with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
 5. **Test** with `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
    - The GPU suites (gfx, embed, torch) skip when the runner has no usable device, and ctest reports them as skipped.
    - The Windows runner has no GPU, and Caliper has no fallback renderer until the WebGPU fallback through Dawn lands, so every test there that needs a renderer skips and says why. These are `caliper_gfx_tests` (`no Vulkan ICD`), the drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp` and `caliper_cli_shot_data_dir` (`run skipped: no GPU`), and the offscreen run of `caliper_embed_install` (`headless run skipped: no GPU`). The refusal tests (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl` and the `embed/refusal` cases) need no GPU and run on both lanes.
    - Set `CALIPER_REQUIRE_GPU=1` in a lane that must have a GPU, to turn those skips into failures.
 6. **On failure,** upload `Testing/Temporary/LastTest.log` as an artifact.
-7. **Build the instruments against the installed SDK** with `scripts/build_instruments_against_sdk.sh`. The script installs the SDK from the core build. Then it builds `examples/hello_world` and, when LibTorch is enabled in the SDK, `examples/mnist/instrument` in separate build folders with only `-DCMAKE_PREFIX_PATH` pointing at the SDK.
+7. **Build the instruments against the installed SDK** with `scripts/build_instruments_against_sdk.sh`, then run `caliper new starter-check` and build and test that project against the installed SDK. The script installs the SDK from the core build. Then it builds `examples/hello_world` and, when LibTorch is enabled in the SDK, `examples/mnist` in separate build folders with only `-DCMAKE_PREFIX_PATH` pointing at the SDK.
 8. **Check that the host names no instrument** with `scripts/check_host_names_no_instrument.py`, on macOS only.
 9. **Check the theme colors** with `scripts/check_theme_colors.py`, which fails when the theme holds a raw color literal outside the generated header of the design tokens.
 10. **Always** print `sccache --show-stats`.

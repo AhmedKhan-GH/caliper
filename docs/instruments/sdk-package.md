@@ -21,8 +21,11 @@ The package records the version and the absolute path of the libtorch of the bui
 | `include/caliper/` | The ABI, the interchange types, the service headers, the C++ sugar and the adapters |
 | `include/caliper-testing/` | The fixture host (`caliper/fixture_host.h`) and doctest (`doctest/doctest.h`) |
 | `share/caliper-sdk/ui_stack/` | The pinned sources of ImGui, ImPlot, ImPlot3D and ImGuiFileDialog with their licenses, and `ui_stack.txt`, the inputs of the [UI-stack hash](#ui-stack-hash) |
+| `share/caliper-sdk/examples/` | The `hello_world` and `mnist` example instrument sources (`examples/hello_world/` and `examples/mnist/`) |
 | `share/caliper-sdk/licenses/` | The license of doctest |
 | `lib/cmake/caliper-sdk/` | The package files, including `caliper_add_instrument()` |
+
+The SDK install places the `hello_world` and `mnist` example instrument sources under `share/caliper-sdk/examples/`. Every instrument uses one layout: folder `<stem>`, manifest `<stem>.caliper.toml`, CMake target `<stem>`, C++ class `<Stem>Instrument`, and a reverse-DNS ID. The `caliper new <name>` command generates its starter project from the `examples/hello_world/` template embedded at build time.
 
 ## Package Usage
 

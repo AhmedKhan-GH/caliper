@@ -42,7 +42,7 @@ runs the chat on a local model with no account. It needs a Python with its depen
 tools. The command line is:
 
 ```text
-/usr/bin/env PYTHONPATH=/path/to/caliper/src/builder/agent /path/to/python -P -m caliper_agent --preset ollama --base-url http://127.0.0.1:11434/v1 --model <model>
+/usr/bin/env PYTHONPATH=/path/to/caliper/python /path/to/python -P -m caliper.agent --preset ollama --base-url http://127.0.0.1:11434/v1 --model <model>
 ```
 
 You can wrap this line in a small shell script and give its absolute path as the custom command. An app that starts

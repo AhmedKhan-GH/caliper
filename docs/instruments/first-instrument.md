@@ -2,7 +2,7 @@
 
 *(New here? [Development Basics](../development/development-basics.md) explains what you write and what the host provides, and where every library comes from.)*
 
-This page walks through the **Hello World** instrument, the smallest torch-free Caliper instrument on ABI epoch 4. It has one manifest, one macro, and three lifecycle methods. For the canonical LibTorch ML instrument, see `examples/mnist/instrument/`. No single example covers the whole service catalog.
+This page walks through the **Hello World** instrument, the smallest torch-free Caliper instrument on ABI epoch 4. It has one manifest, one macro, and three lifecycle methods. For the canonical LibTorch ML instrument, see `examples/mnist/`. No single example covers the whole service catalog.
 
 ```mermaid
 flowchart LR
@@ -19,6 +19,8 @@ The whole instrument lives in `examples/hello_world/`. It builds the same way in
 examples/hello_world/
 ├── hello_world.caliper.toml   # the manifest — identity + what the host must provide
 ├── hello_world.cpp            # the instrument — one class + one macro
+├── tests/
+│   └── test_hello_world.cpp   # the fixture-host test
 └── CMakeLists.txt             # the build — find_package(caliper-sdk) + caliper_add_instrument()
 ```
 
@@ -103,7 +105,7 @@ The `CMakeLists.txt` is short:
 
 When you build the folder on its own, the `if` block declares the project and finds the SDK. Inside the Caliper repository, the core build also includes the folder as the fixture that the loader tests load. The core build then provides `caliper_add_instrument()` itself. An instrument of your own can drop the `if` and keep its three lines. `caliper_add_instrument()` checks the manifest when you configure. It builds the library against `caliper::sdk` and `caliper::ui_stack`. It also writes a copy of the manifest beside the library, with a `[build]` table that records the SDK version and the UI-stack hash. [SDK Package](sdk-package.md) describes the function and the package.
 
-This tutorial copies Hello World. The walk-through then matches the code you build. To start an instrument of your own, `caliper new <name>` writes a project of the same shape, as [Development Basics](../development/development-basics.md#development-loop) shows.
+This tutorial copies Hello World from the repository or from `<sdk prefix>/share/caliper-sdk/examples/hello_world/`. The SDK install places both `hello_world` and `mnist` under `share/caliper-sdk/examples/`. To start an instrument of your own, run `caliper new <name>`. That command generates `CMakeLists.txt`, `<stem>.caliper.toml`, `<stem>.cpp`, and `tests/test_<stem>.cpp` from the `examples/hello_world/` template embedded at build time. See [Development Basics](../development/development-basics.md#development-loop).
 
 ## Instrument Loading
 

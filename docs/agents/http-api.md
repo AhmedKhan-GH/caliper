@@ -358,7 +358,7 @@ The command layer, with your session token:
 ```sh
 curl -H "Authorization: Bearer $CALIPER_API_TOKEN" http://127.0.0.1:7341/v0/commands
 curl -X POST -H "Authorization: Bearer $CALIPER_API_TOKEN" -H "Content-Type: application/json" \
-     -d '{"id": "dash", "title": "Dashboard"}' http://127.0.0.1:7341/v0/commands/blueprint.new
+     -d '{"title": "Dashboard"}' http://127.0.0.1:7341/v0/commands/blueprint.new
 curl -X POST -H "Authorization: Bearer $CALIPER_API_TOKEN" -H "Content-Type: application/json" \
      -d '{"overwrite": true}' http://127.0.0.1:7341/v0/commands/instrument.save
 curl -H "Authorization: Bearer $CALIPER_API_TOKEN" http://127.0.0.1:7341/v0/approvals/ap-1

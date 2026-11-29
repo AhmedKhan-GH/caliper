@@ -50,7 +50,7 @@ M3 lets an agent turn any tensor of the running model into a visual with no scen
 
 M5 gives the agent the graphics layer itself, inside the sandbox. The agent declares buffers, textures and state that persists between frames, and it imports live model tensors read-only with no copy. It writes its own vertex, fragment and compute shaders in WGSL, with its own blending and depth, and it composes compute, render and post passes. The output draws into a panel with the camera given, and an ID buffer keeps picking. Caliper validates each program before it runs and holds it inside its budgets.
 
-The original M5 induction-head demo left the product repository during product formalization. All programmable-graphics acceptance tests and dashboard parity checks now run on the canonical MNIST example (`examples/mnist/train.py`).
+The original M5 induction-head demo left the product repository during product formalization. All programmable-graphics acceptance tests and dashboard parity checks now run on the canonical MNIST example (`python/caliper/examples/mnist.py`).
 
 ## Graphics Consolidation
 

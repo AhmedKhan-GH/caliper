@@ -21,7 +21,7 @@ Arrows point down only, from each layer to the layer that it depends on or that 
 
 ## Components
 
-The top layer holds the instruments. An instrument is anything that the Caliper app opens: an instrument written in C++ is a shared library that stands beside a `<stem>.caliper.toml` manifest (`kind = "library"`), and an instrument written as a blueprint pairs a manifest (`kind = "blueprint"`) with a `<stem>.blueprint.toml` file. The repository holds two example C++ instruments under `examples/`: `examples/hello_world/` and `examples/mnist/instrument/`.
+The top layer holds the instruments. An instrument is anything that the Caliper app opens: an instrument written in C++ is a shared library that stands beside a `<stem>.caliper.toml` manifest (`kind = "library"`), and an instrument written as a blueprint pairs a manifest (`kind = "blueprint"`) with a `<stem>.blueprint.toml` file. The repository holds two example C++ instruments under `examples/`: `examples/hello_world/` and `examples/mnist/`.
 
 The SDK is the `caliper-sdk` package. It holds the frozen C entry ABI in `abi.h`, which an epoch versions, and the `CaliperTensor` interchange type in `tensor.h`. It also holds the Arrow C Data Interface in `arrow_c.h`, the named C service tables in `services/*.h` and the header-only C++ sugar in `caliper.hpp`. Header-only adapters for torch and allocations, the fixture host and the CMake package with `caliper_add_instrument()` complete it. [Instrument Contract](../instruments/instrument-contract.md), [Tensor and Arrow Headers](../instruments/tensor-and-arrow-headers.md) and [SDK Package](../instruments/sdk-package.md) describe these parts.
 

@@ -24,7 +24,7 @@ The folder holds these items:
 
 | Path | What it holds |
 |---|---|
-| `instruments/` | The user instruments folder: instrument libraries and their `.caliper.toml` manifests, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. The host searches it after the development folders and before the `instruments/` folder next to the executable, and `caliper install` copies into it. See [Caliper CLI](cli.md#search-order). |
+| `instruments/` | The user instruments folder: library instruments and their `.caliper.toml` manifests, plus installed blueprint instruments in `<stem>/` subfolders, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. The host searches it after the development folders and before the `instruments/` folder next to the executable, and `caliper install` copies into it. See [Caliper CLI](cli.md#search-order). |
 | `data/<id>/` | One folder per library instrument, named by the manifest `id`. The host passes it to the instrument as `host.data_dir()`. For an instrument that declares `[data].schema`, `.caliper-data.toml` records the highest schema that has opened the folder. |
 | `hub.json` | The hub file, while `caliper serve` runs: the hub's port and session token, for producers on this machine (mode 0600). See [Shot and Serve Commands](shot-and-serve-commands.md#caliper-serve). |
 | `api.json` | The API file, while the app or `caliper shot` serves [Caliper API](../agents/http-api.md): its address, the token of outside agents, whose commands are reviewed, and the link of its blueprint page (mode 0600). The process removes it on exit. Your own session token is not in it. Without `CALIPER_DATA_DIR`, `shot` writes the file into its temporary folder. |
