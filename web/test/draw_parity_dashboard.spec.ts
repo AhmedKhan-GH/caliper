@@ -9,9 +9,11 @@
 //
 // The picture is tied to a frame: once every program of the module reports that it draws the
 // recorded step, each module canvas is copied in the same task as a module frame that its programs
-// drew (a WebGPU canvas keeps its texture only until the end of that task, and the rule of a copy
-// is in the init script below). A callback that runs after every other animation callback of one
-// frame then puts the page's canvas and the copies into one picture.
+// drew with the app's counts of draws and instances (a WebGPU canvas keeps its texture only until
+// the end of that task, and the rule of a copy is in the init script below). A callback that runs
+// after every other animation callback of one frame then puts the page's canvas and the copies into
+// one picture. The test then checks the counts of each program at the publish of its copy against
+// the app's report.json: the same draws and the same instances, exactly.
 //
 // The rules, as tests/draw_parity uses them, without ID targets, so a pixel's neighborhood tells
 // its kind, applied to each panel, control and tab strip on its own (the app's rectangles), and to
@@ -35,7 +37,8 @@
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
 // folder and CALIPER_DRAW_PARITY_CAPTURES. Where the app's side had no Metal device
 // (dashboard_out/skipped.txt) or did not run, the page still draws the recording and checks its own
-// picture. The test is then reported as skipped with that reason, as it is without the recording or
+// picture, taken from a frame whose programs drew above 0 draws, because no app count exists to
+// equal. The test is then reported as skipped with that reason, as it is without the recording or
 // the WebAssembly views, and it fails with CALIPER_REQUIRE_PARITY_APP=1, as in CI. The canvas2d
 // project has no WebGPU, so the programs cannot draw there, and it is skipped.
 
@@ -101,7 +104,18 @@ function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
 }
 
 interface TextBox { s: string; x: number; y: number; w: number; h: number }
-interface Composite { rgba: string; texts: TextBox[]; state: Json; programs: Json; frame: number; labels: Record<string, TextBox[]>; scenes: Record<string, number[]> }
+/** A program's entry of a module's stats.programs, as the module publishes it. */
+interface ModuleProgram { id: string; state: string; step: number; frames: number; draws: number; instances: number }
+interface Composite {
+  rgba: string; texts: TextBox[]; state: Json; programs: Json; frame: number; labels: Record<string, TextBox[]>; scenes: Record<string, number[]>;
+  /** Each module's stats.programs at the publish whose picture the capture took. */
+  accepted: Record<string, ModuleProgram[]>;
+}
+/**
+ * The app's draw of each program (report.json, programs[].draw): its state, the step of its resources, and the
+ * draw records of its last encoded frame (`draws`) with the sum of their instance counts (`instances`).
+ */
+type AppDraws = Record<string, { state: string; step: number; draws: number; instances: number }>;
 
 /** The recording as the mock app's instruments and answers. */
 function recording(): { app: MockApp; blueprint: Json; step: number } {
@@ -121,11 +135,12 @@ function recording(): { app: MockApp; blueprint: Json; step: number } {
 const WAIT_MS = 90_000;
 
 /**
- * The error of a wait that timed out: each module program's state, step and frames as the module reports them, why
- * the capture did not take each module's frame, then the page's state, each module's counters and the console.
+ * The error of a wait that timed out: each module program's state, step, frames, draws and instances as the module
+ * reports them, beside the app's (none without an app side), why the capture did not take each module's frame, then
+ * the page's state, each module's counters and the console.
  */
-async function waitFailed(page: Page, e: unknown, consoleLines: string[]): Promise<Error> {
-  const why = await page.evaluate(() => {
+async function waitFailed(page: Page, e: unknown, consoleLines: string[], app: AppDraws | null): Promise<Error> {
+  const why = await page.evaluate((app) => {
     const w = window as any, s = w.caliperBlueprint?.debugState(), d = w.__dashboard;
     const mounts = w.caliperBlueprint ? [...(w.caliperBlueprint.programs.mounts as Map<string, any>).values()] : [];
     const programs: string[] = [];
@@ -133,18 +148,27 @@ async function waitFailed(page: Page, e: unknown, consoleLines: string[]): Promi
       const raw = m.handle?.stats.programs;
       let list: any[] = [];
       try { list = typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { /* not yet published */ }
-      for (const p of list) programs.push(`${m.panel}/${p.id}: ${p.state}, step ${p.step}, frames ${p.frames}`);
+      for (const p of list) {
+        const a = app?.[p.id];
+        programs.push(`${m.panel}/${p.id}: ${p.state}, step ${p.step}, frames ${p.frames}; ` + (a
+          ? `draws ${p.draws} in the browser, ${a.draws} in the app; instances ${p.instances} in the browser, ${a.instances} in the app; ` +
+            `the app's program ${a.state} at step ${a.step}`
+          : `draws ${p.draws}, instances ${p.instances} (no app side)`));
+      }
       if (d?.armed) programs.push(`${m.panel}: ${d.snaps.has(m.panel) ? 'taken' : `not taken (${d.why.get(m.panel) ?? 'no publish of the module since the capture was armed'})`}`);
     }
     const mods = mounts.map((m) => ({ panel: m.panel, failed: m.failed, starting: !!m.starting, stats: m.handle?.stats ?? null }));
     return { programs, state: { panels: s?.panels.map((p: any) => [p.id, p.drawn, p.state]), programs: s?.programs, mods } };
-  }).catch(() => ({ programs: [] as string[], state: {} }));
+  }, app).catch(() => ({ programs: [] as string[], state: {} }));
   return new Error(`${e}: ${why.programs.join('; ')}; ${JSON.stringify(why.state).slice(0, 4000)}; ` +
     `console: ${consoleLines.slice(-30).join(' | ').slice(0, 3000)}`);
 }
 
-/** The page's picture at the first frame at which every program draws `step`, with the text it drew. */
-async function composite(page: Page, step: number, programs: number, consoleLines: string[]): Promise<Composite> {
+/**
+ * The page's picture at the first frame at which every program draws `step` with the app's counts (`app`, or draws
+ * above 0 without an app side), with the text it drew.
+ */
+async function composite(page: Page, step: number, programs: number, consoleLines: string[], app: AppDraws | null): Promise<Composite> {
   await page.waitForFunction(([step, n]) => {
     const s = (window as any).caliperBlueprint?.debugState();
     if (!s || !s.panels.length || !s.panels.every((p: any) => p.drawn || p.primitive === 'scene')) return false;
@@ -158,13 +182,15 @@ async function composite(page: Page, step: number, programs: number, consoleLine
         if (p.state === 'running' && p.step === step && p.frames >= 1) running++;
     }
     return progs.length === n && running === n && s.controls.every((c: any) => c.text || c.kind === 'readout');
-  }, [step, programs], { timeout: WAIT_MS, polling: 100 }).catch(async (e) => { throw await waitFailed(page, e, consoleLines); });
-  await page.evaluate((step) => {
+  }, [step, programs], { timeout: WAIT_MS, polling: 100 }).catch(async (e) => { throw await waitFailed(page, e, consoleLines, app); });
+  await page.evaluate(({ step, app }) => {
     const w = window as any;
     w.caliperBlueprint.stop();
     w.__dashboard.step = step;
+    w.__dashboard.app = app;
     w.__dashboard.result = null;
     w.__dashboard.snaps.clear();
+    w.__dashboard.accepted.clear();
     w.__dashboard.ready = () => {
       for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
@@ -211,14 +237,15 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       return { labels, scenes };
     };
     w.__dashboard.done = (rgba: string, frame: number) => { w.__dashboard.result = { rgba, frame, texts: [...w.caliperTextLog],
-      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules() }; };
+      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules(),
+      accepted: Object.fromEntries(w.__dashboard.accepted) }; };
     // The page draws once more, so the text log holds this picture's text.
     w.caliperTextLog.length = 0;
     w.caliperBlueprint.redraw();
     requestAnimationFrame(() => w.__dashboard.arm());
-  }, step);
+  }, { step, app });
   await page.waitForFunction(() => (window as any).__dashboard.result !== null, null, { timeout: WAIT_MS, polling: 100 })
-    .catch(async (e) => { throw await waitFailed(page, e, consoleLines); });
+    .catch(async (e) => { throw await waitFailed(page, e, consoleLines, app); });
   return page.evaluate(() => (window as any).__dashboard.result as Composite);
 }
 
@@ -306,34 +333,40 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     const w = window as any;
     w.caliperTextLog = [];
     w.__dashboard = { armed: false, compose: null, done: null, ready: null, result: null, step: -1, snaps: new Map(),
-      seen: new Map(), why: new Map(), arm: null };
+      seen: new Map(), why: new Map(), accepted: new Map(), app: null, arm: null };
     // Each module's WebGPU canvas keeps its presented surface texture only within the animation
     // frame that rendered it, and a slow software adapter can skip or delay a swapchain texture on
     // one tick; copy each presented canvas synchronously after its callback and finish once all
     // shown modules have presented a frame that their programs drew.
     //
-    // The rule of a copy: it counts only when the programs drew that frame. A frame of the cleared
-    // ground alone is opaque too, so the copy is judged by the module's counters. The module
-    // publishes them (Module.caliperStats: `frames`, its own frames, and `programs`, each program's
-    // state, step and `frames`, the frames that the program encoded) at the end of a frame, every
-    // 15 frames or 250 ms (web/wasm/src/main.cpp). A program's `frames` is its runtime's count at
-    // the publish, because the scene view reports each encoded frame to the module (report_state
-    // in src/host/live/live_scene.cpp). The first look after a publish follows that frame's
-    // callback in the same task, so the counters there are that frame's. A copy taken there counts
-    // when every program of the module runs at the recorded step, and its `frames` grew by as many
-    // frames as the module drew since the publish before.
+    // The rule of a copy: it counts only when the programs drew that frame as the app drew theirs.
+    // A frame of the cleared ground alone is opaque too, so the copy is judged by the module's
+    // counters. The module publishes them (Module.caliperStats: `frames`, its own frames, and
+    // `programs`, each program's state, step, `frames`, the frames that the program encoded, and
+    // `draws` and `instances`, the draw records that the program's last call of
+    // DrawRuntime::encode issued and the sum of their instance counts, both 0 when that call
+    // returned early) at the end of a frame, every 15 frames or 250 ms
+    // (web/wasm/src/main.cpp). A program's counters are its runtime's at the publish, because the
+    // scene view reports each encoded frame to the module (report_state in
+    // src/host/live/live_scene.cpp). The first look after a publish follows that frame's callback
+    // in the same task, so the counters there are that frame's. A copy taken there counts when
+    // every program of the module runs at the recorded step, its `draws` and `instances` equal the
+    // app's for that program (report.json, read before the capture), and its `frames` grew by as
+    // many frames as the module drew since the publish before. Both sides run the same
+    // caliper_draw::DrawRuntime on the same data, thus the counts are exact, not a bound. Without an
+    // app side the counts must be above 0, which is what drawn means; the test then ends through
+    // appSideMissing, and the copy feeds only the browser's own picture.
     //
-    // Why the counts grow alike: with the page's feed, the module renders its one scene view once
-    // in each of its frames, and while no program is late the view clears its target and encodes
-    // each running program once in each render (SceneView::render). Thus equal growth means that
-    // each program drew into each of those frames, the last one too, and after the capture was
-    // armed. A late program submits nothing until its frame is done, and the view keeps the
-    // picture it holds meanwhile: such a frame grows the module's count and not the program's, so
-    // its copy does not count, and the capture waits for a publish whose frames had no late
-    // program. The rule does not settle for `frames` grown since the capture was armed: a later
-    // frame may still lack a program, as on a target made again while a program is late, or when
-    // a program's frame encodes no pass. A later change, Dashboard Draw Counts, replaces this rule
-    // with an exact count of draws in each frame.
+    // Why the equal growth of `frames` stays: `draws` and `instances` describe the program's last
+    // call of encode, and the module's last frame need not make that call. While a program is
+    // late, the view keeps the picture it holds and calls no program's encode, or, without a
+    // picture, draws the other programs alone (SceneView::render). Such a frame grows the module's
+    // count and not the program's, while the program's counts still describe its earlier call.
+    // With the page's feed, the module renders its one scene view once in each of its frames, and
+    // while no program is late the view clears its target and encodes each running program once
+    // in each render. Thus equal growth means that each program encoded each of those frames, the
+    // last one too, and the counts then say that this encode drew what the app's drew. A frame
+    // that encodes no pass grows `frames` too, and its `draws` of 0 now tells it.
     const programsOf = (stats: any): any[] => {
       const raw = stats?.programs;
       try { return typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { return []; }
@@ -349,21 +382,29 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       d.why.clear();
       d.armed = true;
     };
-    // Null when the module published nothing since the last look, '' when its frame counts, else why it does not.
-    const judge = (m: any): string | null => {
+    // Null when the module published nothing since the last look, else the programs of the publish
+    // and why its frame does not count ('' when it counts).
+    const judge = (m: any): { why: string; list: any[] } | null => {
       const d = w.__dashboard, stats = m.handle?.stats, seen = d.seen.get(m.panel);
       const drawn = Number(stats?.frames);
       if (!seen || !Number.isFinite(drawn) || drawn === seen.drawn) return null;
       const list = programsOf(stats), frames = framesOf(list);
       d.seen.set(m.panel, { drawn, frames });
-      for (const { id } of (m.programs ?? []) as { id: string }[]) {
-        const p = list.find((q) => q.id === id);
-        if (!p) return `${id}: the module does not report it`;
-        if (p.state !== 'running' || p.step !== d.step) return `${id}: ${p.state} at step ${p.step}`;
-        if (frames[id] - seen.frames[id] !== drawn - seen.drawn)
-          return `${id}: drew ${frames[id] - seen.frames[id]} of the module's ${drawn - seen.drawn} frames since its publish before`;
-      }
-      return '';
+      const why = (): string => {
+        for (const { id } of (m.programs ?? []) as { id: string }[]) {
+          const p = list.find((q) => q.id === id), a = d.app?.[id];
+          if (!p) return `${id}: the module does not report it`;
+          if (p.state !== 'running' || p.step !== d.step) return `${id}: ${p.state} at step ${p.step}`;
+          if (d.app && !a) return `${id}: the app's report.json has no such program`;
+          if (a && (p.draws !== a.draws || p.instances !== a.instances))
+            return `${id}: draws ${p.draws} in the browser, ${a.draws} in the app; instances ${p.instances} in the browser, ${a.instances} in the app`;
+          if (!a && !(Number(p.draws) > 0)) return `${id}: draws ${p.draws}, instances ${p.instances}: it drew nothing (no app side)`;
+          if (frames[id] - seen.frames[id] !== drawn - seen.drawn)
+            return `${id}: drew ${frames[id] - seen.frames[id]} of the module's ${drawn - seen.drawn} frames since its publish before`;
+        }
+        return '';
+      };
+      return { why: why(), list };
     };
     const original = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
     let last = 0, lastBatch = -1, frame = 0;
@@ -382,10 +423,10 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       for (const m of mounts.values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
         if (!mc || m.box.style.display === 'none' || mc.width < 1 || mc.height < 1) continue;
-        const why = judge(m);
-        if (why === null) continue;
-        if (why) {
-          w.__dashboard.why.set(m.panel, why);
+        const judged = judge(m);
+        if (judged === null) continue;
+        if (judged.why) {
+          w.__dashboard.why.set(m.panel, judged.why);
           continue;
         }
         // The canvas holds the texture of its frame only in that frame's task.
@@ -406,6 +447,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
         pg.clearRect(0, 0, probe.width, probe.height);
         pg.drawImage(mc, 0, 0);
         w.__dashboard.snaps.set(m.panel, probe);
+        w.__dashboard.accepted.set(m.panel, judged.list);
       }
     };
     const capture = (t: number) => {
@@ -432,13 +474,30 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       lastBatch = t;
     });
   });
+  // The app's side, read before the capture, whose rule takes the app's counts of each program.
+  const skipped = path.join(APP, 'skipped.txt'), report = path.join(APP, 'app', 'report.json');
+  const rep = !fs.existsSync(skipped) && fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) as Json : null;
+  let appDraws: AppDraws | null = null;
+  if (rep) {
+    expect((rep.programs as Json[]).map((p) => p.id).sort(), 'the programs of the app\'s report.json')
+      .toEqual((blueprint.program as Json[]).map((p) => p.id).sort());
+    appDraws = {};
+    for (const p of rep.programs as Json[]) {
+      const d = p.draw ?? {};
+      expect(Number.isInteger(d.draws) && Number.isInteger(d.instances),
+        `${p.id}: the app's report.json gives draw.draws and draw.instances (${JSON.stringify(d)})`).toBe(true);
+      // Above 0 is what drawn means: a program that the app does not draw is a broken fixture.
+      expect(d.draws, `${p.id}: the app drew it (draws ${d.draws}, instances ${d.instances})`).toBeGreaterThan(0);
+      appDraws[p.id] = { state: String(d.state), step: Number(d.resource_step), draws: d.draws, instances: d.instances };
+    }
+  }
   const consoleLines: string[] = [];
   page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
   page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: W, height: 800 });
   await openBlueprint(page, blueprint.instrument.id);
-  const shot = await composite(page, step, nPrograms, consoleLines);
+  const shot = await composite(page, step, nPrograms, consoleLines, appDraws);
   const web = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
   expect(web.length).toBe(W * H * 4);
 
@@ -453,7 +512,6 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
   expect(app.requests.every((r) => r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'))).toBe(true);
 
   // The app's side.
-  const skipped = path.join(APP, 'skipped.txt'), report = path.join(APP, 'app', 'report.json');
   const write = (name: string, png: Buffer) => {
     fs.writeFileSync(shotPath(info, name), png);
     if (CAPTURES) {
@@ -461,12 +519,22 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       fs.writeFileSync(path.join(CAPTURES, `${name}.png`), png);
     }
   };
-  if (fs.existsSync(skipped) || !fs.existsSync(report)) {
+  if (!rep || !appDraws) {
     const why = fs.existsSync(skipped) ? fs.readFileSync(skipped, 'utf8').trim() : `no app side in ${APP}`;
     write('parity-dashboard-browser', encodePng(W, H, web));
     appSideMissing(info, why);
   }
-  const rep = JSON.parse(fs.readFileSync(report, 'utf8')) as Json;
+  // The draws of each program: its counts at the publish whose picture the capture took, the app's exactly.
+  const accepted = Object.values(shot.accepted).flat();
+  for (const [id, a] of Object.entries(appDraws)) {
+    const mine = accepted.find((p) => p.id === id);
+    console.log(`[${info.project.name}] dashboard draws ${id}: browser draws ${mine?.draws} instances ${mine?.instances}, ` +
+      `app draws ${a.draws} instances ${a.instances}`);
+    expect(mine, `${id}: the browser's module reports it at the publish of its picture`).toBeDefined();
+    expect({ draws: mine!.draws, instances: mine!.instances },
+      `${id}: draws ${mine!.draws} in the browser, ${a.draws} in the app; instances ${mine!.instances} in the browser, ${a.instances} in the app`)
+      .toEqual({ draws: a.draws, instances: a.instances });
+  }
   expect([rep.width, rep.height]).toEqual([W, H]);
   expect(rep.step).toBe(step);
   const appPx = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'dashboard.rgba')));
