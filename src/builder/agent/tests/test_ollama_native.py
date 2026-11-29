@@ -21,6 +21,7 @@ from test_probe import run_probe_cli
 
 from caliper.agent.loop import CONTEXT_RESERVE_MAX
 from caliper.agent.ollama_native import native_chat_url, native_context, native_request
+from caliper.agent.openai_compat import MAX_TOKENS
 from caliper.agent.presets import PRESETS
 
 OLLAMA_CONTEXT = PRESETS["ollama"].context_length["widget"]
@@ -53,7 +54,7 @@ def _call(call_id: str, name: str, arguments: str) -> dict:
 
 
 def test_the_ollama_preset_carries_a_context_length_of_its_own():
-    assert PRESETS["ollama"].chat_api == "ollama" and (OLLAMA_CONTEXT, GENERAL_CONTEXT) == (16384, 32768)
+    assert PRESETS["ollama"].chat_api == "ollama" and (OLLAMA_CONTEXT, GENERAL_CONTEXT) == (32768, 81920)
     assert all(p.chat_api == "openai" for p in PRESETS.values() if p.id != "ollama")
     assert native_context(PRESETS["ollama"], None, "default") == OLLAMA_CONTEXT
     assert native_context(PRESETS["ollama"], None, "default", "general") == GENERAL_CONTEXT
@@ -145,9 +146,9 @@ def test_each_role_has_its_own_context_length(ollama_agent):
     response, _ = agent.prompt(general, "Say hello")
     assert response["result"]["stopReason"] == "end_turn"
     assert [r["options"]["num_ctx"] for r in server.native_requests] == [OLLAMA_CONTEXT, GENERAL_CONTEXT]
-    # At most half of it is asked for as output, within the widget agent's own budget.
-    assert server.native_requests[0]["options"]["num_predict"] <= OLLAMA_CONTEXT // 2
-    assert server.native_requests[1]["options"]["num_predict"] == GENERAL_CONTEXT // 2
+    # At most half of it (capped by MAX_TOKENS) is asked for as output, within the widget agent's own budget.
+    assert server.native_requests[0]["options"]["num_predict"] <= min(MAX_TOKENS, OLLAMA_CONTEXT // 2)
+    assert server.native_requests[1]["options"]["num_predict"] == min(MAX_TOKENS, GENERAL_CONTEXT // 2)
 
 
 def test_a_request_that_would_not_fit_is_not_sent(ollama_agent, caliper):
@@ -199,15 +200,24 @@ def test_the_persons_context_length_replaces_the_presets(ollama_agent):
     assert server.native_requests == [] and "context of 8,192 tokens" in message_text(updates)
 
 
-def test_the_full_command_table_is_refused_before_the_default_general_request(ollama_agent):
-    agent, server = ollama_agent([{"text": "never"}], tools=None)
+def test_the_full_command_table_fits_the_default_general_context_and_is_refused_below_it(ollama_agent):
+    # At the default general context (81,920), the full command table fits and sends a request.
+    agent, server = ollama_agent([{"text": "Hello."}], tools=None)
     sid = agent.start_session()
-    response, updates = agent.prompt(sid, "Say hello")
-    assert response["result"]["stopReason"] == "max_tokens"
-    assert server.native_requests == []
-    [full] = [s for s in statuses(updates) if s["status"] == "context_full"]
-    assert full["context_length"] == GENERAL_CONTEXT
-    assert full["estimate"] > GENERAL_CONTEXT
+    response, _ = agent.prompt(sid, "Say hello")
+    assert response["result"]["stopReason"] == "end_turn"
+    assert len(server.native_requests) == 1
+    assert server.native_requests[0]["options"]["num_ctx"] == GENERAL_CONTEXT
+
+    # Below the table's token size (e.g. 32,768), the pre-check refuses before sending.
+    small, small_server = ollama_agent([{"text": "never"}], "--context-length", "32768", tools=None)
+    sid2 = small.start_session()
+    response2, updates2 = small.prompt(sid2, "Say hello")
+    assert response2["result"]["stopReason"] == "max_tokens"
+    assert small_server.native_requests == []
+    [full] = [s for s in statuses(updates2) if s["status"] == "context_full"]
+    assert full["context_length"] == 32768
+    assert full["estimate"] > 32768
 
 
 def test_a_refusal_of_tools_and_a_cut_off_reply_keep_their_meaning(ollama_agent):

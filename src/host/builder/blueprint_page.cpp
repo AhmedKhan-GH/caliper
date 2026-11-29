@@ -256,6 +256,28 @@ struct BlueprintPage::Impl {
     AgentSettings* settings = nullptr;   // the widget agent's settings, when the app has them
     int widget_revision = -1;            // the settings' revision the widget's agent was made with
     AppSession* app = nullptr;           // the app's session, from the last bind()
+    struct PendingOllama {
+        bool active = false;
+        WidgetTarget target;
+        std::string text;
+    } pending_ollama;
+
+    // Applies a deferred Use Ollama click from the inline surface safely
+    // outside WidgetSurface::overlay(): saves the Ollama preset and re-opens
+    // ⌘K ready to prompt when a model was found, or opens settings otherwise.
+    void apply_pending_ollama(AppSession& session) {
+        if (!pending_ollama.active) return;
+        const WidgetTarget target = std::move(pending_ollama.target);
+        const std::string text = std::move(pending_ollama.text);
+        pending_ollama = {};
+        if (!settings || !settings->accept_ollama_offer()) return;
+        if (settings->state().empty()) {
+            open_widget_target(session, target);
+            if (widget && !text.empty()) widget->surface().set_text(text);
+        } else {
+            settings->set_open(true);
+        }
+    }
 
     // A changed setting applies at once: the inline prompt closes as Close
     // closes it (a running turn is cancelled, a preview discarded) while its
@@ -330,6 +352,13 @@ struct BlueprintPage::Impl {
             }
             o.hooks.open_settings = [this] {
                 if (settings) settings->set_open(true);
+            };
+            o.hooks.ollama_available = [this] { return settings && settings->has_ollama_offer(); };
+            o.hooks.use_ollama = [this] {
+                if (!settings || !settings->has_ollama_offer() || !widget) return;
+                pending_ollama.active = true;
+                pending_ollama.target = widget->surface().target();
+                pending_ollama.text = widget->surface().text();
             };
             // Ask in chat: the side chat opens with the request and its context
             // as a draft. The bundle is built here, inside the frame, so it
@@ -1043,11 +1072,13 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
 BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape) {
     Impl& im = *impl_;
     im.bind(session);
+    im.apply_pending_ollama(session);
     im.refresh(session);
     Result r;
     bool clicked_command = false;
     r.home = im.draw_bars(renderer_name, tray, &clicked_command);
     im.draw_blueprint();
+    im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
     // key. An open inline prompt, and then the page's command input, take

@@ -258,7 +258,6 @@ struct Link {
     bool pong_pending = false;                // one PONG at most, to the latest PING
     uint32_t pong_nonce = 0;
     std::map<uint32_t, Sub> subs;
-    size_t to_python = 0;                     // its messages waiting in the control queue
     uint64_t frames_out = 0, bytes_out = 0, superseded = 0, snapshots_sent = 0, series_sent = 0;
 };
 
@@ -266,6 +265,7 @@ struct Ctl {                                  // a message for Python
     std::string kind;                         // "msg", "attached", "detached", "closed"
     ConnId conn = 0;
     std::vector<uint8_t> frame;               // "msg": the frame as received
+    bool is_event = false;                    // "msg" carrying CALIPER_NET_MSG_EVENT
 };
 
 struct Asset {
@@ -417,14 +417,7 @@ public:
         ctl_wake_ = false;
         std::vector<Ctl> out(std::make_move_iterator(ctl_.begin()), std::make_move_iterator(ctl_.end()));
         ctl_.clear();
-        lk.unlock();                          // lock order: mu_ before cmu_, never the reverse
-        if (!out.empty()) {
-            std::lock_guard<std::mutex> g(mu_);
-            for (auto& c : out) {
-                auto it = links_.find(c.conn);
-                if (it != links_.end() && c.kind == "msg" && it->second.to_python) --it->second.to_python;
-            }
-        }
+        ctl_per_conn_.clear();
         return out;
     }
 
@@ -883,7 +876,7 @@ private:
 
     void push_ctl(const char* kind, ConnId c, std::vector<uint8_t> frame = {}) {
         std::lock_guard<std::mutex> g(cmu_);
-        ctl_.push_back(Ctl{kind, c, std::move(frame)});
+        ctl_.push_back(Ctl{kind, c, std::move(frame), false});
         ccv_.notify_all();
     }
 
@@ -1273,54 +1266,74 @@ private:
     }
 
     // A message only Python can answer, through a bounded queue: beyond
-    // kMaxControlPerConn waiting, an EVENT is dropped (the protocol keeps the
-    // newest 256 per connection) and a request is refused with `limit` here.
+    // kMaxControlPerConn waiting, an EVENT evicts the oldest waiting EVENT of
+    // that connection (the protocol keeps the newest 256 per connection,
+    // dropping only when non-event requests fill the queue) and a request is
+    // refused with `limit` here.
     void to_python(Link& l, const wire::Message& m, caliper_net::Bytes& data) {
-        if (l.to_python >= kMaxControlPerConn) {
-            ++refused_;
-            if (auto* s = std::get_if<wire::Subscribe>(&m)) {
-                wire::ViewReply rep;
-                rep.request_id = s->request_id;
-                rep.sub = s->sub;
-                rep.view = s->view;
-                Json err = Json::object();
-                err.set("code", CALIPER_NET_ERR_LIMIT);
-                err.set("message", "too many requests waiting");
-                rep.error = err;
-                queue(l, rep);
-            } else if (auto* v = std::get_if<wire::ViewRequest>(&m)) {
-                wire::ViewReply rep;
-                rep.request_id = v->request_id;
-                rep.sub = v->sub;
-                rep.view = v->view;
-                Json err = Json::object();
-                err.set("code", CALIPER_NET_ERR_LIMIT);
-                err.set("message", "too many requests waiting");
-                rep.error = err;
-                queue(l, rep);
-            } else if (auto* c = std::get_if<wire::Control>(&m)) {
-                wire::ControlReply rep;
-                rep.request_id = c->request_id;
-                rep.op = c->op;
-                rep.status = CALIPER_NET_STATUS_ERROR;
-                rep.name = c->name;
-                Json err = Json::object();
-                err.set("code", CALIPER_NET_ERR_LIMIT);
-                err.set("message", "too many requests waiting");
-                rep.error = err;
-                queue(l, rep);
-            } else if (auto* pg = std::get_if<wire::Program>(&m)) {
-                wire::Error err;
-                err.code = CALIPER_NET_ERR_LIMIT;
-                err.message = "too many requests waiting";
-                err.in_reply_to = CALIPER_NET_MSG_PROGRAM;
-                err.request_id = pg->request_id;
-                queue(l, err);
+        const bool is_event = std::holds_alternative<wire::Event>(m);
+        bool queued = false;
+        {
+            std::lock_guard<std::mutex> g(cmu_);
+            size_t& n = ctl_per_conn_[l.id];
+            if (n < kMaxControlPerConn) {
+                ++n;
+                ctl_.push_back(Ctl{"msg", l.id, std::move(data), is_event});
+                ccv_.notify_all();
+                queued = true;
+            } else if (is_event) {
+                auto it = std::find_if(ctl_.begin(), ctl_.end(), [&](const Ctl& c) {
+                    return c.conn == l.id && c.is_event;
+                });
+                if (it != ctl_.end()) {
+                    ctl_.erase(it);
+                    ctl_.push_back(Ctl{"msg", l.id, std::move(data), true});
+                    ccv_.notify_all();
+                    queued = true;
+                }
             }
-            return;
         }
-        ++l.to_python;
-        push_ctl("msg", l.id, std::move(data));
+        if (queued) return;
+        ++refused_;
+        if (auto* s = std::get_if<wire::Subscribe>(&m)) {
+            wire::ViewReply rep;
+            rep.request_id = s->request_id;
+            rep.sub = s->sub;
+            rep.view = s->view;
+            Json err = Json::object();
+            err.set("code", CALIPER_NET_ERR_LIMIT);
+            err.set("message", "too many requests waiting");
+            rep.error = err;
+            queue(l, rep);
+        } else if (auto* v = std::get_if<wire::ViewRequest>(&m)) {
+            wire::ViewReply rep;
+            rep.request_id = v->request_id;
+            rep.sub = v->sub;
+            rep.view = v->view;
+            Json err = Json::object();
+            err.set("code", CALIPER_NET_ERR_LIMIT);
+            err.set("message", "too many requests waiting");
+            rep.error = err;
+            queue(l, rep);
+        } else if (auto* c = std::get_if<wire::Control>(&m)) {
+            wire::ControlReply rep;
+            rep.request_id = c->request_id;
+            rep.op = c->op;
+            rep.status = CALIPER_NET_STATUS_ERROR;
+            rep.name = c->name;
+            Json err = Json::object();
+            err.set("code", CALIPER_NET_ERR_LIMIT);
+            err.set("message", "too many requests waiting");
+            rep.error = err;
+            queue(l, rep);
+        } else if (auto* pg = std::get_if<wire::Program>(&m)) {
+            wire::Error err;
+            err.code = CALIPER_NET_ERR_LIMIT;
+            err.message = "too many requests waiting";
+            err.in_reply_to = CALIPER_NET_MSG_PROGRAM;
+            err.request_id = pg->request_id;
+            queue(l, err);
+        }
     }
 
     void attach(Link& l, const std::string& session) {
@@ -1649,6 +1662,7 @@ private:
     std::mutex cmu_;                          // the queue to Python
     std::condition_variable ccv_;
     std::deque<Ctl> ctl_;
+    std::map<ConnId, size_t> ctl_per_conn_;   // "msg" entries waiting in ctl_ per connection
     bool ctl_wake_ = false;
 };
 

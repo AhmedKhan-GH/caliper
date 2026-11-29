@@ -95,7 +95,8 @@ def test_serve_names_the_two_commands_once_when_the_views_are_missing(tmp_path):
     code = ("import caliper\n"
             "s = caliper.serve(); caliper.serve(); s.close()\n"
             "s = caliper.serve(); s.close()\n")
-    env = dict(os.environ, PYTHONPATH=str(REPO / "python"), CALIPER_WEB_DIR=str(web), CALIPER_SESSION="0")
+    env = dict(os.environ, PYTHONPATH=str(REPO / "python"), CALIPER_WEB_DIR=str(web),
+               CALIPER_DATA_DIR=str(tmp_path / "data"), CALIPER_SESSION="0")
     r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
                        timeout=120)  # hang guard
     assert r.returncode == 0, r.stderr
@@ -187,9 +188,12 @@ def test_missing_asset_names_the_build_command(tmp_path, monkeypatch):
     assert _assets.asset_names() == []
 
 
-def run_build_web(*args, cwd=None):
+def run_build_web(*args, cwd=None, npm_cache=None):
+    env = None
+    if npm_cache is not None:
+        env = {**os.environ, "npm_config_cache": str(npm_cache)}
     return subprocess.run([sys.executable, str(BUILD_WEB), *map(str, args)], cwd=cwd,
-                          capture_output=True, text=True)
+                          env=env, capture_output=True, text=True)
 
 
 @requires_npm
@@ -199,21 +203,22 @@ def test_build_web_copies_and_checks(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     (out / "stale.js").write_text("old")
+    cache = tmp_path / "npm-cache"
 
-    r = run_build_web("--web", web, "--out", out)
+    r = run_build_web("--web", web, "--out", out, npm_cache=cache)
     assert r.returncode == 0, r.stderr
     assert sorted(p.name for p in out.iterdir()) == sorted(_assets.REQUIRED)
     for name in _assets.REQUIRED:
         assert (out / name).read_bytes() == (web / "dist" / name).read_bytes()
         assert is_placeholder(out / name)
 
-    r = run_build_web("--web", web, "--out", out, "--check", "--no-install")
+    r = run_build_web("--web", web, "--out", out, "--check", "--no-install", npm_cache=cache)
     assert r.returncode == 0, r.stderr
 
     (out / "caliper-view.js").write_bytes(b"// edited\n")
     (out / "extra.woff2").write_bytes(b"\0")
     (out / "index.html").write_bytes((web / "dist" / "index.html").read_bytes().replace(b"\n", b"\r\n"))
-    r = run_build_web("--web", web, "--out", out, "--check", "--no-install")
+    r = run_build_web("--web", web, "--out", out, "--check", "--no-install", npm_cache=cache)
     assert r.returncode == 1
     assert "differs from the build: caliper-view.js" in r.stderr
     assert "not in the build: extra.woff2" in r.stderr
@@ -228,7 +233,7 @@ def test_build_web_refuses_a_folder_with_python_files(tmp_path):
     out = tmp_path / "pkg"
     out.mkdir()
     (out / "keep.py").write_text("")
-    r = run_build_web("--web", web, "--out", out, "--no-install")
+    r = run_build_web("--web", web, "--out", out, "--no-install", npm_cache=tmp_path / "npm-cache")
     assert r.returncode == 2
     assert (out / "keep.py").exists()
 
@@ -241,7 +246,7 @@ def test_checked_in_placeholders_match_their_fixture(tmp_path):
         pytest.skip("the checked-in assets are the real build of web/")
     web = tmp_path / "web"
     shutil.copytree(FIXTURE, web, ignore=shutil.ignore_patterns("dist", "node_modules"))
-    r = run_build_web("--web", web, "--check")
+    r = run_build_web("--web", web, "--check", npm_cache=tmp_path / "npm-cache")
     assert r.returncode == 0, r.stderr
 
 
@@ -258,18 +263,19 @@ def test_build_web_leaves_the_wasm_views_alone(tmp_path):
     web = tmp_path / "web"
     shutil.copytree(FIXTURE, web, ignore=shutil.ignore_patterns("dist", "node_modules"))
     out = tmp_path / "out"
-    r = run_build_web("--web", web, "--out", out)
+    cache = tmp_path / "npm-cache"
+    r = run_build_web("--web", web, "--out", out, npm_cache=cache)
     assert r.returncode == 0, r.stderr
     assert "scripts/build_wasm.py" in r.stdout and "scripts/fetch_wasm.py" in r.stdout
     for name in _assets.WASM_VIEWS:
         (out / name).write_bytes(b"built elsewhere")
-    r = run_build_web("--web", web, "--out", out, "--no-install")
+    r = run_build_web("--web", web, "--out", out, "--no-install", npm_cache=cache)
     assert r.returncode == 0, r.stderr
     assert "WebAssembly views are not in" not in r.stdout
     assert sorted(p.name for p in out.iterdir()) == sorted(_assets.REQUIRED + _assets.WASM_VIEWS)
     for name in _assets.WASM_VIEWS:
         assert (out / name).read_bytes() == b"built elsewhere"
-    r = run_build_web("--web", web, "--out", out, "--check", "--no-install")
+    r = run_build_web("--web", web, "--out", out, "--check", "--no-install", npm_cache=cache)
     assert r.returncode == 0, r.stderr
 
 

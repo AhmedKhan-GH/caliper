@@ -763,3 +763,41 @@ TEST_CASE("history.undo and history.redo are the person's: agent and mcp are ref
     for (const auto& d : cb::history_command_descriptors())
         CHECK(cb::command_descriptor_to_json(d)["agents"] == (d.name == "history.list"));
 }
+
+TEST_CASE("blank optional arguments are omitted before validation, journaling and handling, while required ones fail") {
+    const fs::path dir = fs::path(CALIPER_BUILDER_TEST_TMP) / "registry-blank-args";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const std::string path = (dir / "commands.jsonl").string();
+    auto opened = CommandJournal::open(path);
+    REQUIRE(opened.error.ok());
+    CommandRegistry r;
+    r.set_journal(opened.journal.get());
+    json seen = nullptr;
+    CommandDescriptor d = descriptor(
+        "toy.create", true, false,
+        R"({"type": "object", "additionalProperties": false, "required": ["id"],
+            "properties": {"id": {"type": "string", "minLength": 1},
+                           "from": {"type": "string", "minLength": 1},
+                           "kind": {"type": "string", "enum": ["a", "b"]},
+                           "limit": {"type": "integer", "minimum": 1},
+                           "note": {"type": "string"}}})");
+    REQUIRE(r.add(std::move(d), [&](const CommandContext& ctx) {
+                 seen = ctx.invocation.args;
+                 return CommandOutput::ok({{"seen", ctx.invocation.args}});
+             })
+                .ok());
+
+    const CommandResult ok = r.invoke(
+        inv("toy.create", {{"id", "one"}, {"from", ""}, {"kind", ""}, {"limit", ""}, {"note", ""}}, CommandOrigin::agent));
+    REQUIRE(ok.ok);
+    CHECK(seen == json({{"id", "one"}, {"note", ""}}));
+    const auto events = cb::read_journal(path).events;
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].args == json({{"id", "one"}, {"note", ""}}));
+
+    const CommandResult bad = r.invoke(inv("toy.create", {{"id", ""}, {"from", ""}}, CommandOrigin::agent));
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.error.code == "command.invalid_args");
+    CHECK(bad.error.where == "args.id");
+}

@@ -18,7 +18,7 @@
      "key": "required", "key_env": "CALIPER_MODEL_API_KEY", "local": false, "default_model": null},
     {"id": "ollama", "name": "Ollama", "api": "openai-compatible", "base_url": "http://localhost:11434/v1",
      "key": "none", "key_env": null, "local": true, "default_model": null,
-     "chat_api": "ollama", "context_length": {"widget": 16384, "general": 32768}},
+     "chat_api": "ollama", "context_length": {"widget": 32768, "general": 81920}},
     {"id": "lmstudio", "name": "LM Studio", "api": "openai-compatible", "base_url": "http://localhost:1234/v1",
      "key": "none", "key_env": null, "local": true, "default_model": null},
     {"id": "custom", "name": "Custom", "api": "openai-compatible", "base_url": null,

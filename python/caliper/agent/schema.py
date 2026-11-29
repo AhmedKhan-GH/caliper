@@ -202,12 +202,37 @@ def _admits_null(schema: Any) -> bool:
     return True
 
 
+def _admits_empty_string(schema: Any) -> bool:
+    """Whether "" passes the schema's type, enum, minLength and pattern; a schema without those admits it."""
+    if isinstance(schema, bool):
+        return schema
+    if not isinstance(schema, dict):
+        return True
+    types = schema.get("type")
+    if types is not None:
+        names = [types] if isinstance(types, str) else list(types) if isinstance(types, list) else []
+        if "string" not in names:
+            return False
+    if isinstance(schema.get("enum"), list):
+        if not any(isinstance(v, str) and v == "" for v in schema["enum"]):
+            return False
+    min_length = schema.get("minLength")
+    if isinstance(min_length, (int, float)) and not isinstance(min_length, bool) and min_length > 0:
+        return False
+    pattern = schema.get("pattern")
+    if isinstance(pattern, str):
+        compiled = _compile(pattern)
+        if compiled is None or compiled.search("") is None:
+            return False
+    return True
+
+
 def drop_null_optionals(value: Any, schema: Any) -> tuple[Any, int]:
     """The arguments as the command layer reads them, and how many properties went:
-    a null on an optional property whose schema does not admit null counts as the
-    property left out (the command layer's drop_null_optional_args()). Required
-    properties, a null the schema admits and the values of additionalProperties
-    stay. The value given is not changed."""
+    a null or empty string on an optional property whose schema does not admit it
+    counts as the property left out (the command layer's drop_null_optional_args()).
+    Required properties, values the schema admits and the values of
+    additionalProperties stay. The value given is not changed."""
     count = 0
 
     def walk(v: Any, s: Any, depth: int) -> Any:
@@ -222,9 +247,13 @@ def drop_null_optionals(value: Any, schema: Any) -> tuple[Any, int]:
             out = {}
             for key, item in v.items():
                 if key in props:
-                    if item is None and key not in required and not _admits_null(props[key]):
-                        count += 1
-                        continue
+                    if key not in required:
+                        if item is None and not _admits_null(props[key]):
+                            count += 1
+                            continue
+                        if isinstance(item, str) and item == "" and not _admits_empty_string(props[key]):
+                            count += 1
+                            continue
                     out[key] = walk(item, props[key], depth + 1)
                 else:
                     out[key] = item

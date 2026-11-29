@@ -974,6 +974,7 @@ def test_event_queue_is_bounded(server):
             await c.send(w.Ping(1))
             await c.expect(w.Pong)
     run(go())
+    assert _wait(lambda: server.counters["connections"] == 1 and not server.producer.links)
     evs = server.events()
     assert len(evs) == w.MAX_QUEUED_EVENTS and evs[-1]["detail"] == {"step": w.MAX_QUEUED_EVENTS + 49}
 
@@ -1356,10 +1357,7 @@ def test_connect_reconnects_and_resumes(hub):
 def test_connect_never_blocks_training(monkeypatch):
     monkeypatch.setenv("CALIPER_SESSION", "0")
     monkeypatch.setenv("CALIPER_NETIO", "1")
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()                                                       # nothing listens there
+    port = 9                                                        # discard port: nothing listens and ephemeral binds skip it
     try:
         t0 = time.perf_counter()
         conn = caliper.connect(f"ws://127.0.0.1:{port}/v3/stream?token=" + "x" * 32)

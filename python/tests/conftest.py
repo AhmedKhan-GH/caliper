@@ -42,6 +42,11 @@ _WINDOW_SUITES = frozenset({"test_window_real.py"})
 _NOTEBOOK_SUITES: frozenset[str] = frozenset()
 _NOTEBOOK_CASES = frozenset({("test_widget.py", "test_widget_draws_in_jupyterlab")})
 _TIMING_CASES: frozenset[tuple[str, str]] = frozenset()
+_SERIAL_CASES = frozenset({
+    # Wall-clock timeit.repeat microbenchmark (< 1000 ns/call): concurrent xdist
+    # workers on a 3-vCPU runner preempt the loop and inflate perf_counter().
+    ("test_net_controls.py", "test_step_stays_cheap_with_a_viewer"),
+})
 
 
 def pytest_collection_modifyitems(items):
@@ -56,6 +61,8 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.notebook)
         if (filename, base_name) in _TIMING_CASES:
             item.add_marker(pytest.mark.timing)
+        if (filename, base_name) in _SERIAL_CASES:
+            item.add_marker(pytest.mark.serial)
 
 
 @pytest.fixture(scope="module")

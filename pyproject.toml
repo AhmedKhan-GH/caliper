@@ -35,6 +35,7 @@ docs = [
 ]
 test = [
     "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
     "jsonschema",
     "anywidget",
     "pyyaml",
@@ -128,4 +129,5 @@ markers = [
     "window: requires a macOS window server and Metal GPU",
     "notebook: requires JupyterLab, ipykernel, Playwright Chromium, and WebGPU",
     "timing: wall-clock timing or stress check sensitive to hosted-runner contention",
+    "serial: wall-clock microbenchmark requiring an uncontended CPU (run outside pytest-xdist)",
 ]

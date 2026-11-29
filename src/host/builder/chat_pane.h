@@ -53,6 +53,7 @@
 // ============================================================================
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace caliper_host {
@@ -61,6 +62,12 @@ class AppSession;
 
 class ChatPane {
 public:
+    // Local Ollama server offer (base_url, model) when detected on first run
+    // or configured in AgentSettings; empty when unavailable.
+    struct OllamaOffer {
+        std::string base_url;
+        std::string model;
+    };
     struct Hooks {
         // Starts Caliper API when it is not running, and returns an API file of
         // the agent's own, with a token of the origin agent issued for this
@@ -82,11 +89,18 @@ public:
         // A live run is attached (the app's live session): with the agent
         // marked as running on a local model, the header's GPU note.
         std::function<bool()> live_attached;
+        // Local Ollama offer for the side chat when detected or configured.
+        std::function<std::optional<OllamaOffer>()> ollama_offer;
+        // Called after the person accepts Use Ollama in the side chat.
+        std::function<void()> use_ollama;
     };
     struct Options {
         std::string settings_path;   // side-chat.json in the app-data folder
         std::string exe_dir;         // the executable's folder, where caliper-mcp ships
         std::string path;            // PATH for finding the agents; this process's when empty
+        std::string python;          // CALIPER_AGENT_PYTHON, for the Ollama side chat offer
+        std::string source;          // caliper-agent source folder (python/caliper/agent, command_table.json)
+        std::string cache_dir;       // probe cache folder (app-data folder)
     };
 
     ChatPane();
@@ -145,6 +159,10 @@ public:
     std::string permission_mode() const;
     void set_allow_all(bool on);
     bool undo_applied(const std::string& command);
+    // Whether Use Ollama is offered by the side chat, and accepting it as its
+    // button does (SideChat::use_ollama()).
+    bool has_ollama_offer() const;
+    bool use_ollama();
     // Answers the oldest open agent permission request with the first option
     // matching `policy` ("allow" or "deny"), as a click on that button does;
     // returns the answered card's label, or "" when no request is open.

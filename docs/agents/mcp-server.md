@@ -81,7 +81,7 @@ Piece tools cover programmable graphics: `piece_check`, `piece_list`, `piece_sho
 
 `history.undo` and `history.redo` belong to the user and are absent from the tool list. An agent reverts a change with a reviewed edit. The list comes from the active app table, or from the table built into `caliper-mcp` when no app answers, thus `tools/list` always responds.
 
-`caliper-mcp` validates call arguments against the command schema before sending anything. It treats a null on an optional argument as omitted, matching the command layer. Validation faults return as tool errors that the model can fix. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`) return as image content.
+`caliper-mcp` validates call arguments against the command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. Validation faults return as tool errors that the model can fix. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`) return as image content.
 
 Every failure returns as a tool error (`isError: true`) with one text block holding `{"error": {"code", "message", "where"}}`. Codes fall into two groups:
 

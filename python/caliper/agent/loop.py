@@ -890,7 +890,8 @@ class TurnRunner:
         group = self._group
         command = spec.command
         sink.tool_started(call_id, spec.name, command.name)
-        # As the command layer reads it: a null on an optional argument is the argument left out.
+        # As the command layer reads it: a null or blank string on an optional
+        # argument whose schema excludes it is the argument left out.
         args, _ = drop_null_optionals(args, command.args)
         problem = validate(args, command.args)
         sink.update({"sessionUpdate": "tool_call_update", "toolCallId": call_id,

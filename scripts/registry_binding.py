@@ -38,8 +38,8 @@ _REGISTRY_META: dict[str, tuple[str, str]] = {
         "Canonical product, component, CLI, and protocol names across code and documentation.",
     ),
     "limits": (
-        "Resource and Protocol Limits",
-        "Numeric bounds for frames, blueprints, pieces, views, and runtime buffers.",
+        "Product Limits",
+        "Runtime memory budgets, progress watchdogs, streaming rules, input bounds, and tuning constants.",
     ),
     "codes": (
         "Diagnostic and Refusal Codes",
@@ -469,7 +469,7 @@ def render_registries_index(
             f"| MCP Commands | {mcp_sources} | "
             "Command-layer descriptors, MCP tool names, argument schemas, result schemas, and execution flags. | "
             "[MCP Command Reference](mcp-commands.md) | "
-            "Edit `src/builder/commands/command_table.cpp`, run `caliper_builder_command_table --write src/builder/commands/command_table.json`, "
+            "Edit `src/builder/commands/command_table.cpp`, run `caliper-builder-command-table --write src/builder/commands/command_table.json`, "
             "then run `python scripts/generate_mcp_reference.py --write`. |"
         ),
         (

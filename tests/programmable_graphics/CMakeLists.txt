@@ -15,7 +15,8 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_BINARY_DIR}/tests/programmable_graphics-work"
         --capture-dir "${CMAKE_BINARY_DIR}/tests/programmable_graphics-captures")
     set_tests_properties(caliper_programmable_graphics_acceptance PROPERTIES
-        LABELS "programmable_graphics;acceptance" TIMEOUT 900 SKIP_RETURN_CODE 77)
+        LABELS "programmable_graphics;acceptance" TIMEOUT 900 SKIP_RETURN_CODE 77
+        RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The browser's dashboard viewer end to end (tests/programmable_graphics/viewer_driver.py): the real blueprint page of the
@@ -29,5 +30,6 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_BINARY_DIR}/tests/dashboard_viewer-work")
     set_tests_properties(caliper_dashboard_viewer_acceptance PROPERTIES
-        LABELS "programmable_graphics;acceptance" TIMEOUT 900 SKIP_RETURN_CODE 77)
+        LABELS "programmable_graphics;acceptance" TIMEOUT 900 SKIP_RETURN_CODE 77
+        RESOURCE_LOCK "gpu;mnist")
 endif()

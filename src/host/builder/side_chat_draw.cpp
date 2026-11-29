@@ -312,9 +312,22 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 const float bw = std::ceil(2.0f * m.button_pad + extent(L.ui, L.ui_size, chat_action_label(ChatAction::custom)).x +
                                            std::round(8.0f * s));
                 const ImVec2 p = v2(x0, ImGui::GetCursorScreenPos().y + gap);
-                if (house_button("##chat.custom.open", ImRect(p, v2(p.x + bw, p.y + m.button)),
-                                 chat_action_label(ChatAction::custom), "", true, true, L))
-                    custom_open_ = true;
+                if (has_ollama_offer()) {
+                    const float ow = std::ceil(2.0f * m.button_pad +
+                                               extent(L.ui, L.ui_size, chat_action_label(ChatAction::use_ollama)).x +
+                                               std::round(8.0f * s));
+                    if (house_button("##chat.ollama.use", ImRect(p, v2(p.x + ow, p.y + m.button)),
+                                     chat_action_label(ChatAction::use_ollama), "", true, true, L))
+                        use_ollama();
+                    const ImVec2 p2 = v2(p.x + ow + gap, p.y);
+                    if (house_button("##chat.custom.open", ImRect(p2, v2(p2.x + bw, p2.y + m.button)),
+                                     chat_action_label(ChatAction::custom), "", false, true, L))
+                        custom_open_ = true;
+                } else {
+                    if (house_button("##chat.custom.open", ImRect(p, v2(p.x + bw, p.y + m.button)),
+                                     chat_action_label(ChatAction::custom), "", true, true, L))
+                        custom_open_ = true;
+                }
                 ImGui::SetCursorScreenPos(v2(x0 - pad, p.y));
                 ImGui::Dummy(v2(w, m.button + gap));
             }
@@ -844,6 +857,11 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         ImGui::Dummy(v2(1.0f, std::round(4.0f * s)));
         ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetCursorScreenPos(), v2(ImGui::GetCursorScreenPos().x + cw, ImGui::GetCursorScreenPos().y + 1.0f), L.rule_faint);
         ImGui::Dummy(v2(1.0f, std::round(4.0f * s)));
+        if (has_ollama_offer()) {
+            const bool already = std::any_of(agents_.begin(), agents_.end(), [](const ChatAgent& a) { return a.id == "ollama"; });
+            if (!already && ImGui::Selectable(chat_action_label(ChatAction::use_ollama), false, 0, v2(cw, std::round(22.0f * s))))
+                use_ollama();
+        }
         if (ImGui::Selectable(chat_action_label(ChatAction::custom), false, 0, v2(cw, std::round(22.0f * s)))) custom_open_ = true;
         // Local model: the chosen agent's mark, a box filled in bronze while it
         // is set; the popup stays open so that the mark shows.

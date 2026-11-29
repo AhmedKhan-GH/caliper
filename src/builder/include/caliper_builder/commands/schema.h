@@ -44,14 +44,17 @@ Error measure_command_value(const nlohmann::json& value, std::string_view root =
 Error validate_command_value(const nlohmann::json& schema, const nlohmann::json& value,
                              std::string_view root = "args");
 
-// A null on an optional argument counts as the argument's absence: removes
-// from `value`, an object that `schema` describes, every property whose value
-// is null when its object schema does not list it in `required` and the
-// property's own schema does not admit null (its type is not "null" or a list
-// holding it, or its enum does not list null). It follows the schema's
-// properties into nested objects and the items of arrays, at most 32 levels,
-// and leaves alone a required property, a null the schema admits (such as the
-// null of a merge patch, which takes a value away) and the values of
+// A null or empty string on an optional argument counts as the argument's
+// absence when the property's schema excludes it: removes from `value`, an
+// object that `schema` describes, every property whose object schema does not
+// list it in `required` when its value is null and the property's schema does
+// not admit null (its type excludes "null" or its enum excludes null), or when
+// its value is "" and the property's schema does not admit "" (its type
+// excludes "string", its enum excludes "", its minLength is positive, or its
+// pattern rejects ""). It follows the schema's properties into nested objects
+// and the items of arrays, at most 32 levels, and leaves alone a required
+// property, a value the schema admits (such as the null of a merge patch,
+// which takes a value away, or an optional free-form string) and the values of
 // additionalProperties. Returns how many properties it removed. The registry
 // calls it before it validates an invocation, so that the journal, the
 // approval cards and the handler see the call as it was understood; clients

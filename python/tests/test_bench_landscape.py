@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -31,10 +30,8 @@ def bench():
 
 
 def closed_port() -> int:
-    """A loopback port that nothing listens on."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A loopback port that nothing listens on and ephemeral binds cannot reuse."""
+    return 9
 
 
 @pytest.fixture

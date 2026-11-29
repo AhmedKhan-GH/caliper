@@ -224,9 +224,9 @@ TEST_CASE("agent settings app: List and Probe from the input driver, and a wait 
     }
     // The list, then the probe's answer as the settings show it.
     CHECK(run.err.find("[ui] settings list") != std::string::npos);
-    CHECK(run.err.find("[ui] the settings are done: tools unknown (unknown), vision unknown (unknown), context 16384 "
+    CHECK(run.err.find("[ui] the settings are done: tools unknown (unknown), vision unknown (unknown), context 32768 "
                        "(preset), 2 models, state none") != std::string::npos);
-    CHECK(run.err.find("[ui] the settings are done: tools yes (probe), vision yes (probe), context 16384 (preset), "
+    CHECK(run.err.find("[ui] the settings are done: tools yes (probe), vision yes (probe), context 32768 (preset), "
                        "2 models, state none") != std::string::npos);
     // The wait of 600 seconds ended at once, on a state that does not change
     // by itself: the driver says so, where a wait that ran out says only
@@ -309,6 +309,115 @@ TEST_CASE("agent settings app: the Shared GPU note while a live run is attached"
     CHECK(detached != std::string::npos);
     CHECK(attached < detached);
     CHECK(run.err.find("[ui] done") != std::string::npos);
+}
+
+TEST_CASE("agent settings app: first-run local Ollama offers Use Ollama for ⌘K and the side chat" *
+          doctest::test_suite("app")) {
+    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    if (!exe || !*exe || std::string(CALIPER_BUILDER_TEST_PYTHON).empty()) {
+        std::printf("caliper_agent_settings_app: the Ollama offer case is not run: it needs "
+                    "CALIPER_TEST_CALIPER_EXE and CALIPER_BUILDER_TEST_PYTHON\n");
+        return;
+    }
+    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
+    std::string why;
+    auto server = caliper_host::test::FakeModelServer::start(
+        CALIPER_BUILDER_TEST_PYTHON, std::string(CALIPER_BUILDER_SOURCE_DIR) + "/agent",
+        {"--models", "local-qwen", "--ollama-tags"}, &why);
+    REQUIRE_MESSAGE(server, why);
+
+    // 1. ⌘K first run: no widget-agent.json, local Ollama answers -> NO PROVIDER offers Use Ollama -> prompt.
+    {
+        const std::string root = fresh_dir("agent-ollama-first-run-widget");
+        const std::string ws = root + "/ws";
+        {
+            auto s = dashboard_workspace(ws, root + "/data-files");
+            ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
+            s->close();
+        }
+        std::filesystem::create_directories(root + "/data");
+        std::filesystem::create_directories(root + "/apps");
+        acp::SpawnOptions o;
+        o.argv = {exe, "--hidden", "--api", "--api-port", "0", "--workspace", ws};
+        o.env = {{"CALIPER_DATA_DIR", root + "/data"},
+                 {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
+                 {"CALIPER_WINDOW_SIZE", "960x600"},
+                 {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
+                 {"CALIPER_AGENT_OFFLINE", "1"},
+                 {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
+                 {"CALIPER_TEST_OLLAMA_URL", server->base_url()},
+                 {"CALIPER_TEST_BLUEPRINT_UI",
+                  "wait 60; settings until ollama; focus curves; wait 3; key cmd+k; until unavailable; "
+                  "widget Use Ollama; until prompt; quit"},
+                 {"CALIPER_EXIT_AFTER", "100"}};
+        o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+        acp::RunLimits lim;
+        lim.timeout_ms = 150000;
+        const auto run = acp::run_process(o, lim);
+        INFO("stderr tail: " << run.err.substr(run.err.size() > 6000 ? run.err.size() - 6000 : 0));
+        REQUIRE(run.error.ok());
+        if (!metal(run.err)) {
+            std::printf("caliper_agent_settings_app skipped: no Metal device\n");
+            return;
+        }
+        CHECK(run.status.success());
+        CHECK(run.err.find("[ui] the settings detected local Ollama") != std::string::npos);
+        CHECK(run.err.find("[ui] pressed Use Ollama") != std::string::npos);
+        CHECK(run.err.find("[ui] the surface is prompt") != std::string::npos);
+        CHECK(run.err.find("[ui] done") != std::string::npos);
+        caliper_host::AgentSettingsData saved;
+        REQUIRE(caliper_host::read_agent_settings(root + "/data/widget-agent.json", &saved));
+        CHECK(saved.preset == "ollama");
+        CHECK(saved.current().model == "local-qwen");
+    }
+
+    // 2. Side chat first run: empty PATH (no CLI agent), no settings files -> Use Ollama -> idle, both files saved.
+    {
+        const std::string root = fresh_dir("agent-ollama-first-run-chat");
+        const std::string ws = root + "/ws";
+        {
+            auto s = dashboard_workspace(ws, root + "/data-files");
+            ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
+            s->close();
+        }
+        std::filesystem::create_directories(root + "/data");
+        std::filesystem::create_directories(root + "/apps");
+        std::filesystem::create_directories(root + "/empty-bin");
+        acp::SpawnOptions o;
+        o.argv = {exe, "--hidden", "--workspace", ws};
+        o.env = {{"CALIPER_DATA_DIR", root + "/data"},
+                 {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
+                 {"PATH", root + "/empty-bin"},
+                 {"CALIPER_WINDOW_SIZE", "960x600"},
+                 {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
+                 {"CALIPER_AGENT_OFFLINE", "1"},
+                 {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
+                 {"CALIPER_TEST_OLLAMA_URL", server->base_url()},
+                 {"CALIPER_TEST_BLUEPRINT_UI",
+                  "wait 60; settings until ollama; chat open; chat until no_agent; chat until ollama; "
+                  "chat use-ollama; chat until idle; quit"},
+                 {"CALIPER_EXIT_AFTER", "100"}};
+        o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+        acp::RunLimits lim;
+        lim.timeout_ms = 150000;
+        const auto run = acp::run_process(o, lim);
+        INFO("stderr tail: " << run.err.substr(run.err.size() > 6000 ? run.err.size() - 6000 : 0));
+        REQUIRE(run.error.ok());
+        CHECK(run.status.success());
+        CHECK(run.err.find("[ui] the chat is no_agent") != std::string::npos);
+        CHECK(run.err.find("[ui] the chat offers Ollama") != std::string::npos);
+        CHECK(run.err.find("[ui] chat use-ollama") != std::string::npos);
+        CHECK(run.err.find("[ui] the chat is idle") != std::string::npos);
+        CHECK(run.err.find("[ui] done") != std::string::npos);
+        caliper_host::AgentSettingsData saved_widget;
+        REQUIRE(caliper_host::read_agent_settings(root + "/data/widget-agent.json", &saved_widget));
+        CHECK(saved_widget.preset == "ollama");
+        CHECK(saved_widget.current().model == "local-qwen");
+        const std::string chat_json = read_text(root + "/data/side-chat.json");
+        CHECK(chat_json.find("\"ollama\"") != std::string::npos);
+        CHECK(chat_json.find("http://") == std::string::npos);
+    }
 }
 
 #endif
