@@ -1119,6 +1119,8 @@ class RegistriesIndexTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertIn("[Piece Format Reference](piece-format.md)", index)
         self.assertIn("| Packages and Dependencies |", index)
         self.assertIn("[Packages and Dependencies](packages-and-dependencies.md)", index)
+        self.assertIn("The MkDocs build generates this page from the updated sources.", index)
+        self.assertNotIn("generate_packages_reference.py --write", index)
 
     def test_index_discovers_all_five_registries_and_generated_doc_targets(self):
         self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
