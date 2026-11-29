@@ -29,7 +29,7 @@ body { font: 13px/1.4 var(--text); -webkit-font-smoothing: antialiased; }
 </head>
 <body>
 <script type="module">
-import { createUnetView } from './unet.js?v=202611291500';
+import { createUnetView } from './unet.js?v=202611291800';
 
 const params = new URLSearchParams(location.search);
 const num = (k, d) => { const v = parseFloat(params.get(k)); return Number.isFinite(v) ? v : d; };
@@ -61,7 +61,7 @@ const draw = () => { view.resize(); view.render(); };
 new ResizeObserver(draw).observe(el);
 async function loadStep() {
   if (step === null) return;
-  const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js');
+  const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202611291800');
   view.setRecording(await loadRecording(new URL('assets/diffusion/', document.baseURI)), VIRIDIS_RGBA);
   view.set({ step });
 }

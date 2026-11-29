@@ -10,8 +10,7 @@
 // Mapping. One slab per block, sampler and input or output tensor (18). The footprint side is
 // proportional to the spatial resolution (64, 32, 16, 8) and the thickness to the channel count.
 // A bold frame marks the 7 blocks that hold the 16 cross-attention transformers. Each of the 12
-// skip tensors is one thin line from the slab that produced it to the up block that concatenates
-// it. The 77 prompt tokens are a column of ticks with one thread into each transformer.
+// skip tensors is one thin line from the slab that produced it to the up block that concatenates it.
 //
 // createUnetView(view) draws into an element and renders only when asked. Sections marked
 // data-unet-scroll drive it from the scroll position and load the recording when they come near.
@@ -49,9 +48,7 @@ const SKIPS = [
   ['down2', 0, 'up1', 1], ['down2', 1, 'up1', 0], ['ds2', 0, 'up0', 2],
   ['down3', 0, 'up0', 1], ['down3', 1, 'up0', 0],
 ];
-const TOKENS = 77;
 const byId = Object.fromEntries(PLATES.map((p) => [p.id, p]));
-const N_ATTN = PLATES.reduce((s, p) => s + p.attn, 0);
 
 // ---- Layout (world units) ----
 const S64 = 2.6;            // footprint side at 64x64; the side is proportional to resolution
@@ -103,15 +100,6 @@ function platePos(p, t, out) {
   const bx = ease(u / 0.65), by = ease((u - 0.2) / 0.8);
   return out.set(lerp(0, p.ex, bx), lerp(lerp(p.cy, p.sy, a), p.ey, by), 0);
 }
-// Prompt column: beside the packed block, then behind the middle of the U, spanning the
-// heights of the cross-attention blocks. The left arm swings through its path, so it fades
-// out on the way to the centre.
-function promptAt(t) {
-  const kx = ease((t - 0.5) / 0.5), kz = ease((t - 0.3) / 0.45);
-  const yTop = byId.conv_in.ey, yBot = byId.ds2.ey;
-  return { x: lerp(-2.3, 0, kx), z: lerp(-0.4, -1.6, kz), cy: lerp(0, (yTop + yBot) / 2, kx), h: lerp(2.2, yTop - yBot, kx) };
-}
-const promptVisible = (t) => Math.max(1 - ease((t - 0.42) / 0.1), ease((t - 0.82) / 0.1));
 const slotZ = (p, k, n) => (n <= 1 ? 0 : (k - (n - 1) / 2) * p.s * 0.3);
 
 // ---- Looks ----
@@ -119,9 +107,9 @@ const slotZ = (p, k, n) => (n <= 1 ? 0 : (k - (n - 1) / 2) * p.s * 0.3);
 // bold frame. The edges are a step brighter than the app's because these slabs carry no data yet.
 const LOOKS = {
   panel: { fillTop: 0x181715, fillSide: 0x12110f, fillA: 1, edge: 0x3d3c39, edgeA: 1, frame: 0xefece7,
-    skip: 0x83827e, skipA: 0.9, thread: 0x5aa69f, threadA: 0.42, tick: 0xa5a4a2, leader: '#3a3834' },
+    skip: 0x83827e, skipA: 0.9, leader: '#3a3834' },
   ocean: { fillTop: 0x15201f, fillSide: 0x0f1617, fillA: 0.94, edge: 0x7f8a85, edgeA: 0.8, frame: 0xefece7,
-    skip: 0xc1baaa, skipA: 0.75, thread: 0x8fc4bb, threadA: 0.45, tick: 0xe8e0d0, leader: 'rgba(193,186,170,.35)' },
+    skip: 0xc1baaa, skipA: 0.75, leader: 'rgba(193,186,170,.35)' },
 };
 const BRONZE = 0xb38b59;
 const GZ = { disc: '#1e1d19', ring: '#393834',
@@ -276,7 +264,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   const slabBox = document.createElement('div');
   slabBox.className = 'unet-readout is-slab';
   slabBox.hidden = true;
-  slabBox.innerHTML = '<div class="ro-title"></div><div class="ro-meta"></div><canvas class="ro-map"></canvas><div class="ro-meta ro-range"></div><canvas class="ro-bar" width="256" height="1"></canvas><div class="ro-scale"><span></span><span></span></div><div class="ro-meta ro-hint"></div>';
+  slabBox.innerHTML = '<div class="ro-title"></div><div class="ro-meta"></div><canvas class="ro-map"></canvas><div class="ro-meta ro-range"></div><canvas class="ro-bar" width="256" height="1"></canvas><div class="ro-scale"><span></span><span></span></div><div class="ro-meta ro-clip"></div><div class="ro-meta ro-hint"></div>';
   x0Box.hidden = true;
   view.append(canvas, svg, labelsEl, gizmo, x0Box, slabBox);
 
@@ -349,12 +337,12 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   });
   const slabOf = Object.fromEntries(slabs.map((s) => [s.p.id, s]));
 
-  const ticks = lineBatch(TOKENS), threads = lineBatch(N_ATTN), skips = lineBatch(SKIPS.length);
-  ticks.mesh.renderOrder = -3; threads.mesh.renderOrder = -2; skips.mesh.renderOrder = 1000;
+  const skips = lineBatch(SKIPS.length);
+  skips.mesh.renderOrder = 1000;
   // The hovered and the pinned slab get a bronze outline, Caliper's mark for a selection.
   const highlight = lineBatch(8);
   highlight.mesh.renderOrder = 1001;
-  scene.add(ticks.mesh, threads.mesh, skips.mesh, highlight.mesh);
+  scene.add(skips.mesh, highlight.mesh);
 
   let laidT = -1;
   function layout(t) {
@@ -367,28 +355,6 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       s.heat.renderOrder = i * 3 + 1;
       s.lines.renderOrder = i * 3 + 2;
     });
-    const pr = promptAt(t), pf = promptVisible(t);
-    ticks.reset();
-    for (let i = 0; i < TOKENS; i++) {
-      const y = pr.cy + pr.h / 2 - (i / (TOKENS - 1)) * pr.h;
-      ticks.add(new THREE.Vector3(pr.x - 0.05, y, pr.z), new THREE.Vector3(pr.x + 0.05, y, pr.z), L.tick, 0.9 * pf, 1);
-    }
-    ticks.commit();
-    // One straight thread per transformer, from the token column to the edge of its block that
-    // faces the column; the threads of one block land side by side on that edge.
-    threads.reset();
-    const yHi = pr.cy + pr.h / 2, yLo = pr.cy - pr.h / 2;
-    for (const s of slabs) {
-      const p = s.p, c = s.group.position;
-      for (let k = 0; k < p.attn; k++) {
-        const off = (k - (p.attn - 1) / 2) * p.s * 0.22;
-        const E = Math.abs(c.x - pr.x) < p.s / 2
-          ? new THREE.Vector3(c.x + off, c.y + p.h / 2, c.z - p.s / 2)
-          : new THREE.Vector3(c.x + (c.x < pr.x ? p.s / 2 : -p.s / 2), c.y, c.z + off);
-        threads.add(new THREE.Vector3(pr.x, Math.min(yHi, Math.max(yLo, E.y)), pr.z), E, L.thread, L.threadA * pf, 1);
-      }
-    }
-    threads.commit();
     // Skip lines: inner edge of the source slab to inner edge of the up block, one per tensor.
     skips.reset();
     const sA = L.skipA * ease((t - 0.55) / 0.3);
@@ -402,19 +368,16 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     skips.commit();
   }
 
-  // ---- Camera: fit the slabs and the prompt column at the given angle, leaving room for labels ----
+  // ---- Camera: fit the slabs at the given angle, leaving room for labels ----
   const target = new THREE.Vector3();
   const dirTo = (az, el) => new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
-  const fitPts = PLATES.flatMap(() => Array.from({ length: 8 }, () => new THREE.Vector3())).concat([new THREE.Vector3(), new THREE.Vector3()]);
+  const fitPts = PLATES.flatMap(() => Array.from({ length: 8 }, () => new THREE.Vector3()));
   function placeCamera(t, az, el, withLabels, lift, band) {
     let n = 0;
     for (const s of slabs) {
       const c = s.group.position, r = s.p.s / 2;
       for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) fitPts[n++].set(c.x + sx * r, c.y + sy * s.p.h / 2, c.z + sz * r);
     }
-    const pr = promptAt(t);
-    fitPts[n++].set(pr.x, pr.cy + pr.h / 2, pr.z);
-    fitPts[n++].set(pr.x, pr.cy - pr.h / 2, pr.z);
     const back = dirTo(az, el);
     const right = new THREE.Vector3().crossVectors(back.clone().negate(), new THREE.Vector3(0, 1, 0)).normalize();
     const up = new THREE.Vector3().crossVectors(right, back.clone().negate());
@@ -446,7 +409,6 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   let W = 1, H = 1;
   const toScreen = (v) => { proj.copy(v).project(camera); return { x: ((proj.x + 1) / 2) * W, y: ((1 - proj.y) / 2) * H }; };
   const labelItems = [];
-  let promptLabel = null;
   if (labels) {
     for (const s of slabs) {
       const p = s.p;
@@ -461,10 +423,6 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       svg.append(line);
       labelItems.push({ s, e, line, w: 0 });
     }
-    promptLabel = document.createElement('div');
-    promptLabel.className = 'unet-label';
-    promptLabel.textContent = `prompt · ${TOKENS} tokens`;
-    labelsEl.append(promptLabel);
   }
   const corner = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
   function placeLabels(t, show) {
@@ -500,8 +458,9 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       let y = -Infinity;
       if (side === 'R' && colX + 200 > gzLeft) y = gzBottom - gap;
       for (const u of list) { u.y = Math.max(u.a.y, y + gap); y = u.y; }
-      const over = y - (H - labelFloor);
-      if (over > 0) for (const u of list) u.y -= over;
+      // Then up from the floor, so only the labels that would cross it move.
+      let floor = H - labelFloor;
+      for (let i = list.length - 1; i >= 0; i--) { list[i].y = Math.min(list[i].y, floor); floor = list[i].y - gap; }
       for (const u of list) {
         const e = u.it.e;
         if (!u.it.w) u.it.w = e.offsetWidth;
@@ -516,11 +475,6 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       mid.it.e.style.transform = `translate(${mid.a.x - mid.it.w / 2}px, ${mid.a.y + 14}px)`;
       mid.it.line.setAttribute('points', '');
     }
-    const pr = promptAt(t);
-    const q = toScreen(new THREE.Vector3(pr.x, pr.cy + pr.h / 2, pr.z));
-    if (!promptLabel.w) promptLabel.w = promptLabel.offsetWidth;
-    promptLabel.style.opacity = promptVisible(t);
-    promptLabel.style.transform = `translate(${q.x - promptLabel.w / 2}px, ${q.y - 20}px)`;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   }
 
@@ -591,6 +545,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     shownSlab = '';
   }
   const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(3));
+  const ordinal = (n) => `${n}${n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th'}`;
   function stepLabel(i) {
     const st = rec.steps[i];
     return { title: `Predicted image · step ${st.inference_step} / ${rec.requestedSteps}`,
@@ -624,13 +579,17 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       const d = id && rec.slabs.get(id);
       slabBox.hidden = !d;
       if (d) {
-        const [lo, hi] = rec.stepRange(id, step);
+        const [lo, hi, loClip, hiClip] = rec.stepRange(id, step);
         const st = rec.steps[step];
         slabBox.querySelector('.ro-title').textContent = `${d.name} · ${d.res}×${d.res} · ${d.channels} channels`;
         slabBox.querySelector('.ro-meta').textContent = `Channel L2 norm · step ${st.inference_step} / ${rec.requestedSteps}`;
-        slabBox.querySelector('.ro-range').textContent = `This step ${fmt(lo)} to ${fmt(hi)}`;
+        // With a percentile scale, codes at either end stand for every value beyond it.
+        slabBox.querySelector('.ro-range').textContent = `This step ${loClip ? '≤ ' : ''}${fmt(lo)} to ${hiClip ? '≥ ' : ''}${fmt(hi)}`;
         const [a, b] = slabBox.querySelectorAll('.ro-scale span');
         a.textContent = fmt(d.range[0]); b.textContent = fmt(d.range[1]);
+        slabBox.querySelector('.ro-clip').textContent = d.percentiles
+          ? `Scale clipped at ${ordinal(Math.round(d.percentiles[0]))}–${ordinal(Math.round(d.percentiles[1]))} percentile · data ${fmt(d.dataRange[0])} to ${fmt(d.dataRange[1])}`
+          : '';
         slabBox.querySelector('.ro-hint').textContent = pinned ? (small ? 'Tap the slab again to release' : 'Click again or press Esc to release') : '';
         mapCanvas.hidden = !pinned;
         if (pinned) {
@@ -737,7 +696,6 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     U.uRes.value.copy(renderer.getDrawingBufferSize(new THREE.Vector2()));
     camera.aspect = W / H;
     for (const it of labelItems) it.w = 0;
-    if (promptLabel) promptLabel.w = 0;
     shownSlab = '';
     return true;
   }
@@ -747,9 +705,12 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     const step = rec ? Math.max(0, Math.min(rec.frameCount - 1, state.step)) : 0;
     const small = W < 600;
     drawReadouts(step, small);
-    // The predicted-image readout takes a band along the bottom; the model and its labels fit above it.
-    const reserve = x0Box.offsetHeight + (small ? 16 : 24);
-    labelFloor = reserve + 8;
+    // The predicted-image readout sits in the bottom-left corner. The labels stay above it. On a wide view
+    // the model only keeps clear of its upper part, because the U's lower slabs hang to the right of it;
+    // on a narrow view, with no labels, the model stays above the whole readout.
+    const readout = x0Box.offsetHeight + (small ? 16 : 24);
+    labelFloor = readout + 8;
+    const reserve = small ? readout : readout * 0.4;
     const az = THREE.MathUtils.degToRad(state.az + dragAz);
     const el = THREE.MathUtils.degToRad(Math.max(6, Math.min(80, state.el + dragEl)));
     const show = labels && !small;
@@ -864,7 +825,7 @@ function mountScroll(section) {
     const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
     idle(async () => {
       try {
-        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js');
+        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202611291800');
         const rec = await loadRecording(new URL(DATA_URL, document.baseURI));
         frames = rec.frameCount;
         view.setRecording(rec, VIRIDIS_RGBA);

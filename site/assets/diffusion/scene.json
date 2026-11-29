@@ -1070,10 +1070,22 @@
       "channels": 4,
       "has_cross_attention": false,
       "value_range": [
+        0.5179021537303924,
+        3.4623638868331894
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         0.037213556468486786,
         4.893599510192871
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010000191482843137,
+        0.010000191482843137
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-latent.png",
         "width": 512,
@@ -1104,10 +1116,22 @@
       "channels": 320,
       "has_cross_attention": false,
       "value_range": [
+        3.984021306037903,
+        9.071024322509759
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         2.732330799102783,
         11.724609375
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010000191482843137,
+        0.010000191482843137
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-conv_in.png",
         "width": 512,
@@ -1138,10 +1162,22 @@
       "channels": 320,
       "has_cross_attention": true,
       "value_range": [
+        5.347679853439331,
+        14.390893983840934
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         4.029489040374756,
         20.94711685180664
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010000191482843137,
+        0.010000191482843137
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-down0.png",
         "width": 512,
@@ -1172,10 +1208,22 @@
       "channels": 320,
       "has_cross_attention": false,
       "value_range": [
+        11.252252044677734,
+        29.255549125671376
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         8.912578582763672,
         36.126365661621094
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010014552696078432,
+        0.010014552696078432
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-ds0.png",
         "width": 256,
@@ -1206,10 +1254,22 @@
       "channels": 640,
       "has_cross_attention": true,
       "value_range": [
+        9.20473006248474,
+        27.73200254440307
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         7.55118465423584,
         373.40557861328125
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010014552696078432,
+        0.010014552696078432
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-down1.png",
         "width": 256,
@@ -1240,10 +1300,22 @@
       "channels": 640,
       "has_cross_attention": false,
       "value_range": [
+        19.90514392852783,
+        58.82842388153076
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         16.694730758666992,
         67.2239761352539
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010033700980392158,
+        0.010033700980392158
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-ds1.png",
         "width": 128,
@@ -1274,10 +1346,22 @@
       "channels": 1280,
       "has_cross_attention": true,
       "value_range": [
+        26.414128303527832,
+        57.68544330596924
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         22.190521240234375,
         279.5977783203125
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010033700980392158,
+        0.010033700980392158
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-down2.png",
         "width": 128,
@@ -1308,10 +1392,22 @@
       "channels": 1280,
       "has_cross_attention": false,
       "value_range": [
+        60.51786735534668,
+        115.85559089660643
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         55.83785629272461,
         123.15039825439453
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.01011029411764706,
+        0.01011029411764706
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-ds2.png",
         "width": 64,
@@ -1342,10 +1438,22 @@
       "channels": 1280,
       "has_cross_attention": false,
       "value_range": [
+        66.45926109313965,
+        116.21771469116209
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         63.71676254272461,
         126.33979034423828
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.01011029411764706,
+        0.01011029411764706
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-down3.png",
         "width": 64,
@@ -1376,10 +1484,22 @@
       "channels": 1280,
       "has_cross_attention": true,
       "value_range": [
+        92.23068817138672,
+        157.86788879394527
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         84.03477478027344,
         169.2530517578125
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.01011029411764706,
+        0.01011029411764706
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-mid.png",
         "width": 64,
@@ -1410,10 +1530,22 @@
       "channels": 1280,
       "has_cross_attention": false,
       "value_range": [
+        33.72300403594971,
+        51.94332500457764
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         32.45010757446289,
         54.486385345458984
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.01011029411764706,
+        0.01011029411764706
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-up0.png",
         "width": 64,
@@ -1444,10 +1576,22 @@
       "channels": 1280,
       "has_cross_attention": false,
       "value_range": [
+        60.01703243255615,
+        104.20308647155763
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         56.37179183959961,
         111.36790466308594
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010033700980392158,
+        0.010033700980392158
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-us0.png",
         "width": 128,
@@ -1478,10 +1622,22 @@
       "channels": 1280,
       "has_cross_attention": true,
       "value_range": [
+        40.53187789916992,
+        80.07359161376954
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         34.904109954833984,
         332.6270446777344
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010033700980392158,
+        0.010033700980392158
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-up1.png",
         "width": 128,
@@ -1512,10 +1668,22 @@
       "channels": 1280,
       "has_cross_attention": false,
       "value_range": [
+        151.99113174438477,
+        286.3072732543941
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         126.75039672851562,
         1378.1204833984375
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010014552696078432,
+        0.010014552696078432
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-us1.png",
         "width": 256,
@@ -1546,10 +1714,22 @@
       "channels": 640,
       "has_cross_attention": true,
       "value_range": [
+        14.074640846252441,
+        32.22311183929443
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         13.006976127624512,
         93.94099426269531
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010014552696078432,
+        0.010014552696078432
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-up2.png",
         "width": 256,
@@ -1580,10 +1760,22 @@
       "channels": 640,
       "has_cross_attention": false,
       "value_range": [
+        39.021231460571286,
+        86.49878273010253
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         31.804555892944336,
         445.4013366699219
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010000191482843137,
+        0.010000191482843137
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-us2.png",
         "width": 512,
@@ -1614,10 +1806,22 @@
       "channels": 320,
       "has_cross_attention": true,
       "value_range": [
+        26.492490100860596,
+        68.00623016357422
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         19.340486526489258,
         88.73109436035156
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010000191482843137,
+        0.010000191482843137
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-up3.png",
         "width": 512,
@@ -1649,10 +1853,22 @@
       "channels": 4,
       "has_cross_attention": false,
       "value_range": [
+        0.30618389099836346,
+        3.3877461552619916
+      ],
+      "value_range_percentiles": [
+        1.0,
+        99.0
+      ],
+      "data_range": [
         0.015799840912222862,
         4.940914630889893
       ],
-      "quantization": "round(255 * (value - min) / (max - min)); constant range maps to 0",
+      "clipped_fraction": [
+        0.010000191482843137,
+        0.010000191482843137
+      ],
+      "quantization": "round(255 * (value - min) / (max - min)), clipped to 0..255, with value_range as min and max; constant range maps to 0",
       "atlas": {
         "file": "slab-out.png",
         "width": 512,

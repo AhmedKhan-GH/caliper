@@ -1,5 +1,8 @@
 // Loader for the recorded Stable Diffusion U-Net run: scene.json, 18 grayscale slab atlases and the x0 atlas.
-// Slab atlas pixels are 8-bit codes: code = round(255 * (value - min) / (max - min)).
+// Slab atlas pixels are 8-bit codes: code = round(255 * (value - min) / (max - min)), clipped to 0..255,
+// where min and max are the slab's display range (value_range). When scene.json gives percentiles,
+// that range spans those percentiles of the whole run, so codes 0 and 255 also stand for the values
+// beyond it; data_range keeps the true minimum and maximum.
 
 // Matplotlib Viridis table, copied from the reference viewer.
 const VIRIDIS = 
@@ -72,6 +75,8 @@ export async function loadRecording(baseUrl) {
         res: slab.resolution,
         channels: slab.channels,
         range: slab.value_range,
+        dataRange: slab.data_range || slab.value_range,
+        percentiles: slab.value_range_percentiles || null,
         columns: atlas.columns,
         tileW: atlas.tile_width,
         tileH: atlas.tile_height,
@@ -117,7 +122,9 @@ export async function loadRecording(baseUrl) {
       }
     }
     const [min, max] = slab.range;
-    result = [min + lo / 255 * (max - min), min + hi / 255 * (max - min)];
+    // The third and fourth entries say whether the tile reaches the clipped ends of the display range.
+    const clipped = Boolean(slab.percentiles);
+    result = [min + lo / 255 * (max - min), min + hi / 255 * (max - min), clipped && lo === 0, clipped && hi === 255];
     ranges.set(key, result);
     return result;
   }
