@@ -21,6 +21,7 @@
 // control changes the run or the app's values and the viewer origin only
 // reads (controls.ts).
 
+import { HTTP_API_PREFIX } from '../versions.gen.js';
 import { computeLayout, effectiveLayout, findControl, findPanel, leafId, metricsForTextScale, panelTitle, type Rect, type BlueprintLayout, type TabChoice } from './layout.js';
 import { drawControl, formatProgressStatus, progressElapsedSeconds, type ControlData } from './controls.js';
 import { ProgramViews, type ProgramPick } from './programs.js';
@@ -53,7 +54,7 @@ function pruneClosed(node: LayoutNode | null, closed: Set<string>): LayoutNode |
 
 /** POST /v0/commands/<name> from the viewer origin. */
 export async function command(base: URL, token: string, name: string, args: Record<string, unknown>): Promise<CommandEnvelope> {
-  const res = await fetch(new URL(`/v0/commands/${name}`, base), {
+  const res = await fetch(new URL(`/${HTTP_API_PREFIX}/commands/${name}`, base), {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Caliper-Origin': 'viewer' },
     body: JSON.stringify(args),

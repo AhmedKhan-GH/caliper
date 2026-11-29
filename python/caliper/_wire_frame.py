@@ -7,16 +7,33 @@ import json
 import math
 import re
 import struct
+import sys as _sys
 from typing import Any, ClassVar
 
 import numpy as np
 
+if __package__:
+    from . import _versions_gen as _v
+else:
+    _prefix = __name__.rpartition(".")[0]
+    _v = _sys.modules.get(f"{_prefix}._versions_gen") if _prefix else None
+    if _v is None:
+        import importlib.util as _import_util
+        from pathlib import Path as _Path
+
+        _spec = _import_util.spec_from_file_location(
+            f"{__name__}._versions_gen", _Path(__file__).with_name("_versions_gen.py")
+        )
+        assert _spec is not None and _spec.loader is not None
+        _v = _import_util.module_from_spec(_spec)
+        _spec.loader.exec_module(_v)
+
 # --- version, endpoint (caliper/live_net.h) ---------------------------------
-MAJOR = 3
-MINOR = 1
-MINOR_3_2 = 2
+MAJOR = _v.WIRE_PROTOCOL_MAJOR
+MINOR = _v.WIRE_PROTOCOL_3_1_MINOR
+MINOR_3_2 = _v.WIRE_PROTOCOL_MINOR
 MAGIC = 0x574C4143                 # bytes b"CALW" read as a little-endian uint32
-PATH = "/v3/stream"
+PATH = f"/v{MAJOR}/stream"
 TOKEN_PARAM = "token"
 
 HEADER = struct.Struct("<IHHHHIIHH")   # magic major minor type flags frame_len meta_len count reserved

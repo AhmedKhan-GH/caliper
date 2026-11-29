@@ -6,4 +6,6 @@ user's key or any OpenAI-compatible model server, and acts on Caliper only
 through Caliper API on loopback. The design is in design/byok-agent.md.
 """
 
-__version__ = "0.1.0"
+from ._versions import PYTHON_PACKAGE
+
+__version__ = PYTHON_PACKAGE

@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "caliper"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Live tensor views for PyTorch: caliper.show/points/series/histogram stream GPU snapshots to the Caliper app or an in-process window, zero-copy for MPS tensors"
 requires-python = ">=3.12"
 dependencies = ["numpy", "websockets", "Pillow"]
@@ -93,6 +93,11 @@ sdist.include = [
     "src/builder/commands/widget_scopes.json",
 ]
 sdist.exclude = ["build", "dist", ".venv", "cmake-build-*", "site", "dump"]
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "python/caliper/_versions_gen.py"
+regex = '^PYTHON_PACKAGE = "(?P<value>[^"]+)"$'
 
 [tool.scikit-build.cmake.define]
 CALIPER_BUILD_PYTHON = "ON"

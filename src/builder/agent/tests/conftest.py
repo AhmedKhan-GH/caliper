@@ -47,9 +47,20 @@ sys.path.insert(0, str(AGENT_DIR))
 
 # The guard in this process too: no proxy variables, and no socket or name
 # lookup off loopback for the code the tests run in it.
+from caliper_agent._versions import (  # noqa: E402
+    ABI_EPOCH,
+    BLUEPRINT_FORMAT,
+    HTTP_API_PREFIX,
+    SDK_VERSION,
+    WIRE_PROTOCOL_MAJOR,
+)
 from caliper_agent.offline import enter_offline  # noqa: E402
 
 enter_offline()
+
+_API_PREFIX = f"/{HTTP_API_PREFIX}"
+_INSTRUMENTS_PREFIX = f"{_API_PREFIX}/instruments/"
+_COMMANDS_PREFIX = f"{_API_PREFIX}/commands/"
 
 
 def tiny_png(width: int = 2, height: int = 2) -> bytes:
@@ -70,7 +81,7 @@ class FakeCaliper:
         self.calls: list[dict] = []
         self.command_layer = command_layer
         self.capture_status = capture_status
-        self.blueprint_text = 'caliper_blueprint = 3\n\n[instrument]\nid = "demo"\ntitle = "Demo"\n'
+        self.blueprint_text = f'caliper_blueprint = {BLUEPRINT_FORMAT}\n\n[instrument]\nid = "demo"\ntitle = "Demo"\n'
         self.handlers: dict[str, Callable[[dict], dict]] = {}
         self._lock = threading.Lock()
         fake = self
@@ -99,12 +110,12 @@ class FakeCaliper:
                 if not self._authorised():
                     return
                 fake._record(self, "GET", None)
-                if self.path == "/v0/info":
-                    self._json(200, {"abi_epoch": 4, "host": "0.6.0", "libtorch": None, "sdk": "0.3.0",
+                if self.path == f"{_API_PREFIX}/info":
+                    self._json(200, {"abi_epoch": ABI_EPOCH, "host": "0.6.0", "libtorch": None, "sdk": SDK_VERSION,
                                      "services": ["caliper.ui.v1"], "ui_stack": None})
-                elif self.path == "/v0/instruments":
+                elif self.path == f"{_API_PREFIX}/instruments":
                     self._json(200, {"instruments": []})
-                elif self.path == "/v0/capture.png":
+                elif self.path == f"{_API_PREFIX}/capture.png":
                     if fake.capture_status == 200:
                         self._reply(200, tiny_png(4, 3), "image/png")
                     else:
@@ -119,15 +130,15 @@ class FakeCaliper:
                 body = self.rfile.read(length) if length else b""
                 args = json.loads(body) if body else None
                 fake._record(self, "POST", args)
-                if self.path.startswith("/v0/instruments/") and self.path.endswith("/launch"):
-                    instrument = self.path[len("/v0/instruments/"):-len("/launch")]
+                if self.path.startswith(_INSTRUMENTS_PREFIX) and self.path.endswith("/launch"):
+                    instrument = self.path[len(_INSTRUMENTS_PREFIX):-len("/launch")]
                     self._json(200, {"already_open": False, "id": instrument, "status": "ACTIVE", "version": "0.1.0"})
                     return
-                if self.path.startswith("/v0/commands/"):
+                if self.path.startswith(_COMMANDS_PREFIX):
                     if not fake.command_layer:
                         self._json(404, {"error": "No such endpoint."})
                         return
-                    name = self.path[len("/v0/commands/"):]
+                    name = self.path[len(_COMMANDS_PREFIX):]
                     self._json(200, fake.run(name, args or {}))
                     return
                 self._json(404, {"error": "No such endpoint."})
@@ -138,8 +149,8 @@ class FakeCaliper:
         self.thread.start()
         self.api_file = folder / "api.json"
         self.api_file.write_text(json.dumps({"version": 1, "pid": os.getpid(), "port": self.port,
-                                             "token": FAKE_TOKEN, "url": f"http://127.0.0.1:{self.port}/v0",
-                                             "stream_url": f"ws://127.0.0.1:{self.port}/v3/stream"}))
+                                             "token": FAKE_TOKEN, "url": f"http://127.0.0.1:{self.port}{_API_PREFIX}",
+                                             "stream_url": f"ws://127.0.0.1:{self.port}/v{WIRE_PROTOCOL_MAJOR}/stream"}))
 
     def _record(self, handler, method: str, args: Any) -> None:
         with self._lock:
@@ -184,8 +195,8 @@ class FakeCaliper:
     def commands(self, name: str | None = None, *, dry: bool | None = False) -> list[dict]:
         """The command calls received; by default without the dry runs (dry=None: all)."""
         with self._lock:
-            out = [c for c in self.calls if c["path"].startswith("/v0/commands/")]
-        out = [c for c in out if name is None or c["path"] == f"/v0/commands/{name}"]
+            out = [c for c in self.calls if c["path"].startswith(_COMMANDS_PREFIX)]
+        out = [c for c in out if name is None or c["path"] == f"{_COMMANDS_PREFIX}{name}"]
         if dry is None:
             return out
         return [c for c in out if bool((c["args"] or {}).get("dry_run")) == dry]
