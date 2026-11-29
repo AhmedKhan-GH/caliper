@@ -1,27 +1,27 @@
 # Module Map
 
-This page maps every source directory, native build target, Python module, browser bundle, and Rust crate across the repository. Contributors can trace any subsystem from its source folder to its CMake, Python, Node, or Cargo target.
+This page maps every source directory, native build target, Python module, Caliper Web bundle, and Rust crate across the repository. Contributors can trace any subsystem from its source folder to its CMake, Python, Node, or Cargo target.
 
-## Native Host and Public Interfaces
+## Caliper App and Public Interfaces
 
-The native C++ and Objective-C++ host tree starts at `src/main.cpp`, `src/app_paths.cpp`, and `src/host/`. Public C headers sit in `include/caliper/` (`embed.h`, `live.h`, `live_views.h`, `live_net.h`) for embedders. Caliper SDK headers, CMake rules, and test fixtures sit in `sdk/` (`sdk/include/caliper/`, `sdk/cmake/`, `sdk/testing/`). Root files in `src/host/` implement core services: instrument manifests, negotiation, crash guards, CLI dispatch, `JobSystem`, `tensor_bridge.cpp`, and DuckDB stores (`metrics_store.cpp`, `feed_store.cpp`, `artifact_store.cpp`, `data_store.cpp`). Platform files at the root of `src/host/` handle Metal and CUDA device queries (`device_query_apple.mm`, `device_query_cuda.cpp`) plus OS sensors (`feed_provider_mac.mm`, `feed_provider_win.cpp`).
+The native C++ and Objective-C++ tree for Caliper App starts at `src/main.cpp`, `src/app_paths.cpp`, and `src/host/`. Public C headers for Caliper Embed sit in `include/caliper/` (`embed.h`, `live.h`, `live_views.h`, `live_net.h`). Caliper SDK headers, CMake rules, and test fixtures sit in `sdk/` (`sdk/include/caliper/`, `sdk/cmake/`, `sdk/testing/`). Root files in `src/host/` implement core services: instrument manifests, negotiation, crash guards, Caliper CLI dispatch, `JobSystem`, `tensor_bridge.cpp`, and DuckDB stores (`metrics_store.cpp`, `feed_store.cpp`, `artifact_store.cpp`, `data_store.cpp`). Platform files at the root of `src/host/` handle Metal and CUDA device queries (`device_query_apple.mm`, `device_query_cuda.cpp`) plus OS sensors (`feed_provider_mac.mm`, `feed_provider_win.cpp`).
 
 Four graphics directories divide GPU responsibilities into clean layers. `src/host/gfx/` provides `caliper_gfx::Backend`, validation, handle tables, uniform arenas, `metal_backend.mm`, `recording_backend.cpp`, and generated WGSL shader tables. `src/host/renderer/` implements `HostRenderer` for Metal (`metal_renderer.mm`), Vulkan (`vulkan_renderer.cpp`, `cuda_driver.cpp`), and browser WebGPU (`webgpu_renderer.cpp`, `webgpu_backend.cpp`). `src/host/scene/` owns `SceneTree`, orbit and pinhole cameras, `label_layout.cpp`, picking, paths, and scale bars in `caliper_scene`. `src/host/draw/` connects scene batches and WGSL pieces to `caliper_gfx` through `DrawRuntime`, `DrawHost`, `ScenePieces`, and `library_pieces.cpp`.
 
-Large host translation units split along clear functional seams so builds stay modular and fast. In `src/host/net/`, the hub separates lifecycle (`hub.cpp`), per-viewer flow control (`hub_flow.cpp`), producer sessions (`hub_producer.cpp`), scene bundles (`hub_scene.cpp`), and viewer subscriptions (`hub_viewer.cpp`). In the same directory, the wire codec separates core frames (`wire.cpp`), controls and interpretation (`wire_controls.cpp`), GPU programs and resources (`wire_programs.cpp`), scenes (`wire_scene.cpp`), and timelines (`wire_timelines.cpp`). In `src/host/builder/`, the side chat splits its state machine (`side_chat.cpp`), agent discovery (`side_chat_agents.cpp`), ImGui draw routines (`side_chat_draw.cpp`), and rectangle layout (`side_chat_layout.cpp`). In `src/host/live/`, typed live views split C entry points (`live_views.cpp`), ImGui windows (`live_views_draw.cpp`), Apple Metal buffer queries (`live_views_metal.mm`), and scene panels (`live_views_scene.cpp`).
+Large host translation units split along clear functional seams so builds stay modular and fast. In `src/host/net/`, the hub separates lifecycle (`hub.cpp`), per-viewer flow control (`hub_flow.cpp`), producer sessions (`hub_producer.cpp`), scene bundles (`hub_scene.cpp`), and viewer subscriptions (`hub_viewer.cpp`). In the same directory, the Caliper Wire Protocol codec separates core frames (`wire.cpp`), controls and interpretation (`wire_controls.cpp`), GPU programs and resources (`wire_programs.cpp`), scenes (`wire_scene.cpp`), and timelines (`wire_timelines.cpp`). In `src/host/builder/`, the side chat splits its state machine (`side_chat.cpp`), agent discovery (`side_chat_agents.cpp`), ImGui draw routines (`side_chat_draw.cpp`), and rectangle layout (`side_chat_layout.cpp`). In `src/host/live/`, typed live views split C entry points (`live_views.cpp`), ImGui windows (`live_views_draw.cpp`), Apple Metal buffer queries (`live_views_metal.mm`), and scene panels (`live_views_scene.cpp`).
 
-`src/host/runner/` implements managed child processes and viewer links in `caliper_runner`. Its files are `model_runner.cpp`, `run_connection.cpp`, `child_process_posix.cpp`, and `child_process_win.cpp`. Other host subdirectories supply loopback HTTP routes (`src/host/api/`), offscreen screenshots (`src/host/app/`), host catalog adapters (`src/host/catalog_providers/`), and C embed wrappers (`src/host/embed/`). Top-level pages live in `src/host/pages/`, headless GPU derive passes live in `src/host/producer/`, native blueprint rendering lives in `src/host/blueprint_runtime/`, and Sternbild UI assets live in `src/host/ui/`.
+`src/host/runner/` implements managed child processes and viewer links in `caliper_runner`. Its files are `model_runner.cpp`, `run_connection.cpp`, `child_process_posix.cpp`, and `child_process_win.cpp`. Other host subdirectories supply Caliper HTTP API routes (`src/host/api/`), offscreen screenshots (`src/host/app/`), host catalog adapters (`src/host/catalog_providers/`), and Caliper Embed wrappers (`src/host/embed/`). Top-level pages live in `src/host/pages/`, headless GPU derive passes live in `src/host/producer/`, native blueprint rendering lives in `src/host/blueprint_runtime/`, and Sternbild UI assets live in `src/host/ui/`.
 
 | Folder | CMake Targets | Role |
 |---|---|---|
-| `src/host/api/` | `caliper_api`, `caliper_api_session` | Loopback HTTP API v0, tokens, `CommandGateway` |
+| `src/host/api/` | `caliper_api`, `caliper_api_session` | Caliper HTTP API (`/v0`), tokens, `CommandGateway` |
 | `src/host/app/` | `caliper` | Offscreen capture driver (`shot.cpp`) |
 | `src/host/builder/` | `caliper_builder_pane`, `caliper_side_chat`, `caliper_widget_surface`, `caliper_agent_settings`, `caliper_runs_panel` | `AppSession`, `BlueprintPage`, `BuilderPane`, `SideChat`, approvals |
 | `src/host/catalog_providers/` | `caliper_catalog_providers` | Live view, OS feed, and `MetricsCatalog` adapters |
 | `src/host/draw/` | `caliper_draw`, `caliper_draw_host` | `DrawRuntime`, `DrawHost`, `ScenePieces`, `library_pieces.cpp` |
-| `src/host/embed/` | `libcaliper`, `caliper_embed` | C embed ABI (`embed_core.cpp`, `embed_views.cpp`) |
+| `src/host/embed/` | `libcaliper`, `caliper_embed` | Caliper Embed C interface (`embed_core.cpp`, `embed_views.cpp`) |
 | `src/host/gfx/` | `caliper_gfx` | GPU core, `metal_backend.mm`, colormaps, shaders |
-| `src/host/live/` | `libcaliper`, `caliper_viewer` | `ShmSource`, `NetSource`, `SceneView`, `live_views_*.cpp` |
+| `src/host/live/` | `libcaliper`, `caliper_viewer` | `ShmSource`, `NetSource`, `SceneView`, `live_views_*.cpp` (Caliper Viewer) |
 | `src/host/net/` | `caliper_net` | WebSocket server/client, `wire_*.cpp`, `hub_*.cpp` |
 | `src/host/pages/` | `caliper` | Landing screen and instrument page |
 | `src/host/producer/` | `caliper_producer` | Windowless GPU runtime for Python derive passes |
@@ -37,14 +37,14 @@ The headless builder tree in `src/builder/` contains 11 independent C++ and Pyth
 
 Inside `src/builder/session/`, the core `Session` class splits across five translation units. `session.cpp` handles lifecycle and journal replay, `session_catalog.cpp` handles catalog and loader commands, and `session_blueprint.cpp` handles open-blueprint and `panel.data` commands. `session_preview.cpp` handles review and stacked previews, while `session_permissions.cpp` handles approvals and policy files. Dedicated handler files cover interventions (`intervene_commands.cpp`), run controls (`run_commands.cpp`), hosted runs (`runner_commands.cpp`), and browser blueprint reads (`panel_data_viewer.cpp`). Additional handler files cover pieces (`piece_commands.cpp`), GPU programs (`program_commands.cpp`), resources (`resource_commands.cpp`), annotations, cameras, cursors, entities, selection, and state.
 
-The command layer in `src/builder/commands/command_table.cpp` defines all 97 typed commands and generates `src/builder/commands/command_table.json` through `caliper_builder_command_table`. [MCP Command Reference](../reference/mcp-commands.md) documents every agent-visible command derived from that table.
+The command layer in `src/builder/commands/command_table.cpp` defines all 97 typed commands and generates `src/builder/commands/command_table.json` through `caliper_builder_command_table`. [Caliper MCP Commands](../reference/mcp-commands.md) documents every agent-visible command derived from that table.
 
 The programmable graphics library in `src/builder/programs/library/` holds four shared WGSL library modules and 15 built-in library pieces. The shared modules in `src/builder/programs/library/lib/` are `camera`, `colormap`, `easing`, and `pick` (`1.wgsl` each). The 15 version-1 library pieces in `src/builder/programs/library/pieces/` are `arrows`, `attribution_graph`, `boxes`, `depth`, `frustum`, `heat_grid`, `image`, `lines`, `logit_bars`, `mesh`, `path`, `points`, `segmentation`, `surface`, and `token_strip`. `src/builder/programs/programs_text.cmake` embeds all library modules and pieces directly into both the native app and the WebAssembly build.
 
 | Module | Public Headers | Targets | Role |
 |---|---|---|---|
 | `src/builder/blueprint/` | `src/builder/include/caliper_builder/blueprint/` | `caliper_builder_blueprint` | Blueprint v3 TOML/JSON codecs, schemas, validators |
-| `src/builder/programs/` | `src/builder/include/caliper_builder/programs/` | `caliper_builder_programs` | WGSL sandbox, reflection, 4 lib modules, 15 pieces |
+| `src/builder/programs/` | `src/builder/include/caliper_builder/programs/` | `caliper_builder_programs` | WGSL sandbox, reflection, 4 library modules, 15 pieces |
 | `src/builder/text/` | `src/builder/include/caliper_builder/text/` | `caliper_builder_text` | Bound text templates (`bound_text.cpp`) |
 | `src/builder/operators/` | `src/builder/include/caliper_builder/operators/` | `caliper_builder_operators` | Built-in WGSL compute operators (`path.wgsl`, `surface.wgsl`) |
 | `src/builder/catalog/` | `src/builder/include/caliper_builder/catalog/` | `caliper_builder_catalog` | Source catalog entries, memory providers, tensor samples |
@@ -52,12 +52,12 @@ The programmable graphics library in `src/builder/programs/library/` holds four 
 | `src/builder/loaders/` | `src/builder/include/caliper_builder/loaders/` | `caliper_builder_loaders` | DuckDB tabular, native tensor/media, Python subprocess loaders |
 | `src/builder/acp/` | `src/builder/include/caliper_builder/acp/` | `caliper_builder_acp`, `caliper-acp-harness` | ACP v1 `AcpClient`, JSON-RPC, subprocess wrapper |
 | `src/builder/session/` | `src/builder/include/caliper_builder/session/` | `caliper_builder_session`, `caliper_builder_session_host`, `caliper-builder-host` | Workspace `Session`, resolver, event ring, command handlers |
-| `src/builder/mcp/` | `src/builder/include/caliper_builder/mcp/` | `caliper_builder_mcp`, `caliper-mcp` | Stdio MCP bridge to `/v0/commands` |
-| `src/builder/agent/` | `src/builder/include/caliper_builder/agent/` | `caliper_builder_agent`, `caliper-agent-conformance` | OS key store, conformance runner, `src/builder/agent/caliper_agent/` sidecar |
+| `src/builder/mcp/` | `src/builder/include/caliper_builder/mcp/` | `caliper_builder_mcp`, `caliper-mcp` | Caliper MCP stdio bridge to `/v0/commands` |
+| `src/builder/agent/` | `src/builder/include/caliper_builder/agent/` | `caliper_builder_agent`, `caliper-agent-conformance` | OS key store, conformance runner, Caliper Agent (`src/builder/agent/caliper_agent/`) |
 
-## Python Package, Interpretability, and Tools
+## Caliper Python, Interpretability, and Tools
 
-The Python package lives in `python/caliper/` and builds four native nanobind extensions from `python/src/` beside `python/src/dlpack.h`. `python/CMakeLists.txt` builds `_native.mm` for embed views and `_live.mm` for shared-memory sessions. The same file builds `_producer.mm` for windowless `caliper_producer` compute and `_netio.cpp` for GIL-free wire output over `caliper_net`. `python/netio/CMakeLists.txt` also builds `_netio.cpp` standalone through `scripts/build_netio.py` so contributors test Python streaming without a DuckDB build.
+Caliper Python lives in `python/caliper/` and builds four native nanobind extensions from `python/src/` beside `python/src/dlpack.h`. `python/CMakeLists.txt` builds `_native.mm` for embed views and `_live.mm` for shared-memory sessions. The same file builds `_producer.mm` for windowless `caliper_producer` compute and `_netio.cpp` for GIL-free wire output over `caliper_net`. `python/netio/CMakeLists.txt` also builds `_netio.cpp` standalone through `scripts/build_netio.py` so contributors test Python streaming without a DuckDB build.
 
 Core Python modules in `python/caliper/` split protocol and runtime logic into focused files beside `__init__.py`, `live.py`, and `loader_host.py`. The wire codec splits across `_wire.py`, `_wire_frame.py`, `_wire_messages.py`, `_wire_controls.py`, `_wire_dataview.py`, `_wire_programs.py`, `_wire_recordings.py`, and `_wire_scenes.py`. Controls and interventions split across `_controls.py`, `_controls_blueprint.py`, `_controls_interventions.py`, `_controls_selection.py`, `_intervention_protocol.py`, `_interpret_protocol.py`, and `_ablate.py`. GPU program management splits across `_programs.py`, `_programs_types.py`, `_programs_cadence.py`, `_programs_outputs.py`, `_programs_pieces.py`, and `_programs_step.py`. Model hooks and managed runs live in `_watch.py`, `_watch_run.py`, `_managed.py`, and `_adapter.py`. Network and local routes split across `_net.py`, `_net_native.py`, `_net_ring.py`, `_net_controls.py`, `_net_dataview.py`, `_net_programs.py`, `_net_scene.py`, `_ring.py`, `_dataview.py`, `_scene.py`, `_scene_pieces.py`, `_inproc.py`, `_widget.py`, `_assets.py`, `_colors_gen.py`, and `_convert.py`.
 
@@ -70,24 +70,24 @@ Utilities and Rust shader crates live under `tools/`. `tools/interp/` holds thre
 | Area | Key Files | Role |
 |---|---|---|
 | Native extensions | `python/src/_native.mm`, `_live.mm`, `_netio.cpp`, `_producer.mm` | Embed views, shared memory, GIL-free wire, Metal producer |
-| `caliper` Python package | `python/caliper/_wire*.py`, `_controls*.py`, `_programs*.py`, `_watch*.py`, `_net*.py` | Wire 3.2 codec, controls, GPU programs, hooks, streaming |
+| Caliper Python | `python/caliper/_wire*.py`, `_controls*.py`, `_programs*.py`, `_watch*.py`, `_net*.py` | Caliper Wire Protocol (version 3.2) codec, controls, GPU programs, hooks, streaming |
 | Interpretability | `python/caliper/interp/_backend.py`, `_graph.py`, `_index.py`, `_sweep.py`, `_validate.py`, `_output.py`, `_service.py`, `_hosted*.py`, `_memory.py`, `_admission.py` | TransformerLens backend, traces, indexes, patching, hosted runs |
 | Interp scripts | `tools/interp/build_index.py`, `stop_records.py`, `text_stream.py` | Offline index builder, stop records, token streams |
 | Rust crates | `tools/shaders/caliper-wgsl/`, `tools/shaders/naga-driver/` | Runtime WGSL compiler library and build-time shader driver |
 
-## Browser Viewer and WebAssembly Targets
+## Caliper Web and WebAssembly Targets
 
-The browser package in `web/` compiles TypeScript sources with `esbuild` (`web/build.mjs`) into five distributable bundles. `scripts/build_web.py` copies all five bundles into `python/caliper/_web/`, where both the Python server and the native executable read them. `caliper-view.js` exports `<caliper-view>` and `<caliper-controls>`, while `caliper-widget.js` and `caliper-controls-widget.js` provide Jupyter anywidgets. `index.html` packages the standalone viewer page with inlined fonts and script. `blueprint.html` packages the `/v0/blueprint` dashboard viewer that the native `caliper` executable embeds at build time.
+Caliper Web in `web/` compiles TypeScript sources with `esbuild` (`web/build.mjs`) into five distributable bundles. `scripts/build_web.py` copies all five bundles into `python/caliper/_web/`, where both the Python server and the native executable read them. `caliper-view.js` exports `<caliper-view>` and `<caliper-controls>`, while `caliper-widget.js` and `caliper-controls-widget.js` provide Jupyter anywidgets. `index.html` packages the standalone browser page with inlined fonts and script. `blueprint.html` packages the `/v0/blueprint` dashboard page that the native `caliper` executable embeds at build time.
 
-Source folders under `web/src/` mirror the native protocol and blueprint runtime boundaries beside top-level entries (`index.ts`, `element.ts`, `controls.ts`, `widget.ts`, `controls-widget.ts`, `wasm.ts`). `web/src/protocol/` splits wire 3.2 support across `codec.ts`, `frame.ts`, `messages.ts`, `controls.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`, and `param-text.ts`. `web/src/render/` holds `palette.gen.ts` (generated from Sternbild v2 tokens `design-v2.0.0`), `colormaps.gen.ts` (all 16 colormaps), `colormap.ts`, and `heatmap-2d.ts`.
+Source folders under `web/src/` mirror the native protocol and blueprint runtime boundaries beside top-level entries (`index.ts`, `element.ts`, `controls.ts`, `widget.ts`, `controls-widget.ts`, `wasm.ts`). `web/src/protocol/` splits wire protocol (version 3.2) support across `codec.ts`, `frame.ts`, `messages.ts`, `controls.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`, and `param-text.ts`. `web/src/render/` holds `palette.gen.ts` (generated from Sternbild v2 tokens `design-v2.0.0`), `colormaps.gen.ts` (all 16 colormaps), `colormap.ts`, and `heatmap-2d.ts`.
 
 | Folder | Key Files | Role |
 |---|---|---|
 | `web/src/client/` | `socket.ts`, `stream.ts` | WebSocket client, reconnects, subscriptions |
 | `web/src/controls/` | `run.ts` | Run bar, parameter inputs, actions, text parameters |
 | `web/src/mock/` | `mock.ts`, `static.ts`, `tensor.ts` | Deterministic mock streams for tests |
-| `web/src/page/` | `index.html`, `main.ts`, `viewer.ts`, `caliper-view.d.ts` | Standalone viewer page shell |
-| `web/src/protocol/` | `codec.ts`, `frame.ts`, `messages.ts`, `controls.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`, `param-text.ts` | TypeScript wire 3.2 codec and UTF-8 text parameters |
+| `web/src/page/` | `index.html`, `main.ts`, `viewer.ts`, `caliper-view.d.ts` | Standalone browser page shell |
+| `web/src/protocol/` | `codec.ts`, `frame.ts`, `messages.ts`, `controls.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`, `param-text.ts` | TypeScript wire protocol (version 3.2) codec and UTF-8 text parameters |
 | `web/src/render/` | `palette.gen.ts`, `colormaps.gen.ts`, `colormap.ts`, `heatmap-2d.ts` | Generated v2 tokens, 16 colormaps, Canvas 2D heatmap |
 | `web/src/blueprint/` | `index.html`, `main.ts`, `page.ts`, `layout.ts`, `prepare.ts`, `draw.ts`, `plot.ts`, `controls.ts`, `programs.ts`, `types.ts`, `format.ts`, `look.ts` | Browser blueprint runtime over `/v0/blueprint` |
 | `web/src/views/` | `base.ts`, `box3d.ts`, `camera.ts`, `heatmap.ts`, `histogram.ts`, `info.ts`, `interact.ts`, `picker.ts`, `plot.ts`, `points.ts`, `series.ts`, `theme.ts` | Canvas 2D fallback views, 3D camera, pickers |

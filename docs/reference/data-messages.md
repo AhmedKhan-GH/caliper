@@ -4,7 +4,7 @@ kind: reference
 
 # Data Messages
 
-This page lists the messages of [Wire Protocol](wire-protocol.md) v3 that describe views, carry their data, and report viewer events.
+This page lists the [Caliper Wire Protocol](wire-protocol.md) version 3 messages that describe views, carry their data, and report viewer events.
 
 Each message gives the keys of its metadata. Keys marked optional may be absent. The header of every message follows the [frame layout](wire-frames.md#frame-layout). The [message types](wire-protocol.md#message-types) table gives the type id of each message.
 

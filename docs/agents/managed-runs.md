@@ -1,10 +1,10 @@
 # Managed Runs
 
-An agent that uses `caliper-mcp` can start a Python script of the workspace, watch it, fork it with a changed parameter and stop it. It needs no terminal and no script of its own. The model runner of the app starts each script as a child process, which this page calls a managed run. Five tools give the agent this control. [Run Control and Events](run-control-and-events.md) describes the tools that then act on a run.
+An agent that uses Caliper MCP (`caliper-mcp`) can start a Python script in the workspace, watch it, fork it with changed parameters, and stop it. It needs no terminal and no helper script. The model runner of Caliper App starts each script as a child process, called a managed run. Five tools give the agent this control. [Run Control and Events](run-control-and-events.md) describes the tools that act on a run.
 
 ## Tools
 
-Each command is one MCP tool with the first dot of its name replaced by `_`, such as `run_start`. The commands run on the frame thread of the app. A command never waits for a child process. Thus `run.start` and `run.fork` answer at once with the state `starting`, and the runner finishes the start in the background.
+Each command maps to one Caliper MCP tool with the first dot of its name replaced by `_`, such as `run_start`. The commands run on the frame thread of the app. A command never waits for a child process. Thus `run.start` and `run.fork` answer at once with the state `starting`, and the runner finishes startup in the background.
 
 | Command | Arguments | Function |
 |---|---|---|
@@ -18,7 +18,7 @@ The `script` is a path in the workspace, relative or absolute. The command fails
 
 ## Start and State
 
-A run goes through these states: `starting`, `running`, `paused`, `exited` and `failed`. The runner sends a `run` event of change `runner` each time a run changes its state. The agent waits for that event with `events.wait`, or it reads `run.list`. A run is `running` when its script has written its stream link and the runner has connected. A run that ends with the exit code 0, or that ends after a stop, is `exited`. A run that ends with another code, or that writes no link file within 120 seconds, is `failed`.
+A run goes through these states: `starting`, `running`, `paused`, `exited`, and `failed`. The runner sends a `run` event of change `runner` each time a run changes state. The agent waits for that event with `events.wait`, or it reads `run.list`. A run enters `running` after its script writes its stream link and the runner connects. A run that ends with exit code 0, or after a stop, enters `exited`. A run that ends with another code, or writes no link file within 120 seconds, enters `failed`.
 
 Each entry of `run.list` has `id`, `managed`, `state`, `script`, `args`, `params`, `parent`, `step`, `exit_code`, `attached`, `stopping` and `error`. The script that you attached yourself, with `--url` or from the landing screen, shows with the id `user` and `managed` false.
 

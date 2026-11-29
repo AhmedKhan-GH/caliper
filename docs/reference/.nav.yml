@@ -1,15 +1,15 @@
 nav:
   - index.md
   - Command Line:
-      - CLI: cli.md
+      - Caliper CLI: cli.md
       - Instrument Commands: instrument-commands.md
       - Shot and Serve Commands: shot-and-serve-commands.md
   - Agent Interface:
-      - MCP Commands: mcp-commands.md
+      - Caliper MCP Commands: mcp-commands.md
   - Graphics:
       - Piece Format: piece-format.md
   - Packages and Dependencies: packages-and-dependencies.md
-  - Wire Protocol:
+  - Caliper Wire Protocol:
       - Overview: wire-protocol.md
       - Frames: wire-frames.md
       - Session Messages: session-messages.md
