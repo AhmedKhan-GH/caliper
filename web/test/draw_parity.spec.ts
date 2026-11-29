@@ -61,6 +61,7 @@ const BACKGROUND = [0x14, 0x18, 0x20, 0xff];
 const PYTHON = process.env.CALIPER_PYTHON ?? path.join(REPO, '.venv', 'bin', 'python');
 
 test.beforeEach(({}, info) => {
+  test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
   if (!FILES.every((f) => fs.existsSync(path.join(WASM, f)))) appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
   if (!FIXTURE || !fs.existsSync(path.join(FIXTURE, 'frames.bin')))
     appSideMissing(info, 'needs the fixture of caliper_draw_parity_app in CALIPER_DRAW_PARITY_DIR');
@@ -191,7 +192,6 @@ function compare(size: number, app: Uint8Array, appIds: Uint32Array, web: Uint8A
 }
 
 test('the browser module draws the fixture of pieces as the app does, within the tolerances', async ({ page }, info) => {
-  test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
   test.setTimeout(240_000);
   const plan = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'plan.json'), 'utf8')) as Plan;
   const frames = fs.readFileSync(path.join(FIXTURE, 'frames.bin'));
@@ -323,7 +323,6 @@ test('the browser module draws the fixture of pieces as the app does, within the
 });
 
 test('the module draws the draw halves that PROGRAM and RESOURCE bring over its connection, and refuses the bad ones', async ({ page }, info) => {
-  test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
   test.skip(!fs.existsSync(PYTHON), 'needs a Python with numpy and websockets (CALIPER_PYTHON)');
   test.setTimeout(240_000);
   const proc = spawn(PYTHON, [path.join(REPO, 'tests', 'draw_parity', 'serve_fixture.py'), '--fixture', FIXTURE],
@@ -522,7 +521,6 @@ async function sceneRuns(page: import('@playwright/test').Page, origin: string, 
 }
 
 test('the browser module draws the scene fixtures with the library pieces as the app does, with the same counts and picks', async ({ page }, info) => {
-  test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
   // caliper_scene_parity_app makes the scene folder before it draws. Without the folder the tool did
   // not run for this fixture (CI writes only the fixture of caliper_draw_parity_app), and the test skips.
   test.skip(!fs.existsSync(SCENE), 'needs the scene side of caliper_scene_parity_app in CALIPER_DRAW_PARITY_DIR/scene');
