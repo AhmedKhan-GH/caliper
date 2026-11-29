@@ -97,7 +97,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # through a fake host, and caliper-blueprint-shot as a process over a workspace.
     add_test(NAME caliper_blueprint_runtime_gpu COMMAND caliper_blueprint_runtime_tests --test-suite=gpu)
     set_tests_properties(caliper_blueprint_runtime caliper_blueprint_runtime_gpu PROPERTIES LABELS "builder;blueprint_runtime")
-    set_tests_properties(caliper_blueprint_runtime PROPERTIES ENVIRONMENT
+    set_tests_properties(caliper_blueprint_runtime PROPERTIES COST 25 ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime")
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_blueprint_runtime_gpu PROPERTIES TIMEOUT 300 ENVIRONMENT

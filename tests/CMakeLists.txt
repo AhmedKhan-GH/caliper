@@ -188,7 +188,7 @@ target_compile_definitions(caliper_tests PRIVATE
 
 add_test(NAME caliper_tests COMMAND caliper_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
-set_tests_properties(caliper_tests PROPERTIES ENVIRONMENT
+set_tests_properties(caliper_tests PROPERTIES COST 44 ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_tests")
 
 # The scene core (src/host/scene): the store, matrices, cameras, fits, compiled draw lists
@@ -340,7 +340,7 @@ if(TARGET caliper)
         "-DBUILD_TYPE=$<CONFIG>"
         "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_new_build.cmake")
-    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900
+    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 34
         RESOURCE_LOCK cmake_install)
 
     # `caliper build`: the template configured, built and checked against
@@ -359,7 +359,7 @@ if(TARGET caliper)
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_build.cmake")
-        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900
+        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 27
             RESOURCE_LOCK cmake_install)
     endif()
 
@@ -522,7 +522,7 @@ if(TARGET caliper)
         if(APPLE)
             add_test(NAME caliper_app_live_controls
                      COMMAND caliper_tests "--test-case=app: the hidden app's run bar*")
-            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240
+            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240 COST 23
                 ENVIRONMENT "${_api_env}"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()
@@ -589,7 +589,7 @@ if(WIN32)
 endif()
 
 add_test(NAME caliper_gfx_tests COMMAND caliper_gfx_tests)
-set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77
+set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 24
     ENVIRONMENT "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 
 # caliper_shader_tests: the generated shader programs (src/host/gfx/shaders/generated) on
@@ -768,7 +768,7 @@ add_test(NAME caliper_live_tests COMMAND caliper_live_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_live_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_tests")
-set_tests_properties(caliper_live_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_live_tests PROPERTIES COST 20 SKIP_RETURN_CODE 77)
 
 # caliper_live_views_tests — the typed live views (caliper/live_views.h): apply
 # heatmap/image/points/series/histogram snapshots to an offscreen core and read
@@ -802,7 +802,7 @@ target_compile_definitions(caliper_gfx_views_tests PRIVATE CALIPER_TEST_SOURCE_R
 set_target_properties(caliper_gfx_views_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 set_source_files_properties(gfx/gfx_points_view.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_test(NAME caliper_gfx_views_tests COMMAND caliper_gfx_views_tests)
-set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 ENVIRONMENT
+set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 25 ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_views_tests;CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 endif()  # APPLE (live tests)
 

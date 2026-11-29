@@ -55,7 +55,7 @@ jobs:
       # third_party/ first, so the libtorch cache is restored only after it
       # has run.
       - uses: actions/checkout@v7
-      - run: brew install ninja
+      - run: brew install ninja uv
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
@@ -69,26 +69,32 @@ jobs:
           python-version: '3.12'
       - uses: actions/cache@v6
         with:
-          path: ~/Library/Caches/pip
-          key: pip-cpp-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/uv
+          key: uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            pip-cpp-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
-            pip-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
-            pip-acceptance-macos-arm64-interp-
+            uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-
       # C++ tests that invoke Python (builder_loaders_python, builder_loaders_python_host,
-      # caliper_runner, caliper_runs_panel, caliper_widget_surface_agent, caliper_agent_settings_agent,
-      # caliper_test_data_guard) need torch, numpy, pyarrow, websockets, Pillow, pytest, and the
-      # agent packages, without the heavier interpretability stack.
+      # caliper_runner including caliper.interp._service, caliper_runs_panel,
+      # caliper_widget_surface_agent, caliper_agent_settings_agent, caliper_test_data_guard)
+      # need the full test Python stack. Installing with uv against the shared uv cache keeps
+      # environment creation fast while matching macos-python.
       - name: Make the C++ test Python
         run: |
-          python3 -m venv "$RUNNER_TEMP/acceptance-py"
-          "$RUNNER_TEMP/acceptance-py/bin/pip" install \
+          uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/acceptance-py"
+          uv pip install --python "$RUNNER_TEMP/acceptance-py/bin/python" \
             "torch==$ACCEPTANCE_TORCH_VERSION" \
+            torchvision==0.29.2 \
+            transformers==5.24.0 \
+            transformer-lens==3.9.0 \
+            sae-lens==6.56.3 \
+            nnsight==0.8.4 \
+            "circuit-tracer @ git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2" \
             "pydantic-ai-slim[anthropic]>=2.74.0,<3" \
             "anthropic>=2.14.0,<3" \
             "openai>=3.59.0,<4" \
             "agent-client-protocol>=1.0,<2" \
-            numpy pyarrow websockets Pillow "pytest>=9.2.0"
+            numpy pyarrow pyyaml anywidget Pillow websockets nanobind "pytest>=9.2.0" "pytest-xdist>=3.8.0" safetensors psutil datasets jsonschema
           "$RUNNER_TEMP/acceptance-py/bin/python" - <<'PY'
           import os, pathlib, sysconfig
           purelib = pathlib.Path(sysconfig.get_path("purelib"))
@@ -97,7 +103,7 @@ jobs:
               encoding="utf-8",
           )
           PY
-          PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, numpy, websockets, caliper, caliper.agent; print('C++ test Python ready, torch', torch.__version__)"
+          PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, torchvision, circuit_tracer, transformer_lens, sae_lens, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, numpy, websockets, caliper, caliper.agent, caliper.interp._service; print('C++ test Python ready, torch', torch.__version__)"
       # The runtime WGSL compiler (tools/shaders/caliper-wgsl) is built from source in this job
       # (CALIPER_WGSL_FROM_SOURCE=ON below), so the programs of the GPU programs tests compile and run.
       # The hosted macOS image carries a Rust toolchain; nothing is installed or pinned here. Cargo's
@@ -202,7 +208,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - run: brew install ninja
+      - run: brew install ninja uv
       - run: ./init-submodules.sh
       # Restoring LibTorch keeps CALIPER_WITH_TORCH=ON so caliper_host_lib and libcaliper
       # hit the exact same sccache keys as macos-cpp.
@@ -215,22 +221,22 @@ jobs:
           version: v0.19.0
       # The instrument acceptance test (tests/instruments/driver.py) runs a training script with torch and the native
       # network sender, so a virtual environment holds a pinned torch, numpy and websockets, and
-      # scripts/build_netio.py builds caliper._netio into the checkout with that Python. The pip
-      # downloads are cached by the torch pin.
+      # scripts/build_netio.py builds caliper._netio into the checkout with that Python. The uv
+      # cache is keyed by the torch pin and pyproject.toml.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/cache@v6
         with:
-          path: ~/Library/Caches/pip
-          key: pip-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/uv
+          key: uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            pip-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
-            pip-acceptance-macos-arm64-interp-
+            uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-
       - name: Make the test Python
         run: |
-          python3 -m venv "$RUNNER_TEMP/acceptance-py"
-          "$RUNNER_TEMP/acceptance-py/bin/pip" install \
+          uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/acceptance-py"
+          uv pip install --python "$RUNNER_TEMP/acceptance-py/bin/python" \
             "torch==$ACCEPTANCE_TORCH_VERSION" \
             torchvision==0.29.2 \
             transformers==5.24.0 \
@@ -563,7 +569,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - run: brew install ninja
+      - run: brew install ninja uv
       - run: ./init-submodules.sh
       # Restoring LibTorch keeps CALIPER_WITH_TORCH=ON so caliper_host_lib and libcaliper
       # hit the exact same sccache keys as macos-cpp.
@@ -579,18 +585,18 @@ jobs:
           python-version: '3.12'
       - uses: actions/cache@v6
         with:
-          path: ~/Library/Caches/pip
-          key: pip-agent-macos-arm64-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/uv
+          key: uv-agent-macos-arm64-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            pip-agent-macos-arm64-
-            pip-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
-            pip-acceptance-macos-arm64-interp-
+            uv-agent-macos-arm64-
+            uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-
       # Agent sidecar tests and tests/draw_parity/serve_fixture.py need no torch or
       # interpretability stack, so this lightweight environment installs in seconds.
       - name: Make the agent and parity Python
         run: |
-          python3 -m venv "$RUNNER_TEMP/acceptance-py"
-          "$RUNNER_TEMP/acceptance-py/bin/pip" install \
+          uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/acceptance-py"
+          uv pip install --python "$RUNNER_TEMP/acceptance-py/bin/python" \
             "pydantic-ai-slim[anthropic]>=2.74.0,<3" \
             "anthropic>=2.14.0,<3" \
             "openai>=3.59.0,<4" \
