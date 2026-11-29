@@ -70,9 +70,8 @@ std::vector<double> numbers(const json& a, const std::string& dtype, const std::
     return out;
 }
 
-const char* const kDashboard = R"toml(caliper_blueprint = 3
+const char* const kDashboard = R"toml(caliper_blueprint = 4
 [instrument]
-id = "dash"
 title = "Run 42"
 [[source]]
 id = "metrics"
@@ -128,7 +127,7 @@ struct Fixture {
         write_safetensors_f32(ws + "/data/attn.safetensors", "weights", {2, 3, 4, 4}, w);
         s = open_session(ws);
         ok(*s, "data.import", {{"paths", {"data/run42_metrics.parquet", "data/attn.safetensors"}}});
-        ok(*s, "blueprint.new", {{"id", "scratch"}});
+        ok(*s, "blueprint.new");
     }
 };
 
@@ -141,16 +140,17 @@ json panel_data(Session& s, json args, CommandOrigin origin = CommandOrigin::ui)
 TEST_CASE("panel.data gives the dashboard's three panels from the saved instrument, bounded and versioned") {
     Fixture f("dashboard");
     ok(*f.s, "blueprint.set_text", {{"text", kDashboard}});
-    ok(*f.s, "instrument.save", json::object());
+    ok(*f.s, "instrument.save", {{"id", "dash"}});
     // Another blueprint is open now; the saved instrument is still what instrument reads.
-    ok(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"other\"\n"}});
+    ok(*f.s, "blueprint.new", {{"title", "Other"}});
 
     const json got = ok(*f.s, "blueprint.get", {{"instrument", "dash"}});
     CHECK(got["id"] == "dash");
     CHECK(got["path"] == "instruments/dash/dash.blueprint.toml");
     CHECK(got["dirty"] == false);
     CHECK(got["json"]["panel"].size() == 3);
-    CHECK(ok(*f.s, "blueprint.get")["id"] == "other");
+    CHECK(ok(*f.s, "blueprint.get")["id"].is_null());
+    CHECK(ok(*f.s, "blueprint.get")["json"]["instrument"]["title"] == "Other");
 
     // The series: x from the step column, the accuracy of step 0 left out by
     // the log axis but counted, and its last value.
@@ -229,9 +229,7 @@ TEST_CASE("panel.data keeps the native runtime's bounds on every primitive") {
     for (int i = 0; i < 300000; ++i) cloud[i] = static_cast<float>(i % 1000);
     write_safetensors_f32(f.ws + "/data/cloud.safetensors", "p", {150000, 2}, cloud);
     ok(*f.s, "data.import", {{"paths", {"data/long.parquet", "data/grid.safetensors", "data/cloud.safetensors"}}});
-    ok(*f.s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 3
-[instrument]
-id = "b"
+    ok(*f.s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 4
 [[source]]
 id = "long"
 catalog = "table:long"
@@ -338,9 +336,7 @@ options = { text = "Last value" }
 
 TEST_CASE("panel.data reports a state or the resolver's error in place of data") {
     Fixture f("states");
-    ok(*f.s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 3
-[instrument]
-id = "st"
+    ok(*f.s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 4
 [[source]]
 id = "m"
 catalog = "table:run42_metrics"
@@ -393,14 +389,14 @@ bind = { values = "live" }
 TEST_CASE("the viewer origin runs reads and is refused every command that changes the workspace") {
     Fixture f("viewer");
     ok(*f.s, "blueprint.set_text", {{"text", kDashboard}});
-    ok(*f.s, "instrument.save", json::object());
+    ok(*f.s, "instrument.save", {{"id", "dash"}});
     const std::string journal = read_text(f.ws + "/journal/commands.jsonl");
     CHECK(panel_data(*f.s, {{"instrument", "dash"}, {"panel", "rows"}}, CommandOrigin::viewer)["data"]["rows"].size() == 10);
     CHECK(ok(*f.s, "blueprint.get", {{"instrument", "dash"}}, CommandOrigin::viewer)["id"] == "dash");
     CHECK(ok(*f.s, "instrument.list", json::object(), CommandOrigin::viewer)["instruments"].size() == 1);
     for (const auto& call : std::vector<std::pair<std::string, json>>{
              {"panel.remove", {{"id", "rows"}}},
-             {"blueprint.set_text", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"x\"\n"}}},
+             {"blueprint.set_text", {{"text", "caliper_blueprint = 4\n"}}},
              {"instrument.save", {{"overwrite", true}}},
              {"history.undo", json::object()},
              {"loader.delete", {{"id", "run42_metrics"}}}}) {

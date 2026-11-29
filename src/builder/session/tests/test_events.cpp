@@ -368,7 +368,8 @@ TEST_CASE("events: the session feeds blueprint events from its journal") {
     auto s = open_session(fresh_dir("events-blueprint") + "/workspace");
     write_text(s->workspace() + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
     ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*s, "blueprint.new", {{"id", "dash"}});
+    ok(*s, "blueprint.new");
+    ok(*s, "instrument.save", {{"id", "dash"}});
     ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}},
        CommandOrigin::api);
@@ -381,7 +382,8 @@ TEST_CASE("events: the session feeds blueprint events from its journal") {
     CHECK(blueprint[0]["command"] == "blueprint.new");
     CHECK(blueprint[0]["event"] == "do");
     CHECK(blueprint[0]["panel"].is_null());
-    for (const json& e : blueprint) CHECK(e["instrument"] == "dash");   // the open blueprint's instrument id
+    CHECK_FALSE(blueprint[0].contains("instrument"));
+    for (std::size_t i = 1; i < blueprint.size(); ++i) CHECK(blueprint[i]["instrument"] == "dash");
     CHECK(blueprint[1]["command"] == "source.add");
     CHECK(blueprint[2]["command"] == "panel.create");
     CHECK(blueprint[2]["panel"] == "loss");
@@ -395,7 +397,7 @@ TEST_CASE("events: the session feeds approval events when a card asks and when t
     auto s = open_session(fresh_dir("events-approval") + "/workspace");
     write_text(s->workspace() + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
     ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*s, "blueprint.new", {{"id", "dash"}});
+    ok(*s, "blueprint.new");
     ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
 
     // A run command from caliper-mcp asks; approving it runs it (the session

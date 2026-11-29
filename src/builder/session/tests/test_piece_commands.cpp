@@ -61,7 +61,7 @@ std::unique_ptr<Session> piece_session(const std::string& name, std::string* wor
     const std::string ws = fresh_dir(name) + "/workspace";
     if (workspace) *workspace = ws;
     auto s = open_session(ws);
-    ok(*s, "blueprint.new", {{"id", "pieces"}});
+    ok(*s, "blueprint.new");
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     return s;
 }

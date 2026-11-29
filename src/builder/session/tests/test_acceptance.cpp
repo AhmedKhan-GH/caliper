@@ -44,7 +44,7 @@ void write_data(const std::string& dir) {
 // The commands that build a blueprint from nothing, item by item.
 std::vector<std::pair<std::string, json>> build_commands(const blueprint::Blueprint& s) {
     std::vector<std::pair<std::string, json>> out;
-    json instrument{{"id", s.instrument.id}};
+    json instrument = json::object();
     if (s.instrument.title) instrument["title"] = *s.instrument.title;
     if (s.instrument.description) instrument["description"] = *s.instrument.description;
     out.emplace_back("blueprint.new", instrument);
@@ -142,7 +142,7 @@ TEST_CASE("acceptance in process: import, build the dashboard, undo, resolve, sa
 
         summaries = check_dashboard_data([&](const std::string& id) { return s->resolve(id); });
 
-        const json saved = ok(*s, "instrument.save");
+        const json saved = ok(*s, "instrument.save", {{"id", "run42-dashboard"}});
         CHECK(saved["blueprint"] == "instruments/run42-dashboard/run42-dashboard.blueprint.toml");
         const std::string manifest = read_text(ws + "/" + saved["manifest"].get<std::string>());
         CHECK(manifest.find("kind = \"blueprint\"") != std::string::npos);
@@ -314,7 +314,7 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
         CHECK(got["dirty"] == true);
 
         // A new instrument is saved without approval; overwriting it waits.
-        CHECK(host.ok_call("instrument.save", json::object())["id"] == "run42-dashboard");
+        CHECK(host.ok_call("instrument.save", {{"id", "run42-dashboard"}})["id"] == "run42-dashboard");
         CHECK(host.call("instrument.save", json::object())["error"]["code"] == "instrument.exists");
         // The agent takes a change back with an edit that reverts it.
         host.ok_call("panel.patch", {{"id", "rows"}, {"patch", {{"title", "Metrics"}}}});

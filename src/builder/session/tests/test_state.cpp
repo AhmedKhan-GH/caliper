@@ -24,7 +24,7 @@ namespace {
 // A session with the blueprint "bench", the state token (integer 0 to 63) and the state measure (norm or mean).
 std::unique_ptr<Session> bench(const std::string& name) {
     auto s = open_session(fresh_dir(name) + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new");
     ok(*s, "state.create", {{"id", "token"}, {"type", "integer"}, {"min", 0}, {"max", 63}, {"default", 0}});
     ok(*s, "state.create", {{"id", "measure"}, {"type", "text"}, {"choices", {"norm", "mean"}}, {"default", "norm"}});
     return s;
@@ -52,8 +52,8 @@ struct Recorder final : EventSink {
     }
 };
 
-blueprint::Blueprint parse(const std::string& body, const std::string& instrument = "a") {
-    auto parsed = blueprint::parse_toml("caliper_blueprint = 3\n[instrument]\nid = \"" + instrument + "\"\n" + body);
+blueprint::Blueprint parse(const std::string& body) {
+    auto parsed = blueprint::parse_toml("caliper_blueprint = 4\n" + body);
     REQUIRE_MESSAGE(parsed.ok(), body);
     return parsed.blueprint;
 }
@@ -341,7 +341,7 @@ options = { select = { state = "point", field = "index" } }
 // selection.get and selection.set through the session.
 TEST_CASE("state: selection commands") {
     auto s = open_session(fresh_dir("state-selection") + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new");
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     ok(*s, "source.add", {{"id", "src"}, {"catalog", "live:x"}});
     ok(*s, "panel.create", {{"id", "heat"}, {"primitive", "heatmap"}, {"bind", {{"values", "src"}}}});
@@ -366,7 +366,7 @@ TEST_CASE("state: selection.set refuses an index outside the entity's items") {
     write_safetensors_f32(ws + "/data/hills.safetensors", "h", {2, 3}, {1, 2, 3, 4, 5, 6});
     auto s = open_session(ws);
     ok(*s, "data.import", {{"paths", {"data/cloud.safetensors", "data/hills.safetensors"}}});
-    ok(*s, "blueprint.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new");
     ok(*s, "source.add", {{"id", "cloud"}, {"catalog", "tensor:cloud_p"}});
     ok(*s, "source.add", {{"id", "hills"}, {"catalog", "tensor:hills_h"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
@@ -434,11 +434,11 @@ options = { min = { state = "cursor", field = "first" }, max = { state = "cursor
 TEST_CASE("state: reset") {
     const std::string body = "[[state]]\nid = \"token\"\ntype = \"integer\"\nmin = 0\nmax = 63\n";
     ValueStore values;
-    values.reset(parse(body, "a"));
+    values.reset(parse(body), 1);
     REQUIRE(values.set_state("token", 5, "test", CommandOrigin::ui, nullptr).ok());
-    values.reset(parse(body, "a"));
+    values.reset(parse(body), 1);
     CHECK(values.value(state_ref("token")) == 5);
-    values.reset(parse(body, "b"));
+    values.reset(parse(body), 2);
     CHECK(values.value(state_ref("token")) == 0);
 }
 

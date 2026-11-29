@@ -34,7 +34,7 @@ TensorData filled(std::vector<std::int64_t> shape, float fill) {
     return r.tensor;
 }
 
-const char* kHead = "caliper_blueprint = 3\n[instrument]\nid = \"h\"\n";
+const char* kHead = "caliper_blueprint = 4\n";
 
 }  // namespace
 

@@ -268,12 +268,13 @@ TEST_CASE("the open blueprint is edited with dry runs, diffs, warnings and exact
     Fixture f("blueprint");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv", "data/heat.safetensors"}}});
     CHECK(err(*f.s, "blueprint.new", {{"id", "Bad id"}}) == "command.invalid_args");
-    const json made = ok(*f.s, "blueprint.new", {{"id", "s1"}, {"title", "One"}});
-    CHECK(made["text"] == "caliper_blueprint = 3\n\n[instrument]\nid = \"s1\"\ntitle = \"One\"\n");
+    const json made = ok(*f.s, "blueprint.new", {{"title", "One"}});
+    CHECK(made["text"] == "caliper_blueprint = 4\n\n[instrument]\ntitle = \"One\"\n");
     json got = ok(*f.s, "blueprint.get");
+    CHECK(got["id"].is_null());
     CHECK(got["path"].is_null());
     CHECK(got["dirty"] == true);
-    CHECK(got["json"]["instrument"]["id"] == "s1");
+    CHECK(got["json"]["instrument"]["title"] == "One");
 
     // A dry run says what would change and changes nothing.
     const json dry = ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}, {"dry_run", true}});
@@ -338,37 +339,38 @@ TEST_CASE("the open blueprint is edited with dry runs, diffs, warnings and exact
     CHECK(f.s->open_blueprint()->blueprint.find_panel("q")->options.colormap == std::nullopt);
 
     // blueprint.set_text replaces the whole blueprint and refuses an invalid one.
-    CHECK(err(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 4\n[instrument]\nid = \"x\"\n"}}) == "blueprint.unsupported_version");
+    CHECK(err(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 5\n"}}) == "blueprint.unsupported_version");
+    CHECK(err(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"x\"\n"}}) == "blueprint.unsupported_version");
     const json replaced = ok(*f.s, "blueprint.set_text", {{"text", read_text(fixture_path("minimal.blueprint.toml"))}});
-    CHECK(replaced["id"] == "empty");
+    CHECK(replaced["applied"] == true);
     ok(*f.s, "history.undo");
-    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "s1");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("One"));
 
-    const json v = ok(*f.s, "blueprint.validate", {{"text", "caliper_blueprint = 3\n[instrument]\nid = \"x\"\n[[panel]]\nid = \"p\"\nprimitive = \"series\"\n"}});
+    const json v = ok(*f.s, "blueprint.validate", {{"text", "caliper_blueprint = 4\n[[panel]]\nid = \"p\"\nprimitive = \"series\"\n"}});
     CHECK(v["valid"] == false);
     CHECK(v["errors"][0]["code"] == "blueprint.missing_slot");
     CHECK(ok(*f.s, "blueprint.validate")["valid"] == true);
 
     // Opening another blueprint, then undoing, returns to this one with its changes.
     const std::string mine = f.s->open_blueprint()->text;
-    ok(*f.s, "blueprint.new", {{"id", "s2"}});
-    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "s2");
+    ok(*f.s, "blueprint.new", {{"title", "Two"}});
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Two"));
     ok(*f.s, "history.undo");
     CHECK(f.s->open_blueprint()->text == mine);
     ok(*f.s, "history.redo");
-    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "s2");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Two"));
     ok(*f.s, "history.undo");
 }
 
 TEST_CASE("instruments are saved atomically, listed, opened, and overwritten only with approval for an agent") {
     Fixture f("instruments");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*f.s, "blueprint.new", {{"id", "my_view"}, {"title", "My view"}, {"description", "Loss over steps."}});
+    ok(*f.s, "blueprint.new", {{"title", "My view"}, {"description", "Loss over steps."}});
     ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
 
     // A new instrument from an agent needs no approval: nothing is overwritten.
-    const json saved = ok(*f.s, "instrument.save", json::object(), kMcp);
+    const json saved = ok(*f.s, "instrument.save", {{"id", "my_view"}}, kMcp);
     CHECK(saved == json{{"id", "my_view"},
                         {"manifest", "instruments/my_view/my_view.caliper.toml"},
                         {"blueprint", "instruments/my_view/my_view.blueprint.toml"}});
@@ -378,6 +380,7 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
     CHECK(read_text(f.ws + "/instruments/my_view/my_view.blueprint.toml") == f.s->open_blueprint()->text);
     auto state = f.s->open_blueprint();
     CHECK(state->dirty == false);
+    CHECK(state->id == std::optional<std::string>("my_view"));
     CHECK(state->path == std::optional<std::string>("instruments/my_view/my_view.blueprint.toml"));
     for (const auto& entry : fs::directory_iterator(f.ws + "/instruments/my_view"))
         CHECK(entry.path().filename().string().find(".tmp") == std::string::npos);
@@ -393,11 +396,13 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
 
     // Saving under another id writes a copy and leaves the open blueprint's home.
     ok(*f.s, "instrument.save", {{"id", "copy"}}, kUi);
+    CHECK(f.s->open_blueprint()->id == std::optional<std::string>("my_view"));
     CHECK(f.s->open_blueprint()->path == std::optional<std::string>("instruments/my_view/my_view.blueprint.toml"));
-    CHECK(read_text(f.ws + "/instruments/copy/copy.blueprint.toml").find("id = \"copy\"") != std::string::npos);
+    CHECK(read_text(f.ws + "/instruments/copy/copy.caliper.toml").find("id = \"local.copy\"") != std::string::npos);
+    CHECK(read_text(f.ws + "/instruments/copy/copy.blueprint.toml") == f.s->open_blueprint()->text);
     // An id that maps to a taken manifest id is refused.
-    ok(*f.s, "blueprint.new", {{"id", "my-view"}});
-    CHECK(err(*f.s, "instrument.save") == "instrument.exists");
+    ok(*f.s, "blueprint.new");
+    CHECK(err(*f.s, "instrument.save", {{"id", "my-view"}}) == "instrument.exists");
 
     const json listed = ok(*f.s, "instrument.list");
     REQUIRE(listed["instruments"].size() == 2);
@@ -407,6 +412,7 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
 
     const json opened = ok(*f.s, "instrument.open", {{"id", "my_view"}});
     CHECK(opened["title"] == "My view");
+    CHECK(f.s->open_blueprint()->id == std::optional<std::string>("my_view"));
     CHECK(f.s->open_blueprint()->blueprint.find_panel("p")->title == std::optional<std::string>("Loss"));
     CHECK(err(*f.s, "instrument.open", {{"id", "none"}}) == "instrument.not_found");
     write_text(f.ws + "/instruments/lib/lib.caliper.toml", "[instrument]\nid = \"local.lib\"\nname = \"Lib\"\nversion = \"1.0.0\"\n");
@@ -414,18 +420,20 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
     write_text(f.ws + "/instruments/bad/bad.caliper.toml", "[instrument]\nkind = \"blueprint\"\nblueprint = \"../../x.blueprint.toml\"\n");
     CHECK(err(*f.s, "instrument.open", {{"id", "bad"}}) == "instrument.not_blueprint");
     write_text(f.ws + "/instruments/broken/broken.caliper.toml", "[instrument]\nkind = \"blueprint\"\nblueprint = \"broken.blueprint.toml\"\n");
-    write_text(f.ws + "/instruments/broken/broken.blueprint.toml", "caliper_blueprint = 3\n[instrument]\nid = \"broken\"\nnope = 1\n");
+    write_text(f.ws + "/instruments/broken/broken.blueprint.toml", "caliper_blueprint = 4\n[instrument]\nnope = 1\n");
     CHECK(err(*f.s, "instrument.open", {{"id", "broken"}}) == "blueprint.unknown_key");
     CHECK(ok(*f.s, "instrument.list")["instruments"].size() == 3);  // the broken one still lists; lib is not a blueprint
 
-    CHECK(ok(*f.s, "blueprint.open", {{"path", "instruments/copy/copy.blueprint.toml"}})["id"] == "copy");
+    CHECK(ok(*f.s, "blueprint.open", {{"path", "instruments/copy/copy.blueprint.toml"}})["path"] ==
+          "instruments/copy/copy.blueprint.toml");
+    CHECK(f.s->open_blueprint()->id == std::optional<std::string>("copy"));
     CHECK(err(*f.s, "blueprint.open", {{"path", "../outside/x.blueprint.toml"}}) == "blueprint.path_refused");
     CHECK(err(*f.s, "blueprint.open", {{"path", f.ws + "/instruments/copy/copy.blueprint.toml"}}) == "blueprint.path_refused");
     CHECK(err(*f.s, "blueprint.open", {{"path", "instruments/none.blueprint.toml"}}) == "blueprint.not_found");
     CHECK(err(*f.s, "blueprint.open", {{"path", "instruments/copy/copy.caliper.toml"}}) == "command.invalid_args");
 #ifndef _WIN32
     fs::create_symlink(f.outside, f.ws + "/link");
-    write_text(f.outside + "/evil.blueprint.toml", "caliper_blueprint = 3\n[instrument]\nid = \"evil\"\n");
+    write_text(f.outside + "/evil.blueprint.toml", "caliper_blueprint = 4\n");
     CHECK(err(*f.s, "blueprint.open", {{"path", "link/evil.blueprint.toml"}}) == "blueprint.path_refused");
 #endif
     write_text(f.ws + "/big.blueprint.toml", std::string(600 * 1024, '#'));
@@ -439,8 +447,8 @@ TEST_CASE("instrument.save writes the manifest id the caller names, and an overw
         const std::size_t at = text.find("id = \"");
         return at == std::string::npos ? std::string() : text.substr(at + 6, text.find('"', at + 6) - at - 6);
     };
-    ok(*f.s, "blueprint.new", {{"id", "circuit_trace"}, {"title", "Circuit Trace"}});
-    ok(*f.s, "instrument.save", {{"manifest_id", "ai.caliperapp.circuit-trace"}});
+    ok(*f.s, "blueprint.new", {{"title", "Circuit Trace"}});
+    ok(*f.s, "instrument.save", {{"id", "circuit_trace"}, {"manifest_id", "ai.caliperapp.circuit-trace"}});
     CHECK(manifest_id("circuit_trace") == "ai.caliperapp.circuit-trace");
     // An overwrite without manifest_id, as the app's Save sends, keeps it.
     ok(*f.s, "instrument.save", {{"overwrite", true}});
@@ -455,9 +463,10 @@ TEST_CASE("instrument.save writes the manifest id the caller names, and an overw
     ok(*f.s, "instrument.save", {{"overwrite", true}, {"manifest_id", "ai.caliperapp.circuit-trace"}});
 
     // Another instrument may not take a manifest id in use; without one, a new instrument is local.<id>.
-    ok(*f.s, "blueprint.new", {{"id", "other_view"}});
-    CHECK(err(*f.s, "instrument.save", {{"manifest_id", "ai.caliperapp.circuit-trace"}}) == "instrument.exists");
-    ok(*f.s, "instrument.save");
+    ok(*f.s, "blueprint.new");
+    CHECK(err(*f.s, "instrument.save", {{"id", "other_view"}, {"manifest_id", "ai.caliperapp.circuit-trace"}}) ==
+          "instrument.exists");
+    ok(*f.s, "instrument.save", {{"id", "other_view"}});
     CHECK(manifest_id("other_view") == "local.other-view");
 }
 
@@ -474,7 +483,7 @@ TEST_CASE("a SessionHost serves the app's commands, and panel.render draws resol
     CHECK(err(*f.s, "panel.render", {{"id", "p"}}) == "blueprint.no_open_blueprint");
 
     ok(*f.s, "data.import", {{"paths", {"data/heat.safetensors"}}});
-    ok(*f.s, "blueprint.new", {{"id", "r"}});
+    ok(*f.s, "blueprint.new");
     ok(*f.s, "source.add", {{"id", "h"}, {"catalog", "tensor:heat_w"}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "heatmap"}, {"bind", {{"values", "h"}}}});
     CHECK(err(*f.s, "panel.render", {{"id", "zz"}}) == "panel.not_found");
@@ -498,7 +507,7 @@ TEST_CASE("a SessionHost serves the app's commands, and panel.render draws resol
 TEST_CASE("the journal records the session, and a replay rebuilds the open blueprint") {
     Fixture f("journal");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*f.s, "blueprint.new", {{"id", "j"}});
+    ok(*f.s, "blueprint.new");
     ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*f.s, "source.add", {{"id", "x"}, {"sql", "SELECT 1 AS one"}, {"dry_run", true}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "table"}, {"bind", {{"rows", "m"}}}});
@@ -535,7 +544,7 @@ public:
 TEST_CASE("the journal keeps the orbit that camera.save saved, and a replay needs no app") {
     Fixture f("camera");
     f.s->set_host(std::make_shared<OrbitHost>());
-    ok(*f.s, "blueprint.new", {{"id", "c"}});
+    ok(*f.s, "blueprint.new");
     ok(*f.s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     ok(*f.s, "camera.save", {{"panel", "world"}, {"name", "side"}});
     const blueprint::Blueprint expected = f.s->open_blueprint()->blueprint;
@@ -626,7 +635,7 @@ TEST_CASE("running a Python loader asks every origin but the person's own, per i
 TEST_CASE("a dry run and an edit that changes nothing leave no trace in the history or the journal") {
     Fixture f("no-effect");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*f.s, "blueprint.new", {{"id", "n"}});
+    ok(*f.s, "blueprint.new");
     ok(*f.s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*f.s, "panel.create", {{"id", "p"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
     ok(*f.s, "panel.patch", {{"id", "p"}, {"patch", {{"title", "A"}}}});
@@ -691,7 +700,7 @@ TEST_CASE("session: the program host reconciles after each change of the open bl
     auto s = open_session(fresh_dir("session_reconcile") + "/workspace");
     RecordingProgramHost programs;
     s->set_program_host(&programs);
-    ok(*s, "blueprint.new", {{"id", "gpu"}});
+    ok(*s, "blueprint.new");
     CHECK(programs.programs == std::vector<std::size_t>{0});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     const json image = {{"id", "image"},

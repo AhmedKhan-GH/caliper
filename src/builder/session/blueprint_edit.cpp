@@ -403,7 +403,6 @@ BlueprintEdit set_text(const blueprint::Blueprint& s, const json& args, const bl
     BlueprintEdit out;
     for (auto& d : checked.diagnostics)
         if (!d.is_error()) out.warnings.push_back(std::move(d));
-    out.result = json{{"id", checked.blueprint.instrument.id}};
     out.blueprint = std::move(checked.blueprint);
     return out;
 }
@@ -707,7 +706,6 @@ BlueprintEdit apply_blueprint_edit(const blueprint::Blueprint& s, std::string_vi
 
 blueprint::Blueprint new_blueprint_from_args(const json& args) {
     blueprint::Blueprint s;
-    s.instrument.id = args.value("id", std::string());
     if (args.contains("title") && args["title"].is_string()) s.instrument.title = args["title"].get<std::string>();
     if (args.contains("description") && args["description"].is_string())
         s.instrument.description = args["description"].get<std::string>();
