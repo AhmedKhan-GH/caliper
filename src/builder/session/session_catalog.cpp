@@ -2,6 +2,9 @@
 // of Session::Impl (session_internal.h).
 #include "session_internal.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace caliper_builder {
 
 namespace {
@@ -104,8 +107,15 @@ CommandOutput Session::Impl::catalog_sample(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::data_query(const CommandContext& ctx) {
     const json& a = ctx.invocation.args;
-    QueryResult q = store->query(str_arg(a, "sql"), static_cast<std::uint64_t>(int_arg(a, "limit", 1000)),
-                                 static_cast<std::uint32_t>(int_arg(a, "timeout_ms", 5000)));
+    const std::uint64_t cursor = static_cast<std::uint64_t>(std::max<std::int64_t>(0, int_arg(a, "cursor", 0)));
+    const std::uint64_t limit = static_cast<std::uint64_t>(std::max<std::int64_t>(1, int_arg(a, "limit", 1000)));
+    const std::uint32_t timeout_ms =
+        a.contains("timeout_ms")
+            ? static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                  int_arg(a, "timeout_ms", 0), 0,
+                  static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())))
+            : default_query_silence_ms();
+    QueryResult q = store->query(str_arg(a, "sql"), limit, timeout_ms, cursor);
     if (q.error) {
         Error e = q.error;
         if (e.code == "loader.sql_not_select") e.code = "data.not_select";
@@ -120,17 +130,18 @@ CommandOutput Session::Impl::data_query(const CommandContext& ctx) {
     for (const auto& c : q.columns) columns.push_back(c.to_json());
     json rows = json::array();
     std::size_t bytes = 0;
-    bool truncated = q.truncated;
     for (auto& row : q.rows) {
         bytes += row.dump(-1, ' ', false, json::error_handler_t::replace).size() + 1;
-        if (bytes > kMaxQueryJson) {
-            truncated = true;
-            break;
-        }
+        if (!rows.empty() && bytes > kMaxQueryJson) break;
         rows.push_back(std::move(row));
     }
+    const std::uint64_t returned = static_cast<std::uint64_t>(rows.size());
+    const bool truncated = q.total_rows > cursor && returned < (q.total_rows - cursor);
+    const json next_cursor_json = truncated ? json(cursor + returned) : json(nullptr);
     return CommandOutput::ok({{"columns", std::move(columns)},
                               {"rows", std::move(rows)},
+                              {"total_rows", q.total_rows},
+                              {"next_cursor", next_cursor_json},
                               {"truncated", truncated},
                               {"elapsed_ms", q.elapsed_ms}});
 }
