@@ -21,10 +21,10 @@ requirements = [
     "Example code under Apache-2.0 license",
 ]
 run_steps = [
-    { summary = "Clone the repository and check out the pinned commit.", command = "git clone https://github.com/AhmedKhan-GH/caliper-circuit-trace.git && cd caliper-circuit-trace && git checkout 58fd56a64525b9ad1090a434e7dd3aea162b885a" },
-    { summary = "Create a virtual environment for Python 3.12 and install caliper[interp] from the Caliper checkout alongside this package.", command = 'uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e "$CALIPER_SRC[interp]" -e .' },
-    { summary = "Set CALIPER_BUILD_DIR to the release build and open the interactive Dallas trace in Caliper App.", command = "CALIPER_BUILD_DIR=$CALIPER_SRC/cmake-build-release .venv/bin/caliper-circuit-trace --model $GEMMA_2_2B_DIR --dictionary $GEMMA_SCOPE_DIR --preset dallas --output out/dallas-show --show" },
-    { summary = "Run the headless acceptance check for Dallas against reference/REFERENCE-RESULTS-12.json.", command = "CALIPER_BUILD_DIR=$CALIPER_SRC/cmake-build-release CALIPER_TEST_NO_WINDOW=1 .venv/bin/caliper-circuit-trace --model $GEMMA_2_2B_DIR --dictionary $GEMMA_SCOPE_DIR --output out/dallas --acceptance --reference reference/REFERENCE-RESULTS-12.json" },
+    { summary = "Clone the repository and check out the pinned commit.", command = "git clone https://github.com/AhmedKhan-GH/caliper-circuit-trace.git\ncd caliper-circuit-trace\ngit checkout 58fd56a64525b9ad1090a434e7dd3aea162b885a" },
+    { summary = "Create a virtual environment for Python 3.12 and install caliper[interp] from the Caliper checkout alongside this package.", command = "uv venv --python 3.12 .venv\nuv pip install --python .venv/bin/python -e \"$CALIPER_SRC[interp]\" -e ." },
+    { summary = "Set CALIPER_BUILD_DIR to the release build and open the interactive Dallas trace in Caliper App.", command = "CALIPER_BUILD_DIR=$CALIPER_SRC/cmake-build-release \\\n  .venv/bin/caliper-circuit-trace \\\n  --model $GEMMA_2_2B_DIR \\\n  --dictionary $GEMMA_SCOPE_DIR \\\n  --preset dallas \\\n  --output out/dallas-show \\\n  --show" },
+    { summary = "Run the headless acceptance check for Dallas against reference/REFERENCE-RESULTS-12.json.", command = "CALIPER_BUILD_DIR=$CALIPER_SRC/cmake-build-release \\\n  CALIPER_TEST_NO_WINDOW=1 \\\n  .venv/bin/caliper-circuit-trace \\\n  --model $GEMMA_2_2B_DIR \\\n  --dictionary $GEMMA_SCOPE_DIR \\\n  --output out/dallas \\\n  --acceptance \\\n  --reference reference/REFERENCE-RESULTS-12.json" },
 ]
 media = { poster = "site/assets/examples/circuit-trace.jpg", video = "" }
 playback = ""

@@ -497,7 +497,8 @@ class ExamplesDocsGeneratorTest(unittest.TestCase):
             self.assertIn(f"- {req}", page_md)
         for step in circuit["run_steps"]:
             self.assertIn(step["summary"], page_md)
-            self.assertIn(step["command"], page_md)
+            indented_cmd = "\n".join(f"    {ln}" for ln in step["command"].splitlines())
+            self.assertIn(indented_cmd, page_md)
 
         try:
             from sternbild_docs import headings as sb_headings
