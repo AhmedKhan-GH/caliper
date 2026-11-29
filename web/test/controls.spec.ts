@@ -123,9 +123,10 @@ test.describe('run controls and the controls panel', () => {
       await page.mouse.down();
       for (let k = 1; k <= 20; k++) await page.mouse.move(box.x + 4 + (box.width - 8) * k / 20, box.y + box.height / 2);
       await page.mouse.up();
-      await roundTrip.poll(async () => (await param(page, 'lr'))?.value).toBeCloseTo(0.1, 6);
+      // At the right end of the range input, fromPos(SLIDER) rounds via toPrecision(6) to exact 0.1.
+      await roundTrip.poll(async () => (await param(page, 'lr'))?.value).toBe(0.1);
       const sets = prod.controls.slice(sent).filter((c) => c.op === 'set' && c.name === 'lr');
-      expect(sets.at(-1)?.value).toBeCloseTo(0.1, 6);
+      expect(sets.at(-1)?.value).toBe(0.1);
       await page.screenshot({ path: shotPath(info, 'controls-applied') });
     } finally {
       await other.close();

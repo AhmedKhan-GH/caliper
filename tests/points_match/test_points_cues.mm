@@ -124,10 +124,11 @@ void run_cues(bool packed) {
     // ---- The comparison and the picks -----------------------------------------------------------
     const Comparison c = compare(p.color, p.ids, b.image, kSize);
     MESSAGE("points cues (", coloring, "): ", c.differ, " differing pixels, ", c.interior, " interior pixels (",
-            c.lit_interior, " lit, largest gap ", c.max_interior, "), ", c.edge, " edge pixels (largest gap ", c.max_edge,
-            "), ", c.failed, " failed");
+            c.lit_interior, " lit, ", c.ref_lit_interior, " ref, largest gap ", c.max_interior, "), ", c.edge,
+            " edge pixels (largest gap ", c.max_edge, "), ", c.failed, " failed");
     CHECK_MESSAGE(c.failed == 0, c.failed, " pixels outside the tolerances; ", c.first);
-    CHECK(c.lit_interior >= 2000);
+    CHECK(c.lit_interior == c.ref_lit_interior);
+    CHECK(c.lit_interior > 0);
     // 16 points that show an interior pixel in the piece's ID image, spread over the cloud: the
     // built-in's pick there names each one.
     std::vector<std::uint64_t> shown;

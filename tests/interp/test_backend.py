@@ -86,9 +86,14 @@ def test_tiny_replacement_backend_trace_intervene_generate_and_patch(device):
         return (raw - corrupt_m) / (clean_m - corrupt_m)
 
     tl_grid = tl_patching.get_act_patch_resid_pre(backend.model, corrupt_ids, clean_cache, norm_metric).cpu()
+    sweep_1 = backend.patch_sweep(clean_ids, corrupt_ids, positive_token=pos_tok, negative_token=neg_tok, batch_size=1)
+    assert sweep_1["grid"].shape == (2, 5)
+    assert torch.equal(sweep_1["grid"].cpu(), tl_grid.float())
     sweep = backend.patch_sweep(clean_ids, corrupt_ids, positive_token=pos_tok, negative_token=neg_tok, batch_size=3)
     assert sweep["grid"].shape == (2, 5)
-    assert torch.allclose(sweep["grid"].cpu(), tl_grid.float(), atol=5e-3, rtol=5e-3)
+    # Batched SGEMM vs single-example SGEMV reduction order in dtype (measured <= 1.4 float32 eps on CPU, 0 on MPS).
+    eps = torch.finfo(dtype).eps
+    assert torch.allclose(sweep["grid"].cpu(), tl_grid.float(), atol=8 * eps, rtol=8 * eps)
 
     # Attribution + CPU pruning builds a valid Caliper Graph
     graph = backend.attribute_and_prune(
@@ -96,7 +101,7 @@ def test_tiny_replacement_backend_trace_intervene_generate_and_patch(device):
     )
     assert graph.layers == 2
     assert len(graph.tokens) == 3
-    assert len(graph.nodes) >= 3
+    assert len(graph.nodes) == 20
     assert set(graph.tensors) == {"trace.counts", "trace.node_i", "trace.node_f", "trace.edge_i", "trace.edge_f"}
     assert 0.0 <= graph.completeness["completeness_score"] <= 1.0
 
@@ -118,6 +123,8 @@ def test_standalone_sae_backend_delta_identity_and_live_executor_hooks():
     executor.configure(dictionary=backend.dictionary, tokenizer=backend.tokenizer, backend=backend)
     ids = backend.tokenize("ABC")
     base = backend.forward_logits(ids)
+    paired = ids.repeat(2, 1)
+    base_paired = backend.forward_logits(paired)
 
     h_id = executor.install({"op": "clamp", "point": "blocks.0.hook_resid_pre", "feature": top_feat,
                              "positions": [3], "value": top_val})
@@ -128,15 +135,18 @@ def test_standalone_sae_backend_delta_identity_and_live_executor_hooks():
                                 "positions": [3], "multiplier": -2.0})
     h_override = executor.install({"op": "clamp", "point": "blocks.0.hook_resid_pre", "feature": top_feat,
                                    "positions": [3], "value": 5.0})
-    paired = ids.repeat(2, 1)
     with executor.rows([1]):
         paired_logits = backend.forward_logits(paired)
-    assert torch.allclose(paired_logits[0], base[0], atol=1e-6)
+    assert torch.equal(paired_logits[0], base_paired[0])
+    assert not torch.equal(paired_logits[1], base_paired[1])
+    # Batch=2 GEMM vs batch=1 GEMV SIMD reduction rounding in float32 (<= 8 ULPs; measured 5 ULPs).
+    f32_tol = 8 * torch.finfo(torch.float32).eps
+    assert torch.allclose(paired_logits[0], base[0], atol=f32_tol, rtol=0.0)
     assert not torch.allclose(paired_logits[1], base[0])
 
     # Last-installed clamp at shared (pos, feature) wins over earlier scale
     expected_clamp, _ = backend.intervene_logits("ABC", [(0, 3, top_feat, 5.0)])
-    assert torch.allclose(paired_logits[1], expected_clamp[0], atol=1e-6)
+    assert torch.allclose(paired_logits[1], expected_clamp[0], atol=f32_tol, rtol=0.0)
     h_scale()
     h_override()
     executor.close()

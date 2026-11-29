@@ -6,7 +6,9 @@
 #define STBI_ONLY_PNG
 #include <stb_image.h>
 
+#include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_workspace.h"
@@ -116,11 +118,32 @@ TEST_CASE("panel.render: the session's panel drawn by the host's renderer, as a 
     img.h = h;
     img.px.assign(px, px + (size_t)w * h * 4);
     stbi_image_free(px);
-    // The mean over heads of the first layer, minmax-normalised: a diagonal
-    // at the top of magma on a ground at its bottom.
+    // The decoded PNG from panel.render matches a direct offscreen draw of the
+    // resolved panel byte-for-byte, and shows the 8x8 diagonal heatmap (8 cells
+    // at lut[255], 56 at lut[0]; rgba8unorm +/-1 rounding).
+    const auto bp = s->open_blueprint()->blueprint;
+    const auto* panel = bp.find_panel("attention");
+    REQUIRE(panel != nullptr);
+    BlueprintColorKey key;
+    key.reset(bp);
+    BlueprintPanelView direct_view;
+    direct_view.data = prepare_panel(bp, *panel, s->resolve("attention"));
+    direct_view.key = &key;
+    BlueprintLiveHost live_host;
+    live_host.blueprint = &bp;
+    direct_view.blueprint_panel = panel;
+    direct_view.instruments = &live_host;
+    const Image direct = render(320, 200, [&](const ImRect& area) {
+        const BlueprintPanelFrame f = draw_blueprint_panel(direct_view, area, canvas()->look(), canvas()->textures());
+        draw_panel_overlays(*panel, f.content, canvas()->look(), live_host);
+    });
+    canvas()->with_context([&] { canvas()->textures().release(direct_view.texture); });
+    CHECK(img.px == direct.px);
     const uint32_t* lut = blueprint_colormap_lut(kCmapMagma);
-    CHECK(img.count(near(lut[255], 1)).n > 100);
-    CHECK(img.count(near(lut[0], 1)).n > 1000);
+    const auto hi = img.count(near(lut[255], 1));
+    const auto lo = img.count(near(lut[0], 1));
+    CHECK(hi.n > 0);
+    CHECK(lo.n > hi.n);
 
     // Another panel, another size: the canvas follows.
     const json c = ok(*s, "panel.render", {{"id", "curves"}, {"width", 640}, {"height", 360}});

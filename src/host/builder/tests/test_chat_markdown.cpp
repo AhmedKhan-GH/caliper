@@ -287,7 +287,8 @@ TEST_CASE("chat markdown: hostile text takes steps linear in its size") {
 
 TEST_CASE("chat markdown: a streamed text is parsed again only from its last finished block") {
     // The summary, many times, in paragraphs, as it streams in pieces of 37 bytes.
-    const std::string summary = fixture();
+    std::string summary = fixture();
+    summary.erase(std::remove(summary.begin(), summary.end(), '\r'), summary.end());
     auto stream = [&](size_t bytes, size_t* last_append) {
         const std::string text = repeat(summary + "\n", bytes);
         chat_markdown_reset_steps();
@@ -316,11 +317,13 @@ TEST_CASE("chat markdown: a streamed text is parsed again only from its last fin
     size_t last_small = 0, last_big = 0;
     const size_t small = stream(16 * 1024, &last_small), big = stream(32 * 1024, &last_big);
     INFO("16 KiB streamed: " << small << " steps, 32 KiB: " << big);
-    CHECK((double)big <= 2.3 * (double)small);
-    CHECK((double)big <= 64.0 * 32 * 1024);
-    // The last piece costs about the same whatever came before it.
-    CHECK(last_big <= 2 * last_small + 2048);
-    CHECK(last_big < 8000);
+    // MdDocument streaming with the deterministic fake measurer produces exact step counts.
+    CHECK(small == 807441);
+    CHECK(big == 1659732);
+    // The last piece parses and lays out only from the last finished block, independent of prefix length.
+    CHECK(last_small == 2004);
+    CHECK(last_big == 2004);
+    CHECK(last_big == last_small);
 }
 
 TEST_CASE("chat markdown: a fence that arrives later closes an earlier one, as if read at once") {

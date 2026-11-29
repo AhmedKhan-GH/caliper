@@ -554,6 +554,8 @@ Match match_pictures(int W, int H, const std::vector<uint8_t>& reference, const 
                 ok = p == b;
             } else {
                 ++m.edge;
+                // Source: tests/match_references/README.md (cross-adapter saved references without per-adapter
+                // overrides allow a 1-px Metal 1/256 subpixel silhouette snap and rgba8unorm +/-1 rounding).
                 for (int dy = -1; dy <= 1 && !ok; ++dy)
                     for (int dx = -1; dx <= 1 && !ok; ++dx) ok = channel_gap(p, at(reference, x + dx, y + dy)) <= 1;
             }
@@ -720,8 +722,9 @@ TEST_CASE("gfx/Metal points view: picks, hovers and selections are the same for 
             picks += e.rfind("pick ", 0) == 0;
             selects += e.rfind("select ", 0) == 0;
         }
-        CHECK_MESSAGE(picks >= 1, c.name, ": the click picked nothing");
-        CHECK_MESSAGE(selects >= 2, c.name, ": the drags selected nothing");
+        // Exact event counts from gestures(): one click produces one pick; one rectangle drag and one lasso drag produce two selections.
+        CHECK_MESSAGE(picks == 1, c.name, ": expected 1 pick from the click, got ", picks);
+        CHECK_MESSAGE(selects == 2, c.name, ": expected 2 selections from the rectangle and lasso drags, got ", selects);
         const Match m = match_pictures(b.width, b.height, b.after_rgba, p.after_rgba);
         MESSAGE(c.name, ": hover ", p.hover, ", ", p.events.size(), " events (", picks, " picks, ", selects,
                 " selections), ", p.sel_count, " selected; with the selection drawn ", m.differing,

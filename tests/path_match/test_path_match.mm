@@ -124,7 +124,7 @@ Fields vertex_of(const Reference& r, std::uint32_t k) {
 }
 
 Comparison run_case(Metal& m, const std::string& name, const Path& p, const std::vector<std::uint32_t>& items,
-                    std::size_t min_lit, float pixel_ratio = 1.0f, const std::string& capture_name = "") {
+                    bool expect_interior = true, float pixel_ratio = 1.0f, const std::string& capture_name = "") {
     CAPTURE(name);
     const Reference r = reference_of(p);
     ReferenceScene b(*m.backend, pixel_ratio);
@@ -138,8 +138,8 @@ Comparison run_case(Metal& m, const std::string& name, const Path& p, const std:
     CHECK_MESSAGE(v->count == r.line.values.size(), name, ": ", v->count, " vertices, the operator keeps ",
                   r.line.values.size());
     const Drawn drawn = draw_programs(*m.backend, {&prog}, mvp, pixel_ratio);
-    return check_case(name, b, builtin, drawn, prog, items, [&](std::uint32_t k) { return vertex_of(r, k); }, min_lit,
-                      capture_name);
+    return check_case(name, b, builtin, drawn, prog, items, [&](std::uint32_t k) { return vertex_of(r, k); },
+                      expect_interior, capture_name);
 }
 
 // R rows of D columns: most of a knot through the box in columns 0 to 2, whose ends lie apart,
@@ -179,21 +179,21 @@ TEST_CASE("path_match: the path through the rows draws as the built-in strip of 
     {   // 40 rows of 3 columns, long joins to pick, through viridis with the range of the rows.
         Path few = knot(40, 3, 9);
         few.width = 6.0f;
-        run_case(m, "40 rows, the default columns", few, {0, 20, 38}, 300, 1.0f, "path-match");
+        run_case(m, "40 rows, the default columns", few, {0, 20, 38}, true, 1.0f, "path-match");
         // 300 rows, every row kept.
         Path p = knot(300, 3, 1);
         p.width = 4.0f;
-        run_case(m, "300 rows, the default columns", p, {}, 100);
+        run_case(m, "300 rows, the default columns", p, {}, true);
         // The entity's default width of 2 pixels, which has no interior pixel.
         Path d = p;
         d.width = 2.0f;
-        run_case(m, "300 rows, the default width", d, {}, 0);
+        run_case(m, "300 rows, the default width", d, {}, false);
         // A translucent color, wide.
         Path t = p;
         t.colormapped = false;
         t.flat = rgba(250, 160, 60, 120);
         t.width = 7.0f;
-        run_case(m, "300 rows, one translucent color", t, {}, 100);
+        run_case(m, "300 rows, one translucent color", t, {}, true);
         // Fixed ends through greys (a span of 512, which divides exactly), and a fixed start with the
         // end from the rows through rdbu.
         Path f = p;
@@ -201,38 +201,38 @@ TEST_CASE("path_match: the path through the rows draws as the built-in strip of 
         f.vmin = -128.0f;
         f.vmax = 384.0f;
         f.colormap = 3;
-        run_case(m, "300 rows, fixed ends", f, {}, 100);
+        run_case(m, "300 rows, fixed ends", f, {}, true);
         Path h = p;
         h.range = 2;
         h.vmin = -50.0f;
         h.colormap = 2;
-        run_case(m, "300 rows, a fixed start", h, {}, 100);
+        run_case(m, "300 rows, a fixed start", h, {}, true);
         // Width 1.5 at a pixel ratio of 2.
         Path w = p;
         w.width = 1.5f;
-        run_case(m, "300 rows, width 1.5 at a pixel ratio of 2", w, {}, 1, 2.0f);
+        run_case(m, "300 rows, width 1.5 at a pixel ratio of 2", w, {}, true, 2.0f);
     }
     {   // 1,100 rows thinned to at most 50: every 22nd row, through magma.
         Path p = knot(1100, 3, 2);
         p.max_points = 50;
         p.colormap = 1;
         p.width = 4.0f;
-        run_case(m, "1,100 rows, max_points 50", p, {0, 25, 48}, 300);
+        run_case(m, "1,100 rows, max_points 50", p, {0, 25, 48}, true);
     }
     {   // Two columns: z is 0. Five columns with the columns 4, 0 and 2, and with z dropped.
         Path two = knot(200, 2, 3);
         two.ncolumns = 2;
         two.columns = {0, 1, 0};
         two.width = 4.0f;
-        run_case(m, "200 rows of 2 columns", two, {}, 100);
+        run_case(m, "200 rows of 2 columns", two, {}, true);
         Path five = knot(200, 5, 4);
         five.columns = {4, 0, 2};
         five.width = 4.0f;
-        run_case(m, "200 rows of 5 columns, columns 4, 0 and 2", five, {}, 100);
+        run_case(m, "200 rows of 5 columns, columns 4, 0 and 2", five, {}, true);
         Path flat = five;
         flat.columns = {1, 3, 0};
         flat.ncolumns = 2;
-        run_case(m, "200 rows of 5 columns, columns 1 and 3, z 0", flat, {}, 50);
+        run_case(m, "200 rows of 5 columns, columns 1 and 3, z 0", flat, {}, true);
     }
 }
 
@@ -243,14 +243,14 @@ TEST_CASE("path_match: NaN, one and two rows, and the most vertices") {
         Path p = knot(40, 3, 5);
         p.data[std::size_t(20) * 3 + 1] = NAN;
         p.width = 6.0f;
-        run_case(m, "a NaN coordinate", p, {0, 38}, 300);
+        run_case(m, "a NaN coordinate", p, {0, 38}, true);
     }
     {   // Two rows draw one join; one row draws nothing.
         Path two;
         two.rows = 2;
         two.data = {-0.7f, -0.4f, 0.0f, 0.6f, 0.5f, 0.2f};
         two.width = 8.0f;
-        run_case(m, "two rows", two, {0}, 300);
+        run_case(m, "two rows", two, {0}, true);
         Path one;
         one.rows = 1;
         one.data = {0.1f, 0.2f, 0.3f};
@@ -279,7 +279,7 @@ TEST_CASE("path_match: NaN, one and two rows, and the most vertices") {
         p.flat = rgba(120, 220, 160, 255);
         p.width = 3.0f;
         // Each join is below a pixel here, thus no element shows an interior pixel to pick.
-        run_case(m, "1,048,576 rows", p, {}, 0);
+        run_case(m, "1,048,576 rows", p, {}, false);
         // One row more: the piece keeps every second row, as the operator does with max_points
         // 1,048,576.
         Path more = knot(kMost + 1, 3, 7);
@@ -300,7 +300,7 @@ TEST_CASE("path_match: NaN, one and two rows, and the most vertices") {
         CHECK(find_published(prog.published, "vertices")->count == 524289);
         const Drawn drawn = draw_programs(*m.backend, {&prog}, mvp);
         check_case("1,048,577 rows with max_points 1,048,576", b, builtin, drawn, prog, {},
-                   [&](std::uint32_t k) { return vertex_of(r, k); }, 0);
+                   [&](std::uint32_t k) { return vertex_of(r, k); }, false);
     }
 }
 

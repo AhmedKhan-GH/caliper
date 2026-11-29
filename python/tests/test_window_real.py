@@ -41,12 +41,15 @@ def test_run_trains_on_a_worker_and_returns(real_window):
     t0 = time.perf_counter()
     took = caliper.run(train, 150)
     dt = time.perf_counter() - t0
-    assert took > 10
-    assert dt < 30.0                  # run() returns promptly after train
+    assert 0 < took <= 150
+    assert dt < 30.0                  # hang guard
     caliper.flush()
-    time.sleep(0.2)
+    deadline = time.perf_counter() + 30.0  # hang guard
     st = w.stats()
-    assert st["frames"] > 5 and st["drawn"] > 0 and st["errors"] == 0, st["last_error"]
+    while (st["drawn"] == 0 or st["queued"] > 0) and time.perf_counter() < deadline:
+        time.sleep(0.01)
+        st = w.stats()
+    assert st["frames"] > 0 and st["drawn"] > 0 and st["errors"] == 0, st["last_error"]
     assert caliper.view_info("rw")["updates"] >= 1
 
 

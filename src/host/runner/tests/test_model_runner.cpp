@@ -580,7 +580,8 @@ TEST_CASE("runner: a managed run starts, forks from a checkpoint with a lower lr
     const std::size_t at = static_cast<std::size_t>(ck["step"].get<std::uint64_t>());
     REQUIRE(forked.size() > at);
     for (std::size_t i = 0; i < at; ++i) CHECK(std::isnan(forked[i]));
-    CHECK(forked[at] == doctest::Approx(ck["loss"].get<double>() * (1.0 - 0.01)).epsilon(1e-4));
+    // caliper.series transmits loss values as IEEE 754 float32 (RunConnection::Series::values).
+    CHECK(forked[at] == static_cast<float>(ck["loss"].get<double>() * (1.0 - 0.01)));
     CHECK(forked[at] < parent.front());
     std::vector<std::string> lines;
     REQUIRE(!runner.logs(fork.id, 200, &lines));

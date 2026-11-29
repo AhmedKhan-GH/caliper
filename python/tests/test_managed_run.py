@@ -223,7 +223,7 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
     c0 = child.wait_for(lambda: child.lines()[:2] if len(child.lines()) >= 2 else None,
                         "two steps of the fork")
     assert c0[0]["step"] == step and c0[1]["step"] == step + 1
-    assert c0[0]["loss"] == pytest.approx(at["loss"], rel=1e-6, abs=1e-9)
+    assert c0[0]["loss"] == at["loss"]
     assert c0[0]["lr"] == 0.01 and c0[0]["noise"] == 0.5 and c0[0]["depth"] == 3
     assert c0[1]["loss"] != nxt["loss"]                       # the new rate changed the weights
     assert f"resumes from {path} at step {step}" in child.output()

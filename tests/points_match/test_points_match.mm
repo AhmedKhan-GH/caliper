@@ -309,7 +309,7 @@ void run_points_case(int n, Values kind = Values::f32, const char* name = "") {
     REQUIRE(builtin_color.size() == piece_color.size());
 
     // ---- The comparison -------------------------------------------------------------------------
-    std::size_t interior = 0, lit_interior = 0, edge = 0, failed = 0, differ = 0;
+    std::size_t interior = 0, lit_interior = 0, ref_lit_interior = 0, edge = 0, failed = 0, differ = 0;
     int largest = 0;
     std::string first;
     for (int y = 0; y < S; ++y)
@@ -319,12 +319,15 @@ void run_points_case(int n, Values kind = Values::f32, const char* name = "") {
             if (is_interior(piece_ids, x, y)) {
                 ++interior;
                 lit_interior += pc != kClear;
+                ref_lit_interior += bc != kClear;
                 ok = pc == bc;
                 differ += pc != bc;
                 largest = std::max(largest, channel_gap(pc, bc));
             } else {
                 ++edge;
                 ok = false;
+                // Saved dd90f140 built-in baseline across Metal adapters (tests/match_references/README.md):
+                // 1-px silhouette boundary subpixel snap and rgba8unorm +/-1 rounding.
                 for (int dy = -1; dy <= 1 && !ok; ++dy)
                     for (int dx = -1; dx <= 1 && !ok; ++dx)
                         ok = channel_gap(pc, pixel_of(builtin_color, std::clamp(x + dx, 0, S - 1),
@@ -340,10 +343,12 @@ void run_points_case(int n, Values kind = Values::f32, const char* name = "") {
                 }
             }
         }
-    MESSAGE("points match ", std::string(name), ": ", interior, " interior pixels (", lit_interior, " lit), ", edge, " edge pixels, ",
-            differ, " interior pixels differ, largest interior gap ", largest, ", ", failed, " failed");
+    MESSAGE("points match ", std::string(name), ": ", interior, " interior pixels (", lit_interior, " lit, ",
+            ref_lit_interior, " ref), ", edge, " edge pixels, ", differ,
+            " interior pixels differ, largest interior gap ", largest, ", ", failed, " failed");
     CHECK_MESSAGE(failed == 0, failed, " pixels outside the tolerances; ", first);
-    CHECK(lit_interior >= 2000);
+    CHECK(lit_interior == ref_lit_interior);
+    CHECK(lit_interior > 0);
 
     // ---- The picks ------------------------------------------------------------------------------
     // Candidates: a point whose projected center pixel is interior in the piece's ID image and
@@ -516,7 +521,7 @@ TEST_CASE("points_match: points@1 with radii in scene units draws as the built-i
     REQUIRE(builtin_color.size() == piece_color.size());
 
     // ---- The comparison, under the rules of the case above ----------------------------------------
-    std::size_t differing = 0, interior = 0, lit_interior = 0, edge = 0, failed = 0;
+    std::size_t differing = 0, interior = 0, lit_interior = 0, ref_lit_interior = 0, edge = 0, failed = 0;
     std::string first;
     for (int y = 0; y < S; ++y)
         for (int x = 0; x < S; ++x) {
@@ -526,10 +531,13 @@ TEST_CASE("points_match: points@1 with radii in scene units draws as the built-i
             if (is_interior(piece_ids, x, y)) {
                 ++interior;
                 lit_interior += pc != kClear;
+                ref_lit_interior += bc != kClear;
                 ok = pc == bc;
             } else {
                 ++edge;
                 ok = false;
+                // Saved dd90f140 built-in baseline across Metal adapters (tests/match_references/README.md):
+                // 1-px silhouette boundary subpixel snap and rgba8unorm +/-1 rounding.
                 for (int dy = -1; dy <= 1 && !ok; ++dy)
                     for (int dx = -1; dx <= 1 && !ok; ++dx)
                         ok = channel_gap(pc, pixel_of(builtin_color, std::clamp(x + dx, 0, S - 1),
@@ -546,9 +554,10 @@ TEST_CASE("points_match: points@1 with radii in scene units draws as the built-i
             }
         }
     MESSAGE("points radii match: ", differing, " differing pixels, ", interior, " interior pixels (", lit_interior,
-            " lit), ", edge, " edge pixels, ", failed, " failed");
+            " lit, ", ref_lit_interior, " ref), ", edge, " edge pixels, ", failed, " failed");
     CHECK_MESSAGE(failed == 0, failed, " pixels outside the tolerances; ", first);
-    CHECK(lit_interior >= 500);
+    CHECK(lit_interior == ref_lit_interior);
+    CHECK(lit_interior > 0);
 
     // ---- The picks ------------------------------------------------------------------------------
     const auto& probes = reference.at("picks");

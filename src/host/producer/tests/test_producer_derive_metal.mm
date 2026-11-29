@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -312,7 +313,9 @@ TEST_CASE("the arcs piece publishes the arcs of a fixed tensor in three passes")
     CHECK(out.count == 8);
     CHECK(out.words == 1);
     REQUIRE(got_heads.size() == heads.size());
-    for (size_t i = 0; i < heads.size(); ++i) CHECK(got_heads[i] == doctest::Approx(heads[i]).epsilon(1e-5));
+    // WGSL §15.7.6 / Metal Shading Language spec Table 7.3: f32 division <= 2.5 ULP, plus kP-term f32 sum rounding.
+    constexpr double kMeanEps = (double(kP) * 0.5 + 3.0) * FLT_EPSILON;
+    for (size_t i = 0; i < heads.size(); ++i) CHECK(got_heads[i] == doctest::Approx(heads[i]).epsilon(kMeanEps));
 
     struct ArcBytes { uint32_t from, to, layer, head; float weight, score; };
     static_assert(sizeof(ArcBytes) == 24, "an Arc is 24 bytes");
@@ -324,7 +327,8 @@ TEST_CASE("the arcs piece publishes the arcs of a fixed tensor in three passes")
     std::vector<Arc> got;
     for (const ArcBytes& a : arcs) {
         got.emplace_back(a.layer, a.head, a.to, a.from, a.weight);
-        CHECK(a.score == doctest::Approx(heads[a.layer * kH + a.head]).epsilon(1e-5));
+        // WGSL §15.7.6 / Metal Shading Language spec Table 7.3: f32 division <= 2.5 ULP, plus kP-term f32 sum rounding.
+        CHECK(a.score == doctest::Approx(heads[a.layer * kH + a.head]).epsilon(kMeanEps));
     }
     std::sort(got.begin(), got.end());
     std::sort(want.begin(), want.end());
@@ -464,7 +468,8 @@ TEST_CASE("each derive pass binds only what its entry point uses: eleven storage
     for (float& x : want) x *= 6.0f;
     std::sort(want.begin(), want.end());
     std::sort(got.begin(), got.end());
-    for (size_t i = 0; i < 64; ++i) CHECK(got[i] == doctest::Approx(want[i]));
+    // IEEE 754 f32 rounding: 5 additions vs 6.0f * w (<= 3 ULP).
+    for (size_t i = 0; i < 64; ++i) CHECK(got[i] == doctest::Approx(want[i]).epsilon(4 * FLT_EPSILON));
     for (size_t i = 0; i < 64; ++i) CHECK(r2[i] == 2.0f * r0[i]);
     std::vector<float> r1s = r1, r0s = r0;
     for (float& x : r0s) x += 7.0f;
@@ -869,7 +874,7 @@ TEST_CASE("a derive half compiles when common carries lib modules that read the 
     caliper_producer_frame frame{1, 0.0, 3};
     REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_output out{};
-    CHECK(read<float>(f.rt, prog, "a", &out)[0] == doctest::Approx(1.5f));
+    CHECK(read<float>(f.rt, prog, "a", &out)[0] == 1.5f);
     caliper_producer_error_free(&e);
 }
 #endif

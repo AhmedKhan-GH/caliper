@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <limits>
 
@@ -15,12 +16,17 @@ using namespace scene_fixtures;
 
 namespace {
 
-void check_mat(const Mat4& a, const Mat4& b, double tol = 1e-12) {
+// IEEE 754 float64 matrix composition, trig, and quaternion normalization round-off.
+constexpr double kTol = 64.0 * DBL_EPSILON;
+
+void check_mat(const Mat4& a, const Mat4& b, double tol = kTol) {
     for (int i = 0; i < 16; ++i) CHECK(std::fabs(a.m[i] - b.m[i]) <= tol * std::max(1.0, std::fabs(b.m[i])));
 }
 
-bool near(Vec3 a, Vec3 b, double tol = 1e-9) {
-    return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol && std::fabs(a.z - b.z) <= tol;
+bool near(Vec3 a, Vec3 b, double tol = kTol) {
+    return std::fabs(a.x - b.x) <= tol * std::max(1.0, std::fabs(b.x)) &&
+           std::fabs(a.y - b.y) <= tol * std::max(1.0, std::fabs(b.y)) &&
+           std::fabs(a.z - b.z) <= tol * std::max(1.0, std::fabs(b.z));
 }
 
 Mat4 rot_y(double a) {
@@ -185,15 +191,15 @@ TEST_CASE("the default plane distance is a twentieth of the scene's bounding rad
     cloud.bounds.add({3, 4, 0});   // radius 5, with the camera centre at the origin inside
     REQUIRE(t.set_batch(t.ensure("cloud"), cloud));
     t.update();
-    CHECK(t.plane_distance(cam) == doctest::Approx(0.25));
-    CHECK(transform_point(t.world(img), {320, 240, 0}).z == doctest::Approx(0.25));
+    CHECK(t.plane_distance(cam) == doctest::Approx(0.25).epsilon(kTol));
+    CHECK(transform_point(t.world(img), {320, 240, 0}).z == doctest::Approx(0.25).epsilon(kTol));
     cloud.bounds = Aabb{};
     cloud.bounds.add({-30, -40, 0});
     cloud.bounds.add({30, 40, 0});
     REQUIRE(t.set_batch(t.find("cloud"), cloud));
     t.update();
-    CHECK(t.plane_distance(cam) == doctest::Approx(2.5));
-    CHECK(transform_point(t.world(img), {320, 240, 0}).z == doctest::Approx(2.5));
+    CHECK(t.plane_distance(cam) == doctest::Approx(2.5).epsilon(kTol));
+    CHECK(transform_point(t.world(img), {320, 240, 0}).z == doctest::Approx(2.5).epsilon(kTol));
 }
 
 TEST_CASE("bounds: per batch from the producer or a scan, by the eight corners into world space") {
@@ -211,9 +217,9 @@ TEST_CASE("bounds: per batch from the producer or a scan, by the eight corners i
     t.update();
     const Aabb w = t.scene_bounds();
     REQUIRE(w.valid);
-    CHECK(w.lo[0] == doctest::Approx(10 - std::sqrt(2.0)));
-    CHECK(w.hi[0] == doctest::Approx(10 + std::sqrt(2.0)));
-    CHECK(w.lo[2] == doctest::Approx(-1));
+    CHECK(w.lo[0] == doctest::Approx(10 - std::sqrt(2.0)).epsilon(kTol));
+    CHECK(w.hi[0] == doctest::Approx(10 + std::sqrt(2.0)).epsilon(kTol));
+    CHECK(w.lo[2] == doctest::Approx(-1).epsilon(kTol));
     // No producer bounds: a scan of the CPU view, skipping non-finite rows.
     const float pts[] = {0, 0, 0, 2, 4, -6, NAN, 0, 0, -1, 1, 1};
     const EntityId s = t.ensure("scan");

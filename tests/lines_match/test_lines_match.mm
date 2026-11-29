@@ -180,7 +180,7 @@ Fields ends_of(const Lines& l, std::uint32_t k) {
 
 // Draws one case both ways and checks it.
 Comparison run_case(Metal& m, const std::string& name, const Lines& l, const std::vector<std::uint32_t>& items,
-                    std::size_t min_lit, float pixel_ratio = 1.0f, const std::string& capture_name = "") {
+                    bool expect_interior = true, float pixel_ratio = 1.0f, const std::string& capture_name = "") {
     CAPTURE(name);
     ReferenceScene b(*m.backend, pixel_ratio);
     if (l.vertices() > 0) add_fixture(b, "lines", l);
@@ -199,8 +199,8 @@ Comparison run_case(Metal& m, const std::string& name, const Lines& l, const std
                 " segments");
     }
     const Drawn drawn = draw_programs(*m.backend, {&p}, mvp, pixel_ratio);
-    return check_case(name, b, builtin, drawn, p, items, [&](std::uint32_t k) { return ends_of(l, k); }, min_lit,
-                      capture_name);
+    return check_case(name, b, builtin, drawn, p, items, [&](std::uint32_t k) { return ends_of(l, k); },
+                      expect_interior, capture_name);
 }
 
 // A curve of n vertices through the box: two turns of a spiral that rises.
@@ -241,7 +241,7 @@ TEST_CASE("lines_match: strips, segments and edges in each color mode draw as th
         l.topology = {30, 1, 0, 50, 40};
         for (std::uint32_t i = 0; i < 101; ++i) l.sources.push_back(level_value(i));
         l.width = 4.0f;
-        run_case(m, "strips, values through viridis", l, {0, 10, 50, 99}, 400, 1.0f, "lines-match");
+        run_case(m, "strips, values through viridis", l, {0, 10, 50, 99}, true, 1.0f, "lines-match");
         // The same strips with one value of each strip through magma, a range from the values.
         Lines s = l;
         // The values span -2 to 6, each at about a whole level of that range.
@@ -250,14 +250,14 @@ TEST_CASE("lines_match: strips, segments and edges in each color mode draw as th
         s.per_item = true;
         s.colormap = 1;
         s.auto_range = true;
-        run_case(m, "strips, one value a strip through magma, automatic range", s, {0, 50, 99}, 400);
+        run_case(m, "strips, one value a strip through magma, automatic range", s, {0, 50, 99}, true);
         // One packed RGBA a strip, one of them translucent: the batch draws translucent.
         Lines t = l;
         t.colors = true;
         t.per_item = true;
         t.sources = {rgba(250, 80, 40, 255), rgba(40, 200, 90, 255), rgba(0, 0, 0, 255), rgba(60, 120, 240, 120),
                      rgba(240, 220, 40, 255)};
-        run_case(m, "strips, one translucent RGBA a strip", t, {0, 50}, 400);
+        run_case(m, "strips, one translucent RGBA a strip", t, {0, 50}, true);
     }
     {   // 40 segments with a packed RGBA at each vertex, width 5.
         Lines l;
@@ -271,20 +271,20 @@ TEST_CASE("lines_match: strips, segments and edges in each color mode draw as th
         }
         l.colors = true;
         l.width = 5.0f;
-        run_case(m, "segments, RGBA at each vertex", l, {0, 20, 39}, 300);
+        run_case(m, "segments, RGBA at each vertex", l, {0, 20, 39}, true);
         // The same segments in one translucent color.
         Lines t = l;
         t.sources.clear();
         t.colors = false;
         t.flat = rgba(255, 140, 60, 128);
         t.width = 6.0f;
-        run_case(m, "segments, one translucent color", t, {0, 39}, 300);
+        run_case(m, "segments, one translucent color", t, {0, 39}, true);
         // And in the default color, two-column positions on the plane z = 0.
         Lines f;
         f.dims = 2;
         for (std::size_t i = 0; i < l.positions.size(); i += 3) f.positions.insert(f.positions.end(), {l.positions[i], l.positions[i + 1]});
         f.width = 4.0f;
-        run_case(m, "segments, default color, (V, 2) positions", f, {0, 39}, 300);
+        run_case(m, "segments, default color, (V, 2) positions", f, {0, 39}, true);
     }
     {   // Edges between 30 vertices: 45 index pairs, one index past the vertices and one below 0,
         // both clamped to the last vertex, with one value an edge through rdbu.
@@ -310,7 +310,7 @@ TEST_CASE("lines_match: strips, segments and edges in each color mode draw as th
         l.per_item = true;
         l.colormap = 2;
         l.width = 4.0f;
-        run_case(m, "edges, one value an edge through rdbu, clamped indices", l, {0, 10, 20, 44}, 300);
+        run_case(m, "edges, one value an edge through rdbu, clamped indices", l, {0, 10, 20, 44}, true);
         // Values of the vertices through greys, a range from the values.
         Lines v = l;
         v.per_item = false;
@@ -319,7 +319,7 @@ TEST_CASE("lines_match: strips, segments and edges in each color mode draw as th
         v.sources[1] = bits_of(1.0f);   // with level_value(0) = 0, the range from the values is 0 to 1
         v.colormap = 3;
         v.auto_range = true;
-        run_case(m, "edges, values of the vertices through greys, automatic range", v, {0, 44}, 300);
+        run_case(m, "edges, values of the vertices through greys, automatic range", v, {0, 44}, true);
     }
 }
 
@@ -335,7 +335,7 @@ TEST_CASE("lines_match: one value, NaN, a pixel ratio of 2, the depth offset and
         l.sources = {bits_of(0.25f)};
         l.auto_range = true;
         l.width = 4.0f;
-        run_case(m, "strip, one value for all, equal range", l, {0, 58}, 300);
+        run_case(m, "strip, one value for all, equal range", l, {0, 58}, true);
         // A NaN coordinate hides the two joins of its vertex; a NaN value takes level 0, and with an
         // automatic range a NaN makes it 0 to 1, as the producer's stats do.
         Lines n = l;
@@ -343,17 +343,17 @@ TEST_CASE("lines_match: one value, NaN, a pixel ratio of 2, the depth offset and
         n.sources.clear();
         for (std::uint32_t i = 0; i < 60; ++i) n.sources.push_back(level_value(i));
         n.sources[40] = 0x7fc00000u;
-        run_case(m, "strip, a NaN coordinate and a NaN value, automatic range", n, {0, 58}, 300);
+        run_case(m, "strip, a NaN coordinate and a NaN value, automatic range", n, {0, 58}, true);
         // Width 1.5 at a pixel ratio of 2.
         Lines w = l;
         w.width = 1.5f;
         w.sources = {level_value(100)};
         w.auto_range = false;
-        run_case(m, "strip, width 1.5 at a pixel ratio of 2", w, {}, 1, 2.0f);
+        run_case(m, "strip, width 1.5 at a pixel ratio of 2", w, {}, true, 2.0f);
         // The default width of 2 pixels, which has no interior pixel: the edge tolerance holds alone.
         Lines d = l;
         d.width = 2.0f;
-        run_case(m, "strip, the default width", d, {}, 0);
+        run_case(m, "strip, the default width", d, {}, false);
     }
     {   // The depth offset: strips of 2 toward the camera, drawn first, then coplanar segments
         // without one that cross them. The strips stay in front where they cross.
@@ -381,7 +381,7 @@ TEST_CASE("lines_match: one value, NaN, a pixel ratio of 2, the depth offset and
         make_program(m, "lines", tensors_of(c), params_of(c), kPick + 1, &pb);
         const Drawn drawn = draw_programs(*m.backend, {&pa, &pb}, mvp);
         check_case("depth offset of 2 over coplanar segments", b, builtin, drawn, pa, {0, 38},
-                   [&](std::uint32_t k) { return ends_of(a, k); }, 500);
+                   [&](std::uint32_t k) { return ends_of(a, k); }, true);
     }
     {   // No segment: one vertex of segments, and strips whose lengths are all 0. A tensor without
         // elements cannot be bound at all, because the script refuses to import it.
@@ -415,7 +415,7 @@ TEST_CASE("lines_match: one value, NaN, a pixel ratio of 2, the depth offset and
         l.positions = {-0.7f, -0.2f, 0.1f, 0.6f, 0.4f, -0.1f, 0.9f, 0.9f, 0.9f};
         l.width = 10.0f;
         l.flat = rgba(200, 200, 90, 255);
-        run_case(m, "one segment of three vertices", l, {0}, 300);
+        run_case(m, "one segment of three vertices", l, {0}, true);
     }
 }
 

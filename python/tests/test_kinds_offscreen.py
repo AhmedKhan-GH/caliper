@@ -7,7 +7,7 @@ import torch
 
 import caliper
 from caliper._convert import SERIES_CAPACITY
-from conftest import live_views_or_skip, mps_available, reference_heatmap
+from conftest import live_views_or_skip, mps_available, reference_heatmap, unpack_lut
 
 DEVICES = ["cpu"] + (["mps"] if mps_available() else [])
 CW, CH = 320, 240
@@ -122,10 +122,17 @@ def test_histogram_counts_round_trip(device):
 
 
 def test_render_and_pause():
-    caliper.show(torch.linspace(0, 1, 64).repeat(32, 1), name="rp")
+    ramp = torch.linspace(0, 1, 64).repeat(32, 1)
+    caliper.show(ramp, name="rp")
+    assert np.array_equal(caliper.view_readback("rp"),
+                          reference_heatmap(ramp.numpy(), "viridis", 0.0, 1.0))
     img = caliper.render()
     assert img.shape == (CH, CW, 4) and img.dtype == np.uint8
-    assert img[..., :3].max() > 100 and len(np.unique(img.reshape(-1, 4), axis=0)) > 16
+    # Offscreen clear color (0.05, 0.05, 0.08, 1.0) in src/host/renderer/metal_renderer.mm:236.
+    clear = np.array([13, 13, 20, 255], dtype=np.uint8)
+    lut = unpack_lut(caliper.colormap_lut("viridis"))
+    assert (img != clear).any()
+    assert (img == lut[0]).all(-1).any() and (img == lut[255]).all(-1).any()
     for i in range(3):
         caliper.series(float(i), "ps")
     caliper.live_pause(True)

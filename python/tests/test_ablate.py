@@ -202,7 +202,7 @@ def test_head_ablation_equals_zeroing_that_slice_of_the_projection_input():
     want_in[..., 4:8] = 0
     with torch.no_grad():
         want = attn.c_proj(want_in)
-    assert torch.allclose(ablated, want) and not torch.allclose(ablated, base)
+    assert torch.equal(ablated, want) and not torch.equal(ablated, base)
     assert _hooks(model) == 0
 
 

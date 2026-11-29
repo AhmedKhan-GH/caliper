@@ -69,10 +69,8 @@ test.describe('linked selection', () => {
       // The details of the items under the view the selection was made in.
       await roundTrip.poll(async () => (await state(page, 'p')).details).toBe('itemlabelscore330.005910.044');
       expect((await state(page, 'h')).details).toBeNull();
-      // Each SELECTION comes as an event from p, where the selection was made, and from h, the other
-      // view that maps the space "test". The drag can send more than one select, thus the test
-      // compares the views, not a count of events.
-      expect(await events.evaluate((r) => [...new Set(r)].sort())).toEqual(['h', 'p']);
+      // The single selection broadcasts one SELECTION to p and one to h, the two views that map "test".
+      expect(await events.evaluate((r) => [...r].sort())).toEqual(['h', 'p']);
       await drawn(page, 'caliper-view[view="p"], caliper-view[view="h"]');
       await page.locator('caliper-view[view="p"]').screenshot({ path: shotPath(info, 'linked-points') });
       await page.locator('caliper-view[view="h"]').screenshot({ path: shotPath(info, 'linked-heatmap') });
@@ -91,15 +89,20 @@ test.describe('linked selection', () => {
     await open(page, prod.url, 5);
     await drawn(page);
     await expect.poll(async () => (await state(page, 's')).window?.x1 ?? null).not.toBeNull();
+    const s = await state(page, 's');
+    const body = (await page.locator('caliper-view[view="s"] .body').boundingBox())!;
     const from = await at(page, 's', 300.2, 500), to = await at(page, 's', 340.8, 500);
-    await shiftDrag(page, { x: Math.ceil(from.x), y: from.y }, { x: Math.floor(to.x), y: to.y });
+    const xStart = Math.ceil(from.x), xEnd = Math.floor(to.x);
+    await shiftDrag(page, { x: xStart, y: from.y }, { x: xEnd, y: to.y });
     await roundTrip.poll(async () => (await state(page, 's')).linked?.axis ?? null).toBe('steps');
     const l = (await state(page, 's')).linked!;
     expect(l.space).toBe('step');
-    expect(l.items[0]).toBeGreaterThanOrEqual(300);
-    expect(l.items[0]).toBeLessThanOrEqual(303);
-    expect(l.items.at(-1)).toBeGreaterThanOrEqual(338);
-    expect(l.items.at(-1)).toBeLessThanOrEqual(341);
+    // Series selection maps drag endpoints [xStart, xEnd] via area/window to [ceil(d0x), floor(d1x) + 1)
+    // (web/src/views/series.ts:onSelect and src/host/live/live_views_draw.cpp:draw_series).
+    const toStep = (px: number) => s.window.x0 + ((px - body.x - s.area.x) / s.area.w) * (s.window.x1 - s.window.x0);
+    const wantS0 = Math.ceil(toStep(xStart));
+    const wantS1 = Math.floor(toStep(xEnd)) + 1;
+    expect(l.items).toEqual(Array.from({ length: wantS1 - wantS0 }, (_, i) => wantS0 + i));
     await page.mouse.move(10, 10);
     await drawn(page, 'caliper-view[view="s"]');
     await page.locator('caliper-view[view="s"]').screenshot({ path: shotPath(info, 'linked-series') });

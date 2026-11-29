@@ -6,6 +6,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cfloat>
 #include <cmath>
 
 using namespace caliper_scene;
@@ -13,15 +15,18 @@ using namespace scene_fixtures;
 
 namespace {
 
-constexpr double kTol = 1e-6;
+// IEEE 754 float64 trig, vector normalization, and matrix inversion round-off.
+constexpr double kTol = 64.0 * DBL_EPSILON;
 const Axis kAxes[6] = {Axis::PosX, Axis::NegX, Axis::PosY, Axis::NegY, Axis::PosZ, Axis::NegZ};
 
 bool near(Vec3 a, Vec3 b, double tol = kTol) {
-    return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol && std::fabs(a.z - b.z) <= tol;
+    return std::fabs(a.x - b.x) <= tol * std::max(1.0, std::fabs(b.x)) &&
+           std::fabs(a.y - b.y) <= tol * std::max(1.0, std::fabs(b.y)) &&
+           std::fabs(a.z - b.z) <= tol * std::max(1.0, std::fabs(b.z));
 }
 bool near(const Mat4& a, const Mat4& b, double tol = kTol) {
     for (int i = 0; i < 16; ++i)
-        if (!(std::fabs(a.m[i] - b.m[i]) <= tol)) return false;
+        if (!(std::fabs(a.m[i] - b.m[i]) <= tol * std::max(1.0, std::fabs(b.m[i])))) return false;
     return true;
 }
 
@@ -101,7 +106,7 @@ TEST_CASE("the azimuth convention: +y up puts 0 on +x and 90 on +z; +z up puts 9
     CHECK(near(orbit_eye(pv), {3 * ce * ca, 3 * se, 3 * ce * sa}));
     // Elevation lifts the eye along the up axis.
     o.elevation = deg(30);
-    CHECK(dot(orbit_eye(o), axis_vector(Axis::PosZ)) == doctest::Approx(0.5));
+    CHECK(dot(orbit_eye(o), axis_vector(Axis::PosZ)) == doctest::Approx(0.5).epsilon(kTol));
 }
 
 TEST_CASE("the up-axis switch keeps target, distance and eye, rolls to the new axis, and round-trips") {
@@ -125,7 +130,7 @@ TEST_CASE("the up-axis switch keeps target, distance and eye, rolls to the new a
                     const double along = dot(dir, axis_vector(to));
                     if (std::fabs(along) > std::cos(deg(1.0))) {
                         // Within 1 degree of the new axis: held at 89 degrees.
-                        CHECK(std::fabs(s.elevation) == doctest::Approx(kMaxElevation));
+                        CHECK(std::fabs(s.elevation) == kMaxElevation);
                         continue;
                     }
                     CHECK(near(orbit_eye(s), eye0));
@@ -147,7 +152,7 @@ TEST_CASE("the up-axis switch keeps target, distance and eye, rolls to the new a
     top.elevation = deg(0);
     top.azimuth = deg(90);   // the eye on +z
     switch_up(top, Axis::PosZ);
-    CHECK(top.elevation == doctest::Approx(kMaxElevation));
+    CHECK(top.elevation == kMaxElevation);
 }
 
 TEST_CASE("pan and zoom: orthographic with y up or down, depth 0.5") {
@@ -159,14 +164,14 @@ TEST_CASE("pan and zoom: orthographic with y up or down, depth 0.5") {
     const Mat4 up = panzoom_projection(p, 2.0);
     double h[4];
     transform_h(up, {20, 25, 7}, h);   // the top-right corner: x + 2 * 5, y + 5
-    CHECK(h[0] == doctest::Approx(1));
-    CHECK(h[1] == doctest::Approx(1));
-    CHECK(h[2] == doctest::Approx(0.5));
-    CHECK(h[3] == doctest::Approx(1));
+    CHECK(h[0] == doctest::Approx(1).epsilon(kTol));
+    CHECK(h[1] == doctest::Approx(1).epsilon(kTol));
+    CHECK(h[2] == 0.5);
+    CHECK(h[3] == 1.0);
     p.y_down = true;
     transform_h(panzoom_projection(p, 2.0), {20, 25, 0}, h);   // y grows down: the bottom-right corner
-    CHECK(h[0] == doctest::Approx(1));
-    CHECK(h[1] == doctest::Approx(-1));
+    CHECK(h[0] == doctest::Approx(1).epsilon(kTol));
+    CHECK(h[1] == doctest::Approx(-1).epsilon(kTol));
     SceneTree flat(Space::k2D);
     const CameraMatrices m = camera_matrices(ViewCamera(p), flat, 200, 100);
     REQUIRE(m.ok);
@@ -190,8 +195,8 @@ TEST_CASE("the pinhole projection maps the image corners to the clip corners, le
     CHECK(near(project(p, 640, 0, 3), {1, 1, project(p, 640, 0, 3).z}));
     CHECK(near(project(p, 640, 480, 3), {1, -1, project(p, 640, 480, 3).z}));
     CHECK(near(project(p, 0, 480, 7), {-1, -1, project(p, 0, 480, 7).z}));
-    CHECK(project(p, 100, 100, zn).z == doctest::Approx(0.0));
-    CHECK(project(p, 100, 100, zf).z == doctest::Approx(1.0));
+    CHECK(project(p, 100, 100, zn).z == doctest::Approx(0.0).epsilon(kTol));
+    CHECK(project(p, 100, 100, zf).z == doctest::Approx(1.0).epsilon(kTol));
     // A wider view letterboxes x; a taller view y.
     const Mat4 wide = pinhole_projection(c, zn, zf, 2.0, 1.0, pan);
     CHECK(near(project(wide, 640, 0, 2), {(640.0 / 480.0) / 2.0, 1, project(wide, 640, 0, 2).z}));
@@ -238,8 +243,8 @@ TEST_CASE("looking through a camera entity: its pose, the projection, the flat p
             transform_h(m.pixel_to_clip, {u, v, 0}, h);
             const Vec3 flat{h[0] / h[3], h[1] / h[3], h[2] / h[3]};
             CHECK(near(Vec3{ndc(m, world).x, ndc(m, world).y, 0}, Vec3{flat.x, flat.y, 0}));
-            CHECK(flat.x == doctest::Approx((2 * u / 640 - 1) * a));
-            CHECK(flat.z == doctest::Approx(0.5));
+            CHECK(flat.x == doctest::Approx((2 * u / 640 - 1) * a).epsilon(kTol));
+            CHECK(flat.z == 0.5);
         }
     // The scissor is the letterbox's inside: 640 of 1280 pixels, centred.
     CHECK(m.scissor[0] == 320);
@@ -269,11 +274,11 @@ TEST_CASE("the orbit's projection: 45 degrees and the points view's near and far
     fit(v, t.scene_bounds(), 1.5);
     const Orbit& o = std::get<Orbit>(v);
     const double r = std::sqrt(1.0 + 4.0 + 9.0);
-    CHECK(o.distance == doctest::Approx(r / std::sin(std::min(kOrbitFovY / 2, std::atan(std::tan(kOrbitFovY / 2) * 1.5))) * 1.15));
+    CHECK(o.distance == doctest::Approx(r / std::sin(std::min(kOrbitFovY / 2, std::atan(std::tan(kOrbitFovY / 2) * 1.5))) * 1.15).epsilon(kTol));
     const CameraMatrices m = camera_matrices(v, t, 300, 200);
     const double d = o.distance;
     const Mat4 want = perspective_z01(kOrbitFovY, 1.5, std::max(d - 2 * r, d * 1e-3), d + 2 * r);
-    CHECK(near(m.proj, want, 1e-9));
+    CHECK(near(m.proj, want));
     // Every corner of the bounds is in the view and between the planes.
     for (int k = 0; k < 8; ++k) {
         const Vec3 corner{(k & 1) ? 1.0 : -1.0, (k & 2) ? 2.0 : -2.0, (k & 4) ? 3.0 : -3.0};
@@ -285,8 +290,8 @@ TEST_CASE("the orbit's projection: 45 degrees and the points view's near and far
     }
     double zn, zf;
     near_far(1.0, 10.0, &zn, &zf);   // the eye inside the bounds: the floor of d / 1000
-    CHECK(zn == doctest::Approx(1e-3));
-    CHECK(zf == doctest::Approx(21));
+    CHECK(zn == 1e-3);
+    CHECK(zf == 21.0);
 }
 
 TEST_CASE("fits: the orbit frames the bounding sphere and keeps its angles; pan and zoom; a pinhole resets") {
@@ -302,9 +307,9 @@ TEST_CASE("fits: the orbit frames the bounding sphere and keeps its angles; pan 
     fit(p, b, 2.0);
     CHECK(std::get<PanZoom>(p).center[0] == 4);
     CHECK(std::get<PanZoom>(p).center[1] == 1);
-    CHECK(std::get<PanZoom>(p).half_height == doctest::Approx(std::max(1.0, 4.0 / 2.0) * 1.08));
+    CHECK(std::get<PanZoom>(p).half_height == doctest::Approx(std::max(1.0, 4.0 / 2.0) * 1.08).epsilon(kTol));
     fit(p, b, 8.0);
-    CHECK(std::get<PanZoom>(p).half_height == doctest::Approx(1.0 * 1.08));
+    CHECK(std::get<PanZoom>(p).half_height == doctest::Approx(1.0 * 1.08).epsilon(kTol));
     ThroughPinhole tp;
     tp.zoom = 3;
     tp.pan[0] = 0.5;
@@ -315,7 +320,7 @@ TEST_CASE("fits: the orbit frames the bounding sphere and keeps its angles; pan 
     // No bounds: the box from -1 to 1, as the points view.
     ViewCamera e = Orbit{};
     fit(e, Aabb{}, 1.0);
-    CHECK(std::get<Orbit>(e).distance == doctest::Approx(std::sqrt(3.0) / std::sin(kOrbitFovY / 2) * 1.15));
+    CHECK(std::get<Orbit>(e).distance == doctest::Approx(std::sqrt(3.0) / std::sin(kOrbitFovY / 2) * 1.15).epsilon(kTol));
 }
 
 TEST_CASE("the starting camera: both forms, both up modes, keys filled from the fit, and reset") {
@@ -333,12 +338,12 @@ TEST_CASE("the starting camera: both forms, both up modes, keys filled from the 
     REQUIRE(std::holds_alternative<Orbit>(r.camera));
     Orbit o = std::get<Orbit>(r.camera);
     CHECK(o.up == Axis::PosZ);
-    CHECK(o.azimuth == doctest::Approx(deg(54.4309905)).epsilon(1e-8));
-    CHECK(o.elevation == doctest::Approx(deg(24.0642274)).epsilon(1e-8));
+    CHECK(o.azimuth == kDefaultAzimuth);
+    CHECK(o.elevation == kDefaultElevation);
     ViewCamera fitted = Orbit{};
     std::get<Orbit>(fitted).up = Axis::PosZ;
     fit(fitted, t.scene_bounds(), 1.0);
-    CHECK(o.distance == doctest::Approx(std::get<Orbit>(fitted).distance));
+    CHECK(o.distance == std::get<Orbit>(fitted).distance);
     // Given keys are used as given; the view matrix is the look-at from the stated eye.
     StartingCamera s;
     s.form = StartingCamera::Form::Orbit;
@@ -348,7 +353,7 @@ TEST_CASE("the starting camera: both forms, both up modes, keys filled from the 
     r = starting_camera(s, t, 1.0);
     o = std::get<Orbit>(r.camera);
     CHECK(o.target[2] == 0.5);
-    CHECK(o.distance == doctest::Approx(std::get<Orbit>(fitted).distance));
+    CHECK(o.distance == std::get<Orbit>(fitted).distance);
     Vec3 u, a, bb;
     stated_basis(Axis::PosZ, &u, &a, &bb);
     CHECK(near(orbit_view(o), look_at(stated_eye(o), {0, 0, 0.5}, u)));
@@ -408,7 +413,7 @@ TEST_CASE("a view's camera state: a moved camera survives a new starting camera;
     // An unmoved camera moves to a new starting camera at once.
     s.azimuth_deg = 50;
     vs.set_starting(s, t, 1.0);
-    CHECK(std::get<Orbit>(vs.camera()).azimuth == doctest::Approx(deg(50)));
+    CHECK(std::get<Orbit>(vs.camera()).azimuth == deg(50));
     // The person switches to Z up and orbits: the camera is theirs.
     switch_up(std::get<Orbit>(vs.camera()), Axis::PosZ);
     std::get<Orbit>(vs.camera()).azimuth += 0.3;
@@ -419,6 +424,6 @@ TEST_CASE("a view's camera state: a moved camera survives a new starting camera;
     // Reset goes to the new starting camera and the scene's up.
     vs.reset(t, 1.0);
     CHECK(std::get<Orbit>(vs.camera()).up == Axis::PosY);
-    CHECK(std::get<Orbit>(vs.camera()).azimuth == doctest::Approx(deg(70)));
+    CHECK(std::get<Orbit>(vs.camera()).azimuth == deg(70));
     CHECK_FALSE(vs.is_moved());
 }

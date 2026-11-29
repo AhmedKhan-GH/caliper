@@ -2337,9 +2337,17 @@ TEST_CASE("live/app: a scene view's slow orbit and pans move the camera on their
         MESSAGE("button " << button << ": the camera first moved " << first - 1 << " frames after the first move");
         CHECK(first == 1);
         REQUIRE(steps.size() == std::size_t(kMoves));
-        std::vector<double> sorted = steps;
-        std::sort(sorted.begin(), sorted.end());
-        CHECK(steps[0] <= 3.0 * sorted[sorted.size() / 2]);
+        // camera_drag.h moves the camera from the first point of motion with no
+        // dead-zone threshold; every 1-point step equals the analytic orbit/pan step
+        // within float64 round-off.
+        const double want_step = button == 0
+            ? 0.01
+            : 2.0 * std::get<caliper_scene::Orbit>(before).distance *
+                  std::tan(caliper_scene::kOrbitFovY * 0.5) / double(view_h);
+        for (size_t k = 0; k < steps.size(); ++k) {
+            CAPTURE(k);
+            CHECK(std::fabs(steps[k] - want_step) <= 64.0 * DBL_EPSILON);
+        }
         // The same drag with no tolerance: a step of one point at each move.
         const caliper_scene::ViewCamera after = sv->camera();
         sv->camera() = before;
@@ -2352,7 +2360,7 @@ TEST_CASE("live/app: a scene view's slow orbit and pans move the camera on their
         REQUIRE(want.size() == 6);
         for (size_t k = 0; k < 6; ++k) {
             CAPTURE(k);
-            CHECK(cams.back()[k] == doctest::Approx(want[k]).epsilon(1e-6));
+            CHECK(cams.back()[k] == want[k]);
         }
         CHECK(orbit_numbers(*sv) == cams.back());   // a drag: the release keeps the camera
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
@@ -2378,7 +2386,8 @@ TEST_CASE("live/app: a scene view's slow orbit and pans move the camera on their
     for (int k = 0; k < 20; ++k) frame();
     CHECK(picks() == picked);
     CHECK(orbit_numbers(*sv) != out_from);
-    CHECK(orbit_numbers(*sv)[4] == doctest::Approx(out_from[4] + 0.01).epsilon(1e-9));   // one point of orbit
+    // 30 steps of +0.01 and 29 of -0.01 leave one point of orbit within float64 round-off.
+    CHECK(orbit_numbers(*sv)[4] == doctest::Approx(out_from[4] + 0.01).epsilon(64.0 * DBL_EPSILON));   // one point of orbit
     a.detach();
 }
 
@@ -2500,8 +2509,9 @@ TEST_CASE("live/app: new data that reframes a live scene during a click stays, a
         io.AddMouseButtonEvent(0, false);
         frame();
         const std::vector<double> got = angles();
-        CHECK(got[0] == doctest::Approx(*start.azimuth_deg * caliper_scene::kPi / 180.0).epsilon(1e-9));
-        CHECK(got[1] == doctest::Approx(*start.elevation_deg * caliper_scene::kPi / 180.0).epsilon(1e-9));
+        // starting_camera() sets azimuth and elevation from the same double expression.
+        CHECK(got[0] == *start.azimuth_deg * caliper_scene::kPi / 180.0);
+        CHECK(got[1] == *start.elevation_deg * caliper_scene::kPi / 180.0);
         CHECK_FALSE(sv->moved());
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         for (int k = 0; k < 40; ++k) frame();
