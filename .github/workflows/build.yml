@@ -344,10 +344,13 @@ jobs:
           CALIPER_VIEWER: ${{ github.workspace }}/cmake-build-release/caliper_viewer
           OMP_NUM_THREADS: '1'
           VECLIB_MAXIMUM_THREADS: '1'
-        run: >-
-          "$RUNNER_TEMP/acceptance-py/bin/python" -m pytest -q -rs -p no:cacheprovider
-          -n auto --dist worksteal
-          python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/acceptance-py/bin/python" -m pytest -q -rs -p no:cacheprovider \
+            -n auto --dist worksteal \
+            python/tests -m "not gpu and not window and not notebook and not timing and not serial" --strict-markers
+          "$RUNNER_TEMP/acceptance-py/bin/python" -m pytest -q -rs -p no:cacheprovider \
+            python/tests -m "serial and not gpu and not window and not notebook and not timing" --strict-markers
       # Canonical MNIST example check: run --mode none for 20 steps (fewer than the published 14 epochs
       # for CI speed on a GPU-less hosted runner) and check that the printed result is finite and
       # improves over 10-class uniform random chance (loss < ln(10), accuracy > 10%).
