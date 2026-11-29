@@ -222,6 +222,7 @@ public:
             p.piece = *pr->piece;
             p.instance.program = pr->id;
             p.instance.panel = "scene";
+            p.instance.from = caliper_builder::blueprint::PieceFrom::library;   // the host's own piece
             p.pick_id = pr->pick_id;
             p.revision = std::hash<std::string>{}(pr->conv->piece);
             out.push_back(std::move(p));
@@ -1159,6 +1160,7 @@ std::vector<PanelProgram> ScenePieces::programs() const {
         p.piece = *pr->piece;
         p.instance.program = pr->id;
         p.instance.panel = "scene";
+        p.instance.from = caliper_builder::blueprint::PieceFrom::library;   // the host's own piece
         p.pick_id = pr->pick_id;
         p.revision = std::hash<std::string>{}(pr->conv->piece);
         out.push_back(std::move(p));

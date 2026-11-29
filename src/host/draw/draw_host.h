@@ -8,7 +8,7 @@
 // and for each frame's values beside its own camera, time and target: the
 // resource versions at the cursor, the packed params, the selection, the
 // cursor and the epoch. The view reports each change of a program's state
-// back to the feed.
+// and each frame that a program encoded back to the feed.
 //
 // DrawHost is the app's feed for every scene panel: it takes the programs of
 // a blueprint with a pinned piece and a panel, resolves each pin to its piece
@@ -64,7 +64,8 @@ public:
     // (DrawRuntime::set_resource) and fills the values that the view does not own (params,
     // selection, cursor, latest step, live, cursor_moved and epoch).
     virtual void frame(DrawRuntime& runtime, FrameInputs* in) = 0;
-    // The program's state changed (installed, refused, running, stopped).
+    // The program's status changed: its state (installed, refused, running, stopped), its warning,
+    // its resource step or its frame time, or its frame count after each frame that it encoded.
     virtual void status(const DrawRuntime& runtime) = 0;
     // The checks that the view's runtimes run before they make anything.
     virtual DrawChecks checks() const { return DrawChecks::pieces(); }
