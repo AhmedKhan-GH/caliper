@@ -303,7 +303,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     const w = window as any;
     w.caliperTextLog = [];
     w.__dashboard = { armed: false, compose: null, done: null, ready: null, result: null, step: -1, snaps: new Map(),
-      base: new Map(), seen: new Map(), why: new Map(), arm: null };
+      seen: new Map(), why: new Map(), arm: null };
     // Each module's WebGPU canvas keeps its presented surface texture only within the animation
     // frame that rendered it, and a slow software adapter can skip or delay a swapchain texture on
     // one tick; copy each presented canvas synchronously after its callback and finish once all
@@ -313,25 +313,34 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     // ground alone is opaque too, so the copy is judged by the module's counters. The module
     // publishes them (Module.caliperStats: `frames`, its own frames, and `programs`, each program's
     // state, step and `frames`, the frames that the program encoded) at the end of a frame, every
-    // 15 frames or 250 ms (web/wasm/src/main.cpp). The first look after a publish follows that
-    // frame's callback in the same task, so the counters there are that frame's. A copy taken
-    // there counts when every program of the module runs at the recorded step, its `frames` is
-    // above the count read when the capture was armed, and its `frames` grew by as many frames as
-    // the module drew since the publish before: the program drew each of those frames, the last
-    // one too. A frame that a late program postponed grows the module's count and not the
-    // program's, so its copy does not count, and the capture waits for the next publish. A later
-    // change, Dashboard Draw Counts, replaces this rule with an exact count of draws in each frame.
+    // 15 frames or 250 ms (web/wasm/src/main.cpp). A program's `frames` is its runtime's count at
+    // the publish, because the scene view reports each encoded frame to the module (report_state
+    // in src/host/live/live_scene.cpp). The first look after a publish follows that frame's
+    // callback in the same task, so the counters there are that frame's. A copy taken there counts
+    // when every program of the module runs at the recorded step, and its `frames` grew by as many
+    // frames as the module drew since the publish before.
+    //
+    // Why the counts grow alike: with the page's feed, the module renders its one scene view once
+    // in each of its frames, and while no program is late the view clears its target and encodes
+    // each running program once in each render (SceneView::render). Thus equal growth means that
+    // each program drew into each of those frames, the last one too, and after the capture was
+    // armed. A late program submits nothing until its frame is done, and the view keeps the
+    // picture it holds meanwhile: such a frame grows the module's count and not the program's, so
+    // its copy does not count, and the capture waits for a publish whose frames had no late
+    // program. The rule does not settle for `frames` grown since the capture was armed: a later
+    // frame may still lack a program, as on a target made again while a program is late, or when
+    // a program's frame encodes no pass. A later change, Dashboard Draw Counts, replaces this rule
+    // with an exact count of draws in each frame.
     const programsOf = (stats: any): any[] => {
       const raw = stats?.programs;
       try { return typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { return []; }
     };
     const framesOf = (list: any[]): Record<string, number> => Object.fromEntries(list.map((p) => [p.id, Number(p.frames)]));
-    // The counts when the capture is armed: the base of the rule, and the first publish to compare.
+    // The counts when the capture is armed: the first publish after it is compared with them.
     w.__dashboard.arm = () => {
       const d = w.__dashboard;
       for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
         const stats = m.handle?.stats, frames = framesOf(programsOf(stats));
-        d.base.set(m.panel, frames);
         d.seen.set(m.panel, { drawn: Number(stats?.frames), frames });
       }
       d.why.clear();
@@ -342,13 +351,12 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       const d = w.__dashboard, stats = m.handle?.stats, seen = d.seen.get(m.panel);
       const drawn = Number(stats?.frames);
       if (!seen || !Number.isFinite(drawn) || drawn === seen.drawn) return null;
-      const list = programsOf(stats), frames = framesOf(list), base = d.base.get(m.panel) ?? {};
+      const list = programsOf(stats), frames = framesOf(list);
       d.seen.set(m.panel, { drawn, frames });
       for (const { id } of (m.programs ?? []) as { id: string }[]) {
         const p = list.find((q) => q.id === id);
         if (!p) return `${id}: the module does not report it`;
         if (p.state !== 'running' || p.step !== d.step) return `${id}: ${p.state} at step ${p.step}`;
-        if (!(frames[id] > base[id])) return `${id}: ${frames[id]} frames, as when the capture was armed`;
         if (frames[id] - seen.frames[id] !== drawn - seen.drawn)
           return `${id}: drew ${frames[id] - seen.frames[id]} of the module's ${drawn - seen.drawn} frames since its publish before`;
       }
