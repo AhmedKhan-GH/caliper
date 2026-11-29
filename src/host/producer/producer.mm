@@ -77,7 +77,6 @@ constexpr const char* kOverWebLimits = "program.over_web_limits";
 constexpr const char* kWorkgroupMemory = "program.workgroup_memory";
 // The storage buffers that one derive pass binds, WebGPU's maxStorageBuffersPerShaderStage.
 constexpr uint32_t kPassStorageMax = 8;
-constexpr uint64_t kTensorElementsMax = 1000000;
 constexpr size_t kParamsMax = 16;
 
 constexpr size_t kSourceBytes = 64 * 1024;
@@ -538,16 +537,17 @@ caliper_producer_status check_desc(const caliper_producer_program_desc* d, calip
         if (d->width < 1 || d->width > kPixelsSide || d->height < 1 || d->height > kPixelsSide)
             return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "A pixels output is 1 to 2048 pixels on each side.");
     } else if (d->output_kind == CALIPER_PRODUCER_TENSOR) {
-        if (d->tensor_ndim < 1 || d->tensor_ndim > 4)
-            return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "A tensor output has 1 to 4 axes.");
+        if (d->tensor_ndim < 1 || !d->tensor_shape)
+            return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "A tensor output needs at least 1 axis.");
         uint64_t n = 1;
         for (uint32_t i = 0; i < d->tensor_ndim; ++i) {
-            if (d->tensor_shape[i] < 1 || d->tensor_shape[i] > int64_t(kTensorElementsMax))
+            if (d->tensor_shape[i] < 1)
                 return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "Each axis of a tensor output is at least 1.");
-            n *= uint64_t(d->tensor_shape[i]);
-            if (n > kTensorElementsMax)
+            const uint64_t axis = uint64_t(d->tensor_shape[i]);
+            if (axis > UINT32_MAX / n)
                 return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits,
-                            "A tensor output holds at most 1,000,000 elements.");
+                            "A tensor output exceeds the 32-bit element index range.");
+            n *= axis;
         }
     } else {
         return fail(error, CALIPER_PRODUCER_REFUSED, kOutputMismatch, "The output is of kind geometry, pixels or tensor.");
@@ -587,7 +587,8 @@ sp::Program to_blueprint(const caliper_producer_program_desc* d, const std::vect
         p.output.height = d->height;
     } else if (d->output_kind == CALIPER_PRODUCER_TENSOR) {
         p.output.kind = sp::OutputKind::tensor;
-        for (uint32_t i = 0; i < d->tensor_ndim && i < 4; ++i) p.output.shape.push_back(d->tensor_shape[i]);
+        if (d->tensor_shape)
+            for (uint32_t i = 0; i < d->tensor_ndim; ++i) p.output.shape.push_back(d->tensor_shape[i]);
     } else {
         p.output.kind = sp::OutputKind::geometry;
         p.output.part = d->part == CALIPER_PRODUCER_LINES ? sp::GeometryPart::lines : sp::GeometryPart::points;

@@ -85,7 +85,7 @@ A field type is `f32`, `i32`, `u32`, `vec2<f32>`, `vec4<f32>`, `vec2<u32>` or `v
 
 A published buffer holds at most 128 MiB because each viewer binds it whole. This limit matches the default WebGPU storage limit. A published texture holds at most 256 MiB, enough for 8,192 by 8,192 RGBA8 or R32 texels.
 
-The published resources of a piece hold at most 512 MiB together. The history reserves that amount for resources within its 768 MiB total budget. When resources use the full budget, sources share the other 256 MiB. A single source keeps at most 128 MiB.
+The published resources of a piece hold at most 512 MiB together under the protocol cap. The total step-history budget is 2 percent of physical RAM with a 768 MiB floor, and `CALIPER_HISTORY_BUDGET` overrides it. The history reserves up to 512 MiB of that budget for published resources. At the 768 MiB floor, sources share at least the other 256 MiB, and one source keeps at most 128 MiB.
 
 The `lines@1` piece holds 4,194,304 segments in separate 32-byte endpoint rows and 8-byte pick rows. The `mesh@1` piece holds 4,194,304 vertices in separate 32-byte vertex rows and 12-byte attribute rows. Its 4,194,304 triangles, 256 MiB texture, and flag word bring the resource maximum to 480 MiB plus 4 bytes. The split retains scalar values, colors, normals, UVs, and pick indices.
 
@@ -415,7 +415,7 @@ Each command maps to one Caliper MCP tool, with the first dot of its name replac
 
 ## Program Status and Events
 
-`program.status` gives an instance the kind `piece` and its pin. The derive half reports as for any program, with `host`, `state`, `every`, `memory_bytes` and `error`. An instance that draws also has a `draw` object with `state` (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`), `frame_ms`, `frame_limit_ms`, `memory_bytes`, `memory_limit_bytes`, `resource_step`, `error` and `warning`. Both `error.where` and `warning.where` name the pass, such as `draw.passes[1]`.
+`program.status` gives an instance the kind `piece` and its pin. The derive half reports as for any program, with `host`, `state`, `every`, `memory_bytes` and `error`. An instance that draws also has a `draw` object with `state` (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`), `frame_ms`, `frame_limit_ms`, `memory_bytes`, `memory_limit_bytes`, `resource_step`, `draws`, `instances`, `error` and `warning`. `draws` is the number of draw records that the last encode call of the draw half gave. `instances` is the sum of their instance counts. Both are 0 when that call drew nothing. Both `error.where` and `warning.where` name the pass, such as `draw.passes[1]`.
 
 The event `program` carries the keys `half` (`derive` or `draw`) and `pass`, the index of the pass or null. An agent waits for the event `compiled` of both halves of an instance before it reads. The changes `warned`, `stopped` and `refused` carry the codes of this page. The event `pick` carries the keys of the next section. [Run Control and Events](run-control-and-events.md) lists all events.
 
@@ -434,7 +434,7 @@ The app keeps only a version that the pinned piece declares. The program must be
 | Resources of one program | 8, as many as a piece declares |
 | Resources of all programs | 128, 8 for each of the 16 programs of a script |
 | Bytes of one resource version | 128 MiB for buffers, 256 MiB for textures |
-| Bytes of all resources | 512 MiB within the history budget of 768 MiB |
+| Bytes of all resources | 512 MiB within the step-history budget (2 percent of physical RAM, 768 MiB floor, or `CALIPER_HISTORY_BUDGET`) |
 
 Over the bytes of all resources, the largest rings drop every second version first. Then the largest rings drop their oldest versions, down to one version each. A version that does not fit beside one version of each other resource is not kept. The history can keep two versions of a texture of 256 MiB alone. Other resources share the same budget. Of a piece that publishes 512 MiB at each pass, it keeps one version of each resource, the newest, and the cursor finds no older pass of that piece.
 
@@ -519,17 +519,26 @@ The host owns the camera. A piece selects `orbit` for the 3-D orbit camera of th
 
 A draw half writes only the color, ID and depth of its panel and its own targets. The host records the passes of each program in a submit of its own after the frame of the scene. The GPU time of that submit is the frame time of the program. Where the backend has no timestamps, the host measures the time from the submit until the work is done, which is an upper bound.
 
-A training run on the same GPU can delay a correct frame by a second or more, thus the GPU time of a frame decides. A frame that is not done 1 s after its submit is late, and the program submits no new frame until it is done. A frame over 250 ms of GPU time is heavy, which is more than 15 times the largest `frame_ms`. Heavy frames in a row remove the program when their GPU time passes 1 s together. Thus one frame over 1 s of GPU time removes it at once. Where the backend has no timestamps, three late frames in a row remove it.
+A training run on the same GPU can delay a correct frame by a second or more. A frame that is not done 1 s after its submit is late, and the program submits no new frame until it is done. A late frame draws late, and the host does not discard it. While a program of a view is late, the view keeps its last picture. When the frame is done, the view draws its whole picture again. A view whose target has no picture yet, for example after a resize, draws what it can and draws the late program when its frame is done.
 
-The host cannot stop a pass that runs on the GPU. A draw that goes over its frame budget records a warning in status and events while it keeps drawing. The warning clears when the frame time returns within the limit. A hung draw or a draw that passes its memory budget stops and releases its objects. Other programs of the panel keep drawing, and the derive half keeps its own limits.
+The source of the piece selects the time rules of its draw. The pin names the source with `from`, as [Piece Sources](#piece-sources) describes. A `PROGRAM` frame whose pin has no `from` gets the rules of a workspace piece. A frame over 250 ms of GPU time is heavy, which is more than 15 times the largest `frame_ms`. Each source has these rules:
+
+- A library piece gets no time-based stop of its draw. Heavy frames, late frames in a row and a frame that stays pending do not stop it. It stays `running`, and it is late while a frame is late.
+- A workspace piece or an inline piece gets a warning first. When heavy frames in a row pass 1 s of GPU time together, it gets the recoverable warning `program.draw_over_time`, and it stays `running`. Where the backend has no timestamps, three late frames in a row give the same warning. Only a frame that is not done 30 s after its submit stops it with `program.draw_timeout`.
+- For every piece, a late frame that the driver ended stops the program with `program.draw_timeout`. This stop is the failure report of the platform, for example `MTLCommandBufferErrorTimeout` on Metal, and not a time rule of Caliper. Apple documents no duration for it.
+
+The 30 s is a hang guard and not a frame budget. It comes from the GPU watchdog of Chromium, the constant `kGpuWatchdogTimeout` in `gpu/ipc/common/gpu_watchdog_timeout.h`. Its base value is 30 s on Windows, 25 s on macOS and 15 s on other platforms. After this time, Chromium treats a GPU thread without progress as hung. The guard uses the largest of these values.
+
+The host cannot stop a pass that runs on the GPU. A draw that goes over its frame budget records a warning in status and events while it keeps drawing. The warning clears when the frame time returns within the limit. A draw that the driver ended, a hung draw of a workspace or inline piece and a draw that passes its memory budget stop and release their objects. Other programs of the panel keep drawing, and the derive half keeps its own limits.
 
 | Condition | Result |
 |---|---|
 | A program is over `frame_ms` on 30 frames in a row | `program.draw_over_time` warning, naming the costliest pass |
-| Heavy frames in a row took more than 1 s of GPU time together | `program.draw_timeout`, at once |
+| A frame is not done 1 s after its submit | The frame is late. The view keeps its last picture, and the program submits no new frame until the late frame is done |
+| Heavy frames in a row of a workspace or inline piece took more than 1 s of GPU time together | `program.draw_over_time` warning |
+| Three frames in a row of a workspace or inline piece are late, on a backend without timestamps | `program.draw_over_time` warning |
+| A frame of a workspace or inline piece is not done after 30 s | `program.draw_timeout`, at once |
 | The driver ended a late frame | `program.draw_timeout` |
-| Three frames in a row are late, on a backend without timestamps | `program.draw_timeout` |
-| A frame of a program is not done after 5 s | `program.draw_timeout`, at once |
 | The programs of one panel together are over 16.7 ms on 30 frames in a row | `program.draw_over_time` warning for the costliest program |
 | A resource, a draw buffer or a target would pass `memory_mb` | `program.draw_over_memory` |
 | The graphics layer refuses a submitted frame | `program.layer_refused` |
@@ -582,7 +591,7 @@ On a WebGPU device in compatibility mode without vertex storage, Caliper Web rep
 
 Caliper Web runs the same draw half from the same WGSL and the same declaration. It receives each draw half as `PROGRAM` from the script and the resources as `RESOURCE`. It checks names, files, imports, and the hash with the same code that the app compiles. A hash that differs from the pin refuses the program. It then gives each composed module to WebGPU. A compilation message or a refused pipeline refuses the program with `program.browser_refused`, and the line maps back to its file.
 
-Caliper Web has no compiler of its own, because WebGPU keeps each draw inside its bindings. The blueprint page reads the instances and newest resources of a scene panel through `panel.data` and draws them with the same WebAssembly module. A program of a foreign blueprint stays in review there until the app reviews it. Caliper Web keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece publishes, with at most the declared count and bytes, and it holds at most 16 programs of a script within a 512 MiB total budget. Without timestamps, the frame time stays unknown, and only 30 frames in a row over 250 ms record a `program.draw_over_time` warning, while late-frame rules stop a hung draw as in the app.
+Caliper Web has no compiler of its own, because WebGPU keeps each draw inside its bindings. The blueprint page reads the instances and newest resources of a scene panel through `panel.data` and draws them with the same WebAssembly module. A program of a foreign blueprint stays in review there until the app reviews it. Caliper Web keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece publishes, with at most the declared count and bytes, and it holds at most 16 programs of a script within a 512 MiB total budget. Without timestamps, the frame time stays unknown, and only 30 frames in a row over 250 ms record a `program.draw_over_time` warning. The rules of late frames apply as in the app. Three late frames in a row give a workspace or inline piece the same warning, and a frame that is not done after 30 s stops it with `program.draw_timeout`.
 
 ## Builder Pane
 

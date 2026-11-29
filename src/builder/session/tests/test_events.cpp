@@ -208,21 +208,30 @@ TEST_CASE("events: a waiter wakes for a matching event, not for another, and clo
     CHECK_FALSE(ring.wait(0, picks, Clock::now()));
     CHECK_FALSE(ring.wait(0, picks, Clock::now() + std::chrono::milliseconds(20)));
 
-    std::promise<void> started;
     auto waiter = std::async(std::launch::async, [&] {
-        started.set_value();
+        // The 30 s deadline is a hang guard.
         return ring.wait(1, picks, Clock::now() + std::chrono::seconds(30));
     });
-    started.get_future().wait();
-    ring.push(make(EventKind::control, "lr"));   // no match: the waiter goes on waiting
+    // Wait until the waiter enters wait(), bounded by a 10 s hang guard.
+    const auto entered_deadline = Clock::now() + std::chrono::seconds(10);
+    while (ring.waiting() == 0 && Clock::now() < entered_deadline) std::this_thread::yield();
+    REQUIRE(ring.waiting() == 1);
+
+    ring.push(make(EventKind::control, "lr"));
+    // This 50 ms timeout is a negative-wait observation window because EventRing::wait uses steady_clock with no fake clock.
     CHECK(waiter.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+    CHECK(ring.waiting(EventKind::pick) == 1);
     ring.push(make(EventKind::pick, "", "model"));
+    // The 10 s wait is a hang guard.
     REQUIRE(waiter.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
     CHECK(waiter.get());
 
-    auto closed = std::async(std::launch::async,
-                             [&] { return ring.wait(ring.latest(), picks, Clock::now() + std::chrono::seconds(30)); });
+    auto closed = std::async(std::launch::async, [&] {
+        // The 30 s deadline is a hang guard.
+        return ring.wait(ring.latest(), picks, Clock::now() + std::chrono::seconds(30));
+    });
     ring.close();
+    // The 10 s wait is a hang guard.
     REQUIRE(closed.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
     CHECK_FALSE(closed.get());
 }
@@ -269,17 +278,21 @@ TEST_CASE("events: wait_for_events holds its caller, not the frame thread, until
     REQUIRE(r.ok);
     CHECK(r.result["events"].size() == 1);
 
-    // None waits: the call is held while the frame thread runs, and a match ends it.
+    // No event matches yet, and wait_for_events holds the call while the frame thread runs.
+    // The 30 s timeout_s is a hang guard.
     auto held = std::async(std::launch::async, [&] {
         return wait_for_events(s->queue(), s->events(),
                                wait_call({{"cursor", 1}, {"kinds", {"pick"}}, {"timeout_s", 30}}));
     });
     REQUIRE(frame.more_frames(20));
+    // This negative-wait check confirms after 20 drained frames that the caller stays blocked.
     CHECK(held.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     s->events().push(make(EventKind::control, "lr"));         // 2: no match
     REQUIRE(frame.more_frames(20));
+    // This negative-wait check confirms after 20 drained frames that an unrelated event does not wake the caller.
     CHECK(held.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     s->events().push(make(EventKind::pick, "world", "model"));   // 3
+    // The 10 s wait is a hang guard.
     REQUIRE(held.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
     r = held.get();
     REQUIRE(r.ok);
@@ -298,8 +311,10 @@ TEST_CASE("events: a hold taken before a thread starts keeps the session's close
     auto s = open_session(fresh_dir("events-hold") + "/workspace");
     auto hold = std::make_unique<EventWaitHold>(s->events());
     auto closed = std::async(std::launch::async, [&] { s->close(); });
+    // This 100 ms timeout is a negative-wait observation window because EventRing::close waits on a condition variable with no fake clock.
     CHECK(closed.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
     hold.reset();
+    // The 10 s wait is a hang guard.
     CHECK(closed.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
 }
 

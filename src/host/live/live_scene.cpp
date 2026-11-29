@@ -148,6 +148,9 @@ struct SceneView::ProgramSlot {
     int reported = -1;
     int64_t reported_step = -2;   // the resource step of the last report
     double reported_ms = -1;     // the completed draw timing of the last report
+    uint64_t reported_frames = 0; // the encoded frames of the last report
+    uint32_t reported_draws = 0;  // the draw records of the last encode at the last report
+    uint64_t reported_instances = 0; // their instances
     std::string reported_warning; // the warning of the last report
     std::chrono::steady_clock::time_point installed;
 };
@@ -533,6 +536,14 @@ bool SceneView::active_external_draws() const {
     return false;
 }
 
+bool SceneView::late_programs() const {
+#if defined(CALIPER_HAVE_DRAW)
+    for (const auto& d : draws_)
+        if (d->runtime && d->runtime->late()) return true;   // a stopped program is never late
+#endif
+    return false;
+}
+
 bool SceneView::program_pan_zoom() const {
 #if defined(CALIPER_HAVE_DRAW)
     for (const auto& d : draws_)
@@ -649,20 +660,27 @@ Aabb program_box() {
     return b;
 }
 
-// The feed receives changes of state, resource step, warning, and completed draw timing.
-// A timing can arrive after the report of its resource step. The host emits
-// an event only when the state or warning changes.
+// The feed receives each change of state, resource step, warning and completed draw timing, each
+// encoded frame (its frame count), and each change of the draw counts of the last encode, also one
+// that returned early and thus encoded no frame. Thus after a frame, the status that a feed keeps is
+// the runtime's status, which the browser module publishes. A timing can arrive after the report
+// of its resource step. The host emits an event only when the state or warning changes.
 void report_state(caliper_draw::DrawFeed* feed, int* reported, int64_t* reported_step, double* reported_ms,
+                  uint64_t* reported_frames, uint32_t* reported_draws, uint64_t* reported_instances,
                   std::string* reported_warning, const caliper_draw::DrawRuntime& rt) {
     const caliper_draw::DrawStatus st = rt.status();
     const std::string warn =
         st.warning.ok() ? std::string() : st.warning.code + ":" + st.warning.where + ":" + st.warning.message;
     if (int(st.state) == *reported && st.resource_step == *reported_step && st.frame_ms == *reported_ms &&
+        st.frames == *reported_frames && st.draws == *reported_draws && st.instances == *reported_instances &&
         warn == *reported_warning)
         return;
     *reported = int(st.state);
     *reported_step = st.resource_step;
     *reported_ms = st.frame_ms;
+    *reported_frames = st.frames;
+    *reported_draws = st.draws;
+    *reported_instances = st.instances;
     *reported_warning = warn;
     if (feed) feed->status(rt);
 }
@@ -712,6 +730,7 @@ void SceneView::reconcile_programs() {
                 if (shape) shapes_->installed(p.instance.program);
 #endif
                 report_state(feed, &slot->reported, &slot->reported_step, &slot->reported_ms,
+                             &slot->reported_frames, &slot->reported_draws, &slot->reported_instances,
                              &slot->reported_warning, *slot->runtime);
             }
             next.push_back(std::move(slot));
@@ -836,7 +855,8 @@ void SceneView::draw_programs() {
                 d->pending.emplace_back(s, std::chrono::steady_clock::now());
             }
         }
-        report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning, *d->runtime);
+        report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
+                     &d->reported_draws, &d->reported_instances, &d->reported_warning, *d->runtime);
     }
     refresh_piece_notes();
 #endif
@@ -852,6 +872,7 @@ void SceneView::poll_programs() {
         // panel was not drawn for a while), and the time from the submit until the work was seen
         // done, an upper bound. A frame not done after 1 s is late, and the runtime judges it by
         // its GPU time once it is done.
+        const bool was_late = d->runtime->late();
         bool slot_completed = false;
         while (!d->pending.empty()) {
             double ms = -1;
@@ -864,9 +885,12 @@ void SceneView::poll_programs() {
         if (slot_completed && !d->pending.empty())
             d->pending.front().second = std::max(d->pending.front().second, std::chrono::steady_clock::now());
         if (!d->pending.empty()) d->runtime->frame_pending(ms_since(d->pending.front().second));
+        // Its late frame is done: the view draws again, whatever the kind of the program, because a
+        // render meanwhile kept a picture without this program's newest frame.
+        if (was_late && !d->runtime->late()) changed();
         const int prev_state = d->reported;
-        report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning,
-                     *d->runtime);
+        report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
+                     &d->reported_draws, &d->reported_instances, &d->reported_warning, *d->runtime);
         if (d->reported != prev_state && d->runtime->status().state == caliper_draw::DrawState::stopped) changed();
     }
     refresh_piece_notes();
@@ -890,8 +914,8 @@ void SceneView::poll_programs() {
         for (auto& d : draws_) {
             if (!d->runtime) continue;
             d->runtime->clear_panel_warning();
-            report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning,
-                         *d->runtime);
+            report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
+                         &d->reported_draws, &d->reported_instances, &d->reported_warning, *d->runtime);
         }
         return;
     }
@@ -1391,6 +1415,7 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
         width_ = width;
         height_ = height;
         ++target_creates_;
+        picture_ = false;
         changed();
     }
     if (pixel_scale != scale_ || clear_rgba != clear_) {
@@ -1484,6 +1509,12 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     // Reconcile library pieces with the updated scene tree.
     sync_shapes();
     reconcile_programs();
+    // A late frame draws late and is never dropped: a late program submits nothing until its frame
+    // is done (DrawRuntime::encode), thus a clear now would leave the target without its draw. The
+    // view keeps the picture it holds and stays changed, and poll() marks it changed again when the
+    // frame is done. A target without a picture takes what the other programs draw meanwhile.
+    const bool late = late_programs();
+    if (late && picture_) return true;
     cost_.compile_ms = ms_since(t0);
     cost_.draws = uint32_t(draws_.size());
     caliper_gfx::Frame frame;
@@ -1510,8 +1541,10 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     }
     ++cost_.frames;
     ++generation_;
+    picture_ = true;
     drawn_camera_ = effective_camera();
     draw_programs();
+    if (late) changed();   // the late program's frame follows once its pending frame is done
     return true;
 }
 

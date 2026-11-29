@@ -130,7 +130,6 @@ The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) f
 | `third_party/implot` | `93c801b4bb801c5c11031d880b6af1d1f70bd79d` | `https://github.com/epezent/implot.git` | 2-D plotting library for ImGui (part of the ABI-pinned UI stack). |
 | `third_party/ImGuiFileDialog` | `d0e97b2adc3d3452d72c750c7305dc0291acd052` | `https://github.com/aiekick/ImGuiFileDialog.git` | File open and save dialog widget for ImGui (part of the ABI-pinned UI stack). |
 | `third_party/implot3d` | `41ae3e447c0de20ecab95d38a4b4dc0835a3efc2` | `https://github.com/brenocq/implot3d.git` | 3-D plotting library for ImGui (part of the ABI-pinned UI stack). |
-| `third_party/imgui-node-editor` | `55a7dbf4b517b5e809b372ba39153fe20bad39ad` | `https://github.com/thedmd/imgui-node-editor.git` | Node-graph editor widget for ImGui. |
 | `third_party/ImTerm` | `c720144e5b03b068257309f9e5391af26b903c9e` | `https://github.com/Organic-Code/ImTerm.git` | Header-only terminal and console widget for ImGui. |
 | `third_party/ImGuiColorTextEdit` | `ca2f9f1462e3b60e56351bc466acda448c5ea50d` | `https://github.com/BalazsJako/ImGuiColorTextEdit.git` | Syntax-highlighted text editor widget for ImGui. |
 | `third_party/duckdb` | `069cc9f9b5be802405797faecc284961b07c70ef` (branch `v1.5-variegata`) | `https://github.com/duckdb/duckdb.git` | Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions. |

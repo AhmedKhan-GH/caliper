@@ -379,7 +379,8 @@ inline uint64_t backfill_of(const Json& resolved) {
 // the hub
 // ============================================================================
 struct Hub::Impl {
-    explicit Impl(HubOptions o) : opt(std::move(o)), server(ws_options(opt)) {}
+    explicit Impl(HubOptions o);
+    ~Impl();
 
     static Options ws_options(const HubOptions& h);
 
@@ -413,6 +414,11 @@ struct Hub::Impl {
     std::mutex replies_mu;
     std::vector<Reply> replies;
     bool running = false;            // under replies_mu: run() takes replies
+
+    std::atomic<bool> pressure_shrink{false};
+    caliper_host::MemoryPressureLevel last_pressure{caliper_host::MemoryPressureLevel::kNormal};
+    std::unique_ptr<caliper_host::MemoryPressureMonitor> pressure_monitor;
+    uint64_t pressure_sub_id = 0;
 
     void write_replies();
     void log(const std::string& line) {
@@ -535,6 +541,7 @@ struct Hub::Impl {
     void producer_snapshot(hub_detail::Session& s, wire::DecodeResult& r, const wire::Snapshot& m, SharedBytes buf);
     void producer_series(hub_detail::Session& s, const wire::Series& m);
     void enforce_budget();
+    void do_shrink_for_pressure();
     void on_producer_message(hub_detail::Peer& p, wire::DecodeResult& r, wire::Message& m, SharedBytes buf);
 
     // ---- 3.2 draft: scenes (hub_scene.cpp) -----------------------------------------

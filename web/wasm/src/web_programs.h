@@ -88,8 +88,9 @@ public:
     // The panels that hold a program.
     std::vector<std::string> panels() const;
     // The programs for the page: [{id, panel, state, code, message, where,
-    // line, column, step, frames}] with the state of the browser check or of
-    // the scene view's runtime, and the frames that it drew.
+    // line, column, step, frames, draws, instances}] with the state of the
+    // browser check or of the scene view's runtime, the frames that it drew,
+    // and the draw counts of its last encode (DrawStatus).
     std::string status_json() const;
     // Changes whenever a program is added, replaced, refused or removed.
     std::uint64_t revision() const { return revision_; }

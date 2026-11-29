@@ -52,6 +52,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs
 
 from . import _wire
+from ._machine_budget import control_queue_bytes
 from ._net_ring import Group, NetRing, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
 
@@ -63,6 +64,8 @@ WRITE_LIMIT = 1 << 16              # the socket buffer a send waits to drain bel
 POLL_S = 0.004                     # the pump's event poll while snapshots are in flight
                                    # (they spend ~15 ms in torch's queue; every wake of
                                    # this thread costs the training loop GIL time)
+IDLE_S = 0.25                      # the pump's poll while idle: values of unwatched
+                                   # series reach the history this often
 SCRIPT_MAX = 127
 
 _log = logging.getLogger("caliper.net")
@@ -100,7 +103,7 @@ _NOT_BUILT = (b"<!doctype html><meta charset=utf-8><title>Caliper</title>"
 
 # The control frames waiting to be sent on one connection (as caliper._netio).
 MAX_CONTROL_FRAMES = 65536
-MAX_CONTROL_BYTES = 16 << 20
+MAX_CONTROL_BYTES = control_queue_bytes()
 CLOSE_OVERFLOW = 1008                # as the hub closes an overflowing send queue
 FINAL_S = 0.5                        # close(): what the controls held back goes out within this
 
@@ -843,9 +846,9 @@ class NetTransport:
     completed snapshots go (the links). ``attached()`` is True while a viewer
     is attached and some view may be due now: an attribute read and a clock
     read, so a call between due times costs what it costs with no viewer."""
+    n_attached = 0                      # the attached viewers; attached_changed() counts them
 
     def __init__(self):
-        self.n_attached = 0
         self.producer: _Producer | None = None
         self.server: "NetServer | None" = None
         self.ring = None
@@ -1289,10 +1292,15 @@ class NetServer:
                 continue
             self._pump_idle = True
             self._pump_wake.clear()
+            # A wake does nothing while the pump runs (_wake). Thus every change that a wake
+            # signals is checked again once the pump is idle, so that a change made during the
+            # pass above does not wait for the idle poll.
             sc = self.ring.__dict__.get("scenes")
-            if self.ring.pending or (sc is not None and sc.pending):   # raced with a wake
+            if (self.ring.pending or self.ring.views_version != p.views_version
+                    or (sc is not None and sc.pending)
+                    or any(st.watched and st.q for st in list(self.ring.series.values()))):
                 continue
-            await self._pump_wake.wait(0.25)
+            await self._pump_wake.wait(IDLE_S)
             self._pump_idle = False
 
     # -- events --------------------------------------------------------------------

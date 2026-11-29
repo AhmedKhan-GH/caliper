@@ -31,17 +31,18 @@ namespace gfx = caliper_gfx;
 namespace {
 
 constexpr std::uint32_t kWindowFrames = 30;      // frames in a row over draw.frame_ms before a warning
-// A frame not done after kTimeoutMs by the wall clock is late. A training run on the same GPU can
-// delay a correct frame that long, thus the wall clock alone stops a program only at kHangMs, and a
-// late frame waits for its GPU time. A frame over kHeavyMs of GPU time, more than 15 times the
-// largest draw.frame_ms, is heavy: heavy frames in a row stop the program once their GPU time passes
-// kTimeoutMs together, thus a single frame over kTimeoutMs stops it at once, late or not. Where the
-// backend gives no GPU time, kLateFrames late frames in a row stop it. A frame not done after kHangMs
-// stops it at once: its pass may never end.
+// A frame not done after kTimeoutMs by the wall clock is late: the program submits nothing until it
+// is done. A training run on the same GPU can delay a correct frame that long, thus a late frame
+// waits for its GPU time. A frame over kHeavyMs of GPU time, more than 15 times the largest
+// draw.frame_ms, is heavy. For a workspace or inline piece, heavy frames in a row whose GPU time
+// passes kTimeoutMs together record program.draw_over_time, as do kLateFrames late frames in a row
+// where the backend gives no GPU time: those frames finished, thus nothing hangs, and the program
+// keeps running. Only a frame not done after the hang guard kHangGuardMs (draw_runtime.h) stops
+// such a piece: its pass may never end. A library piece has none of these rules. A late frame that
+// the driver ended stops any piece.
 constexpr double kTimeoutMs = 1000.0;
 constexpr double kHeavyMs = 250.0;
 constexpr std::uint32_t kLateFrames = 3;
-constexpr double kHangMs = 5000.0;
 constexpr std::uint64_t kMiB = 1ull << 20;
 constexpr std::uint32_t kFallbackColormaps = 4;   // the rows of colormap@1: viridis, magma, rdbu, greys
 
@@ -516,6 +517,7 @@ void stop(DrawRuntime::Impl& m, const char* code, const std::string& message, in
         m.status.entry = p.kind == cs::PassKind::compute ? p.entry : p.fragment;
     }
     m.status.memory_bytes = 0;
+    m.late = false;   // no pending frame is judged any more: a stopped program holds no view
     release_objects(m);
 }
 
@@ -1070,6 +1072,16 @@ Verdict DrawRuntime::decode(std::string_view declaration_json, std::string_view 
             return refusal(cp::kPieceHashMismatch, "The pin names " + name + "@" + std::to_string(version) +
                                                        ", and the manifest " + p.name + "@" +
                                                        std::to_string(p.version) + ".");
+        // The origin selects the rules of time; a pin without it keeps the workspace's guards.
+        std::string from;
+        if (!r.str(pin, "from", &from)) return refusal(cp::kPieceBadManifest, "The pin of the piece: " + r.error + ".");
+        if (pin.contains("from")) {
+            const std::optional<cs::PieceFrom> f = cs::piece_from_from_name(from);
+            if (!f)
+                return refusal(cp::kPieceBadManifest,
+                               "The pin of the piece: the key from is " + from + ", not library, workspace or inline.");
+            in.from = *f;
+        }
     }
 
     // The author's files, from sections that may hold the imports resolved.
@@ -1521,6 +1533,9 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
 
 bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInputs& in, const HostTarget& target) {
     Impl& m = *impl_;
+    // The counts describe this call alone: 0 until a record goes into a frame.
+    m.status.draws = 0;
+    m.status.instances = 0;
     if (!m.installed || frames == nullptr) return false;
     if (m.status.state != DrawState::compiled && m.status.state != DrawState::running) return false;
     if (m.late) return false;   // nothing piles up behind a frame that is not done
@@ -1687,6 +1702,8 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
             if (host)
                 for (int i = 0; i < 4; ++i) r.scissor[i] = in.scissor[std::size_t(i)];
             list.draw(r);
+            ++m.status.draws;
+            m.status.instances += r.instance_count;
         } else if (host || !rt.clear) {
             continue;   // a pass whose instances have no version or no valid element is skipped
         }
@@ -1739,8 +1756,13 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     // backend completed many submits): the frame is done, its time is unknown, and it is not judged.
     if (gpu_ms == gfx::kGpuMsForgotten) return;
     const std::string what = e.pass >= 0 ? pass_name(m, e.pass) : std::string("a frame of its draw passes");
-    // Heavy frames in a row: their GPU time together over 1 s stops the program, late or not.
-    if (gpu_ms >= 0) {
+    const std::string prefix = m.instance.program.empty() ? std::string() : m.instance.program + ": ";
+    // A library piece has no time-based stop and none of the two warnings below: it stays running,
+    // and late while late. A workspace or inline piece gets a warning, because these frames finished.
+    const bool guarded = m.instance.from != cs::PieceFrom::library;
+    // Heavy frames in a row: their GPU time together over 1 s records a warning, late or not; the
+    // row then starts again.
+    if (gpu_ms >= 0 && guarded) {
         if (gpu_ms > kHeavyMs) {
             ++m.heavy_frames;
             m.heavy_ms += gpu_ms;
@@ -1749,17 +1771,20 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
             m.heavy_ms = 0;
         }
         if (m.heavy_ms > kTimeoutMs) {
-            stop(m, cp::kProgramDrawTimeout,
-                 "Stopped " + m.instance.program + ": " +
-                     (m.heavy_frames == 1 ? what + " took " + fmt_ms(gpu_ms) + " ms of GPU time, above 1 s"
-                                          : std::to_string(m.heavy_frames) + " frames of its draw passes in a row took " +
-                                                fmt_ms(m.heavy_ms) + " ms of GPU time together, above 1 s"),
-                 e.pass);
-            return;
+            if (m.status.warning.ok())
+                warn(m, cp::kProgramDrawOverTime,
+                     prefix + (m.heavy_frames == 1
+                                   ? what + " took " + fmt_ms(gpu_ms) + " ms of GPU time, above 1 s"
+                                   : std::to_string(m.heavy_frames) + " frames of its draw passes in a row took " +
+                                         fmt_ms(m.heavy_ms) + " ms of GPU time together, above 1 s"),
+                     e.pass);
+            m.heavy_frames = 0;
+            m.heavy_ms = 0;
         }
     }
-    // A late frame on a backend with timestamps that gives no time for it: the driver ended it.
-    // Without timestamps, late frames in a row stop it, and a frame done in time ends the row.
+    // A late frame on a backend with timestamps that gives no time for it: the driver ended it, a
+    // failure that the platform reports, which stops any piece. Without timestamps, late frames in
+    // a row warn on a workspace or inline piece, and a frame done in time ends the row.
     const bool timed = m.gfx->caps().has(gfx::kCapTimestamps);
     if (late && gpu_ms < 0 && timed) {
         stop(m, cp::kProgramDrawTimeout,
@@ -1767,13 +1792,10 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
         return;
     }
     if (late && gpu_ms < 0) {
-        if (++m.late_frames >= kLateFrames) {
-            stop(m, cp::kProgramDrawTimeout,
-                 "Stopped " + m.instance.program + ": " + std::to_string(kLateFrames) +
-                     " frames of its draw passes in a row did not finish in 1 s",
+        if (++m.late_frames >= kLateFrames && guarded && m.status.warning.ok())
+            warn(m, cp::kProgramDrawOverTime,
+                 prefix + std::to_string(kLateFrames) + " frames of its draw passes in a row did not finish in 1 s",
                  e.pass);
-            return;
-        }
     } else if (late || (gpu_ms >= 0 ? gpu_ms : wall_ms) <= kTimeoutMs) {
         m.late_frames = 0;
     }
@@ -1782,7 +1804,6 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     // draw.frame_ms of a few milliseconds: every light frame would count as over. The frame time
     // stays unknown, so the panel's sum skips it too, and only frames over kHeavyMs of that time,
     // kWindowFrames in a row, record a warning on the program while it keeps drawing.
-    const std::string prefix = m.instance.program.empty() ? std::string() : m.instance.program + ": ";
     if (gpu_ms < 0 && !timed) {
         if (e.pass >= 0 || wall_ms < 0) return;
         if (wall_ms <= kHeavyMs) {
@@ -1854,16 +1875,17 @@ void DrawRuntime::frame_pending(double waited_ms) {
     Impl& m = *impl_;
     if (m.status.state != DrawState::running || waited_ms <= kTimeoutMs) return;
     m.late = true;
-    if (waited_ms <= kHangMs) return;
+    // The hang guard, for a workspace or inline piece only: a library piece stays running and late.
+    if (m.instance.from == cs::PieceFrom::library || waited_ms <= kHangGuardMs) return;
     const int pass = m.expected.empty() ? -1 : m.expected.front().pass;
     stop(m, cp::kProgramDrawTimeout,
          "Stopped " + m.instance.program + ": " +
-             (pass >= 0 ? pass_name(m, pass) : std::string("a frame of its draw passes")) +
-             " did not finish in 5 s; the GPU runs it until the driver ends it",
+             (pass >= 0 ? pass_name(m, pass) : std::string("a frame of its draw passes")) + " did not finish in " +
+             fmt_limit(kHangGuardMs / 1000.0) + " s; the GPU runs it until the driver ends it",
          pass);
 }
 
-bool DrawRuntime::late() const { return impl_->late; }
+bool DrawRuntime::late() const { return impl_->late && impl_->status.state == DrawState::running; }
 
 void DrawRuntime::frame_refused(const std::string& why) {
     Impl& m = *impl_;

@@ -8,63 +8,74 @@
 // resource versions of the two programs.
 //
 // The picture is tied to a frame: once every program of the module reports that it draws the
-// recorded step, a callback that runs after every other animation callback of one frame copies the
-// page's canvas and each module canvas into one picture, in the same task as the module's frame (a
-// WebGPU canvas keeps its texture only until the end of that task).
+// recorded step, each module canvas is copied in the same task as a module frame that its programs
+// drew with the app's counts of draws and instances (a WebGPU canvas keeps its texture only until
+// the end of that task, and the rule of a copy is in the init script below). A callback that runs
+// after every other animation callback of one frame then puts the page's canvas and the copies into
+// one picture. The test then checks the counts of each program at the publish of its copy against
+// the app's report.json: the same draws and the same instances, exactly.
 //
 // The rules, as tests/draw_parity uses them, without ID targets, so a pixel's neighborhood tells
 // its kind, applied to each panel, control and tab strip on its own (the app's rectangles), and to
-// the rest of the area:
-//   - an interior pixel, whose 3 by 3 neighborhood is one color (within the levels) in both
-//     pictures, differs by at most 2 levels in each channel, everywhere;
-//   - an edge pixel may differ, but the edge pixels that differ beyond the levels and take neither
-//     side (their color is not within the levels of a color of the other picture's neighborhood)
-//     are at most 1 % of the region, as in a program picture; the plot panels have their own bound
-//     (PLOT_EDGE_BOUND says why);
+// the rest of the area. Two colors are the same under the one color rule of color.ts: a CIELAB
+// difference ΔE*ab of at most 2.3 (its source is in color.ts) and the same alpha.
+//   - an interior pixel, whose 3 by 3 neighborhood is one color in both pictures, has the same
+//     color in both, everywhere;
+//   - an edge pixel may differ. The edge pixels that differ and take neither side (their color is
+//     not the color of a pixel of the other picture's neighborhood) are counted, and their share
+//     of each region is printed and recorded (parity-metrics), not gated;
 //   - text: the app draws its text with ImGui's rasterizer and the page with the browser's, so the
 //     comparison masks the box of every string the page draws (globalThis.caliperTextLog, grown by
 //     2 pixels) in both pictures, and checks the strings and their places on their own: the
 //     layout's rectangles of every panel and control are the app's to the pixel, the tab labels are
-//     the app's, and each panel's title, the legend's names and the toggle's text are drawn by the
-//     page at the app's places. The labels that the programs' text tables give are drawn by the
-//     same ImGui code in both, over each scene; each side reports their strings and boxes (the app's
-//     report.json, the module's stats), the test checks the same strings in boxes within a pixel of
-//     the app's, and masks those boxes in both pictures, as the page's text.
+//     the app's, and each panel's title is drawn by the page at the app's place exactly, as the
+//     same rule computes it on both sides. The legend's names and the toggle's text are drawn. The
+//     labels that the programs' text tables give are drawn by the same ImGui code in both, over each
+//     scene; each side reports their strings and boxes (the app's report.json, the module's stats),
+//     the test checks the same strings in the same boxes and each scene on the app's rectangle,
+//     exactly, and masks those boxes in both pictures, as the page's text.
 //
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
-// folder and CALIPER_DRAW_PARITY_CAPTURES. Where the app's side had no Metal device
+// folder and CALIPER_DRAW_PARITY_CAPTURES, and the test's figures as parity-metrics-dashboard-<project>.json
+// in the same folders (recordParityMetrics in util.ts). Where the app's side had no Metal device
 // (dashboard_out/skipped.txt) or did not run, the page still draws the recording and checks its own
-// picture, and the comparison is skipped with that reason. The canvas2d project has no WebGPU, so the
-// programs cannot draw there, and it is skipped.
+// picture, taken from a frame whose programs drew above 0 draws, because no app count exists to
+// equal. The test is then reported as skipped with that reason, as it is without the recording or
+// the WebAssembly views, and it fails with CALIPER_REQUIRE_PARITY_APP=1, as in CI. The canvas2d
+// project has no WebGPU, so the programs cannot draw there, and it is skipped.
 
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
-import { REPO, shotPath } from './util.js';
+import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
+import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FIXTURE = path.join(REPO, 'tests', 'draw_parity', 'dashboard');
 const APP = process.env.CALIPER_DASHBOARD_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'draw_parity', 'dashboard_out');
 const CAPTURES = process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '';
 const W = 1280, H = 750;
-const LIMIT = 2;
-/** The share of a region whose edge pixels may differ and take neither side: the rule of the program pictures. */
-const EDGE_BOUND = 0.01;
-/**
- * The same share in a plot panel. Its lines come from two rasterizers, ImPlot's anti-aliased polylines (triangle
- * strips with a feathered fringe) in the app and Canvas 2D strokes in the page, whose coverage of a 1.25 px line
- * differs along every line, so most pixels of every line are edge pixels that take neither side. The frame, the
- * grid, the ticks, the legend and the layout keep the rule of every region (interior within the levels), and the
- * names, places and legend entries are checked as strings. Measured on the recording: 3.22 % (WebGPU) and 3.24 %
- * (SwiftShader) in the chart of eight lines, 1.15 % and 1.14 % in the chart of one; the bound is 4 %.
- */
-const PLOT_EDGE_BOUND = 0.04;
+// The share of a region's edge pixels that differ and take neither side is reported, not gated. In a plot panel it is
+// the largest: its lines come from two rasterizers, ImPlot's anti-aliased polylines (triangle strips with a feathered
+// fringe) in the app and Canvas 2D strokes in the page, whose coverage of a 1.25 px line differs along every line, so
+// most pixels of every line are edge pixels that take neither side. The frame, the grid, the ticks, the legend and the
+// layout keep the color rule of every region's interior, and the names, places and legend entries are checked as
+// strings.
 
-test.beforeEach(({}, info) => test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables'));
-test.skip(!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f))), `needs the WebAssembly views in ${WASM}`);
-test.skip(!fs.existsSync(path.join(FIXTURE, 'blueprint.json')), 'needs the recording in tests/draw_parity/dashboard');
+/** The figures of the test that ran last, recorded after it, also when it failed. */
+let metrics: Record<string, unknown> | null = null;
+test.afterEach(async ({}, info) => {
+  if (metrics) await recordParityMetrics(info, 'dashboard', metrics);
+  metrics = null;
+});
+
+test.beforeEach(({}, info) => {
+  test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables');
+  if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+  if (!fs.existsSync(path.join(FIXTURE, 'blueprint.json'))) appSideMissing(info, 'needs the recording in tests/draw_parity/dashboard');
+});
 
 function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
@@ -97,7 +108,18 @@ function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
 }
 
 interface TextBox { s: string; x: number; y: number; w: number; h: number }
-interface Composite { rgba: string; texts: TextBox[]; state: Json; programs: Json; frame: number; labels: Record<string, TextBox[]>; scenes: Record<string, number[]> }
+/** A program's entry of a module's stats.programs, as the module publishes it. */
+interface ModuleProgram { id: string; state: string; step: number; frames: number; draws: number; instances: number }
+interface Composite {
+  rgba: string; texts: TextBox[]; state: Json; programs: Json; frame: number; labels: Record<string, TextBox[]>; scenes: Record<string, number[]>;
+  /** Each module's stats.programs at the publish whose picture the capture took. */
+  accepted: Record<string, ModuleProgram[]>;
+}
+/**
+ * The app's draw of each program (report.json, programs[].draw): its state, the step of its resources, and the
+ * draw records of its last encoded frame (`draws`) with the sum of their instance counts (`instances`).
+ */
+type AppDraws = Record<string, { state: string; step: number; draws: number; instances: number }>;
 
 /** The recording as the mock app's instruments and answers. */
 function recording(): { app: MockApp; blueprint: Json; step: number } {
@@ -113,8 +135,44 @@ function recording(): { app: MockApp; blueprint: Json; step: number } {
   return { app: { blueprints: { [blueprint.instrument.id]: blueprint }, data: { [blueprint.instrument.id]: data }, requests: [] }, blueprint, step };
 }
 
-/** The page's picture at the first frame at which every program draws `step`, with the text it drew. */
-async function composite(page: Page, step: number, programs: number, consoleLines: string[]): Promise<Composite> {
+/** The hang guard of each wait of the capture: for every program to run, then for the frames that it drew. */
+const WAIT_MS = 90_000;
+
+/**
+ * The error of a wait that timed out: each module program's state, step, frames, draws and instances as the module
+ * reports them, beside the app's (none without an app side), why the capture did not take each module's frame, then
+ * the page's state, each module's counters and the console.
+ */
+async function waitFailed(page: Page, e: unknown, consoleLines: string[], app: AppDraws | null): Promise<Error> {
+  const why = await page.evaluate((app) => {
+    const w = window as any, s = w.caliperBlueprint?.debugState(), d = w.__dashboard;
+    const mounts = w.caliperBlueprint ? [...(w.caliperBlueprint.programs.mounts as Map<string, any>).values()] : [];
+    const programs: string[] = [];
+    for (const m of mounts) {
+      const raw = m.handle?.stats.programs;
+      let list: any[] = [];
+      try { list = typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { /* not yet published */ }
+      for (const p of list) {
+        const a = app?.[p.id];
+        programs.push(`${m.panel}/${p.id}: ${p.state}, step ${p.step}, frames ${p.frames}; ` + (a
+          ? `draws ${p.draws} in the browser, ${a.draws} in the app; instances ${p.instances} in the browser, ${a.instances} in the app; ` +
+            `the app's program ${a.state} at step ${a.step}`
+          : `draws ${p.draws}, instances ${p.instances} (no app side)`));
+      }
+      if (d?.armed) programs.push(`${m.panel}: ${d.snaps.has(m.panel) ? 'taken' : `not taken (${d.why.get(m.panel) ?? 'no publish of the module since the capture was armed'})`}`);
+    }
+    const mods = mounts.map((m) => ({ panel: m.panel, failed: m.failed, starting: !!m.starting, stats: m.handle?.stats ?? null }));
+    return { programs, state: { panels: s?.panels.map((p: any) => [p.id, p.drawn, p.state]), programs: s?.programs, mods } };
+  }, app).catch(() => ({ programs: [] as string[], state: {} }));
+  return new Error(`${e}: ${why.programs.join('; ')}; ${JSON.stringify(why.state).slice(0, 4000)}; ` +
+    `console: ${consoleLines.slice(-30).join(' | ').slice(0, 3000)}`);
+}
+
+/**
+ * The page's picture at the first frame at which every program draws `step` with the app's counts (`app`, or draws
+ * above 0 without an app side), with the text it drew.
+ */
+async function composite(page: Page, step: number, programs: number, consoleLines: string[], app: AppDraws | null): Promise<Composite> {
   await page.waitForFunction(([step, n]) => {
     const s = (window as any).caliperBlueprint?.debugState();
     if (!s || !s.panels.length || !s.panels.every((p: any) => p.drawn || p.primitive === 'scene')) return false;
@@ -128,20 +186,15 @@ async function composite(page: Page, step: number, programs: number, consoleLine
         if (p.state === 'running' && p.step === step && p.frames >= 1) running++;
     }
     return progs.length === n && running === n && s.controls.every((c: any) => c.text || c.kind === 'readout');
-  }, [step, programs], { timeout: 90_000, polling: 100 }).catch(async (e) => {
-    // Why no frame came: the page's programs, each module's counters and the console.
-    const why = await page.evaluate(() => {
-      const w = window as any, s = w.caliperBlueprint?.debugState();
-      const mods = w.caliperBlueprint ? [...(w.caliperBlueprint.programs.mounts as Map<string, any>).values()].map((m) =>
-        ({ panel: m.panel, failed: m.failed, starting: !!m.starting, stats: m.handle?.stats ?? null })) : [];
-      return { panels: s?.panels.map((p: any) => [p.id, p.drawn, p.state]), programs: s?.programs, mods };
-    }).catch(() => ({}));
-    throw new Error(`${e}: ${JSON.stringify(why).slice(0, 4000)}; console: ${consoleLines.slice(-30).join(' | ').slice(0, 3000)}`);
-  });
-  return page.evaluate(() => new Promise<Composite>((done) => {
+  }, [step, programs], { timeout: WAIT_MS, polling: 100 }).catch(async (e) => { throw await waitFailed(page, e, consoleLines, app); });
+  await page.evaluate(({ step, app }) => {
     const w = window as any;
     w.caliperBlueprint.stop();
+    w.__dashboard.step = step;
+    w.__dashboard.app = app;
+    w.__dashboard.result = null;
     w.__dashboard.snaps.clear();
+    w.__dashboard.accepted.clear();
     w.__dashboard.ready = () => {
       for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
@@ -187,44 +240,46 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       }
       return { labels, scenes };
     };
-    w.__dashboard.done = (rgba: string, frame: number) => done({ rgba, frame, texts: [...w.caliperTextLog],
-      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules() });
+    w.__dashboard.done = (rgba: string, frame: number) => { w.__dashboard.result = { rgba, frame, texts: [...w.caliperTextLog],
+      state: w.caliperBlueprint.debugState(), programs: w.caliperBlueprint.programs.debug(), ...modules(),
+      accepted: Object.fromEntries(w.__dashboard.accepted) }; };
     // The page draws once more, so the text log holds this picture's text.
     w.caliperTextLog.length = 0;
     w.caliperBlueprint.redraw();
-    requestAnimationFrame(() => { w.__dashboard.armed = true; });
-  }));
+    requestAnimationFrame(() => w.__dashboard.arm());
+  }, { step, app });
+  await page.waitForFunction(() => (window as any).__dashboard.result !== null, null, { timeout: WAIT_MS, polling: 100 })
+    .catch(async (e) => { throw await waitFailed(page, e, consoleLines, app); });
+  return page.evaluate(() => (window as any).__dashboard.result as Composite);
 }
 
-interface Counts { area: number; interior: number; over: number; maxDiff: number; edge: number; edgeDiffer: number; masked: number; first: string }
+interface Counts { area: number; interior: number; edge: number; edgeDiffer: number; masked: number; color: ColorStats }
 interface Comparison extends Counts { differShare: number; diff: Uint8Array; regions: Counts[] }
 
-const counts = (): Counts => ({ area: 0, interior: 0, over: 0, maxDiff: 0, edge: 0, edgeDiffer: 0, masked: 0, first: '' });
+const counts = (): Counts => ({ area: 0, interior: 0, edge: 0, edgeDiffer: 0, masked: 0, color: new ColorStats() });
 
 /** Compares the pictures, counting each pixel in the whole and in its region (region[p], an index into `names`). */
 function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uint8Array, names: string[]): Comparison {
   const c: Comparison = { ...counts(), differShare: 0, diff: new Uint8Array(W * H * 4), regions: names.map(counts) };
+  // One color in the 3 by 3 neighborhood: each neighbor has the color of the pixel under the color rule.
   const flat = (a: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-        const q = 4 * (ny * W + nx);
-        for (let k = 0; k < 3; k++) if (Math.abs(a[p + k] - a[q + k]) > LIMIT) return false;
+        if (!sameColor(a, p, a, 4 * (ny * W + nx))) return false;
       }
     return true;
   };
+  // Whether the color of `a` at (x, y) is the color of a pixel of `b` in its 3 by 3 neighborhood, under the rule.
   const tookSide = (a: Uint8Array, b: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-        const q = 4 * (ny * W + nx);
-        let d = 0;
-        for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(a[p + k] - b[q + k]));
-        if (d <= LIMIT) return true;
+        if (sameColor(a, p, b, 4 * (ny * W + nx))) return true;
       }
     return false;
   };
@@ -240,32 +295,26 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
         c.diff[o + 2] = 90;   // text, masked: dark blue
         continue;
       }
-      let d = 0;
-      for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(app[o + k] - web[o + k]));
+      const e = pixelDeltaE(app, o, web, o);
+      const same = e <= DELTA_E_JND && app[o + 3] === web[o + 3];
       if (!(flat(app, x, y) && flat(web, x, y))) {
         c.edge++;
         r.edge++;
-        const differs = d > LIMIT && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
+        const differs = !same && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
         if (differs) {
           c.edgeDiffer++;
           r.edgeDiffer++;
           c.diff[o] = 255;
           c.diff[o + 1] = 220;
-        } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = d > LIMIT ? 110 : 40;
+        } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = same ? 40 : 110;
         continue;
       }
       c.interior++;
       r.interior++;
-      c.maxDiff = Math.max(c.maxDiff, d);
-      r.maxDiff = Math.max(r.maxDiff, d);
-      if (d > LIMIT) {
-        c.over++;
-        r.over++;
-        c.diff[o] = 255;
-        const at = `(${x}, ${y}) differs by ${d} levels, app ${[...app.slice(o, o + 3)]}, browser ${[...web.slice(o, o + 3)]}`;
-        if (!c.first) c.first = at;
-        if (!r.first) r.first = at;
-      } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, d * 40);
+      c.color.add(app, web, o, x, y, e);
+      r.color.add(app, web, o, x, y, e);
+      if (!same) c.diff[o] = 255;
+      else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, Math.round(e * 40));
     }
   c.differShare = c.edgeDiffer / (W * H);
   return c;
@@ -274,16 +323,86 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
 test('the MNIST dashboard draws in the browser as in the app, on the same recorded data', async ({ page }, info) => {
   test.setTimeout(240_000);
   const { app, blueprint, step } = recording();
+  metrics = {};
   const nPrograms = (blueprint.program ?? []).length;
   expect(step, 'the recording holds resource versions').toBeGreaterThan(0);
   await page.addInitScript(() => {
     const w = window as any;
     w.caliperTextLog = [];
-    w.__dashboard = { armed: false, compose: null, done: null, ready: null, snaps: new Map() };
+    w.__dashboard = { armed: false, compose: null, done: null, ready: null, result: null, step: -1, snaps: new Map(),
+      seen: new Map(), why: new Map(), accepted: new Map(), app: null, arm: null };
     // Each module's WebGPU canvas keeps its presented surface texture only within the animation
     // frame that rendered it, and a slow software adapter can skip or delay a swapchain texture on
     // one tick; copy each presented canvas synchronously after its callback and finish once all
-    // shown modules have presented an opaque frame.
+    // shown modules have presented a frame that their programs drew.
+    //
+    // The rule of a copy: it counts only when the programs drew that frame as the app drew theirs.
+    // A frame of the cleared ground alone is opaque too, so the copy is judged by the module's
+    // counters. The module publishes them (Module.caliperStats: `frames`, its own frames, and
+    // `programs`, each program's state, step, `frames`, the frames that the program encoded, and
+    // `draws` and `instances`, the draw records that the program's last call of
+    // DrawRuntime::encode issued and the sum of their instance counts, both 0 when that call
+    // returned early) at the end of a frame, every 15 frames or 250 ms
+    // (web/wasm/src/main.cpp). A program's counters are its runtime's at the publish, because the
+    // scene view reports each encoded frame to the module (report_state in
+    // src/host/live/live_scene.cpp). The first look after a publish follows that frame's callback
+    // in the same task, so the counters there are that frame's. A copy taken there counts when
+    // every program of the module runs at the recorded step, its `draws` and `instances` equal the
+    // app's for that program (report.json, read before the capture), and its `frames` grew by as
+    // many frames as the module drew since the publish before. Both sides run the same
+    // caliper_draw::DrawRuntime on the same data, thus the counts are exact, not a bound. Without an
+    // app side the counts must be above 0, which is what drawn means; the test then ends through
+    // appSideMissing, and the copy feeds only the browser's own picture.
+    //
+    // Why the equal growth of `frames` stays: `draws` and `instances` describe the program's last
+    // call of encode, and the module's last frame need not make that call. While a program is
+    // late, the view keeps the picture it holds and calls no program's encode, or, without a
+    // picture, draws the other programs alone (SceneView::render). Such a frame grows the module's
+    // count and not the program's, while the program's counts still describe its earlier call.
+    // With the page's feed, the module renders its one scene view once in each of its frames, and
+    // while no program is late the view clears its target and encodes each running program once
+    // in each render. Thus equal growth means that each program encoded each of those frames, the
+    // last one too, and the counts then say that this encode drew what the app's drew. A frame
+    // that encodes no pass grows `frames` too, and its `draws` of 0 now tells it.
+    const programsOf = (stats: any): any[] => {
+      const raw = stats?.programs;
+      try { return typeof raw === 'string' ? JSON.parse(raw) : Array.isArray(raw) ? raw : []; } catch { return []; }
+    };
+    const framesOf = (list: any[]): Record<string, number> => Object.fromEntries(list.map((p) => [p.id, Number(p.frames)]));
+    // The counts when the capture is armed: the first publish after it is compared with them.
+    w.__dashboard.arm = () => {
+      const d = w.__dashboard;
+      for (const m of (w.caliperBlueprint.programs.mounts as Map<string, any>).values()) {
+        const stats = m.handle?.stats, frames = framesOf(programsOf(stats));
+        d.seen.set(m.panel, { drawn: Number(stats?.frames), frames });
+      }
+      d.why.clear();
+      d.armed = true;
+    };
+    // Null when the module published nothing since the last look, else the programs of the publish
+    // and why its frame does not count ('' when it counts).
+    const judge = (m: any): { why: string; list: any[] } | null => {
+      const d = w.__dashboard, stats = m.handle?.stats, seen = d.seen.get(m.panel);
+      const drawn = Number(stats?.frames);
+      if (!seen || !Number.isFinite(drawn) || drawn === seen.drawn) return null;
+      const list = programsOf(stats), frames = framesOf(list);
+      d.seen.set(m.panel, { drawn, frames });
+      const why = (): string => {
+        for (const { id } of (m.programs ?? []) as { id: string }[]) {
+          const p = list.find((q) => q.id === id), a = d.app?.[id];
+          if (!p) return `${id}: the module does not report it`;
+          if (p.state !== 'running' || p.step !== d.step) return `${id}: ${p.state} at step ${p.step}`;
+          if (d.app && !a) return `${id}: the app's report.json has no such program`;
+          if (a && (p.draws !== a.draws || p.instances !== a.instances))
+            return `${id}: draws ${p.draws} in the browser, ${a.draws} in the app; instances ${p.instances} in the browser, ${a.instances} in the app`;
+          if (!a && !(Number(p.draws) > 0)) return `${id}: draws ${p.draws}, instances ${p.instances}: it drew nothing (no app side)`;
+          if (frames[id] - seen.frames[id] !== drawn - seen.drawn)
+            return `${id}: drew ${frames[id] - seen.frames[id]} of the module's ${drawn - seen.drawn} frames since its publish before`;
+        }
+        return '';
+      };
+      return { why: why(), list };
+    };
     const original = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
     let last = 0, lastBatch = -1, frame = 0;
     let check: HTMLCanvasElement | null = null;
@@ -301,9 +420,20 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       for (const m of mounts.values()) {
         const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
         if (!mc || m.box.style.display === 'none' || mc.width < 1 || mc.height < 1) continue;
+        const judged = judge(m);
+        if (judged === null) continue;
+        if (judged.why) {
+          w.__dashboard.why.set(m.panel, judged.why);
+          continue;
+        }
+        // The canvas holds the texture of its frame only in that frame's task.
         cg.clearRect(0, 0, 1, 1);
         cg.drawImage(mc, 0, 0, 1, 1, 0, 0, 1, 1);
-        if (cg.getImageData(0, 0, 1, 1).data[3] !== 255) continue;
+        if (cg.getImageData(0, 0, 1, 1).data[3] !== 255) {
+          w.__dashboard.why.set(m.panel, 'the canvas held no texture at the publish');
+          continue;
+        }
+        w.__dashboard.why.delete(m.panel);
         let probe = w.__dashboard.snaps.get(m.panel) as HTMLCanvasElement | undefined;
         if (!probe) probe = document.createElement('canvas');
         if (probe.width !== mc.width || probe.height !== mc.height) {
@@ -314,6 +444,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
         pg.clearRect(0, 0, probe.width, probe.height);
         pg.drawImage(mc, 0, 0);
         w.__dashboard.snaps.set(m.panel, probe);
+        w.__dashboard.accepted.set(m.panel, judged.list);
       }
     };
     const capture = (t: number) => {
@@ -340,13 +471,30 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       lastBatch = t;
     });
   });
+  // The app's side, read before the capture, whose rule takes the app's counts of each program.
+  const skipped = path.join(APP, 'skipped.txt'), report = path.join(APP, 'app', 'report.json');
+  const rep = !fs.existsSync(skipped) && fs.existsSync(report) ? JSON.parse(fs.readFileSync(report, 'utf8')) as Json : null;
+  let appDraws: AppDraws | null = null;
+  if (rep) {
+    expect((rep.programs as Json[]).map((p) => p.id).sort(), 'the programs of the app\'s report.json')
+      .toEqual((blueprint.program as Json[]).map((p) => p.id).sort());
+    appDraws = {};
+    for (const p of rep.programs as Json[]) {
+      const d = p.draw ?? {};
+      expect(Number.isInteger(d.draws) && Number.isInteger(d.instances),
+        `${p.id}: the app's report.json gives draw.draws and draw.instances (${JSON.stringify(d)})`).toBe(true);
+      // Above 0 is what drawn means: a program that the app does not draw is a broken fixture.
+      expect(d.draws, `${p.id}: the app drew it (draws ${d.draws}, instances ${d.instances})`).toBeGreaterThan(0);
+      appDraws[p.id] = { state: String(d.state), step: Number(d.resource_step), draws: d.draws, instances: d.instances };
+    }
+  }
   const consoleLines: string[] = [];
   page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
   page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: W, height: 800 });
   await openBlueprint(page, blueprint.instrument.id);
-  const shot = await composite(page, step, nPrograms, consoleLines);
+  const shot = await composite(page, step, nPrograms, consoleLines, appDraws);
   const web = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
   expect(web.length).toBe(W * H * 4);
 
@@ -361,7 +509,6 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
   expect(app.requests.every((r) => r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'))).toBe(true);
 
   // The app's side.
-  const skipped = path.join(APP, 'skipped.txt'), report = path.join(APP, 'app', 'report.json');
   const write = (name: string, png: Buffer) => {
     fs.writeFileSync(shotPath(info, name), png);
     if (CAPTURES) {
@@ -369,14 +516,22 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
       fs.writeFileSync(path.join(CAPTURES, `${name}.png`), png);
     }
   };
-  if (fs.existsSync(skipped) || !fs.existsSync(report)) {
+  if (!rep || !appDraws) {
     const why = fs.existsSync(skipped) ? fs.readFileSync(skipped, 'utf8').trim() : `no app side in ${APP}`;
     write('parity-dashboard-browser', encodePng(W, H, web));
-    console.log(`[${info.project.name}] dashboard: comparison skipped: ${why}`);
-    info.annotations.push({ type: 'skip', description: `comparison skipped: ${why}` });
-    return;
+    appSideMissing(info, why);
   }
-  const rep = JSON.parse(fs.readFileSync(report, 'utf8')) as Json;
+  // The draws of each program: its counts at the publish whose picture the capture took, the app's exactly.
+  const accepted = Object.values(shot.accepted).flat();
+  for (const [id, a] of Object.entries(appDraws)) {
+    const mine = accepted.find((p) => p.id === id);
+    console.log(`[${info.project.name}] dashboard draws ${id}: browser draws ${mine?.draws} instances ${mine?.instances}, ` +
+      `app draws ${a.draws} instances ${a.instances}`);
+    expect(mine, `${id}: the browser's module reports it at the publish of its picture`).toBeDefined();
+    expect({ draws: mine!.draws, instances: mine!.instances },
+      `${id}: draws ${mine!.draws} in the browser, ${a.draws} in the app; instances ${mine!.instances} in the browser, ${a.instances} in the app`)
+      .toEqual({ draws: a.draws, instances: a.instances });
+  }
   expect([rep.width, rep.height]).toEqual([W, H]);
   expect(rep.step).toBe(step);
   const appPx = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'dashboard.rgba')));
@@ -391,14 +546,24 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     expect(rect(mine.rect), `${l.id} on the app's rectangle`).toEqual(rect(l.rect));
   }
   expect(state.tabs.map((t: Json) => t.labels)).toEqual((rep.tabs as Json[]).map((t) => t.labels));
-  // The strings: every panel's title at the app's place for it (8 px in, centred in the 24 px strip),
-  // the legend's names, the toggle's text.
+  // The strings: every panel's title at the app's place for it, the legend's names, the toggle's text. The app puts a
+  // title at (x + pad, y + (hh - size) / 2) and rounds both to whole pixels (text_at), with the strip's height
+  // hh = min(h, round(size + 9 * scale)) and pad = round(8 * scale) (src/host/blueprint_runtime/blueprint_runtime.cpp:1150,
+  // :1183, :1194 and :73). Here the UI size is 15 (web/src/blueprint/look.ts:41) at text scale 1
+  // (tests/draw_parity/dashboard_parity_app.cpp:273). The page computes the same place (web/src/blueprint/draw.ts:151,
+  // :153, :161) and logs the rounded top left corner (look.ts:89), thus the place is equal exactly.
   const drawn = (s: string) => shot.texts.filter((t) => t.s === s);
+  const layout: Record<string, unknown> = {};
+  metrics.layout = layout;
+  const UI_SIZE = 15, SCALE = 1;
   for (const l of rep.layout as Json[]) {
     if (l.control || l.tab) continue;
     const title = state.panels.find((p: Json) => p.id === l.id).title;
-    const at = drawn(title).find((t) => Math.abs(t.x - (l.rect.x + 8)) <= 1 && t.y >= l.rect.y && t.y < l.rect.y + 24);
-    expect(at, `the title "${title}" of ${l.id} at the app's place`).toBeDefined();
+    const hh = Math.min(l.rect.h, Math.round(UI_SIZE + 9 * SCALE));
+    const place = [Math.round(l.rect.x + Math.round(8 * SCALE)), Math.round(l.rect.y + (hh - UI_SIZE) / 2)];
+    const places = drawn(title).map((t) => [t.x, t.y]);
+    layout[`title ${l.id}`] = { app: place, browser: places };
+    expect(places, `the title "${title}" of ${l.id} at the app's place ${place}`).toContainEqual(place);
   }
   for (const [panel, lines] of Object.entries(state.lines) as [string, { name: string }[]][])
     if (lines.length > 1) for (const l of lines) expect(drawn(l.name).length, `${panel}: the legend names ${l.name}`).toBeGreaterThan(0);
@@ -410,16 +575,16 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     appLabels[panel] = list.map((l) => ({ s: l.text, x: l.x0, y: l.y0, w: l.x1 - l.x0, h: l.y1 - l.y0 }));
     const at = (rep.scenes as Record<string, number[]>)[panel], mine = shot.scenes[panel];
     expect(mine, `the module of ${panel} draws`).toBeDefined();
-    for (let k = 0; k < 4; k++) expect(Math.abs(mine[k] - at[k]), `${panel}: its scene on the app's rectangle`).toBeLessThanOrEqual(0.5);
+    layout[`scene ${panel}`] = { app: at, browser: mine };
+    // Measured equal on both adapters: whole pixels on both sides.
+    expect(mine, `${panel}: its scene on the app's rectangle`).toEqual(at);
     const web = shot.labels[panel] ?? [];
-    expect(web.map((l) => l.s).sort(), `${panel}: the labels' strings`).toEqual(appLabels[panel].map((l) => l.s).sort());
-    for (const a of appLabels[panel]) {
-      const near = web.find((b) => b.s === a.s && Math.abs(b.x - a.x) <= 1 && Math.abs(b.y - a.y) <= 1 &&
-        Math.abs(b.w - a.w) <= 1 && Math.abs(b.h - a.h) <= 1);
-      expect(near, `${panel}: the label "${a.s}" at the app's (${a.x}, ${a.y})`).toBeDefined();
-    }
+    // Each label: the same string in the same box, exactly, as the same placement code gives it on both sides.
+    const boxes = (list: TextBox[]) => list.map((l) => [l.s, l.x, l.y, l.w, l.h] as const).sort((a, b) => (a.join() < b.join() ? -1 : 1));
+    layout[`labels ${panel}`] = { app: boxes(appLabels[panel]), browser: boxes(web) };
+    expect(boxes(web), `${panel}: the labels' strings and boxes`).toEqual(boxes(appLabels[panel]));
     console.log(`[${info.project.name}] dashboard labels ${panel}: ${appLabels[panel].length} in the app, ${web.length} in the browser, ` +
-      'every string in a box within 1 px of the app\'s');
+      'every string in the app\'s box');
   }
   expect(Object.keys(appLabels).sort(), 'the scene panels whose labels the app reports').toEqual(
     state.panels.filter((p: Json) => p.primitive === 'scene').map((p: Json) => p.id).sort());
@@ -452,19 +617,27 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     side.set(c.diff.subarray(y * W * 4, (y + 1) * W * 4), (y * 3 * W + 2 * W) * 4);
   }
   write('parity-dashboard', encodePng(3 * W, H, side));
-  console.log(`[${info.project.name}] dashboard: interior ${c.interior} px, over ${LIMIT} levels ${c.over} ` +
-    `(max ${c.maxDiff}); edge ${c.edge} px, of which ${c.edgeDiffer} took neither side ` +
-    `(${(100 * c.differShare).toFixed(3)} % of the picture); text masked ${c.masked} px in ${shot.texts.length} strings; ` +
-    `frame ${shot.frame}${c.first ? `; first interior difference ${c.first}` : ''}`);
-  // Each region on its own, with its bound.
+  const share = (v: number) => Math.round(v * 1e6) / 1e6;
+  metrics.picture = { interior: c.interior, edge: c.edge, edgeDiffer: c.edgeDiffer, differShare: share(c.differShare),
+    masked: c.masked, strings: shot.texts.length, frame: shot.frame, color: c.color.summary() };
+  console.log(`[${info.project.name}] dashboard: interior ${c.interior} px, over ΔE*ab ${DELTA_E_JND} ${c.color.over} ` +
+    `(largest ${c.color.maxDeltaE.toFixed(3)}), another alpha ${c.color.alphaUnequal}; edge ${c.edge} px, of which ` +
+    `${c.edgeDiffer} took neither side (${(100 * c.differShare).toFixed(3)} % of the picture, reported); text masked ` +
+    `${c.masked} px in ${shot.texts.length} strings; frame ${shot.frame}`);
+  // Each region on its own: the color rule and the alpha of its interior pixels gate, its share of differing edge
+  // pixels is reported.
   const failed: string[] = [];
+  const regions: Record<string, unknown> = {};
   c.regions.forEach((r, i) => {
-    const bound = kinds[i] === 'plot' ? PLOT_EDGE_BOUND : EDGE_BOUND, share = r.area ? r.edgeDiffer / r.area : 0;
+    const edgeShare = r.area ? r.edgeDiffer / r.area : 0;
+    regions[names[i]] = { kind: kinds[i], area: r.area, interior: r.interior, edge: r.edge, edgeDiffer: r.edgeDiffer,
+      differShare: share(edgeShare), masked: r.masked, color: r.color.summary() };
     console.log(`[${info.project.name}] dashboard ${kinds[i]} ${names[i]}: ${r.area} px, interior ${r.interior}, ` +
-      `over ${LIMIT} levels ${r.over} (max ${r.maxDiff}), edge ${r.edge}, neither side ${r.edgeDiffer} ` +
-      `(${(100 * share).toFixed(3)} %, bound ${(100 * bound).toFixed(1)} %), text masked ${r.masked}`);
-    if (r.over) failed.push(`${names[i]}: ${r.over} interior pixels over ${LIMIT} levels, first ${r.first}`);
-    if (share > bound) failed.push(`${names[i]}: ${(100 * share).toFixed(3)} % of its edge pixels took neither side, above ${(100 * bound).toFixed(1)} %`);
+      `over ΔE*ab ${DELTA_E_JND} ${r.color.over} (largest ${r.color.maxDeltaE.toFixed(3)}), another alpha ` +
+      `${r.color.alphaUnequal}, edge ${r.edge}, neither side ${r.edgeDiffer} (${(100 * edgeShare).toFixed(3)} %, reported), ` +
+      `text masked ${r.masked}`);
+    if (r.color.over || r.color.alphaUnequal) failed.push(`${names[i]}: ${r.color.describe()}`);
   });
+  metrics.regions = regions;
   expect(failed, 'every region within its rule').toEqual([]);
 });

@@ -176,7 +176,7 @@ struct WebPrograms::Program {
     std::map<std::string, Version> versions;   // resource id: the newest version
     std::map<std::string, PublishedSize> published;   // the resources it keeps versions of
     std::uint64_t epoch = 0;          // a version at an earlier step than the newest starts a new epoch
-    cd::DrawStatus shown;             // the scene view's last report
+    cd::DrawStatus shown;             // the scene view's last report, which follows each encoded frame
     bool reported = false;
 };
 
@@ -398,6 +398,8 @@ std::string WebPrograms::status_json() const {
         for (const auto& [rid, v] : p->versions) step = std::max(step, v.step);
         j.set("step", step);
         j.set("frames", std::uint64_t(p->shown.frames));
+        j.set("draws", std::uint64_t(p->shown.draws));
+        j.set("instances", std::uint64_t(p->shown.instances));
         out.push(std::move(j));
     }
     return out.dump();

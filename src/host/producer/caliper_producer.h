@@ -147,9 +147,10 @@ typedef struct caliper_producer_program_desc {
     /* pixels */
     uint32_t width;
     uint32_t height;
-    /* tensor: the shape of `out`, 1 to 4 axes and at most 1,000,000 elements */
+    /* tensor: the shape of `out`, tensor_ndim >= 1 axes of >= 1 element,
+     * bounded by memory_limit_bytes and the GPU's buffer and binding limits */
     uint32_t tensor_ndim;
-    int64_t tensor_shape[4];
+    const int64_t* tensor_shape;
     /* params: the start values of the uniform `params`, by name; the names
      * are those of the struct Params of the WGSL (program.params_mismatch) */
     const caliper_producer_param* params;

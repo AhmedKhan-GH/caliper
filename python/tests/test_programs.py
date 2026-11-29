@@ -987,12 +987,20 @@ def _tensor(shape=(2, 3), **extra):
     return decl
 
 
-@pytest.mark.parametrize("shape", [[], [0], [2, -1], [1, 2, 3, 4, 5], [1001, 1001], "2x3", None, [2.5], [True]])
+@pytest.mark.parametrize("shape", [[], [0], [2, -1], "2x3", None, [2.5], [True]])
 def test_a_tensor_output_with_a_bad_shape_is_refused(fake_rt, shape):
     decl = {"output": {"kind": "tensor", "shape": shape}}
     item = P.install("t", decl, "")
     assert item["state"] == "refused" and item["error"]["code"] == "program.output_mismatch"
     assert fake_rt.programs == []
+
+
+@pytest.mark.parametrize("shape", [[1, 2, 3, 4, 5], [1001, 1001]])
+def test_a_tensor_output_beyond_four_axes_or_one_million_elements_compiles(fake_rt, shape):
+    decl = {"output": {"kind": "tensor", "shape": shape}}
+    item = P.install("t", decl, "src")
+    assert item["state"] == "compiled"
+    assert fake_rt.programs[-1][2]["tensor_shape"] == shape
 
 
 def test_a_tensor_program_compiles_with_its_shape_and_start_values(fake_rt):

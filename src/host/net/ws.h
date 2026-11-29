@@ -63,9 +63,13 @@
 // ws.cpp. The Windows branch has been checked against the documented Winsock
 // declarations but not yet compiled with MSVC; WSAPoll gets no entry for a
 // connection that asks for no event.
+#include "machine_budget.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -96,7 +100,10 @@ struct HttpRequest;
 struct Options {
     size_t max_message_bytes = size_t(64) << 20;   // CALIPER_NET_MAX_FRAME_BYTES
     size_t max_header_bytes = 16 * 1024;           // the HTTP head of the handshake
-    size_t max_queued_bytes = size_t(512) << 20;   // per connection; send() refuses beyond
+    // Per connection; send() refuses beyond. 1% of physical RAM with a 512 MiB
+    // floor (8 max-size 64 MiB frames); override with CALIPER_WS_QUEUE_BYTES.
+    size_t max_queued_bytes = static_cast<size_t>(std::min<uint64_t>(
+        caliper_host::ws_queue_budget_bytes(), std::numeric_limits<size_t>::max()));
     size_t send_fragment_bytes = 0;    // >0: split outgoing data messages into
                                        // fragments of this size (tests, interop)
     int header_timeout_ms = 10000;     // the HTTP head must complete in this time

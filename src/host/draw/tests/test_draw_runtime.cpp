@@ -2,9 +2,11 @@
 // design/programmable-graphics.md, Render Graph, Draw State and Safety of
 // Draws) on the graphics layer's recording backend, with no GPU: the two
 // worked examples install and record their passes in order, everything is
-// checked before anything is made, the reset rules zero the draw buffers,
-// and a program over its time or memory, or with a refused frame, stops with
-// its pass named while the panel's other programs go on.
+// checked before anything is made, the reset rules zero the draw buffers, a
+// program over its time warns with its pass named, a workspace piece stops
+// only on the hang guard and a library piece never by time, and a program over
+// its memory, or with a refused frame or a frame that the driver ended, stops
+// while the panel's other programs go on.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -18,7 +20,9 @@
 #include "../../../../tests/gfx/example_draw.h"
 
 #include <array>
+#include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
@@ -97,6 +101,27 @@ std::vector<gfx::Frame> frame(Host& h, cd::DrawRuntime& rt, const cd::FrameInput
 
 const gfx::DrawList& list_of(const gfx::Frame& f, std::size_t i) {
     return std::get<gfx::RenderPass>(f.passes()[i]).list;
+}
+
+// The draw records in the render passes of frames, and the sum of their instance counts.
+std::pair<std::uint32_t, std::uint64_t> recorded(const std::vector<gfx::Frame>& frames) {
+    std::uint32_t draws = 0;
+    std::uint64_t instances = 0;
+    for (const gfx::Frame& f : frames)
+        for (const gfx::Pass& p : f.passes())
+            if (const auto* r = std::get_if<gfx::RenderPass>(&p))
+                for (const gfx::DrawRecord& d : r->list.records()) {
+                    ++draws;
+                    instances += d.instance_count;
+                }
+    return {draws, instances};
+}
+
+// The words of the hang guard in a stop message, from the constant.
+std::string guard_text() {
+    char b[48];
+    std::snprintf(b, sizeof b, "did not finish in %g s", cd::kHangGuardMs / 1000.0);
+    return b;
 }
 
 }  // namespace
@@ -217,6 +242,44 @@ TEST_CASE("a pass whose instance count is zero is skipped, and its target is sti
     CHECK(list_of(frames[0], 0).records().size == 0);   // the glow target's clear
     CHECK(list_of(frames[0], 0).target().clear);
     CHECK(list_of(frames[0], 1).records().size == 1);   // the bloom
+}
+
+TEST_CASE("the draw counts are the records of the last encode, offscreen passes too, and 0 after an early return") {
+    Host h(64, 48, timed_caps());
+    h.gfx.set_auto_complete(false);
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    cd::Instance a;
+    a.program = "arcs";
+    REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
+    CHECK(rt.status().draws == 0);
+    ex::ArcResources res = ex::arc_resources();
+    give_arcs(rt, res, 1);
+    // The arcs into the host target, their glow into the offscreen target, and the bloom.
+    std::vector<gfx::Frame> frames = frame(h, rt);
+    REQUIRE(frames.size() == 1);
+    CHECK(recorded(frames) == std::pair<std::uint32_t, std::uint64_t>(3, 2 * res.arcs.size() + 1));
+    CHECK(rt.status().draws == 3);
+    CHECK(rt.status().instances == 2 * res.arcs.size() + 1);
+    // A late frame: the next encode returns early and puts nothing into the view.
+    rt.frame_pending(1500.0);
+    REQUIRE(rt.late());
+    CHECK(frame(h, rt).empty());
+    CHECK(rt.status().draws == 0);
+    CHECK(rt.status().instances == 0);
+    CHECK(rt.status().frames == 1);
+    rt.frame_done(2.0, 1600.0);
+    frames = frame(h, rt);
+    REQUIRE(frames.size() == 1);
+    CHECK(rt.status().draws == 3);
+    CHECK(rt.status().instances == recorded(frames).second);
+    // No arcs: their two passes are skipped, the glow target's clear is no record, the bloom draws.
+    res.arcs.clear();
+    give_arcs(rt, res, 2);
+    frames = frame(h, rt);
+    REQUIRE(frames.size() == 1);
+    CHECK(recorded(frames) == std::pair<std::uint32_t, std::uint64_t>(1, 1));
+    CHECK(rt.status().draws == 1);
+    CHECK(rt.status().instances == 1);
 }
 
 // A draw-only piece with the optional buffer input `values`: a full-screen pass that shows its
@@ -693,13 +756,14 @@ TEST_CASE("a measured frame back under the limit records no warning") {
     CHECK(frame(h, rt).size() == 1);
 }
 
-TEST_CASE("a frame still pending after 5 s stops its program at once, and the other program of the panel goes on") {
+TEST_CASE("a workspace piece's frame pending past the hang guard stops its program, and the other program of the panel goes on") {
     Host h;
     h.gfx.set_auto_complete(false);
     cd::DrawRuntime slow(h.gfx, true, checks()), other(h.gfx, true, checks());
     cd::Instance a, b;
     a.program = "slow";
     b.program = "other";
+    REQUIRE(a.from == cs::PieceFrom::workspace);   // an instance that states no origin keeps the guards
     REQUIRE(slow.install(ex::ring_arcs(), a, 1).ok());
     REQUIRE(other.install(ex::attention_field(), b, 2).ok());
     give_arcs(slow, ex::arc_resources(), 1);
@@ -711,16 +775,22 @@ TEST_CASE("a frame still pending after 5 s stops its program at once, and the ot
     CHECK(slow.status().state == cd::DrawState::running);
     slow.frame_pending(1000.5);   // late, not stopped
     CHECK(slow.status().state == cd::DrawState::running);
-    slow.frame_pending(5000.5);
+    CHECK(slow.late());
+    slow.frame_pending(5000.5);   // no stop by the wall clock short of the hang guard
+    slow.frame_pending(cd::kHangGuardMs);
+    CHECK(slow.status().state == cd::DrawState::running);
+    CHECK(slow.late());
+    slow.frame_pending(cd::kHangGuardMs + 0.5);
     CHECK(slow.status().state == cd::DrawState::stopped);
     CHECK(slow.status().error.code == cp::kProgramDrawTimeout);
     CHECK(slow.status().error.message.find("Stopped slow:") == 0);
-    CHECK(slow.status().error.message.find("5 s") != std::string::npos);
+    CHECK(slow.status().error.message.find(guard_text()) != std::string::npos);
+    CHECK_FALSE(slow.late());   // a stopped program holds no view
     CHECK(frame(h, other).size() == 1);
     CHECK(other.status().state == cd::DrawState::running);
 }
 
-TEST_CASE("a late frame waits for its GPU time: a busy GPU keeps the program, over 1 s of GPU time stops it") {
+TEST_CASE("a late frame waits for its GPU time: a busy GPU keeps the program, over 1 s of GPU time warns, the driver's end stops it") {
     Host h(64, 48, timed_caps());
     h.gfx.set_auto_complete(false);
     cd::DrawRuntime rt(h.gfx, true, checks());
@@ -746,24 +816,28 @@ TEST_CASE("a late frame waits for its GPU time: a busy GPU keeps the program, ov
         rt.frame_done(2.0, 1300.0);
     }
     CHECK(rt.status().state == cd::DrawState::running);
-    // A frame whose own GPU time is over 1 s stops the program.
+    // A frame whose own GPU time is over 1 s warns on a workspace piece, which keeps drawing.
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_pending(1100.0);
     rt.frame_done(1250.0, 1300.0);
-    CHECK(rt.status().state == cd::DrawState::stopped);
-    CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
-    CHECK(rt.status().error.message.find("of GPU time") != std::string::npos);
-    // A late frame that the driver ended gives no GPU time on a device that has timestamps.
-    REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
-    give_arcs(rt, ex::arc_resources(), 1);
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().error.ok());
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    CHECK(rt.status().warning.message.find("of GPU time") != std::string::npos);
+    REQUIRE(frame(h, rt).size() == 1);
+    rt.frame_done(2.0, 3.0);   // within draw.frame_ms: the warning clears
+    CHECK(rt.status().warning.ok());
+    // A late frame that the driver ended gives no GPU time on a device that has timestamps: the
+    // platform reports a failure, which stops the program.
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_pending(1500.0);
     rt.frame_done(-1.0, 2500.0);
     CHECK(rt.status().state == cd::DrawState::stopped);
     CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
+    CHECK(rt.status().error.message.find("the driver ended it") != std::string::npos);
 }
 
-TEST_CASE("a frame over 1 s of GPU time stops the program also when no poll saw it late") {
+TEST_CASE("a frame over 1 s of GPU time warns on a workspace piece also when no poll saw it late") {
     Host h(64, 48, timed_caps());
     h.gfx.set_auto_complete(false);
     cd::DrawRuntime rt(h.gfx, true, checks());
@@ -774,12 +848,14 @@ TEST_CASE("a frame over 1 s of GPU time stops the program also when no poll saw 
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_pending(900.0);         // the last poll before it completed: not late yet
     rt.frame_done(1500.0, 1600.0);
-    CHECK(rt.status().state == cd::DrawState::stopped);
-    CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
-    CHECK(rt.status().error.message == "Stopped arcs: a frame of its draw passes took 1500.0 ms of GPU time, above 1 s");
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().error.ok());
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    CHECK(rt.status().warning.where == "draw");
+    CHECK(rt.status().warning.message == "arcs: a frame of its draw passes took 1500.0 ms of GPU time, above 1 s");
 }
 
-TEST_CASE("heavy frames in a row stop the program once their GPU time passes 1 s, and a light frame ends the row") {
+TEST_CASE("heavy frames in a row warn on a workspace piece once their GPU time passes 1 s, and a light frame ends the row") {
     Host h(64, 48, timed_caps());
     h.gfx.set_auto_complete(false);
     cd::DrawRuntime rt(h.gfx, true, checks());
@@ -799,23 +875,29 @@ TEST_CASE("heavy frames in a row stop the program once their GPU time passes 1 s
         rt.frame_done(ms, ms + 50.0);
     }
     CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.ok());
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_done(400.0, 450.0);   // three in a row: 1,200 ms together
-    CHECK(rt.status().state == cd::DrawState::stopped);
-    CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
-    CHECK(rt.status().error.message ==
-          "Stopped arcs: 3 frames of its draw passes in a row took 1200.0 ms of GPU time together, above 1 s");
-    // A program just under 1 s of GPU time a frame stops at its second frame.
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().error.ok());
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    CHECK(rt.status().warning.message ==
+          "arcs: 3 frames of its draw passes in a row took 1200.0 ms of GPU time together, above 1 s");
+    REQUIRE(frame(h, rt).size() == 1);   // the frames finished: it keeps drawing
+    rt.frame_done(3.0, 4.0);
+    CHECK(rt.status().warning.ok());
+    // A program just under 1 s of GPU time a frame warns at its second frame.
     REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
     give_arcs(rt, ex::arc_resources(), 1);
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_pending(1100.0);
     rt.frame_done(900.0, 1200.0);
     CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.ok());
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_done(900.0, 950.0);
-    CHECK(rt.status().state == cd::DrawState::stopped);
-    CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
 }
 
 TEST_CASE("a frame whose time the backend no longer keeps is done, and neither stops nor counts") {
@@ -837,7 +919,7 @@ TEST_CASE("a frame whose time the backend no longer keeps is done, and neither s
     CHECK(rt.status().frame_ms == doctest::Approx(2.0));
 }
 
-TEST_CASE("without GPU time, three late frames in a row stop the program, and a frame in time ends the row") {
+TEST_CASE("without GPU time, three late frames in a row warn on a workspace piece, and a frame in time ends the row") {
     Host h;
     h.gfx.set_auto_complete(false);
     cd::DrawRuntime rt(h.gfx, true, checks());
@@ -858,14 +940,21 @@ TEST_CASE("without GPU time, three late frames in a row stop the program, and a 
     late();
     late();
     CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.ok());
     // A frame that waited behind a late one, and was never seen late, neither counts nor ends the row.
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_done(-1.0, 1100.0);
     CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.ok());
     late();
-    CHECK(rt.status().state == cd::DrawState::stopped);
-    CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
-    CHECK(rt.status().error.message.find("3 frames") != std::string::npos);
+    // Those frames finished, thus nothing hangs: a warning, and the program keeps drawing.
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().error.ok());
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    CHECK(rt.status().warning.message == "arcs: 3 frames of its draw passes in a row did not finish in 1 s");
+    REQUIRE(frame(h, rt).size() == 1);
+    rt.frame_done(-1.0, 17.0);   // done in time: the warning clears
+    CHECK(rt.status().warning.ok());
 }
 
 TEST_CASE("without GPU time, a light frame that the host sees done a frame later never counts as over its time") {
@@ -897,6 +986,126 @@ TEST_CASE("without GPU time, a light frame that the host sees done a frame later
     REQUIRE(frame(h, rt).size() == 1);
     rt.frame_done(-1.0, 17.0);
     CHECK(rt.status().warning.ok());
+}
+
+TEST_CASE("a library piece has no time-based stop: heavy frames, late frames and a long pending frame keep it running") {
+    cd::Instance a;
+    a.program = "arcs";
+    a.from = cs::PieceFrom::library;
+    // Heavy frames on a backend with timestamps: no warning of their own, and no stop.
+    {
+        Host h(64, 48, timed_caps());
+        h.gfx.set_auto_complete(false);
+        cd::DrawRuntime rt(h.gfx, true, checks());
+        REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
+        give_arcs(rt, ex::arc_resources(), 1);
+        for (int k = 0; k < 5; ++k) {
+            REQUIRE(frame(h, rt).size() == 1);
+            rt.frame_pending(1500.0);
+            rt.frame_done(1500.0, 1600.0);
+        }
+        CHECK(rt.status().state == cd::DrawState::running);
+        CHECK(rt.status().error.ok());
+        CHECK(rt.status().warning.ok());
+        // A frame pending far past the hang guard: late, not stopped, and nothing piles up behind it.
+        REQUIRE(frame(h, rt).size() == 1);
+        rt.frame_pending(4 * cd::kHangGuardMs);
+        CHECK(rt.status().state == cd::DrawState::running);
+        CHECK(rt.late());
+        CHECK(frame(h, rt).empty());
+        // Done at last: it draws again.
+        rt.frame_done(3.0, 4 * cd::kHangGuardMs + 100.0);
+        CHECK_FALSE(rt.late());
+        CHECK(rt.status().state == cd::DrawState::running);
+        REQUIRE(frame(h, rt).size() == 1);
+        // A late frame that the driver ended is a failure that the platform reports: it stops a
+        // library piece too.
+        rt.frame_pending(1500.0);
+        rt.frame_done(-1.0, 2500.0);
+        CHECK(rt.status().state == cd::DrawState::stopped);
+        CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
+        CHECK(rt.status().error.message.find("the driver ended it") != std::string::npos);
+        CHECK_FALSE(rt.late());
+    }
+    // Late frames in a row without timestamps: no warning of their own, and no stop.
+    {
+        Host h;
+        h.gfx.set_auto_complete(false);
+        cd::DrawRuntime rt(h.gfx, true, checks());
+        REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
+        give_arcs(rt, ex::arc_resources(), 1);
+        for (int k = 0; k < 6; ++k) {
+            REQUIRE(frame(h, rt).size() == 1);
+            rt.frame_pending(1100.0);
+            rt.frame_done(-1.0, 1200.0);
+        }
+        CHECK(rt.status().state == cd::DrawState::running);
+        CHECK(rt.status().error.ok());
+        CHECK(rt.status().warning.ok());
+    }
+}
+
+TEST_CASE("an inline piece has the workspace's rules of time: it warns on late frames and stops on the hang guard") {
+    Host h;
+    h.gfx.set_auto_complete(false);
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    cd::Instance a;
+    a.program = "arcs";
+    a.from = cs::PieceFrom::inline_piece;
+    REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
+    give_arcs(rt, ex::arc_resources(), 1);
+    for (int k = 0; k < 3; ++k) {
+        REQUIRE(frame(h, rt).size() == 1);
+        rt.frame_pending(1100.0);
+        rt.frame_done(-1.0, 1200.0);
+    }
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    REQUIRE(frame(h, rt).size() == 1);
+    rt.frame_pending(cd::kHangGuardMs + 0.5);
+    CHECK(rt.status().state == cd::DrawState::stopped);
+    CHECK(rt.status().error.code == cp::kProgramDrawTimeout);
+    CHECK(rt.status().error.message.find(guard_text()) != std::string::npos);
+}
+
+TEST_CASE("an index version with no elements is an empty draw, and the next version with elements draws in the next frame") {
+    Host h;
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    cd::Instance a;
+    a.program = "indexed";
+    REQUIRE(rt.install(indexed_points(), a, 9).ok());
+    const std::vector<std::array<float, 4>> pts{{0, 0, 0, 1}, {1, 0, 0, 1}, {0, 1, 0, 1}};
+    REQUIRE(rt.set_resource(version("pts", pts, 1)).ok());
+    REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{}, 1)).ok());
+    // The only pass into the host target is skipped: no frame, and thus no pending one to be late.
+    CHECK(frame(h, rt).empty());
+    CHECK(rt.status().state == cd::DrawState::compiled);
+    CHECK(rt.status().frames == 0);
+    CHECK(rt.internals().expected.empty());
+    REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{0, 1, 2}, 2)).ok());
+    std::vector<gfx::Frame> drawn = frame(h, rt);
+    REQUIRE(drawn.size() == 1);
+    REQUIRE(list_of(drawn[0], 0).records().size == 1);
+    CHECK(list_of(drawn[0], 0).records()[0].count == 3);
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().frames == 1);
+    CHECK(rt.status().draws == 1);
+    CHECK(rt.status().instances == recorded(drawn).second);
+    // Empty again in a running program, then elements again; the empty encode draws nothing.
+    REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{}, 3)).ok());
+    CHECK(frame(h, rt).empty());
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().frames == 1);
+    CHECK(rt.status().draws == 0);
+    CHECK(rt.status().instances == 0);
+    CHECK_FALSE(rt.late());
+    REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{2, 1, 0}, 4)).ok());
+    drawn = frame(h, rt);
+    REQUIRE(drawn.size() == 1);
+    CHECK(rt.status().frames == 2);
+    CHECK(rt.status().resource_step == 4);
+    CHECK(rt.status().draws == 1);
+    CHECK(rt.status().instances == recorded(drawn).second);
 }
 
 TEST_CASE("a pick keeps the version of the frame it read, and a version at the same step replaces the copy") {
@@ -1138,6 +1347,31 @@ TEST_CASE("decode reads a PROGRAM's declaration and checks the hash against the 
     CHECK(piece.derive == field.derive);
     CHECK(piece.draw == field.draw);
     CHECK(piece.hash == pin);
+    CHECK(instance.from == cs::PieceFrom::workspace);   // a pin without its origin keeps the guards
+
+    // The pin's origin reaches the instance, and an origin that is none of the three is refused.
+    auto with_from = [&](const char* from) {
+        std::string d = decl;
+        const std::string key = R"("hash": ")" + pin + R"(")";
+        d.replace(d.find(key), key.size(), key + R"(, "from": ")" + from + R"(")");
+        return d;
+    };
+    for (const auto& [name, from] : {std::pair<const char*, cs::PieceFrom>{"library", cs::PieceFrom::library},
+                                     {"workspace", cs::PieceFrom::workspace},
+                                     {"inline", cs::PieceFrom::inline_piece}}) {
+        CAPTURE(name);
+        cs::Piece decoded;
+        cd::Instance origin;
+        REQUIRE(cd::DrawRuntime::decode(with_from(name), ex::kFieldCommon, ex::kFieldDraw, &decoded, &origin, c,
+                                        ex::kFieldDerive)
+                    .ok());
+        CHECK(origin.from == from);
+    }
+    cs::Piece refused;
+    cd::Instance unknown;
+    CHECK(cd::DrawRuntime::decode(with_from("elsewhere"), ex::kFieldCommon, ex::kFieldDraw, &refused, &unknown, c,
+                                  ex::kFieldDerive)
+              .code == cp::kPieceBadManifest);
 
     // Sections with the imports resolved give back the author's files.
     const cp::Resolved r = ex::resolve(hashed);
@@ -1245,6 +1479,7 @@ TEST_CASE("the draw host gives each panel its programs, packs params and refuses
     field.params["head"] = 9.0;   // above its max of 3: clamped
     blueprint.programs = {field, instance_of("tower_arcs", "ring_arcs", "tower"),
                      instance_of("tower_field", "attention_field", "tower")};
+    blueprint.programs[1].piece->from = cs::PieceFrom::library;
     cd::DrawHost host;
     Sink sink;
     host.set_events(&sink);
@@ -1258,10 +1493,12 @@ TEST_CASE("the draw host gives each panel its programs, packs params and refuses
     const std::vector<cd::PanelProgram> pattern = host.feed("pattern")->programs();
     REQUIRE(pattern.size() == 1);
     CHECK(pattern[0].instance.program == "head_pattern");
+    CHECK(pattern[0].instance.from == cs::PieceFrom::workspace);
     CHECK(pattern[0].pick_id >= (1u << 24));
     const std::vector<cd::PanelProgram> tower = host.feed("tower")->programs();
     REQUIRE(tower.size() == 2);
     CHECK(tower[0].refused.ok());
+    CHECK(tower[0].instance.from == cs::PieceFrom::library);
     CHECK(tower[1].refused.code == cp::kProgramCameraConflict);
     CHECK(pattern[0].pick_id != tower[0].pick_id);
     REQUIRE(sink.events.size() == 1);
@@ -1328,7 +1565,7 @@ TEST_CASE("the draw host gives each panel its programs, packs params and refuses
     CHECK(jw["error"].is_null());
     CHECK(jw["warning"]["code"] == cp::kProgramDrawOverTime);
     REQUIRE(frame(h, rt).size() == 1);
-    rt.frame_pending(5000.5);
+    rt.frame_pending(cd::kHangGuardMs + 0.5);   // a workspace piece past the hang guard
     host.feed("pattern")->status(rt);
     REQUIRE(sink.events.size() == 4);
     CHECK(sink.events[3].fields["change"] == "stopped");

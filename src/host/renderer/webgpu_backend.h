@@ -9,23 +9,77 @@
 
 #include "gfx/gfx.h"
 
-#include <webgpu/webgpu.h>
-
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
+#if defined(__has_include)
+#if __has_include(<webgpu/webgpu.h>)
+#define CALIPER_HAVE_WEBGPU_HEADER 1
+#include <webgpu/webgpu.h>
+#endif
+#endif
+
 namespace caliper_gfx {
+
+// Raw adapter or device limits read from WebGPU, kept backend-neutral so native tests can verify
+// limit resolution without webgpu.h.
+struct WebGpuAdapterLimits {
+    uint32_t max_texture_dimension_2d = 8192;
+    uint32_t max_bind_groups = 4;
+    uint32_t max_dynamic_uniform_buffers = 8;
+    uint32_t max_storage_buffers_per_stage = 8;
+    uint32_t max_storage_buffers_in_vertex_stage = 8;
+    uint64_t max_uniform_buffer_binding_size = 65536;
+    uint64_t max_storage_buffer_binding_size = 134217728;
+    uint64_t max_buffer_size = 268435456;
+    uint32_t min_uniform_buffer_offset_alignment = 256;
+    uint32_t min_storage_buffer_offset_alignment = 256;
+    uint32_t max_vertex_buffers = 8;
+    uint32_t max_vertex_attributes = 16;
+    uint32_t max_vertex_stride = 2048;
+    uint32_t max_color_attachments = 8;
+};
+
+// Maps the adapter's real WebGPU limits to caliper_gfx::Limits. Only max_bind_groups and
+// max_vertex_buffers are clamped, because gfx.h stores those slots in fixed C arrays.
+inline Limits resolve_webgpu_limits(const WebGpuAdapterLimits& a) {
+    const Limits d;
+    Limits o;
+    o.max_texture_dimension_2d = a.max_texture_dimension_2d;
+    o.max_bind_groups = std::min(kMaxBindGroups, a.max_bind_groups);
+    o.max_dynamic_uniform_buffers = a.max_dynamic_uniform_buffers;
+    o.max_storage_buffers_per_stage = a.max_storage_buffers_per_stage;
+    o.max_storage_buffers_in_vertex_stage = a.max_storage_buffers_in_vertex_stage;
+    o.max_uniform_buffer_binding_size = uint32_t(std::min<uint64_t>(UINT32_MAX, a.max_uniform_buffer_binding_size));
+    o.max_storage_buffer_binding_size = a.max_storage_buffer_binding_size;
+    o.max_buffer_size = a.max_buffer_size;
+    o.min_uniform_buffer_offset_alignment =
+        std::max(d.min_uniform_buffer_offset_alignment, a.min_uniform_buffer_offset_alignment);
+    o.min_storage_buffer_offset_alignment =
+        std::max(d.min_storage_buffer_offset_alignment, a.min_storage_buffer_offset_alignment);
+    o.max_vertex_buffers = std::min(kMaxVertexBuffers, a.max_vertex_buffers);
+    o.max_vertex_attributes = a.max_vertex_attributes;
+    o.max_vertex_stride = a.max_vertex_stride;
+    o.max_color_attachments = a.max_color_attachments;
+    return o;
+}
+
+#if defined(CALIPER_HAVE_WEBGPU_HEADER)
 
 class WebGpuBackend final : public Backend {
 public:
     // The device and queue stay the caller's; the backend adds a reference to each and releases it
     // when it is destroyed. adapter is the text Caps::adapter reports. Limits are read from the
-    // device and never exceed WebGPU's defaults; on a compatibility-mode device they are the
-    // compatibility limits.
+    // device and report the adapter's real limits (clamping only the layer's fixed bind-group and
+    // vertex-buffer slot arrays); on a compatibility-mode device they are the compatibility limits.
     static std::unique_ptr<WebGpuBackend> create(WGPUDevice device, WGPUQueue queue, const char* adapter);
+    // Queries adapter for its real limits and writes the fields this backend and compute programs
+    // use into required_out, leaving all other fields undefined. Returns false on query failure.
+    static bool fill_required_limits(WGPUAdapter adapter, WGPULimits* required_out);
     ~WebGpuBackend() override;
 
     // The texture views of textures destroyed since the last call. A destroyed texture's view is
@@ -34,11 +88,15 @@ public:
     void release_retired();
     size_t retired_view_count() const { return retired_views_.size(); }
 
+    // Destroys every buffer currently held in the spare reuse pool.
+    void shrink_spare_pool();
+
     // What the backend holds, for the module's counters: live layer buffers, and released buffers
-    // kept for reuse (at most kSparePoolBytes and kSparePoolCount of them).
+    // kept for reuse (at most spare_pool_limit_ bytes and kSparePoolCount buffers).
     size_t live_buffer_count() const;
     size_t spare_buffer_count() const { return spare_.size(); }
     uint64_t spare_bytes() const { return spare_bytes_; }
+    uint64_t spare_pool_limit() const { return spare_pool_limit_; }
     uint64_t arena_capacity() const { return arena_cap_; }
 
     // WebGPU reports the validation of a shader module or pipeline asynchronously, so a hook
@@ -46,7 +104,8 @@ public:
     const std::vector<std::string>& device_errors() const { return *errors_; }
     bool compatibility() const { return compat_; }
 
-    static constexpr uint64_t kSparePoolBytes = 64ull << 20;   // web-geometry.md, "Uploads and reuse"
+    static constexpr uint64_t kSparePoolFloorBytes = 64ull << 20;
+    static constexpr uint64_t kSparePoolBytes = kSparePoolFloorBytes;   // backward-compatible alias
     static constexpr size_t kSparePoolCount = 16;
     static constexpr uint64_t kMinCapacity = 4096;             // buffers are rounded up to a power of two
 
@@ -148,6 +207,7 @@ private:
     struct Spare { WGPUBuffer buffer; uint64_t capacity; WGPUBufferUsage usage; };
     std::vector<Spare> spare_;
     uint64_t spare_bytes_ = 0;
+    uint64_t spare_pool_limit_ = kSparePoolFloorBytes;
     std::vector<WGPUTextureView> retired_views_;
 
     // The uniform arena (decision 6): one GPU buffer that every kArena binding refers to. Each
@@ -160,5 +220,7 @@ private:
     // False once the backend is gone: a callback that arrives later must not touch it.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
+
+#endif  // defined(CALIPER_HAVE_WEBGPU_HEADER)
 
 }  // namespace caliper_gfx

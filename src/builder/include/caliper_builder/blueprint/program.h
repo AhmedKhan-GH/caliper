@@ -145,7 +145,7 @@ struct ProgramOutput {
     std::uint32_t width = 0;               // 1 to kPixelsSide
     std::uint32_t height = 0;
     PixelFormat format = PixelFormat::rgba8unorm;
-    // tensor: 1 to 4 axes, at most 1,000,000 elements
+    // tensor: non-empty shape of axes of at least 1, bounded by limits.memory_mb and GPU limits
     std::vector<std::int64_t> shape;
 };
 inline bool operator==(const ProgramOutput& a, const ProgramOutput& b) {

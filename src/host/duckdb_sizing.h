@@ -24,38 +24,14 @@
 //
 // DuckDB-free on purpose: duckdb_config.h applies the result to a DBConfig,
 // and the tests pin the rule here without DuckDB on their include path.
+#include "machine_budget.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <thread>
-
-#if defined(__APPLE__)
-#include <sys/types.h>
-#include <sys/sysctl.h>
-#elif defined(_WIN32)
-// Declare, don't include (the vulkan_renderer.cpp discipline): <windows.h>
-// here would leak its macros into the three store TUs after <duckdb.hpp>.
-// Layout of MEMORYSTATUSEX, unchanged since Windows 2000. A TU that also
-// includes <windows.h> gets a compile error for the second declaration —
-// loud, not wrong. Written for Windows, not yet built or run there.
-struct CaliperMemoryStatusEx {
-    unsigned long dwLength;
-    unsigned long dwMemoryLoad;
-    unsigned long long ullTotalPhys;
-    unsigned long long ullAvailPhys;
-    unsigned long long ullTotalPageFile;
-    unsigned long long ullAvailPageFile;
-    unsigned long long ullTotalVirtual;
-    unsigned long long ullAvailVirtual;
-    unsigned long long ullAvailExtendedVirtual;
-};
-extern "C" __declspec(dllimport) int __stdcall GlobalMemoryStatusEx(
-    CaliperMemoryStatusEx* lpBuffer);
-#else
-#include <unistd.h>
-#endif
 
 namespace caliper_host {
 
@@ -83,25 +59,6 @@ struct MachineResources {
     uint64_t ram_bytes = 0;
     unsigned cores = 0;
 };
-
-inline uint64_t physical_ram_bytes() {
-#if defined(__APPLE__)
-    uint64_t bytes = 0;
-    size_t len = sizeof bytes;
-    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) != 0) return 0;
-    return bytes;
-#elif defined(_WIN32)
-    CaliperMemoryStatusEx ms{};
-    ms.dwLength = sizeof ms;
-    return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0;
-#else
-    const long pages = sysconf(_SC_PHYS_PAGES);
-    const long page  = sysconf(_SC_PAGE_SIZE);
-    return (pages > 0 && page > 0)
-               ? static_cast<uint64_t>(pages) * static_cast<uint64_t>(page)
-               : 0;
-#endif
-}
 
 inline MachineResources machine_resources() {
     return {physical_ram_bytes(), std::thread::hardware_concurrency()};

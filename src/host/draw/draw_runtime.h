@@ -30,14 +30,20 @@
 // running. The warning clears when the frame time returns within the limit. A
 // frame pending after 1 s by the wall clock is late, and the program submits
 // no frame until it finishes, because a training run on the same GPU can delay
-// a valid frame. Frames over 250 ms of GPU time in a row stop the program with
-// program.draw_timeout once their GPU time passes 1 s together. Thus one frame
-// over 1 s of GPU time stops it at once. A late frame that the driver ended
-// stops it too. Without GPU timestamps, 3 late frames in a row stop it, and a
-// frame pending after 5 s stops it at once. A resource, draw buffer or target
-// over draw.memory_mb stops it with program.draw_over_memory. A stopped
-// program releases its objects and draws nothing, while other panel programs
-// keep drawing. Nothing here throws.
+// a valid frame. The scene view then keeps its last picture and draws the
+// whole frame when the late frame is done: a late frame draws late, and is
+// never dropped. A late frame that the driver ended stops any program with
+// program.draw_timeout, because the platform reports a failure. The other
+// rules of time depend on the origin of the piece (Instance::from). A library
+// piece has no time-based stop: it stays running, and late while late. A
+// workspace or inline piece gets the program.draw_over_time warning and keeps
+// running when frames over 250 ms of GPU time in a row pass 1 s together, or
+// without GPU timestamps when 3 late frames come in a row. It stops with
+// program.draw_timeout only when one frame stays pending past the hang guard
+// kHangGuardMs. A resource, draw buffer or target over draw.memory_mb stops
+// any program with program.draw_over_memory. A stopped program releases its
+// objects and draws nothing, while other panel programs keep drawing. Nothing
+// here throws.
 #include "gfx/gfx.h"
 
 #include <caliper_builder/programs/pieces.h>
@@ -56,6 +62,18 @@
 namespace caliper_draw {
 
 using caliper_builder::programs::Verdict;
+
+// HANG GUARD, not a frame budget: a frame of a workspace or inline piece that stays pending this
+// long by the wall clock stops its program with program.draw_timeout, because its pass may never
+// end. A library piece has no such stop. The value is the largest per-platform base value of
+// Chromium's GPU watchdog, after which Chromium treats a GPU thread without progress as hung and
+// ends the GPU process. Thus this guard never calls a frame hung before the browser's base
+// watchdog would, on any platform. Apple documents no duration for Metal: the system ends a
+// command buffer that runs too long with MTLCommandBufferErrorTimeout, which reaches the runtime
+// as a late frame that the driver ended and stops any piece. On Metal the guard is only a backstop.
+// source: Chromium gpu/ipc/common/gpu_watchdog_timeout.h, kGpuWatchdogTimeout (Windows 30 s, macOS
+// 25 s, other platforms 15 s), chromium/src main at 0dc2ecbd5d0c.
+inline constexpr double kHangGuardMs = 30000.0;
 
 // The checks and the helpers of programs/pieces.h that the runtime runs
 // before it makes anything (Check Order 2, 4 and 5, and the layouts). The
@@ -78,6 +96,10 @@ struct Instance {
     std::string program;
     std::map<std::string, std::string> bind;   // input name to program:<id>/<resource> for a buffer input
     std::string panel;
+    // The origin of the piece (the pin's `from`), which selects the rules of time: a library piece
+    // has no time-based stop; a workspace or inline piece warns, and stops on the hang guard. A
+    // caller that does not know the origin keeps the default, and thus the guards.
+    caliper_builder::blueprint::PieceFrom from = caliper_builder::blueprint::PieceFrom::workspace;
 };
 
 // One version of a published resource: the bytes of a RESOURCE message, or
@@ -196,6 +218,13 @@ struct DrawStatus {
     std::uint64_t memory_limit_bytes = 0;
     std::int64_t resource_step = -1; // the step of the resources of the last frame
     std::uint64_t frames = 0;
+    // The draw records that the last call of encode() put into its frames: one for each render
+    // pass that drew instances. A pass into an offscreen target counts as one record, as a pass
+    // into the host target does. A compute pass's dispatch, a skipped pass and the clear of an
+    // offscreen target do not count. 0 when that call drew nothing or returned early (not
+    // installed or not running, late, no target, a slot without a version, a refusal).
+    std::uint32_t draws = 0;
+    std::uint64_t instances = 0;     // the sum of the instance counts of those records
     Verdict error;                   // the refusal or the stop; `where` names the pass, e.g. "draw.passes[2]"
     Verdict warning;                 // the frame-budget warning; `where` names the pass, e.g. "draw.passes[2]"
     int pass = -1;                   // the index of the pass that the error or warning names, or -1
@@ -217,8 +246,9 @@ public:
     // the JSON of its own blueprint with the same function, so that both viewers
     // read one form.
     //
-    // The declaration holds "id" (or "program"), "piece" (the pin: name, version, hash),
-    // "manifest" (the keys of piece.toml), "bind" and "panel". The sections may hold the
+    // The declaration holds "id" (or "program"), "piece" (the pin: name, version, hash, and the
+    // optional origin from, which Instance::from takes, workspace when absent), "manifest" (the
+    // keys of piece.toml), "bind" and "panel". The sections may hold the
     // author's files or the files with the imports resolved (the lib modules before
     // common.wgsl, and "::" rewritten to "__"); the decoder returns the author's files, whose
     // hash is the pin's. The pin's hash covers derive.wgsl too, thus a viewer checks it only
@@ -251,18 +281,22 @@ public:
     // layer timestamps (< 0 when absent), and `wall_ms` is the elapsed time from
     // submit until completion, an upper bound without GPU timestamps. Over
     // draw.frame_ms on 30 frames in a row records a program.draw_over_time
-    // warning and keeps running, and a frame within the limit clears it. Frames
-    // over 250 ms of GPU time in a row stop the program with
-    // program.draw_timeout once their GPU time passes 1 s together. A late frame
-    // (frame_pending) stops it when a timestamped backend gives no time (the
-    // driver ended it), or on the third late frame in a row without timestamps.
-    // A frame with caliper_gfx::kGpuMsForgotten is done and is not judged.
+    // warning and keeps running, and a frame within the limit clears it. A late
+    // frame (frame_pending) that a timestamped backend gives no time for (the
+    // driver ended it) stops any program with program.draw_timeout. For a
+    // workspace or inline piece, frames over 250 ms of GPU time in a row that
+    // pass 1 s together, or 3 late frames in a row without timestamps, record a
+    // program.draw_over_time warning, and the program keeps running; a library
+    // piece gets neither. A frame with caliper_gfx::kGpuMsForgotten is done and
+    // is not judged.
     void frame_done(double gpu_ms, double wall_ms = -1);
     // Reports the wall-clock wait of the oldest pending frame: after 1 s the
-    // frame is late and no new frame submits until completion, and after 5 s the
-    // program stops at once with program.draw_timeout.
+    // frame is late and no new frame submits until completion. A workspace or
+    // inline piece stops with program.draw_timeout when the wait passes the hang
+    // guard kHangGuardMs; a library piece stays running and late.
     void frame_pending(double waited_ms);
-    // Whether a pending frame passed 1 s and blocks new submits until completion.
+    // Whether a pending frame passed 1 s and blocks new submits until completion; never for a
+    // stopped program.
     bool late() const;
     // The layer refused a submitted frame (Backend::last_error()): the program
     // stops with program.layer_refused; the panel's other programs go on.

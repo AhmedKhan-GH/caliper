@@ -58,6 +58,7 @@
 #include "live/live_points.h"        // the points check reads the view's scene, camera and payload
 #include "live/live_views_state.h"
 #include "host_services.h"
+#include "renderer/webgpu_backend.h"
 #include "renderer/webgpu_renderer.h"
 #include "tensor_bridge.h"   // colormap_lut, map_f32_to_rgba8 (the CPU reference)
 #include "ui/sternbild_fonts.h"
@@ -746,17 +747,20 @@ void publish_selftest_images() {
 }
 
 // The pixel comparison's results, for the browser test:
-// Module.caliperDrawParity = {id: {code, message, where, line, column, color: Uint8Array, ids: Uint8Array}}.
+// Module.caliperDrawParity = {id: {code, message, where, line, column, draws, instances,
+// color: Uint8Array, ids: Uint8Array}}; draws and instances are the runtime's draw counts of the
+// frame read back (DrawStatus).
 void publish_parity() {
     EM_ASM({ Module["caliperDrawParity"] = {}; });
     for (const caliper_web::ParityResult& r : caliper_web::draw_parity_results())
         EM_ASM({
             Module["caliperDrawParity"][UTF8ToString($0)] = ({
                 "code": UTF8ToString($1), "message": UTF8ToString($2), "where": UTF8ToString($3),
-                "line": $4, "column": $5,
+                "line": $4, "column": $5, "draws": $10, "instances": $11,
                 "color": HEAPU8.slice($6, $6 + $7), "ids": HEAPU8.slice($8, $8 + $9)});
         }, r.id.c_str(), r.code.c_str(), r.message.c_str(), r.where.c_str(), (int)r.line, (int)r.column,
-           r.color.data(), (int)r.color.size(), r.ids.data(), (int)r.ids.size());
+           r.color.data(), (int)r.color.size(), r.ids.data(), (int)r.ids.size(), (double)r.draws,
+           (double)r.instances);
 }
 
 // The draw halves of pieces: the finished browser checks and the refusals that WebGPU reported,
@@ -1088,6 +1092,9 @@ void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUString
         return fail(std::string("requestAdapter failed: ") + (msg.data ? msg.data : ""));
     g.adapter = adapter;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+    WGPULimits required = WGPU_LIMITS_INIT;
+    if (caliper_gfx::WebGpuBackend::fill_required_limits(adapter, &required))
+        dd.requiredLimits = &required;
     dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type,
                                                  WGPUStringView m, void*, void*) {
         std::fprintf(stderr, "[webgpu] uncaptured error %d: %.*s\n", (int)type,

@@ -115,6 +115,8 @@ N moves up by at most a factor of 2 for each update. It moves down by at most a 
 
 All programs share the pass steps, and one pass runs every due program. A declared `every` asks for a slower cadence and never for a faster one. When `N_want` stays above `N_max` for 3 updates in a row, and the smallest declared `every` is below `N_want` too, programs other than built-in library pieces get a recoverable `program.over_budget` warning and keep running. Built-in library pieces get no hard stop and no `program.over_budget` warning. A real GPU hang still stops every program with `program.timeout`. A loop that already waits for the GPU at each step, for example with `loss.item()`, gets a mark only every 8 steps, before a pass and at the pass.
 
+The draw half of a piece in a viewer follows the same rule. A built-in library piece gets no time-based stop of its draw, and a late frame of it draws late. A workspace or inline piece gets the recoverable warning `program.draw_over_time` first. Only a frame of its draw that is not done after 30 s stops it with `program.draw_timeout`. A late frame that the driver ended stops every piece with `program.draw_timeout`. [Draw Budget and Removal](pieces.md#draw-budget-and-removal) gives the rules of the draw half.
+
 The training-overhead cadence and `program.over_budget` do not apply to interpretability runs, where a step is not a training step. In an interpretability run, `step_ms` and `overhead_share` stay null, `last_cost_ms` measures only program work, and passes run without training-budget throttling.
 
 `program.status` shows N as `every`, `D` as `last_cost_ms`, `b` as `step_ms`, the share of the training time as `overhead_share` and the rate of passes as `passes_per_s`.

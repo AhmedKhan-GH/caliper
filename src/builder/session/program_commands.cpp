@@ -27,6 +27,8 @@ json draw_status_json(const DrawStatus& d) {
                 {"memory_bytes", d.memory_bytes},
                 {"memory_limit_bytes", d.memory_limit_bytes},
                 {"resource_step", opt(d.resource_step)},
+                {"draws", d.draws},
+                {"instances", d.instances},
                 {"error", nullptr},
                 {"warning", nullptr}};
     if (d.error) out["error"] = {{"code", d.error->code}, {"message", d.error->message}, {"where", d.error_where}};
@@ -162,6 +164,8 @@ json instance_status(const blueprint::Blueprint& s, const blueprint::Program& p,
                        {"memory_limit_bytes",
                         std::uint64_t(d.memory_mb.value_or(blueprint::piece_limits::kDrawMemoryMbDefault)) << 20},
                        {"resource_step", nullptr},
+                       {"draws", 0},
+                       {"instances", 0},
                        {"error", nullptr},
                        {"warning", nullptr}};
     }

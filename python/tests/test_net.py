@@ -23,6 +23,7 @@ import torch.nn.functional as F
 
 import caliper
 from caliper import _net, _wire as w
+from net_helpers import confirm_attachment
 
 PKG = Path(caliper.__file__).resolve().parent
 websockets = pytest.importorskip("websockets")
@@ -63,7 +64,8 @@ def run(coro, timeout=30.0):
 
 
 class Client:
-    """A viewer: HELLO, then everything decoded; helpers to wait for a type."""
+    """A viewer: HELLO, then everything decoded; helpers to wait for a type. The connection
+    ends at the VIEWS that confirms the attachment (net_helpers.confirm_attachment)."""
 
     def __init__(self, server, origin=None, url=None, max_queue=16):
         self.url = url or server.stream_url
@@ -79,6 +81,7 @@ class Client:
                                 max_queue=self.max_queue, **kw).__aenter__()
         await self.send(w.Hello("viewer", software={"name": "test", "version": "0"}))
         self.welcome = await self.expect(w.Welcome)
+        await confirm_attachment(self)
         return self
 
     async def __aexit__(self, *exc):
@@ -473,8 +476,9 @@ def test_handshake_sessions_views_ping(server):
             err = await c.expect(w.Error)
             assert err.code == w.ERR_UNKNOWN_SESSION
             await c.send(w.Attach(None))
-            v = await c.expect(w.Views)
-            assert v.session is None and v.views == []
+            # The VIEWS of the detachment, and not a list that the server sent before it.
+            v = await c.expect(w.Views, pred=lambda m: m.session is None)
+            assert v.views == []
             assert not server.transport.attached() or _wait(lambda: not server.transport.attached())
     run(go())
 

@@ -102,7 +102,6 @@ SUBMODULE_ROLES = {
     "third_party/implot": "2-D plotting library for ImGui (part of the ABI-pinned UI stack).",
     "third_party/ImGuiFileDialog": "File open and save dialog widget for ImGui (part of the ABI-pinned UI stack).",
     "third_party/implot3d": "3-D plotting library for ImGui (part of the ABI-pinned UI stack).",
-    "third_party/imgui-node-editor": "Node-graph editor widget for ImGui.",
     "third_party/ImTerm": "Header-only terminal and console widget for ImGui.",
     "third_party/ImGuiColorTextEdit": "Syntax-highlighted text editor widget for ImGui.",
     "third_party/duckdb": "Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions.",

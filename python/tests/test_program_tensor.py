@@ -36,6 +36,16 @@ DECL = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
         "output": {"kind": "tensor", "shape": [2, 2]},
         "params": {"scale": 2.0, "bias": 0.5}, "workgroups": [1, 1, 1]}
 
+LARGE_TENSOR = """@group(0) @binding(0) var<storage, read> w: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(256)
+fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (i >= 1048576u) { return; }
+    out[i] = w[i & 3u] + f32(i) * 0.00390625;
+}
+"""
+
 
 def test_a_tensor_program_publishes_its_array_and_reads_new_params_at_the_next_pass(run):
     net, opt, _, shown = run
@@ -58,3 +68,41 @@ def test_a_tensor_program_publishes_its_array_and_reads_new_params_at_the_next_p
     torch.testing.assert_close(out.cpu().flatten(), w * -1.0 + 0.5, atol=1e-5, rtol=1e-5)
     P.remove("t")
     assert shown[-1] == ("removed", "program.t")
+
+
+def test_a_tensor_program_supports_more_than_four_axes(run):
+    net, opt, _, shown = run
+    decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
+            "output": {"kind": "tensor", "shape": [2, 1, 2, 1, 1]},
+            "params": {"scale": 2.0, "bias": 0.5}, "workgroups": [1, 1, 1]}
+    item = P.install("t5", decl, AFFINE, sha256="r5")
+    assert item["state"] == "compiled", item["error"]
+    _train(net, opt, P.WARMUP_STEPS)
+    w = net.fc.weight.detach().cpu().flatten()[:4]
+    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    name, out = shown[-1]
+    assert name == "program.t5" and out.shape == (2, 1, 2, 1, 1) and out.dtype == torch.float32
+    torch.testing.assert_close(out.cpu().flatten(), w * 2.0 + 0.5, atol=1e-5, rtol=1e-5)
+    P.remove("t5")
+    assert shown[-1] == ("removed", "program.t5")
+
+
+def test_a_tensor_program_supports_more_than_one_million_elements(run):
+    net, opt, _, shown = run
+    decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
+            "output": {"kind": "tensor", "shape": [1024, 1024]},
+            "workgroups": [4096, 1, 1],
+            "limits": {"time_ms": 50.0, "memory_mb": 64}}
+    item = P.install("tbig", decl, LARGE_TENSOR, sha256="big")
+    assert item["state"] == "compiled", item["error"]
+    _train(net, opt, P.WARMUP_STEPS)
+    w = net.fc.weight.detach().cpu().flatten()[:4]
+    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    name, out = shown[-1]
+    assert name == "program.tbig" and out.shape == (1024, 1024) and out.dtype == torch.float32
+    flat = out.cpu().flatten()
+    for idx in (0, 1, 1000000, 1048575):
+        expected = (w[idx & 3] + torch.tensor(idx * 0.00390625, dtype=torch.float32)).item()
+        assert flat[idx].item() == pytest.approx(expected, abs=1e-4)
+    P.remove("tbig")
+    assert shown[-1] == ("removed", "program.tbig")

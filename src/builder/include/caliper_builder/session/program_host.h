@@ -44,6 +44,8 @@ struct DrawStatus {
     std::uint64_t memory_bytes = 0;               // resources, buffer inputs, draw buffers and targets
     std::uint64_t memory_limit_bytes = 0;         // the piece's draw.memory_mb in bytes
     std::optional<std::int64_t> resource_step;    // the step of the newest resource version that a frame drew
+    std::uint32_t draws = 0;                      // the draw records of its last frame; 0 when that try drew nothing
+    std::uint64_t instances = 0;                  // the sum of the instance counts of those records
     std::optional<ProgramError> error;            // the last refusal or stop
     std::string error_where;                      // the pass of the error, such as "draw.passes[1]"; empty when none
     std::optional<ProgramError> warning;          // the frame-budget warning while running

@@ -242,7 +242,7 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `program.workgroup_memory` | `kProgramWorkgroupMemory` | Composer and reflection | a compute entry uses var&lt;workgroup&gt; |
 | `program.resources_unavailable` | `kProgramResourcesUnavailable` | Host runtime | no capability "resources" |
 | `program.resource_too_large` | `kProgramResourceTooLarge` | Host runtime | a version over its bytes |
-| `program.draw_over_time` | `kProgramDrawOverTime` | Host runtime | over frame_ms for 30 frames in a row |
-| `program.draw_timeout` | `kProgramDrawTimeout` | Host runtime | a frame not done after 1 s |
+| `program.draw_over_time` | `kProgramDrawOverTime` | Host runtime | over frame_ms for 30 frames in a row, or heavy or late frames of a workspace or inline piece |
+| `program.draw_timeout` | `kProgramDrawTimeout` | Host runtime | a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard |
 | `program.draw_over_memory` | `kProgramDrawOverMemory` | Host runtime | over draw.memory_mb |
 | `program.browser_refused` | `kProgramBrowserRefused` | Host runtime | WebGPU refused a module or a pipeline |

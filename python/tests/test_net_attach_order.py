@@ -1,0 +1,293 @@
+"""Thread orderings of the producer of caliper.serve(), forced with test-only seams
+(monkeypatch and threading.Event, no sleep). Each test holds one thread of the producer at the
+point where the ordering goes wrong and then checks the guarantee that the ordering must not
+break, on both senders:
+
+* Attachment. A viewer that has received the VIEWS that confirms its attachment
+  (docs/reference/wire-protocol.md, Session Choice) finds the producer attached: a view call
+  made from then on registers its view, which the next VIEWS lists. The native sender confirms
+  the attachment on its native thread, and its pump thread records it later.
+* Pump wake. A registration that lands after a pass of the pump and before the pump goes idle
+  is announced at once, not after the idle poll. A wake from the training thread does nothing
+  while the pump runs.
+* Registration. A VIEWS never lists a new view without its sources. The ring computes the
+  offer of a new view while a pass of the pump can read the view list.
+
+Every wait has the hang guard HANG_S and no other timeout."""
+from __future__ import annotations
+
+import asyncio
+import threading
+
+import pytest
+import torch
+
+import caliper
+from caliper import _net, _net_native
+from caliper import _wire as w
+
+pytest.importorskip("websockets")
+from websockets.asyncio.client import connect  # noqa: E402
+
+try:
+    from caliper import _netio  # noqa: F401
+    NATIVE = True
+except ImportError:
+    NATIVE = False
+
+SENDERS = ["python", pytest.param("native", marks=pytest.mark.skipif(
+    not NATIVE, reason="caliper._netio is not built (python scripts/build_netio.py)"))]
+HANG_S = 10.0                       # the hang guard of every wait
+
+
+def serve(monkeypatch, sender: str):
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    monkeypatch.setenv("CALIPER_NETIO", "1" if sender == "native" else "0")
+    s = caliper.serve(port=0)
+    assert (type(s).__name__ == "NativeServer") == (sender == "native")
+    return s
+
+
+class Viewer:
+    """A viewer: HELLO, then each message in order. ``views`` keeps every VIEWS it received."""
+
+    def __init__(self, server):
+        self.url = server.stream_url
+        self.views: list = []
+
+    async def __aenter__(self):
+        self._conn = connect(self.url, max_size=None, compression=None, ping_interval=None,
+                             close_timeout=1)
+        self.ws = await self._conn.__aenter__()
+        await self.send(w.Hello("viewer", software={"name": "test", "version": "0"}))
+        return self
+
+    async def __aexit__(self, *exc):
+        await self._conn.__aexit__(*exc)
+
+    async def send(self, msg) -> None:
+        await self.ws.send(w.encode(msg))
+
+    async def next(self, cls, pred=lambda m: True):
+        """The next message of type ``cls`` for which ``pred`` holds. A PING gets its PONG."""
+        while True:
+            m = w.decode(await asyncio.wait_for(self.ws.recv(), HANG_S))
+            if isinstance(m, w.Views):
+                self.views.append(m)
+            elif isinstance(m, w.Ping):
+                await self.send(w.Pong(m.nonce))
+            if isinstance(m, cls) and pred(m):
+                return m
+
+
+def lists(name: str, with_sources: bool = False):
+    """A predicate: a VIEWS lists view ``name`` (with at least one source)."""
+    return lambda m: any(e["name"] == name and (e["sources"] or not with_sources)
+                         for e in m.views)
+
+
+def entry(views: w.Views, name: str) -> dict:
+    return next(e for e in views.views if e["name"] == name)
+
+
+def record_attachment(monkeypatch, server) -> threading.Event:
+    """An Event that is set once the producer's Python side has recorded an attachment."""
+    recorded = threading.Event()
+    cls = type(server.producer)
+    real = cls.attached_changed
+
+    def attached_changed(self, delta):
+        real(self, delta)
+        if delta > 0:
+            recorded.set()
+    monkeypatch.setattr(cls, "attached_changed", attached_changed)
+    return recorded
+
+
+# ---------------------------------------------------------------------------
+# attachment
+# ---------------------------------------------------------------------------
+def hold_native_record(monkeypatch, release: threading.Event) -> None:
+    """The native sender: its pump thread waits for ``release`` before it records an
+    attachment. The native thread goes on: it sends WELCOME, SESSIONS and the VIEWS of the
+    attachment."""
+    real = _net_native.NativeServer._on_control
+
+    def _on_control(self, kind, conn, frame):
+        if kind == "attached":
+            release.wait(HANG_S)
+        return real(self, kind, conn, frame)
+    monkeypatch.setattr(_net_native.NativeServer, "_on_control", _on_control)
+
+
+def hold_python_loop(monkeypatch, release: threading.Event) -> None:
+    """The Python sender: its network thread waits for ``release`` right after it has sent the
+    VIEWS of an attachment. Nothing else runs on that thread (the pump included) until then."""
+    real = _net.Link.next_frame
+    sent: set = set()
+
+    def next_frame(self, now):
+        if self in sent:
+            release.wait(HANG_S)
+        frame, wait = real(self, now)
+        if type(frame) is bytes and self not in sent:
+            m = w.decode(frame)
+            if isinstance(m, w.Views) and m.session is not None:
+                sent.add(self)
+        return frame, wait
+    monkeypatch.setattr(_net.Link, "next_frame", next_frame)
+
+
+@pytest.mark.parametrize("sender", SENDERS)
+def test_views_of_the_attachment_find_the_producer_attached(sender, monkeypatch):
+    """The thread that records the attachment (native) or the thread that sent the VIEWS
+    (Python) is held. A view call made once the viewer has the VIEWS of its attachment must
+    find the producer attached and register its view, and the next VIEWS lists it."""
+    release = threading.Event()
+    (hold_native_record if sender == "native" else hold_python_loop)(monkeypatch, release)
+    s = serve(monkeypatch, sender)
+    t = torch.randn(8, 8)
+
+    async def go():
+        async with Viewer(s) as v:
+            try:
+                await v.next(w.Welcome)
+                await v.next(w.Sessions)
+                confirm = await v.next(w.Views)
+                assert confirm.session == s.session
+                assert s.transport.attached(), "the VIEWS of the attachment came before the attachment"
+                caliper.show(t, name="once", rate=0)
+                assert "once" in s.ring.views, "a call after the VIEWS of the attachment was dropped"
+            finally:
+                release.set()
+            return await v.next(w.Views, lists("once"))
+    try:
+        listed = asyncio.run(go())
+    finally:
+        release.set()
+        s.close()
+    assert entry(listed, "once")["sources"]
+
+
+# ---------------------------------------------------------------------------
+# pump wake
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("sender", SENDERS)
+def test_registration_after_a_pump_pass_is_announced(sender, monkeypatch):
+    """The pump makes one pass with no change of the view list. A view is registered from the
+    pump thread right after that pass, before the pump goes idle: the wake of that registration
+    does nothing, because the pump runs. The idle poll is far longer than the hang guard, so the
+    view is announced only if the pump looks again before it sleeps.
+
+    The wake for the pass: on the native sender a message that only Python answers (the pump
+    wakes for each), on the Python sender caliper.flush(), whose wake finds the pump idle (the
+    Python sender attaches a viewer without the pump)."""
+    if sender == "native":
+        monkeypatch.setattr(_net_native, "IDLE_MS", int(HANG_S * 100 * 1000))
+    else:
+        monkeypatch.setattr(_net, "IDLE_S", HANG_S * 100)
+    s = serve(monkeypatch, sender)
+    recorded = record_attachment(monkeypatch, s)
+    woken, injected = threading.Event(), threading.Event()
+    late = torch.randn(4, 4)
+    if sender == "native":
+        real_control = _net_native.NativeServer._on_control
+
+        def _on_control(self, kind, conn, frame):
+            real_control(self, kind, conn, frame)
+            if kind == "msg" and isinstance(w.decode(frame), w.Unsubscribe):
+                woken.set()                     # the pass that follows is the one to end
+        monkeypatch.setattr(_net_native.NativeServer, "_on_control", _on_control)
+    cls = type(s.producer)
+    real = cls.pump_once
+
+    def pump_once(self):
+        busy = real(self)
+        if woken.is_set() and not injected.is_set() and not s.closed:
+            caliper.show(late, name="late", rate=0)
+            injected.set()
+        return busy
+    monkeypatch.setattr(cls, "pump_once", pump_once)
+
+    async def go():
+        async with Viewer(s) as v:
+            await v.next(w.Views)
+            assert recorded.wait(HANG_S)
+            if sender == "native":
+                await v.send(w.Unsubscribe(1))
+            else:
+                woken.set()
+                caliper.flush()
+            listed = await v.next(w.Views, lists("late"))
+            assert injected.is_set()
+            return listed
+    try:
+        listed = asyncio.run(go())
+    finally:
+        s.close()
+    assert entry(listed, "late")["sources"]
+
+
+# ---------------------------------------------------------------------------
+# registration
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("sender", SENDERS)
+def test_a_new_view_is_listed_with_its_sources(sender, monkeypatch):
+    """The offer of a new view is held while the pump makes a pass, until the viewer has decoded
+    every VIEWS that the pass announced. No VIEWS may list the view without its sources."""
+    s = serve(monkeypatch, sender)
+    recorded = record_attachment(monkeypatch, s)
+    in_offer, release, passed = threading.Event(), threading.Event(), threading.Event()
+    engine = s.ring.engine
+    real_offer = engine.offer
+
+    def offer(call):
+        if call.name == "fresh":
+            in_offer.set()
+            release.wait(HANG_S)
+        return real_offer(call)
+    monkeypatch.setattr(engine, "offer", offer)
+    if sender == "native":
+        real_pump = _net_native._NativeProducer.pump_once
+
+        def pump_once(self):
+            after = in_offer.is_set()
+            busy = real_pump(self)
+            if after:
+                passed.set()
+            return busy
+        monkeypatch.setattr(_net_native._NativeProducer, "pump_once", pump_once)
+
+    async def one_pass():
+        s.producer.pump_once()
+
+    async def go():
+        async with Viewer(s) as v:
+            try:
+                await v.next(w.Views)
+                assert recorded.wait(HANG_S)
+                before = s.ring.views_version
+                t = torch.randn(8, 8)
+                shower = threading.Thread(target=lambda: caliper.show(t, name="fresh", rate=0))
+                shower.start()
+                assert in_offer.wait(HANG_S)
+                # One pass of the pump while the offer is held, on the pump's own thread.
+                if sender == "native":
+                    await v.send(w.Unsubscribe(1))       # a message for Python: the pump wakes
+                    assert passed.wait(HANG_S)
+                else:
+                    asyncio.run_coroutine_threadsafe(one_pass(), s._loop).result(HANG_S)
+                if s.producer.views_version != before:  # the pass announced the half-made view
+                    await v.next(w.Views, lists("fresh"))
+            finally:
+                release.set()
+            shower.join(HANG_S)
+            await v.next(w.Views, lists("fresh", with_sources=True))
+            return v.views
+    try:
+        views = asyncio.run(go())
+    finally:
+        release.set()
+        s.close()
+    bare = [m for m in views if lists("fresh")(m) and not entry(m, "fresh")["sources"]]
+    assert bare == [], "a VIEWS listed the new view without its sources"

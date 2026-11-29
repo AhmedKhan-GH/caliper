@@ -20,6 +20,7 @@ import torch
 import caliper
 from caliper import _controls as C
 from caliper import _wire as w
+from net_helpers import confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -77,7 +78,8 @@ def run(coro, timeout=60.0):
 
 
 class Viewer:
-    """A viewer that announces ``caps``; it keeps every message it decodes."""
+    """A viewer that announces ``caps``; it keeps every message it decodes. The connection ends
+    at the VIEWS that confirms the attachment (net_helpers.confirm_attachment)."""
 
     def __init__(self, server, caps=CAPS):
         self.url = server.stream_url
@@ -91,6 +93,7 @@ class Viewer:
                                 close_timeout=1).__aenter__()
         await self.send(w.Hello("viewer", list(self.caps), {"name": "test", "version": "0"}))
         self.welcome = await self.expect(w.Welcome)
+        await confirm_attachment(self)
         return self
 
     async def __aexit__(self, *exc):
@@ -201,8 +204,8 @@ def test_a_30_viewer_is_served_as_before(server, ctl):
         async with Viewer(server, caps=[]) as v:
             assert v.welcome.control is None
             with Loop(body=lambda i: caliper.points(z, name="embedding", items="test")):
-                views = await v.expect(w.Views, lambda m: m.views)
-                assert "items" not in str(views.views)
+                view = await views_entry(v, "embedding")
+                assert "items" not in str(view)
                 await v.send(w.Control(1, "pause"))       # a 3.0 viewer has no business here
                 err = await v.expect(w.Error)
                 assert err.code == w.ERR_BAD_REQUEST and err.request_id == 1 and not err.fatal
@@ -212,8 +215,7 @@ def test_a_30_viewer_is_served_as_before(server, ctl):
                 assert not any(isinstance(m, (w.Controls, w.Selection, w.ControlReply))
                                for m in v.seen)
                 async with Viewer(server) as v2:           # a 3.1 viewer gets the item spaces
-                    views = await v2.expect(w.Views, lambda m: m.views)
-                    dims = views.views[0]["sources"][0]["dims"]
+                    dims = (await views_entry(v2, "embedding"))["sources"][0]["dims"]
                     assert dims[-1].get("items") == "test"
     run(go())
 
@@ -317,8 +319,10 @@ def test_actions_reply_twice_and_report_errors(server, ctl):
                 done = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id)
                 assert done.status == "ok" and done.message == "saved ckpt.pt"
                 assert ran == [loop.thread.name]
-                r = await v.control("run", name="boom")
+                # The action warns on the loop's thread, which can be before the "queued" reply
+                # is read. Thus the capture is open from the request until the final reply.
                 with pytest.warns(RuntimeWarning):
+                    r = await v.control("run", name="boom")
                     failed = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id)
                 assert failed.error["code"] == w.ERR_ACTION_FAILED
                 assert "ZeroDivisionError" in failed.error["message"]
@@ -368,8 +372,8 @@ def test_selection_maps_sampled_points_to_row_ids_with_details(server, ctl):
     async def go():
         async with Viewer(server) as v:
             with Loop(body=body):
-                views = await v.expect(w.Views, lambda m: m.views)
-                assert views.views[0]["sources"][0]["dims"][0]["items"] == "test"
+                view = await views_entry(v, "embedding")
+                assert view["sources"][0]["dims"][0]["items"] == "test"
                 await v.send(w.Subscribe(1, "embedding", 1, None, {"budget": {"max_points": 4}}))
                 rep = await v.expect(w.ViewReply)
                 assert rep.data_view["budget"]["max_points"] == 4
