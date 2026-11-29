@@ -43,8 +43,6 @@ body { background: transparent; }
 .btn.is-disabled { cursor: not-allowed; user-select: none; }
 .btn-solid.is-disabled, .btn-solid.is-disabled:hover { background: #665137; color: #151412; }
 .btn-outline.is-disabled, .btn-outline.is-disabled:hover { border-color: #665137; color: #807c73; background: rgba(24, 23, 21, .5); }
-.hero-source { margin-top: 22px; font: 15px/1.4 var(--text); color: rgba(232, 224, 208, .85); text-decoration: underline; text-decoration-color: rgba(232, 224, 208, .35); text-underline-offset: 4px; transition: color .15s, text-decoration-color .15s; }
-.hero-source:hover, .hero-source:focus-visible { color: var(--parchment); text-decoration-color: var(--bronze); }
 
 .demo { display: flex; align-items: center; min-height: calc(100svh - 61px); padding: 22svh 0; }
 .demo-index { margin: 0 0 14px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
@@ -79,5 +77,5 @@ body { background: transparent; }
   .hero { min-height: calc(100svh - 190px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .btn, .foot-nav a, .hero-source { transition: none; }
+  .btn, .foot-nav a { transition: none; }
 }
