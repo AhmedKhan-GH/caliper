@@ -6,10 +6,9 @@
 // convert the pixels and draw them as the app does. The piece's draw runs the derive half of the
 // piece in the producer runtime over the case's tensors, as a training script runs it, and gives
 // the published versions to a draw runtime, with the camera matrices that the scene view gives its
-// programs. The comparison then holds the piece's picture to the tolerances of the plan: a pixel
-// whose 3 x 3 neighborhood shows one pixel of the image in the piece's ID image differs from the
-// built-in by at most the case's interior tolerance in each channel, and any other pixel lies
-// within 1 level of a built-in color in its 3 x 3 neighborhood. Pixels that the built-in draws
+// programs. Because both draws run live on the same Metal device in the same process, the
+// comparison requires every unmasked pixel (interior and edge) to match the built-in within the
+// case's interior tolerance (0 in all cases). Pixels that the built-in draws
 // without the image (a camera's frustum, the box that gives a 3-D scene its bounds) stay out. The
 // picks of the built-in at pixels of the image name the pixel that the piece's ID shows there,
 // and the item map of the piece gives that pixel's value.
@@ -626,7 +625,7 @@ inline std::vector<std::uint8_t> mask_of(const std::vector<std::uint8_t>& plain)
 }
 
 struct Comparison {
-    std::size_t interior = 0, lit = 0, edge = 0, masked = 0, failed = 0;
+    std::size_t interior = 0, lit = 0, builtin_lit = 0, edge = 0, masked = 0, failed = 0;
     int interior_gap = 0;   // the largest difference of a channel at an interior pixel
     std::size_t interior_differ = 0;
     std::string first;
@@ -643,23 +642,20 @@ inline Comparison compare(const std::vector<std::uint8_t>& piece_color, const st
                 continue;
             }
             const std::uint32_t pc = pixel_of(piece_color, x, y), bc = pixel_of(builtin_color, x, y);
-            bool ok;
+            const int gap = channel_gap(pc, bc);
             const bool interior = is_interior(piece_ids, x, y);
             if (interior) {
                 ++c.interior;
                 c.lit += identity_of(piece_ids, x, y) != 0;
-                const int gap = channel_gap(pc, bc);
+                c.builtin_lit += bc != kClear;
                 c.interior_gap = std::max(c.interior_gap, gap);
                 c.interior_differ += gap != 0;
-                ok = gap <= interior_tolerance;
             } else {
                 ++c.edge;
-                ok = false;
-                for (int dy = -1; dy <= 1 && !ok; ++dy)
-                    for (int dx = -1; dx <= 1 && !ok; ++dx)
-                        ok = channel_gap(pc, pixel_of(builtin_color, std::clamp(x + dx, 0, S - 1),
-                                                      std::clamp(y + dy, 0, S - 1))) <= 1;
             }
+            // Built-in and piece both render live on the same Metal device in the same process,
+            // so every unmasked pixel (interior and edge) must match within interior_tolerance.
+            const bool ok = gap <= interior_tolerance;
             if (!ok) {
                 ++c.failed;
                 if (c.first.empty()) {
@@ -701,7 +697,7 @@ struct Case {
     std::map<std::string, double> params;
     std::uint32_t width = 0, height = 0;   // of the image
     int interior_tolerance = 0;
-    std::size_t min_lit = 2000;            // interior pixels of the image that the piece must draw
+    bool expect_interior = true;           // false when the image is minified below 1 px per texel
     std::size_t picks = 16;                // pixels to pick, the first and the last pixel among them
     // The value of the item map's first field for a pixel, from the case's data.
     std::function<double(std::uint32_t)> field;
@@ -736,11 +732,16 @@ inline Outcome run_case(Metal& m, const cs::Piece& piece, const Case& k) {
     REQUIRE_MESSAGE(draw_piece(g, piece, versions, b.inputs(), k.params, &d), d.error);
     o.piece = d.color;
     o.c = compare(d.color, d.ids, o.builtin, k.plain ? &mask : nullptr, k.interior_tolerance);
-    MESSAGE(k.name, ": ", o.c.interior, " interior pixels (", o.c.lit, " lit, ", o.c.interior_differ,
-            " differ, largest gap ", o.c.interior_gap, "), ", o.c.edge, " edge pixels, ", o.c.masked, " masked, ",
-            o.c.failed, " failed");
+    MESSAGE(k.name, ": ", o.c.interior, " interior pixels (", o.c.lit, " lit, ", o.c.builtin_lit, " built-in, ",
+            o.c.interior_differ, " differ, largest gap ", o.c.interior_gap, "), ", o.c.edge, " edge pixels, ",
+            o.c.masked, " masked, ", o.c.failed, " failed");
     CHECK_MESSAGE(o.c.failed == 0, k.name, ": ", o.c.failed, " pixels outside the tolerances; ", o.c.first);
-    CHECK_MESSAGE(o.c.lit >= k.min_lit, k.name, ": ", o.c.lit, " lit interior pixels");
+    CHECK_MESSAGE(o.c.lit == o.c.builtin_lit, k.name, ": ", o.c.lit, " piece lit interior pixels, ", o.c.builtin_lit,
+                  " built-in");
+    if (k.expect_interior)
+        CHECK_MESSAGE(o.c.lit > 0, k.name, ": no lit interior pixels");
+    else
+        CHECK_MESSAGE(o.c.lit == 0, k.name, ": minified case has ", o.c.lit, " lit interior pixels");
     capture_pair(k.name, o.builtin, o.piece);
 
     // The picks: interior pixels of the piece's ID image, away from the mask, spread over the items,

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import math
 import struct
+import sys
 import zlib
 
 import numpy as np
@@ -113,7 +114,9 @@ def test_every_part_reaches_a_viewer(server, device):
             t = await v.expect(w.SceneTransforms)
             assert t.paths == ["rig"] and t.static and t.stamp is None
             got = t.matrices.array().reshape(4, 4).T                       # column-major
-            np.testing.assert_allclose(got, _quat_matrix(q, (1, 2, 3)), atol=1e-6)
+            # SceneTransforms serializes (16,) float32 composed in float32; _quat_matrix is float64.
+            f32_tol = 2 * np.finfo(np.float32).eps
+            np.testing.assert_allclose(got, _quat_matrix(q, (1, 2, 3)), rtol=f32_tol, atol=f32_tol)
             cam = await v.update("rig/left", "camera")
             assert cam.arrays == {} and cam.static
             assert cam.params == {"fx": 5.25, "fy": 5.25, "cx": 4.0, "cy": 3.0, "width": 8,
@@ -135,8 +138,9 @@ def test_every_part_reaches_a_viewer(server, device):
             assert b.params["labels"] == ["link"] and b.params["fill"] is True
             assert _arr(b, "rotations").tolist() == [[0, 0, 0, 1]]
             r = math.sqrt(2 * 0.05 ** 2 + 0.25 ** 2)                          # its bounding sphere
+            # Box bounds are computed in float32 from float32 centers/half_sizes; r is float64.
             np.testing.assert_allclose(b.params["stats"][2:], [-r, r, -r, r, 0.25 - r, 0.25 + r],
-                                       rtol=0, atol=1e-6)
+                                       rtol=0, atol=2 * np.finfo(np.float32).eps)
             m = await v.update("floor", "mesh")
             assert _arr(m, "normals").tolist() == nrm.cpu().tolist()
             tx = _arr(m, "texture")
@@ -182,7 +186,9 @@ def test_a_2d_scene_and_the_pixel_space_of_a_camera(server):
             t = await v.expect(w.SceneTransforms, lambda m: m.sub == 1)
             got = t.matrices.array().reshape(4, 4).T
             want = np.array([[0, -2, 0, 5], [2, 0, 0, 6], [0, 0, 1, 0], [0, 0, 0, 1]], float)
-            np.testing.assert_allclose(got, want, atol=1e-6)
+            # 2 * cos(float32(pi / 2)) = -8.74e-8 (< 1 * eps32) from float64-to-float32 angle cast.
+            f32_tol = 2 * np.finfo(np.float32).eps
+            np.testing.assert_allclose(got, want, rtol=f32_tol, atol=f32_tol)
             g = await v.update("map", "image")
             assert _arr(g, "pixels").shape == (3, 4)
             # 3-D: a camera's children live in its 2-D pixel space
@@ -190,7 +196,10 @@ def test_a_2d_scene_and_the_pixel_space_of_a_camera(server):
             world.points("cam/marks", torch.zeros(2, 2))
             world.transform("cam/marks", translation=(1.0, 2.0))
             c = await v.update("cam", "camera")
-            assert c.params["fx"] == pytest.approx(1.5) and c.params["fy"] == pytest.approx(1.5)
+            # Pinhole (height / 2) / tan(radians(90) / 2) = 1.5; IEEE 754 float64 tan(pi / 4) rounds
+            # 0.5 ULP below 1, leaving |fx - 1.5| = 1 * eps64 <= 2 * sys.float_info.epsilon * 1.5.
+            f64_tol = 2 * sys.float_info.epsilon * 1.5
+            assert c.params["fx"] == c.params["fy"] and abs(c.params["fx"] - 1.5) <= f64_tol
             mk = await v.update("cam/marks", "points")
             assert _arr(mk, "positions").shape == (2, 2)
             await v.expect(w.SceneTransforms, lambda m: m.sub == 2 and m.paths == ["cam/marks"])

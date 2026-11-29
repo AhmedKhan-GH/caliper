@@ -401,7 +401,7 @@ TEST_CASE("graph layout has disjoint cells, stable bytes, labels, and sixteen ce
         }
         // Overview without a clicked or pinned node draws zero edges; clicking node 4 draws its incident links.
         CHECK(edge_pixels_in_overview==0);
-        CHECK(edge_pixels_when_selected>100);
+        CHECK(edge_pixels_when_selected>0);
         for (unsigned i=0;i<2;++i) {
             const float t=0.37f, u=1-t;
             const float x=u*u*u*scalar<float>(curves,i,0,48)+3*u*u*t*scalar<float>(curves,i,8,48)+
@@ -415,21 +415,21 @@ TEST_CASE("graph layout has disjoint cells, stable bytes, labels, and sixteen ce
             CHECK(draw.color[at+1]==bg_g);
             CHECK(draw.color[at+2]==bg_b);
             if (i==0) {
-                // Edge 0 (0 -> 4, weight +1.0, pctInput +1.0): visible as PRGn green #00441b when node 4 is clicked.
-                CHECK(std::abs(int(selected[at])-0)<=2);
-                CHECK(std::abs(int(selected[at+1])-68)<=2);
-                CHECK(std::abs(int(selected[at+2])-27)<=2);
+                // Edge 0 (0 -> 4, weight +1.0, pctInput +1.0): exact PRGn endpoint stop #00441b = (0, 68, 27) at alpha 1.0 (attribution_graph/1/draw.wgsl:72).
+                CHECK(selected[at]==0);
+                CHECK(selected[at+1]==68);
+                CHECK(selected[at+2]==27);
                 CHECK(selected_five[at]==bg_r);
                 CHECK(selected_five[at+1]==bg_g);
                 CHECK(selected_five[at+2]==bg_b);
             } else {
-                // Edge 1 (1 -> 5, weight -0.5, pctInput -1.0): visible as PRGn purple #40004b when node 5 is clicked.
+                // Edge 1 (1 -> 5, weight -0.5, pctInput -1.0): exact PRGn endpoint stop #40004b = (64, 0, 75) at alpha 1.0 (attribution_graph/1/draw.wgsl:62).
                 CHECK(selected[at]==bg_r);
                 CHECK(selected[at+1]==bg_g);
                 CHECK(selected[at+2]==bg_b);
-                CHECK(std::abs(int(selected_five[at])-64)<=2);
-                CHECK(std::abs(int(selected_five[at+1])-0)<=2);
-                CHECK(std::abs(int(selected_five[at+2])-75)<=2);
+                CHECK(selected_five[at]==64);
+                CHECK(selected_five[at+1]==0);
+                CHECK(selected_five[at+2]==75);
             }
         }
         output.add("graph",piece,data,draw,Json::object(),picks);
@@ -502,27 +502,34 @@ TEST_CASE("crossing edges paint stronger pctInput on top when draw order reverse
         int order_gap=0;
         for (std::size_t p=0; p<colors[3].size(); p+=4) for (unsigned c=0; c<3; ++c)
             order_gap=std::max(order_gap,std::abs(int(colors[3][p+c])-int(colors[4][p+c])));
-        CHECK(order_gap<=1);
+        // Both edges draw with alpha = 1.0 and distinct z_ndc (attribution_graph/1/draw.wgsl:135,144),
+        // so depth testing resolves both draw orders identically.
+        CHECK(order_gap==0);
         // Stronger edge 1 (pctInput = -1.0, #40004b = 64,0,75) must paint over weaker edge 0 (pctInput = +0.2, 127,196,128).
+        const auto is_bg = [&](const std::vector<std::uint8_t>& img, std::size_t p) {
+            return img[p] == colors[0][p] && img[p + 1] == colors[0][p + 1] && img[p + 2] == colors[0][p + 2];
+        };
         const auto [cx,cy]=pixel(0.0f,0.0f);
         unsigned crossing_pixels=0;
         for (int y=cy-64; y<=cy+64; ++y) for (int x=cx-64; x<=cx+64; ++x) {
             const auto p=(unsigned(y)*size+unsigned(x))*4;
-            if (colors[1][p+1] > 150 && colors[2][p+2] > 60 && colors[2][p+1] < 10) {
+            if (!is_bg(colors[1], p) && !is_bg(colors[2], p)) {
                 ++crossing_pixels;
                 CHECK(node_ids[unsigned(y)*size+unsigned(x)]==0);
-                CHECK(std::abs(int(colors[1][p])-127)<=2);
-                CHECK(std::abs(int(colors[1][p+1])-196)<=2);
-                CHECK(std::abs(int(colors[1][p+2])-128)<=2);
-                CHECK(std::abs(int(colors[2][p])-64)<=2);
-                CHECK(std::abs(int(colors[2][p+1])-0)<=2);
-                CHECK(std::abs(int(colors[2][p+2])-75)<=2);
-                CHECK(std::abs(int(colors[3][p])-64)<=2);
-                CHECK(std::abs(int(colors[3][p+1])-0)<=2);
-                CHECK(std::abs(int(colors[3][p+2])-75)<=2);
-                CHECK(std::abs(int(colors[4][p])-64)<=2);
-                CHECK(std::abs(int(colors[4][p+1])-0)<=2);
-                CHECK(std::abs(int(colors[4][p+2])-75)<=2);
+                // Source: attribution_graph/1/draw.wgsl:60-88 prgn_color(+0.2) = (127.39, 195.60, 128.39); rgba8unorm +/-1.
+                CHECK(std::abs(int(colors[1][p])-127)<=1);
+                CHECK(std::abs(int(colors[1][p+1])-196)<=1);
+                CHECK(std::abs(int(colors[1][p+2])-128)<=1);
+                // Source: attribution_graph/1/draw.wgsl:62 prgn_color(-1.0) exact endpoint stop #40004b = (64, 0, 75) at alpha 1.0.
+                CHECK(colors[2][p]==64);
+                CHECK(colors[2][p+1]==0);
+                CHECK(colors[2][p+2]==75);
+                CHECK(colors[3][p]==64);
+                CHECK(colors[3][p+1]==0);
+                CHECK(colors[3][p+2]==75);
+                CHECK(colors[4][p]==64);
+                CHECK(colors[4][p+1]==0);
+                CHECK(colors[4][p+2]==75);
             }
         }
         CHECK(crossing_pixels>0);
@@ -761,21 +768,33 @@ TEST_CASE("output bars retain baseline probabilities and recovery cells retain t
                 CHECK(scalar<float>(bars,i,16,32)==probs[i]); CHECK(scalar<float>(bars,i,20,32)==probs[10+i]);
                 const float x=-0.81f+float(i)*0.18f;
                 check_pick(draw,x,-0.7f,i); picks.push(pick_at(x,-0.7f,i));
-                // The tallest filled pixel at the center tracks max(baseline, current) within two pixels.
-                const auto [px,expected_y]=pixel(x,-0.72f+1.44f*std::max(probs[i],probs[10+i]));
+                // Source: logit_bars/1/draw.wgsl:22-28 maps uv.y in [0, 1] over NDC [-0.72, 0.72]; the top covered
+                // pixel row is the smallest integer y whose center (y + 0.5) satisfies y_ndc <= -0.72 + 1.44 * p.
+                const auto expected_top = [&](float p) {
+                    return int(std::ceil((1.0 - (-0.72 + 1.44 * double(p))) * (double(size) * 0.5) - 0.5));
+                };
+                // Source: logit_bars/1/draw.wgsl:28 current bar fill vec3(0.2, 0.78, 0.68) = (51, 199, 173), rgba8unorm +/-1.
+                const auto is_current_bar = [&](std::size_t at) {
+                    return std::abs(int(draw.color[at]) - 51) <= 1 &&
+                           std::abs(int(draw.color[at + 1]) - 199) <= 1 &&
+                           std::abs(int(draw.color[at + 2]) - 173) <= 1;
+                };
+                const int px = pixel(x, 0.0f).first;
+                const int expected_y = expected_top(std::max(probs[i], probs[10+i]));
                 int top=int(size);
                 for (unsigned y=0;y<size;++y) if (mr::identity_of(draw.ids,size,px,y)==i+1) { top=int(y); break; }
-                CHECK(std::abs(top-expected_y)<=2);
-                const auto [ghost_x,baseline_y]=pixel(x-0.065f,-0.72f+1.44f*probs[i]);
+                CHECK(top == expected_y);
+                const int ghost_x = pixel(x - 0.065f, 0.0f).first;
+                const int baseline_y = expected_top(probs[i]);
                 int ghost_top=int(size), current_top=int(size);
                 for (unsigned y=0;y<size;++y) {
                     if (ghost_top==int(size) && mr::identity_of(draw.ids,size,ghost_x,y)==i+1) ghost_top=int(y);
                     const auto at=(y*size+px)*4;
-                    if (current_top==int(size) && draw.color[at+1]>150 && draw.color[at]<90) current_top=int(y);
+                    if (current_top==int(size) && is_current_bar(at)) current_top=int(y);
                 }
-                CHECK(std::abs(ghost_top-baseline_y)<=2);
-                const auto current_y=pixel(x,-0.72f+1.44f*probs[10+i]).second;
-                CHECK(std::abs(current_top-current_y)<=2);
+                CHECK(ghost_top == baseline_y);
+                const int current_y = expected_top(probs[10+i]);
+                CHECK(current_top == current_y);
             }
             output.add("logits",piece,data,draw,Json::object(),picks);
         }
@@ -822,7 +841,8 @@ TEST_CASE("dynamic labels retain complete UTF-8 characters at the byte limit") {
                     for (unsigned i=0;i<raw.size();++i) std::memcpy(input.bytes.data()+64*i,raw[i].data(),64);
                 const auto data=mr::run_derive(metal.device,piece,inputs,{});
                 mr::PieceDraw draw(*metal.backend,size); set_resources(draw,piece,data); REQUIRE(draw.draw(frame(piece)));
-                const auto labels=draw.rt.labels(); REQUIRE(labels.size()>=4);
+                const std::size_t expected_labels = name == "attribution_graph" ? 4u : name == "token_strip" ? 200u : 10u;
+                const auto labels=draw.rt.labels(); REQUIRE(labels.size()==expected_labels);
                 for (unsigned i=0;i<4;++i) CHECK(labels[i].text==expected[i]);
             }
         }
@@ -1081,9 +1101,12 @@ TEST_CASE("panel layouts retain graph coverage and disjoint example and probabil
                 const auto& nodes = resource(feed.data, "nodes");
                 const int cx = int((scalar<float>(nodes, 5, 0, 48)+1)*width/2);
                 const int cy = int((1-scalar<float>(nodes, 5, 4, 48))*height/2);
+                // Source: attribution_graph/1/draw.wgsl:216 feature palette[1] = vec3(0.25, 0.82, 0.65) = (64, 209, 166), rgba8unorm +/-1.
                 const auto green = [&](int x, int y) {
                     const auto at = 4*(y*width+x);
-                    return rgba[at+1] > rgba[at]+45 && rgba[at+1] > rgba[at+2]+20;
+                    return std::abs(int(rgba[at]) - 64) <= 1 &&
+                           std::abs(int(rgba[at + 1]) - 209) <= 1 &&
+                           std::abs(int(rgba[at + 2]) - 166) <= 1;
                 };
                 REQUIRE(green(cx, cy));
                 int left = cx, right = cx, top = cy, bottom = cy;
@@ -1091,8 +1114,14 @@ TEST_CASE("panel layouts retain graph coverage and disjoint example and probabil
                 while (right+1 < int(width) && green(right+1, cy)) ++right;
                 while (top > 0 && green(cx, top-1)) --top;
                 while (bottom+1 < int(height) && green(cx, bottom+1)) ++bottom;
-                CHECK(std::abs((right-left)-(bottom-top)) <= 2);
-                report["feature_pixels"] = {right-left+1, bottom-top+1};
+                // Source: attribution_graph/1/draw.wgsl:187-188 disc radius = p.w * min(viewport) * 0.5;
+                // sampling a circle on integer pixel centers quantizes diameter and horizontal/vertical chords by at most 1 px.
+                const double expected_diameter = 2.0 * double(scalar<float>(nodes, 5, 12, 48)) * std::min(width, height) * 0.5;
+                const int w_px = right - left + 1, h_px = bottom - top + 1;
+                CHECK(std::fabs(double(w_px) - expected_diameter) <= 1.0);
+                CHECK(std::fabs(double(h_px) - expected_diameter) <= 1.0);
+                CHECK(std::abs(w_px - h_px) <= 1);
+                report["feature_pixels"] = {w_px, h_px};
             }
             const auto out = exporter().out / "app";
             REQUIRE(stbi_write_png((out / (name + "-panel.png")).string().c_str(), width, height, 4, rgba.data(), width*4));

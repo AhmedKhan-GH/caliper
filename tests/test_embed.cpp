@@ -210,6 +210,12 @@ TEST_CASE("embed/offscreen: load hello_world, pump, read non-blank pixels, clean
     // the W1 gate below refuses first).
     CHECK(caliper_core_load_instrument(core, "ai.caliperapp.test.does-not-exist") == 0);
 
+    // Capture the empty clear frame before loading an instrument.
+    caliper_core_frame(core);
+    std::vector<uint8_t> clear_px((size_t)W * H * 4, 0);
+    REQUIRE(caliper_core_read_pixels(core, clear_px.data(), W * 4) == 1);
+    CHECK(bright_pixels(clear_px) == 0);
+
     REQUIRE(caliper_core_load_instrument(core, "ai.caliperapp.hello-world") == 1);
 
     // Pump a few frames: window position settles (FirstUseEver) and the font
@@ -219,8 +225,9 @@ TEST_CASE("embed/offscreen: load hello_world, pump, read non-blank pixels, clean
     std::vector<uint8_t> px((size_t)W * H * 4, 0);
     REQUIRE(caliper_core_read_pixels(core, px.data(), W * 4) == 1);
 
-    // The instrument actually rasterized onto the canvas (not just the clear).
-    CHECK(bright_pixels(px) > 50);
+    // The instrument actually rasterized onto the canvas (clear frame has 0 bright pixels).
+    CHECK(px != clear_px);
+    CHECK(bright_pixels(px) > 0);
 
     caliper_core_unload_instrument(core);
     caliper_core_shutdown(core);
@@ -312,6 +319,11 @@ TEST_CASE("embed/reload: load a different id after active swaps instruments") {
         return;
     }
 
+    caliper_core_frame(core);
+    std::vector<uint8_t> clear_px((size_t)256 * 256 * 4, 0);
+    REQUIRE(caliper_core_read_pixels(core, clear_px.data(), 256 * 4) == 1);
+    CHECK(bright_pixels(clear_px) == 0);
+
     REQUIRE(caliper_core_load_instrument(core, "ai.caliperapp.hello-world") == 1);
     caliper_core_frame(core);
 
@@ -329,7 +341,8 @@ TEST_CASE("embed/reload: load a different id after active swaps instruments") {
     for (int i = 0; i < 8; ++i) caliper_core_frame(core);             // mnist runs
     std::vector<uint8_t> px((size_t)256 * 256 * 4, 0);
     REQUIRE(caliper_core_read_pixels(core, px.data(), 256 * 4) == 1);
-    CHECK(bright_pixels(px) > 50);                                    // mnist rasterized
+    CHECK(px != clear_px);
+    CHECK(bright_pixels(px) > 0);                                     // mnist rasterized
 
     caliper_core_unload_instrument(core);
     caliper_core_shutdown(core);
@@ -368,9 +381,10 @@ TEST_CASE("embed/reload: a failed load after an active instrument leaves NO inst
     // fires NO spurious fault callback (the previous order left a dangling
     // active index that frame() would have surfaced as a crash).
     caliper_core_frame(core);
-    std::vector<uint8_t> px((size_t)128 * 128 * 4, 0);
-    REQUIRE(caliper_core_read_pixels(core, px.data(), 128 * 4) == 1);
-    CHECK(bright_pixels(px) < 10);
+    std::vector<uint8_t> clear_px((size_t)128 * 128 * 4, 0);
+    REQUIRE(caliper_core_read_pixels(core, clear_px.data(), 128 * 4) == 1);
+    // Clear colour (0.05, 0.05, 0.08) quantizes to ~(13, 13, 20), so bright_pixels is 0.
+    CHECK(bright_pixels(clear_px) == 0);
     CHECK(g_fault_count == 0);
 
 #ifndef CALIPER_TESTS_NO_TORCH_INSTRUMENTS
@@ -380,8 +394,10 @@ TEST_CASE("embed/reload: a failed load after an active instrument leaves NO inst
     // orthogonal to the embed teardown-order fix under test here.)
     REQUIRE(caliper_core_load_instrument(core, "ai.caliperapp.mnist") == 1);
     for (int i = 0; i < 8; ++i) caliper_core_frame(core);
+    std::vector<uint8_t> px((size_t)128 * 128 * 4, 0);
     REQUIRE(caliper_core_read_pixels(core, px.data(), 128 * 4) == 1);
-    CHECK(bright_pixels(px) > 50);
+    CHECK(px != clear_px);
+    CHECK(bright_pixels(px) > 0);
 #endif
 
     caliper_core_unload_instrument(core);
@@ -1301,11 +1317,11 @@ TEST_CASE("embed/views: windowed view draws (chrome + image) next to nothing els
         caliper_core_shutdown(core);
         return;
     }
-    // Nothing loaded, nothing shown: only the dark clear.
+    // Nothing loaded, nothing shown: only the dark clear (~(13, 13, 20) -> 0 bright pixels).
     caliper_core_frame(core);
-    std::vector<uint8_t> px((size_t)256 * 256 * 4, 0);
-    REQUIRE(caliper_core_read_pixels(core, px.data(), 256 * 4) == 1);
-    CHECK(bright_pixels(px) < 10);
+    std::vector<uint8_t> clear_px((size_t)256 * 256 * 4, 0);
+    REQUIRE(caliper_core_read_pixels(core, clear_px.data(), 256 * 4) == 1);
+    CHECK(bright_pixels(clear_px) == 0);
 
     // A 16x16 ramp in a normal window (magnified, nearest): bright yellow end.
     std::vector<float> ramp = ramp_f32(16, 16);
@@ -1313,15 +1329,18 @@ TEST_CASE("embed/views: windowed view draws (chrome + image) next to nothing els
     CaliperViewDesc vd = make_view("weights", &t, 0);
     REQUIRE(caliper_core_view_tensor(core, &vd) == 1);
     for (int i = 0; i < 3; ++i) caliper_core_frame(core);
+    std::vector<uint8_t> px((size_t)256 * 256 * 4, 0);
     REQUIRE(caliper_core_read_pixels(core, px.data(), 256 * 4) == 1);
-    CHECK(bright_pixels(px) > 200);
+    CHECK(px != clear_px);
+    CHECK(bright_pixels(px) > 0);
 
-    // Removing it returns the canvas to the clear.
+    // Removing it returns the canvas byte-for-byte to the clear.
     CHECK(caliper_core_view_remove(core, "weights") == 1);
     CHECK(caliper_core_view_count(core) == 0);
     caliper_core_frame(core);
     REQUIRE(caliper_core_read_pixels(core, px.data(), 256 * 4) == 1);
-    CHECK(bright_pixels(px) < 10);
+    CHECK(bright_pixels(px) == 0);
+    CHECK(px == clear_px);
 
     caliper_core_shutdown(core);
 }

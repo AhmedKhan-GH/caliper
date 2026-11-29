@@ -35,6 +35,7 @@ Each row below links to the canonical source file on GitHub, lists its generated
 | Registry | Source File | What It Holds | Generated Page | Change Rule |
 |---|---|---|---|---|
 | Versions and Epochs | [`registry/versions.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/versions.toml) | Active contract epochs, package versions, protocol versions, and format versions. | [Compatibility and Epochs](../development/compatibility-and-epochs.md) | Edit `registry/versions.toml`, then run `python scripts/registry.py --write`. |
+| Environment Variables | [`registry/env.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/env.toml) | Environment variables that configure host paths, sessions, renderers, tests, and agents. | [Folders and Environment](folders-and-environment.md) | Edit `registry/env.toml`, then run `python scripts/registry.py --write`. |
 
 ## Generated Reference Pages
 

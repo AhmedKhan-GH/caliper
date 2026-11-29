@@ -44,10 +44,11 @@ try {
         g.drawImage(c, 0, 0);
         const d = g.getImageData(0, 0, c.width, c.height).data;
         // The background: the colour of the top-left pixel, where no program of these pieces draws.
+        // Allow +-1 rgba8unorm quantization across drawImage colour-space conversion on the flat clear.
         const b = [d[0], d[1], d[2]];
         let n = 0;
         for (let i = 0; i < d.length; i += 4)
-          if (Math.max(Math.abs(d[i] - b[0]), Math.abs(d[i + 1] - b[1]), Math.abs(d[i + 2] - b[2])) > 24) n++;
+          if (Math.max(Math.abs(d[i] - b[0]), Math.abs(d[i + 1] - b[1]), Math.abs(d[i + 2] - b[2])) > 1) n++;
         v.counts[m.panel] = Math.max(v.counts[m.panel] ?? 0, n);
       }
     };

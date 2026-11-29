@@ -327,10 +327,10 @@ def test_a_scheduler_neither_undoes_nor_compounds_lr(run_env, make):
             _train_step(net, opt)
             sched.step()
             f = 0.25 if i >= 4 else 1.0
-            assert used[i] == pytest.approx([r * f for r in ref]), i
+            assert used[i] == [r * f for r in ref], i
             ref_opt.step()
             ref_sched.step()
-            assert sched.get_last_lr() == pytest.approx(ref_sched.get_last_lr()), i
+            assert sched.get_last_lr() == ref_sched.get_last_lr(), i
     finally:
         h.remove()
 
@@ -394,8 +394,8 @@ def test_a_step_that_raised_leaves_no_scaled_rates(run_env):
             _train_step(net, opt)                  # the rates stay scaled, no post-hook ran
         _train_step(net, opt)
         sched.step()
-        assert used == [pytest.approx([0.01])]     # scaled once, not twice
-        assert sched.get_last_lr() == pytest.approx([0.04])
+        assert used == [[0.01]]                    # scaled once, not twice
+        assert sched.get_last_lr() == [0.04]
     finally:
         h.remove()
 

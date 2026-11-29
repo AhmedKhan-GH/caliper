@@ -126,12 +126,13 @@ def wait_for(fn, timeout=5.0):
 class Loop:
     """A training loop on its own thread: caliper.step(), then one count."""
 
-    def __init__(self, delay=0.001, warm=True):
+    def __init__(self, delay=0.001, warm=True, between=None):
         self.warm = warm
         self.count = 0
         self.stop = False
         self.error = None
         self.delay = delay
+        self.between = between
         self.in_wait = False                  # the thread is in a pause's wait (a wait hook ran)
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -145,6 +146,8 @@ class Loop:
                 caliper.step()
                 self.in_wait = False
                 self.count += 1
+                if self.between is not None:
+                    self.between(self.count)
                 time.sleep(self.delay)
         except BaseException as e:            # noqa: BLE001
             self.error = e
@@ -165,14 +168,17 @@ class Loop:
         assert not self.thread.is_alive()
         assert self.error is None, self.error
 
-    def still(self, seconds=0.15) -> bool:
+    def still(self, seconds: float = 0.0) -> bool:
         """The loop is held: its thread has entered the pause's wait (waited
-        for, so a slow thread cannot pass this by not having got there yet),
-        and no step follows during ``seconds``."""
+        for, so a slow thread cannot pass this by not having got there yet).
+        With ``seconds > 0``, also observes that no step follows during that
+        negative-wait window."""
         wait_for(lambda: self.in_wait)
+        if seconds <= 0:
+            return self.in_wait and self.ctl.state == "paused"
         a = self.count
         time.sleep(seconds)
-        return self.count == a and self.in_wait
+        return self.count == a and self.in_wait and self.ctl.state == "paused"
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +467,8 @@ def test_pause_and_resume_from_another_thread(ctl, fast):
     r = ctl.attach(t)
     with Loop() as loop:
         assert control(r, "pause")["status"] == "ok"
-        wait_for(lambda: ctl.state == "paused")
+        wait_for(lambda: ctl.state == "paused" and t.controls()
+                 and t.controls()[-1]["run"]["state"] == "paused")
         assert loop.still()
         states = [m["run"]["state"] for m in t.controls()]
         assert states[-2:] == ["pausing", "paused"]
@@ -493,13 +500,33 @@ def test_single_steps(ctl, fast, count):
 
 
 def test_step_from_running_pauses_after_that_many_checkpoints(ctl, fast):
-    r = ctl.attach(Fake())
-    with Loop(delay=0.02) as loop:
-        before = loop.count
-        control(r, "step", count=4)
-        wait_for(lambda: ctl.state == "paused")
+    t = Fake()
+    r = ctl.attach(t)
+    at_boundary = threading.Event()
+    go = threading.Event()
+
+    def between(count):
+        if count == 3:
+            at_boundary.set()
+            go.wait(5.0)
+
+    with Loop(delay=0.001, between=between) as loop:
+        try:
+            assert at_boundary.wait(5.0)
+            assert ctl.state == "running"
+            before_n = ctl.n
+            before_count = loop.count
+            control(r, "step", count=4)
+        finally:
+            go.set()
+        wait_for(lambda: ctl.state == "paused" and t.controls()[-1]["run"]["state"] == "paused")
         assert loop.still()
-        assert 3 <= loop.count - before <= 5             # the loop was between checkpoints
+        stepping = next(m["run"] for m in t.controls() if m["run"]["state"] == "stepping")
+        paused = t.controls()[-1]["run"]
+        assert stepping["steps_left"] == 4
+        assert paused["step"] - stepping["step"] == 4
+        assert ctl.n - before_n == 4
+        assert loop.count - before_count == 3            # 3 returned; the 4th paused in step()
 
 
 def test_a_running_run_reports_the_step_of_its_latest_checkpoint(ctl, fast, monkeypatch):
@@ -524,7 +551,8 @@ def test_a_running_run_reports_the_step_of_its_latest_checkpoint(ctl, fast, monk
     assert ctl.n > 50 and not ctl.busy
     with Loop() as loop:                                 # a paused run stands at its step
         control(r, "pause")
-        wait_for(lambda: ctl.state == "paused")
+        wait_for(lambda: ctl.state == "paused" and t.controls()[-1]["run"]["state"] == "paused")
+        # Negative-wait window of 2 * C.RUN_REPORT_S: verify no periodic report or step fires while paused.
         assert loop.still(seconds=2 * C.RUN_REPORT_S)
         assert t.controls()[-1]["run"] == {"state": "paused", "step": ctl.n}
 
@@ -566,7 +594,7 @@ def test_a_closed_server_releases_a_paused_run(ctl, fast):
     with Loop() as loop:
         control(r, "pause")
         wait_for(lambda: ctl.state == "paused")
-        assert loop.still(0.4)
+        assert loop.still()
         r.detach()
         a = loop.count
         wait_for(lambda: loop.count > a + 3)
@@ -584,7 +612,8 @@ def test_the_last_controller_leaving_releases_after_the_grace(ctl, fast, monkeyp
         t.n = 0
         time.sleep(0.1)
         t.n = 1                                        # a page reload: back within the grace
-        assert loop.still(0.5) and ctl.state == "paused"
+        # Negative-wait window of 0.5 * C.RELEASE_GRACE_S: verify reconnect stays paused and resets the grace timer.
+        assert loop.still(0.5 * C.RELEASE_GRACE_S) and ctl.state == "paused"
         # The clock starts before the last controller leaves, thus the run's own absence time,
         # which starts at a later poll, cannot begin before it: the release waits the whole grace.
         start = time.monotonic()
@@ -1168,8 +1197,8 @@ def test_structured_interventions_checkpoints_forks_and_replay(ctl):
         service.set(add_spec)
         ctl.step()
         steered = model(torch.tensor([[1, 2]]))
-        assert torch.allclose(steered[:, 0], base[:, 0])
-        assert torch.allclose(steered[:, 1], base[:, 1] + torch.tensor([[2.0, 0.0, -2.0, 1.0]]))
+        assert torch.equal(steered[:, 0], base[:, 0])
+        assert torch.equal(steered[:, 1], base[:, 1] + torch.tensor([[2.0, 0.0, -2.0, 1.0]]))
 
         saved = service.state_dict()
         service.clear()
@@ -1178,11 +1207,11 @@ def test_structured_interventions_checkpoints_forks_and_replay(ctl):
         with service.temporary_state(saved) as replay:
             assert len(replay.specifications()) == 1
             replayed = model(torch.tensor([[1, 2]]))
-            assert torch.allclose(replayed, steered)
-        assert torch.allclose(model(torch.tensor([[1, 2]])), base)
+            assert torch.equal(replayed, steered)
+        assert torch.equal(model(torch.tensor([[1, 2]])), base)
 
         service.load_state_dict(saved, restore_active=True)
-        assert torch.allclose(model(torch.tensor([[1, 2]])), steered)
+        assert torch.equal(model(torch.tensor([[1, 2]])), steered)
 
         patch_spec = {"point": "proj", "kind": "patch", "source_prompt": "\x03\x04",
                       "source_position": 1, "positions": [0]}
@@ -1192,6 +1221,6 @@ def test_structured_interventions_checkpoints_forks_and_replay(ctl):
             clean_target = model(torch.tensor([[1, 2]]))
             donor = model(torch.tensor([[3, 4]]))
         patched = model(torch.tensor([[1, 2]]))
-        assert torch.allclose(patched[:, 0], donor[:, 1])
+        assert torch.equal(patched[:, 0], donor[:, 1])
     finally:
         service.remove()

@@ -293,7 +293,8 @@ TEST_CASE("boxes_match: wire boxes in 3-D with RGBA, rotations and a NaN center"
     b.centers[5 * 3] = std::nanf("");
     const Outcome o = run(m, "wire", b, {0, 11, 23});
     CHECK(o.published == 24);
-    CHECK(o.c.lit_interior >= 500);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
     CHECK(o.asked == 3);
 }
@@ -306,7 +307,8 @@ TEST_CASE("boxes_match: filled boxes of one color, faces at a quarter of the alp
     b.fill = true;
     b.width = 3.0f;
     const Outcome o = run(m, "fill", b, {0, 5, 11});
-    CHECK(o.c.lit_interior >= 2000);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
     CHECK(o.asked == 3);
 }
@@ -319,7 +321,8 @@ TEST_CASE("boxes_match: translucent boxes by the alpha of a box, with faces") {
     b.fill = true;
     b.width = 5.0f;
     const Outcome o = run(m, "translucent", b, {0, 7, 15});
-    CHECK(o.c.lit_interior >= 2000);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -330,7 +333,8 @@ TEST_CASE("boxes_match: one color with an alpha below 255, edges only") {
     b.flat = 0x80ffc040u;
     b.width = 6.0f;
     const Outcome o = run(m, "flat_alpha", b, {0, 15});
-    CHECK(o.c.lit_interior >= 500);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -342,7 +346,8 @@ TEST_CASE("boxes_match: class ids through the palette, with ids outside the tabl
     b.fill = true;
     b.width = 1.0f;
     const Outcome o = run(m, "classes", b, {0, 19});
-    CHECK(o.c.lit_interior >= 2000);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
     CHECK(o.labels == std::size_t(b.n()));
 }
@@ -356,7 +361,8 @@ TEST_CASE("boxes_match: u8 colors of each box (N, 4) bound as bytes") {
     b.fill = true;
     b.width = 5.0f;
     const Outcome o = run(m, "u8_colors", b, {0, 7, 15});
-    CHECK(o.c.lit_interior >= 2000);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -371,7 +377,8 @@ TEST_CASE("boxes_match: class ids of i32 and of u16 through the palette") {
         b.fill = true;
         b.width = 1.0f;
         const Outcome o = run(m, std::string("classes_") + type, b, {0, 19});
-        CHECK(o.c.lit_interior >= 2000);
+        CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+        CHECK(o.c.lit_interior > 0);
         CHECK(o.picks == o.asked);
         CHECK(o.labels == std::size_t(b.n()));
     }
@@ -387,7 +394,8 @@ TEST_CASE("boxes_match: wide edges at a pixel ratio of 2, and the depth offset o
     b.fill = true;
     b.depth_offset = 6;
     const Outcome o = run(m, "wide_offset", b, {0, 9});
-    CHECK(o.c.lit_interior >= 2000);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -399,7 +407,8 @@ TEST_CASE("boxes_match: boxes in 2-D, filled, with RGBA") {
     b.fill = true;
     b.width = 3.0f;
     const Outcome o = run(m, "2d", b, {0, 10, 19});
-    CHECK(o.c.lit_interior >= 2000);
+    CHECK(o.c.lit_interior == o.c.ref_lit_interior);
+    CHECK(o.c.lit_interior > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -449,7 +458,7 @@ TEST_CASE("boxes_match: labels of each box, one label for all, and labels of eve
     Boxes b = scatter(40, 3, 777u, true);
     for (int i = 0; i < b.n(); ++i) b.labels.push_back(i % 5 == 4 ? std::string() : "box " + std::to_string(i) + " \xC3\xA9");
     const Outcome o = run(m, "labels", b, {0});
-    CHECK(o.labels > 20);
+    CHECK(o.labels == 32);   // 40 boxes minus 8 with i % 5 == 4 empty labels
     Boxes one = scatter(12, 2, 99u, false);
     one.labels = {"all"};
     CHECK(run(m, "labels_one", one, {}).labels == 12);

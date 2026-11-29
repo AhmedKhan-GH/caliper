@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -291,13 +292,15 @@ TEST_CASE("metal live: the window's presented frame is read back for a capture (
     CHECK(h == fh);
     REQUIRE(px.size() == (size_t)w * (size_t)h * 4);
     auto at = [&](int x, int y) { return px.data() + ((size_t)y * (size_t)w + (size_t)x) * 4; };
-    // Top row first, RGBA, opaque: red at the top left, the clear colour
-    // (0.05, 0.05, 0.08) at the bottom right.
+    // Top row first, RGBA, opaque: red at the top left, and the clear colour
+    // (0.05, 0.05, 0.08, 1.0) quantized to BGRA8Unorm at the bottom right
+    // (round(0.05 * 255) = 13, round(0.08 * 255) = 20, within +/-1 unorm8 level).
     CHECK(at(1, 1)[0] == 255);
     CHECK(at(1, 1)[1] == 0);
     CHECK(at(1, 1)[2] == 0);
-    CHECK(at(w - 2, h - 2)[0] < 30);
-    CHECK(at(w - 2, h - 2)[2] < 40);
+    CHECK(std::abs(int(at(w - 2, h - 2)[0]) - 13) <= 1);
+    CHECK(std::abs(int(at(w - 2, h - 2)[1]) - 13) <= 1);
+    CHECK(std::abs(int(at(w - 2, h - 2)[2]) - 20) <= 1);
     CHECK(at(w - 2, h - 2)[3] == 255);
     std::unordered_set<uint32_t> colours;
     for (size_t i = 0; i < (size_t)w * (size_t)h; ++i) {

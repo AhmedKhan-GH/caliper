@@ -5,6 +5,7 @@ import pytest
 import torch
 
 import caliper
+from conftest import reference_heatmap, unpack_lut
 
 pytestmark = pytest.mark.usefixtures("offscreen256")
 
@@ -20,13 +21,17 @@ def test_show_cpu_ramp():
     assert info["path"] == "compute-imported"
     assert (info["width"], info["height"]) == (w, h)
     assert info["imported"] is True
+    assert np.array_equal(caliper.view_readback("cpu_ramp"),
+                          reference_heatmap(ramp.numpy(), "viridis", 0.0, 1.0))
     caliper.frame()
     caliper.frame()
     px = caliper.read_pixels()
     assert px.shape == (256, 256, 4) and px.dtype == np.uint8
-    # Non-blank: the view's colormapped texels exceed the dark clear color.
-    assert px[..., :3].max() > 100
-    assert len(np.unique(px.reshape(-1, 4), axis=0)) > 16
+    # Offscreen clear color (0.05, 0.05, 0.08, 1.0) in src/host/renderer/metal_renderer.mm:236.
+    clear = np.array([13, 13, 20, 255], dtype=np.uint8)
+    lut = unpack_lut(caliper.colormap_lut("viridis"))
+    assert (px != clear).any()
+    assert (px == lut[0]).all(-1).any() and (px == lut[255]).all(-1).any()
 
 
 def test_update_in_place_counts():

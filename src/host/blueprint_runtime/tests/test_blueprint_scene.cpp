@@ -224,8 +224,8 @@ TEST_CASE("scene view: view_camera from the scene's description opens the view a
     keep_picture(v, "scene-view-camera.png");
     const auto* orbit = std::get_if<caliper_scene::Orbit>(&v.camera());
     REQUIRE(orbit != nullptr);
-    CHECK(orbit->azimuth == doctest::Approx(-60.0 * caliper_scene::kPi / 180.0));
-    CHECK(orbit->elevation == doctest::Approx(35.0 * caliper_scene::kPi / 180.0));
+    CHECK(orbit->azimuth == -60.0 * caliper_scene::kPi / 180.0);
+    CHECK(orbit->elevation == 35.0 * caliper_scene::kPi / 180.0);
     CHECK(orbit->up == caliper_scene::Axis::PosZ);
     CHECK(all_inside(v, {pts}));   // the keys left out come from the fit
     // A target and a distance are used as given, without bounds.
@@ -237,8 +237,8 @@ TEST_CASE("scene view: view_camera from the scene's description opens the view a
     REQUIRE(v.render(400, 300, 1.0f, 0xff161616u, &why));
     orbit = std::get_if<caliper_scene::Orbit>(&v.camera());
     REQUIRE(orbit != nullptr);
-    CHECK(orbit->distance == doctest::Approx(7.5));
-    CHECK(orbit->target[0] == doctest::Approx(1.0));
+    CHECK(orbit->distance == 7.5);
+    CHECK(orbit->target[0] == 1.0);
     // The person zooms; a new starting camera waits for the reset, which goes to it.
     v.zoom(2.0f, 0.0f, 0.0f, 400.0f, 300.0f);
     REQUIRE(v.moved());
@@ -248,7 +248,7 @@ TEST_CASE("scene view: view_camera from the scene's description opens the view a
     CHECK(std::get<caliper_scene::Orbit>(v.camera()).distance != doctest::Approx(4.0));
     v.reset();
     REQUIRE(v.render(400, 300, 1.0f, 0xff161616u, &why));
-    CHECK(std::get<caliper_scene::Orbit>(v.camera()).distance == doctest::Approx(4.0));
+    CHECK(std::get<caliper_scene::Orbit>(v.camera()).distance == 4.0);
 }
 TEST_CASE("scene panel: a panel bound to a live scene opens on its view_camera and draws its axes mark") {
     BlueprintOffscreen* c = blueprint_test::canvas();
@@ -270,9 +270,9 @@ TEST_CASE("scene panel: a panel bound to a live scene opens on its view_camera a
             caliper_host::export_write_png_atomic(std::string(dir) + "/" + name, img.px.data(), (uint32_t)img.w,
                                                   (uint32_t)img.h);
     };
-    // The red of the mark's x arrow in the bottom-right corner.
+    // The red of the mark's x arrow in the bottom-right corner (rgba8unorm +/-1 rounding).
     const auto red = [](const blueprint_test::Image& img) {
-        return img.count(blueprint_test::near(IM_COL32(222, 92, 84, 255), 40), 280, 180, 400, 300).n;
+        return img.count(blueprint_test::near(IM_COL32(222, 92, 84, 255), 1), 280, 180, 400, 300).n;
     };
     // Without the options, as a panel drew before it took them: the scene's own camera, no mark.
     caliper_live_views::SceneRectOptions plain;
@@ -292,10 +292,11 @@ TEST_CASE("scene panel: a panel bound to a live scene opens on its view_camera a
     CHECK(state.camera_applied == opt.view_camera_key);
     const auto* orbit = std::get_if<caliper_scene::Orbit>(&v.camera());
     REQUIRE(orbit != nullptr);
-    CHECK(orbit->azimuth == doctest::Approx(-60.0 * caliper_scene::kPi / 180.0));
-    CHECK(orbit->elevation == doctest::Approx(35.0 * caliper_scene::kPi / 180.0));
+    CHECK(orbit->azimuth == -60.0 * caliper_scene::kPi / 180.0);
+    CHECK(orbit->elevation == 35.0 * caliper_scene::kPi / 180.0);
     CHECK(all_inside(v, {pts}));
-    CHECK(red(after) > red(before) + 10);
+    CHECK(red(before) == 0);
+    CHECK(red(after) > 0);
 }
 TEST_CASE("scene panel: a live scene panel's include and exclude leave entities out of the view, and the app's window keeps them") {
     BlueprintOffscreen* c = blueprint_test::canvas();

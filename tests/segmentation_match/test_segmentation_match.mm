@@ -108,6 +108,9 @@ TEST_CASE("segmentation_match: segmentation@1 passes piece.check, and each of it
     const Checked c = check_piece(piece);
     CHECK_MESSAGE(c.ok, c.messages);
     CHECK(c.passes == 4);   // three derive passes and one draw pass
+    // Published resource limits from docs/reference/piece-format.md (Quantitative Limits):
+    // kPublishedTextureBytesMax = 256 MiB (8192 x 8192 r32uint texture) and
+    // kPublishedResourceBytesMax = 128 MiB (WebGPU default maxStorageBufferBindingSize).
     std::uint64_t bytes = 0;
     std::size_t textures = 0;
     for (const cs::Resource& r : piece.resources) {
@@ -127,8 +130,9 @@ TEST_CASE("segmentation_match: segmentation@1 passes piece.check, and each of it
         }
     }
     CHECK(textures == 1);
-    CHECK(bytes > (256ull << 20));
-    CHECK(bytes <= (257ull << 20));
+    // Exact sum of published resources in pieces/segmentation/1/piece.toml:
+    // 256 MiB pixels + 65536 * 4 B ClassColor palette + 80 B MaskInfo.
+    CHECK(bytes == (256ull << 20) + 65536ull * 4ull + 80ull);
 }
 
 TEST_CASE("segmentation_match: segmentation@1 draws each mask as the built-in segmentation image draws it") {
@@ -257,7 +261,6 @@ TEST_CASE("segmentation_match: segmentation@1 draws each mask as the built-in se
         k.params["opacity"] = 0.9;
         k.width = w;
         k.height = h;
-        k.min_lit = 500;
         k.field = [ids](std::uint32_t i) { return double(ids[i]); };
         run_case(fx.m, fx.piece, k);   // the corners lie under the frustum, thus the 2-D cases pick them
     }
@@ -286,9 +289,14 @@ TEST_CASE("segmentation_match: segmentation@1 draws each mask as the built-in se
         k.tensors = {ids_tensor(ids, w, h), Classes{}.tensor()};
         k.width = w;
         k.height = h;
-        k.min_lit = 0;
+        k.expect_interior = false;
         const Outcome o = run_case(fx.m, fx.piece, k);
-        CHECK(o.c.edge + o.c.interior > 50000);
+        // PanZoom fits with a 1.08 margin (src/host/scene/camera.cpp:223): the quad covers 238 x 238
+        // viewport pixels, and with > 1 texel per pixel every quad pixel plus its 1-px outer ring
+        // (240 x 240 = 57600) is an ID boundary edge.
+        CHECK(o.c.lit == 0);
+        CHECK(o.c.edge == 240u * 240u);
+        CHECK(o.c.edge + o.c.interior == kSize * kSize);
     }
 }
 

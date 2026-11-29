@@ -97,6 +97,9 @@ TEST_CASE("image_match: image@1 passes piece.check, and each of its passes compo
     CHECK(c.passes == 3);   // two derive passes and one draw pass
     CHECK(cp::canonical_manifest(piece).find("\"image\"") != std::string::npos);
     // The full texture capacity is checked without allocation.
+    // Published resource limits from docs/reference/piece-format.md (Quantitative Limits):
+    // kPublishedTextureBytesMax = 256 MiB (8192 x 8192 rgba8unorm texture) and
+    // kPublishedResourceBytesMax = 128 MiB (WebGPU default maxStorageBufferBindingSize).
     std::uint64_t bytes = 0;
     std::size_t textures = 0;
     for (const cs::Resource& r : piece.resources) {
@@ -116,8 +119,8 @@ TEST_CASE("image_match: image@1 passes piece.check, and each of its passes compo
         }
     }
     CHECK(textures == 1);
-    CHECK(bytes > (256ull << 20));
-    CHECK(bytes <= (257ull << 20));
+    // Exact sum of published resources in pieces/image/1/piece.toml: 256 MiB pixels + 80 B ImageInfo.
+    CHECK(bytes == (256ull << 20) + 80ull);
 }
 
 TEST_CASE("image_match: image@1 draws each color image as the built-in image draws it") {
@@ -190,7 +193,6 @@ TEST_CASE("image_match: image@1 draws each color image as the built-in image dra
             k.width = w;
             k.height = h;
             k.interior_tolerance = 0;
-            k.min_lit = 500;
             k.field = [px](std::uint32_t i) { return field_of(px[i]); };
             run_case(fx.m, fx.piece, k);   // the corners lie under the frustum, thus the 2-D cases pick them
         }
@@ -231,7 +233,6 @@ TEST_CASE("image_match: image@1 draws each color image as the built-in image dra
         k.width = w;
         k.height = h;
         k.interior_tolerance = 0;
-        k.min_lit = 500;
         k.field = [px](std::uint32_t i) { return field_of(px[i]); };
         run_case(fx.m, fx.piece, k);
     }
@@ -281,10 +282,15 @@ TEST_CASE("image_match: image@1 draws each color image as the built-in image dra
         k.width = w;
         k.height = h;
         k.interior_tolerance = 0;
-        k.min_lit = 0;   // a pixel of the image is smaller than a pixel of the view
+        k.expect_interior = false;   // a pixel of the image is smaller than a pixel of the view
         k.field = [px](std::uint32_t i) { return field_of(px[i]); };
         const Outcome o = run_case(fx.m, fx.piece, k);
-        CHECK(o.c.edge > 50000);
+        // PanZoom fits with a 1.08 margin (src/host/scene/camera.cpp:223): the quad covers 238 x 238
+        // viewport pixels, and with > 1 texel per pixel every quad pixel plus its 1-px outer ring
+        // (240 x 240 = 57600) is an ID boundary edge.
+        CHECK(o.c.lit == 0);
+        CHECK(o.c.edge == 240u * 240u);
+        CHECK(o.c.edge + o.c.interior == kSize * kSize);
     }
 }
 

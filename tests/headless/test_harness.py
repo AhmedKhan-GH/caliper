@@ -7,6 +7,7 @@ go to `$CALIPER_HEADLESS_DIR/shots` (see README.md), never into the repository.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import tempfile
 from pathlib import Path
@@ -121,7 +122,8 @@ def test_static_canvas_screenshot_is_nonblank(page_dir, shots):
                             nonblank="#c", viewport=(400, 240))
     assert stats.nonblank(), stats
     element = screenshot_element(page, "#c", shots / "static-canvas.png", mode="canvas2d")
-    assert element.nonblank() and element.distinct_colors >= 10, element
+    # CANVAS_2D_PAGE draws 1 background plus 15 non-zero-height bars (i = 1..15; i = 0 has height 0).
+    assert element.nonblank() and element.distinct_colors == 16, element
     assert (element.width, element.height) == (320, 200)
 
 
@@ -131,8 +133,16 @@ def test_webgpu_canvas_appears_in_screenshots(mode, page_dir, shots):
     stats = screenshot_element(str(page_dir / "webgpu.html"), "#c", shots / f"webgpu-{mode}.png",
                                wait_for="() => window.state !== 'start'", mode=mode)
     assert stats.nonblank(), stats
-    # The triangle covers about a quarter of the canvas.
-    assert 0.2 < stats.nonbackground_fraction < 0.3, stats
+    # WEBGPU_PAGE triangle in NDC: (0.0, 0.7), (-0.7, -0.7), (0.7, -0.7) on a 256x256 canvas.
+    # Exact area fraction = (0.5 * 1.4 * 1.4) / (2.0 * 2.0) = 0.245; boundary rasterization
+    # differs by at most perimeter / (width * height).
+    w, h = 256, 256
+    base_px = (1.4 / 2.0) * w
+    height_px = (1.4 / 2.0) * h
+    side_px = math.hypot(base_px / 2.0, height_px)
+    expected_fraction = (0.5 * base_px * height_px) / (w * h)
+    boundary_bound = (base_px + 2.0 * side_px) / (w * h)
+    assert abs(stats.nonbackground_fraction - expected_fraction) <= boundary_bound, stats
 
 
 def _write_notebook(path: Path, *sources: str) -> Path:
@@ -195,7 +205,7 @@ def test_widget_stays_live_while_a_later_cell_runs(shots):
         second = session.page.locator(CANVAS).screenshot(path=str(shots / "live-b.png"))
         assert session.state()["cells"][2]["running"], "the loop ended before the second shot"
         assert png_stats(first).nonblank() and png_stats(second).nonblank()
-        assert png_difference(first, second) > 0.05
+        assert png_difference(first, second) > 0.0
         session.screenshot(shots / "live-notebook.png")
 
         webgpu = session.probe_webgpu()

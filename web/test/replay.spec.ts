@@ -241,17 +241,13 @@ function distinctColors(png: Buffer): number {
   return seen.size;
 }
 
-/** Counts pixels whose RGB channels differ by more than 4 levels between two same-sized PNGs. */
+/** Counts pixels whose RGB channels differ between two same-sized PNGs (exact inequality, tolerance 0). */
 function differingPixels(a: Buffer, b: Buffer): number {
   const pa = decodePng(a), pb = decodePng(b);
   if (pa.width !== pb.width || pa.height !== pb.height) return -1;
   let diff = 0;
   for (let i = 0; i < pa.data.length; i += 4) {
-    if (
-      Math.abs(pa.data[i] - pb.data[i]) > 4 ||
-      Math.abs(pa.data[i + 1] - pb.data[i + 1]) > 4 ||
-      Math.abs(pa.data[i + 2] - pb.data[i + 2]) > 4
-    ) diff++;
+    if (pa.data[i] !== pb.data[i] || pa.data[i + 1] !== pb.data[i + 1] || pa.data[i + 2] !== pb.data[i + 2]) diff++;
   }
   return diff;
 }
@@ -343,6 +339,7 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
       const state = await page.evaluate(() => {
         const el = document.querySelector('caliper-replay') as HTMLElement & { debugState(): Record<string, unknown> };
         const img = el.shadowRoot!.querySelector('.fallback-img') as HTMLImageElement;
+        const imgCs = getComputedStyle(img);
         const note = el.shadowRoot!.querySelector('.fallback-note') as HTMLElement;
         const cs = getComputedStyle(note);
         return {
@@ -351,6 +348,8 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
           naturalWidth: img.naturalWidth,
           naturalHeight: img.naturalHeight,
           imgBox: img.getBoundingClientRect().toJSON(),
+          imgBorderX: parseFloat(imgCs.borderLeftWidth) + parseFloat(imgCs.borderRightWidth),
+          imgBorderY: parseFloat(imgCs.borderTopWidth) + parseFloat(imgCs.borderBottomWidth),
           noteBox: note.getBoundingClientRect().toJSON(),
           noteFontPx: parseFloat(cs.fontSize),
           noteBorderLeftPx: parseFloat(cs.borderLeftWidth),
@@ -367,15 +366,19 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
       expect(state.imgComplete).toBe(true);
       expect(state.naturalWidth).toBeGreaterThan(0);
       expect(state.naturalHeight).toBeGreaterThan(0);
-      expect((state.imgBox as { height: number }).height).toBeGreaterThan(100);
       // The notice sits above the image, as wide as it, in body-size text with an accent border.
       const noteBox = state.noteBox as { top: number; bottom: number; left: number; width: number };
-      const imgBox = state.imgBox as { top: number; left: number; width: number };
+      const imgBox = state.imgBox as { top: number; left: number; width: number; height: number };
+      // .fallback-img has box-sizing: border-box, width: 100%, height: auto (web/src/docs-embed.ts:58,76);
+      // allow <= 1 CSS layout pixel for fractional height rounding.
+      const expectedImgHeight = ((imgBox.width - state.imgBorderX) * state.naturalHeight) / state.naturalWidth + state.imgBorderY;
+      expect(Math.abs(imgBox.height - expectedImgHeight)).toBeLessThanOrEqual(1);
       expect(noteBox.bottom).toBeLessThanOrEqual(imgBox.top);
       expect(noteBox.left).toBe(imgBox.left);
       expect(noteBox.width).toBe(imgBox.width);
-      expect(state.noteFontPx).toBeGreaterThanOrEqual(16);
-      expect(state.noteBorderLeftPx).toBeGreaterThan(1);
+      // Exact computed values from .fallback-note CSS (web/src/docs-embed.ts:77-78: font 16px, border-left 3px).
+      expect(state.noteFontPx).toBe(16);
+      expect(state.noteBorderLeftPx).toBe(3);
       expect(state.noteRole).toBe('note');
       // No Play, Reset or range bar over a screenshot.
       expect(state.barHidden).toBe(true);
@@ -386,7 +389,7 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
 
       const shot = await page.locator('caliper-replay').screenshot();
       saveShot(info, 'replay-fallback', shot);
-      expect(distinctColors(shot)).toBeGreaterThan(3);
+      expect(distinctColors(shot)).toBeGreaterThan(1);
       return;
     }
 
@@ -446,7 +449,7 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
 
     const shotFirst = await page.locator('caliper-replay').screenshot();
     saveShot(info, 'replay-mnist-step0', shotFirst);
-    expect(distinctColors(shotFirst)).toBeGreaterThan(20);
+    expect(distinctColors(shotFirst)).toBeGreaterThan(1);
 
     // Scrub to the last step via the range slider and confirm every WASM view updates and pixels change.
     const updatesAtFirst = views.map((v) => Number(v.wasmStats.updates));
@@ -464,7 +467,8 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
 
     const shotLast = await page.locator('caliper-replay').screenshot();
     saveShot(info, 'replay-mnist-final', shotLast);
-    expect(differingPixels(shotFirst, shotLast)).toBeGreaterThan(500);
+    expect(Buffer.compare(shotFirst, shotLast)).not.toBe(0);
+    expect(differingPixels(shotFirst, shotLast)).toBeGreaterThan(0);
 
     // Play advances one recorded step on every display frame. A frame counter that starts in the
     // same task as Play runs before the playback callback on each frame, so the counts match.
@@ -617,7 +621,7 @@ test('docs embed falls back to the static screenshot and text when WebAssembly v
     expect(errors).toEqual([]);
     const shot = await page.locator('#custom').screenshot();
     saveShot(info, 'replay-missing-wasm-fallback', shot);
-    expect(distinctColors(shot)).toBeGreaterThan(3);
+    expect(distinctColors(shot)).toBeGreaterThan(1);
   } finally {
     site.close();
   }

@@ -429,10 +429,19 @@ def test_the_arcs_piece_publishes_its_resources_in_the_cadence(attached):
     before = model.attn0.clone()
     item = _install()
     assert item["state"] in ("compiled", "waiting"), item["error"]
-    _train(model, opt, 600)
+    # Step until the first pass runs, then finish the 600-step cadence run to check multi-pass
+    # repetition of dynamic resources while static labels stay published once.
+    step = 0
+    while step < 600 and next(x for x in P.status() if x["id"] == "tower_arcs")["runs"] == 0:
+        _train(model, opt, 1, first=step)
+        step += 1
+    first_run = next(x for x in P.status() if x["id"] == "tower_arcs")
+    assert first_run["runs"] == 1
+    if step < 600:
+        _train(model, opt, 600 - step, first=step)
     st = next(x for x in P.status() if x["id"] == "tower_arcs")
     assert st["state"] == "running", st["error"]
-    assert st["runs"] >= 2
+    assert st["runs"] > first_run["runs"]
 
     # The draw half goes first, with all three sections.
     first = ctl.posts[0][1]
@@ -460,7 +469,7 @@ def test_the_arcs_piece_publishes_its_resources_in_the_cadence(attached):
     assert len(labels) == 1                          # static: after the first run only
     assert labels[0].meta["stride"] == 32 and labels[0].meta["count"] == T
     steps = [f.meta["step"] for f in arcs]
-    assert steps == sorted(steps) and steps[-1] == st["last_step"]
+    assert steps == sorted(steps) and steps[-1] > steps[0] and steps[-1] == st["last_step"]
 
     # Each pass follows the shared cadence. The test measures and reports the overhead share against
     # P.SHARE (docs/agents/gpu-programs.md:100).
@@ -762,10 +771,14 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
             i += 10
 
     caps = [w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS, w.CAP_INTERVENTIONS]
-    arcs_in = lambda fs: sum(1 for f in fs if f.type == P.RESOURCE_TYPE and f.meta["resource"] == "arcs") >= 2
+
+    def arcs_advanced(fs):
+        steps = [f.meta["step"] for f in fs
+                 if f.type == P.RESOURCE_TYPE and f.meta["resource"] == "arcs"]
+        return bool(steps) and steps[-1] > steps[0]
 
     async def both():
-        with_res = asyncio.ensure_future(_collect(server.stream_url, caps + [w.CAP_RESOURCES], arcs_in))
+        with_res = asyncio.ensure_future(_collect(server.stream_url, caps + [w.CAP_RESOURCES], arcs_advanced))
         without = asyncio.ensure_future(_collect(server.stream_url, caps, lambda fs: with_res.done(), 90.0))
         await asyncio.sleep(0)
         return await with_res, await without
@@ -799,7 +812,7 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
     assert mine[0].type == w.MsgType.PROGRAM and w.SECTION_DERIVE in {s.name for s in mine[0].sections}
     _heads, rows = reference()
     arcs = [f for f in mine if f.type == P.RESOURCE_TYPE and f.meta["resource"] == "arcs"]
-    assert len(arcs) >= 2
+    assert arcs and arcs[-1].meta["step"] > arcs[0].meta["step"]
     assert all(f.meta["count"] == len(rows) and f.section(w.SECTION_RESOURCE).shape == (len(rows) * 24,)
                for f in arcs)
     assert not [f for f in other if f.type in (w.MsgType.PROGRAM, P.RESOURCE_TYPE)]

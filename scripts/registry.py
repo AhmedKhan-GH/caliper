@@ -10,7 +10,9 @@ Exit status: 0 when all selected registries match (or after --write), 1 on drift
 from __future__ import annotations
 
 import argparse
+import ast
 import html
+import os
 import pathlib
 import re
 import sys
@@ -59,6 +61,58 @@ VERSIONS_ENTRY_KEYS: frozenset[str] = frozenset(
 VERSIONS_DOC_REL = "docs/development/compatibility-and-epochs.md"
 VERSIONS_BEGIN_MARKER = "<!-- BEGIN generated versions -->"
 VERSIONS_END_MARKER = "<!-- END generated versions -->"
+
+ENV_DOC_REL = "docs/reference/folders-and-environment.md"
+ENV_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"schema_version", "false_positives", "entries"})
+ENV_ENTRY_KEYS: frozenset[str] = frozenset(
+    {"type", "default", "area", "config", "summary", "source", "status", "replaced_by", "copies"}
+)
+ENV_TYPES: frozenset[str] = frozenset({"bool", "int", "float", "string", "path", "path_list"})
+ENV_AREAS: tuple[str, ...] = ("host", "renderer", "examples", "test", "python", "memory")
+ENV_VAR_NAME_RE = re.compile(r"^CALIPER_[A-Z0-9_]+\Z")
+ENV_FALSE_POSITIVE_KEY_RE = re.compile(r"^CALIPER_[A-Z0-9_]*\Z")
+ENV_SCAN_DIRS: tuple[str, ...] = ("src", "python", "web/src", "include", "sdk")
+ENV_SCAN_SUFFIXES: frozenset[str] = frozenset(
+    {".c", ".cc", ".cpp", ".cu", ".h", ".hpp", ".mm", ".py", ".ts", ".mts", ".js", ".mjs"}
+)
+ENV_JS_TS_SUFFIXES: frozenset[str] = frozenset({".ts", ".mts", ".js", ".mjs"})
+ENV_SKIP_DIR_PARTS: frozenset[str] = frozenset({"__pycache__", "node_modules"})
+ENV_LITERAL_TOKEN_RE = re.compile(r"\b(CALIPER_[A-Z0-9_]*)\b")
+ENV_JS_PROCESS_ENV_RE = re.compile(r"\bprocess\s*\.\s*env\s*(?:\?\.|\.)\s*(CALIPER_[A-Z0-9_]+)\b")
+_CPP_RAW_STRING_RE = re.compile(r'(?:u8|[LuU])?R"([^()\\\s]{0,16})\(')
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_OCT_DIGITS = frozenset("01234567")
+_SIMPLE_ESCAPES: dict[str, str] = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "`": "`",
+    "?": "?",
+}
+_JS_REGEX_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "return",
+        "case",
+        "throw",
+        "in",
+        "of",
+        "typeof",
+        "void",
+        "delete",
+        "await",
+        "yield",
+        "new",
+        "else",
+        "do",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -396,6 +450,468 @@ def check_versions_copies(root: pathlib.Path, data: dict[str, Any]) -> list[str]
 
 
 # ---------------------------------------------------------------------------
+# Environment registry
+# ---------------------------------------------------------------------------
+
+
+def env_block_markers(area: str) -> tuple[str, str]:
+    """Return the (begin, end) marker comments for an environment doc section."""
+    return (f"<!-- BEGIN generated env {area} -->", f"<!-- END generated env {area} -->")
+
+
+def validate_env(data: dict[str, Any]) -> None:
+    """Validate registry/env.toml."""
+    validate_schema_version("env", data)
+    reg_rel = f"{REGISTRY_DIR_REL}/env.toml"
+    unknown_top = sorted(set(data.keys()) - ENV_TOP_LEVEL_KEYS)
+    if unknown_top:
+        raise ValueError(f"{reg_rel}: unknown top-level key(s): {', '.join(unknown_top)}")
+
+    false_positives: dict[str, str] = {}
+    if "false_positives" in data:
+        raw_fp = data["false_positives"]
+        if not isinstance(raw_fp, dict):
+            raise ValueError(f"{reg_rel}: [false_positives] must be a table")
+        for fp_key, reason in raw_fp.items():
+            if not isinstance(fp_key, str) or not ENV_FALSE_POSITIVE_KEY_RE.fullmatch(fp_key):
+                raise ValueError(
+                    f"{reg_rel}: [false_positives] key {fp_key!r} must match ^CALIPER_[A-Z0-9_]*$"
+                )
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(
+                    f"{reg_rel}: [false_positives.{fp_key}] reason must be a non-empty string"
+                )
+            false_positives[fp_key] = reason
+
+    entries = data.get("entries")
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError(f"{reg_rel}: [entries] must be a non-empty table")
+
+    for var_name, entry in entries.items():
+        if not isinstance(var_name, str) or not ENV_VAR_NAME_RE.fullmatch(var_name):
+            raise ValueError(
+                f"{reg_rel}: entry key {var_name!r} must match ^CALIPER_[A-Z0-9_]+$"
+            )
+        if var_name in false_positives:
+            raise ValueError(
+                f"{reg_rel}: {var_name!r} cannot appear in both [entries] and [false_positives]"
+            )
+        ctx = f"{reg_rel}: [entries.{var_name}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
+
+        unknown = sorted(set(entry.keys()) - ENV_ENTRY_KEYS)
+        if unknown:
+            raise ValueError(f"{ctx} has unknown key(s): {', '.join(unknown)}")
+
+        var_type = entry.get("type")
+        if not isinstance(var_type, str) or var_type not in ENV_TYPES:
+            allowed_types = ", ".join(sorted(ENV_TYPES))
+            raise ValueError(f"{ctx}.type must be one of {allowed_types}, got {var_type!r}")
+
+        default = entry.get("default")
+        if not isinstance(default, str):
+            raise ValueError(f"{ctx}.default must be a string, got {default!r}")  # noqa: TRY004
+
+        area = entry.get("area")
+        if not isinstance(area, str) or area not in ENV_AREAS:
+            allowed_areas = ", ".join(ENV_AREAS)
+            raise ValueError(f"{ctx}.area must be one of {allowed_areas}, got {area!r}")
+
+        if "config" in entry:
+            config = entry["config"]
+            if not isinstance(config, str) or not config.strip():
+                raise ValueError(f"{ctx}.config must be a non-empty string when present")
+
+        validate_common_entry("env", var_name, entry)
+        if entry["status"] == "active" and not entry["copies"]:
+            raise ValueError(f"{ctx}.copies must be non-empty when status is 'active'")
+        validate_copy_value_parts("env", var_name, entry["copies"], expected_value=var_name)
+
+
+def render_env_table(data: dict[str, Any], area: str) -> str:
+    """Render one generated Markdown environment-variable table for an area."""
+    lines = [
+        f"<!-- {gen_banner('env')} -->",
+        "| Variable | Type | Default | Summary |",
+        "|---|---|---|---|",
+    ]
+    for var_name, entry in data["entries"].items():
+        if entry["area"] != area:
+            continue
+        var_col = md_code(var_name)
+        type_col = md_code(entry["type"])
+        default_col = "Unset" if entry["default"] == "" else md_code(entry["default"])
+        summary = md_cell(entry["summary"])
+        if entry["status"] == "retired":
+            summary = f"Retired (replaced by {md_code(entry['replaced_by'])}). {summary}"
+        if "config" in entry:
+            if not summary.endswith((".", "!", "?")):
+                summary = f"{summary}."
+            summary = f"{summary} Settings file: {md_code(entry['config'])}."
+        lines.append(f"| {var_col} | {type_col} | {default_col} | {summary} |")
+    return "\n".join(lines) + "\n"
+
+
+def _make_env_block_targets() -> tuple[BlockTarget, ...]:
+    targets: list[BlockTarget] = []
+    for area in ENV_AREAS:
+        begin, end = env_block_markers(area)
+        targets.append(
+            BlockTarget(
+                rel=ENV_DOC_REL,
+                begin=begin,
+                end=end,
+                render=lambda data, _area=area: render_env_table(data, _area),
+            )
+        )
+    return tuple(targets)
+
+
+def _extract_python_strings(source: bytes, rel_file: str) -> list[str]:
+    """Extract all non-docstring string constants from a Python source file."""
+    try:
+        tree = ast.parse(source, filename=rel_file)
+    except SyntaxError as exc:
+        raise ValueError(f"{rel_file}: invalid Python syntax: {exc}") from exc
+
+    docstring_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+            and isinstance(node.body[0].value.value, str)
+        ):
+            docstring_ids.add(id(node.body[0].value))
+
+    strings: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstring_ids
+        ):
+            strings.append(node.value)
+    return strings
+
+
+def _decode_clike_escape(text: str, pos: int, length: int) -> tuple[str, int]:
+    """Decode one backslash escape starting at pos in a C/C++/JS/TS string literal."""
+    if pos + 1 >= length:
+        return "", length
+    nxt = text[pos + 1]
+    if nxt == "\n":
+        return "", pos + 2
+    if nxt == "\r" and pos + 2 < length and text[pos + 2] == "\n":
+        return "", pos + 3
+    mapped = _SIMPLE_ESCAPES.get(nxt)
+    if mapped is not None:
+        return mapped, pos + 2
+    if nxt in _OCT_DIGITS:
+        end = pos + 2
+        while end < length and end < pos + 4 and text[end] in _OCT_DIGITS:
+            end += 1
+        return chr(int(text[pos + 1 : end], 8)), end
+    if nxt == "x" and pos + 3 < length:
+        hex_part = text[pos + 2 : pos + 4]
+        if all(ch in _HEX_DIGITS for ch in hex_part):
+            return chr(int(hex_part, 16)), pos + 4
+    if nxt == "u":
+        if pos + 3 < length and text[pos + 2] == "{":
+            close = text.find("}", pos + 3)
+            if close != -1 and close > pos + 3:
+                hex_part = text[pos + 3 : close]
+                if all(ch in _HEX_DIGITS for ch in hex_part):
+                    codepoint = int(hex_part, 16)
+                    if codepoint <= 0x10FFFF:
+                        return chr(codepoint), close + 1
+        if pos + 5 < length:
+            hex_part = text[pos + 2 : pos + 6]
+            if all(ch in _HEX_DIGITS for ch in hex_part):
+                return chr(int(hex_part, 16)), pos + 6
+    if nxt == "U" and pos + 9 < length:
+        hex_part = text[pos + 2 : pos + 10]
+        if all(ch in _HEX_DIGITS for ch in hex_part):
+            codepoint = int(hex_part, 16)
+            if codepoint <= 0x10FFFF:
+                return chr(codepoint), pos + 10
+    return nxt, pos + 2
+
+
+def _extract_clike_strings_and_code(text: str, *, is_js_ts: bool) -> tuple[list[str], str]:
+    """Extract string literals and non-comment/non-string code from C/C++/ObjC++/JS/TS."""
+    strings: list[str] = []
+    code_parts: list[str] = []
+    i = 0
+    n = len(text)
+    template_depths: list[int] = []
+    can_regex = True
+
+    def scan_template_part(pos: int) -> tuple[int, bool]:
+        buf: list[str] = []
+        while pos < n:
+            ch = text[pos]
+            if ch == "\\":
+                decoded, pos = _decode_clike_escape(text, pos, n)
+                buf.append(decoded)
+                continue
+            if ch == "`":
+                strings.append("".join(buf))
+                return pos + 1, False
+            if ch == "$" and pos + 1 < n and text[pos + 1] == "{":
+                strings.append("".join(buf))
+                template_depths.append(0)
+                return pos + 2, True
+            buf.append(ch)
+            pos += 1
+        strings.append("".join(buf))
+        return pos, False
+
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                j = i + 2
+                while j < n:
+                    nl = text.find("\n", j)
+                    if nl == -1:
+                        j = n
+                        break
+                    if not is_js_ts and (
+                        (nl > j and text[nl - 1] == "\\")
+                        or (nl > j + 1 and text[nl - 1] == "\r" and text[nl - 2] == "\\")
+                    ):
+                        j = nl + 1
+                        continue
+                    j = nl + 1
+                    break
+                i = j
+                if is_js_ts:
+                    code_parts.append("\n")
+                continue
+            if nxt == "*":
+                end = text.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                if is_js_ts:
+                    code_parts.append(" ")
+                continue
+            if is_js_ts and can_regex:
+                j = i + 1
+                in_char_class = False
+                closed = False
+                while j < n:
+                    rc = text[j]
+                    if rc == "\\":
+                        j += 2
+                        continue
+                    if rc == "\n":
+                        break
+                    if rc == "[":
+                        in_char_class = True
+                    elif rc == "]":
+                        in_char_class = False
+                    elif rc == "/" and not in_char_class:
+                        j += 1
+                        while j < n and text[j].isalpha():
+                            j += 1
+                        closed = True
+                        break
+                    j += 1
+                if closed:
+                    i = j
+                    code_parts.append(" ")
+                    can_regex = False
+                    continue
+
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            buf: list[str] = []
+            while i < n:
+                sc = text[i]
+                if sc == "\\":
+                    decoded, i = _decode_clike_escape(text, i, n)
+                    buf.append(decoded)
+                    continue
+                if sc == quote:
+                    i += 1
+                    break
+                if sc == "\n":
+                    break
+                buf.append(sc)
+                i += 1
+            strings.append("".join(buf))
+            if is_js_ts:
+                code_parts.append(" ")
+                can_regex = False
+            continue
+
+        if is_js_ts and ch == "`":
+            i, entered_expr = scan_template_part(i + 1)
+            code_parts.append(" ")
+            can_regex = entered_expr
+            continue
+
+        if is_js_ts and template_depths:
+            if ch == "{":
+                template_depths[-1] += 1
+                code_parts.append(ch)
+                can_regex = True
+                i += 1
+                continue
+            if ch == "}":
+                if template_depths[-1] == 0:
+                    template_depths.pop()
+                    code_parts.append(" ")
+                    i, entered_expr = scan_template_part(i + 1)
+                    can_regex = entered_expr
+                    continue
+                template_depths[-1] -= 1
+                code_parts.append(ch)
+                can_regex = False
+                i += 1
+                continue
+
+        if ch.isalpha() or ch == "_" or (is_js_ts and ch == "$"):
+            if not is_js_ts:
+                raw_match = _CPP_RAW_STRING_RE.match(text, i)
+                if raw_match is not None:
+                    delim = raw_match.group(1)
+                    closing = f'){delim}"'
+                    end = text.find(closing, raw_match.end())
+                    if end == -1:
+                        strings.append(text[raw_match.end() :])
+                        i = n
+                    else:
+                        strings.append(text[raw_match.end() : end])
+                        i = end + len(closing)
+                    continue
+            j = i + 1
+            while j < n and (
+                text[j].isalnum() or text[j] == "_" or (is_js_ts and text[j] == "$")
+            ):
+                j += 1
+            ident = text[i:j]
+            if is_js_ts:
+                code_parts.append(ident)
+                can_regex = ident in _JS_REGEX_KEYWORDS
+            i = j
+            continue
+
+        if ch.isdigit():
+            j = i + 1
+            if not is_js_ts:
+                while j < n and (text[j].isalnum() or text[j] in "_'"):
+                    j += 1
+            else:
+                while j < n and (text[j].isalnum() or text[j] == "_"):
+                    j += 1
+                code_parts.append(text[i:j])
+                can_regex = False
+            i = j
+            continue
+
+        if is_js_ts and ch in "+-" and i + 1 < n and text[i + 1] == ch:
+            code_parts.append(ch * 2)
+            can_regex = False
+            i += 2
+            continue
+
+        if is_js_ts:
+            code_parts.append(ch)
+            if not ch.isspace():
+                can_regex = ch not in ")]"
+        i += 1
+
+    return strings, "".join(code_parts)
+
+
+def _scan_env_literals(root: pathlib.Path) -> list[tuple[str, list[str]]]:
+    """Scan ENV_SCAN_DIRS and return (rel_file, sorted CALIPER_ tokens) pairs."""
+    results: list[tuple[str, list[str]]] = []
+    for scan_dir_rel in ENV_SCAN_DIRS:
+        scan_dir = root / scan_dir_rel
+        if not scan_dir.is_dir():
+            continue
+        for dirpath, dirs, files in os.walk(scan_dir):
+            dir_path = pathlib.Path(dirpath)
+            rel_dir = dir_path.relative_to(root)
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in ENV_SKIP_DIR_PARTS
+                and (rel_dir / d).parts[:3] != ("python", "caliper", "_web")
+            )
+            for fname in sorted(files):
+                if fname.endswith(".inc"):
+                    continue
+                path = dir_path / fname
+                if path.suffix not in ENV_SCAN_SUFFIXES or not path.is_file():
+                    continue
+                rel_path = path.relative_to(root)
+                if any(part in ENV_SKIP_DIR_PARTS for part in rel_path.parts):
+                    continue
+                if rel_path.parts[:3] == ("python", "caliper", "_web"):
+                    continue
+                rel_file = rel_path.as_posix()
+
+                tokens: set[str] = set()
+                if path.suffix == ".py":
+                    for literal in _extract_python_strings(path.read_bytes(), rel_file):
+                        tokens.update(ENV_LITERAL_TOKEN_RE.findall(literal))
+                else:
+                    is_js_ts = path.suffix in ENV_JS_TS_SUFFIXES
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                    literals, code = _extract_clike_strings_and_code(text, is_js_ts=is_js_ts)
+                    for literal in literals:
+                        tokens.update(ENV_LITERAL_TOKEN_RE.findall(literal))
+                    if is_js_ts:
+                        tokens.update(ENV_JS_PROCESS_ENV_RE.findall(code))
+
+                if tokens:
+                    results.append((rel_file, sorted(tokens)))
+    return results
+
+
+def check_env(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
+    """Check declared copies and scan source files for unregistered CALIPER_ literals."""
+    issues: list[str] = []
+    entries = data["entries"]
+    false_positives = data.get("false_positives", {})
+
+    for var_name, entry in entries.items():
+        issues.extend(
+            check_entry_copies(root, "env", var_name, entry, expected_value=var_name)
+        )
+
+    reported_false_positives: list[tuple[str, str]] = []
+    for rel_file, tokens in _scan_env_literals(root):
+        for tok in tokens:
+            if tok in entries:
+                continue
+            if tok in false_positives:
+                reported_false_positives.append((tok, rel_file))
+            else:
+                issues.append(
+                    f"{rel_file}: unregistered CALIPER_ literal {tok!r} "
+                    f"(add an entry or false_positives reason in {REGISTRY_DIR_REL}/env.toml)"
+                )
+
+    if reported_false_positives:
+        unique_fp = {tok for tok, _ in reported_false_positives}
+        print(
+            f"env: reported {len(unique_fp)} allow-listed non-variable literal(s): "
+            f"{', '.join(sorted(unique_fp))}",
+            file=sys.stdout,
+        )
+
+    return issues
+
+
+# ---------------------------------------------------------------------------
 # Generic handler for future registries
 # ---------------------------------------------------------------------------
 
@@ -463,7 +979,12 @@ HANDLERS: dict[str, RegistryHandler] = {
         ),
         check_copies=check_versions_copies,
     ),
-    "env": _make_generic_handler("env"),
+    "env": RegistryHandler(
+        name="env",
+        validate=validate_env,
+        block_targets=_make_env_block_targets(),
+        check_copies=check_env,
+    ),
     "names": _make_generic_handler("names"),
     "limits": _make_generic_handler("limits"),
     "codes": _make_generic_handler("codes"),

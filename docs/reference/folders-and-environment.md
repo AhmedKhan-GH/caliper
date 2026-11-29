@@ -40,116 +40,195 @@ The folder holds these items:
 
 The `caliper` executable reads these. The first six are development hooks.
 
-| Variable | What it does |
-|---|---|
-| `CALIPER_AUTOLAUNCH=<id>` | Launches the instrument with that manifest id as soon as the host starts, and skips the landing screen. |
-| `CALIPER_AUTOATTACH=<pid>` | Attaches to the live session of that process, or to its `caliper.serve()` stream, as soon as the landing screen lists it. It acts once. |
-| `CALIPER_EXIT_AFTER=<seconds>` | Closes the window normally after that many seconds, so the full teardown path runs. |
-| `CALIPER_HOME_AFTER=<seconds>` | Returns to the landing screen once for each kind of page, that many seconds after the first instrument page, live page or blueprint page opens. From the live page the session stays attached, as with `esc Home`. |
-| `CALIPER_WINDOW_SIZE=<W>x<H>` | Sets the window size in screen coordinates, for example `1440x900`. The host ignores a malformed value. The default is 95% of the work area, or 1280 by 800 with `CALIPER_HIDDEN`. |
-| `CALIPER_VIEWS_DEBUG=1` | Shows diagnostics on a line under the header of each view: size, data type, device and renderer path, sequence number, latency, update count and drops. It is off by default. |
-| `CALIPER_TEST_UI=<steps>` | A testing aid, read only with `--hidden` or `CALIPER_HIDDEN=1`. It plays mouse and key input into the live page, so a test clicks the real widgets with nothing on screen. Steps are separated by `;`. Two steps read the page back: `where <view>` logs the view's data area and its own geometry text, and `bar [<text>]` waits until the run bar's state starts with the text and logs what it shows. The blueprint page adds `panel <id>`, which waits until the page draws the scene of that panel, `held [<kind>]`, which waits until a call of `events.wait` waits on the event ring, and `pick_panel <id> <fx> <fy>`, which clicks the panel at fractions of its size. |
-| `CALIPER_TEST_BLUEPRINT_UI=<steps>` | A testing aid, read only with `--hidden`. It plays mouse and key input into the landing screen, the blueprint page and the live page, and it reads named frames back. Steps are separated by `;`. |
-| `CALIPER_TEST_APPROVALS=<file>` | A testing aid, read only with `--hidden`. It holds the decisions on the approval cards, one line each, such as `approve panel.create mcp` or `deny panel.create mcp`. The app reads lines as they are appended. |
-| `CALIPER_HIDDEN=1` | A testing aid, the same as `--hidden`. It runs the real app with its window never shown, no Dock icon and no menu bar. It reads and writes no `imgui.ini`, and it closes the window normally on SIGINT and SIGTERM. See [Hidden Window](cli.md#hidden-window). |
-| `CALIPER_TEST_RUN=1` | Marks the process, and every process it starts, as a test run. Without `CALIPER_DATA_DIR`, a test run stops at the first lookup of the folder ([App-Data Folder](#app-data-folder)). Any other `CALIPER_TEST_*` variable that is set and not empty has the same effect. |
-| `CALIPER_WORKSPACE` | The builder's workspace folder, in place of `workspace/` under the app-data folder, when it is set and not empty and `--workspace` is not given. The app, `caliper dev` and `caliper shot` open it after they draw their first frame. See [Workspace](cli.md#workspace). |
-| `CALIPER_COMMAND_SCRIPT=<file>` | A testing and demo aid: a file of JSON lines, one builder command each. The hidden app or `caliper shot` runs them once its workspace is open. A visible app ignores the file and says so, because a script may approve as the person does. See [Workspace](cli.md#workspace). |
-| `CALIPER_AGENT_PYTHON=<interpreter>` | The Python interpreter, with `caliper-agent` dependencies, that starts the Caliper Agent sidecar for ⌘K on a blueprint page. Without it, the inline prompt offers only Ask in chat. The sidecar also needs Caliper HTTP API (`--api`) and a key in the system key store. |
-| `CALIPER_CHROMELESS=1` | Hides the page bar, the status bar and the jobs tray on the instrument page, so the instrument fills the window, for recordings. Jobs keep running. Any other value leaves the bars. [`caliper shot`](shot-and-serve-commands.md#caliper-shot) honors it too. |
-| `CALIPER_USER_INSTRUMENTS_DIR` | The user instruments folder, in place of `instruments/` under the app-data folder, when it is set and not empty. The host searches it after the development folders, and `caliper install` copies into it. Caliper Embed reads it too. |
-| `CALIPER_INSTRUMENT_PATH` | Folders to search for instruments before the user instruments folder and the shipped instruments, separated by `:` (`;` on Windows), after any `--instruments` folders. A folder with no manifest whose `instruments/` subfolder has one, such as a build folder, stands for that subfolder (see [Build Folders](cli.md#build-folders)). Caliper Embed reads it too. |
-| `CALIPER_FONTS_DIR` | A folder that holds the house fonts. The host searches it before `assets/fonts` next to the executable, which CMake fills from the Sternbild design token package, and before the package's own font folder. |
-| `CALIPER_DISPLAY_FONT` | The path of the display font file, in place of `SternbildDisplay-Regular.otf` in the font folder that the host found. |
-| `CALIPER_HUB_FILE` | The path of the hub file that `caliper serve` writes, in place of `hub.json` in the app-data folder, when it is set and not empty. |
-| `CALIPER_API_TOKEN` | Caliper does not read it. The examples in [Caliper HTTP API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the app start line into your shell to run script commands without review. Caliper never writes that token to a file. |
-| `CALIPER_API=1` | Serves [Caliper HTTP API](../agents/http-api.md) as `--api` does for the app, `caliper dev`, and `caliper shot`. Any other value leaves it off. On Windows, the host ignores it and prints a line on standard error ([Windows Limits](cli.md#windows-limits)). |
-| `CALIPER_SDK_DIR` | The prefix of the installed Caliper SDK that [`caliper build`](instrument-commands.md#caliper-build) uses when this variable is set and not empty. A folder without Caliper SDK is an error. Without this variable, `build` looks beside the executable and in `caliper-sdk` in the home folder. |
-| `CALIPER_CMAKE` | The cmake that `caliper build` runs, in place of `cmake` on `PATH`, when it is set and not empty. |
-| `CALIPER_DATA_DIR` | The app-data folder, in place of the one for the OS. It moves every item in [the folder table](#app-data-folder). The viewer sets it from its `--data-dir` flag. |
-| `CALIPER_DUCKDB_THREADS`, `CALIPER_DUCKDB_MEMORY_LIMIT` | The thread count (an integer from 1 to 1024) and the memory limit (a DuckDB size string such as `4GB`) for all three stores. By default each store takes a share of the RAM and cores of the machine. |
-| `CALIPER_DUCKDB_<STORE>_THREADS`, `CALIPER_DUCKDB_<STORE>_MEMORY_LIMIT` | The same limits for one store, where `<STORE>` is `METRICS`, `DATA` or `ARTIFACTS`. They win over the variables above. The host ignores an unusable value and a `[duckdb]` line on stderr says so. |
+<!-- BEGIN generated env host -->
+<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
+| Variable | Type | Default | Summary |
+|---|---|---|---|
+| `CALIPER_AUTOLAUNCH` | `string` | Unset | Launches the instrument with the given manifest id at startup and skips the landing screen. |
+| `CALIPER_AUTOATTACH` | `int` | Unset | Attaches once to the live session or `caliper.serve()` stream of the given process id when the landing screen lists it. |
+| `CALIPER_EXIT_AFTER` | `float` | Unset | Closes the Caliper App window normally after the given number of seconds and runs full teardown. |
+| `CALIPER_HOME_AFTER` | `float` | Unset | Returns to the landing screen once for each page kind after the given number of seconds. |
+| `CALIPER_WINDOW_SIZE` | `string` | Unset | Sets window size in screen coordinates such as `1440x900` instead of 95 percent of the work area. |
+| `CALIPER_VIEWS_DEBUG` | `bool` | `0` | Set to `1` to show size, data type, device path, latency, and drop data under each view header. |
+| `CALIPER_DATA_DIR` | `path` | Unset | Moves the entire [App-Data Folder](#app-data-folder) for Caliper App, Caliper CLI, Caliper Embed, Caliper Viewer, and Caliper Python. Settings file: `widget-agent.json, hub.json, api.json`. |
+| `CALIPER_WORKSPACE` | `path` | Unset | Sets the [Workspace](cli.md#workspace) folder in place of `workspace/` when `--workspace` is absent. |
+| `CALIPER_USER_INSTRUMENTS_DIR` | `path` | Unset | Sets the user instruments folder in place of `instruments/` under the app-data folder. |
+| `CALIPER_INSTRUMENT_PATH` | `path_list` | Unset | Lists extra instrument folders with `:` delimiters, or `;` on Windows, before user and shipped folders. See [Build Folders](cli.md#build-folders). |
+| `CALIPER_CHROMELESS` | `bool` | `0` | Set to `1` to hide the page bar, status bar, and jobs tray on the instrument page and in [`caliper shot`](shot-and-serve-commands.md#caliper-shot). |
+| `CALIPER_FONTS_DIR` | `path` | Unset | Sets the folder that Caliper App searches first for Sternbild UI fonts. |
+| `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `SternbildDisplay-Regular.otf`. |
+| `CALIPER_HUB_FILE` | `path` | Unset | Sets the path of the hub file that `caliper serve` writes and `caliper.connect()` reads. Settings file: `hub.json`. |
+| `CALIPER_API` | `bool` | `0` | Set to `1` to serve [Caliper HTTP API](../agents/http-api.md) as `--api` does. Caliper App ignores it on Windows ([Windows Limits](cli.md#windows-limits)). Settings file: `api.json`. |
+| `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
+| `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
+| `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper Agent to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
+| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `agent/caliper_agent` and `commands/command_table.json` for Caliper Agent. |
+| `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper Agent for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |
+| `CALIPER_RUN_PYTHON` | `path` | Unset | Sets the Python interpreter that the model runner in Caliper App uses for managed runs. |
+| `CALIPER_RUN_ID` | `string` | Unset | Carries the unique workspace run id from the model runner in Caliper App to a managed run. |
+| `CALIPER_RUN_DIR` | `path` | Unset | Carries the folder path of a managed run from Caliper App to Caliper Python. |
+| `CALIPER_RUN_LINK_FILE` | `path` | Unset | Sets the file path where a managed run writes the stream link of `caliper.serve()`. |
+| `CALIPER_RUN_APP_PID` | `int` | Unset | Carries the process id of Caliper App. The managed run exits if Caliper App stops. |
+| `CALIPER_RUN_PROMPT` | `string` | Unset | Carries the initial prompt text from the model runner in Caliper App to a managed inference run. |
+| `CALIPER_RUN_PARAMS` | `string` | Unset | Carries a JSON object of parameter overrides from Caliper App to a managed run. |
+| `CALIPER_RUN_INTERVENTIONS` | `string` | Unset | Carries a JSON array of interventions that a forked run applies before step one. |
+| `CALIPER_RUN_RESUME` | `path` | Unset | Carries the path of the checkpoint file that a forked run loads before step one. |
+| `CALIPER_RUN_PARENT` | `string` | Unset | Carries the parent run id from the model runner in Caliper App to a forked run. |
+| `CALIPER_FRAME_LOG` | `path` | Unset | Writes one frame-time and input diagnostic line per frame to the given log file. |
+| `CALIPER_MOUSE_LOG` | `path` | Unset | Appends macOS mouse, scroll, and pressure latency samples to the given tab-separated file. |
+| `CALIPER_DUCKDB_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for all three stores instead of the machine-scaled default. |
+| `CALIPER_DUCKDB_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit such as `4GB` for all three stores instead of the machine-scaled default. |
+| `CALIPER_DUCKDB_METRICS_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for `metrics.duckdb` and overrides `CALIPER_DUCKDB_THREADS`. |
+| `CALIPER_DUCKDB_METRICS_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `metrics.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
+| `CALIPER_DUCKDB_DATA_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for `data.duckdb` and overrides `CALIPER_DUCKDB_THREADS`. |
+| `CALIPER_DUCKDB_DATA_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `data.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
+| `CALIPER_DUCKDB_ARTIFACTS_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_THREADS`. |
+| `CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
+<!-- END generated env host -->
 
-On Linux and macOS the host also reads `HOME` (on Windows `USERPROFILE`) to shorten paths in the Activity log and to find the app-data folder.
+On Linux and macOS, Caliper App reads `HOME` (on Windows, `USERPROFILE`) to shorten paths in the Activity log and find the app-data folder.
+
+Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper HTTP API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the startup line of Caliper App into your shell to run script commands without review. Caliper never writes that token to a file.
 
 ## Renderer Variables
 
-| Variable | What it does |
-|---|---|
-| `CALIPER_RENDERER=gl` | Refused: the OpenGL renderer it chose was removed. The app and `caliper shot` exit with 1, and an embedding host that asks for the default renderer gets no core ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)). Any other value leaves the platform's renderer, Metal on macOS and Vulkan on Windows. |
-| `CALIPER_VULKAN_NO_DIRECT` | Set to any value, it turns off the [direct path](../development/platform-and-memory.md#direct-image-path), where a CUDA kernel writes the Vulkan image, so updates use the buffer path. |
-| `CALIPER_VULKAN_STATS` | Set to any value, the Vulkan renderer prints one summary line at shutdown with frame times and the count of direct and buffer updates. |
-| `CALIPER_METAL_STATS` | Set to any value, the Metal renderer records frame times, the GPU time of each update, view draw and frame, and the updates by path, and prints one summary line at shutdown with its copy count ([Copy Counters and Frame Statistics](../instruments/rendering.md#copy-counters-and-frame-statistics)). `caliper-viewer --stats` sets it. |
+<!-- BEGIN generated env renderer -->
+<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
+| Variable | Type | Default | Summary |
+|---|---|---|---|
+| `CALIPER_RENDERER` | `string` | Unset | Refuses `gl` because Caliper removed OpenGL ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)). Any other value selects Metal or Vulkan. |
+| `CALIPER_VULKAN_NO_DIRECT` | `bool` | Unset | Disables the [direct path](../development/platform-and-memory.md#direct-image-path) when present, and Vulkan tensor updates use the buffer path. |
+| `CALIPER_VULKAN_STATS` | `bool` | Unset | Causes the Vulkan renderer to print frame times and update counts at shutdown when present. |
+| `CALIPER_METAL_STATS` | `bool` | Unset | Causes the Metal renderer to record frame times, GPU times, and copy counters when present ([Copy Counters and Frame Statistics](../instruments/rendering.md#copy-counters-and-frame-statistics)). |
+<!-- END generated env renderer -->
 
 ## Instrument and Example Variables
 
-| Variable | What it does |
-|---|---|
-| `CALIPER_HELLO_WORLD_CRASH` | The Hello World instrument faults in its frame function, to exercise quarantine. |
-| `CALIPER_HELLO_WORLD_INIT_FAIL` | The `on_init` function of the Hello World instrument returns false. |
-| `CALIPER_EMBED_INSTRUMENTS` | The instruments folder the `embed_host` example passes in `CaliperCoreDesc.instruments_dir`. |
-| `CALIPER_EMBED_EXIT_AFTER=<seconds>` | The `embed_host` example closes its window after that many seconds. |
-| `CALIPER_EMBED_OFFSCREEN` | Any value other than empty or `0` runs `embed_host` with no window. It exits with 0 only when the instrument drew. |
+<!-- BEGIN generated env examples -->
+<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
+| Variable | Type | Default | Summary |
+|---|---|---|---|
+| `CALIPER_HELLO_WORLD_CRASH` | `bool` | Unset | Causes the Hello World example instrument to fault in its frame function to test quarantine. |
+| `CALIPER_HELLO_WORLD_INIT_FAIL` | `bool` | Unset | Causes `on_init` in the Hello World example instrument to return false. |
+| `CALIPER_EMBED_INSTRUMENTS` | `path` | Unset | Sets the instruments folder that the `embed_host` example passes in `CaliperCoreDesc.instruments_dir`. |
+| `CALIPER_EMBED_EXIT_AFTER` | `float` | Unset | Closes the `embed_host` example after the given number of seconds. Offscreen mode defaults to `1` second. |
+| `CALIPER_EMBED_OFFSCREEN` | `bool` | `0` | Set to any non-zero value to run `embed_host` with an offscreen canvas and no window. |
+| `CALIPER_MNIST_DATA_DIR` | `path` | `~/.cache/caliper/mnist` | Sets the cache folder of the MNIST dataset for the MNIST example script and instrument. |
+<!-- END generated env examples -->
 
 ## Test Variables
 
-| Variable | What it does |
-|---|---|
-| `CALIPER_REQUIRE_GPU=1` | A skip for want of a GPU becomes a failure. |
-| `CALIPER_TEST_FORCE_NO_GPU=1` | The device suites behave as if there were no GPU. |
-| `CALIPER_TEST_RENDERER_FAIL=1` | The Metal or Vulkan renderer's start fails before it touches a device, with the reason `CALIPER_TEST_RENDERER_FAIL=1 made its start fail`, so the refusals of the app, `caliper shot` and Caliper Embed can be tested on a machine whose GPU works. |
-| `CALIPER_TEST_INSTRUMENT_DIR=<folder>` | Runs the headless acceptance case of `caliper_tests` on the instruments in that folder. Without it the case is skipped. |
-| `CALIPER_GFX_RECORD=<file>` | `caliper_gfx_texture_tests` writes texture reference hashes and transfer facts to this file. |
-| `CALIPER_GFX_REFERENCES=<file>` | `caliper_gfx_texture_tests` reads this reference file instead of `tests/gfx/references/texture_path.txt`. |
-| `CALIPER_GFX_CAPTURE_DIR=<folder>` | `caliper_gfx_tests` writes PNG captures of the graphics layer, colormap and scene-view rows to that folder, and `caliper_gfx_views_tests` each points view case's readback as `points-view-<case>.png`. Without it nothing is written. |
-| `CALIPER_GFX_POINTS_CASES=<text>` | `caliper_gfx_views_tests` runs only the points view's cases whose names contain the text. |
-| `CALIPER_GFX_POINTS_BENCH=1` | `caliper_gfx_views_tests` runs the points view's timing row: the CPU time to compile and submit a redraw and the GPU time of the draw at 100,000, 1,000,000 and 4,000,000 points, with the load average. Without it the row returns at once. |
-| `CALIPER_TEST_SHOTS=<folder>` | `caliper_live_views_tests` writes PNG screenshots of its offscreen canvas to that folder: a 3-D points scene from three angles and the scene view with its header and scale bar in Y up, in Z up and in 2-D. Without it nothing is written. |
-| `CALIPER_GFX_LAYER_BENCH=1` | `caliper_gfx_tests` runs the graphics layer's timing row: the CPU time to build and submit 1,000 draws a frame on the recording backend and on Metal, printed with the load average. Without it the row returns at once. |
-| `CALIPER_GFX_SCENE_VIEW_BENCH=1` | `caliper_gfx_tests` runs the scene view's timing row: the view's compile, submit and GPU times for the demo scene at 512 x 512 and the time to apply one mesh update. Without it the row returns at once. |
-| `CALIPER_GFX_CMAP_BENCH=1` | `caliper_gfx_tests` runs the colormap's timing row: the GPU time of the generated `colormap_texture` against the Metal renderer's float pass on 1,024 by 1,024 and 2,048 by 2,048 heatmaps, with the load average. `CALIPER_GFX_CMAP_BENCH_SAMPLES=<n>` sets the samples of each pass, 40 by default. Without it the row returns at once. |
-| `CALIPER_CMAP_BENCH=1` | `caliper_tests` runs the timing row of the colormap keys: the time to derive one range's keys and to find a block in the cache. Without it the row returns at once. |
-| `CALIPER_SLOW_TESTS=1` | Runs the tests under the ctest label `slow`, `caliper_colormap_exhaustive` and `caliper_colormap_gpu_exhaustive`, which compare the colormap by keys with `map_f32_to_rgba8` for all 2<sup>32</sup> inputs. Without it they report themselves skipped. |
-| `CALIPER_TEST_THREADS=<n>` | The CPU threads of the two exhaustive colormap tests, 6 by default and at most 6. |
-| `CALIPER_EXHAUSTIVE_RANGES=<n>`, `CALIPER_GPU_EXHAUSTIVE_CHUNKS=<n>` | Limit `caliper_colormap_exhaustive` to its first n ranges and `caliper_colormap_gpu_exhaustive` to its first n of 256 chunks, the small cases whose peak memory is measured before a full run. A limited run fails, so it never passes as a full one. |
-| `CALIPER_METAL_STATS` | The renderer variable above. `caliper_live_views_tests` sets it to check the frame statistics, and `python/bench/bench_show.py` sets it for its window-mode rows on the offscreen canvas. |
-| `CALIPER_SCENE_CAPTURE_DIR=<folder>` | `python/tests/test_scene_app.py` saves the two frames the app draws there, as `scene-view-app.png` and `scene-view-update.png`. Without it nothing is written. |
-| `CALIPER_BENCH_KEEP_RAW` | Set to any value, `python/bench/bench_live.py` writes the viewer's log and latency samples of each row to `python/bench/results/S-raw-<tag>-*.txt`. Without it they go to the private data folder of the run. |
-| `CARGO_TARGET_DIR` | The folder in which `tools/shaders/generate.py` builds the shader translator's driver, in place of `tools/shaders/naga-driver/target/`. |
-| `CALIPER_VIEWS_REFERENCE=<folder>` | `web/test/wasm.spec.ts` in Caliper Web compares each fixed-view image with the saved file of the same name in that folder. It fails if any byte in the view data area differs. Without it, the test only saves images. |
-| `CALIPER_VIEWS_COMPAT=1` | `web/test/wasm.spec.ts` asks every mount of the WebAssembly views for a compatibility-mode WebGPU device. |
-| `CALIPER_COLORMAP_CASES=<file>` | `web/test/shaders.spec.ts` and `web/test/colormap.spec.ts` take the colormap's cases from the file that `caliper_colormap_cases <file>` wrote from the C++: each range's block, inputs, and reference colors. Without it their colormap tests are skipped. |
+<!-- BEGIN generated env test -->
+<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
+| Variable | Type | Default | Summary |
+|---|---|---|---|
+| `CALIPER_HIDDEN` | `bool` | Unset | Runs Caliper App with no visible window, no Dock icon, and no menu bar when equal to `1`, as `--hidden` does. |
+| `CALIPER_TEST_RUN` | `bool` | Unset | Marks a process and its children as a test run, and blocks OS app-data access without `CALIPER_DATA_DIR`. |
+| `CALIPER_TEST_UI` | `string` | Unset | Sends semicolon-delimited mouse and key steps into the live page or blueprint page of hidden Caliper App. |
+| `CALIPER_TEST_BLUEPRINT_UI` | `string` | Unset | Sends semicolon-delimited mouse, key, chat, and frame-capture steps into hidden Caliper App across landing, blueprint, and live pages. |
+| `CALIPER_TEST_BLUEPRINT_UI_SHOTS` | `path` | `.` | Sets the output folder for PNG captures that `CALIPER_TEST_BLUEPRINT_UI` writes in hidden runs of Caliper App. |
+| `CALIPER_TEST_APPROVALS` | `path` | Unset | Names a line-delimited decision file that approves or denies builder approval cards in hidden Caliper App. |
+| `CALIPER_TEST_OPEN_URL` | `path` | Unset | Names the output file where hidden Caliper App writes a browser viewer URL in place of a real browser launch. |
+| `CALIPER_COMMAND_SCRIPT` | `path` | Unset | Names a JSON Lines file of builder commands that hidden Caliper App or `caliper shot` runs when the workspace opens. |
+| `CALIPER_COMMAND_RESULTS` | `path` | Unset | Names the JSON Lines file where hidden Caliper App or `caliper shot` writes one result per `CALIPER_COMMAND_SCRIPT` command. |
+| `CALIPER_AGENT_OFFLINE` | `bool` | Unset | Blocks Caliper Agent and Caliper Python from non-loopback model or network requests when non-empty and not `0`. |
+| `CALIPER_AGENT_TEST_SCRIPT` | `path` | Unset | Names a JSON reply script for Caliper Agent in place of a live model provider in hidden test runs. |
+| `CALIPER_AGENT_CONFORMANCE` | `path` | Unset | Names the `caliper-agent-conformance` executable for `src/builder/agent/tests/test_conformance.py`. When unset or absent, pytest skips that suite. |
+| `CALIPER_CONFORMANCE_REAL` | `bool` | Unset | Permits `caliper-agent-conformance --real` to call a hosted model provider when equal to `1` outside CTest, pytest, and offline mode. |
+| `CALIPER_ACP_HARNESS` | `path` | Unset | Names the `caliper-acp-harness` executable for `src/builder/agent/tests/test_harness_e2e.py`. When unset or absent, pytest skips that test. |
+| `CALIPER_ACCEPTANCE_PYTHON` | `path` | Unset | Names the Python interpreter with PyTorch and Caliper Python for acceptance and runner test suites. |
+| `CALIPER_BUILDER_TEST_APP` | `path` | Unset | Names the `caliper` executable for the Caliper MCP test in `src/builder/mcp/tests/test_app_e2e.cpp`. |
+| `CALIPER_BUILDER_TEST_PYTHON` | `path` | Unset | Names the Python interpreter with NumPy, PyArrow, and Caliper Agent dependencies for builder CTest suites. |
+| `CALIPER_BLUEPRINT_TEST_DUMP` | `path` | Unset | Sets the output folder where blueprint runtime tests write PNG images of drawn panels for inspection. |
+| `CALIPER_HISTORY_MEASURE` | `string` | Unset | Enables the step-history memory benchmark in `src/builder/session/tests/test_step_history.cpp`. Value `medium` uses 512 by 4096, and other values use 256 by 1024. |
+| `CALIPER_INTERPRET_PYTHON` | `path` | Unset | Overrides the Python interpreter path for interpretation cases in `src/host/runner/tests/test_model_runner.cpp`. |
+| `CALIPER_RUNNER_TEST_TMP` | `path` | Unset | Overrides the temporary workspace root for `caliper_runner_tests` in place of the compile-time build folder. |
+| `CALIPER_REQUIRE_GPU` | `bool` | Unset | Turns test skips without a GPU into test failures when equal to `1`. |
+| `CALIPER_REQUIRE_WEB_VIEWS` | `bool` | Unset | Fails wheel builds and `python/tests/test_assets.py` when equal to `1` and WebAssembly assets are absent. Value `0` turns CI errors into warnings. |
+| `CALIPER_TEST_RENDERER_FAIL` | `bool` | Unset | Causes Metal or Vulkan renderer startup to fail before device initialization when equal to `1`, for refusal tests on GPU machines. |
+| `CALIPER_TEST_CALIPER_EXE` | `path` | Unset | Names the `caliper` executable that C++ and Caliper Python tests launch. When unset, those tests skip. |
+| `CALIPER_TEST_PRODUCER_EXE` | `path` | Unset | Names the `caliper_attention_producer` executable that live integration tests launch alongside Caliper App. When unset, live tests skip. |
+| `CALIPER_TEST_INSTRUMENTS` | `path` | Unset | Names the folder of built test instruments that app integration tests pass to Caliper App. When unset, those tests skip. |
+| `CALIPER_TEST_INFERENCE_HOLD` | `path` | Unset | Names a sentinel file that pauses `src/host/runner/tests/inference_probe.py` until the native runner test deletes that file. |
+| `CALIPER_TEST_MODES_SHOTS` | `path` | Unset | Sets the output folder where `src/host/builder/tests/test_chat_app.cpp` copies mode-capture PNG screenshots from its agent-modes case. |
+| `CALIPER_TEST_MODES_SIZE` | `string` | `960x600` | Sets the `WxH` window size for the agent-modes case in `src/host/builder/tests/test_chat_app.cpp`. |
+| `CALIPER_TEST_SHOTS` | `path` | Unset | Sets the output folder where `caliper_live_views_tests`, `caliper_builder_app`, and `tests/test_app_live.cpp` write PNG screenshots. |
+| `CALIPER_TEST_WINDOW` | `string` | Unset | Sets the `WxH` window size that `caliper_builder_app` and `tests/test_app_live.cpp` pass to `CALIPER_WINDOW_SIZE`. |
+| `CALIPER_TEST_NO_WINDOW` | `bool` | Unset | Skips `python/tests/test_window_real.py` when equal to `1`, for machines without a desktop window server. |
+| `CALIPER_TEST_ARTIFACTS` | `path` | Unset | Sets the output folder where `python/tests/test_widget.py` saves Jupyter widget screenshots in place of a temporary folder. |
+| `CALIPER_E2E_OUT` | `path` | Unset | Sets the folder where the notebook kernel in `python/tests/test_widget.py` writes stream metadata and test handoff files. |
+| `CALIPER_SCENE_CAPTURE_DIR` | `path` | Unset | Sets the output folder where `python/tests/test_scene_app.py` saves `scene-view-app.png` and `scene-view-update.png`. When unset, it writes nothing. |
+| `CALIPER_WATCH_TIMING` | `bool` | Unset | Enables the `caliper.watch()` throughput benchmark in `python/tests/test_watch.py` when equal to `1`. When unset, pytest skips that test. |
+| `CALIPER_WATCH_STEPS` | `int` | `3000` | Sets the step count per run for the `caliper.watch()` throughput benchmark in `python/tests/test_watch.py`. |
+| `CALIPER_BENCH_KEEP_RAW` | `bool` | Unset | Writes Caliper Viewer logs and latency samples from `python/bench/bench_live.py` into `S-raw-*.txt` files in the benchmark results folder when non-empty. |
+| `CALIPER_BENCH_GRID` | `int` | `0` | Overrides the loss-landscape grid resolution per side in `python/bench/bench_landscape.py`. Value `0` keeps the notebook default of 41. |
+| `CALIPER_NOTEBOOK_STEPS` | `int` | Unset | Overrides the step limit for notebooks in `python/bench/bench_landscape.py` and `examples/mnist/train.ipynb`. |
+| `CALIPER_TEST_FORCE_NO_GPU` | `bool` | Unset | Makes GPU test suites behave as if no GPU device exists when equal to `1`. |
+| `CALIPER_TEST_INSTRUMENT_DIR` | `path` | Unset | Runs the headless acceptance case in `caliper_tests` on the built instruments in this folder. When unset, that case skips. |
+| `CALIPER_GFX_RECORD` | `path` | Unset | Writes texture reference hashes and transfer facts from `caliper_gfx_texture_tests` to this file. |
+| `CALIPER_GFX_REFERENCES` | `path` | `tests/gfx/references/texture_path.txt` | Names the texture reference file that `caliper_gfx_texture_tests` reads in place of `tests/gfx/references/texture_path.txt`. |
+| `CALIPER_GFX_CAPTURE_DIR` | `path` | Unset | Sets the output folder where `caliper_gfx_tests`, `caliper_gfx_views_tests`, and `caliper_gfx_texture_tests` write PNG readback captures. When unset, they write nothing. |
+| `CALIPER_GFX_POINTS_CASES` | `string` | Unset | Filters `caliper_gfx_views_tests` to run only points-view cases whose names contain this substring. |
+| `CALIPER_GFX_POINTS_BENCH` | `bool` | Unset | Runs the points-view benchmark in `caliper_gfx_views_tests` at 100,000, 1,000,000, and 4,000,000 points when present. When absent, it returns immediately. |
+| `CALIPER_GFX_LAYER_BENCH` | `bool` | Unset | Runs the 1,000-draw CPU encode benchmark in `caliper_gfx_tests` on the record backend and Metal when present. When absent, it returns immediately. |
+| `CALIPER_GFX_SCENE_VIEW_BENCH` | `bool` | Unset | Runs the 512 by 512 demo scene and mesh-update benchmark in `caliper_gfx_tests` when equal to `1`. If not `1`, it returns immediately. |
+| `CALIPER_GFX_CMAP_BENCH` | `bool` | Unset | Runs the GPU colormap benchmark in `caliper_gfx_tests` on 1,024 by 1,024 and 2,048 by 2,048 heatmaps when present. When absent, it returns immediately. |
+| `CALIPER_GFX_CMAP_BENCH_SAMPLES` | `int` | `40` | Sets the sample count per pass for the `CALIPER_GFX_CMAP_BENCH` benchmark in `caliper_gfx_tests`. |
+| `CALIPER_CMAP_BENCH` | `bool` | Unset | Runs the colormap-key derivation and cache-hit benchmark in `caliper_tests` when present. When absent, that case returns immediately. |
+| `CALIPER_SLOW_TESTS` | `bool` | Unset | Runs the `slow` CTest targets `caliper_colormap_exhaustive` and `caliper_colormap_gpu_exhaustive` when equal to `1`. When unset, both exit with code 77. |
+| `CALIPER_TEST_THREADS` | `int` | `6` | Sets the CPU thread count for `caliper_colormap_exhaustive` and `caliper_colormap_gpu_exhaustive`, from 1 to 6. |
+| `CALIPER_EXHAUSTIVE_RANGES` | `int` | Unset | Limits `caliper_colormap_exhaustive` to its first N ranges for quick memory checks. A partial run always fails. |
+| `CALIPER_GPU_EXHAUSTIVE_CHUNKS` | `int` | `256` | Limits `caliper_colormap_gpu_exhaustive` to its first N of 256 chunks for quick memory checks. A partial run always fails. |
+| `CALIPER_VIEWS_REFERENCE` | `path` | Unset | Names a folder of reference PNG images that `web/test/wasm.spec.ts` in Caliper Web compares byte-for-byte against fixed views. |
+| `CALIPER_VIEWS_COMPAT` | `bool` | Unset | Requests a compatibility-mode WebGPU device on every WebAssembly view mount in `web/test/wasm.spec.ts` when equal to `1`. |
+| `CALIPER_COLORMAP_CASES` | `path` | Unset | Names the case file from `caliper_colormap_cases` for `web/test/colormap.spec.ts`, `web/test/shaders.spec.ts`, and `web/test/wasm.spec.ts`. When unset, colormap cases skip. |
+<!-- END generated env test -->
 
-ctest runs every test binary that opens the stores, and every command-line test, with `CALIPER_DATA_DIR` on a folder in the build tree. See [Testing](../development/testing.md) for how the GPU skip variables behave.
+`ctest` runs every test binary that opens the stores, and every command-line test, with `CALIPER_DATA_DIR` on a folder in the build tree. See [Testing](../development/testing.md) for how the GPU skip variables behave.
+
+`caliper_live_views_tests` sets `CALIPER_METAL_STATS` (under [Renderer Variables](#renderer-variables)) to check frame statistics. `python/bench/bench_show.py` also sets `CALIPER_METAL_STATS` for its window-mode rows on the offscreen canvas. `tools/shaders/generate.py` reads `CARGO_TARGET_DIR` as the build folder for the shader translator driver in place of `tools/shaders/naga-driver/target/`.
 
 ## Python Variables
 
-| Variable | What it does |
-|---|---|
-| `CALIPER_SESSION=0` | Stops the first view call from opening a live session automatically. Calls then do nothing until `caliper.window()` or `caliper.offscreen()` is opened. |
-| `CALIPER_VIEWER` | The path of the `caliper-viewer` executable, in place of the one inside the package. |
-| `CALIPER_DATA_DIR` | The data folder that an in-process window or offscreen canvas uses when no `data_dir` argument is given. Without either, it uses a private temporary folder. |
-| `CALIPER_PY_LOG` | Any value other than `0` echoes the diagnostic lines of the host from the in-process core to stderr. |
-| `CALIPER_WEB_DIR` | The folder of the browser files that `serve()` and the widgets hand out, in place of `caliper/_web/` in the package. The app also serves WebAssembly views from this folder to Caliper Web. |
+<!-- BEGIN generated env python -->
+<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
+| Variable | Type | Default | Summary |
+|---|---|---|---|
+| `CALIPER_SESSION` | `bool` | `1` | Set to `0` to prevent the first view call from automatic live-session creation. |
+| `CALIPER_VIEWER` | `path` | Unset | Sets the `caliper-viewer` executable path in place of the binary inside Caliper Python. |
+| `CALIPER_PY_LOG` | `bool` | `0` | Set to any non-zero value to echo diagnostic lines from the in-process core of Caliper Embed to stderr. |
+| `CALIPER_PY_LIVE_APPLY` | `bool` | `1` | Set to `0` to route heatmap and image snapshots through the direct tensor path of Caliper Embed instead of `live_apply`. |
+| `CALIPER_WEB_DIR` | `path` | Unset | Sets the asset folder of Caliper Web in place of `caliper/_web/` for `serve()`, widgets, and Caliper App. |
+| `CALIPER_HUB_URL` | `string` | Unset | Sets the local `ws://` stream URL or `http://` viewer link for `caliper.connect()` instead of `hub.json`. Settings file: `hub.json: stream_url, url`. |
+| `CALIPER_NETIO` | `bool` | `1` | Set to `0` to force the pure-Python sender for Caliper Wire Protocol instead of native `caliper._netio`. |
+| `CALIPER_FEATURE_INDEX` | `path` | Unset | Sets the path of the feature index for hosted interpretability runs in place of dictionary auto-resolution. |
+| `CALIPER_PRESET_MANIFEST` | `path` | Unset | Sets the path of the JSON intervention manifest that registers preset actions in hosted inference. |
+| `CALIPER_FIXTURE_DISPLAY_MPS` | `bool` | `0` | Set to `1` to copy `tiny-lm` CPU tensors onto MPS for display in hosted inference. |
+<!-- END generated env python -->
 
-See [Caliper Python Reference](../python/caliper-lib-api.md) for the calls themselves.
+`CALIPER_DATA_DIR` (under [Host Variables](#host-variables)) also sets the data folder for an in-process window or offscreen canvas when you omit the `data_dir` argument. Without either value, Caliper Python uses a private temporary folder. See [Caliper Python Reference](../python/caliper-lib-api.md) for the calls themselves.
 
 ## Memory Budget Variables
 
-These expert variables override the default memory budgets and pressure level across the host, the hub, and Caliper Python.
+These expert variables override the default memory budgets and pressure level across Caliper App, the hub, and Caliper Python.
 
-| Variable | What it does |
-|---|---|
-| `CALIPER_HISTORY_BUDGET` | Byte budget for step history. The default is 2 percent of physical RAM with a 768 MiB floor. |
-| `CALIPER_WS_QUEUE_BYTES` | Byte limit for a WebSocket send queue. The default is 1 percent of physical RAM with a 512 MiB floor. |
-| `CALIPER_HUB_QUEUE_BYTES` | Send-queue byte limit per hub connection. The default is 0.5 percent of physical RAM with a 160 MiB floor. |
-| `CALIPER_HUB_RETAINED_BYTES` | Byte budget for retained hub data. The default is 2 percent of physical RAM with a 1 GiB floor. |
-| `CALIPER_ACP_QUEUE_BYTES` | Outbound byte limit for ACP JSON-RPC messages. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
-| `CALIPER_CONTROL_QUEUE_BYTES` | Byte limit for the producer control queue. The default is 0.1 percent of physical RAM with a 16 MiB floor. |
-| `CALIPER_KEEP_BYTES` | Byte limit for kept checkpoints of a managed run. The default is 2 percent of physical RAM with a 1 GiB floor. |
-| `CALIPER_PROGRAM_OUTPUT_BYTES` | Byte limit for deferred program outputs. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
-| `CALIPER_INTERP_MEMORY_BUDGET` | Overrides the byte budget of `MemoryGuard` in `caliper.interp`. See [Interpretability Memory Budgets](../development/platform-and-memory.md#interpretability-memory-budgets). |
-| `CALIPER_MEMORY_PRESSURE_OVERRIDE` | Forces the memory-pressure level to `normal`, `warning`, or `critical` for tests and diagnosis. |
+<!-- BEGIN generated env memory -->
+<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
+| Variable | Type | Default | Summary |
+|---|---|---|---|
+| `CALIPER_HISTORY_BUDGET` | `string` | Unset | Overrides the byte budget for step history. The default is 2 percent of physical RAM with a 768 MiB floor. |
+| `CALIPER_WS_QUEUE_BYTES` | `string` | Unset | Overrides the byte limit for a WebSocket send queue. The default is 1 percent of physical RAM with a 512 MiB floor. |
+| `CALIPER_HUB_QUEUE_BYTES` | `string` | Unset | Overrides the send-queue byte limit per hub connection. The default is 0.5 percent of physical RAM with a 160 MiB floor. |
+| `CALIPER_HUB_RETAINED_BYTES` | `string` | Unset | Overrides the byte budget for retained hub data. The default is 2 percent of physical RAM with a 1 GiB floor. |
+| `CALIPER_ACP_QUEUE_BYTES` | `string` | Unset | Overrides the outbound byte limit for ACP JSON-RPC messages. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
+| `CALIPER_CONTROL_QUEUE_BYTES` | `string` | Unset | Overrides the byte limit for the producer control queue. The default is 0.1 percent of physical RAM with a 16 MiB floor. |
+| `CALIPER_KEEP_BYTES` | `string` | Unset | Overrides the byte limit for kept checkpoints of a managed run. The default is 2 percent of physical RAM with a 1 GiB floor. |
+| `CALIPER_PROGRAM_OUTPUT_BYTES` | `string` | Unset | Overrides the byte limit for deferred program outputs. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
+| `CALIPER_INTERP_MEMORY_BUDGET` | `string` | Unset | Overrides the byte budget of `MemoryGuard` in `caliper.interp` ([Interpretability Memory Budgets](../development/platform-and-memory.md#interpretability-memory-budgets)). |
+| `CALIPER_MACHINE_RAM_BYTES` | `string` | Unset | Overrides detected physical RAM in bytes across Caliper App and Caliper Python for testing and diagnosis. |
+| `CALIPER_GPU_MEMORY_BYTES` | `string` | Unset | Overrides detected active GPU memory capacity in bytes across Caliper App and Caliper Python for testing and diagnosis. |
+| `CALIPER_MEMORY_PRESSURE_OVERRIDE` | `string` | Unset | Forces the memory-pressure level to `normal`, `warning`, or `critical` for tests and diagnosis. |
+<!-- END generated env memory -->
 
 ## Startup Log Lines
 

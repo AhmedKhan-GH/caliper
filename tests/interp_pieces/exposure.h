@@ -75,7 +75,9 @@ TEST_CASE("Published Viewer Edge Weighting and Selection") {
             const float y=0.5f*(scalar<float>(curves,idx,4,48)+scalar<float>(curves,idx,28,48));
             return pixel(x,y);
         };
-        const auto check_rgb = [&](int x, int y, int r, int g, int b, int tol = 2) {
+        // Source: rgba8unorm +/-1 rounding for interpolated PRGn B-spline colors (attribution_graph/1/draw.wgsl:60-88);
+        // exact endpoint stops (+1.0, +0.69, -1.0) and background pass tol = 0.
+        const auto check_rgb = [&](int x, int y, int r, int g, int b, int tol = 1) {
             const auto p=4*(y*size+x);
             CHECK(std::abs(int(draw.color[p])-r)<=tol);
             CHECK(std::abs(int(draw.color[p+1])-g)<=tol);
@@ -108,26 +110,26 @@ TEST_CASE("Published Viewer Edge Weighting and Selection") {
                 check_rgb(x3,y3,bg_r,bg_g,bg_b,0);
                 check_rgb(x4,y4,bg_r,bg_g,bg_b,0);
             } else if (selected==0) {
-                // pctInput = +1.0 => PRGn #00441b = (0, 68, 27) at full opacity.
-                check_rgb(x0,y0,0,68,27);
+                // pctInput = +1.0 => PRGn endpoint stop #00441b = (0, 68, 27) at full opacity.
+                check_rgb(x0,y0,0,68,27,0);
                 check_rgb(x1,y1,bg_r,bg_g,bg_b,0);
                 check_rgb(x2,y2,bg_r,bg_g,bg_b,0);
             } else if (selected==2) {
-                // pctInput = +0.2 => PRGn (127, 196, 128) at full opacity; non-incident edges hidden.
+                // pctInput = +0.2 => PRGn B-spline (127.39, 195.60, 128.39) at full opacity; rgba8unorm +/-1.
                 check_rgb(x1,y1,127,196,128);
                 check_rgb(x0,y0,bg_r,bg_g,bg_b,0);
                 check_rgb(x2,y2,bg_r,bg_g,bg_b,0);
             } else if (selected==4) {
-                // pctInput = -1.0 => PRGn #40004b = (64, 0, 75) at full opacity.
-                check_rgb(x2,y2,64,0,75);
+                // pctInput = -1.0 => PRGn endpoint stop #40004b = (64, 0, 75) at full opacity.
+                check_rgb(x2,y2,64,0,75,0);
                 check_rgb(x0,y0,bg_r,bg_g,bg_b,0);
             } else if (selected==6) {
-                // pctInput = -0.2 => PRGn (173, 138, 189) at full opacity.
+                // pctInput = -0.2 => PRGn B-spline (173.34, 137.75, 188.51) at full opacity; rgba8unorm +/-1.
                 check_rgb(x3,y3,173,138,189);
                 check_rgb(x0,y0,bg_r,bg_g,bg_b,0);
             } else if (selected==8) {
-                // Dominant +0.69 edge in 32-edge fan paints on top with #00441b = (0, 68, 27).
-                check_rgb(x4,y4,0,68,27);
+                // Dominant +0.69 edge in 32-edge fan clamps to PRGn endpoint stop #00441b = (0, 68, 27).
+                check_rgb(x4,y4,0,68,27,0);
             } else if (selected==12) {
                 // Zero-weight edge never draws.
                 check_rgb(x6,y6,bg_r,bg_g,bg_b,0);
