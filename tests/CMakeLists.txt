@@ -104,6 +104,7 @@ target_sources(caliper_tests PRIVATE test_blueprint_instrument.cpp)
 # executable compiles too.
 target_sources(caliper_tests PRIVATE test_cli.cpp ${CMAKE_SOURCE_DIR}/src/host/cli_build.cpp
     ${CMAKE_SOURCE_DIR}/src/host/host_cli.cpp)
+target_link_libraries(caliper_tests PRIVATE caliper_new_template)
 # Caliper API v0 (src/host/api/api_server.h): the routes, the token, the Host
 # and Origin refusals and the limits, with the server in this process; the
 # ctest entry caliper_cli_api runs the same binary against `caliper shot --api`.
@@ -169,9 +170,9 @@ endif()
 # The throwing fixture (a raw descriptor that throws across the ABI) backs the
 # crash guard's exception case; it builds into test-instruments, not instruments.
 add_subdirectory(fixtures/throwing_instrument)
-add_dependencies(caliper_tests hello_world_instrument throwing_instrument)
+add_dependencies(caliper_tests hello_world throwing_instrument)
 if(CALIPER_WITH_TORCH)
-    add_dependencies(caliper_tests mnist_instrument)
+    add_dependencies(caliper_tests mnist)
     caliper_test_needs_torch_dlls(caliper_tests)
     if(APPLE)
         set_target_properties(caliper_tests PROPERTIES
@@ -406,7 +407,7 @@ if(TARGET caliper)
     add_executable(caliper_png_check png_check.cpp)
     target_include_directories(caliper_png_check PRIVATE ${CMAKE_SOURCE_DIR}/third_party/stb)
     set_target_properties(caliper_png_check PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    add_dependencies(caliper_png_check hello_world_instrument)
+    add_dependencies(caliper_png_check hello_world)
     foreach(mode temp data_dir)
         set(name caliper_cli_shot_${mode})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
@@ -711,10 +712,10 @@ set_target_properties(caliper_embed_tests PROPERTIES
     CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 # The offscreen case composites + reads back the hello_world fixture, so its dylib
 # and manifest must exist in build/instruments before the test runs. When libtorch is
-# enabled, mnist_instrument is the second distinct instrument the swap cases load.
-add_dependencies(caliper_embed_tests hello_world_instrument)
+# enabled, mnist is the second distinct instrument the swap cases load.
+add_dependencies(caliper_embed_tests hello_world)
 if(CALIPER_WITH_TORCH)
-    add_dependencies(caliper_embed_tests mnist_instrument)
+    add_dependencies(caliper_embed_tests mnist)
     caliper_test_needs_torch_dlls(caliper_embed_tests)
     if(APPLE)
         set_target_properties(caliper_embed_tests PROPERTIES
@@ -920,14 +921,14 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
 endif()
 
 # The MNIST agent instrument and first-layer filter intervention acceptance test: drives the hidden
-# app through caliper-mcp on examples/mnist/train.py, builds a GPU confusion matrix heatmap and a
+# app through caliper-mcp on python/caliper/examples/mnist.py, builds a GPU confusion matrix heatmap and a
 # paginated misclassified digits scene (image_grid@1), switches off one first-layer conv1 filter
 # through caliper.watch's published intervention points, verifies per-digit accuracy shifts and
 # recovers on clear, and saves visible-size before/after captures. Exits 77 when Metal or a
 # required runtime module is unavailable.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     add_test(NAME caliper_mnist_agent_acceptance COMMAND "${_acceptance_python}"
-        "${CMAKE_SOURCE_DIR}/examples/mnist/agent_instrument.py"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/agent_instrument.py"
         "${CMAKE_CURRENT_BINARY_DIR}/mnist-agent-captures"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/mnist-agent-work" --ctest)

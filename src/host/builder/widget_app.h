@@ -12,7 +12,7 @@
 //     other way to find it, and without it no agent is set up;
 //   - the sidecar's package and the command table, from this build's source
 //     tree (CALIPER_AGENT_SOURCE overrides the folder that holds
-//     caliper_agent/ and commands/command_table.json);
+//     python/caliper/agent/ and src/builder/commands/command_table.json);
 //   - Caliper API running for this process, and an API file of the
 //     sidecar's own that the app gives it, with a token of the origin agent
 //     issued for it (AppApi::issue_agent_file()), which the sidecar reads to
@@ -51,7 +51,7 @@ struct AppWidgetEnv {
     std::string workspace;     // the session's folder: the sidecar's cwd
     std::string api_file;      // the sidecar's own API file (an agent token), or "" when the API is not running
     std::string python;        // CALIPER_AGENT_PYTHON
-    std::string source;        // the folder with caliper_agent/ and commands/ (CALIPER_AGENT_SOURCE or the build's)
+    std::string source;        // the folder with python/caliper/agent/ and src/builder/commands/ (CALIPER_AGENT_SOURCE or the build's)
     std::string test_script;   // CALIPER_AGENT_TEST_SCRIPT, read only when hidden
     std::string settings_path; // widget-agent.json in the app-data folder; "" chooses no provider
     std::string cache_dir;     // the probe's cache (model-capabilities.json): the app-data folder

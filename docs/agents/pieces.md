@@ -415,7 +415,7 @@ Each command maps to one Caliper MCP tool, with the first dot of its name replac
 
 ## Program Status and Events
 
-`program.status` gives an instance the kind `piece` and its pin. The derive half reports as for any program, with `host`, `state`, `every`, `memory_bytes` and `error`. An instance that draws also has a `draw` object with `state` (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`), `frame_ms`, `frame_limit_ms`, `memory_bytes`, `memory_limit_bytes`, `resource_step`, `error` and `warning`. Both `error.where` and `warning.where` name the pass, such as `draw.passes[1]`.
+`program.status` gives an instance the kind `piece` and its pin. The derive half reports as for any program, with `host`, `state`, `every`, `memory_bytes` and `error`. An instance that draws also has a `draw` object with `state` (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`), `frame_ms`, `frame_limit_ms`, `memory_bytes`, `memory_limit_bytes`, `resource_step`, `draws`, `instances`, `error` and `warning`. `draws` is the number of draw records that the last encode call of the draw half gave. `instances` is the sum of their instance counts. Both are 0 when that call drew nothing. Both `error.where` and `warning.where` name the pass, such as `draw.passes[1]`.
 
 The event `program` carries the keys `half` (`derive` or `draw`) and `pass`, the index of the pass or null. An agent waits for the event `compiled` of both halves of an instance before it reads. The changes `warned`, `stopped` and `refused` carry the codes of this page. The event `pick` carries the keys of the next section. [Run Control and Events](run-control-and-events.md) lists all events.
 
@@ -601,7 +601,7 @@ A person drags a piece row onto the middle of a scene panel, or focuses a scene 
 
 ## MNIST Probe Dashboard
 
-The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp` alone. An agent starts `examples/mnist/train.py` as a managed run. The script trains the canonical PyTorch MNIST CNN and publishes `live:loss`, `live:accuracy`, `live:probe.images`, `live:probe.labels`, and `live:probe.logits`. The dashboard puts two custom graphics in two scene panels with no built-in primitives, a multi-line chart with a legend, a two-tab curve strip, and an intervention toggle.
+The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp` alone. An agent starts `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`) as a managed run. The script trains the canonical PyTorch MNIST CNN and publishes `live:loss`, `live:accuracy`, `live:probe.images`, `live:probe.labels`, and `live:probe.logits`. The dashboard puts two custom graphics in two scene panels with no built-in primitives, a multi-line chart with a legend, a two-tab curve strip, and an intervention toggle.
 
 The workspace pieces live in `tests/programmable_graphics/pieces/`. The piece `digit_ring` computes per-digit probe accuracy, error counts, and confidence in its derive half. Its draw half renders ten 3-D columns on a ring with picks and digit labels. The piece `confusion_grid` computes the 10x10 row-normalized confusion matrix and draws it with a fragment-only pass and row labels. Its parameters follow the `digit` state and the last pick in `digits`.
 

@@ -246,22 +246,18 @@ def test_watchdog_import_is_stdlib_only_and_torch_free():
     assert out.stdout.strip() == "False False"
 
 
-def test_agent_watchdog_works_standalone_without_caliper_on_sys_path():
-    repo_root = Path(__file__).resolve().parents[2]
-    agent_dir = repo_root / "src" / "builder" / "agent"
+def test_agent_watchdog_reexports_shared_watchdog_without_torch():
+    python_dir = Path(watchdog_mod.__file__).resolve().parents[1]
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("CALIPER_WATCHDOG", "CALIPER_PROBE"))
+        if k not in ("CALIPER_WATCHDOG_SILENCE_MS", "CALIPER_PROBE_SILENCE_S", "CALIPER_PROBE_SILENCE_MS")
     }
-    env["PYTHONPATH"] = str(agent_dir)
-    # Run with -S -P (no site-packages, no cwd) and only PYTHONPATH=<source>/agent
-    # so caliper is absent from sys.path and the standalone stdlib fallback runs.
+    env["PYTHONPATH"] = str(python_dir)
     code = """
 import sys
-import caliper_agent._watchdog as w
+import caliper.agent._watchdog as w
 
-assert "caliper" not in sys.modules
 assert "torch" not in sys.modules
 assert w.PROTOCOL_HEARTBEAT_S == 10.0
 assert w.DEFAULT_SILENCE_S == 30.0
@@ -283,7 +279,7 @@ assert wd.remaining_s() == 0.0
 print("ok")
 """
     out = subprocess.run(
-        [sys.executable, "-S", "-P", "-c", code],
+        [sys.executable, "-P", "-c", code],
         capture_output=True,
         text=True,
         env=env,

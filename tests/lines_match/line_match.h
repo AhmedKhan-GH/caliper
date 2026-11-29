@@ -144,7 +144,7 @@ inline void capture(const std::string& name, const std::vector<std::uint8_t>& rg
 
 // The comparison of the plan's tolerances.
 struct Comparison {
-    std::size_t interior = 0, lit_interior = 0, edge = 0, failed = 0, differ = 0;
+    std::size_t interior = 0, lit_interior = 0, ref_lit_interior = 0, edge = 0, failed = 0, differ = 0;
     int max_interior_gap = 0, max_edge_gap = 0;   // the largest gap of an interior pixel, of an edge pixel to its best neighbor
     std::string first;
 };
@@ -162,6 +162,7 @@ inline Comparison compare(const std::vector<std::uint8_t>& builtin, const std::v
             if (inside) {
                 ++c.interior;
                 c.lit_interior += pc != kClear;
+                c.ref_lit_interior += bc != kClear;
                 c.max_interior_gap = std::max(c.max_interior_gap, channel_gap(pc, bc));
                 ok = pc == bc;
             } else {
@@ -172,6 +173,8 @@ inline Comparison compare(const std::vector<std::uint8_t>& builtin, const std::v
                         best = std::min(best, channel_gap(pc, pixel_of(builtin, std::clamp(x + dx, 0, S - 1),
                                                                          std::clamp(y + dy, 0, S - 1))));
                 c.max_edge_gap = std::max(c.max_edge_gap, best);
+                // Saved dd90f140 built-in baseline across Metal adapters (tests/match_references/README.md):
+                // 1-px silhouette boundary subpixel snap and rgba8unorm +/-1 rounding.
                 ok = best <= 1;
             }
             if (!ok) {
@@ -624,15 +627,22 @@ using Fields = std::vector<std::pair<std::string, double>>;
 // (each must show an interior pixel unless it is listed in `hidden`).
 inline Comparison check_case(const std::string& name, ReferenceScene& b, const std::vector<std::uint8_t>& builtin,
                              const Drawn& piece, Program& p, const std::vector<std::uint32_t>& items,
-                             const std::function<Fields(std::uint32_t)>& fields, std::size_t min_lit = 1,
+                             const std::function<Fields(std::uint32_t)>& fields, bool expect_interior = true,
                              const std::string& capture_name = "") {
     REQUIRE(builtin.size() == piece.color.size());
     const Comparison c = compare(builtin, piece.color, piece.ids);
-    MESSAGE(name, ": ", c.interior, " interior pixels (", c.lit_interior, " lit), ", c.edge, " edge pixels, ", c.differ,
-            " differ, largest interior gap ", c.max_interior_gap, ", largest edge gap to a neighbor ", c.max_edge_gap,
-            ", ", c.failed, " failed");
+    MESSAGE(name, ": ", c.interior, " interior pixels (", c.lit_interior, " lit, ", c.ref_lit_interior, " ref), ",
+            c.edge, " edge pixels, ", c.differ, " differ, largest interior gap ", c.max_interior_gap,
+            ", largest edge gap to a neighbor ", c.max_edge_gap, ", ", c.failed, " failed");
     CHECK_MESSAGE(c.failed == 0, name, ": ", c.failed, " pixels outside the tolerances; ", c.first);
-    CHECK_MESSAGE(c.lit_interior >= min_lit, name, ": ", c.lit_interior, " lit interior pixels");
+    CHECK_MESSAGE(c.lit_interior == c.ref_lit_interior, name, ": ", c.lit_interior, " lit interior pixels, ",
+                  c.ref_lit_interior, " in reference");
+    if (expect_interior) {
+        CHECK_MESSAGE(c.lit_interior > 0, name, ": no lit interior pixels");
+    } else {
+        CHECK_MESSAGE(c.lit_interior == 0, name, ": sub-interior fixture has ", c.lit_interior, " lit interior pixels");
+        CHECK_MESSAGE(c.edge > 0, name, ": no drawn edge pixels");
+    }
     if (!capture_name.empty()) {
         capture_pair(capture_name, builtin, piece.color);
     } else if (c.failed > 0) {   // a failed case leaves its pictures for a look

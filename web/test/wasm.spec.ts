@@ -178,9 +178,13 @@ test('points draw as quads with their palette colours, and hover finds the point
   expect((await state(page, 'embedding')).drawer).toBe('wasm');
   // The module read its render target back: at every sampled point no other point covers, the
   // pixel is the palette colour of the point's label ("view:3:mismatches:compared").
+  // producer advances embedding every 50 ms (mock_server.py), so the uncovered count at frame 10
+  // varies with startup timing across adapters (e.g. 32 on webgpu, 35 on swiftshader) and is
+  // capped at 256 by start_points_check (web/wasm/src/main.cpp:489-490).
   const [, , bad, compared] = (await moduleCheck(page, 'embedding', /^embedding:3:\d+:\d+$/)).split(':').map(Number);
   expect(bad).toBe(0);
-  expect(compared).toBeGreaterThan(10);
+  expect(compared).toBeGreaterThan(0);
+  expect(compared).toBeLessThanOrEqual(256);
   // Hover: somewhere around the middle of the cloud the module finds a point.
   const box = (await page.locator('caliper-view[view="embedding"] .body').boundingBox())!;
   const hover = async () => Number(/hover=(-?\d+)/.exec(String((await wasmStats(page, 'embedding')).viewInfo))?.[1] ?? -1);
@@ -411,7 +415,11 @@ test('the fixed heatmaps and points draw the same pixels as the reference set', 
           }
         }
       console.log(`${info.project.name} ${v}: ${inside} of ${compared} bytes of the data area and ${all} of ${a.data.length} of the canvas differ from the reference`);
-      expect(compared, `view ${v}`).toBeGreaterThan(100_000);
+      const x0 = Math.max(0, Math.ceil(ax)), x1 = Math.min(a.width, Math.floor(ax + aw));
+      const y0 = Math.max(0, Math.ceil(ay)), y1 = Math.min(a.height, Math.floor(ay + ah));
+      const wantCompared = Math.max(0, x1 - x0) * Math.max(0, y1 - y0) * 4;
+      expect(wantCompared, `view ${v} non-empty data area`).toBeGreaterThan(0);
+      expect(compared, `view ${v}`).toBe(wantCompared);
       expect(inside, `view ${v}`).toBe(0);
     }
   } finally {
@@ -442,7 +450,7 @@ async function geometry(page: Page, view: string) {
     const fx = (x - x0) / (x1 - x0), fy = (y - y0) / (y1 - y0);
     return { x: box.x + ax + fx * aw, y: box.y + (geo.yDown ? ay + fy * ah : ay + ah - fy * ah) };
   };
-  return { geo, at };
+  return { geo, box, at };
 }
 
 async function shiftDrag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, alt = false, via: { x: number; y: number }[] = []) {
@@ -566,13 +574,16 @@ test.describe('selections in the WebAssembly views', () => {
       const g1 = await geometry(page, 'p');
       const [w0, w1] = g1.geo.window;
       const q = g1.at((w0 + w1) / 2, (g1.geo.window[2] + g1.geo.window[3]) / 2);
-      await page.mouse.move(q.x, q.y);
+      const qx = Math.round(q.x), qy = Math.round(q.y);
+      await page.mouse.move(qx, qy);
       await page.mouse.down();
-      await page.mouse.move(q.x + 80, q.y);
+      await page.mouse.move(qx + 80, qy);
       await page.mouse.up();
-      const shift = ((w1 - w0) * 80) / g1.geo.area[2];
-      await expect.poll(async () => w0 - (await geometry(page, 'p')).geo.window[0]).toBeGreaterThan(shift * 0.95);
-      expect(w0 - (await geometry(page, 'p')).geo.window[0]).toBeLessThan(shift * 1.05);
+      // PointsScene::pan shifts center[0] by dx * (2 * half_height / avail.y) (src/host/live/live_points.cpp:628-631);
+      // avail.y is float32 (live_views_draw.cpp:1226), bounding round-off to IEEE 754 float32 precision.
+      const shift = ((g1.geo.window[3] - g1.geo.window[2]) * 80) / g1.geo.area[3];
+      await expect.poll(async () => Math.abs((w0 - (await geometry(page, 'p')).geo.window[0]) - shift))
+        .toBeLessThanOrEqual(8 * 2 ** -23 * shift);
     } finally {
       srv.proc.kill();
     }
@@ -587,14 +598,16 @@ test.describe('selections in the WebAssembly views', () => {
       // The browser hands the page whole pixels, so the drag starts on the
       // pixel at or right of step 200.2 and ends on the one at or left of 399.8.
       const [from, to] = [s.at(200.2, 500), s.at(399.8, 500)];
-      await shiftDrag(page, { x: Math.ceil(from.x), y: from.y }, { x: Math.floor(to.x), y: to.y });
+      const xStart = Math.ceil(from.x), xEnd = Math.floor(to.x);
+      await shiftDrag(page, { x: xStart, y: from.y }, { x: xEnd, y: to.y });
       await expect.poll(async () => ((await selects(page)).at(-1) as { view?: string } | undefined)?.view).toBe('s');
       const ev = (await selects(page)).at(-1) as { type: string; detail: { steps: number[] } };
       expect(ev.type).toBe('select');
-      expect(ev.detail.steps[0]).toBeGreaterThanOrEqual(200);
-      expect(ev.detail.steps[0]).toBeLessThanOrEqual(202);
-      expect(ev.detail.steps[1]).toBeGreaterThanOrEqual(399);
-      expect(ev.detail.steps[1]).toBeLessThanOrEqual(401);
+      // draw_series maps drag endpoints [xStart, xEnd] via area/window to [ceil(d0x), floor(d1x) + 1)
+      // (src/host/live/live_views_draw.cpp:1842-1843).
+      const [ax, , aw] = s.geo.area, [wx0, wx1] = s.geo.window;
+      const toStep = (px: number) => wx0 + ((px - s.box.x - ax) / aw) * (wx1 - wx0);
+      expect(ev.detail.steps).toEqual([Math.ceil(toStep(xStart)), Math.floor(toStep(xEnd)) + 1]);
       expect((await received(srv, 's', 'select')).detail).toEqual(ev.detail);
       await drawn(page, 'caliper-view[view="s"]');
       await page.locator('caliper-view[view="s"]').screenshot({ path: shotPath(info, 'wasm-series-selection') });
@@ -626,15 +639,32 @@ test.describe('pan and zoom in the WebAssembly views', () => {
       let h = await geometry(page, 'h');
       const fit = await win(page, 'h');
       expect([fit.y0, fit.y1]).toEqual([0, 4]);   // the 4 x 8 cells fit the height, centred
-      expect((fit.x0 + fit.x1) / 2).toBeCloseTo(4, 6);
-      const p = h.at(5.5, 2.5);
+      expect((fit.x0 + fit.x1) / 2).toBe(4);
+      const raw = h.at(5.5, 2.5);
+      const p = { x: Math.round(raw.x), y: Math.round(raw.y) };
       await page.mouse.move(p.x, p.y);
       await page.mouse.wheel(0, -400);
-      await expect.poll(async () => (await win(page, 'h')).x1 - (await win(page, 'h')).x0).toBeLessThan((fit.x1 - fit.x0) * 0.8);
+      // web_input.cpp:151-153 scales wheel dy by -1/100 -> +4; live_views_draw.cpp:2280 zooms by exp(0.15 * 4).
+      const f = Math.exp(0.15 * 4);
+      const [hax, hay, haw, hah] = h.geo.area;
+      const cx = fit.x0 + ((p.x - h.box.x - hax) / haw) * (fit.x1 - fit.x0);
+      const cy = fit.y0 + ((p.y - h.box.y - hay) / hah) * (fit.y1 - fit.y0);
+      const wantZ = {
+        x0: cx + (fit.x0 - cx) / f,
+        x1: cx + (fit.x1 - cx) / f,
+        y0: cy + (fit.y0 - cy) / f,
+        y1: cy + (fit.y1 - cy) / f,
+      };
+      const tolX = 8 * 2 ** -23 * (fit.x1 - fit.x0), tolY = 8 * 2 ** -23 * (fit.y1 - fit.y0);
+      await expect.poll(async () => {
+        const w = await win(page, 'h');
+        return Math.abs((w.x1 - w.x0) - (wantZ.x1 - wantZ.x0));
+      }).toBeLessThanOrEqual(tolX);
       const z = await win(page, 'h');
-      expect(z.y1 - z.y0).toBeLessThan(4 * 0.8);
-      expect(z.x0).toBeLessThan(5.5);
-      expect(z.x1).toBeGreaterThan(5.5);
+      expect(Math.abs(z.x0 - wantZ.x0)).toBeLessThanOrEqual(tolX);
+      expect(Math.abs(z.x1 - wantZ.x1)).toBeLessThanOrEqual(tolX);
+      expect(Math.abs(z.y0 - wantZ.y0)).toBeLessThanOrEqual(tolY);
+      expect(Math.abs(z.y1 - wantZ.y1)).toBeLessThanOrEqual(tolY);
       // Hover and pick at this zoom report the cell under the pointer.
       h = await geometry(page, 'h');
       const q = h.at(5.5, 2.5);
@@ -682,12 +712,21 @@ test.describe('pan and zoom in the WebAssembly views', () => {
       expect((await state(page, 's')).follow).toBe(true);
       const fit = await win(page, 's');
       const s = await geometry(page, 's');
-      const c = s.at(500, 500);
+      const rawC = s.at(500, 500);
+      const c = { x: Math.round(rawC.x), y: Math.round(rawC.y) };
       await page.mouse.move(c.x, c.y);
       await page.mouse.wheel(0, -400);
       await expect.poll(async () => (await state(page, 's')).follow).toBe(false);
       await expect(follow).toHaveAttribute('aria-pressed', 'false');
-      await expect.poll(async () => { const w = await win(page, 's'); return w.x1 - w.x0; }).toBeLessThan((fit.x1 - fit.x0) * 0.9);
+      // web_input.cpp:151-153 scales wheel dy by -1/100 -> +4; live_views_draw.cpp:1653 zooms by exp(0.15 * 4).
+      const f = Math.exp(0.15 * 4);
+      const scx = fit.x0 + ((c.x - s.box.x - s.geo.area[0]) / s.geo.area[2]) * (fit.x1 - fit.x0);
+      const wantSX0 = scx + (fit.x0 - scx) / f, wantSX1 = scx + (fit.x1 - scx) / f;
+      const sTol = 8 * 2 ** -23 * (fit.x1 - fit.x0);
+      await expect.poll(async () => {
+        const w = await win(page, 's');
+        return Math.max(Math.abs(w.x0 - wantSX0), Math.abs(w.x1 - wantSX1));
+      }).toBeLessThanOrEqual(sTol);
       const z = await win(page, 's');
       await page.mouse.down();
       await page.mouse.move(c.x + 80, c.y, { steps: 4 });
@@ -714,10 +753,18 @@ test.describe('pan and zoom in the WebAssembly views', () => {
       // A histogram keeps a zoom until a double click fits it again.
       const hf = await win(page, 'hist');
       const g = await geometry(page, 'hist');
-      await page.mouse.move(g.at(0, 10).x, g.at(0, 10).y);
+      const rawH = g.at(0, 10);
+      const hp = { x: Math.round(rawH.x), y: Math.round(rawH.y) };
+      await page.mouse.move(hp.x, hp.y);
       await page.mouse.wheel(0, -400);
-      await expect.poll(async () => { const w = await win(page, 'hist'); return w.x1 - w.x0; }).toBeLessThan((hf.x1 - hf.x0) * 0.9);
-      await page.mouse.dblclick(g.at(0, 10).x, g.at(0, 10).y);
+      const hcx = hf.x0 + ((hp.x - g.box.x - g.geo.area[0]) / g.geo.area[2]) * (hf.x1 - hf.x0);
+      const wantHX0 = hcx + (hf.x0 - hcx) / f, wantHX1 = hcx + (hf.x1 - hcx) / f;
+      const hTol = 8 * 2 ** -23 * (hf.x1 - hf.x0);
+      await expect.poll(async () => {
+        const w = await win(page, 'hist');
+        return Math.max(Math.abs(w.x0 - wantHX0), Math.abs(w.x1 - wantHX1));
+      }).toBeLessThanOrEqual(hTol);
+      await page.mouse.dblclick(hp.x, hp.y);
       await expect.poll(() => win(page, 'hist')).toEqual(hf);
     } finally {
       srv.proc.kill();
@@ -827,20 +874,47 @@ test('a scene\'s entity transform arrives intact through the stream, and the fit
     await plates(page, 7);
     expect((await state(page, 'world')).drawer).toBe('wasm');
     const geo = async () => JSON.parse(String((await wasmStats(page, 'world')).geometry ?? '{}')).world ?? null;
+    // SceneView uses sphere fit (box_fit_ = false, src/host/scene/camera.cpp:202-217):
+    // moved bounds [9, 11] x [1, 3] x [0, 0.5] -> centre (10, 2, 0.25), radius hypot(1, 1, 0.25),
+    // fovy = 45 deg, kDefaultFitMargin = 1.15.
+    const movedRadius = Math.hypot(1, 1, 0.25);
+    const halfFovY = Math.PI / 8;
+    const expectedDist = (area: number[]) => {
+      const aspect = area[2] / area[3];
+      const halfFovX = Math.atan(Math.tan(halfFovY) * aspect);
+      return (movedRadius / Math.sin(Math.min(halfFovY, halfFovX))) * 1.15;
+    };
+    // Exact 1-2-5 rule from src/host/scene/scale_bar.cpp:84-96 (kScaleBarShare = 0.2).
+    const expectedScaleBarMetres = (unitsPerPx: number, widthPx: number) => {
+      const most = unitsPerPx * widthPx * 0.2;
+      let k = Math.floor(Math.log10(most));
+      if (10 ** k > most) k--;
+      else if (10 ** (k + 1) <= most) k++;
+      for (const m of [5, 2, 1]) {
+        const c = k >= 0 ? m * 10 ** k : m / 10 ** -k;
+        if (c <= most) return c;
+      }
+      return k >= 0 ? 10 ** k : 1 / 10 ** -k;
+    };
     const fit = async () => {
       const g = await geo();
       const o = g?.orbit;
-      if (!Array.isArray(o)) return `orbit ${JSON.stringify(o ?? null)}`;
+      if (!Array.isArray(o) || !Array.isArray(g?.area)) return `orbit ${JSON.stringify(o ?? null)}`;
       const [x, y, z, d] = o as number[];
-      const near = Math.abs(x - 10) < 1e-3 && Math.abs(y - 2) < 1e-3 && Math.abs(z - 0.25) < 1e-3;
-      return near && Number.isFinite(d) && d > 0.5 && d < 50 ? 'framed' : `orbit ${JSON.stringify(o)}`;
+      const wantD = expectedDist(g.area as number[]);
+      const targetOk = Math.abs(x - 10) <= 8 * 2 ** -23 * 10 &&
+        Math.abs(y - 2) <= 8 * 2 ** -23 * 2 &&
+        Math.abs(z - 0.25) <= 8 * 2 ** -23;
+      return targetOk && Math.abs(d - wantD) <= 8 * 2 ** -23 * wantD ? 'framed' : `orbit ${JSON.stringify(o)}`;
     };
     await expect.poll(fit, { timeout: 30_000 }).toBe('framed');
     // Whatever makes a fit fail, a camera or a scale bar that is not finite or not above zero fails here.
     const g = await geo();
     const [x, y, z, d] = g.orbit as number[];
     for (const v of [x, y, z, d]) expect(Number.isFinite(v), `orbit ${JSON.stringify(g.orbit)}`).toBe(true);
-    expect(d, 'the orbit\'s distance').toBeGreaterThan(0);
+    expect([x, y, z]).toEqual([10, 2, 0.25]);
+    const wantD = expectedDist(g.area as number[]);
+    expect(Math.abs(d - wantD)).toBeLessThanOrEqual(8 * 2 ** -23 * wantD);
     const band = g.scaleBar as number[] | null;
     expect(band, 'the scale bar is drawn').not.toBeNull();
     for (const v of band!) expect(Number.isFinite(v), `band ${JSON.stringify(band)}`).toBe(true);
@@ -853,9 +927,9 @@ test('a scene\'s entity transform arrives intact through the stream, and the fit
     expect(Number.isFinite(metres) && Number.isFinite(pixels)).toBe(true);
     expect(metres).toBeGreaterThan(0);
     expect(pixels).toBeGreaterThan(0);
-    const perPixel = (2 * d * Math.tan(Math.PI / 8)) / g.area[3];
-    expect(Math.abs(metres / pixels - perPixel) / perPixel).toBeLessThan(1e-6);
-    expect(metres, 'a bar of the moved points\' scale').toBeLessThan(10);
+    const perPixel = (2 * d * Math.tan(halfFovY)) / g.area[3];
+    expect(Math.abs(metres / pixels - perPixel) / perPixel).toBeLessThanOrEqual(8 * 2 ** -23);
+    expect(metres, 'scale bar length from 1-2-5 rule').toBe(expectedScaleBarMetres(perPixel, g.area[2]));
     // The library pieces in the module's last published frame.
     const st = await wasmStats(page, 'world');
     const shapes = JSON.parse(String(st.sceneShapes ?? '{}')).world as { draw: string; pieces: number } | undefined;

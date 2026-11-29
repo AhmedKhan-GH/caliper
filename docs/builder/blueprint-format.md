@@ -1,12 +1,12 @@
 # Blueprint Format
 
-Blueprint format version 3 (`caliper_blueprint = 3`) is the unified format for instruments written as blueprints. Every blueprint begins with `caliper_blueprint = 3` and an `[instrument]` table (`"instrument"` in JSON). Earlier format versions (`0`, `1` and `2`) are retired, and the reader refuses any version other than `3` with `blueprint.unsupported_version`. The JSON Schema is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` (`$id = "urn:caliper:schema:blueprint:v3"`), and Caliper MCP (`caliper-mcp`) serves it at `caliper://schema/caliper-blueprint-v3.schema.json`.
+Blueprint format version 4 (`caliper_blueprint = 4`) is the unified format for instruments written as blueprints. Every blueprint begins with `caliper_blueprint = 4` and an optional `[instrument]` table (`"instrument"` in JSON) with no `id` key. The manifest `<stem>.caliper.toml` is the sole source of a saved blueprint instrument's ID. Earlier format versions (`0`, `1`, `2`, and `3`) are retired, and the reader refuses any version other than `4` with `blueprint.unsupported_version`. The JSON Schema is `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` (`$id = "urn:caliper:schema:blueprint:v4"`), and Caliper MCP (`caliper-mcp`) serves it at `caliper://schema/caliper-blueprint-v4.schema.json`.
 
 Whether a blueprint reads static workspace tables or connects to live tensors, step history, scenes, controls, state and GPU programs is a property of what the blueprint declares, not a separate blueprint subtype.
 
 ## Blueprint Keys
 
-A blueprint declares `[instrument]` metadata (`id`, `title`, `description`, `layout_locked`, `x`), `source` entries, `panel` entries and a `layout`. A blueprint can also declare live and interactive keys that connect panels to runs, kept steps, state variables, controls and GPU programs. This table lists the interactive and live keys and the page that describes each one.
+A blueprint declares optional `[instrument]` metadata (`title`, `description`, `layout_locked`, `x`), `source` entries, `panel` entries and a `layout`. A blueprint can also declare live and interactive keys that connect panels to runs, kept steps, state variables, controls and GPU programs. This table lists the interactive and live keys and the page that describes each one.
 
 | Key | Place | Content | Page |
 |---|---|---|---|
@@ -33,9 +33,9 @@ A binding reference can stand at some of these keys. [State and References](stat
 
 ## Version Rules
 
-Every blueprint starts with `caliper_blueprint = 3` before its first table, and the canonical writers always emit `caliper_blueprint = 3` with the `[instrument]` table. The reader accepts version `3` only and refuses any other version (including retired versions `0`, `1` and `2`) with `blueprint.unsupported_version`.
+Every blueprint starts with `caliper_blueprint = 4` before its first table, and the canonical writers always emit `caliper_blueprint = 4`. The `[instrument]` table is optional and holds only optional `title`, `description`, `layout_locked`, and `x` keys. The reader accepts version `4` only and refuses any other version (including retired versions `0`, `1`, `2`, and `3`) with `blueprint.unsupported_version`.
 
-A saved blueprint-based instrument in a workspace loads when its blueprint states `caliper_blueprint = 3`. Caliper App refuses any other format version before it opens the instrument ([Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
+A saved blueprint-based instrument in a workspace loads when its blueprint states `caliper_blueprint = 4`. Run `caliper install <folder>` to install a blueprint instrument into the user instruments folder. Caliper App refuses any other format version before it opens the instrument ([Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
 
 ## Scene Panel
 
@@ -89,7 +89,7 @@ The `bind` string has one of these forms:
 - `value` is a value that the blueprint holds.
 - `state:<id>` is a [state variable](state-and-references.md). A `readout` has no target and a `transport` binds `cursor`.
 
-Blueprint format 3 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
+Blueprint format 4 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
 
 | Kind | Targets | Options |
 |---|---|---|
@@ -160,7 +160,6 @@ The `[instrument]` table accepts the optional boolean key `layout_locked`. The d
 
 ```toml
 [instrument]
-id = "mnist-probe"
 title = "MNIST Probe"
 layout_locked = true
 ```

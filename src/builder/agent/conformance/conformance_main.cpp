@@ -87,7 +87,7 @@ constexpr const char* kFakeKey = "sk-ant-api03-TESTONLY-conformance-0123456789ab
 constexpr int kRows = 200;
 const std::vector<int64_t> kTensorShape = {4, 8, 16, 16};
 
-// The colours of the vision task, as the probe's (caliper_agent/probe.py).
+// The colours of the vision task, as the probe's (python/caliper/agent/probe.py).
 struct Colour {
     const char* name;
     unsigned char rgb[3];
@@ -464,8 +464,9 @@ std::vector<std::string> provider_args(const Options& o, const Provider& p) {
 // The sidecar's environment: the key through the key store's placement, the
 // offline switch unless --real, and this repository's sidecar on the path.
 bool sidecar_env(const Provider& p, acp::SpawnOptions* spawn, std::string* secret, std::string* problem) {
-    const std::string agent_dir = std::string(CALIPER_BUILDER_SOURCE_DIR) + "/agent";
-    spawn->env.push_back({"PYTHONPATH", agent_dir});
+    const std::string python_dir =
+        (fs::path(CALIPER_BUILDER_SOURCE_DIR) / ".." / ".." / "python").lexically_normal().string();
+    spawn->env.push_back({"PYTHONPATH", python_dir});
     spawn->env.push_back({"PYTHONDONTWRITEBYTECODE", "1"});
     if (p.kind == "scripted") {
         spawn->env.push_back({"ANTHROPIC_API_KEY", kFakeKey});
@@ -871,7 +872,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
         spawn.env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
     }
     acp::AcpClientOptions co;
-    co.agent_argv = {o.python, "-P", "-m", "caliper_agent", "--command-table",
+    co.agent_argv = {o.python, "-P", "-m", "caliper.agent", "--command-table",
                      std::string(CALIPER_BUILDER_SOURCE_DIR) + "/commands/command_table.json", "--api-file", w.api_file};
     for (const auto& a : provider_args(o, p)) co.agent_argv.push_back(a);
     if (p.kind == "openai-compatible") {
@@ -974,7 +975,7 @@ bool probe(const Options& o, const Provider& p, ModelCaps* caps, std::string* se
     acp::SpawnOptions spawn;
     if (!sidecar_env(p, &spawn, secret, problem)) return false;
     spawn.env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
-    spawn.argv = {o.python, "-P", "-m", "caliper_agent", "probe"};
+    spawn.argv = {o.python, "-P", "-m", "caliper.agent", "probe"};
     for (const auto& a : provider_args(o, p)) spawn.argv.push_back(a);
     if (o.model.empty()) spawn.argv.insert(spawn.argv.end(), {"--model", "claude-haiku-5-5"});
     acp::RunLimits limits;
@@ -996,8 +997,10 @@ bool probe(const Options& o, const Provider& p, ModelCaps* caps, std::string* se
 
 std::string sidecar_version(const Options& o) {
     acp::SpawnOptions spawn;
-    spawn.argv = {o.python, "-P", "-m", "caliper_agent", "--version"};
-    spawn.env = {{"PYTHONPATH", std::string(CALIPER_BUILDER_SOURCE_DIR) + "/agent"}, {agent::kOfflineVariable, "1"}};
+    const std::string python_dir =
+        (fs::path(CALIPER_BUILDER_SOURCE_DIR) / ".." / ".." / "python").lexically_normal().string();
+    spawn.argv = {o.python, "-P", "-m", "caliper.agent", "--version"};
+    spawn.env = {{"PYTHONPATH", python_dir}, {agent::kOfflineVariable, "1"}};
     acp::RunLimits limits;
     limits.timeout_ms = 60000;
     std::string out = acp::run_process(spawn, limits).out;

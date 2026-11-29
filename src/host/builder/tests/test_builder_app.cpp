@@ -59,9 +59,8 @@ std::string acceptance_script(const std::string& data) {
         "pane source table:run42_metrics",
         "pane source tensor:attn_weights",
         "wait 20", "leave", "wait 5", "shot app-builder-1-dropped",
-        // The blueprint's id, title and description, with nothing focused.
+        // The blueprint's title and description, with nothing focused.
         "key escape",
-        "click prop:blueprint.id", "type run42-dashboard", "key enter",
         "click prop:blueprint.title", "key cmd+a", "type Run 42", "key enter",
         "click prop:blueprint.description",
         "type Loss and accuracy of run 42, the attention of its first layer,\\nand the metrics as a table.",
@@ -182,11 +181,11 @@ void saved_dashboard(const std::string& root) {
     }
     std::ofstream f(root + "/build.jsonl");
     f << R"({"name":"data.import","args":{"paths":["data/run42_metrics.csv"],"run":true}})" << "\n"
-      << R"({"name":"blueprint.new","args":{"id":"run42-dashboard","title":"Run 42"}})" << "\n"
+      << R"({"name":"blueprint.new","args":{"title":"Run 42"}})" << "\n"
       << R"({"name":"source.add","args":{"id":"metrics","catalog":"table:run42_metrics"}})" << "\n"
       << R"({"name":"panel.create","args":{"id":"curves","primitive":"series","bind":{"x":"metrics.step","y":["metrics.loss"]}}})"
       << "\n"
-      << R"({"name":"instrument.save","args":{"overwrite":true}})" << "\n"
+      << R"({"name":"instrument.save","args":{"id":"run42-dashboard","overwrite":true}})" << "\n"
       << R"({"name":"instrument.open","args":{"id":"run42-dashboard"}})" << "\n";
 }
 
@@ -277,7 +276,7 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
     CHECK(run.err.find("[ui] done") != std::string::npos);
 
     // The saved instrument is the fixture.
-    const std::string saved = ws + "/instruments/run42-dashboard/run42-dashboard.blueprint.toml";
+    const std::string saved = ws + "/instruments/run-42/run-42.blueprint.toml";
     REQUIRE(std::filesystem::is_regular_file(saved));
     auto parsed = caliper_builder::blueprint::parse_toml(read_text(saved));
     REQUIRE(parsed.ok());
@@ -297,9 +296,9 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
     }
     CHECK(made);
     CHECK(imported);
-    // The script's edits make 38 commands of the builder origin, 15 of them
+    // The script's edits make 37 commands of the builder origin, 15 of them
     // layout.set from its drags.
-    CHECK(built == 38);
+    CHECK(built == 37);
     CHECK(saved_line);
     CHECK(reopened);
 
@@ -479,7 +478,7 @@ TEST_CASE("builder app: a panel removed with its x, its menu and the delete key,
     {
         std::ofstream f(root + "/build.jsonl");
         f << R"({"name":"data.import","args":{"paths":["data/run42_metrics.csv"],"run":true}})" << "\n"
-          << R"({"name":"blueprint.new","args":{"id":"run42-dashboard","title":"Run 42"}})" << "\n"
+          << R"({"name":"blueprint.new","args":{"title":"Run 42"}})" << "\n"
           << R"({"name":"source.add","args":{"id":"metrics","catalog":"table:run42_metrics"}})" << "\n"
           << R"({"name":"panel.create","args":{"id":"curves","primitive":"series","bind":{"x":"metrics.step","y":["metrics.loss"]}}})"
           << "\n"
@@ -489,7 +488,7 @@ TEST_CASE("builder app: a panel removed with its x, its menu and the delete key,
           << R"({"name":"layout.set","args":{"layout":{"root":"main","nodes":[)"
           << R"({"id":"main","split":"horizontal","ratio":0.6,"children":["curves","side"]},)"
           << R"({"id":"side","split":"tabs","children":["accuracy","rows"]}]}}})" << "\n"
-          << R"({"name":"instrument.save","args":{"overwrite":true}})" << "\n"
+          << R"({"name":"instrument.save","args":{"id":"run42-dashboard","overwrite":true}})" << "\n"
           << R"({"name":"instrument.open","args":{"id":"run42-dashboard"}})" << "\n";
     }
     const std::string script =
@@ -540,12 +539,12 @@ TEST_CASE("builder app: non-closable panel and Lock Layout hide close controls a
     {
         std::ofstream f(root + "/build.jsonl");
         f << R"({"name":"data.import","args":{"paths":["data/run42_metrics.csv"],"run":true}})" << "\n"
-          << R"({"name":"blueprint.new","args":{"id":"lock-test","title":"Lock Test"}})" << "\n"
+          << R"({"name":"blueprint.new","args":{"title":"Lock Test"}})" << "\n"
           << R"({"name":"source.add","args":{"id":"metrics","catalog":"table:run42_metrics"}})" << "\n"
           << R"({"name":"panel.create","args":{"id":"curves","primitive":"series","closable":false,"bind":{"x":"metrics.step","y":["metrics.loss"]}}})"
           << "\n"
           << R"({"name":"panel.create","args":{"id":"rows","primitive":"table","bind":{"rows":"metrics"}}})" << "\n"
-          << R"({"name":"instrument.save","args":{"overwrite":true}})" << "\n"
+          << R"({"name":"instrument.save","args":{"id":"lock-test","overwrite":true}})" << "\n"
           << R"({"name":"instrument.open","args":{"id":"lock-test"}})" << "\n";
     }
     // 1) Non-closable `curves` ignores Delete/Backspace and exposes no remove:curves.
@@ -927,7 +926,7 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
     }
     const std::string results = root + "/results.jsonl";
     std::ofstream(root + "/agent.jsonl")
-        << R"({"name":"blueprint.new","origin":"agent","args":{"id":"agent-board","title":"Agent board"}})" << "\n";
+        << R"({"name":"blueprint.new","origin":"agent","args":{"title":"Agent board"}})" << "\n";
     const auto run = run_app(exe, root,
                              "wait 30; page instrument; wait-file " + results + "; wait 30; page instrument; leave; wait 5; "
                              "shot instrument; key escape; page landing; wait 10; key f6; page blueprint; wait 10; shot back; quit",

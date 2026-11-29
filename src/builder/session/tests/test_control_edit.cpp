@@ -110,7 +110,6 @@ TEST_CASE("control layout: a new control joins the row of controls under the who
 
 TEST_CASE("control commands: their own refusals come before the validator") {
     blueprint::Blueprint s;
-    s.instrument.id = "m1";
     s.panels = {panel("world")};
     s.controls = {control("lr")};
     s.version = blueprint::kFormatVersion;
@@ -139,7 +138,7 @@ TEST_CASE("control commands: their own refusals come before the validator") {
 
 TEST_CASE("control commands: create, patch and remove edit the open blueprint with a diff and undo") {
     auto s = open_session(fresh_dir("control_edit") + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "m1"}});
+    ok(*s, "blueprint.new");
     CHECK(s->open_blueprint()->blueprint.version == blueprint::kFormatVersion);
 
     // A dry run checks and shows the diff, and changes nothing.
@@ -183,7 +182,7 @@ TEST_CASE("control commands: create, patch and remove edit the open blueprint wi
 
 TEST_CASE("control commands: a control placed below a scene panel, and the version raise is one undo step") {
     auto s = open_session(fresh_dir("control_edit_place") + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "m1"}});
+    ok(*s, "blueprint.new");
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     const blueprint::Blueprint before = s->open_blueprint()->blueprint;
     ok(*s, "control.create",
@@ -202,7 +201,7 @@ TEST_CASE("control commands: a control placed below a scene panel, and the versi
 
 TEST_CASE("control closable and layout.lock enforce non-closable controls and undo") {
     auto s = open_session(fresh_dir("control_closable") + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "m2"}});
+    ok(*s, "blueprint.new");
     ok(*s, "control.create", {{"id", "lr"}, {"kind", "slider"}, {"closable", false}, {"bind", "param:lr"}});
     ok(*s, "control.create", {{"id", "pause"}, {"kind", "button"}, {"bind", "run:pause"}});
 

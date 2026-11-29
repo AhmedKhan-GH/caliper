@@ -1349,6 +1349,8 @@ std::vector<caliper_builder::ProgramStatus> drawn_items(const caliper_draw::Draw
         d.memory_bytes = s.memory_bytes;
         d.memory_limit_bytes = s.memory_limit_bytes;
         if (s.resource_step >= 0) d.resource_step = s.resource_step;
+        d.draws = s.draws;
+        d.instances = s.instances;
         if (!s.error.ok()) {
             d.error = caliper_builder::ProgramError{s.error.code, s.error.message, s.error.line, s.error.column};
             d.error_where = s.error.where;
@@ -2159,7 +2161,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
         dl->AddRectFilled(area.Min, area.Max, L.ground);
-        if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.id}, area, L);
+        if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.title.value_or("")}, area, L);
         else draw_hint("No panels", empty_hint_, area, L);
         return;
     }

@@ -22,10 +22,10 @@ cs::ParseResult programs_fixture() {
     return r;
 }
 
-// A version 3 document with one scene panel `world`, a series panel `chart`
+// A version 4 document with one scene panel `world`, a series panel `chart`
 // and the given TOML after them.
 std::string with_panels(const std::string& rest) {
-    return "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n"
+    return "caliper_blueprint = 4\n"
            "[[source]]\nid = \"s\"\ncatalog = \"live:loss\"\n"
            "[[panel]]\nid = \"world\"\nprimitive = \"scene\"\nbind = { scene = \"live:model\" }\n"
            "[[panel]]\nid = \"chart\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n" +
@@ -39,9 +39,9 @@ const char* const kProgram =
 
 }  // namespace
 
-TEST_CASE("a version 3 blueprint with programs and provenance parses into the expected blueprint") {
+TEST_CASE("a version 4 blueprint with programs and provenance parses into the expected blueprint") {
     const cs::Blueprint s = programs_fixture().blueprint;
-    CHECK(s.version == 3);
+    CHECK(s.version == 4);
     REQUIRE(s.programs.size() == 2);
     const cs::Program& rows = s.programs[0];
     CHECK(rows.id == "rows");
@@ -69,7 +69,7 @@ TEST_CASE("a version 3 blueprint with programs and provenance parses into the ex
     REQUIRE(s.provenance.reviewed.size() == 1);
     CHECK(s.provenance.reviewed[0].target == "program:rows");
     CHECK(s.find_program("image") == &s.programs[1]);
-    CHECK(cs::required_version(s) == 3);
+    CHECK(cs::required_version(s) == 4);
     const cs::ValidationReport report = cs::validate(s);
     CHECK_MESSAGE(report.ok(), dump(report.diagnostics));
 }
@@ -200,7 +200,7 @@ TEST_CASE("a toggle binds an intervention point or a parameter, and takes no opt
     CHECK_FALSE(cs::control_takes_target(cs::ControlKind::slider, *t));
     CHECK_FALSE(cs::control_takes_target(cs::ControlKind::button, *t));
 
-    const std::string head = "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n[[control]]\nid = \"k\"\nkind = \"toggle\"\n";
+    const std::string head = "caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"toggle\"\n";
     for (const char* bind : {"intervene:blocks.0.attn", "param:use_bias"}) {
         CAPTURE(bind);
         const cs::ValidationReport r = cs::check_toml(head + "bind = \"" + bind + "\"\n");
@@ -209,11 +209,11 @@ TEST_CASE("a toggle binds an intervention point or a parameter, and takes no opt
     CHECK(has(cs::check_toml(head + "bind = \"run:pause\"\n").diagnostics, "blueprint.control_mismatch", "control[0].bind"));
     CHECK(has(cs::check_toml(head + "bind = \"param:x\"\noptions = { min = 0 }\n").diagnostics, "blueprint.control_mismatch",
               "control[0].options.min"));
-    CHECK(has(cs::check_toml("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n[[control]]\nid = \"k\"\nkind = \"slider\"\n"
+    CHECK(has(cs::check_toml("caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"slider\"\n"
                              "bind = \"intervene:blocks.0\"\n")
                   .diagnostics,
               "blueprint.control_mismatch", "control[0].bind"));
-    CHECK(has(cs::check_toml("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n[[control]]\nid = \"k\"\nkind = \"transport\"\n"
+    CHECK(has(cs::check_toml("caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"transport\"\n"
                              "bind = \"value\"\n")
                   .diagnostics,
               "blueprint.control_mismatch", "control[0].bind"));
@@ -477,9 +477,9 @@ TEST_CASE("one piece reads and writes as JSON and as piece.toml with the same ha
 
 #include "schema_check.h"
 
-TEST_CASE("the schema of version 3 takes inline pieces and instances, and refuses a mixed program") {
+TEST_CASE("the schema of version 4 takes inline pieces and instances, and refuses a mixed program") {
     const SchemaChecker checker(
-        json::parse(read_file(std::string(CALIPER_BLUEPRINT_FIXTURES) + "/../../schema/caliper-blueprint-v3.schema.json")));
+        json::parse(read_file(std::string(CALIPER_BLUEPRINT_FIXTURES) + "/../../schema/caliper-blueprint-v4.schema.json")));
     const auto r = field_blueprint();
     REQUIRE(r.ok());
     json doc = cs::to_json(r.blueprint);
@@ -519,7 +519,7 @@ TEST_CASE("a blueprint that names a stage gets blueprint.stage_replaced, which s
 
 TEST_CASE("a blueprint that still holds a stage table opens, with blueprint.stage_replaced as a warning and without the stage") {
     const std::string stage = "[[stage]]\npanel = \"world\"\nentity = \"e\"\nkind = \"vertex\"\nwgsl = \"x\"\n";
-    const std::string head = "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n";
+    const std::string head = "caliper_blueprint = 4\n";
     const auto r = cs::parse_toml(head + stage + stage);
     REQUIRE_MESSAGE(r.ok(), dump(r.diagnostics));
     int warnings = 0;
@@ -532,7 +532,7 @@ TEST_CASE("a blueprint that still holds a stage table opens, with blueprint.stag
     CHECK(has(r.diagnostics, "blueprint.stage_replaced", "stage[1]"));
     CHECK(cs::to_toml(r.blueprint).find("[[stage]]") == std::string::npos);
 
-    const auto j = cs::from_json(json::parse(R"({"caliper_blueprint": 3, "instrument": {"id": "a"},
+    const auto j = cs::from_json(json::parse(R"({"caliper_blueprint": 4,
                                                   "stage": [{"panel": "w", "entity": "e", "kind": "material", "wgsl": "x"}]})"));
     REQUIRE_MESSAGE(j.ok(), dump(j.diagnostics));
     CHECK(has(j.diagnostics, "blueprint.stage_replaced", "stage[0]"));
@@ -540,7 +540,7 @@ TEST_CASE("a blueprint that still holds a stage table opens, with blueprint.stag
 
 TEST_CASE("old stage review hashes do not prevent a blueprint from opening") {
     const std::string hash(64, 'a');
-    const json document = {{"caliper_blueprint", 3}, {"instrument", {{"id", "a"}}},
+    const json document = {{"caliper_blueprint", 4},
                            {"stage", {{{"panel", "world"}, {"entity", "e"}, {"kind", "material"}, {"wgsl", "x"}}}},
                            {"provenance", {{"foreign", true},
                                            {"reviewed", {{{"target", "stage:world/e/material"}, {"sha256", hash}},

@@ -293,9 +293,7 @@ TEST_CASE("prepare: a text panel shows its text and the last value") {
 }
 
 TEST_CASE("prepare: states take the panel's place, as short noun phrases naming the source") {
-    const blueprint::Blueprint s = parse(R"(caliper_blueprint = 3
-[instrument]
-id = "t"
+    const blueprint::Blueprint s = parse(R"(caliper_blueprint = 4
 [[source]]
 id = "gpu"
 catalog = "feed:gpu"
@@ -365,7 +363,6 @@ TEST_CASE("prepare: a scene panel names its live scene and keeps its options, wi
     namespace cs = caliper_builder::blueprint;
     cs::Blueprint s;
     s.version = blueprint::kFormatVersion;
-    s.instrument.id = "t";
     cs::Panel p;
     p.id = "world";
     p.primitive = cs::Primitive::scene;

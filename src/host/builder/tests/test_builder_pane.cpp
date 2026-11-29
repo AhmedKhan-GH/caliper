@@ -83,7 +83,7 @@ Rig rig(const std::string& name) {
     const blueprint::Blueprint d = dashboard_fixture();
     cb::CommandInvocation inv;
     inv.name = "blueprint.new";
-    inv.args = {{"id", d.instrument.id}, {"title", *d.instrument.title}, {"description", *d.instrument.description}};
+    inv.args = {{"title", *d.instrument.title}, {"description", *d.instrument.description}};
     inv.origin = cb::CommandOrigin::builder;
     REQUIRE(r.s->invoke(inv).ok);
     auto port = std::make_unique<BusyPort>(*r.s);
@@ -1096,13 +1096,6 @@ TEST_CASE("builder pane: a new blueprint's id from its title") {
     CHECK(pane_new_blueprint_id("42 runs", none) == "d-42-runs");
     CHECK(pane_new_blueprint_id("Untitled", [](const std::string& id) { return id == "untitled"; }) == "untitled-2");
     CHECK(pane_valid_id(pane_new_blueprint_id(std::string(200, 'x'), none)));
-    // The blueprint's own id, renamed through its text.
-    Rig r = rig("pane-blueprint-id");
-    REQUIRE(r.pane->set_blueprint_id("run42-board"));
-    CHECK(r.pane->open_blueprint()->blueprint.instrument.id == "run42-board");
-    CHECK(r.pane->sent().back().name == "blueprint.set_text");
-    CHECK_FALSE(r.pane->set_blueprint_id("Run 42"));
-    CHECK(r.pane->error().code == "blueprint.bad_id");
 }
 
 namespace {

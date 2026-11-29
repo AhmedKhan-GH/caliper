@@ -8,7 +8,7 @@ The pane is not on the live page, and Caliper Web shows a blueprint without it.
 
 There are three ways to the pane:
 
-- **A new instrument.** On the landing screen, F3 New dashboard makes a new blueprint and opens it in build mode. Type `new <title>` in the command line and press Enter to set the title. F3 also takes the command line's text as the title. A blueprint without a title is called Untitled. The instrument id comes from the title: its letters and digits in lower case, with one `-` for every other run of characters. For example, "Run 42" gives `run-42`.
+- **A new instrument.** On the landing screen, F3 New dashboard makes a new blueprint and opens it in build mode. Type `new <title>` in the command line and press Enter to set the title. F3 also takes the command line's text as the title. A blueprint without a title is called Untitled. When you save an unsaved blueprint, `instrument.save` derives its workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or `dashboard` when untitled. For example, "Run 42" gives `run-42`.
 - **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled dashboard opens when no blueprint is open. On the live page, a new Untitled dashboard opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
 - **An open blueprint.** ⌘B Build in the page bar (Ctrl+B Build elsewhere) turns build mode on and off. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
 
@@ -89,7 +89,7 @@ A slice's or a reduce's axis is a choice of every axis of the step's input, each
 
 An index outside a slice's axis range is set to the nearer end, such as `3` for a `7` typed on an axis of 4. The field then says `7 is outside 0–3` until the next change of the transforms. A negative index counts from the end, as the blueprint format says.
 
-With nothing focused, Properties shows the blueprint's id, title, description, Lock layout flag, numbers of panels and sources, and file. Text and numbers apply as you type. Ids apply on Enter or when you leave the field.
+With nothing focused, Properties shows the blueprint's title, description, Lock layout flag, numbers of panels and sources, and file (plus its workspace id when saved). Text and numbers apply as you type.
 
 ## Blueprint Text
 
@@ -127,4 +127,4 @@ The pane changes the workspace only through commands of the builder session, fro
 
 Undo and Redo use the workspace's one history, so they take back whatever came last. This can be a change made by hand, an agent's change approved on the approval cards, or an accepted ⌘K proposal. The pane refuses a change that the blueprint would refuse before it sends anything, and it gives the validator's reason.
 
-Renaming a panel or a source, and editing the blueprint's id, title or description, send `blueprint.set_text` of the whole blueprint. A panel placed on another's left or at an edge of the whole layout is placed with `layout.set`.
+Renaming a panel or a source, and editing the blueprint's title or description, send `blueprint.set_text` of the whole blueprint. A panel placed on another's left or at an edge of the whole layout is placed with `layout.set`.

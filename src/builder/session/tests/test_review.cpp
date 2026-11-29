@@ -44,7 +44,7 @@ struct Fixture {
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n2,0.25\n");
         s = open_session(ws);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-        ok(*s, "blueprint.new", {{"id", "dash"}});
+        ok(*s, "blueprint.new");
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
     }
@@ -108,7 +108,7 @@ TEST_CASE("an agent's blueprint edit waits for the person's review with its diff
     const json review = pending[0].review;
     REQUIRE(review.is_object());
     const std::string diff = review["diff"].get<std::string>();
-    CHECK(diff.rfind("--- a/dash.blueprint.toml\n+++ b/dash.blueprint.toml\n", 0) == 0);
+    CHECK(diff.rfind("--- a/blueprint.toml\n+++ b/blueprint.toml\n", 0) == 0);
     CHECK(diff.find("-title = \"By program\"") != std::string::npos);
     CHECK(diff.find("+title = \"From the agent\"") != std::string::npos);
     CHECK(review["warnings"].is_array());
@@ -222,7 +222,7 @@ TEST_CASE("review is set per origin and review.status tells each caller") {
     options.review = ReviewSettings{false, false, false, false, false};
     auto opened = Session::open(fresh_dir("review-settings-off") + "/workspace", options);
     REQUIRE(opened.error.ok());
-    ok(*opened.session, "blueprint.new", {{"id", "x"}}, kMcp);
+    ok(*opened.session, "blueprint.new", json::object(), kMcp);
     ok(*opened.session, "source.add", {{"id", "one"}, {"sql", "SELECT 1 AS one"}}, kMcp);
 }
 
@@ -258,7 +258,7 @@ TEST_CASE("an approval after the open blueprint changed applies only the change 
     // Another blueprint opened meanwhile: refused.
     const CommandResult d = invoke(*f.s, "source.add", {{"id", "z"}, {"sql", "SELECT 2 AS two"}}, kMcp);
     REQUIRE(d.error.code == "command.needs_approval");
-    ok(*f.s, "blueprint.new", {{"id", "other"}}, kUi);
+    ok(*f.s, "blueprint.new", json::object(), kUi);
     CHECK(f.s->registry().approve(d.approval).error.code == "history.conflict");
     CHECK(f.s->open_blueprint()->blueprint.sources.empty());
 }
@@ -267,7 +267,7 @@ TEST_CASE("an approval after the open blueprint changed applies only the change 
 TEST_CASE("the stand-in's server holds a reviewed call until it is approved, denied or timed out") {
     const std::string ws = fresh_dir("review-http") + "/workspace";
     auto s = open_session(ws);
-    ok(*s, "blueprint.new", {{"id", "web"}});
+    ok(*s, "blueprint.new");
     // One session behind a server for each origin a token can have; the
     // decisions are made when the call is parked, and only the "late" server
     // has a short wait, for the call that nobody decides.
@@ -394,7 +394,7 @@ TEST_CASE("the stand-in host reviews the origins --review names and prints each 
         caller.join();
         return reply;
     };
-    CHECK(post("blueprint.new", {{"id", "hosted"}}, "mcp")["ok"] == true);  // replaces the document; no diff to review
+    CHECK(post("blueprint.new", json::object(), "mcp")["ok"] == true);  // replaces the document; no diff to review
     CHECK(call_and_decide("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS one"}}, "allow")["ok"] == true);
     CHECK(call_and_decide("source.add", {{"id", "two"}, {"sql", "SELECT 2 AS two"}}, "deny")["error"]["code"] ==
           "command.denied");
@@ -424,7 +424,7 @@ TEST_CASE("the stand-in host reviews the origins --review names and prints each 
                         args.dump(), {}, 30000)
                 .json_body();
         };
-        CHECK(post2("blueprint.new", {{"id", "hosted"}})["ok"] == true);
+        CHECK(post2("blueprint.new", json::object())["ok"] == true);
         CHECK(post2("source.add", {{"id", "three"}, {"sql", "SELECT 3 AS three"}})["ok"] == true);
         CHECK(post2("review.status", json::object())["result"]["origin"] == "agent");
         CHECK(post2("review.status", json::object())["result"]["blueprint_edits"] == false);

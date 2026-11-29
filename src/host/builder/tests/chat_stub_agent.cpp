@@ -415,7 +415,7 @@ void live_entropy(const json& id) {
     int n = 0;
     auto row = [&n] { return "e" + std::to_string(++n); };
     auto ok = [&](const json& r) { return !r.contains("error"); };
-    bool good = ok(caliper_call(mcp, row(), "blueprint_new", "edit", {{"id", "attention-entropy"}, {"title", "Attention entropy"}}));
+    bool good = ok(caliper_call(mcp, row(), "blueprint_new", "edit", {{"title", "Attention entropy"}}));
     good = good && ok(caliper_call(mcp, row(), "source_add", "edit", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}}));
     good = good && ok(caliper_call(mcp, row(), "source_add", "edit", {{"id", "attn"}, {"catalog", "live:attn"}}));
     good = good && ok(caliper_call(mcp, row(), "source_add", "edit",

@@ -23,11 +23,11 @@ Update all nine primitive name lists first:
 1. `src/builder/include/caliper_builder/blueprint/blueprint.h` (`enum class Primitive` and `primitive_version()`).
 2. `src/builder/blueprint/blueprint.cpp` (`kPrimitives[]`).
 3. `src/builder/blueprint/common.cpp` (`slots_of()`, `options_of()`, and versioned name lists).
-4. `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json`.
+4. `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json`.
 5. `src/builder/commands/command_table.cpp`, then regenerate `src/builder/commands/command_table.json` and `docs/reference/mcp-commands.md`.
 6. `src/host/builder/builder_pane_edits.cpp` (palette entries, display labels, and default slots).
 7. `src/host/builder/builder_pane_layout.cpp` (palette row budget in the builder pane).
-8. `src/builder/agent/caliper_agent/prompt.py` (primitive list in the Caliper Agent prompt).
+8. `python/caliper/agent/prompt.py` (primitive list in the Caliper Agent prompt).
 9. `web/src/blueprint/types.ts` (`Primitive` type union and payload interface).
 
 Next, implement validation, bounded serialization, native display, and browser display:

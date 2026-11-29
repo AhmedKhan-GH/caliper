@@ -203,7 +203,6 @@ private:
     // ---- the instrument and the ids -------------------------------------------
 
     void instrument() {
-        id(blueprint_.instrument.id, "instrument.id");
         if (blueprint_.instrument.title)
             text(*blueprint_.instrument.title, "instrument.title", limits::kTitleChars, TextKind::line, false);
         if (blueprint_.instrument.description)

@@ -1,10 +1,9 @@
 # Every primitive, every option, every transform and extension tables at
 # several levels.
-caliper_blueprint = 3
+caliper_blueprint = 4
 x = { editor = { zoom = 1.5, open = ["a", "b"] } }
 
 [instrument]
-id = "every_primitive"
 title = "Every primitive"
 description = "Line one.\n\tLine two, with a tab and \"quotes\" and a backslash \\."
 x = { note = "kept" }

@@ -2,7 +2,7 @@
 """Agent-built MNIST instrument and first-layer filter intervention through caliper-mcp.
 
 Drives the hidden Caliper app exclusively through ``caliper-mcp`` on a managed run of
-``examples/mnist/train.py`` (the canonical PyTorch MNIST CNN from pytorch/examples/mnist):
+``python/caliper/examples/mnist.py`` (the canonical PyTorch MNIST CNN from pytorch/examples/mnist):
 
 1. Builds a live instrument containing:
    - a 10x10 row-normalized confusion matrix (one-pass WGSL GPU tensor program + existing
@@ -17,7 +17,7 @@ Drives the hidden Caliper app exclusively through ``caliper-mcp`` on a managed r
    after intervention, and clears the intervention to verify recovery.
 
 Usage:
-    python examples/mnist/agent_instrument.py [<capture_dir>]
+    python tests/acceptance/agent_instrument.py [<capture_dir>]
         [--app <caliper>] [--mcp <caliper-mcp>] [--python <python>]
         [--data-dir <mnist_cache>] [--work <work_dir>] [--limit-s 300] [--ctest]
 
@@ -44,7 +44,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TRAIN_SCRIPT = ROOT / "examples" / "mnist" / "train.py"
+TRAIN_SCRIPT = ROOT / "python" / "caliper" / "examples" / "mnist.py"
 DEFAULT_DATA_DIR = Path(
     os.environ.get("CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
@@ -412,7 +412,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
 
     # 1. Start the canonical MNIST training script as a managed run and pause while building.
     s.log_step("create blueprint and start managed MNIST training run")
-    s.call("blueprint_new", {"id": "mnist_agent", "title": "MNIST Agent Instrument"})
+    s.call("blueprint_new", {"title": "MNIST Agent Instrument"})
     started = s.call("run_start", {
         "script": "train.py",
         "args": [

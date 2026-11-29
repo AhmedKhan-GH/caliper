@@ -32,7 +32,7 @@ const std::vector<std::string>& interactive_commands() {
 TEST_CASE("the eighteen interactive commands are in the table and reach their handlers") {
     const std::string ws = fresh_dir("interactive-commands");
     auto s = open_session(ws);
-    ok(*s, "blueprint.new", {{"id", "bench"}});
+    ok(*s, "blueprint.new");
     for (const std::string& name : interactive_commands()) {
         CAPTURE(name);
         const auto& table = command_table();

@@ -83,6 +83,20 @@ function toPage(d: Dbg, box: { x: number; y: number }, x: number, y: number, yDo
   return { x: box.x + px, y: box.y + py, bx: px, by: py };
 }
 
+/** Expected linear-axis window after Plot2D.zoom about page pixel (px, py) with wheel delta dy (interact.ts, plot.ts). */
+function expectedZoom(d: Dbg, box: { x: number; y: number }, px: number, py: number, dy: number, yDown: boolean) {
+  const f = Math.exp(-dy * 0.0015);
+  const cx = d.window.x0 + ((px - box.x - d.area.x) / d.area.w) * (d.window.x1 - d.window.x0);
+  const fy = yDown ? (py - box.y - d.area.y) / d.area.h : (d.area.y + d.area.h - (py - box.y)) / d.area.h;
+  const cy = d.window.y0 + fy * (d.window.y1 - d.window.y0);
+  return {
+    x0: cx + (d.window.x0 - cx) / f,
+    x1: cx + (d.window.x1 - cx) / f,
+    y0: cy + (d.window.y0 - cy) / f,
+    y1: cy + (d.window.y1 - cy) / f,
+  };
+}
+
 async function shiftDrag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, alt = false, via: { x: number; y: number }[] = []) {
   await page.keyboard.down('Shift');
   if (alt) await page.keyboard.down('Alt');
@@ -143,17 +157,20 @@ test.describe('heatmap', () => {
     await push(page, 'h', { data: values(1), shape: [R, Cn], vmin: 0, vmax: 31 });
     const d = await dbg(page, 'h');
     const box = await bodyBox(page, 'h');
-    const p = toPage(d, box, 5.5, 2.5, true);
+    const raw = toPage(d, box, 5.5, 2.5, true);
+    const p = { x: Math.round(raw.x), y: Math.round(raw.y) };
     await page.mouse.move(p.x, p.y);
     await expect.poll(() => tip(page, 'h')).toBe('row 2  col 5\n21');
     expect((await sent(page, 'h')).at(-1)).toMatchObject({ event: { type: 'hover', detail: { row: 2, col: 5, value: 21 } } });
-    // Wheel up over the plot zooms in about the pointer, on both axes.
+    // Wheel up over the plot zooms in about the pointer, on both axes (factor exp(400 * 0.0015)).
     await page.mouse.wheel(0, -400);
     const z = (await dbg(page, 'h')).window;
-    expect(z.x1 - z.x0).toBeLessThan(Cn * 0.8);
-    expect(z.y1 - z.y0).toBeLessThan(R * 0.8);
-    expect(z.x0).toBeLessThan(5.5);
-    expect(z.x1).toBeGreaterThan(5.5);
+    const want = expectedZoom(d, box, p.x, p.y, -400, true);
+    const tolX = 1e-12 * Cn, tolY = 1e-12 * R;   // IEEE 754 float64 round-off
+    expect(Math.abs(z.x0 - want.x0)).toBeLessThanOrEqual(tolX);
+    expect(Math.abs(z.x1 - want.x1)).toBeLessThanOrEqual(tolX);
+    expect(Math.abs(z.y0 - want.y0)).toBeLessThanOrEqual(tolY);
+    expect(Math.abs(z.y1 - want.y1)).toBeLessThanOrEqual(tolY);
     // Dragging pans: content follows the pointer to the right, so the window moves left.
     await page.mouse.down();
     await page.mouse.move(p.x + 80, p.y, { steps: 4 });
@@ -170,15 +187,16 @@ test.describe('heatmap', () => {
     await push(page, 'h', { data: values(1), shape: [R, Cn], vmin: 0, vmax: 31 });
     const d = await dbg(page, 'h');
     const box = await bodyBox(page, 'h');
-    const p = toPage(d, box, 5.5, 2.5, true);
+    const raw = toPage(d, box, 5.5, 2.5, true);
+    const p = { x: Math.round(raw.x), y: Math.round(raw.y) };
     const picks = async () => (await sent(page, 'h')).filter((e) => e.event.type === 'pick');
     const hovers = async () => (await sent(page, 'h')).filter((e) => e.event.type === 'hover').length;
     await page.mouse.move(p.x, p.y);
     await page.mouse.down();
     // One pixel of motion already pans the window by one pixel's width of data.
     await page.mouse.move(p.x + 1, p.y);
-    const px = (d.window.x1 - d.window.x0) / d.area.w;
-    await expect.poll(async () => (await dbg(page, 'h')).window.x0).toBeCloseTo(d.window.x0 - px, 6);
+    const px = (1 / d.area.w) * (d.window.x1 - d.window.x0);
+    await expect.poll(async () => (await dbg(page, 'h')).window.x0).toBe(d.window.x0 - px);
     // Released 1 pixel from the press: a pick of the cell at the press point, with the window put back.
     await page.mouse.up();
     await expect.poll(async () => (await picks()).length).toBe(1);
@@ -195,8 +213,10 @@ test.describe('heatmap', () => {
     expect(await hovers()).toBe(h0);
     expect((await picks()).length).toBe(1);
     const back = (await dbg(page, 'h')).window;
-    expect(back.x0).toBeCloseTo(d.window.x0, 6);
-    expect(back.x1).toBeCloseTo(d.window.x1, 6);
+    // Six float64 pan additions/subtractions accumulate at most a few ULPs of the window span.
+    const panTol = 16 * Number.EPSILON * (d.window.x1 - d.window.x0);
+    expect(Math.abs(back.x0 - d.window.x0)).toBeLessThanOrEqual(panTol);
+    expect(Math.abs(back.x1 - d.window.x1)).toBeLessThanOrEqual(panTol);
   });
 
   test('shift-drag selects a block of cells and reports it', async ({ harness: page }) => {
@@ -299,14 +319,18 @@ test.describe('series', () => {
     await series(page, 's', 0, { n: 1000, f: 'i / 4' });
     const d = await dbg(page, 's');
     const box = await bodyBox(page, 's');
-    const p = toPage(d, box, 500, 125, false);
+    const raw = toPage(d, box, 500, 125, false);
+    const p = { x: Math.round(raw.x), y: Math.round(raw.y) };
     await page.mouse.move(p.x, p.y);
     await expect.poll(() => tip(page, 's')).toBe('step 500\ns 125');
     expect((await sent(page, 's')).at(-1)).toMatchObject({ event: { type: 'hover', detail: { step: 500, value: 125 } } });
     await page.mouse.wheel(0, -500);
     let z = await dbg(page, 's');
     expect(z.follow).toBe(false);
-    expect(z.window.x1 - z.window.x0).toBeLessThan(800);
+    const want = expectedZoom(d, box, p.x, p.y, -500, false);
+    const tol = 1e-12 * (d.window.x1 - d.window.x0);   // IEEE 754 float64 round-off
+    expect(Math.abs(z.window.x0 - want.x0)).toBeLessThanOrEqual(tol);
+    expect(Math.abs(z.window.x1 - want.x1)).toBeLessThanOrEqual(tol);
     const zoomed = z.window;
     await series(page, 's', 1000, { n: 100, f: 'i / 4' });
     z = await dbg(page, 's');
@@ -336,13 +360,14 @@ test.describe('series', () => {
     await series(page, 's', 0, { n: 1000, f: 'i' });
     const d = await dbg(page, 's');
     const box = await bodyBox(page, 's');
-    await shiftDrag(page, toPage(d, box, 200.2, 500, false), toPage(d, box, 399.8, 500, false));
+    const from = toPage(d, box, 200.2, 500, false), to = toPage(d, box, 399.8, 500, false);
+    const x0 = Math.ceil(from.x), x1 = Math.floor(to.x);
+    await shiftDrag(page, { x: x0, y: from.y }, { x: x1, y: to.y });
     const ev = (await events(page)).at(-1) as [string, { detail: { steps: number[] } }];
     expect(ev[0]).toBe('caliper-select');
-    expect(ev[1].detail.steps[0]).toBeGreaterThanOrEqual(200);
-    expect(ev[1].detail.steps[0]).toBeLessThanOrEqual(202);
-    expect(ev[1].detail.steps[1]).toBeGreaterThanOrEqual(399);
-    expect(ev[1].detail.steps[1]).toBeLessThanOrEqual(401);
+    // SeriesView.onSelect maps drag endpoints [x0, x1] via area/window to [ceil(d0x), floor(d1x) + 1).
+    const toStep = (px: number) => d.window.x0 + ((px - box.x - d.area.x) / d.area.w) * (d.window.x1 - d.window.x0);
+    expect(ev[1].detail.steps).toEqual([Math.ceil(toStep(x0)), Math.floor(toStep(x1)) + 1]);
   });
 });
 
@@ -415,13 +440,19 @@ test.describe('points', () => {
     expect(seen).toBe(true);
     await page.locator('#p3').screenshot({ path: shotPath(info, 'points-3d') });
     const box = await bodyBox(page, 'p3');
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const cx = Math.round(box.x + box.width / 2), cy = Math.round(box.y + box.height / 2);
+    await page.mouse.move(cx, cy);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 30, { steps: 5 });
+    await page.mouse.move(cx + 120, cy + 30, { steps: 5 });
     await page.mouse.up();
     await settled(page, 'p3');
+    const cam0 = d.camera as { az: number; el: number };
     const cam = (await dbg(page, 'p3')).camera as { az: number; el: number };
-    expect(cam.az).toBeGreaterThan((d.camera as { az: number }).az + 0.5);
+    // Orbit.rotate applies 0.01 rad/px (web/src/views/camera.ts:97-100); allow float64 step-summation round-off.
+    const wantAz = cam0.az + 120 * 0.01;
+    const wantEl = Math.max(-1.55, Math.min(1.55, cam0.el + 30 * 0.01));
+    expect(Math.abs(cam.az - wantAz)).toBeLessThanOrEqual(16 * Number.EPSILON * Math.max(1, Math.abs(wantAz)));
+    expect(Math.abs(cam.el - wantEl)).toBeLessThanOrEqual(16 * Number.EPSILON * Math.max(1, Math.abs(wantEl)));
     const after = await bodyPixels(page, '#p3');
     expect(Buffer.compare(Buffer.from(before.px.data), Buffer.from(after.px.data))).not.toBe(0);
   });
@@ -434,11 +465,11 @@ test.describe('points', () => {
     await push(page, 'p3', { data, shape: [n, 3], points_dims: 3, label_count: 0 });
     const cam0 = (await dbg(page, 'p3')).camera as { az: number; el: number; dist: number };
     const box = await bodyBox(page, 'p3');
-    const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    const cx = Math.round(box.x + box.width / 2), cy = Math.round(box.y + box.height / 2);
     await page.mouse.move(cx, cy);
     await page.mouse.down();
     await page.mouse.move(cx + 1, cy + 1);
-    await expect.poll(async () => ((await dbg(page, 'p3')).camera as { az: number }).az).toBeCloseTo(cam0.az + 0.01, 6);
+    await expect.poll(async () => ((await dbg(page, 'p3')).camera as { az: number }).az).toBe(cam0.az + 0.01);
     await page.mouse.up();
     await expect.poll(async () => (await dbg(page, 'p3')).camera).toEqual(cam0);
   });
@@ -468,10 +499,15 @@ test('histogram draws bars, hovers a bin, toggles log counts, zooms and selects'
   expect((await dbg(page, 'hist')).logY).toBe(true);
   await shiftDrag(page, toPage(d, box, -2.7, 3, false), toPage(d, box, 0.4, 3, false));
   expect((await events(page)).at(-1)).toEqual(['caliper-select', { view: 'hist', type: 'select', detail: { range: [-3, 1] } }]);
-  await page.mouse.move(p.x, p.y);
+  const beforeZoom = await dbg(page, 'hist');
+  const zx = Math.round(p.x), zy = Math.round(p.y);
+  await page.mouse.move(zx, zy);
   await page.mouse.wheel(0, -400);
   const z = (await dbg(page, 'hist')).window;
-  expect(z.x1 - z.x0).toBeLessThan(8);
+  const want = expectedZoom(beforeZoom, box, zx, zy, -400, false);
+  const tol = 1e-12 * (beforeZoom.window.x1 - beforeZoom.window.x0);   // IEEE 754 float64 round-off
+  expect(Math.abs(z.x0 - want.x0)).toBeLessThanOrEqual(tol);
+  expect(Math.abs(z.x1 - want.x1)).toBeLessThanOrEqual(tol);
 });
 
 // --- the header: picker and status ---------------------------------------------

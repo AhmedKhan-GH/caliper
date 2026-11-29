@@ -28,8 +28,7 @@ namespace sp = caliper_builder::blueprint;
 // The library's points@1, pinned with its hash, drawing in the scene panel "world".
 sp::Blueprint points_blueprint(const std::string& hash) {
     sp::Blueprint s;
-    s.version = 3;
-    s.instrument.id = "viewer";
+    s.version = 4;
     sp::Panel world;
     world.id = "world";
     world.primitive = sp::Primitive::scene;
@@ -230,8 +229,7 @@ TEST_CASE("an inline piece goes to the viewer from the blueprint itself") {
 
 TEST_CASE("a control shows the run's and the session's state to the viewer, which cannot change it") {
     sp::Blueprint s;
-    s.version = 3;
-    s.instrument.id = "viewer";
+    s.version = 4;
     sp::Control ablate;
     ablate.id = "ablate";
     ablate.kind = sp::ControlKind::toggle;
@@ -282,17 +280,15 @@ TEST_CASE("a control shows the run's and the session's state to the viewer, whic
 TEST_CASE("panel.data answers a control of the layout to the viewer origin, versioned") {
     const std::string ws = fresh_dir("viewer-controls") + "/workspace";
     std::unique_ptr<Session> s = open_session(ws);
-    ok(*s, "blueprint.new", {{"id", "ctl"}});
-    ok(*s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 3
-[instrument]
-id = "ctl"
+    ok(*s, "blueprint.new");
+    ok(*s, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 4
 [[control]]
 id = "lr"
 kind = "slider"
 bind = "value"
 options = { min = 0.0, max = 2.0, value = 0.5 }
 )toml"}});
-    ok(*s, "instrument.save", json::object());
+    ok(*s, "instrument.save", {{"id", "ctl"}});
     const json a = ok(*s, "panel.data", {{"instrument", "ctl"}, {"panel", "lr"}}, CommandOrigin::viewer);
     CHECK(a["primitive"] == "control");
     CHECK(a["data"]["kind"] == "slider");
@@ -309,7 +305,7 @@ options = { min = 0.0, max = 2.0, value = 0.5 }
     CHECK(none.error.code == "panel.not_found");
     // blueprint.get says whether the app has the instrument open, which a viewer cannot change.
     CHECK(ok(*s, "blueprint.get", {{"instrument", "ctl"}}, CommandOrigin::viewer)["open_in_app"] == true);
-    ok(*s, "blueprint.new", {{"id", "other"}});
+    ok(*s, "blueprint.new");
     CHECK(ok(*s, "blueprint.get", {{"instrument", "ctl"}}, CommandOrigin::viewer)["open_in_app"] == false);
     const auto reopen = invoke(*s, "instrument.open", {{"id", "ctl"}}, CommandOrigin::viewer);
     CHECK_FALSE(reopen.ok);

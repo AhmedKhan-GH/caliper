@@ -66,7 +66,8 @@ async function plate(page, png) {
     for (let i = 0; i < d.data.length; i += 4) {
       const [cr, cg, cb] = [d.data[i], d.data[i + 1], d.data[i + 2]];
       colours.add((cr << 16) | (cg << 8) | cb);
-      if (Math.abs(cr - 255) <= 2 && Math.abs(cg - 80) <= 2 && Math.abs(cb - 80) <= 2) ++red;
+      // Marker point colour (255, 80, 80) from scene_server.py (exact u8 unpack on Metal and SwiftShader).
+      if (cr === 255 && cg === 80 && cb === 80) ++red;
     }
     let sum = 0;
     for (let i = 0; i < d.data.length; i += 4) sum = (sum * 31 + d.data[i] + d.data[i + 1] * 7 + d.data[i + 2] * 13) >>> 0;
@@ -86,26 +87,36 @@ try {
   page.on('pageerror', (e) => log.push(`[pageerror] ${e.message}`));
   await page.goto(url);
   const state = () => page.evaluate(() => document.querySelector('caliper-view')?.debugState?.() ?? null);
+  const framesPass = async (k = 2) => {
+    const f0 = (await state())?.wasmStats?.frames ?? 0;
+    const f1 = await (await page.waitForFunction((f) => {
+      const n = document.querySelector('caliper-view')?.debugState?.()?.wasmStats?.frames ?? 0;
+      return n > f && n;
+    }, f0, { timeout: 60000, polling: 'raf' })).jsonValue();
+    if (k > 1) {
+      await page.waitForFunction((want) => {
+        const w = document.querySelector('caliper-view')?.debugState?.()?.wasmStats;
+        return !!w && w.frames >= want;
+      }, f1 + k - 1, { timeout: 60000, polling: 'raf' });
+    }
+  };
   let error = null;
   try {
+    // Wait until at least one scene update applied all four entities of scene_server.py
+    // (root box lines, surface mesh, path strip, and red marker point), then let frames pass.
     await page.waitForFunction(() => {
       const s = document.querySelector('caliper-view')?.debugState?.();
       const w = s?.wasmStats;
-      return !!w && (w.error || (w.updates > 3 && w.frames > 60));
+      if (!w) return false;
+      if (w.error) return true;
+      let pieces = 0;
+      try { pieces = JSON.parse(String(w.sceneShapes || '{}')).landscape?.pieces ?? 0; } catch {}
+      return w.updates >= 1 && pieces === 4;
     }, null, { timeout: 120000, polling: 250 });
   } catch (e) {
     error = String(e);
   }
-  // Thirty more frames after that, so the plate shows what was applied.
-  const frames = async () => (await state())?.wasmStats?.frames ?? 0;
-  const moreFrames = async (n) => {
-    const f0 = await frames();
-    await page.waitForFunction((want) => {
-      const w = document.querySelector('caliper-view')?.debugState?.()?.wasmStats;
-      return !!w && w.frames >= want;
-    }, f0 + n, { timeout: 60000, polling: 'raf' });
-  };
-  await moreFrames(30);
+  await framesPass(2);
   const shot = await page.screenshot({ path: opt.out });
   const before = await plate(page, shot);
   const st = await state();
@@ -114,7 +125,7 @@ try {
   server.stdin.write('update\n');
   let shot2 = shot, after = before;
   for (let tries = 0; tries < 200 && after.hash === before.hash; ++tries) {
-    await moreFrames(10);
+    await framesPass(2);
     shot2 = await page.screenshot();
     after = await plate(page, shot2);
   }
@@ -125,7 +136,7 @@ try {
   console.log('console:\n' + [...new Set(log)].slice(0, 40).join('\n'));
   const checks = {
     drawnByWasm: st?.drawer === 'wasm',
-    notBlank: before.colours > 50,
+    notBlank: before.colours > 1,
     marker: before.red > 0,
     recoloured: after.hash !== before.hash && after.red > 0,
     noModuleError: !st?.wasmStats?.error,

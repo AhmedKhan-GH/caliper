@@ -73,8 +73,8 @@ public:
         if (app.worker_busy()) return Unsaved::unknown;
         const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
         if (!open || !open->dirty) return Unsaved::no;
-        if (id) *id = open->blueprint.instrument.id;
-        if (name) *name = open->blueprint.instrument.title.value_or(open->blueprint.instrument.id);
+        if (id) *id = open->id.value_or("");
+        if (name) *name = open->blueprint.instrument.title.value_or(open->id.value_or("Untitled"));
         return Unsaved::yes;
 #else
         (void)app, (void)id, (void)name;

@@ -666,7 +666,7 @@ class ForwardCompatibilityTest(RegistryFixtureMixin, unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_limits_and_env_registries_work_without_code_changes(self):
+    def test_limits_and_codes_registries_work_without_code_changes(self):
         self._write(
             self.root,
             "registry/limits.toml",
@@ -687,25 +687,25 @@ copies = [
 
         self._write(
             self.root,
-            "registry/env.toml",
+            "registry/codes.toml",
             """\
 schema_version = 1
 
-[entries.CALIPER_LOG_LEVEL]
-summary = "Controls host diagnostic log verbosity."
-source = "Read during host startup."
+[entries.E_NOT_FOUND]
+summary = "Requested resource does not exist."
+source = "Returned by host lookup helpers."
 status = "active"
 copies = [
-    { file = "src/log.cpp", pattern = 'getenv\\("([^"]+)"\\)' },
+    { file = "src/codes.cpp", pattern = 'kCodeNotFound = "([^"]+)"' },
 ]
 """,
         )
-        self._write(self.root, "src/log.cpp", 'const char* lvl = std::getenv("CALIPER_LOG_LEVEL");\n')
+        self._write(self.root, "src/codes.cpp", 'inline constexpr const char* kCodeNotFound = "E_NOT_FOUND";\n')
 
         # Discovery respects KNOWN_REGISTRIES order.
         self.assertEqual(
             registry.resolve_registries(self.root),
-            ["versions", "env", "limits"],
+            ["versions", "limits", "codes"],
         )
 
         # Full check and targeted checks pass.
@@ -713,7 +713,7 @@ copies = [
         self.assertEqual(code, 0, stderr)
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
         self.assertEqual(code, 0, stderr)
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
         self.assertEqual(code, 0, stderr)
 
         # Drift in limits.toml copy fails both full and targeted checks.
@@ -728,15 +728,538 @@ copies = [
         self.assertEqual(code, 1)
         self.assertIn("registry/limits.toml", stderr)
 
-        # Drift in env.toml (no value field -> uses entry_id) fails check.
+        # Drift in codes.toml (no value field -> uses entry_id) fails check.
         self._write(self.root, "include/limits.h", "inline constexpr int kMaxViews = 64;\n")
-        self._write(self.root, "src/log.cpp", 'const char* lvl = std::getenv("CALIPER_LOG_LVL");\n')
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self._write(self.root, "src/codes.cpp", 'inline constexpr const char* kCodeNotFound = "E_MISSING";\n')
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
         self.assertEqual(code, 1)
         self.assertIn(
-            "src/log.cpp: CALIPER_LOG_LEVEL is 'CALIPER_LOG_LVL', expected 'CALIPER_LOG_LEVEL' from registry/env.toml",
+            "src/codes.cpp: E_NOT_FOUND is 'E_MISSING', expected 'E_NOT_FOUND' from registry/codes.toml",
             stderr,
         )
+
+
+SAMPLE_ENV_TOML = """\
+schema_version = 1
+
+[entries.CALIPER_DATA_DIR]
+type = "path"
+default = ""
+area = "host"
+summary = "Overrides the app-data folder (`caliper/` by default)."
+source = "Read during startup path resolution."
+status = "active"
+copies = [
+    { file = "src/app_paths.cpp", pattern = 'std::getenv\\("(?P<value>CALIPER_DATA_DIR)"\\)' },
+]
+
+[entries.CALIPER_HUB_URL]
+type = "string"
+default = "http://127.0.0.1:8765"
+area = "host"
+config = "hub.json: stream_url"
+summary = "Overrides the live stream endpoint."
+source = "Read by the host hub client."
+status = "active"
+copies = [
+    { file = "src/hub.cpp", pattern = 'std::getenv\\("([^"]+)"\\)' },
+]
+
+[entries.CALIPER_THEME]
+type = "string"
+default = "dark"
+area = "host"
+config = "ui.json: theme"
+summary = "Selects the default theme"
+source = "Read by UI initialization."
+status = "active"
+copies = [
+    { file = "src/theme.cpp", pattern = 'std::getenv\\("CALIPER_THEME"\\)' },
+]
+
+[entries.CALIPER_METAL_STATS]
+type = "bool"
+default = "0"
+area = "renderer"
+summary = "Prints Metal frame statistics at shutdown."
+source = "Read by the Metal renderer."
+status = "active"
+copies = [
+    { file = "src/metal_renderer.mm", pattern = 'std::getenv\\("CALIPER_METAL_STATS"\\)' },
+]
+
+[entries.CALIPER_LEGACY_GL]
+type = "bool"
+default = "0"
+area = "renderer"
+summary = "Selected the removed OpenGL renderer."
+source = "Removed with OpenGL renderer."
+status = "retired"
+replaced_by = "CALIPER_METAL_STATS"
+copies = []
+
+[entries.CALIPER_EMBED_OFFSCREEN]
+type = "bool"
+default = "0"
+area = "examples"
+summary = "Runs the embed example without a window."
+source = "Read by the embed host example."
+status = "active"
+copies = [
+    { file = "src/embed_example.cpp", pattern = 'std::getenv\\("CALIPER_EMBED_OFFSCREEN"\\)' },
+]
+
+[entries.CALIPER_TEST_RUN]
+type = "bool"
+default = "0"
+area = "test"
+summary = "Marks a process as a test run."
+source = "Checked by app-data refusal logic."
+status = "active"
+copies = [
+    { file = "include/test_guard.h", pattern = 'std::getenv\\("CALIPER_TEST_RUN"\\)' },
+]
+
+[entries.CALIPER_SESSION]
+type = "bool"
+default = "1"
+area = "python"
+summary = "Controls automatic live session startup."
+source = "Read by python/caliper/__init__.py."
+status = "active"
+copies = [
+    { file = "python/caliper/__init__.py", pattern = 'os\\.environ\\.get\\("CALIPER_SESSION"' },
+]
+
+[entries.CALIPER_HISTORY_BUDGET]
+type = "string"
+default = ""
+area = "memory"
+summary = "Overrides the byte budget for step history."
+source = "Read by src/host/machine_budget.h."
+status = "active"
+copies = [
+    { file = "src/host/machine_budget.h", pattern = '"(?P<value>CALIPER_HISTORY_BUDGET)"' },
+]
+"""
+
+SAMPLE_ENV_DOC_TEMPLATE = """\
+# Folders and Environment
+
+Introductory prose before environment tables.
+
+## Host Variables
+
+<!-- BEGIN generated env host -->
+stale host table
+<!-- END generated env host -->
+
+## Renderer Variables
+
+<!-- BEGIN generated env renderer -->
+stale renderer table
+<!-- END generated env renderer -->
+
+## Instrument and Example Variables
+
+<!-- BEGIN generated env examples -->
+stale examples table
+<!-- END generated env examples -->
+
+## Test Variables
+
+<!-- BEGIN generated env test -->
+stale test table
+<!-- END generated env test -->
+
+## Python Variables
+
+<!-- BEGIN generated env python -->
+stale python table
+<!-- END generated env python -->
+
+## Memory Budget Variables
+
+<!-- BEGIN generated env memory -->
+stale memory table
+<!-- END generated env memory -->
+
+Closing prose after environment tables.
+"""
+
+
+class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._stage_env_repo(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _stage_env_repo(
+        self,
+        root: Path,
+        env_toml: str = SAMPLE_ENV_TOML,
+        doc_text: str = SAMPLE_ENV_DOC_TEMPLATE,
+    ) -> None:
+        self._write(root, "registry/env.toml", env_toml)
+        self._write(root, registry.ENV_DOC_REL, doc_text)
+        self._write(
+            root,
+            "src/app_paths.cpp",
+            'const char* dir = std::getenv("CALIPER_DATA_DIR");\n',
+        )
+        self._write(
+            root,
+            "src/hub.cpp",
+            'const char* url = std::getenv("CALIPER_HUB_URL");\n',
+        )
+        self._write(
+            root,
+            "src/theme.cpp",
+            'const char* theme = std::getenv("CALIPER_THEME");\n',
+        )
+        self._write(
+            root,
+            "src/metal_renderer.mm",
+            'bool stats = std::getenv("CALIPER_METAL_STATS") != nullptr;\n',
+        )
+        self._write(
+            root,
+            "src/embed_example.cpp",
+            'const char* off = std::getenv("CALIPER_EMBED_OFFSCREEN");\n',
+        )
+        self._write(
+            root,
+            "include/test_guard.h",
+            'inline bool is_test_run() { return std::getenv("CALIPER_TEST_RUN") != nullptr; }\n',
+        )
+        self._write(
+            root,
+            "python/caliper/__init__.py",
+            'import os\nSESSION = os.environ.get("CALIPER_SESSION", "1")\n',
+        )
+        self._write(
+            root,
+            "src/host/machine_budget.h",
+            'inline constexpr const char* kHistoryEnv = "CALIPER_HISTORY_BUDGET";\n',
+        )
+        self._write(
+            root,
+            "web/src/index.ts",
+            'export const READY = true;\n',
+        )
+        self._write(
+            root,
+            "sdk/include/sdk.hpp",
+            'inline constexpr int kSdkFlag = 1;\n',
+        )
+
+    def test_write_and_check_round_trip_all_six_areas(self):
+        # Before --write, stale blocks fail --check with exit 1.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self.assertEqual(code, 1)
+        self.assertIn(registry.ENV_DOC_REL, stderr)
+
+        # --write regenerates all 6 blocks and exits 0.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn(registry.ENV_DOC_REL, stdout)
+
+        # Second --write is idempotent.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("already up to date", stdout)
+
+        # --check and default mode pass with exit 0.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        code, _, stderr = self._run_main(["--root", str(self.root), "env"])
+        self.assertEqual(code, 0, stderr)
+
+        doc = (self.root / registry.ENV_DOC_REL).read_text(encoding="utf-8")
+        banner = "<!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->"
+        header = "| Variable | Type | Default | Summary |\n|---|---|---|---|"
+
+        expected_host = (
+            "<!-- BEGIN generated env host -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_DATA_DIR` | `path` | Unset | Overrides the app-data folder (`caliper/` by default). |\n"
+            "| `CALIPER_HUB_URL` | `string` | `http://127.0.0.1:8765` | "
+            "Overrides the live stream endpoint. Settings file: `hub.json: stream_url`. |\n"
+            "| `CALIPER_THEME` | `string` | `dark` | "
+            "Selects the default theme. Settings file: `ui.json: theme`. |\n"
+            "<!-- END generated env host -->"
+        )
+        expected_renderer = (
+            "<!-- BEGIN generated env renderer -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_METAL_STATS` | `bool` | `0` | Prints Metal frame statistics at shutdown. |\n"
+            "| `CALIPER_LEGACY_GL` | `bool` | `0` | "
+            "Retired (replaced by `CALIPER_METAL_STATS`). Selected the removed OpenGL renderer. |\n"
+            "<!-- END generated env renderer -->"
+        )
+        expected_examples = (
+            "<!-- BEGIN generated env examples -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_EMBED_OFFSCREEN` | `bool` | `0` | Runs the embed example without a window. |\n"
+            "<!-- END generated env examples -->"
+        )
+        expected_test = (
+            "<!-- BEGIN generated env test -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_TEST_RUN` | `bool` | `0` | Marks a process as a test run. |\n"
+            "<!-- END generated env test -->"
+        )
+        expected_python = (
+            "<!-- BEGIN generated env python -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_SESSION` | `bool` | `1` | Controls automatic live session startup. |\n"
+            "<!-- END generated env python -->"
+        )
+        expected_memory = (
+            "<!-- BEGIN generated env memory -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_HISTORY_BUDGET` | `string` | Unset | Overrides the byte budget for step history. |\n"
+            "<!-- END generated env memory -->"
+        )
+
+        self.assertIn("Introductory prose before environment tables.", doc)
+        self.assertIn(expected_host, doc)
+        self.assertIn(expected_renderer, doc)
+        self.assertIn(expected_examples, doc)
+        self.assertIn(expected_test, doc)
+        self.assertIn(expected_python, doc)
+        self.assertIn(expected_memory, doc)
+        self.assertIn("Closing prose after environment tables.", doc)
+
+    def test_unregistered_literal_in_each_scan_dir_fails_check(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+
+        cases = (
+            ("src/new_var.cpp", 'const char* v = std::getenv("CALIPER_NEW_VAR");\n'),
+            ("src/raw_var.cpp", 'const char* s = R"wgsl(use CALIPER_NEW_VAR here)wgsl";\n'),
+            ("src/escaped_var.cpp", 'const char* s = "header\\nCALIPER_NEW_VAR=1";\n'),
+            ("python/new_var.py", 'import os\nVAL = os.environ.get("CALIPER_NEW_VAR")\n'),
+            ("python/fstr_var.py", 'x = 1\nMSG = f"set CALIPER_NEW_VAR={x}"\n'),
+            ("web/src/str_var.ts", "export const KEY = 'CALIPER_NEW_VAR';\n"),
+            ("web/src/proc_var.ts", "export const VAL = process.env.CALIPER_NEW_VAR;\n"),
+            ("web/src/tpl_var.js", "export const make = (x) => `prefix ${x} CALIPER_NEW_VAR`;\n"),
+            ("include/new_var.h", 'inline constexpr const char* kVar = "CALIPER_NEW_VAR";\n'),
+            ("sdk/new_var.hpp", 'inline constexpr const char* kSdkVar = "CALIPER_NEW_VAR";\n'),
+        )
+        for rel_path, content in cases:
+            with self.subTest(file=rel_path):
+                target = self._write(self.root, rel_path, content)
+                try:
+                    code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+                    self.assertEqual(code, 1)
+                    self.assertIn(
+                        f"{rel_path}: unregistered CALIPER_ literal 'CALIPER_NEW_VAR' "
+                        "(add an entry or false_positives reason in registry/env.toml)",
+                        stderr,
+                    )
+                finally:
+                    target.unlink()
+
+    def test_comments_docstrings_and_skipped_paths_are_ignored(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+
+        # C/C++ comments, identifiers, C++14 digit separators, and char literals.
+        self._write(
+            self.root,
+            "src/comments.cpp",
+            """\
+// CALIPER_COMMENT_ONLY
+// continued line \\
+CALIPER_CONTINUED_COMMENT_ONLY
+/* CALIPER_BLOCK_COMMENT
+   CALIPER_BLOCK_COMMENT_TWO */
+enum Kind { CALIPER_ENUM_IDENT = 1 };
+constexpr int kCount = 65'536;
+constexpr int kOther = 65'535;
+constexpr char kQuote = '"';
+const char* ok = std::getenv("CALIPER_DATA_DIR");
+""",
+        )
+        # Python comments and module/class/function/async-function docstrings.
+        self._write(
+            self.root,
+            "python/docstrings.py",
+            '''\
+"""CALIPER_DOCSTRING_ONLY in module docstring."""
+# CALIPER_PY_COMMENT_ONLY
+
+class Helper:
+    """CALIPER_DOCSTRING_ONLY in class docstring."""
+
+    def sync_method(self):
+        """CALIPER_DOCSTRING_ONLY in function docstring."""
+        return 1
+
+    async def async_method(self):
+        """CALIPER_DOCSTRING_ONLY in async function docstring."""
+        return 2
+''',
+        )
+        # TypeScript comments, non-process.env property access, regexes with quotes, template comments.
+        self._write(
+            self.root,
+            "web/src/comments.ts",
+            """\
+// CALIPER_TS_LINE_COMMENT process.env.CALIPER_TS_ENV_COMMENT
+/* CALIPER_TS_BLOCK_COMMENT */
+export function read(loader: { CALIPER_VIEWS_KINDS?: string[] }, s: string) {
+    const cleaned = s.replace(/"/g, '');
+    const tpl = `ok ${/* CALIPER_TPL_COMMENT */ cleaned}`;
+    return [loader.CALIPER_VIEWS_KINDS, tpl];
+}
+""",
+        )
+        # Skipped directories and file extensions.
+        self._write(self.root, "python/__pycache__/ignored.py", 'X = "CALIPER_IGNORED_PYCACHE"\n')
+        self._write(self.root, "web/src/node_modules/pkg/index.js", 'const x = "CALIPER_IGNORED_NM";\n')
+        self._write(self.root, "python/caliper/_web/bundle.js", 'const x = "CALIPER_IGNORED_WEB";\n')
+        self._write(self.root, "src/table.inc", 'const char* x = "CALIPER_IGNORED_INC";\n')
+        self._write(self.root, "docs/example.py", 'X = "CALIPER_IGNORED_OUTSIDE_SCAN_DIRS"\n')
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+
+    def test_false_positives_reported_to_stdout_without_failing(self):
+        env_toml = (
+            SAMPLE_ENV_TOML
+            + """
+[false_positives]
+CALIPER_TEST_ = "Prefix checked dynamically when detecting test runs."
+CALIPER_ = "Reserved identifier prefix in program validator error message."
+CALIPER_UNUSED_FP = "Allow-listed token not referenced in this fixture."
+"""
+        )
+        self._write(self.root, "registry/env.toml", env_toml)
+        self._write(
+            self.root,
+            "src/prefix_check.cpp",
+            'static const char kPrefix[] = "CALIPER_TEST_";\n'
+            'static const char kAgain[] = "CALIPER_TEST_";\n'
+            'static const char kReserved[] = "names starting with CALIPER_ are reserved";\n',
+        )
+
+        # --write succeeds without printing the --check false-positive report.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+        self.assertNotIn("allow-listed non-variable literal", stdout)
+
+        # --check reports allow-listed false positives to stdout and exits 0.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn(
+            "env: reported 2 allow-listed non-variable literal(s): CALIPER_, CALIPER_TEST_",
+            stdout,
+        )
+
+    def test_removed_source_read_fails_check(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+
+        self._write(self.root, "src/app_paths.cpp", "// read removed\n")
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self.assertEqual(code, 1)
+        self.assertIn("src/app_paths.cpp: copy pattern", stderr)
+        self.assertIn("did not match", stderr)
+
+    def test_drifted_env_doc_block_fails_check(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
+        self.assertEqual(code, 0, stderr)
+
+        doc_path = self.root / registry.ENV_DOC_REL
+        text = doc_path.read_text(encoding="utf-8")
+        doc_path.write_text(text.replace("`CALIPER_SESSION`", "`CALIPER_DRIFTED`"), encoding="utf-8")
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+        self.assertEqual(code, 1)
+        self.assertIn("generated block drifted from registry/env.toml", stderr)
+
+    def test_env_bad_input_validation_exits_two(self):
+        def _entry_toml(
+            *,
+            var_name: str = "CALIPER_DATA_DIR",
+            var_type: str = '"path"',
+            default: str | None = '""',
+            area: str = '"host"',
+            status: str = '"active"',
+            copies: str = '[{ file = "src/app_paths.cpp", pattern = "CALIPER_DATA_DIR" }]',
+            extra_top: str = "",
+            extra_entry: str = "",
+            schema_version: str = "1",
+        ) -> str:
+            default_line = "" if default is None else f"default = {default}\n"
+            return (
+                f"schema_version = {schema_version}\n"
+                f"{extra_top}"
+                f"\n[entries.{var_name}]\n"
+                f"type = {var_type}\n"
+                f"{default_line}"
+                f"area = {area}\n"
+                'summary = "Overrides the app-data folder."\n'
+                'source = "Read during startup."\n'
+                f"status = {status}\n"
+                f"copies = {copies}\n"
+                f"{extra_entry}"
+            )
+
+        bad_cases = {
+            "unknown_top_level_key": _entry_toml(extra_top='extra_top = "bad"\n'),
+            "wrong_schema_version": _entry_toml(schema_version="2"),
+            "non_table_false_positives": _entry_toml(extra_top='false_positives = ["CALIPER_"]\n'),
+            "invalid_false_positive_key": _entry_toml(
+                extra_top='\n[false_positives]\nNOT_CALIPER = "bad prefix"\n'
+            ),
+            "empty_false_positive_reason": _entry_toml(
+                extra_top='\n[false_positives]\nCALIPER_PREFIX_ = "   "\n'
+            ),
+            "non_string_false_positive_reason": _entry_toml(
+                extra_top="\n[false_positives]\nCALIPER_PREFIX_ = 123\n"
+            ),
+            "empty_entries": "schema_version = 1\n[entries]\n",
+            "unknown_entry_key": _entry_toml(extra_entry='unknown_field = "oops"\n'),
+            "invalid_area": _entry_toml(area='"web"'),
+            "invalid_type": _entry_toml(var_type='"list"'),
+            "active_empty_copies": _entry_toml(status='"active"', copies="[]"),
+            "var_name_not_caliper": _entry_toml(var_name="OTHER_DATA_DIR"),
+            "var_name_prefix_only": _entry_toml(var_name="CALIPER_"),
+            "var_name_lowercase": _entry_toml(var_name="CALIPER_data_dir"),
+            "overlap_entries_and_false_positives": _entry_toml(
+                extra_top='\n[false_positives]\nCALIPER_DATA_DIR = "duplicate"\n'
+            ),
+            "missing_default": _entry_toml(default=None),
+            "bool_default": _entry_toml(default="false"),
+            "int_default": _entry_toml(default="0"),
+            "empty_config": _entry_toml(extra_entry='config = "  "\n'),
+            "non_string_config": _entry_toml(extra_entry="config = 42\n"),
+            "retired_without_replaced_by": _entry_toml(status='"retired"', copies="[]"),
+            "active_with_replaced_by": _entry_toml(extra_entry='replaced_by = "CALIPER_NEW"\n'),
+        }
+
+        for case_name, toml_text in bad_cases.items():
+            with self.subTest(case=case_name):
+                self._write(self.root, "registry/env.toml", toml_text)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
+                self.assertEqual(code, 2, f"{case_name}: expected exit 2, got {code}; stderr={stderr!r}")
+                self.assertIn("registry: ", stderr)
 
 
 if __name__ == "__main__":

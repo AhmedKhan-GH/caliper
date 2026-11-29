@@ -31,18 +31,18 @@ Install Caliper App and Caliper Python with `caliper[examples]` (plus `caliper[n
 
 ### Caliper App and Caliper Viewer
 
-Run `examples/mnist/train.py` in `--mode app` to wait for Caliper App to attach:
+Run `python -m caliper.examples.mnist` in `--mode app` to wait for Caliper App to attach:
 
 ```sh
-python examples/mnist/train.py --mode app
+python -m caliper.examples.mnist --mode app
 ```
 
 Start the `caliper` desktop executable, press `F4` (`Attach to process`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
 
 ```sh
-python examples/mnist/train.py --mode attach --steps 200
-python examples/mnist/train.py --mode window
-python examples/mnist/train.py --mode none --steps 50
+python -m caliper.examples.mnist --mode attach --steps 200
+python -m caliper.examples.mnist --mode window
+python -m caliper.examples.mnist --mode none --steps 50
 ```
 
 ### Caliper Web
@@ -61,13 +61,13 @@ Open `examples/mnist/train.ipynb` in JupyterLab after you install the `caliper[n
 
 ### Agent Instrument
 
-Run `examples/mnist/agent_instrument.py` to build a live analysis instrument and run a filter ablation through Caliper MCP (`caliper-mcp`):
+Run `tests/acceptance/agent_instrument.py` to build a live analysis instrument and run a filter ablation through Caliper MCP (`caliper-mcp`):
 
 ```sh
-python examples/mnist/agent_instrument.py
+python tests/acceptance/agent_instrument.py
 ```
 
-The script launches a hidden Caliper App instance and starts `examples/mnist/train.py` as a managed run. Through Caliper MCP, it creates four live components:
+The script launches a hidden Caliper App instance and starts `python/caliper/examples/mnist.py` as a managed run. Through Caliper MCP, it creates four live components:
 
 1. A 10x10 row-normalized GPU confusion matrix built from a one-pass WGSL compute program and a `heatmap` panel.
 2. A paginated `image_grid@1` misclassified-digit grid inside a `scene` panel wired to a `page` state slider.
@@ -78,7 +78,7 @@ After 80 training steps, the script pauses the run and captures the baseline ins
 
 ## Visual Signals
 
-Inspect the seven views from `examples/mnist/train.py` alongside the agent instrument panels as training progresses. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within the first two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 distinct digit clusters, and `accuracy` rises steeply.
+Inspect the seven views from `python/caliper/examples/mnist.py` alongside the agent instrument panels as training progresses. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within the first two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 distinct digit clusters, and `accuracy` rises steeply.
 
 During the agent intervention, watch the confusion matrix diagonal and off-diagonal cells when `conv1#3` switches off. Digits that rely on the stroke direction of that filter lose recall on the diagonal. Off-diagonal confusion cells grow, and new wrong predictions appear in the `image_grid@1` panel. After the script clears `conv1#3`, diagonal values recover and those added errors disappear.
 
@@ -97,16 +97,16 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 
 ## Training Script Source
 
-The complete script lives at `examples/mnist/train.py` and embeds directly below.
+The complete script lives at `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`) and embeds directly below.
 
 ```python
---8<-- "examples/mnist/train.py"
+--8<-- "python/caliper/examples/mnist.py"
 ```
 
 ## Agent Instrument Source
 
-The complete Caliper MCP agent script lives at `examples/mnist/agent_instrument.py` and embeds directly below.
+The complete Caliper MCP agent acceptance script lives at `tests/acceptance/agent_instrument.py` and embeds directly below.
 
 ```python
---8<-- "examples/mnist/agent_instrument.py"
+--8<-- "tests/acceptance/agent_instrument.py"
 ```

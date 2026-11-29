@@ -81,7 +81,7 @@ The root `pyproject.toml` file splits optional Python dependencies by workflow, 
 | Extra | Audience | What It Adds | When to Install |
 |---|---|---|---|
 | `[torch]` | Users | PyTorch (`torch`) for tensor views and model hooks | Install when a script streams PyTorch tensors and PyTorch is absent |
-| `[examples]` | Users | PyTorch (`torch`) and `torchvision` | Install to run `examples/mnist/train.py` and other shipped examples |
+| `[examples]` | Users | PyTorch (`torch`) and `torchvision` | Install to run `python -m caliper.examples.mnist` and other shipped examples |
 | `[notebook]` | Users | `anywidget` interactive notebook widgets | Install to display Caliper Web views inside JupyterLab or notebook cells |
 | `[interp]` | Users | PyTorch, Hugging Face libraries, `transformer-lens`, `sae-lens`, `nnsight`, and attribution packages | Install for mechanistic interpretability captures, dictionary queries, and attribution graphs |
 | `[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for `caliper-agent` | Install to run Caliper Agent from the command line |

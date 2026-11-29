@@ -33,8 +33,7 @@ CommandOutput Session::Impl::blueprint_new(const CommandContext& ctx) {
         return CommandOutput::fail(e);
     }
     const std::string text = blueprint::to_toml(next.blueprint);
-    const std::string id = next.blueprint.instrument.id;
-    return CommandOutput::ok({{"id", id}, {"text", text}}, replace_document(std::move(next)));
+    return CommandOutput::ok({{"text", text}}, replace_document(std::move(next)));
 }
 
 CommandOutput Session::Impl::open_loaded(LoadedBlueprint loaded, json result) {
@@ -42,6 +41,7 @@ CommandOutput Session::Impl::open_loaded(LoadedBlueprint loaded, json result) {
     next.id = next_doc++;
     next.saved_text = blueprint::to_toml(loaded.blueprint);
     next.blueprint = std::move(loaded.blueprint);
+    next.instrument_id = std::move(loaded.instrument_id);
     next.path = loaded.path;
     result["warnings"] = warnings_json(loaded.diagnostics);
     return CommandOutput::ok(std::move(result), replace_document(std::move(next)));
@@ -51,7 +51,7 @@ CommandOutput Session::Impl::blueprint_open(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     LoadedBlueprint loaded = load_blueprint_file(str_arg(ctx.invocation.args, "path"), resolver());
     if (loaded.error) return CommandOutput::fail(loaded.error);
-    json result{{"id", loaded.blueprint.instrument.id}, {"path", loaded.path}};
+    json result{{"path", loaded.path}};
     return open_loaded(std::move(loaded), std::move(result));
 }
 
@@ -60,7 +60,8 @@ CommandOutput Session::Impl::instrument_open(const CommandContext& ctx) {
     const std::string id = str_arg(ctx.invocation.args, "id");
     LoadedBlueprint loaded = load_instrument(id, resolver());
     if (loaded.error) return CommandOutput::fail(loaded.error);
-    json result{{"id", id}, {"title", loaded.blueprint.instrument.title.value_or(loaded.blueprint.instrument.id)}};
+    const std::string fallback = loaded.manifest_name.empty() ? id : loaded.manifest_name;
+    json result{{"id", id}, {"title", loaded.blueprint.instrument.title.value_or(fallback)}};
     return open_loaded(std::move(loaded), std::move(result));
 }
 
@@ -95,10 +96,10 @@ CommandOutput Session::Impl::blueprint_get(const CommandContext& ctx) {
         bool shown = false;
         {
             std::lock_guard<std::mutex> lock(doc_mutex);
-            shown = doc && doc->blueprint.instrument.id == loaded.blueprint.instrument.id;
+            shown = doc && doc->instrument_id == instrument;
         }
         json out = {{"open", true},
-                    {"id", loaded.blueprint.instrument.id},
+                    {"id", instrument},
                     {"path", loaded.path},
                     {"dirty", false},
                     {"open_in_app", shown},
@@ -125,7 +126,7 @@ CommandOutput Session::Impl::blueprint_get(const CommandContext& ctx) {
     }
     const std::string text = blueprint::to_toml(*s);
     return CommandOutput::ok({{"open", true},
-                              {"id", s->instrument.id},
+                              {"id", doc->instrument_id ? json(*doc->instrument_id) : json(nullptr)},
                               {"path", doc->path ? json(*doc->path) : json(nullptr)},
                               {"dirty", !doc->path || text != doc->saved_text},
                               {"text", text},
@@ -249,7 +250,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     if (!doc) return no_open_blueprint();
     const json& a = ctx.invocation.args;
-    const std::string id = str_arg(a, "id", doc->blueprint.instrument.id);
+    const std::string id = str_arg(a, "id", default_save_id(*doc));
     const bool overwrite = bool_arg(a, "overwrite", false);
     if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     if (!valid_id(id)) return fail("blueprint.invalid_id", "An instrument id matches [a-z][a-z0-9_-]{0,63}.", "args.id");
@@ -285,22 +286,23 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
                             (named ? "manifest id." : "id."),
                         named ? "args.manifest_id" : "args.id");
     }
-    blueprint::Blueprint saved = doc->blueprint;
-    saved.instrument.id = id;
-    const std::string text = blueprint::to_toml(saved);
+    const std::string text = blueprint::to_toml(doc->blueprint);
     std::optional<std::string> summary;
-    if (saved.instrument.description && saved.instrument.description->find_first_of("\r\n") == std::string::npos &&
-        command_code_points(*saved.instrument.description) <= 200)
-        summary = *saved.instrument.description;
-    const std::string name = saved.instrument.title.value_or(id);
+    if (doc->blueprint.instrument.description &&
+        doc->blueprint.instrument.description->find_first_of("\r\n") == std::string::npos &&
+        command_code_points(*doc->blueprint.instrument.description) <= 200)
+        summary = *doc->blueprint.instrument.description;
+    const std::string name = doc->blueprint.instrument.title.value_or(id);
     if (Error e = write_file_atomic(blueprint_file.u8string(), text))
         return fail("instrument.write_failed", "The blueprint file could not be written: " + e.message, rel(blueprint_file));
     if (Error e = write_file_atomic(manifest.u8string(),
                                     manifest_text(manifest_id, name, version, summary, id + ".blueprint.toml")))
         return fail("instrument.write_failed", "The manifest could not be written: " + e.message, rel(manifest));
-    // Saving under the blueprint's own id makes the files the open blueprint's
-    // home; saving under another id writes a copy and leaves it as it was.
-    if (id == doc->blueprint.instrument.id) {
+    // Saving an unsaved blueprint, or saving under the open instrument's own id,
+    // makes these files the open blueprint's home; saving an already-saved
+    // instrument under another id writes a copy and leaves the open home intact.
+    if (!doc->instrument_id || id == *doc->instrument_id) {
+        doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;
     }
@@ -346,7 +348,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
         const std::string instrument = str_arg(args, "instrument");
-        if (doc && (instrument.empty() || doc->blueprint.instrument.id == instrument)) {
+        if (doc && (instrument.empty() || doc->instrument_id == instrument)) {
             in.values = &values;
             in.history = &history;
         }

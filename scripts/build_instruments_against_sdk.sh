@@ -6,11 +6,12 @@
 #
 #   scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]
 #
-# Without instrument folders it builds examples/hello_world and, when torch is
-# enabled in the installed SDK, examples/mnist/instrument. The SDK goes to
-# <work folder>/caliper-sdk and the builds to <work folder>/build/<name>.
-# CMAKE_GENERATOR and CMAKE_BUILD_TYPE from the environment are honoured
-# (the build type defaults to Release).
+# Without instrument folders it builds examples/hello_world, examples/mnist
+# (when torch is enabled in the installed SDK), and a fresh `caliper new`
+# starter project (when the caliper executable is present in the core build).
+# The SDK goes to <work folder>/caliper-sdk and the builds to
+# <work folder>/build/<name>. CMAKE_GENERATOR and CMAKE_BUILD_TYPE from the
+# environment are honoured (the build type defaults to Release).
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
@@ -33,21 +34,32 @@ if [ $# -eq 0 ]; then
     set -- "$root/examples/hello_world"
     sdk_info="$prefix/lib/cmake/caliper-sdk/caliper-sdk-info.cmake"
     if [ -f "$sdk_info" ] && grep -qE '^set\(CALIPER_TORCH_VERSION "[^"]+"\)' "$sdk_info"; then
-        if [ -f "$root/examples/mnist/instrument/CMakeLists.txt" ]; then
-            set -- "$@" "$root/examples/mnist/instrument"
+        if [ -f "$root/examples/mnist/CMakeLists.txt" ]; then
+            set -- "$@" "$root/examples/mnist"
         fi
+    fi
+    caliper_exe=""
+    if [ -x "$core_build/caliper" ]; then
+        caliper_exe="$core_build/caliper"
+    elif [ -x "$core_build/caliper.exe" ]; then
+        caliper_exe="$core_build/caliper.exe"
+    fi
+    if [ -n "$caliper_exe" ]; then
+        rm -rf "$work/demo-starter" "$work/build/demo-starter"
+        "$caliper_exe" new demo-starter "$work/demo-starter"
+        set -- "$@" "$work/demo-starter"
     fi
 fi
 
 for dir in "$@"; do
     name="$(basename "$dir")"
-    if [ "$name" = "instrument" ]; then
-        name="$(basename "$(dirname "$dir")")_instrument"
-    fi
     echo "== $name"
     cmake -S "$dir" -B "$work/build/$name" \
         -DCMAKE_PREFIX_PATH="$prefix" \
         -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
     cmake --build "$work/build/$name" --parallel
+    if [ -f "$work/build/$name/CTestTestfile.cmake" ]; then
+        ctest --test-dir "$work/build/$name" -C "${CMAKE_BUILD_TYPE:-Release}" --output-on-failure
+    fi
     ls "$work/build/$name/instruments"
 done

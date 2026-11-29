@@ -44,7 +44,7 @@ struct Fixture {
         REQUIRE(opened.error.ok());
         s = std::move(opened.session);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv", "data/acts.safetensors"}}});
-        ok(*s, "blueprint.new", {{"id", "r"}});
+        ok(*s, "blueprint.new");
     }
 };
 
@@ -167,7 +167,6 @@ TEST_CASE("sources the session cannot read answer clearly") {
 TEST_CASE("resolve_panel follows a blueprint that the validator would refuse without looping") {
     Fixture f("cycle");
     blueprint::Blueprint s;
-    s.instrument.id = "c";
     blueprint::Source a;
     a.id = "a";
     a.from = "b";
@@ -220,9 +219,7 @@ TensorData row(float v, std::int64_t n = 2) {
     return r.tensor;
 }
 
-const char* kCursorBlueprint = R"(caliper_blueprint = 3
-[instrument]
-id = "cursor"
+const char* kCursorBlueprint = R"(caliper_blueprint = 4
 
 [[source]]
 id = "act"
@@ -381,9 +378,7 @@ TEST_CASE("a window whose steps read a state refuses a value outside the range o
     const std::string ws = fresh_dir("resolve-window-range");
     StoreOpen opened = LoaderStore::open(ws);
     REQUIRE(opened.error.ok());
-    blueprint::ParseResult parsed = blueprint::parse_toml(R"(caliper_blueprint = 3
-[instrument]
-id = "steps"
+    blueprint::ParseResult parsed = blueprint::parse_toml(R"(caliper_blueprint = 4
 
 [[state]]
 id = "n"
@@ -443,7 +438,7 @@ TEST_CASE("the arrays of one panel stop at 64 MiB, at the entity that passes the
     const std::string ws = fresh_dir("resolve-panel-arrays");
     StoreOpen opened = LoaderStore::open(ws);
     REQUIRE(opened.error.ok());
-    std::string text = "caliper_blueprint = 3\n[instrument]\nid = \"big\"\n[[source]]\nid = \"cloud\"\ncatalog = \"live:act\"\n"
+    std::string text = "caliper_blueprint = 4\n[[source]]\nid = \"cloud\"\ncatalog = \"live:act\"\n"
                        "[[panel]]\nid = \"world\"\nprimitive = \"scene\"\n";
     for (int k = 1; k <= 6; ++k)
         text += "[[panel.entity]]\npath = \"e" + std::to_string(k) +

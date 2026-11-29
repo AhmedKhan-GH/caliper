@@ -59,21 +59,21 @@ An instrument passes when it is `READY` or `SHADOWED`. `check` exits with 0 when
 
 ## `caliper install`
 
-Runs the same checks on a local folder. When every instrument passes, it copies each instrument into the user instruments folder: its library, then its asset folder `assets/<stem>/` beside the library if there is one, then its manifest. An instrument that reads files from beside its library keeps them in that folder, and its own build stages them there. An installed asset folder replaces the old one as a whole. Other files beside the library are not copied. A build folder is resolved as for `check`, with the same `using the instruments in` line.
+Runs the same checks on a local folder and installs both `kind = "library"` and `kind = "blueprint"` instruments into the user instruments folder. For a library instrument, `install` copies its library, its optional `assets/<stem>/` folder beside the library, and its manifest directly into the user instruments folder. For a blueprint instrument, `install` copies `<stem>.caliper.toml`, its blueprint file, and any optional `assets/<stem>/` folder into `<user instruments folder>/<stem>/`. An instrument that reads files from beside its library or blueprint keeps them in `assets/<stem>/`. An installed asset folder replaces the old one as a whole. Other files beside the instrument are not copied. A build folder resolves as for `check`, with the same `using the instruments in` line.
 
-The install is all or nothing for the whole folder. Every file and asset folder is first copied to a hidden temporary name beside its destination. Then each one is renamed into place, each manifest after its library and assets, so the host never sees half a library or a manifest without its library. If a step fails, `install` removes what it placed, puts back what it replaced, and leaves the user instruments folder as it was. The output is the lines of `check`, then one line per instrument:
+The install is all or nothing for the whole folder. Every file and asset folder is first copied to a hidden temporary name beside its destination. Then each one is renamed into place, each manifest after its library or blueprint file and assets, so the host never sees a partial install. If a step fails, `install` removes what it placed, puts back what it replaced, and leaves the user instruments folder as it was. The output is the lines of `check`, then one line per instrument:
 
 ```text
 installed ai.caliperapp.mnist 0.1.0 in <user instruments folder>
 ```
 
-If any instrument fails a check, `install` copies nothing, prints `caliper: nothing installed; N of M instruments do not pass the checks`, and exits with 1. `install` does not take instruments written as blueprints, which live in a workspace. When the folder holds one, it copies nothing, prints `caliper: nothing installed; <id> is written as a blueprint, which install does not take`, and exits with 1.
+If any instrument fails a check, `install` copies nothing, prints `caliper: nothing installed; N of M instruments do not pass the checks`, and exits with 1.
 
 `install` also exits with 1 when the user instruments folder is unknown (`caliper: the user instruments folder is unknown`), when `<folder>` is the user instruments folder itself (`caliper: <folder> is the user instruments folder already`), when that folder cannot be created, or when a copy fails. It reports copy failures as `caliper: nothing installed; <reason>`. A URL in place of a folder is a usage error (`caliper: install takes a local folder, not <url>`), with exit code 2.
 
 ## `caliper new`
 
-Creates an instrument project from a template built into the executable. `<name>` is either a short name or a full instrument id:
+Creates an instrument project from the `examples/hello_world/` template embedded at build time. `<name>` is either a short name or a full instrument id:
 
 - A short name is lowercase letters, digits and `-`. It starts with a letter, does not end with `-`, and has at most 64 characters. The instrument's id is `dev.example.<name>`. Invalid names fail with `caliper: not a valid instrument name: <name> ...`.
 - The stem names the CMake targets `<stem>` and `<stem>_tests`. Thus the stem may not be a name that CMake or one of its generators reserves (`all`, `all_build`, `clean`, `depend`, `edit_cache`, `help`, `install`, `list_install_components`, `package`, `package_source`, `preinstall`, `rebuild_cache`, `run_tests`, `test` and `zero_check`). It may not start with `caliper_`, which Caliper SDK uses. `new` refuses such a name with `caliper: not a usable instrument name: <name> (the CMake target "<target>" is reserved; choose another name)`.

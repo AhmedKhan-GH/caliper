@@ -129,6 +129,7 @@ private:
 #include <caliper_builder/commands/approval.h>
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/session/session.h>
 
 #include <chrono>
 #include <cstdint>
@@ -149,13 +150,13 @@ std::string approval_who(const caliper_builder::CommandInvocation& invocation);
 // The command and its target: "panel.patch · Loss and accuracy", with a
 // panel's title from `open` when it has one, a source's, loader's or
 // instrument's id, "layout", a file's name, or the number of steps.
-std::string approval_what(const caliper_builder::CommandInvocation& invocation, const caliper_builder::blueprint::Blueprint* open);
+std::string approval_what(const caliper_builder::CommandInvocation& invocation, const caliper_builder::OpenBlueprint* open);
 // What a destructive command loses, as a noun phrase: "Instrument
 // run42-dashboard overwritten" (the open blueprint's instrument when the call names
 // none), "Loader rows deleted", "Tables of loader rows replaced", "2 steps
 // undone"; "" for a command that loses nothing.
 std::string approval_loss(const caliper_builder::CommandInvocation& invocation,
-                          const caliper_builder::blueprint::Blueprint* open = nullptr);
+                          const caliper_builder::OpenBlueprint* open = nullptr);
 // The card text of a run command (design/instruments.md, Approval Card): the
 // change in one line and the running script it acts on, such as "Set
 // parameter lr to 0.001 in train.py. The change applies at the next step.";

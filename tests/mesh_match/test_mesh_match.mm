@@ -245,7 +245,9 @@ TEST_CASE("mesh_match: a lit mesh with RGBA of each vertex and a depth offset") 
     CHECK(o.vertices == 576);
     CHECK(o.triangles == 1058);
     CHECK(o.flags == 0);
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
     CHECK(o.asked == 3);
 }
@@ -259,7 +261,9 @@ TEST_CASE("mesh_match: u8 RGBA of each vertex bound as bytes, lit, with transluc
     m.depth_offset = 3;
     const Outcome o = run(mt, "u8_rgba", m, {0, m.t() / 2, m.t() - 1});
     CHECK(o.flags == 1);
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -286,7 +290,9 @@ TEST_CASE("mesh_match: a textured quad with an 8 x 8 u8 RGBA texture") {
     CHECK(o.vertices == 4);
     CHECK(o.triangles == 2);
     CHECK(o.flags == 0);
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -296,7 +302,9 @@ TEST_CASE("mesh_match: a textured quad with texels of an alpha below 255") {
     const Mesh m = textured_quad(100);
     const Outcome o = run(mt, "textured_alpha", m, {0, 1});
     CHECK(o.flags == 1);
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -308,7 +316,9 @@ TEST_CASE("mesh_match: flat faces with values through magma") {
     for (int i = 0; i < m.v(); ++i) m.values.push_back(float((i * 37) % 256) / 255.0f);
     m.colormap = 1;
     const Outcome o = run(mt, "flat_values", m, {0, m.t() / 2, m.t() - 1});
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -318,13 +328,17 @@ TEST_CASE("mesh_match: one RGBA for all vertices, lit, and one color with flat f
     Mesh m = grid(16, 16);
     m.rgba = {200, 170, 120, 255};
     const Outcome o = run(mt, "one_rgba", m, {0, m.t() - 1});
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
     Mesh f = grid(16, 16);
     f.normals.clear();
     f.flat = 0xff3080c0u;
     const Outcome p = run(mt, "flat_color", f, {0, f.t() - 1});
-    CHECK(p.c.lit >= 2000);
+    CHECK(p.c.lit == p.c.ref_lit);
+    CHECK(p.c.piece_lit == p.c.ref_lit);
+    CHECK(p.c.lit > 0);
     CHECK(p.picks == p.asked);
 }
 
@@ -342,13 +356,17 @@ TEST_CASE("mesh_match: translucent meshes by the alpha of a vertex and of the on
     m.normals.clear();
     const Outcome o = run(mt, "translucent", m, {0, m.t() / 2, m.t() - 1});
     CHECK(o.flags == 1);
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
     Mesh f = m;
     f.rgba.clear();
     f.flat = 0x9040a0e0u;
     const Outcome p = run(mt, "flat_alpha", f, {0, f.t() - 1});
-    CHECK(p.c.lit >= 2000);
+    CHECK(p.c.lit == p.c.ref_lit);
+    CHECK(p.c.piece_lit == p.c.ref_lit);
+    CHECK(p.c.lit > 0);
     CHECK(p.picks == p.asked);
 }
 
@@ -361,7 +379,9 @@ TEST_CASE("mesh_match: indices above the last vertex and negative ones, and a Na
     m.indices[40] = -7;      // the last vertex too
     m.positions[std::size_t(3 * 30 + 2)] = std::nanf("");
     const Outcome o = run(mt, "clamp_nan", m, {0, m.t() / 2, m.t() - 1});
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
 }
 
@@ -372,7 +392,9 @@ TEST_CASE("mesh_match: a mesh in 2-D with flat faces") {
     m.normals.clear();
     for (int i = 0; i < m.v(); ++i) m.values.push_back(float((i * 11) % 256) / 255.0f);
     const Outcome o = run(mt, "2d", m, {0, m.t() / 2, m.t() - 1});
-    CHECK(o.c.lit >= 2000);
+    CHECK(o.c.lit == o.c.ref_lit);
+    CHECK(o.c.piece_lit == o.c.ref_lit);
+    CHECK(o.c.lit > 0);
     CHECK(o.picks == o.asked);
 }
 

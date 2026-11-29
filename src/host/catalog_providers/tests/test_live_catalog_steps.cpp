@@ -49,7 +49,7 @@ struct Fixture {
     std::shared_ptr<LiveCatalog> catalog;
     std::uint64_t clock = 1;
     Fixture(const std::string& depth = "") {
-        blueprint::ParseResult r = blueprint::parse_toml("caliper_blueprint = 3\n[instrument]\nid = \"k\"\n[[source]]\nid = \"act\"\n"
+        blueprint::ParseResult r = blueprint::parse_toml("caliper_blueprint = 4\n[[source]]\nid = \"act\"\n"
                                                "catalog = \"live:act\"\n" + depth);
         REQUIRE(r.ok());
         history.configure(r.blueprint);

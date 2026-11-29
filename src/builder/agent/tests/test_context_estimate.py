@@ -17,7 +17,7 @@ from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.tools import ToolDefinition
 
-from caliper_agent.loop import RequestSize, estimate_prompt_tokens, request_size
+from caliper.agent.loop import RequestSize, estimate_prompt_tokens, request_size
 
 MARGIN = 1.30
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(64)

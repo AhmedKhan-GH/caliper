@@ -9,15 +9,15 @@
 namespace caliper_test {
 
 // A valid blueprint: an instrument with no panels.
-inline const char* kValidBlueprint = "caliper_blueprint = 3\n\n[instrument]\nid = \"demo\"\n";
+inline const char* kValidBlueprint = "caliper_blueprint = 4\n\n[instrument]\ntitle = \"Demo\"\n";
 
 // A blueprint that parses but fails validation: its panel binds a source the blueprint
 // does not have, at line 9.
 inline const char* kInvalidBlueprint =
-    "caliper_blueprint = 3\n"
+    "caliper_blueprint = 4\n"
     "\n"
     "[instrument]\n"
-    "id = \"broken\"\n"
+    "title = \"Broken\"\n"
     "\n"
     "[[panel]]\n"
     "id = \"curve\"\n"
@@ -26,10 +26,10 @@ inline const char* kInvalidBlueprint =
 
 // A valid blueprint with a warning: a source that no panel binds, at line 6.
 inline const char* kWarningBlueprint =
-    "caliper_blueprint = 3\n"
+    "caliper_blueprint = 4\n"
     "\n"
     "[instrument]\n"
-    "id = \"warned\"\n"
+    "title = \"Warned\"\n"
     "\n"
     "[[source]]\n"
     "id = \"metrics\"\n"

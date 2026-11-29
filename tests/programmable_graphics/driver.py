@@ -2,7 +2,7 @@
 """The acceptance test of programmable graphics, through caliper-mcp only.
 
 It starts the hidden app with no script and caliper-mcp as a child over stdio, then drives an agent session
-through caliper-mcp alone on a managed run of the canonical MNIST script (examples/mnist/train.py). The agent
+through caliper-mcp alone on a managed run of the canonical MNIST script (python/caliper/examples/mnist.py). The agent
 builds an MNIST probe dashboard from the workspace pieces under tests/programmable_graphics/pieces: a 3-D
 per-digit accuracy ring (digit_ring@1) in one scene panel and a 10x10 row-normalized confusion matrix
 (confusion_grid@1) in another, with no built-in primitive in either frame, a multi-line chart of per-class
@@ -65,10 +65,9 @@ CARDS = {"blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_p
          "layout_set", "control_create", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
          "program_remove", "panel_remove"}
 
-FOREIGN = '''caliper_blueprint = 3
+FOREIGN = '''caliper_blueprint = 4
 
 [instrument]
-id = "shared"
 title = "Shared Instrument"
 
 [[piece]]
@@ -252,7 +251,7 @@ def steps(r):
 
     # 3. Start the canonical MNIST training script as a managed run and pause while building.
     r.step("start the MNIST run and pause it")
-    r.call("blueprint_new", {"id": "mnist_dashboard", "title": "MNIST Probe Dashboard"})
+    r.call("blueprint_new", {"title": "MNIST Probe Dashboard"})
     r.call("run_start", {
         "script": SCRIPT,
         "args": ["--log-every", "5", "--probe-every", "1", "--probe-size", "512",
@@ -626,7 +625,7 @@ def run(a):
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
-    (ws / SCRIPT).write_text((ROOT / "examples" / "mnist" / "train.py").read_text())
+    (ws / SCRIPT).write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
     env.update({
         "CALIPER_AGENT_OFFLINE": "1", "CALIPER_HIDDEN": "1", "CALIPER_DATA_DIR": str(work / "data"),
         "CALIPER_USER_INSTRUMENTS_DIR": str(work / "user"), "CALIPER_WINDOW_SIZE": "1280x800",

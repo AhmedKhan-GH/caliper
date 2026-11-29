@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The acceptance test of instrument building (design/instrument-interface.md, Acceptance Test) and its check script.
 
-It starts the hidden app with no script and caliper-mcp as a child over stdio, copies examples/mnist/train.py
+It starts the hidden app with no script and caliper-mcp as a child over stdio, copies python/caliper/examples/mnist.py
 into a throwaway workspace, and builds an instrument on the managed run of that script with MCP tools
 only: a terrain from the surface operator over a live module output (live:fc1.act), the loss as a line in the same
 scene, state variables, controls, a heatmap that follows a pick through a reference, a time cursor with a transport,
@@ -360,7 +360,7 @@ class Test:
 
     def step_b_run(self):
         """blueprint_new, run_start of train.py, the attach, a growing step and the catalog."""
-        self.edit("blueprint_new", {"id": "instrument_building_check", "title": "Instrument Building Check"})
+        self.edit("blueprint_new", {"title": "Instrument Building Check"})
         r = self.answer("run_start", {
             "script": "train.py",
             "args": ["--watch-activations", "--probe-size", "64", "--test-batch-size", "64",
@@ -966,15 +966,15 @@ class Test:
 
     def step_q_script_lines(self):
         """The canonical MNIST script calls caliper.watch and contains no instrument/blueprint builder code."""
-        text = (ROOT / "examples" / "mnist" / "train.py").read_text()
+        text = (ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text()
         lines = [l.strip() for l in text.splitlines() if re.search("caliper", l, re.I)]
         self.res["caliper_lines"] = lines
         if not any("caliper.watch(" in l for l in lines):
-            raise Fail(f"step {self.cur}: examples/mnist/train.py does not call caliper.watch")
+            raise Fail(f"step {self.cur}: python/caliper/examples/mnist.py does not call caliper.watch")
         forbidden = [tok for tok in ("panel_create", "control_create", "blueprint_new", "layout_set", "caliper.scene")
                      if tok in text]
         if forbidden:
-            raise Fail(f"step {self.cur}: examples/mnist/train.py contains instrument code: {forbidden}")
+            raise Fail(f"step {self.cur}: python/caliper/examples/mnist.py contains instrument code: {forbidden}")
 
     def step_r_unchanged(self):
         """The SHA-256 of the app, caliper-mcp and the package files is the same as before the run."""
@@ -1034,7 +1034,7 @@ def run(a):
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
-    (ws / "train.py").write_text((ROOT / "examples" / "mnist" / "train.py").read_text())
+    (ws / "train.py").write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
     mnist_data = Path(
         os.environ.get("CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache" / "caliper" / "mnist"))
     ).expanduser()

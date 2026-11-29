@@ -14,6 +14,7 @@ import { REPO } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FIXTURE = path.join(REPO, 'tests', 'draw_parity', 'dashboard');
+const INSTRUMENT_ID = 'mnist_parity';
 
 test.beforeEach(({}, info) => test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables'));
 test.skip(!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f))), `needs the WebAssembly views in ${WASM}`);
@@ -26,10 +27,10 @@ async function openRecorded(page: Page, change?: (blueprint: Json) => void): Pro
   const data: Record<string, Json> = {};
   for (const f of fs.readdirSync(path.join(FIXTURE, 'panels')))
     if (f.endsWith('.json')) data[f.slice(0, -5)] = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'panels', f), 'utf8'));
-  const app: MockApp = { blueprints: { [blueprint.instrument.id]: blueprint }, data: { [blueprint.instrument.id]: data }, requests: [] };
+  const app: MockApp = { blueprints: { [INSTRUMENT_ID]: blueprint }, data: { [INSTRUMENT_ID]: data }, requests: [] };
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openBlueprint(page, blueprint.instrument.id);
+  await openBlueprint(page, INSTRUMENT_ID);
   await page.waitForFunction(() => {
     const s = (window as any).caliperBlueprint?.debugState();
     const mounts = s ? Object.values(s.programs) as any[] : [];
@@ -223,8 +224,8 @@ test('a panel view_camera starts the scene camera with its angles, target and di
 });
 
 test('removing the last program hides its canvas and clears its resources', async ({ page }) => {
-  const { blueprint, app } = await openRecorded(page);
-  const panels = app.data[blueprint.instrument.id];
+  const { app } = await openRecorded(page);
+  const panels = app.data[INSTRUMENT_ID];
   const original = panels.digits;
   panels.digits = { ...original, version: 'empty-programs', data: { ...original.data, programs: [] } };
   await page.waitForFunction(() => {
@@ -244,10 +245,10 @@ test('removing the last program hides its canvas and clears its resources', asyn
 });
 
 test('a resource replacement at the same step changes the dashboard pixels', async ({ page }) => {
-  const { blueprint, app } = await openRecorded(page);
+  const { app } = await openRecorded(page);
   const before = await pixels(page, 'samples');
   try {
-    const changed = structuredClone(app.data[blueprint.instrument.id].samples);
+    const changed = structuredClone(app.data[INSTRUMENT_ID].samples);
     const resource = changed.data.programs[0].resources.find((r: Json) => r.resource === 'atlas');
     const bytes = Buffer.from(resource.base64, 'base64');
     for (let offset = 0; offset < bytes.length; offset += 4) {
@@ -258,7 +259,7 @@ test('a resource replacement at the same step changes the dashboard pixels', asy
     resource.base64 = bytes.toString('base64');
     resource.version = 'replacement-at-current-step';
     changed.version = 'replacement-panel';
-    app.data[blueprint.instrument.id].samples = changed;
+    app.data[INSTRUMENT_ID].samples = changed;
     await expect.poll(async () => {
       const after = await pixels(page, 'samples');
       try {

@@ -174,11 +174,49 @@ TEST_CASE("Connected Cell Raster Coverage") {
         REQUIRE(nodes.count==93);
         REQUIRE(resource(data,"curves").count==182);
         const auto small=dense_cells::render(metal,piece,data,1355,400,"connected-400");
+        const auto& cells=resource(data,"cells");
+        auto expected_cell_pixel = [&](unsigned i, unsigned width, unsigned height) -> std::pair<int,int> {
+            // Exact raster_position() relocation from attribution_graph/1/draw.wgsl:4-38 under identity clip.
+            const float px_ndc = scalar<float>(nodes, i, 0, 48);
+            const float cx = scalar<float>(cells, i, 0, 40);
+            const float cy = scalar<float>(cells, i, 4, 40);
+            const float cw = scalar<float>(cells, i, 8, 40);
+            const float ch = scalar<float>(cells, i, 20, 40);
+            const unsigned rank = scalar<unsigned>(cells, i, 24, 40);
+            const unsigned count = scalar<unsigned>(cells, i, 28, 40);
+            const unsigned columns = std::min(count, std::max(1u, unsigned(std::ceil(std::sqrt(float(count) * cw / ch)))));
+            const float spacing_x = 0.8f * cw / float(columns);
+            const float half_w = float(width) * 0.5f, half_h = float(height) * 0.5f;
+            const float start_x = ((cx - 0.4f * cw) + 1.0f) * half_w;
+            const float start_y = (-(cy + 0.4f * ch) + 1.0f) * half_h;
+            const float end_x = ((cx + 0.4f * cw) + 1.0f) * half_w;
+            const float end_y = (-(cy - 0.4f * ch) + 1.0f) * half_h;
+            const float first_x = std::ceil(start_x - 0.5f);
+            const float first_y = std::ceil(start_y - 0.5f);
+            const float extent_x = std::floor(end_x - 0.5f) - first_x + 1.0f;
+            const float extent_y = std::floor(end_y - 0.5f) - first_y + 1.0f;
+            const float cols = std::clamp(std::ceil(std::sqrt(float(count) * extent_x / extent_y)),
+                                          std::ceil(float(count) / extent_y), extent_x);
+            const float row_count = std::ceil(float(count) / cols);
+            const float slot_x = float(rank % unsigned(cols));
+            const float slot_y = float(rank / unsigned(cols));
+            const float lower_x = first_x + std::floor(slot_x * extent_x / cols);
+            const float upper_x = first_x + std::floor((slot_x + 1.0f) * extent_x / cols) - 1.0f;
+            const float lower_y = first_y + std::floor(slot_y * extent_y / row_count);
+            const float upper_y = first_y + std::floor((slot_y + 1.0f) * extent_y / row_count) - 1.0f;
+            const float original_x = cx + (float(rank % columns) + 0.5f - 0.5f * float(columns)) * spacing_x;
+            const float relaxation = std::clamp((px_ndc - original_x) / spacing_x, -0.15f, 0.15f);
+            const float shift_x = relaxation * (upper_x - lower_x + 1.0f);
+            const int sx = int(std::clamp(std::floor((lower_x + upper_x) * 0.5f + 0.5f + shift_x), lower_x, upper_x));
+            const int sy = int(std::clamp(std::floor((lower_y + upper_y) * 0.5f + 0.5f), lower_y, upper_y));
+            return {sx, sy};
+        };
         std::vector<std::pair<int,int>> centers;
         for (unsigned i=0; i<91; ++i) {
             REQUIRE(small.samples.at(i).size()==1);
             const auto [x,y]=small.samples.at(i).front();
-            CHECK(x>=681); CHECK(x<=711); CHECK(y>=311); CHECK(y<=319);
+            const auto [ex,ey]=expected_cell_pixel(i, 1355, 400);
+            CHECK(x==ex); CHECK(y==ey);
             centers.push_back({y,x});
         }
         CHECK(std::is_sorted(centers.begin(),centers.end()));

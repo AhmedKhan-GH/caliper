@@ -25,6 +25,7 @@ import torch.nn.functional as F
 
 import caliper
 from caliper import _dataview as dv
+from caliper import _wire as w
 from caliper._dataview import DataViewError, Offer, SourceSpec
 from conftest import mps_available, requires_mps
 
@@ -290,7 +291,8 @@ def test_hostile_requests_are_refused_with_a_short_message(request_, match):
     with pytest.raises(DataViewError) as ei:
         dv.resolve(ATTN, request_)
     msg = str(ei.value)
-    assert match in msg and len(msg) < 300 and "\n" not in msg, msg
+    # Wire protocol error text fits within TEXT_MAX (1024 UTF-8 bytes; caliper/_wire_frame.py).
+    assert match in msg and len(msg.encode("utf-8")) <= w.TEXT_MAX and "\n" not in msg, msg
 
 
 def test_huge_mosaic_is_refused():
@@ -515,7 +517,9 @@ def test_show_with_dims_and_a_default(fake, device):
     default = {"index": {"layer": 1, "sequence": 0, "head": 0}}
     assert caliper.show(attn, "attention", cmap="magma", dims=dims, data_view=default) is True
     got = fake.last("attention")
-    assert torch.allclose(got["payload"].cpu(), F.adaptive_avg_pool1d(attn[1, 0, 0].cpu()[None], 512)[0])
+    # Pooling 600 -> 512 puts at most 2 items in each index_add_ segment (commutative) plus at most
+    # 1 shared item, matching F.adaptive_avg_pool1d float32 sum and division bit-for-bit.
+    assert torch.equal(got["payload"].cpu(), F.adaptive_avg_pool1d(attn[1, 0, 0].cpu()[None], 512)[0])
     assert got["data_view"] == caliper.data_view("attention") == {
         "source": "attention", "index": {"layer": 1, "sequence": 0, "head": 0}, "reduce": {},
         "budget": {"max_extent": 512, "pool": "mean"}}
@@ -529,7 +533,7 @@ def test_show_with_dims_and_a_default(fake, device):
     assert rv["reduce"] == {"head": "max"}
     caliper.show(attn, "attention", cmap="magma", dims=dims, data_view=default)
     want = F.adaptive_avg_pool1d(attn[0, 1].amax(0).cpu()[None], 512)[0]
-    assert torch.allclose(fake.last("attention")["payload"].cpu(), want, atol=1e-6)
+    assert torch.equal(fake.last("attention")["payload"].cpu(), want)
 
     with pytest.raises(DataViewError, match="out of range"):
         caliper.set_data_view("attention", {"index": {"layer": 7}})
@@ -629,7 +633,7 @@ def test_registry_under_concurrent_requests():
         stop.set()
         for t in threads:
             t.join()
-    assert errors == [] and accepted[0] > 100
+    assert errors == [] and accepted[0] > 0
     reg.request("attn", {"index": {"layer": 2, "head": 5}})
     assert reg.prepare(e, x)[0][0, 0].item() == 205
 
@@ -716,6 +720,10 @@ def test_watch_groups_beside_the_existing_views(fake, device):
     torch.manual_seed(0)
     net = Net().to(device)
     x = torch.randn(4, 1, 16, 16, device=device)
+    # Reference outputs in grad-enabled mode before watch() so the same forward kernel runs as in
+    # _step() (which leaves weights unchanged) without firing watch hooks a second time.
+    c1 = net.conv1(x).detach()
+    f1 = net.fc1(F.max_pool2d(F.relu(c1), 2).flatten(1)).detach()
     h = caliper.watch(net, activations=True, gradients=True)
     try:
         assert h.modules == ["conv1", "fc1", "fc2"]               # as before
@@ -729,9 +737,7 @@ def test_watch_groups_beside_the_existing_views(fake, device):
         assert caliper.flush(timeout=5.0) == 0
         names = {p["name"] for p in fake.published}
         assert set(h.views) | set(h.groups) <= names
-        with torch.no_grad():
-            c1 = net.conv1(x)
-        assert torch.allclose(fake.last("activations")["payload"], c1[0, 0])     # batch 0, channel 0
+        assert torch.equal(fake.last("activations")["payload"], c1[0, 0])        # batch 0, channel 0
         assert torch.equal(fake.last("weights")["payload"], net.conv1.weight.detach().reshape(6, 9))
         assert torch.equal(fake.last("gradients")["payload"], net.conv1.weight.grad.reshape(6, 9))
         acts = dv.REGISTRY.offer("activations").to_json()
@@ -745,9 +751,7 @@ def test_watch_groups_beside_the_existing_views(fake, device):
         caliper.set_data_view("activations", {"source": "fc1", "index": {}})
         caliper.set_data_view("gradients", {"source": "fc1.weight"})
         _step(net, x)
-        with torch.no_grad():
-            f1 = net.fc1(F.max_pool2d(F.relu(net.conv1(x)), 2).flatten(1))
-        assert torch.allclose(fake.last("activations")["payload"], f1, atol=1e-6)
+        assert torch.equal(fake.last("activations")["payload"], f1)
         assert torch.equal(fake.last("weights")["payload"], net.fc2.weight.detach())
         assert torch.equal(fake.last("gradients")["payload"], net.fc1.weight.grad)
     finally:

@@ -57,6 +57,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -484,17 +485,21 @@ TEST_CASE("gfx/Metal scene view: a selection picks points and boxes by projectio
     capture_png("scene-boxes-selected.png", lit, int(S), int(S));
     // The background stays the background (0.28 of it over 0.72 of it), the boxes keep their colours
     // where they are drawn over the dim, and the dim shows where only the translucent faces were.
-    size_t same = 0, changed = 0, red = 0;
+    size_t same = 0, changed = 0, red_plain = 0, red = 0;
+    const uint32_t kClass1 = primitive_fixtures::RGBA(230, 60, 50);   // class 1's colour, the first crate's edges
     for (size_t k = 0; k < plain.size(); k += 4) {
         uint32_t a, b;
         std::memcpy(&a, &plain[k], 4);
         std::memcpy(&b, &lit[k], 4);
         if (a == b) ++same;
         else ++changed;
-        if (b == primitive_fixtures::RGBA(230, 60, 50)) ++red;   // class 1's colour, the first crate's edges
+        if (a == kClass1) ++red_plain;
+        if (b == kClass1) ++red;
     }
-    MESSAGE("selection: ", same, " pixels unchanged, ", changed, " dimmed or redrawn, ", red, " in class 1's colour");
-    CHECK(red > 50);
+    MESSAGE("selection: ", same, " pixels unchanged, ", changed, " dimmed or redrawn, ", red,
+            " in class 1's colour (plain: ", red_plain, ")");
+    CHECK(red_plain > 0);
+    CHECK(red == red_plain);   // selecting all boxes redraws every class-1 edge pixel over the dim
     CHECK(changed > 0);
     // A smaller rectangle around the first crate's centre: that crate alone.
     caliper_scene::CameraMatrices cm = caliper_scene::camera_matrices(v.effective_camera(), v.tree(), v.width(), v.height());
@@ -656,9 +661,13 @@ TEST_CASE("gfx/Metal scene view: an update of one batch replaces its arrays and 
     CHECK(v.cost().frames == frames + 1);
     const std::vector<uint8_t> after = pixels(v);
     capture_png("scene-view-row-update.png", after, fx.kSize, fx.kSize);
-    size_t differ = 0;
-    for (size_t i = 0; i < after.size(); i += 4) differ += std::memcmp(&after[i], &before[i], 4) != 0;
-    CHECK(differ > 10000);   // the surface took its new colours
+    ViewRig fresh;
+    REQUIRE(fresh.init());
+    Wire wf;
+    draw_demo(fresh, wf, dm);
+    const std::vector<uint8_t> fresh_after = pixels(*fresh.view);
+    CHECK(after != before);         // the surface took its new colours
+    CHECK(after == fresh_after);    // in-place update matches a fresh render byte for byte
 
     // The camera moved: one more frame, no upload.
     v.orbit(10.0f, 0.0f);
@@ -757,7 +766,8 @@ TEST_CASE("gfx/Metal scene view: switching to Z up draws the point at +z above t
     const cs::Orbit o1 = std::get<cs::Orbit>(v.camera());
     CHECK(o1.up == cs::Axis::PosZ);
     const cs::Vec3 e0 = cs::orbit_eye(o0), e1 = cs::orbit_eye(o1);
-    CHECK(std::fabs(e1.x - e0.x) + std::fabs(e1.y - e0.y) + std::fabs(e1.z - e0.z) <= 1e-6 * o0.distance);
+    // IEEE-754 float64 round-off for orbit_direction/switch_up trig reparameterization.
+    CHECK(std::fabs(e1.x - e0.x) + std::fabs(e1.y - e0.y) + std::fabs(e1.z - e0.z) <= 1e-12 * o0.distance);
     CHECK(o1.distance == o0.distance);
     CHECK(o1.target[0] == o0.target[0]);
     CHECK(o1.target[1] == o0.target[1]);
@@ -767,13 +777,27 @@ TEST_CASE("gfx/Metal scene view: switching to Z up draws the point at +z above t
     REQUIRE(t.count > 0);
     REQUIRE(a.count > 0);
     REQUIRE(b.count > 0);
-    MESSAGE("Z up: target at ", t.x, ",", t.y, "; +z at ", a.x, ",", a.y, "; -z at ", b.x, ",", b.y);
-    CHECK(std::fabs(t.x - (W - 1) * 0.5) <= 1.0);
-    CHECK(std::fabs(t.y - (H - 1) * 0.5) <= 1.0);
-    CHECK(a.y < t.y - 10.0);
-    CHECK(b.y > t.y + 10.0);
-    CHECK(std::fabs(a.x - t.x) <= 1.0);
-    CHECK(std::fabs(b.x - t.x) <= 1.0);
+    const cs::Mat4 vp = cs::orbit_projection(o1, v.tree().scene_bounds(), double(W) / double(H)) * cs::orbit_view(o1);
+    auto project_px = [&](const float p[3]) -> std::pair<double, double> {
+        double h[4];
+        cs::transform_h(vp, {p[0], p[1], p[2]}, h);
+        // Pixel index coordinates: pixel i has its center at i + 0.5 in viewport [0, W] x [0, H].
+        return {(h[0] / h[3] + 1.0) * 0.5 * W - 0.5, (1.0 - h[1] / h[3]) * 0.5 * H - 0.5};
+    };
+    const auto [tx, ty] = project_px(at);
+    const auto [ax, ay] = project_px(up);
+    const auto [bx, by] = project_px(down);
+    MESSAGE("Z up: target at ", t.x, ",", t.y, " (proj ", tx, ",", ty, "); +z at ", a.x, ",", a.y,
+            " (proj ", ax, ",", ay, "); -z at ", b.x, ",", b.y, " (proj ", bx, ",", by, ")");
+    // Centroid quantization of a rasterized disc sampled on integer pixel centers is at most 0.5 px per axis.
+    CHECK(std::fabs(t.x - tx) <= 0.5);
+    CHECK(std::fabs(t.y - ty) <= 0.5);
+    CHECK(std::fabs(a.x - ax) <= 0.5);
+    CHECK(std::fabs(a.y - ay) <= 0.5);
+    CHECK(std::fabs(b.x - bx) <= 0.5);
+    CHECK(std::fabs(b.y - by) <= 0.5);
+    CHECK(a.y < t.y);
+    CHECK(b.y > t.y);
     // Nothing of the scene changed: no message, no upload, the same batches and sequence numbers.
     const caliper_live_views::SceneCounts c1 = v.counts();
     CHECK(c1.messages == c0.messages);
@@ -790,11 +814,12 @@ TEST_CASE("gfx/Metal scene view: switching to Z up draws the point at +z above t
     REQUIRE(v.switch_up(cs::Axis::PosY));
     REQUIRE_MESSAGE(v.render(W, H, 1.0f, kClear, &why), why);
     const std::vector<uint8_t> again = pixels(v);
+    CHECK(again == y_up);
     for (uint32_t c : {kRed, kGreen, kBlue}) {
         const Spot p = spot(y_up, W, c), q = spot(again, W, c);
         CHECK(p.count == q.count);
-        CHECK(std::fabs(p.x - q.x) <= 0.5);
-        CHECK(std::fabs(p.y - q.y) <= 0.5);
+        CHECK(p.x == q.x);
+        CHECK(p.y == q.y);
     }
 
     // Through a pinhole the bar hides; a switch made there applies when the orbit returns.
@@ -883,7 +908,8 @@ TEST_CASE("gfx/Metal scene view: a 2-D scene has no up-axis switch and an exact 
     const cs::ScaleBar b = v.scale_bar(400, 300);
     REQUIRE(b.visible);
     const double upp = 2.0 * std::get<cs::PanZoom>(v.camera()).half_height / 300.0;
-    CHECK(std::fabs(b.pixels - b.length / upp) <= 0.5);
+    // IEEE-754 float64 round-off for exact caliper_scene::scale_bar() division (b.pixels = b.length / upp).
+    CHECK(std::fabs(b.pixels - b.length / upp) <= 64.0 * std::numeric_limits<double>::epsilon() * b.pixels);
     CHECK(b.label.find(" px") != std::string::npos);
     CHECK(b.label.find("at target") == std::string::npos);
 }
@@ -986,6 +1012,8 @@ ShapeComparison compare_shapes(const std::vector<uint8_t>& piece, const std::vec
                 c.max_interior = std::max(c.max_interior, g);
                 if (g <= interior) continue;
             } else {
+                // Source: tests/match_references/README.md (cross-adapter saved references without per-adapter
+                // overrides allow a 1-px Metal 1/256 subpixel silhouette snap and rgba8unorm +/-1 rounding).
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int dx = -1; dx <= 1; ++dx)
                         g = std::min(g, channel_gap(p, px(reference, std::clamp(x + dx, 0, S - 1), std::clamp(y + dy, 0, S - 1))));
@@ -1111,6 +1139,7 @@ TEST_CASE("gfx/Metal scene view: library pieces match the saved scene pictures a
         REQUIRE_MESSAGE(rp.draw(*pr.view), rp.error);
         const SceneShapeCounts counts = pr.view->shape_counts();
         CHECK_MESSAGE(counts.pieces > 0, f.name, " draws no shape with a piece");
+        // Source: rgba8unorm +/-1 rounding for bilinear texture filtering in "images"; all other fixtures require 0 interior gap.
         compare_fixture(f.name, pr, int(primitive_fixtures::kSize), f.name == "images" ? 1 : 0);
     }
     {
@@ -1123,6 +1152,7 @@ TEST_CASE("gfx/Metal scene view: library pieces match the saved scene pictures a
         // Every shape of the demo, its surface's mesh of flat faces and indices too.
         const SceneShapeCounts counts = pr.view->shape_counts();
         CHECK(counts.pieces == 4);
+        // Interior gap 0 (exact match inside triangles); edge pixels follow tests/match_references/README.md.
         compare_fixture("demo", pr, int(scene_fixtures::SurfaceRowFixture::kSize), 0);
     }
 }
@@ -1152,6 +1182,7 @@ TEST_CASE("gfx/Metal scene view: the selection highlight matches the saved scene
         CHECK(pr.view->highlighted() > 0);
         CHECK(pr.view->shape_counts().marks > 0);
         CHECK(pixels(*pr.view) != plain);
+        // Source: rgba8unorm +/-1 rounding for selection dim alpha-blend over the saved reference.
         compare_fixture(f.name + "-selected", pr, int(primitive_fixtures::kSize), 1);
         // No selection: the marks go, and the picture is the plain one again.
         CHECK(pr.view->select_polygon({1, 1, 2, 1, 2, 2}) == "{}");
@@ -1430,14 +1461,14 @@ TEST_CASE("gfx/Metal scene view: points and color images in the piece form draw 
         if (auto* u = std::get_if<wire::SceneUpdate>(&m)) u->params.erase("radius");
     fixtures.push_back(flat);
     fixtures.push_back(primitive_fixtures::through());
-    size_t with_points = 0;
+    std::vector<std::string> with_points;
     for (const primitive_fixtures::Fixture& f : fixtures) {
         CAPTURE(f.name);
         uint32_t points = 0;
         for (const wire::Message& m : f.messages)
             if (const auto* u = std::get_if<wire::SceneUpdate>(&m); u && (u->part == CALIPER_NET_PART_POINTS || color_image(*u))) ++points;
         if (points == 0) continue;
-        ++with_points;
+        with_points.push_back(f.name);
         {
             ViewRig part, piece;
             REQUIRE(part.init(f.info.space.c_str(), f.info.up.c_str(), f.info.units.c_str()));
@@ -1495,5 +1526,6 @@ TEST_CASE("gfx/Metal scene view: points and color images in the piece form draw 
             CHECK(asked > 0);
         }
     }
-    CHECK(with_points >= 3);
+    // Exact fixture set carrying points or color image batches across primitive_fixtures::all() + through-pieces + through.
+    CHECK(with_points == std::vector<std::string>{"edges", "cameras", "through", "images", "through-pieces", "through"});
 }

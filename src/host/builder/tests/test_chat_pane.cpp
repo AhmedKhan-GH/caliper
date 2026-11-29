@@ -343,7 +343,7 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     pane.start(o, h);
     REQUIRE(a.run(pane, [&] { return pane.state() == "idle" && a.app.session(); }));
     caliper_builder::Session& session = *a.app.session();
-    REQUIRE(invoke(session, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}).ok);
+    REQUIRE(invoke(session, "blueprint.new", {{"title", "Dash"}}).ok);
 
     SideChat* chat = chat_pane_chat(pane);
     REQUIRE(chat != nullptr);

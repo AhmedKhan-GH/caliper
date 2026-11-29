@@ -155,7 +155,7 @@ struct Fixture {
         live->put_tensor("live:attn.weights", {2, 2, 2, 3}, kAttention);
         feed->put_table("feed:sys.cpu.util", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
                         json{{1, 100, 0.5}, {2, 200, "nan"}, {3, 300, 0.75}});
-        ok(*s, "blueprint.new", {{"id", "live"}});
+        ok(*s, "blueprint.new");
         ok(*s, "source.add", {{"id", "attn"}, {"catalog", "live:attn.weights"}});
         ok(*s, "source.add", {{"id", "entropy"}, {"from", "attn"},
                               {"transform", {{{"op", "reduce"}, {"axis", -1}, {"fn", "entropy"}},
@@ -298,7 +298,7 @@ TEST_CASE("a served tensor past the session's limit is refused, and so is a tens
     live->put_tensor("live:big", {2, 2, 2, 3}, kAttention);  // 96 bytes
     live->put_table("live:odd", {{"a", "BIGINT"}}, json{{1}});
     s.data_sources().set(CatalogKind::live, live);
-    ok(s, "blueprint.new", {{"id", "lim"}});
+    ok(s, "blueprint.new");
     ok(s, "source.add", {{"id", "big"}, {"catalog", "live:big"}});
     ok(s, "source.add", {{"id", "odd"}, {"catalog", "live:odd"}});
     ok(s, "panel.create", {{"id", "a"}, {"primitive", "heatmap"}, {"bind", {{"values", "big"}}}});

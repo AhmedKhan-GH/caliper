@@ -17,7 +17,7 @@ copies = [
     { file = "CMakeLists.txt", pattern = '^file\(STRINGS sdk/include/caliper/abi\.h _caliper_epoch_line$' },
     { file = "sdk/cmake/caliper-sdk-info.cmake.in", pattern = '^set\(CALIPER_SDK_ABI_EPOCH "@CALIPER_SDK_ABI_EPOCH@"\)$' },
     { file = "examples/hello_world/hello_world.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
-    { file = "examples/mnist/instrument/mnist.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
+    { file = "examples/mnist/mnist.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
     { file = "src/builder/agent/tests/conftest.py", pattern = '"abi_epoch": (?P<value>\d+), "host":' },
     { file = "src/builder/session/tests/test_session.cpp", pattern = '\{\{"abi_epoch", (?P<value>\d+)\},' },
     { file = "tests/test_app_session.cpp", pattern = '"abi_epoch":(?P<value>\d+),"host":' },
@@ -32,9 +32,9 @@ status = "active"
 copies = [
     { file = "CMakeLists.txt", pattern = '^set\(CALIPER_SDK_VERSION (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\)$' },
     { file = "sdk/cmake/caliper-sdk-info.cmake.in", pattern = '^set\(CALIPER_SDK_VERSION "@CALIPER_SDK_VERSION@"\)$' },
-    { file = "examples/hello_world/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<major>\d+)\.(?P<minor>\d+) CONFIG REQUIRED\)' },
-    { file = "examples/mnist/instrument/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<major>\d+)\.(?P<minor>\d+) CONFIG REQUIRED\)' },
-    { file = "src/host/host_cli.h", pattern = 'find_package\(\) floor; "(?P<value>[0-9]+\.[0-9]+\.[0-9]+) " keeps' },
+    { file = "examples/hello_world/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED\)' },
+    { file = "examples/mnist/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED\)' },
+    { file = "src/host/host_cli.cpp", pattern = 'find_package\(\) floor; "(?P<value>[0-9]+\.[0-9]+\.[0-9]+) " keeps' },
     { file = "src/builder/agent/tests/conftest.py", pattern = '"sdk": "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
     { file = "tests/test_app_session.cpp", pattern = '"sdk":"(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
 ]
@@ -87,29 +87,29 @@ copies = [
 
 [entries.blueprint_format]
 title = "Blueprint Format"
-value = 3
+value = 4
 summary = "Integer version that governs the TOML and JSON schema of blueprints."
-source = "src/builder/include/caliper_builder/blueprint/blueprint.h defines kFormatVersion and kLatestFormatVersion. Version 3 sets the canonical schema in caliper-blueprint-v3.schema.json for blueprint instruments."
+source = "src/builder/include/caliper_builder/blueprint/blueprint.h defines kFormatVersion and kLatestFormatVersion. Version 4 sets the canonical schema in caliper-blueprint-v4.schema.json for blueprint instruments."
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/blueprint.h", pattern = '^inline constexpr std::int64_t kFormatVersion = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/blueprint.h", pattern = '^inline constexpr std::int64_t kLatestFormatVersion = (?P<value>\d+);$' },
-    { file = "src/builder/blueprint/schema/caliper-blueprint-v3.schema.json", pattern = '"\$id": "urn:caliper:schema:blueprint:v(?P<value>\d+)"' },
-    { file = "src/builder/blueprint/schema/caliper-blueprint-v3.schema.json", pattern = '"caliper_blueprint": \{ "const": (?P<value>\d+) \}' },
-    { file = "src/builder/commands/command_table.cpp", pattern = 'with caliper_blueprint = (?P<value>\d+), an \[instrument\] table' },
-    { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an \[instrument\] table' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"\$id": "urn:caliper:schema:blueprint:v(?P<value>\d+)"' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"caliper_blueprint": \{ "const": (?P<value>\d+) \}' },
+    { file = "src/builder/commands/command_table.cpp", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
+    { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
 ]
 
 [entries.python_package]
 title = "Caliper Python"
 value = "0.1.0"
 summary = "Semantic version that tracks the caliper Python package and Caliper Agent."
-source = "pyproject.toml sets the package version for caliper. Both python/caliper and caliper_agent expose the same 0.1.0 version constant at run time."
+source = "pyproject.toml sets the package version for caliper. Both python/caliper and python/caliper/agent expose the same 0.1.0 version constant at run time."
 status = "active"
 copies = [
     { file = "pyproject.toml", pattern = '^version = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
     { file = "python/caliper/__init__.py", pattern = '^__version__ = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
-    { file = "src/builder/agent/caliper_agent/__init__.py", pattern = '^__version__ = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
+    { file = "python/caliper/agent/__init__.py", pattern = '^__version__ = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
 ]
 
 [entries.http_api_prefix]
@@ -127,7 +127,7 @@ copies = [
     { file = "src/builder/session/command_server.cpp", pattern = 'const std::string prefix = "/(?P<value>v\d+)/commands/";$' },
     { file = "src/builder/mcp/api_file.cpp", pattern = 'std::to_string\(p\) \+ "/(?P<value>v\d+)";$' },
     { file = "src/builder/mcp/app_client.cpp", pattern = 'req\.target = "/(?P<value>v\d+)/commands";$' },
-    { file = "src/builder/agent/caliper_agent/caliper_api.py", pattern = 'self\._send\("GET", "/(?P<value>v\d+)/info"\)' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = 'self\._send\("GET", "/(?P<value>v\d+)/info"\)' },
     { file = "web/src/blueprint/page.ts", pattern = 'new URL\(`/(?P<value>v\d+)/commands/\$\{name\}`, base\)' },
     { file = "web/src/blueprint/programs.ts", pattern = "new URL\\('/(?P<value>v\\d+)/blueprint/', this\\.base\\)" },
 ]

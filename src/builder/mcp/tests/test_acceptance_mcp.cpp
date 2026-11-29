@@ -86,7 +86,7 @@ struct Host {
 // session's conversions from the blueprint's forms to the command table's.
 std::vector<std::pair<std::string, json>> build_commands(const blueprint::Blueprint& s) {
     std::vector<std::pair<std::string, json>> out;
-    json instrument{{"id", s.instrument.id}};
+    json instrument = json::object();
     if (s.instrument.title) instrument["title"] = *s.instrument.title;
     if (s.instrument.description) instrument["description"] = *s.instrument.description;
     out.emplace_back("blueprint.new", instrument);
@@ -168,15 +168,15 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     CHECK(uris.count("caliper://docs/instruments/manifest.md") == 1);
     CHECK(uris.count("caliper://docs/reference/cli.md") == 1);
     CHECK(uris.count("caliper://commands/command_table.json") == 1);
-    CHECK(uris.count("caliper://schema/caliper-blueprint-v3.schema.json") == 1);
+    CHECK(uris.count("caliper://schema/caliper-blueprint-v4.schema.json") == 1);
     const json page = child.request("doc", "resources/read", {{"uri", "caliper://docs/reference/cli.md"}});
     CHECK(page["result"]["contents"][0]["text"].get<std::string>().rfind("# Caliper CLI", 0) == 0);
     const json from_app = child.request("table", "resources/read", {{"uri", "caliper://commands/command_table.json"}});
     CHECK(json::parse(from_app["result"]["contents"][0]["text"].get<std::string>()) == table);
-    const json schema = child.request("schema", "resources/read", {{"uri", "caliper://schema/caliper-blueprint-v3.schema.json"}});
-    const json v2 = json::parse(schema["result"]["contents"][0]["text"].get<std::string>(), nullptr, false);
-    REQUIRE(v2.is_object());
-    CHECK(v2["$id"] == "urn:caliper:schema:blueprint:v3");
+    const json schema = child.request("schema", "resources/read", {{"uri", "caliper://schema/caliper-blueprint-v4.schema.json"}});
+    const json v4 = json::parse(schema["result"]["contents"][0]["text"].get<std::string>(), nullptr, false);
+    REQUIRE(v4.is_object());
+    CHECK(v4["$id"] == "urn:caliper:schema:blueprint:v4");
 
     // Import the two files of the workspace, then run their loaders, which
     // the stand-in holds until the person allows them.
@@ -214,7 +214,7 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
                    command.first);
     }
     const json saved = structured(child.call("save", "instrument_save", json::object()), "instrument.save");
-    CHECK(saved["id"] == dashboard.instrument.id);
+    CHECK(saved["id"] == "run-42");
     const json got = structured(child.call("get", "blueprint_get", json::object()), "blueprint.get");
     CHECK(got["text"] == blueprint::to_toml(dashboard));
     CHECK(got["dirty"] == false);
@@ -227,7 +227,7 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     CHECK(saved_text == blueprint::to_toml(dashboard));
 
     // A scene panel bound to a live scene of the attached script stays at
-    // format version 3. The stand-in attaches no script, so the scene is
+    // format version 4. The stand-in attaches no script, so the scene is
     // offline and the edit warns of it.
     const json scene = structured(child.call("scene", "panel_create",
                                              {{"id", "world"},
@@ -240,7 +240,7 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     const json with_scene = structured(child.call("get-scene", "blueprint_get", json::object()), "blueprint.get");
     const auto reread = blueprint::parse_toml(with_scene["text"].get<std::string>());
     REQUIRE(reread.ok());
-    CHECK(reread.blueprint.version == 3);
+    CHECK(reread.blueprint.version == 4);
     const blueprint::Panel* world = reread.blueprint.find_panel("world");
     REQUIRE(world != nullptr);
     CHECK(world->primitive == blueprint::Primitive::scene);

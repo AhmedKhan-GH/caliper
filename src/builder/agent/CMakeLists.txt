@@ -3,7 +3,7 @@
 #                          provider preset: an interface, an in-memory store for
 #                          tests and the macOS Keychain store (compiled on macOS,
 #                          never called by a test); other systems get a stub
-#   caliper_agent/         the Python sidecar caliper-agent (caliper[agent] in root pyproject.toml)
+#   python/caliper/agent/  the Python sidecar caliper-agent (caliper[agent] in root pyproject.toml)
 #
 # The sidecar's pytest suite runs as the ctest builder_agent_py when
 # CALIPER_BUILDER_TEST_PYTHON names a Python interpreter that has the sidecar's
@@ -29,7 +29,7 @@ target_compile_features(caliper_builder_agent PUBLIC cxx_std_17)
 # The provider presets, which caliper-agent reads at start, embedded in the key
 # store (key_store.cpp) so that both know the same ids and key variables; the
 # SHA-256 of a Custom entry's base URL comes from the commands library.
-set(_presets "${CMAKE_CURRENT_SOURCE_DIR}/caliper_agent/presets.json")
+set(_presets "${_caliper_repo_root}/python/caliper/agent/presets.json")
 file(READ "${_presets}" CALIPER_PRESETS_JSON)
 configure_file(presets_json.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/caliper_builder/presets_json.h" @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_presets}")
@@ -54,7 +54,7 @@ if(BUILD_TESTS AND NOT WIN32 AND TARGET caliper_builder_session_host AND TARGET 
         CALIPER_BUILDER_HOST_EXE="$<TARGET_FILE:caliper-builder-host>"
         CALIPER_ACP_HARNESS="$<TARGET_FILE:caliper-acp-harness>"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}")
-    # CALIPER_AGENT_OFFLINE: no test reaches a model server off loopback (caliper_agent/offline.py).
+    # CALIPER_AGENT_OFFLINE: no test reaches a model server off loopback (python/caliper/agent/offline.py).
     set_tests_properties(builder_agent_e2e PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION "builder_agent_e2e skipped"
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
 
@@ -99,7 +99,7 @@ if(BUILD_TESTS)
                     --basetemp=${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-        set(_agent_py_env "PYTHONDONTWRITEBYTECODE=1" "CALIPER_AGENT_OFFLINE=1" "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}")
+        set(_agent_py_env "PYTHONDONTWRITEBYTECODE=1" "CALIPER_AGENT_OFFLINE=1" "PYTHONPATH=${_caliper_repo_root}/python")
         if(TARGET caliper-agent-conformance)
             # tests/test_conformance.py runs the suite in its default modes.
             list(APPEND _agent_py_env "CALIPER_AGENT_CONFORMANCE=$<TARGET_FILE:caliper-agent-conformance>")

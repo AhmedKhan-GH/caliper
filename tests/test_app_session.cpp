@@ -285,9 +285,7 @@ struct RecordingProgramLink final : caliper_live::ProgramLink {
     }
 };
 
-const char* kProgramBlueprint = R"(caliper_blueprint = 3
-[instrument]
-id = "programs"
+const char* kProgramBlueprint = R"(caliper_blueprint = 4
 [[source]]
 id = "w"
 catalog = "live:blocks.0.attn.proj.weight"
@@ -500,7 +498,7 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
         FrameLoop loop;
         loop.run(options(ws));
         cb::Session& s = loop.open();
-        CHECK(call(s, inv("blueprint.new", {{"id", "kept"}, {"title", "Kept"}})).ok);
+        CHECK(call(s, inv("blueprint.new", {{"title", "Kept"}})).ok);
         std::atomic<bool> running{false};
         REQUIRE(s.registry().bind("loader.run", [&](const cb::CommandContext&) {
                                  running = true;
@@ -535,7 +533,7 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
     REQUIRE_MESSAGE(again.session != nullptr, again.error.message);
     const cb::BlueprintReplay replay = cb::replay_blueprint_journal(ws);
     REQUIRE(replay.blueprint.has_value());
-    CHECK(replay.blueprint->instrument.id == "kept");
+    CHECK(replay.blueprint->instrument.title == std::optional<std::string>("Kept"));
 }
 
 namespace {
@@ -594,7 +592,7 @@ TEST_CASE("app session: the host serves app.info, app.instruments, app.launch, c
     CHECK(loop.capture_requests == 1);
 
     // panel.render: command.not_available until the blueprint runtime gives a renderer.
-    REQUIRE(call(s, inv("blueprint.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
     REQUIRE(call(s, inv("panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}})).ok);
     const cb::CommandResult none = call(s, inv("panel.render", {{"id", "note"}}));
     CHECK(none.error.code == "command.not_available");
@@ -629,7 +627,7 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     loop.run(options(t.str("ws")));
     cb::Session& s = loop.open();
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}};
-    REQUIRE(call(s, inv("blueprint.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
     json dry = note;
     dry["dry_run"] = true;
     REQUIRE(call(s, inv("panel.create", dry, cb::CommandOrigin::mcp)).ok);   // a preview: no line
@@ -712,7 +710,7 @@ TEST_CASE("app session: the command script runs through the queue and writes eac
     TempDir t("script");
     write_text(t.str("script.jsonl"),
                "# a demo\n"
-               "{\"name\": \"blueprint.new\", \"args\": {\"id\": \"demo\", \"title\": \"Demo\"}}\n"
+               "{\"name\": \"blueprint.new\", \"args\": {\"title\": \"Demo\"}}\n"
                "\n"
                "not json\n"
                // An agent's blueprint edit is reviewed: approved by the script...
@@ -764,7 +762,7 @@ TEST_CASE("app session: an agent's blueprint edit is held with its diff in the p
     FrameLoop loop;
     loop.run(options(t.str("ws")));
     cb::Session& s = loop.open();
-    REQUIRE(call(s, inv("blueprint.new", {{"id", "demo"}, {"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
     const auto gateway = loop.session.command_gateway();
     REQUIRE(gateway);
 
@@ -828,15 +826,15 @@ TEST_CASE("app session: the blueprint page shows for every instrument.open and f
             std::this_thread::sleep_for(2ms);
         return loop.session.blueprints_opened();
     };
-    REQUIRE(call(s, inv("blueprint.new", {{"id", "mine"}, {"title", "Mine"}})).ok);   // ui
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Mine"}})).ok);   // ui
     CHECK(opened(0) == 0);
     REQUIRE(call(s, inv("instrument.save")).ok);
-    REQUIRE(call(s, inv("blueprint.new", {{"id", "theirs"}, {"title", "Theirs"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Theirs"}}, cb::CommandOrigin::agent)).ok);
     CHECK(opened(1) == 1);
     REQUIRE(call(s, inv("instrument.save")).ok);
     REQUIRE(call(s, inv("blueprint.open", {{"path", "instruments/mine/mine.blueprint.toml"}}, cb::CommandOrigin::mcp)).ok);
     CHECK(opened(2) == 2);
-    REQUIRE(call(s, inv("blueprint.new", {{"id", "program"}, {"title", "Program"}}, cb::CommandOrigin::api)).ok);
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Program"}}, cb::CommandOrigin::api)).ok);
     CHECK(opened(2) == 2);
     CHECK_FALSE(call(s, inv("blueprint.new", {{"id", "Bad Id"}}, cb::CommandOrigin::agent)).ok);
     CHECK(opened(2) == 2);
@@ -869,7 +867,7 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
     caliper_api::CommandRequest r;
     r.id = "api-1";
     r.name = "blueprint.new";
-    r.args = R"({"id": "demo"})";
+    r.args = R"({"title": "Demo"})";
     r.origin = "api";
     std::unique_ptr<caliper_api::PendingCommand> p = gateway->submit(r);
     const auto until = std::chrono::steady_clock::now() + 20s;
@@ -915,7 +913,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     const std::vector<json> script = {
         {{"name", "data.import"}, {"args", {{"paths", {csv}}, {"run", false}}}},
         {{"name", "loader.run"}, {"args", {{"id", "temps"}}}},
-        {{"name", "blueprint.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
+        {{"name", "blueprint.new"}, {"args", {{"title", "Temperatures"}}}},
         {{"name", "source.add"}, {"args", {{"id", "t"}, {"catalog", "table:temps"}}}},
         {{"name", "panel.create"},
          {"args", {{"id", "curve"}, {"primitive", "series"}, {"title", "Temperature"},
@@ -923,7 +921,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
         {{"name", "panel.create"},
          {"args", {{"id", "rows"}, {"primitive", "table"}, {"bind", {{"rows", "t"}}},
                    {"options", {{"columns", {"step", "temp"}}}}}}},
-        {{"name", "instrument.save"}, {"args", json::object()}},
+        {{"name", "instrument.save"}, {"args", {{"id", "temps-board"}}}},
         {{"name", "app.info"}},
         {{"name", "app.instruments"}},
         {{"name", "app.launch"}, {"args", {{"id", "ai.caliperapp.hello-world"}}}},

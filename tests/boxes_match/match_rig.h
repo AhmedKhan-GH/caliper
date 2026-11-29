@@ -504,8 +504,9 @@ struct PieceDraw {
 // from the derivatives of its position, which a GPU takes over a quad of 2 x 2 pixels, thus a pixel
 // at the edge of two faces of one item may take the light of either face.
 struct Comparison {
-    std::size_t interior = 0, lit_interior = 0, edge = 0, failed = 0, differ = 0;
+    std::size_t interior = 0, lit_interior = 0, ref_lit_interior = 0, edge = 0, failed = 0, differ = 0;
     std::size_t lit = 0;                  // pixels that either image draws
+    std::size_t piece_lit = 0, ref_lit = 0;   // non-clear pixels in piece and saved reference
     std::size_t interior_failed = 0;      // interior pixels that differ
     std::size_t edge_far = 0;             // edge pixels over 1 level from every built-in neighbor
     int max_interior = 0, max_edge = 0;   // the largest channel gap inside, and at an edge to the nearest neighbor
@@ -532,11 +533,14 @@ inline Comparison compare(const std::vector<std::uint8_t>& piece, const std::vec
             const std::uint32_t pc = pixel_of(piece, size, x, y), bc = pixel_of(builtin, size, x, y);
             c.differ += pc != bc;
             c.lit += pc != kClear || bc != kClear;
+            c.piece_lit += pc != kClear;
+            c.ref_lit += bc != kClear;
             bool ok;
             const bool inside = is_interior(ids, size, x, y) && (!color_edges || uniform_color(builtin, size, x, y));
             if (inside) {
                 ++c.interior;
                 c.lit_interior += pc != kClear;
+                c.ref_lit_interior += bc != kClear;
                 c.max_interior = std::max(c.max_interior, channel_gap(pc, bc));
                 ok = pc == bc;
                 c.interior_failed += !ok;
@@ -549,6 +553,8 @@ inline Comparison compare(const std::vector<std::uint8_t>& piece, const std::vec
                                                                        std::clamp(y + dy, 0, S - 1))));
                 c.max_edge = std::max(c.max_edge, best);
                 c.edge_far += best > 1;
+                // Saved dd90f140 built-in baseline across Metal adapters (tests/match_references/README.md):
+                // 1-px silhouette boundary subpixel snap and rgba8unorm +/-1 rounding.
                 ok = best <= 1;
             }
             if (!ok) {

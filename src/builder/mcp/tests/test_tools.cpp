@@ -154,7 +154,7 @@ TEST_CASE("the app's table is parsed strictly and a bad command is dropped alone
     CHECK(parse_app_command_table(many).error.code == "mcp.bad_command_table");
 
     json mixed = body;
-    REQUIRE(mixed["commands"].size() >= 3);
+    REQUIRE(mixed["commands"].size() == command_table().size());
     mixed["commands"][0].erase("summary");                                        // a missing field
     mixed["commands"][1]["args"] = {{"type", "object"}, {"oneOf", json::array()}};  // outside the subset
     mixed["commands"].push_back(mixed["commands"][2]);                             // listed twice

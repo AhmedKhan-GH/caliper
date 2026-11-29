@@ -8,6 +8,8 @@ The `caliper.interp` subpackage in Caliper Python connects live tensor publicati
 
 ## Backend and Dictionary Setup
 
+If you import `caliper.interp` without `caliper[interp]` installed, Python raises `ModuleNotFoundError` and instructs you to install `caliper[interp]`.
+
 Call `load_backend()` with any `transformer-lens` model name such as `"gpt2-small"` and a compatible sparse autoencoder (`sae-lens` release plus `sae_id`) or transcoder directory. Pass `model_ref="tiny-lm"` for offline testing without downloads:
 
 ```python

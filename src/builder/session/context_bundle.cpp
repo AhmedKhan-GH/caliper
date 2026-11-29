@@ -258,7 +258,6 @@ std::string root_text(const RootData& r, const Level& lv, bool* cut) {
 std::string fragment_toml(const Gathered& g, bool with_sources) {
     blueprint::Blueprint frag;
     frag.version = g.blueprint.version;
-    frag.instrument.id = g.blueprint.instrument.id;
     frag.instrument.title = g.blueprint.instrument.title;
     if (with_sources)
         for (const std::string& id : g.fragment_sources)

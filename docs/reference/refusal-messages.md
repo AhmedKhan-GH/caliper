@@ -101,7 +101,7 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 |------------------|---------------|------------|
 | `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `[compat].min_host` and the host is older. | Update the host. |
 | `Requires the blueprint runtime, which this build of Caliper does not have.` | The host was built without the builder (`CALIPER_WITH_BUILDER=OFF`, the default on Windows). | Use a build of Caliper with the builder. |
-| `Written in blueprint format {blueprint_version}; this host reads blueprint format {host_version} — update Caliper to open it.` | The blueprint's `caliper_blueprint` is later than the version the host reads (`3`). For an earlier unread version (`{blueprint_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the blueprint to `caliper_blueprint = 3`. |
+| `Written in blueprint format {blueprint_version}; this host reads blueprint format {host_version} — update Caliper to open it.` | The blueprint's `caliper_blueprint` is later than the version the host reads (`4`). For an earlier unread version (`{blueprint_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the blueprint to `caliper_blueprint = 4`. |
 | `A workspace holds blueprint-based instruments only; a library instrument is installed in the user instruments folder.` | A library instrument's manifest is in the open workspace's `instruments/` folder or one folder below it. The loader never opens its library. | Install it with `caliper install`, and keep the workspace for blueprint-based instruments. |
 
 ### Blueprint Failures
@@ -112,13 +112,13 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 | `blueprint file {blueprint} is a symbolic link; an instrument's blueprint is a regular file in its folder` | The blueprint is a symbolic link. The loader never follows a link, so a blueprint cannot lead out of its folder. | Replace the link with the file. |
 | `blueprint file {blueprint} is not a regular file` | The blueprint's name is a folder or another kind of file. | Put the blueprint file there. |
 | `blueprint file {blueprint} is larger than 512 KiB` | The blueprint exceeds the blueprint format's limit. | Make the blueprint smaller. |
-| `blueprint file {blueprint} has no line caliper_blueprint = <version> before its first table` | No top-level `caliper_blueprint` key comes before the first table header. | Start the blueprint with `caliper_blueprint = 3`, as the builder writes it. |
+| `blueprint file {blueprint} has no line caliper_blueprint = <version> before its first table` | No top-level `caliper_blueprint` key comes before the first table header. | Start the blueprint with `caliper_blueprint = 4`, as the builder writes it. |
 | `blueprint file {blueprint} has a caliper_blueprint that is not a decimal integer` | The value of the version line is not a decimal integer. | Write a decimal integer. |
 | `manifest is larger than 64 KiB` | A manifest one folder down, or in the workspace's folder, exceeds 64 KiB. | Shorten the manifest. |
 | `manifest has a dotted key of more than 32 parts` | Such a manifest has a dotted key of more than 32 parts. The loader refuses it before it parses the file. | Shorten the key. |
 | `{blueprint}:{line}:{column}: {code}: {message}` | The blueprint fails the full validation. The text is the blueprint library's first error, with its place, its stable code (such as `blueprint.unknown_source`) and its sentence. Without a known place it reads `{blueprint}: {code}: {message} (at {path})`. | Fix the blueprint as the message says. `caliper check <folder>` prints every error and warning. |
 
-`{blueprint}` is the blueprint file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `2`. `{line}` and `{column}` count from 1.
+`{blueprint}` is the blueprint file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `4`. `{line}` and `{column}` count from 1.
 
 An instrument written as a blueprint that passes every check opens on the app blueprint page at launch ([Blueprint Page](../builder/workspace.md#blueprint-page)) and stays `ACTIVE` while the page shows it. `InstrumentLoader::launch()` loads C++ shared-library instruments only. A direct call to `InstrumentLoader::launch()` on a blueprint-based instrument refuses the launch and leaves the instrument `READY`.
 

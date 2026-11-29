@@ -133,8 +133,7 @@ public:
 
     // A new blueprint from the app (the landing's F3 New dashboard, or a drop with
     // no open blueprint): blueprint.new from the ui origin through the session's queue,
-    // with the instrument id pane_new_blueprint_id() derives from `title` among the
-    // workspace's saved instruments. request_answered() reports it as it does an
+    // with `title` when non-empty. request_answered() reports it as it does an
     // open, and take_new() is true once after it succeeded; the app then
     // shows the page in build mode. False when the session is not open.
     bool request_new(AppSession& session, const std::string& title);
@@ -144,8 +143,8 @@ public:
     // ... and it has changes that are not saved (a new blueprint that was never
     // saved has).
     static bool has_unsaved_blueprint(AppSession& session);
-    // The open blueprint's title, or its instrument id when it has none; "" when no
-    // blueprint is open or a long command holds the session.
+    // The open blueprint's title, or its workspace instrument id or "Untitled"
+    // when it has none; "" when no blueprint is open or a long command holds the session.
     static std::string open_title(AppSession& session);
     // An import from drop_files() still runs.
     bool importing() const;

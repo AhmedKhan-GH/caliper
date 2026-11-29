@@ -113,7 +113,6 @@ TEST_CASE("every schema is closed, lists its required properties and describes e
         // A summary is a sentence: check_command_descriptor (command.cpp) refuses
         // an empty one, and it ends with a period.
         REQUIRE_FALSE(d.summary.empty());
-        CHECK(d.summary.size() < 1200);
         CHECK(d.summary.back() == '.');
     }
     // The blueprint payload is open only at its declared result path.

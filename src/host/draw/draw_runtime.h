@@ -218,6 +218,13 @@ struct DrawStatus {
     std::uint64_t memory_limit_bytes = 0;
     std::int64_t resource_step = -1; // the step of the resources of the last frame
     std::uint64_t frames = 0;
+    // The draw records that the last call of encode() put into its frames: one for each render
+    // pass that drew instances. A pass into an offscreen target counts as one record, as a pass
+    // into the host target does. A compute pass's dispatch, a skipped pass and the clear of an
+    // offscreen target do not count. 0 when that call drew nothing or returned early (not
+    // installed or not running, late, no target, a slot without a version, a refusal).
+    std::uint32_t draws = 0;
+    std::uint64_t instances = 0;     // the sum of the instance counts of those records
     Verdict error;                   // the refusal or the stop; `where` names the pass, e.g. "draw.passes[2]"
     Verdict warning;                 // the frame-budget warning; `where` names the pass, e.g. "draw.passes[2]"
     int pass = -1;                   // the index of the pass that the error or warning names, or -1

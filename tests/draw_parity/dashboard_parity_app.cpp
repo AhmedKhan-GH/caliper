@@ -16,7 +16,9 @@
 // It draws frames until every program's draw half has drawn the recorded step, then two more,
 // and writes <out>/app/dashboard.rgba (RGBA8, top row first), dashboard.png and report.json
 // (the size, the step, the frames drawn, the layout's rectangles, the tab strips, each
-// program's state, and each scene panel's rectangle and the labels it drew with their boxes). The browser draws the same answers, served as panel.data, at the same size.
+// program's status item, whose draw object holds the draw counts of its last encode, thus of the
+// picture read back, and each scene panel's rectangle and the labels it drew with their boxes).
+// The browser draws the same answers, served as panel.data, at the same size.
 // Without a Metal device it writes <out>/skipped.txt and exits 77, which ctest counts as
 // skipped. Exit 1 on anything else that fails.
 #include "blueprint_runtime/blueprint_layout.h"
@@ -315,6 +317,7 @@ int main(int argc, char** argv) {
     for (const auto& t : rt.layout().tabs)
         tabs.push_back({{"path", t.path}, {"labels", t.labels}, {"active", t.active},
                         {"bar", {{"x", t.bar.x}, {"y", t.bar.y}, {"w", t.bar.w}, {"h", t.bar.h}}}});
+    // After the render of the picture: each item's draw counts are those of the program's last encode.
     for (const auto& x : caliper_host::app_draw_status_host()->status()) progs.push_back(caliper_builder::program_status_json(x));
     // The labels that each scene panel drew over its programs, with their text boxes, and where its scene
     // drew, in the picture's pixels: the browser compares them as text, apart from the pixels.

@@ -398,6 +398,8 @@ std::string WebPrograms::status_json() const {
         for (const auto& [rid, v] : p->versions) step = std::max(step, v.step);
         j.set("step", step);
         j.set("frames", std::uint64_t(p->shown.frames));
+        j.set("draws", std::uint64_t(p->shown.draws));
+        j.set("instances", std::uint64_t(p->shown.instances));
         out.push(std::move(j));
     }
     return out.dump();

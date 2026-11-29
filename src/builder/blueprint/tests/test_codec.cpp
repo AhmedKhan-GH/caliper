@@ -15,10 +15,9 @@ using nlohmann::json;
 
 namespace {
 
-const char* kCanonicalExample = R"(caliper_blueprint = 3
+const char* kCanonicalExample = R"(caliper_blueprint = 4
 
 [instrument]
-id = "attention-entropy"
 title = "Attention entropy"
 description = "Entropy of each attention head while the model trains."
 
@@ -62,7 +61,7 @@ children = ["heat", "loss"]
 
 cs::ParseResult parse(const std::string& text) { return cs::parse_toml(text); }
 
-std::string with_instrument(const std::string& body) { return "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n" + body; }
+std::string with_instrument(const std::string& body) { return "caliper_blueprint = 4\n[instrument]\n" + body; }
 
 }  // namespace
 
@@ -70,8 +69,7 @@ TEST_CASE("the contracts' example parses into the expected blueprint") {
     auto r = parse(fixture("attention-entropy.blueprint.toml"));
     REQUIRE_MESSAGE(r.ok(), dump(r.diagnostics));
     const cs::Blueprint& s = r.blueprint;
-    CHECK(s.version == 3);
-    CHECK(s.instrument.id == "attention-entropy");
+    CHECK(s.version == 4);
     CHECK(s.instrument.title == std::optional<std::string>("Attention entropy"));
     REQUIRE(s.sources.size() == 3);
     CHECK(s.sources[0].catalog == std::optional<std::string>("live:attn.weights"));
@@ -136,7 +134,8 @@ TEST_CASE("every valid fixture round trips through canonical JSON") {
 TEST_CASE("the canonical JSON text is compact, with keys in byte order") {
     auto r = parse(fixture("minimal.blueprint.toml"));
     REQUIRE(r.ok());
-    CHECK(cs::to_json_text(r.blueprint) == R"({"caliper_blueprint":3,"instrument":{"id":"empty"}})");
+    CHECK(cs::to_json_text(r.blueprint) == R"({"caliper_blueprint":4})");
+    CHECK(cs::to_toml(r.blueprint) == "caliper_blueprint = 4\n");
 
     auto e = parse(fixture("attention-entropy.blueprint.toml"));
     REQUIRE(e.ok());
@@ -148,7 +147,6 @@ TEST_CASE("the canonical JSON text is compact, with keys in byte order") {
 
 TEST_CASE("strings with line breaks, quotes and control characters survive both writers") {
     cs::Blueprint s;
-    s.instrument.id = "texts";
     s.instrument.description = std::string("first line\nsecond \"quoted\" line\twith a tab\\ and \x01 a control\r\n");
     s.instrument.title = "Unicode \xC3\xA9t\xC3\xA9 \xE2\x9C\x93";
     cs::Panel p;
@@ -203,7 +201,7 @@ catalog = "tensor:t"
 }
 
 TEST_CASE("parse errors carry the line and column of the value") {
-    auto r = parse("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n\n[[panel]]\nid = \"p\"\nprimitive = \"heatmap\"\n"
+    auto r = parse("caliper_blueprint = 4\n[instrument]\ntitle = \"a\"\n\n[[panel]]\nid = \"p\"\nprimitive = \"heatmap\"\n"
                    "options = { colourmap = \"viridis\" }\n");
     REQUIRE_FALSE(r.ok());
     const cs::Diagnostic* d = find(r.diagnostics, "blueprint.unknown_option");
@@ -214,7 +212,7 @@ TEST_CASE("parse errors carry the line and column of the value") {
     CHECK(d->to_error().where == "panel[0].options.colourmap");
 
     // A missing key points at the table that lacks it.
-    auto m = parse("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n\n[[panel]]\nprimitive = \"text\"\n");
+    auto m = parse("caliper_blueprint = 4\n[instrument]\ntitle = \"a\"\n\n[[panel]]\nprimitive = \"text\"\n");
     const cs::Diagnostic* md = find(m.diagnostics, "blueprint.missing_key");
     REQUIRE(md);
     CHECK(md->path == "panel[0].id");
@@ -222,28 +220,28 @@ TEST_CASE("parse errors carry the line and column of the value") {
 }
 
 TEST_CASE("syntax errors carry a line and a column") {
-    auto t = parse("caliper_blueprint = 3\n[instrument]\nid = \"a\"\ntitle = = 3\n");
+    auto t = parse("caliper_blueprint = 4\n[instrument]\ntitle = \"a\"\ndescription = = 3\n");
     REQUIRE(t.diagnostics.size() == 1);
     CHECK(t.diagnostics[0].code == "blueprint.syntax");
     CHECK(t.diagnostics[0].line == 4);
     CHECK(t.diagnostics[0].to_error().where == "4:" + std::to_string(t.diagnostics[0].column));
 
-    auto j = cs::from_json_text("{\n  \"caliper_blueprint\": 3,\n  \"instrument\": {\"id\": \"a\",}\n}");
+    auto j = cs::from_json_text("{\n  \"caliper_blueprint\": 4,\n  \"instrument\": {\"title\": \"a\",}\n}");
     REQUIRE(j.diagnostics.size() == 1);
     CHECK(j.diagnostics[0].code == "blueprint.syntax");
     CHECK(j.diagnostics[0].line == 3);
 
-    auto dup = cs::from_json_text(R"({"caliper_blueprint": 3, "instrument": {"id": "a", "id": "b"}})");
+    auto dup = cs::from_json_text(R"({"caliper_blueprint": 4, "instrument": {"title": "a", "title": "b"}})");
     REQUIRE(dup.diagnostics.size() == 1);
     CHECK(dup.diagnostics[0].code == "blueprint.syntax");
-    CHECK(dup.diagnostics[0].message.find("\"id\"") != std::string::npos);
+    CHECK(dup.diagnostics[0].message.find("\"title\"") != std::string::npos);
 }
 
 TEST_CASE("values that the JSON form cannot carry are refused") {
     SUBCASE("a date") {
         auto r = parse(with_instrument("x = { when = 2026-11-15T12:00:00Z }\n"));
         CHECK(has(r.diagnostics, "blueprint.wrong_type", "instrument.x.when"));
-        CHECK(r.diagnostics[0].line == 4);
+        CHECK(r.diagnostics[0].line == 3);
     }
     SUBCASE("a local date and a time") {
         CHECK(has(parse(with_instrument("title = 2026-11-15\n")).diagnostics, "blueprint.wrong_type", "instrument.title"));
@@ -256,16 +254,16 @@ TEST_CASE("values that the JSON form cannot carry are refused") {
     SUBCASE("an integer that JavaScript cannot read exactly") {
         CHECK(has(parse(with_instrument("x = { a = 9007199254740992 }\n")).diagnostics, "blueprint.out_of_range"));
         CHECK(parse(with_instrument("x = { a = 9007199254740991 }\n")).ok());
-        CHECK(has(cs::from_json(json::parse(R"({"caliper_blueprint":3,"instrument":{"id":"a","x":{"n":18446744073709551615}}})"))
+        CHECK(has(cs::from_json(json::parse(R"({"caliper_blueprint":4,"instrument":{"x":{"n":18446744073709551615}}})"))
                       .diagnostics,
                   "blueprint.out_of_range"));
     }
     SUBCASE("null") {
-        auto r = cs::from_json(json::parse(R"({"caliper_blueprint":3,"instrument":{"id":"a","title":null}})"));
+        auto r = cs::from_json(json::parse(R"({"caliper_blueprint":4,"instrument":{"title":null}})"));
         CHECK(has(r.diagnostics, "blueprint.wrong_type", "instrument.title"));
     }
     SUBCASE("text that is not UTF-8") {
-        json doc = {{"caliper_blueprint", 3}, {"instrument", {{"id", "a"}, {"title", std::string("bad \xFF byte")}}}};
+        json doc = {{"caliper_blueprint", 4}, {"instrument", {{"title", std::string("bad \xFF byte")}}}};
         CHECK(has(cs::from_json(doc).diagnostics, "blueprint.bad_value", "instrument.title"));
     }
 }
@@ -277,9 +275,11 @@ TEST_CASE("strict parsing refuses unknown keys outside x") {
     CHECK(has(r.diagnostics, "blueprint.unknown_key", "panel[0].colour"));
     CHECK(r.blueprint == cs::Blueprint{});  // a failed parse returns an empty blueprint
 
-    auto legacy = parse("caliper_blueprint = 3\n[applet]\nid = \"a\"\n");
+    auto legacy = parse("caliper_blueprint = 4\n[applet]\ntitle = \"a\"\n");
     CHECK(has(legacy.diagnostics, "blueprint.unknown_key", "applet"));
-    CHECK(has(legacy.diagnostics, "blueprint.missing_key", "instrument"));
+
+    auto old_id = parse("caliper_blueprint = 4\n[instrument]\nid = \"foo\"\n");
+    CHECK(has(old_id.diagnostics, "blueprint.unknown_key", "instrument.id"));
 }
 
 TEST_CASE("the item decoders that the command layer uses") {
@@ -318,12 +318,11 @@ TEST_CASE("hostile input is refused within bounded work") {
               "blueprint.too_large");
     }
     SUBCASE("a 1 MiB string in a JSON value") {
-        json doc = {{"caliper_blueprint", 3}, {"instrument", {{"id", "a"}, {"title", std::string(1024 * 1024, 'a')}}}};
+        json doc = {{"caliper_blueprint", 4}, {"instrument", {{"title", std::string(1024 * 1024, 'a')}}}};
         auto r = cs::from_json(doc);
         CHECK(has(r.diagnostics, "blueprint.string_too_long", "instrument.title"));
         // The same string in a Blueprint built in code is caught by validation.
         cs::Blueprint s;
-        s.instrument.id = "a";
         s.instrument.description = std::string(1024 * 1024, 'd');
         CHECK(has(cs::validate(s).diagnostics, "blueprint.string_too_long", "instrument.description"));
     }
@@ -339,14 +338,14 @@ TEST_CASE("hostile input is refused within bounded work") {
     SUBCASE("a dotted key of 100,000 parts") {
         std::string key = "a";
         for (int i = 0; i < 100000; ++i) key += ".a";
-        auto r = parse("caliper_blueprint = 3\n[x." + key + "]\n");
+        auto r = parse("caliper_blueprint = 4\n[x." + key + "]\n");
         REQUIRE(r.diagnostics.size() == 1);
         CHECK(r.diagnostics[0].code == "blueprint.too_deep");
         CHECK(r.diagnostics[0].line == 2);
         // Quoted parts count too.
         std::string quoted = "\"a\"";
         for (int i = 0; i < 100; ++i) quoted += ".\"a\"";
-        CHECK(parse("caliper_blueprint = 3\nx." + quoted + " = 1\n").diagnostics[0].code == "blueprint.too_deep");
+        CHECK(parse("caliper_blueprint = 4\nx." + quoted + " = 1\n").diagnostics[0].code == "blueprint.too_deep");
         // Floats and dates do not count as dotted keys.
         CHECK(parse(with_instrument("x = { a = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, "
                                     "7.5, 8.5, 9.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 1.5, 2.5, 3.5, 4.5, 5.5, "
@@ -355,13 +354,13 @@ TEST_CASE("hostile input is refused within bounded work") {
     }
     SUBCASE("deep nesting in JSON") {
         std::string open(100000, '['), close(100000, ']');
-        auto r = cs::from_json_text("{\"caliper_blueprint\":3,\"instrument\":{\"id\":\"a\",\"x\":{\"a\":" + open + close +
+        auto r = cs::from_json_text("{\"caliper_blueprint\":4,\"instrument\":{\"x\":{\"a\":" + open + close +
                                     "}}}");
         REQUIRE(r.diagnostics.size() == 1);
         CHECK(r.diagnostics[0].code == "blueprint.too_deep");
         json deep = json::array();
         for (int i = 0; i < 40; ++i) deep = json::array({deep});
-        json doc = {{"caliper_blueprint", 3}, {"instrument", {{"id", "a"}, {"x", {{"a", deep}}}}}};
+        json doc = {{"caliper_blueprint", 4}, {"instrument", {{"x", {{"a", deep}}}}}};
         CHECK(has(cs::from_json(doc).diagnostics, "blueprint.too_deep"));
     }
     SUBCASE("a huge count of values") {
@@ -375,19 +374,19 @@ TEST_CASE("hostile input is refused within bounded work") {
     SUBCASE("many errors produce a bounded report") {
         std::string many;
         for (int i = 0; i < 2000; ++i) many += "k" + std::to_string(i) + " = 1\n";
-        auto r = parse("caliper_blueprint = 3\n" + many + "[instrument]\nid = \"a\"\n");
+        auto r = parse("caliper_blueprint = 4\n" + many + "[instrument]\ntitle = \"a\"\n");
         CHECK(r.diagnostics.size() == cs::limits::kDiagnostics);
     }
 }
 
 TEST_CASE("a retired, later or invalid version is refused with one error") {
-    auto later = parse("caliper_blueprint = 4\n[instrument]\nid = \"a\"\nfuture_key = 1\n[[gadget]]\n");
+    auto later = parse("caliper_blueprint = 5\n[instrument]\ntitle = \"a\"\nfuture_key = 1\n[[gadget]]\n");
     REQUIRE(later.diagnostics.size() == 1);
     CHECK(later.diagnostics[0].code == "blueprint.unsupported_version");
     CHECK(later.diagnostics[0].message.find("newer Caliper") != std::string::npos);
     CHECK(later.diagnostics[0].line == 1);
 
-    for (int old_version : {0, 1}) {
+    for (int old_version : {0, 1, 2, 3}) {
         CAPTURE(old_version);
         auto old = parse("caliper_blueprint = " + std::to_string(old_version) + "\n[instrument]\nid = \"a\"\n");
         REQUIRE(old.diagnostics.size() == 1);
@@ -395,13 +394,12 @@ TEST_CASE("a retired, later or invalid version is refused with one error") {
         CHECK(old.diagnostics[0].message.find("newer Caliper") == std::string::npos);
     }
 
-    CHECK(has(parse("caliper_blueprint = \"2\"\n[instrument]\nid = \"a\"\n").diagnostics, "blueprint.wrong_type", "caliper_blueprint"));
-    CHECK(has(parse("[instrument]\nid = \"a\"\n").diagnostics, "blueprint.missing_key", "caliper_blueprint"));
+    CHECK(has(parse("caliper_blueprint = \"4\"\n[instrument]\ntitle = \"a\"\n").diagnostics, "blueprint.wrong_type", "caliper_blueprint"));
+    CHECK(has(parse("[instrument]\ntitle = \"a\"\n").diagnostics, "blueprint.missing_key", "caliper_blueprint"));
 }
 
 TEST_CASE("a blueprint built in code round trips through both forms") {
     cs::Blueprint s;
-    s.instrument.id = "built";
     s.instrument.description = std::string("ends with three quotes \"\"\" and a backslash \\");
     s.x = json::parse(R"({"k": [1, 2.5, "s", true, {"n": {}}], "weird key": {"é": -0.0}})");
     cs::Source src;
@@ -436,7 +434,7 @@ TEST_CASE("a blueprint built in code round trips through both forms") {
     s.layout = cs::LayoutNode::of_panel("p");
 
     const std::string toml = cs::to_toml(s);
-    CHECK(toml.rfind("caliper_blueprint = 3\nlayout = \"p\"\nx = ", 0) == 0);
+    CHECK(toml.rfind("caliper_blueprint = 4\nlayout = \"p\"\nx = ", 0) == 0);
     CHECK(toml.find("axis = [2]") != std::string::npos);
     auto back = parse(toml);
     REQUIRE_MESSAGE(back.ok(), (dump(back.diagnostics) + toml));
@@ -450,11 +448,11 @@ TEST_CASE("a blueprint built in code round trips through both forms") {
 
 // ---- scene panels and controls (design/instruments.md) ----------------------
 
-TEST_CASE("a version 3 blueprint with a scene panel and controls parses into the expected blueprint") {
+TEST_CASE("a version 4 blueprint with a scene panel and controls parses into the expected blueprint") {
     auto r = parse(fixture("instruments.blueprint.toml"));
     REQUIRE_MESSAGE(r.ok(), dump(r.diagnostics));
     const cs::Blueprint& s = r.blueprint;
-    CHECK(s.version == 3);
+    CHECK(s.version == 4);
     REQUIRE(s.panels.size() == 1);
     const cs::Panel& world = s.panels[0];
     CHECK(world.primitive == cs::Primitive::scene);
@@ -475,14 +473,14 @@ TEST_CASE("a version 3 blueprint with a scene panel and controls parses into the
     CHECK(s.controls[1].kind == cs::ControlKind::button);
     CHECK(s.controls[1].bind == "run:pause");
     CHECK(s.controls[1].options.empty());
-    CHECK(cs::required_version(s) == 3);
+    CHECK(cs::required_version(s) == 4);
 }
 
-TEST_CASE("a version 3 blueprint with controls round trips through canonical TOML and canonical JSON") {
+TEST_CASE("a version 4 blueprint with controls round trips through canonical TOML and canonical JSON") {
     auto first = parse(fixture("instruments.blueprint.toml"));
     REQUIRE(first.ok());
     const std::string toml = cs::to_toml(first.blueprint);
-    CHECK(toml.find("caliper_blueprint = 3\n") == 0);
+    CHECK(toml.find("caliper_blueprint = 4\n") == 0);
     CHECK(toml.find("\n[[control]]\nid = \"lr\"\n") != std::string::npos);
     CHECK(toml.find("[[control]]") < toml.find("[layout]"));
     auto second = parse(toml);
@@ -500,20 +498,20 @@ TEST_CASE("a version 3 blueprint with controls round trips through canonical TOM
     CHECK(j.at("control")[1] == json::parse(R"({"id": "pause", "kind": "button", "bind": "run:pause"})"));
 }
 
-TEST_CASE("the fixtures read and write as version 3") {
+TEST_CASE("the fixtures read and write as version 4") {
     for (const std::string& name : valid_fixtures()) {
         CAPTURE(name);
         auto r = parse(fixture(name));
         REQUIRE(r.ok());
-        CHECK(r.blueprint.version == 3);
+        CHECK(r.blueprint.version == 4);
         CHECK(r.blueprint.controls.empty());
-        CHECK(cs::required_version(r.blueprint) == 3);
-        CHECK(cs::to_toml(r.blueprint).find("caliper_blueprint = 3\n") == 0);
+        CHECK(cs::required_version(r.blueprint) == 4);
+        CHECK(cs::to_toml(r.blueprint).find("caliper_blueprint = 4\n") == 0);
     }
 }
 
 TEST_CASE("the parser checks the types and keys of controls and scene options") {
-    const std::string head = "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n";
+    const std::string head = "caliper_blueprint = 4\n";
     auto control = [&](const std::string& body) { return parse(head + "[[control]]\n" + body).diagnostics; };
     CHECK(has(control("id = \"k\"\nkind = \"knob\"\nbind = \"value\"\n"), "blueprint.unknown_control_kind",
               "control[0].kind"));
@@ -526,7 +524,7 @@ TEST_CASE("the parser checks the types and keys of controls and scene options") 
               "blueprint.unknown_option", "control[0].options.colormap"));
     CHECK(has(control("id = \"k\"\nkind = \"slider\"\nbind = \"value\"\noptions = { min = \"0\" }\n"),
               "blueprint.wrong_type", "control[0].options.min"));
-    CHECK(has(parse("caliper_blueprint = 3\ncontrol = 3\n[instrument]\nid = \"a\"\n").diagnostics, "blueprint.wrong_type", "control"));
+    CHECK(has(parse("caliper_blueprint = 4\ncontrol = 3\n").diagnostics, "blueprint.wrong_type", "control"));
 
     auto scene = [&](const std::string& options) {
         return parse(head + "[[panel]]\nid = \"w\"\nprimitive = \"scene\"\nbind = { scene = \"live:model\" }\n"

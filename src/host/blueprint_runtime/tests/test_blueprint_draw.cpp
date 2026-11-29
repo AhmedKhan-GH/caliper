@@ -274,7 +274,7 @@ TEST_CASE("draw: a text panel shows its text and its value") {
 
 TEST_CASE("draw: an unavailable and an empty panel show their state and no plot") {
     if (!canvas()) return;
-    const blueprint::Blueprint s = parse("caliper_blueprint = 3\n[instrument]\nid = \"t\"\n[[source]]\nid = \"f\"\ncatalog = \"feed:gpu\"\n"
+    const blueprint::Blueprint s = parse("caliper_blueprint = 4\n[[source]]\nid = \"f\"\ncatalog = \"feed:gpu\"\n"
                                "[[panel]]\nid = \"p\"\nprimitive = \"series\"\nbind = { y = \"f.value\" }\n");
     for (const PanelData& pd : {failed("resolve.unavailable", "f"), data({column("y", "f.value", json::array())}, blueprint::Primitive::series)}) {
         const Drawn d = draw_one(s, pd);
@@ -387,9 +387,7 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
 
 TEST_CASE("draw: a panel in a hidden tab is resolved when its tab is chosen") {
     if (!canvas()) return;
-    const blueprint::Blueprint s = parse(R"(caliper_blueprint = 3
-[instrument]
-id = "t"
+    const blueprint::Blueprint s = parse(R"(caliper_blueprint = 4
 [[source]]
 id = "m"
 catalog = "table:run"

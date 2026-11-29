@@ -67,6 +67,8 @@ nlohmann::json draw_status_json(const DrawStatus& s) {
                         {"memory_bytes", s.memory_bytes},
                         {"memory_limit_bytes", s.memory_limit_bytes},
                         {"resource_step", s.resource_step < 0 ? nlohmann::json(nullptr) : nlohmann::json(s.resource_step)},
+                        {"draws", s.draws},
+                        {"instances", s.instances},
                         {"error", nullptr},
                         {"warning", nullptr}};
     if (!s.error.ok()) {

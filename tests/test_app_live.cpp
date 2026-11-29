@@ -385,7 +385,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
 
     // A blueprint over a live source, opened on the blueprint page, then Home and back:
     // its panel follows the stream both times.
-    ok(port, token, "blueprint.new", {{"id", "entropy"}, {"title", "Entropy"}});
+    ok(port, token, "blueprint.new", {{"title", "Entropy"}});
     ok(port, token, "source.add", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}});
     ok(port, token, "panel.create",
        {{"id", "heads"}, {"primitive", "heatmap"}, {"title", "Entropy by layer and head"}, {"bind", {{"values", "entropy"}}}});
@@ -636,15 +636,33 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
 
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("first")); }, 90000), app.text);
     CHECK(app.text.find("drop refused") == std::string::npos);
+    auto new_count = [&] {
+        size_t n = 0;
+        const json hist = ok(port, token, "history.list");
+        for (const auto& step : hist["undo"])
+            if (step.value("label", std::string()) == "blueprint.new") ++n;
+        return n;
+    };
     const json first = ok(port, token, "blueprint.get");
-    const std::string first_id = first["id"].get<std::string>();
+    CHECK(first["id"].is_null());
     CHECK(first["dirty"] == true);
+    const size_t news_first = new_count();
+    CHECK(news_first >= 1);
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("second")); }, 90000), app.text);
-    CHECK(ok(port, token, "blueprint.get")["id"] == first_id);   // the same, unsaved blueprint
-    ok(port, token, "instrument.save");
+    const json second = ok(port, token, "blueprint.get");
+    CHECK(second["id"].is_null());
+    CHECK(second["dirty"] == true);
+    CHECK(new_count() == news_first);   // the same, unsaved blueprint
+    const json saved = ok(port, token, "instrument.save");
+    const std::string saved_id = saved["id"].get<std::string>();
+    CHECK(ok(port, token, "blueprint.get")["id"] == saved_id);
     std::ofstream(t.str("saved")).put('\n');
     REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("third")); }, 90000), app.text);
-    CHECK(ok(port, token, "blueprint.get")["id"] != first_id);   // a new blueprint this time
+    const json third = ok(port, token, "blueprint.get");
+    CHECK(third["id"].is_null());   // a new blueprint this time
+    CHECK(third["id"] != saved_id);
+    CHECK(third["dirty"] == true);
+    CHECK(new_count() == news_first + 1);
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     CHECK(app.text.find("[live] detached") == std::string::npos);
@@ -727,23 +745,28 @@ TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes fir
     if (!a.start(env, t, script, shots)) return;
 
     a.reach(t, "a1");
-    CHECK(a.blueprint()["id"] == "alpha");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Alpha");
     CHECK(a.blueprint()["dirty"] == true);
     // F3 again: the question holds the new blueprint back.
     a.reach(t, "a2");
-    CHECK(a.blueprint()["id"] == "alpha");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Alpha");
     CHECK(app_says(a.app, "[save] Save changes to Alpha? waiting", 10000));
     // Cancel: nothing changed.
     a.reach(t, "a3");
-    CHECK(a.blueprint()["id"] == "alpha");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Alpha");
     CHECK(a.blueprint()["dirty"] == true);
     // Don't Save: the new blueprint, and Alpha was never written.
     a.reach(t, "a4");
-    CHECK(a.blueprint()["id"] == "beta");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Beta");
     CHECK_FALSE(fs::exists(t.str("ws/instruments/alpha")));
     // Save: Beta is saved, then the new blueprint.
     a.reach(t, "a5");
-    CHECK(a.blueprint()["id"] == "gamma");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Gamma");
     CHECK(fs::exists(t.str("ws/instruments/beta/beta.blueprint.toml")));
     CHECK(fs::exists(fs::path(shots) / (shot + ".png")));
     REQUIRE(script_ended(a.app, 30000));
@@ -770,9 +793,9 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
                                t.str("b2go") + ";" + home + open_two + "page blueprint;wait 30;touch " + t.str("b3");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
-    ok(a.port, a.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "One"}});
     ok(a.port, a.token, "instrument.save");
-    ok(a.port, a.token, "blueprint.new", {{"id", "two"}, {"title", "Two"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "Two"}});
     ok(a.port, a.token, "instrument.save");
     CHECK(ok(a.port, a.token, "instrument.open", {{"id", "one"}})["title"] == "One");
     retitle(a, "One", "One edited");
@@ -826,14 +849,15 @@ TEST_CASE("app save: closing the window over unsaved changes asks first; Cancel 
                                ";close;save dont-save";
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
-    ok(a.port, a.token, "blueprint.new", {{"id", "draft"}, {"title", "Draft"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "Draft"}});
     go_on(t, "c0");
     a.reach(t, "c1");
     CHECK(::kill(a.app.pid, 0) == 0);   // still running: the question holds the close back
     CHECK(app_says(a.app, "[save] Save changes to Draft? waiting", 10000));
     a.reach(t, "c2");
     CHECK(::kill(a.app.pid, 0) == 0);   // Cancel: it runs on
-    CHECK(a.blueprint()["id"] == "draft");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Draft");
     go_on(t, "c2go");
     CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);   // Don't Save: it quits
     CHECK(a.app.text.find("[save] Don't Save") != std::string::npos);
@@ -871,7 +895,7 @@ TEST_CASE("app save: closing the window while a command runs on the session's wo
                                t.str("c3");
     SaveApp a;
     if (!a.start(env, t, script, t.str(""))) return;
-    ok(a.port, a.token, "blueprint.new", {{"id", "draft"}, {"title", "Draft"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "Draft"}});
     // A query that keeps the worker busy until its own time limit, as an
     // agent's data.query, data.import or loader.run does.
     auto query = std::async(std::launch::async, [&] {
@@ -888,7 +912,8 @@ TEST_CASE("app save: closing the window while a command runs on the session's wo
     a.reach(t, "c2");
     a.reach(t, "c3");
     CHECK(::kill(a.app.pid, 0) == 0);   // Cancel: it runs on
-    CHECK(a.blueprint()["id"] == "draft");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Draft");
     CHECK(query.get().status == 200);
     ::kill(a.app.pid, SIGTERM);
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
@@ -926,9 +951,9 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     const std::string mcp = api["token"].get<std::string>();
     REQUIRE(mcp != a.token);
-    ok(a.port, a.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "One"}});
     ok(a.port, a.token, "instrument.save");
-    ok(a.port, a.token, "blueprint.new", {{"id", "two"}, {"title", "Two"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "Two"}});
     ok(a.port, a.token, "instrument.save");
     REQUIRE(lists(a, "local.one"));
     REQUIRE(lists(a, "local.two"));
@@ -1015,9 +1040,9 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         REQUIRE(a.token.size() >= 22);
     }
     const std::string mcp = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false)["token"].get<std::string>();
-    ok(a.port, a.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "One"}});
     ok(a.port, a.token, "instrument.save");
-    ok(a.port, a.token, "blueprint.new", {{"id", "two"}, {"title", "Two"}});
+    ok(a.port, a.token, "blueprint.new", {{"title", "Two"}});
     ok(a.port, a.token, "instrument.save");
     REQUIRE(lists(a, "local.one"));
     REQUIRE(lists(a, "local.two"));
@@ -1108,7 +1133,7 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     {
         SaveApp first;
         if (!first.start(env, t, "wait 1", t.str(""))) return;
-        ok(first.port, first.token, "blueprint.new", {{"id", "one"}, {"title", "One"}});
+        ok(first.port, first.token, "blueprint.new", {{"title", "One"}});
         ok(first.port, first.token, "instrument.save");
         ::kill(first.app.pid, SIGTERM);
         REQUIRE(first.app.wait(30000) == 0);
@@ -1116,7 +1141,7 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     // The second starts a new blueprint, unsaved, then launches One from the
     // origin agent, as the side chat's agent's app.launch arrives.
     const std::string script = t.str("script.jsonl");
-    std::ofstream(script) << R"({"name": "blueprint.new", "args": {"id": "draft", "title": "Draft"}})" << "\n"
+    std::ofstream(script) << R"({"name": "blueprint.new", "args": {"title": "Draft"}})" << "\n"
                           << R"({"name": "app.launch", "args": {"id": "local.one"}, "origin": "agent"})" << "\n";
     const std::string decisions = t.str("decisions");
     std::ofstream(decisions).flush();
@@ -1132,7 +1157,8 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE_MESSAGE(app_says(app, "instrument.open (agent) waiting", 60000), app.text);
-    CHECK(ok(port, token, "blueprint.get")["id"] == "draft");
+    CHECK(ok(port, token, "blueprint.get")["id"].is_null());
+    CHECK(ok(port, token, "blueprint.get")["json"]["instrument"]["title"] == "Draft");
     std::ofstream(decisions, std::ios::app) << "approve instrument.open agent\n";
     CHECK(eventually(app, [&] { return ok(port, token, "blueprint.get")["id"] == "one"; }));
     ::kill(app.pid, SIGTERM);
@@ -1221,7 +1247,7 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     // The blueprint, through commands: the entropy by layer and head, the entropy
     // of each layer's head-mean attention computed by the blueprint's transforms,
     // and each layer's mean entropy over the steps.
-    ok(port, token, "blueprint.new", {{"id", "attention-entropy"}, {"title", "Attention entropy"}});
+    ok(port, token, "blueprint.new", {{"title", "Attention entropy"}});
     ok(port, token, "source.add", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}});
     ok(port, token, "source.add", {{"id", "attn"}, {"catalog", "live:attn"}});
     ok(port, token, "source.add",
@@ -1417,7 +1443,7 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
 
     // A scene panel of its own: the first layer's head-mean attention as a surface.
-    ok(port, token, "blueprint.new", {{"id", "pan"}, {"title", "Pan"}});
+    ok(port, token, "blueprint.new", {{"title", "Pan"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
     ok(port, token, "panel.create",
@@ -1540,7 +1566,7 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
-    ok(port, token, "blueprint.new", {{"id", "stale"}, {"title", "Stale"}});
+    ok(port, token, "blueprint.new", {{"title", "Stale"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
     ok(port, token, "panel.create",
@@ -1676,7 +1702,7 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
-    ok(port, token, "blueprint.new", {{"id", "slow"}, {"title", "Slow"}});
+    ok(port, token, "blueprint.new", {{"title", "Slow"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
     ok(port, token, "panel.create",

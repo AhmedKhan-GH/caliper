@@ -929,7 +929,7 @@ void AgentSettings::run_probe(std::vector<std::string> extra, bool list_only) {
     if (c.preset->api != "claude" && !agent_base_url_valid(c.base_url)) return;
     acp::SpawnOptions spawn;
     namespace fs = std::filesystem;
-    spawn.argv = {options_.python, "-P", "-m", "caliper_agent", "probe", "--preset", c.preset->id};
+    spawn.argv = {options_.python, "-P", "-m", "caliper.agent", "probe", "--preset", c.preset->id};
     if (c.base_url_editable) spawn.argv.insert(spawn.argv.end(), {"--base-url", c.base_url});
     const std::string model = model_for_cache(c);
     spawn.argv.insert(spawn.argv.end(), {"--model", model.empty() ? std::string("any") : model});
@@ -937,7 +937,7 @@ void AgentSettings::run_probe(std::vector<std::string> extra, bool list_only) {
     for (auto& a : extra) spawn.argv.push_back(std::move(a));
     if (!options_.source.empty()) {
         const fs::path source(options_.source);
-        spawn.env = {{"PYTHONPATH", (source / "agent").string()},
+        spawn.env = {{"PYTHONPATH", (source / "python").string()},
                      {"PYTHONDONTWRITEBYTECODE", "1"},
                      {"CALIPER_PROBE_HEARTBEAT", "1"}};
     } else {

@@ -36,7 +36,13 @@ TEST_CASE("graph passes piece.check with the frozen shapes and budgets") {
         REQUIRE(cp::element_layout(resource.layout, &layout).ok());
         bytes += cp::layout_bytes(layout, resource.count);
     }
-    CHECK(bytes < (16u << 20));
+    // Exact total from attribution_graph/1/piece.toml resources:
+    // nodes (8192*48) + curves (262144*48) + labels (34*32) + strings (8224*64)
+    // + cells (8192*40) + offset_a (8192*16) + offset_b (8192*16).
+    constexpr std::uint64_t expected_bytes =
+        8192ull * 48 + 262144ull * 48 + 34ull * 32 + 8224ull * 64 + 8192ull * 40 + 8192ull * 16 + 8192ull * 16;
+    CHECK(bytes == expected_bytes);
+    CHECK(bytes <= (std::uint64_t(piece.derive->memory_mb.value()) << 20));
     const auto capacity = [&](const char* id) {
         const auto found = std::find_if(piece.resources.begin(), piece.resources.end(),
             [&](const auto& resource) { return resource.id == id; });
@@ -45,6 +51,7 @@ TEST_CASE("graph passes piece.check with the frozen shapes and budgets") {
     };
     CHECK(capacity("nodes") == 8192);
     CHECK(capacity("curves") == 262144);
+    CHECK(capacity("labels") == 34);
     CHECK(capacity("strings") == 8224);
     CHECK(capacity("cells") == 8192);
     CHECK(capacity("offset_a") == 8192);

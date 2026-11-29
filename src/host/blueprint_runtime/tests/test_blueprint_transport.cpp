@@ -54,7 +54,7 @@ struct PausedRun final : cb::RunControl {
 };
 
 const char* kBlueprint =
-    "caliper_blueprint = 3\n[instrument]\nid = \"t\"\n"
+    "caliper_blueprint = 4\n"
     "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n"
     "[[control]]\nid = \"time\"\nkind = \"transport\"\nbind = \"cursor\"\n";
 

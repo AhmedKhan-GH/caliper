@@ -4,7 +4,7 @@
 // (design/widget-agent.md, Presets, Capabilities and degradations, GPU
 // contention). One surface chooses where ⌘K's model requests go:
 //
-//   - Provider: the presets of caliper_agent/presets.json (Claude, OpenAI,
+//   - Provider: the presets of caliper/agent/presets.json (Claude, OpenAI,
 //     Gemini, OpenRouter, Ollama, LM Studio, Custom), one chosen.
 //   - Base URL: fixed for the hosted presets and shown as text; a field for
 //     Custom and for the local servers, with the tags "Remote address" (a

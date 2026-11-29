@@ -4,7 +4,6 @@
 // end_instrument_frame(), with the hints an instrument gives through caliper.ui.v1_1.
 #include <doctest/doctest.h>
 #include "ui/dock_layout.h"
-#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -99,13 +98,14 @@ TEST_CASE("dock layout: roles tile a first run as the title lists did") {
     CHECK(Ui::dock_of("Controls") == ui.layout.node_for_role(kTop));
     CHECK(Ui::dock_of("Details") == ui.layout.node_for_role(kBottom));
     CHECK(Ui::dock_of("More details") == Ui::dock_of("Details"));   // tabs
-    // The first-run geometry at 1400 x 900: the centre on the left, the side
-    // column on the right with about a fifth of the width (the earlier
-    // layout's 285 px, to within a pixel), split 60/40 top to bottom.
+    // The first-run geometry at 1400 x 900: the centre on the left (1112 px),
+    // a 2 px splitter, and the side column on the right (286 px from
+    // DockLayout::kSideShareFresh = 0.204f), split 60/40 top to bottom.
     CHECK(main->Pos.x == 0.0f);
     CHECK(main->Pos.y == 0.0f);
+    CHECK(main->Size.x == 1112.0f);
     CHECK(main->Size.y == 900.0f);
-    CHECK(std::fabs(top->Size.x - 285.0f) <= 1.0f);
+    CHECK(top->Size.x == 286.0f);
     CHECK(top->Pos.x == main->Size.x + 2.0f);
     CHECK(top->Pos.y == 0.0f);
     CHECK(top->Size.y == 538.0f);

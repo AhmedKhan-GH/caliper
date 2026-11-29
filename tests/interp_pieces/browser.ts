@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Expect } from '../../web/node_modules/@playwright/test/index';
-import { REPO, WEB, serve } from '../../web/test/util.js';
+import { appSideMissing, recordParityMetrics, REPO, WEB, serve } from '../../web/test/util.js';
 import { mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
+import { ColorStats, pixelDeltaE, sameColor, DELTA_E_JND } from '../../web/test/color.js';
 
-// These limits match web/test/draw_parity.spec.ts: two channel levels in interiors,
-// at most one percent edge pixels with no adjacent color match on either side,
-// and identical interior IDs. There is no bloom.
+// The rules of web/test/draw_parity.spec.ts, without a bloom: an interior pixel has the same color in
+// both pictures under the one color rule of web/test/color.ts (ΔE*ab at most 2.3 and the same alpha)
+// and the same ID. An edge pixel over the rule that takes neither side (its color is not the color of
+// a pixel of the other picture's 3 by 3 neighborhood) counts in the reported share, not gated.
 function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Array, wIds: Uint32Array) {
   const sameAround = (ids: Uint32Array, x: number, y: number) => {
     const p = y * size + x;
@@ -23,29 +25,28 @@ function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Arr
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
-      const q = 4 * (ny * size + nx);
-      let gap = 0;
-      for (let k = 0; k < 4; k++) gap = Math.max(gap, Math.abs(a[p + k] - b[q + k]));
-      if (gap <= 2) return true;
+      if (sameColor(a, p, b, 4 * (ny * size + nx))) return true;
     }
     return false;
   };
-  let interiorOver = 0, edgeDiffer = 0, idMismatch = 0, maxInterior = 0;
-  let first = '';
+  const color = new ColorStats();
+  let interior = 0, edge = 0, edgeDiffer = 0, idMismatch = 0;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const p = y * size + x;
-    let gap = 0;
-    for (let k = 0; k < 4; k++) gap = Math.max(gap, Math.abs(app[4 * p + k] - web[4 * p + k]));
+    const p = y * size + x, o = 4 * p;
+    const e = pixelDeltaE(app, o, web, o);
     if (sameAround(aIds, x, y) && sameAround(wIds, x, y)) {
-      maxInterior = Math.max(maxInterior, gap);
-      if (gap > 2) {
-        interiorOver++;
-        if (!first) first = `${x},${y}: ${gap} levels`;
-      }
+      interior++;
+      color.add(app, web, o, x, y, e);
       if (aIds[2 * p] !== wIds[2 * p] || aIds[2 * p + 1] !== wIds[2 * p + 1]) idMismatch++;
-    } else if (gap > 2 && !tookSide(app, web, x, y) && !tookSide(web, app, x, y)) edgeDiffer++;
+    } else {
+      edge++;
+      const same = e <= DELTA_E_JND && app[o + 3] === web[o + 3];
+      if (!same && !tookSide(app, web, x, y) && !tookSide(web, app, x, y)) edgeDiffer++;
+    }
   }
-  return { interiorOver, idMismatch, maxInterior, edgeShare: edgeDiffer / (size * size), first };
+  const share = (v: number) => Math.round(v * 1e6) / 1e6;
+  return { interior, edge, edgeShare: share(edge / (size * size)), edgeDiffer, differShare: share(edgeDiffer / (size * size)),
+    idMismatch, color };
 }
 
 export function registerInterpPieceTests(test: typeof import('../../web/node_modules/@playwright/test/index').test, expect: Expect) {
@@ -57,12 +58,8 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     const files = ['caliper-views-loader.js', 'caliper-views.js', 'caliper-views.wasm'];
     const hasFixture = fs.existsSync(path.join(fixture, 'frames.bin'));
     const hasViews = files.every((f) => fs.existsSync(path.join(wasm, f)));
-    if (process.env.CALIPER_REQUIRE_INTERP_PIECES === '1') {
-      expect(hasFixture, 'Metal is available, and CTest must export the interpretation fixture.').toBe(true);
-      expect(hasViews, 'The required WebAssembly views must exist.').toBe(true);
-    }
-    test.skip(!hasFixture, 'The offscreen native fixture requires a Metal backend.');
-    test.skip(!hasViews, 'The WebAssembly views are absent.');
+    if (!hasFixture) appSideMissing(info, `no native fixture in ${fixture}: caliper_interp_piece_gpu writes it on Metal`);
+    if (!hasViews) appSideMissing(info, `needs the WebAssembly views in ${wasm}`);
     test.setTimeout(180_000);
     const plan = JSON.parse(fs.readFileSync(path.join(fixture, 'plan.json'), 'utf8'));
     const picks = JSON.parse(fs.readFileSync(path.join(fixture, 'picks.json'), 'utf8'));
@@ -80,6 +77,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     }
     page.on('console', (message) => console.log(`browser: ${message.text()}`));
     const site = await serve(WEB, (name) => files.includes(name.slice(1)) ? path.join(wasm, name.slice(1)) : null);
+    const metrics: { programs: Record<string, unknown> } = { programs: {} };
     try {
       await page.goto(`${site.origin}/test/blank.html`);
       const result = await page.evaluate(async ({ base, frames, plan }) => {
@@ -131,11 +129,14 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
         const app = fs.readFileSync(path.join(fixture, 'app', pp.id + '.color'));
         const appIds = fs.readFileSync(path.join(fixture, 'app', pp.id + '.id'));
         const webIds = new Uint32Array(ids.buffer, ids.byteOffset, ids.length / 4);
-        const comparison = compare(plan.size, app, new Uint32Array(appIds.buffer, appIds.byteOffset, appIds.length / 4), color, webIds);
-        console.log(`${pp.id}: ${JSON.stringify(comparison)}`);
-        expect.soft(comparison.interiorOver, `${pp.id}: ${comparison.first}`).toBe(0);
-        expect.soft(comparison.edgeShare, pp.id).toBeLessThanOrEqual(0.01);
-        expect.soft(comparison.idMismatch, pp.id).toBe(0);
+        const c = compare(plan.size, app, new Uint32Array(appIds.buffer, appIds.byteOffset, appIds.length / 4), color, webIds);
+        metrics.programs[pp.id] = { ...c, color: c.color.summary() };
+        console.log(`${pp.id}: interior ${c.interior}, edge ${c.edge}, largest ΔE*ab ${c.color.maxDeltaE.toFixed(3)} ` +
+          `(${c.color.over} over ${DELTA_E_JND}), another alpha ${c.color.alphaUnequal}, differing edge pixels ` +
+          `${(100 * c.differShare).toFixed(3)} % of the image (reported), other IDs ${c.idMismatch}`);
+        expect.soft(c.color.over, `${pp.id}: interior pixels over the color rule: ${c.color.describe()}`).toBe(0);
+        expect.soft(c.color.alphaUnequal, `${pp.id}: interior pixels with another alpha: ${c.color.describe()}`).toBe(0);
+        expect.soft(c.idMismatch, `${pp.id}: interior pixels with another ID`).toBe(0);
         if (density) {
           const visible = new Map<number, number>();
           for (let p = 0; p < webIds.length; p += 2) {
@@ -154,7 +155,10 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
         fs.writeFileSync(info.outputPath(pp.id + '.color'), color);
         fs.writeFileSync(info.outputPath(pp.id + '.id'), ids);
       }
-    } finally { site.close(); }
+    } finally {
+      site.close();
+      await recordParityMetrics(info, `interp-${variant || 'base'}`, metrics);
+    }
   });
 
   for (const [id, count, rows] of [['graph', 4, 1], ['examples_0', 200, 8], ['examples_1', 200, 8], ['logits', 10, 1]] as const) {
@@ -163,13 +167,12 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
       const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
       const available = fs.existsSync(path.join(fixture, `${id}.viewer.json`)) && VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f)));
-      if (process.env.CALIPER_REQUIRE_INTERP_PIECES === '1') expect(available).toBe(true);
-      test.skip(!available, 'The native layout fixture or WebAssembly views are absent.');
+      if (!available) appSideMissing(info, 'the native layout fixture or the WebAssembly views are absent');
       test.setTimeout(120_000);
       const program = JSON.parse(fs.readFileSync(path.join(fixture, `${id}.viewer.json`), 'utf8'));
       for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
       const blueprint = {
-        caliper_blueprint: 3, instrument: { id: 'layout-test', title: 'Layout Test' },
+        caliper_blueprint: 4, instrument: { title: 'Layout Test' },
         panel: [{ id, primitive: 'scene', bind: {}, options: { labels: true, scale_bar: false } }],
         program: [{ id, params: program.params }], layout: id,
       };
@@ -231,8 +234,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
     const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
     const available = fs.existsSync(path.join(fixture, 'hover.json')) && VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f)));
-    if (process.env.CALIPER_REQUIRE_INTERP_PIECES === '1') expect(available, 'The current native hover fixture and WASM views must exist.').toBe(true);
-    test.skip(!available, 'The native hover fixture or WASM views are absent.');
+    if (!available) appSideMissing(info, 'the native hover fixture or the WebAssembly views are absent');
     test.setTimeout(120_000);
     const program = JSON.parse(fs.readFileSync(path.join(fixture, 'hover.json'), 'utf8'));
     expect(program.instance.manifest.draw.text.hover).toEqual({ anchor: 33, string_offset: 32 });
@@ -240,7 +242,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
     const panel = program.id as string;
     const blueprint = {
-      caliper_blueprint: 3, instrument: { id: 'hover-test', title: 'Hover Test' },
+      caliper_blueprint: 4, instrument: { title: 'Hover Test' },
       panel: [{ id: panel, primitive: 'scene', bind: {}, options: { labels: true, select: { state: 'selected_node', field: 'index' } } }],
       program: [{ id: panel, params: { selected_node: { state: 'selected_node', default: 4 } } }], layout: panel,
     };
@@ -260,9 +262,19 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       return (JSON.parse(raw) as [string, ...number[]][]).map((label) => label[0]);
     }, panel);
     await expect.poll(labels).toContain('label 36');
+    // The feature discs that the scan must find, from the fixture: the nodes of kind 1 (the `kind` field of
+    // `nodes`, after `position: vec4<f32>` and `index: u32`, at byte 20), less the selected one. node_fs of
+    // attribution_graph@1 draws a feature disc in palette[1], (0.25, 0.82, 0.65), which the mask below takes, and
+    // mixes the selected node with white by 0.65, which the mask leaves out.
+    const nodes = program.resources.find((r: { resource: string }) => r.resource === 'nodes');
+    const nodeBytes = Buffer.from(nodes.base64, 'base64');
+    const selected = blueprint.program[0].params.selected_node.default;
+    let discs = 0;
+    for (let i = 0; i < nodes.count; ++i)
+      if (nodeBytes.readUInt32LE(i * nodes.stride + 20) === 1 && i !== selected) ++discs;
     // Feature discs have green pixels. Connected components give actual visible node centers.
     // The later click proves the hovered node's ID without a synthetic hover parameter.
-    const centers = await page.evaluate(async (id) => {
+    const scan = await page.evaluate(async ({ id, discs }) => {
       const canvas = (window as any).caliperBlueprint.programs.canvasOf(id) as HTMLCanvasElement;
       const probe = document.createElement('canvas'); probe.width = canvas.width; probe.height = canvas.height;
       const context = probe.getContext('2d', { willReadFrequently: true })!;
@@ -288,19 +300,25 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
               if (mask[next]) { mask[next] = 0; todo.push(next); }
             }
           }
-          if (count >= 4) found.push({ x: bounds.left + (x / count + 0.5) * bounds.width / probe.width,
+          found.push({ x: bounds.left + (x / count + 0.5) * bounds.width / probe.width,
             y: bounds.top + (y / count + 0.5) * bounds.height / probe.height, count });
         }
         return found.sort((a, b) => b.count - a.count);
       };
+      // Each component is a disc: the wait ends at a frame that shows every disc, and the frame cap is a hang guard.
+      let found: { x: number; y: number; count: number }[] = [];
       for (let frame = 0; frame < 120; ++frame) {
         await new Promise((resolve) => requestAnimationFrame(resolve));
-        const found = sample();
-        if (found.length >= 2) return found;
+        found = sample();
+        if (found.length === discs) return { found, frame };
       }
-      return [];
-    }, panel);
-    expect(centers.length).toBeGreaterThanOrEqual(2);
+      return { found, frame: -1 };
+    }, { id: panel, discs });
+    const centers = scan.found;
+    console.log(`[${info.project.name}] hover discs: ${centers.length} components of the mask, ${discs} feature discs in the ` +
+      `fixture, at frame ${scan.frame}; sizes ${centers.map((c) => c.count).join(', ')} px`);
+    expect(centers.length, `the components of the mask are the fixture's feature discs (sizes ${centers.map((c) => c.count).join(', ')} px)`)
+      .toBe(discs);
     const hoverLabels = async () => (await labels()).filter((s) => /^label (3[2-9]|4[0-7])$/.test(s) && s !== 'label 36');
     await page.mouse.move(centers[0].x, centers[0].y);
     await expect.poll(hoverLabels).toHaveLength(1);

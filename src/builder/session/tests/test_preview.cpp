@@ -80,7 +80,7 @@ struct Fixture {
         REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
         s = std::move(opened.session);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv", "data/heat.safetensors"}}});
-        ok(*s, "blueprint.new", {{"id", "dash"}, {"title", "Dashboard"}});
+        ok(*s, "blueprint.new", {{"title", "Dashboard"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
     }
@@ -249,7 +249,7 @@ TEST_CASE("a stack survives a change of the open blueprint that it does not touc
 
     // A preview begun on a blueprint that is no longer open conflicts too.
     ok(*f.s, "preview.begin", {{"id", "p3"}});
-    ok(*f.s, "blueprint.new", {{"id", "other"}});
+    ok(*f.s, "blueprint.new");
     CHECK(err_in(*f.s, "p3", "source.add", {{"id", "z"}, {"sql", "SELECT 2 AS two"}}) == "history.conflict");
 }
 
@@ -293,7 +293,7 @@ TEST_CASE("previews expire after their idle time and are bounded in number, edit
     // In a preview only the edits of the open blueprint run.
     const std::size_t lines = f.journal_lines();
     CHECK(err_in(*f.s, "a", "data.import", {{"paths", {"data/metrics.csv"}}}) == "preview.not_previewable");
-    CHECK(err_in(*f.s, "a", "blueprint.new", {{"id", "x"}}, kUi) == "preview.not_previewable");
+    CHECK(err_in(*f.s, "a", "blueprint.new", json::object(), kUi) == "preview.not_previewable");
     CHECK(f.journal_lines() == lines);
 }
 
@@ -320,7 +320,7 @@ TEST_CASE("a preview of one panel changes only that panel, its sources and what 
 TEST_CASE("the stand-in's server sends a call's edits to the preview its X-Caliper-Preview header names") {
     const std::string ws = fresh_dir("preview-http") + "/workspace";
     auto s = open_session(ws);
-    ok(*s, "blueprint.new", {{"id", "web"}});
+    ok(*s, "blueprint.new");
     ok(*s, "preview.begin", {{"id", "widget-7"}});
     CommandServerOptions options;
     options.token = generate_session_token();

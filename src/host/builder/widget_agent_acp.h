@@ -50,7 +50,7 @@ namespace caliper_host {
 
 struct AcpWidgetAgentOptions {
     // The sidecar's command line, such as
-    // {python, "-P", "-m", "caliper_agent", "--command-table", <table>, "--api-file", <api.json>}.
+    // {python, "-P", "-m", "caliper.agent", "--command-table", <table>, "--api-file", <api.json>}.
     std::vector<std::string> argv;
     std::vector<caliper_builder::acp::EnvVar> env;   // extra variables, never a key
     std::vector<std::string> env_remove;

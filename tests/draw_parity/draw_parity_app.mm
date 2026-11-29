@@ -15,8 +15,10 @@
 //                glow at 0 tells those pixels; 0 everywhere for a piece without glow)
 //   <id>.png     the color target, for the captures
 //
-// and <out>/app/report.txt with one line for each program, or <out>/skipped.txt with the reason
-// when it drew nothing. The browser test
+// and <out>/app/report.txt with one line for each program, <out>/app/counts.json with the draw
+// counts of each program that it drew ({"<id>": {"draws": N, "instances": M}}, the runtime's
+// DrawStatus after the frame that it read back), or <out>/skipped.txt with the reason when it drew
+// nothing. The browser test
 // (web/test/draw_parity.spec.ts) draws the same frames in headless Chromium and compares.
 // Without a Metal device, or with one that MPS does not support (the GPU programs' tests skip
 // there too), it writes the fixture only, prints "skipped: no Metal device ..." and exits 77, which
@@ -91,10 +93,11 @@ std::vector<std::uint8_t> read(gfx::Backend& g, gfx::Texture t, std::uint32_t si
     return out;
 }
 
-// Draws one program `frames` times with `values` as its params and reads both targets back.
+// Draws one program `frames` times with `values` as its params and reads both targets back; the
+// runtime's status after the last frame goes to *shown when it is given.
 bool draw(gfx::Backend& g, const dp::Plan& plan, const dp::ProgramPlan& pp, const cs::Piece& piece,
           const cd::Instance& instance, const std::vector<wire::Resource>& resources, const caliper_net::Json& values,
-          std::vector<std::uint8_t>* color, std::vector<std::uint8_t>* ids, std::string* why) {
+          std::vector<std::uint8_t>* color, std::vector<std::uint8_t>* ids, cd::DrawStatus* shown, std::string* why) {
     dp::Target target(g, plan.size);
     if (!target.ok) return (*why = "the host target was refused: " + g.last_error(), false);
     cd::DrawRuntime rt(g, false);
@@ -120,6 +123,7 @@ bool draw(gfx::Backend& g, const dp::Plan& plan, const dp::ProgramPlan& pp, cons
             }
         }
     }
+    if (shown) *shown = rt.status();
     @autoreleasepool {
         *color = read(g, target.host.color, plan.size, why);
         *ids = read(g, target.host.id, plan.size, why);
@@ -193,6 +197,7 @@ int main(int argc, char** argv) {
     }
 
     std::string report;
+    caliper_net::Json counts = caliper_net::Json::object();
     int failed = 0;
     for (const dp::ProgramPlan& pp : fx.plan.programs) {
         const auto pm = d.programs.find(pp.id);
@@ -217,8 +222,9 @@ int main(int argc, char** argv) {
             continue;
         }
         std::vector<std::uint8_t> color, ids, plain, plain_ids;
+        cd::DrawStatus shown;
         const std::vector<wire::Resource>& res = d.resources[pp.id];
-        if (!draw(*g, fx.plan, pp, piece, instance, res, pm->second.params, &color, &ids, &why)) {
+        if (!draw(*g, fx.plan, pp, piece, instance, res, pm->second.params, &color, &ids, &shown, &why)) {
             std::fprintf(stderr, "%s: %s\n", pp.id.c_str(), why.c_str());
             ++failed;
             continue;
@@ -231,7 +237,7 @@ int main(int argc, char** argv) {
         if (has_glow) {
             caliper_net::Json dark = pm->second.params;
             dark.set("glow", 0.0);
-            if (!draw(*g, fx.plan, pp, piece, instance, res, dark, &plain, &plain_ids, &why)) {
+            if (!draw(*g, fx.plan, pp, piece, instance, res, dark, &plain, &plain_ids, nullptr, &why)) {
                 std::fprintf(stderr, "%s without glow: %s\n", pp.id.c_str(), why.c_str());
                 ++failed;
                 continue;
@@ -265,8 +271,14 @@ int main(int argc, char** argv) {
                       fx.plan.size, lit, picked, glow_px);
         std::printf("%s\n", line);
         report += std::string(line) + "\n";
+        caliper_net::Json c = caliper_net::Json::object();
+        c.set("draws", std::uint64_t(shown.draws));
+        c.set("instances", std::uint64_t(shown.instances));
+        counts.set(pp.id, std::move(c));
     }
     write_file(out / "app" / "report.txt", report.data(), report.size());
+    const std::string counts_text = counts.dump();
+    write_file(out / "app" / "counts.json", counts_text.data(), counts_text.size());
     std::printf("%s\n", failed ? "failed" : "ok");
     return failed ? 1 : 0;
 }

@@ -20,7 +20,7 @@ namespace {
 // and two sources.
 blueprint::Blueprint make_blueprint() {
     const std::string text =
-        "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n"
+        "caliper_blueprint = 4\n"
         "[[source]]\nid = \"grid\"\ncatalog = \"tensor:grid\"\n"
         "[[source]]\nid = \"cloud\"\ncatalog = \"tensor:cloud\"\n"
         "[[panel]]\nid = \"world\"\nprimitive = \"scene\"\nbind = { scene = \"live:model\" }\n"

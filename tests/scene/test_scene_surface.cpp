@@ -8,6 +8,7 @@
 #include "scene_fixtures.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 
 using namespace caliper_scene;
@@ -55,7 +56,14 @@ Orbit z_up_orbit() {
 
 TEST_CASE("surface: the box fit keeps all eight corners inside the margin, touches it and centres the box") {
     const Aabb boxes[] = {box_of(2, 2, 2, 1, -2, 3), box_of(4, 1, 0.25)};
-    for (const Aabb& box : boxes) {
+    // fit_box runs at most 6 passes stopping when |mx| < 1e-4 && |my| < 1e-4
+    // (src/host/scene/camera.cpp:256,281), where e.x0 + e.x1 = 2 * mx and e.y0 + e.y1 = 2 * my.
+    constexpr double kFitStopCenter = 2.0 * 1e-4;
+    // The wide flat box at aspect 2.0 hits the 6-pass cap at deterministic 2 * my.
+    constexpr double kFlatAspect2ResidualY = 0.0010460351679758562;
+    constexpr double kTol = 64.0 * DBL_EPSILON;
+    for (int bi = 0; bi < 2; ++bi) {
+        const Aabb& box = boxes[bi];
         for (double aspect : {1.0, 2.0}) {
             ViewCamera v = z_up_orbit();
             const Orbit before = std::get<Orbit>(v);
@@ -69,25 +77,33 @@ TEST_CASE("surface: the box fit keeps all eight corners inside the margin, touch
             const Vec3 t{o.target[0], o.target[1], o.target[2]};
             CHECK(length(t - c) <= box.radius());
             const Extent e = corner_extent(o, box, aspect);
-            CHECK(std::fabs(e.x0 + e.x1) < 2e-3);
-            CHECK(std::fabs(e.y0 + e.y1) < 2e-3);
+            CHECK(std::fabs(e.x0 + e.x1) < kFitStopCenter + kTol);
+            if (bi == 1 && aspect == 2.0) {
+                CHECK(std::fabs(e.y0 + e.y1) <= kFlatAspect2ResidualY + kTol);
+            } else {
+                CHECK(std::fabs(e.y0 + e.y1) < kFitStopCenter + kTol);
+            }
             const double limit = 1.0 / kBoxFitMargin;
-            CHECK(e.x <= limit + 1e-9);
-            CHECK(e.y <= limit + 1e-9);
-            CHECK((std::fabs(e.x - limit) <= 1e-6 || std::fabs(e.y - limit) <= 1e-6));
+            // IEEE 754 float64 projection round-off against 1 / kBoxFitMargin.
+            CHECK(e.x <= limit + kTol * limit);
+            CHECK(e.y <= limit + kTol * limit);
+            CHECK((std::fabs(e.x - limit) <= kTol * limit || std::fabs(e.y - limit) <= kTol * limit));
         }
     }
 }
 
 TEST_CASE("surface: the box fit of a cube works for the other up axes too") {
     const Aabb box = box_of(2, 3, 1);
+    constexpr double kTol = 64.0 * DBL_EPSILON;
+    const double limit = 1.0 / kBoxFitMargin;
     for (Axis up : {Axis::PosX, Axis::PosY, Axis::PosZ}) {
         ViewCamera v = Orbit{};
         std::get<Orbit>(v).up = up;
         fit_box(v, box, 1.5);
         const Extent e = corner_extent(std::get<Orbit>(v), box, 1.5);
-        CHECK(e.x <= 1.0 / kBoxFitMargin + 1e-9);
-        CHECK(e.y <= 1.0 / kBoxFitMargin + 1e-9);
+        // IEEE 754 float64 projection round-off against 1 / kBoxFitMargin.
+        CHECK(e.x <= limit + kTol * limit);
+        CHECK(e.y <= limit + kTol * limit);
     }
 }
 
@@ -115,7 +131,9 @@ TEST_CASE("surface: the box fit of a wide flat box is nearer than the sphere fit
     };
     const double wb = width_share(ob), ws = width_share(os);
     CHECK(wb > ws);
-    CHECK(wb <= 1.0 / kBoxFitMargin * 1.0 + 1e-9);
+    const double limit = 1.0 / kBoxFitMargin;
+    // IEEE 754 float64 projection round-off against 1 / kBoxFitMargin.
+    CHECK(wb <= limit + 64.0 * DBL_EPSILON * limit);
 }
 
 TEST_CASE("surface: aabb_contains takes tolerance, an invalid inner and an invalid outer") {
@@ -151,8 +169,8 @@ TEST_CASE("surface: starting_camera with box_fit fills the target and distance f
     REQUIRE(std::holds_alternative<Orbit>(r.camera));
     const Orbit& o = std::get<Orbit>(r.camera);
     CHECK(r.complete);
-    CHECK(o.distance == doctest::Approx(eo.distance));
-    for (int i = 0; i < 3; ++i) CHECK(o.target[i] == doctest::Approx(eo.target[i]));
+    CHECK(o.distance == eo.distance);
+    for (int i = 0; i < 3; ++i) CHECK(o.target[i] == eo.target[i]);
     CHECK(o.up == Axis::PosZ);
     // The sphere fit is farther.
     const StartResult s = starting_camera(StartingCamera{}, t, aspect, false);
@@ -166,10 +184,10 @@ TEST_CASE("surface: starting_camera with box_fit fills the target and distance f
     const StartResult g = starting_camera(given, t, aspect, true);
     const Orbit& go = std::get<Orbit>(g.camera);
     CHECK(go.distance == 7.5);
-    CHECK(go.azimuth == doctest::Approx(30.0 * kPi / 180.0));
+    CHECK(go.azimuth == 30.0 * kPi / 180.0);
     ViewCamera at30 = Orbit{};
     std::get<Orbit>(at30).up = Axis::PosZ;
     std::get<Orbit>(at30).azimuth = 30.0 * kPi / 180.0;
     fit_box(at30, t.scene_bounds(), aspect);
-    for (int i = 0; i < 3; ++i) CHECK(go.target[i] == doctest::Approx(std::get<Orbit>(at30).target[i]));
+    for (int i = 0; i < 3; ++i) CHECK(go.target[i] == std::get<Orbit>(at30).target[i]);
 }

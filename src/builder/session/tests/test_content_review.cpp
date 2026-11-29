@@ -35,10 +35,10 @@ struct Fixture {
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n2,0.25\n");
         s = open_session(ws);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-        ok(*s, "blueprint.new", {{"id", "dash"}});
+        ok(*s, "blueprint.new", {{"title", "Dash"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
-        ok(*s, "instrument.save");
+        ok(*s, "instrument.save", {{"id", "dash"}});
     }
 
     std::string saved_file() const { return read_text(ws + "/instruments/dash/dash.blueprint.toml"); }
@@ -80,7 +80,7 @@ TEST_CASE("an overwrite approved after the open blueprint changed writes nothing
     const CommandResult r = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kAgent);
     REQUIRE(r.error.code == "command.needs_approval");
     ok(*f.s, "instrument.save", {{"overwrite", true}});  // the person saves, so the open blueprint is clean
-    ok(*f.s, "blueprint.new", {{"id", "dash"}, {"title", "Not shown"}}, kAgent);
+    ok(*f.s, "blueprint.new", {{"title", "Not shown"}}, kAgent);
     const CommandResult approved = f.s->registry().approve(r.approval);
     CHECK(approved.error.code == "history.conflict");
     CHECK(f.saved_file().find("Not shown") == std::string::npos);
@@ -119,7 +119,7 @@ TEST_CASE("an agent's blueprint.new or instrument.open over a blueprint with uns
     Fixture f("content-review-replace");
     f.retitle("Unsaved");
     const std::string before = f.open_text();
-    const CommandResult made = invoke(*f.s, "blueprint.new", {{"id", "other"}}, kAgent);
+    const CommandResult made = invoke(*f.s, "blueprint.new", {{"title", "Other"}}, kAgent);
     REQUIRE(made.error.code == "command.needs_approval");
     const PendingApproval asked = f.only_pending();
     REQUIRE(asked.review.is_object());
@@ -132,6 +132,6 @@ TEST_CASE("an agent's blueprint.new or instrument.open over a blueprint with uns
 
     // A saved blueprint is replaced at once: its file and the undo history keep it.
     ok(*f.s, "instrument.save", {{"overwrite", true}});
-    ok(*f.s, "blueprint.new", {{"id", "other"}}, kAgent);
-    CHECK(f.s->open_blueprint()->blueprint.instrument.id == "other");
+    ok(*f.s, "blueprint.new", {{"title", "Other"}}, kAgent);
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Other"));
 }

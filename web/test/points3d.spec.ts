@@ -59,15 +59,16 @@ test('the 3-D view has a box with ticks on x, y and z and the default three-quar
     const got = await Promise.all(which.map((r) => state(page, r)));
     for (const [k, s] of got.entries()) {
       const cam = s.camera as { az: number; el: number; dist: number };
-      expect(cam.az, which[k]).toBeCloseTo(CAMERA.AZ, 5);
-      expect(cam.el, which[k]).toBeCloseTo(CAMERA.EL, 5);
+      // Both TS (float64 CAMERA) and WASM (double kDefaultAzimuth/kDefaultElevation formatted %.9g) report exact values.
+      expect(cam.az, which[k]).toBe(CAMERA.AZ);
+      expect(cam.el, which[k]).toBe(CAMERA.EL);
       expect(String(s.box), which[k]).toMatch(/^x=[^;]+;y=[^;]+;z=[^;]+$/);
       expect(s.rotate).toBe(false);
     }
     if (got.length === 2) {
-      // The same fit and the same labels: the renderers agree.
+      // The same fit and the same labels: the renderers agree within float32/float64 fit math and %.9g formatting.
       const [a, b] = got.map((s) => s.camera as { dist: number });
-      expect(b.dist).toBeCloseTo(a.dist, 3);
+      expect(Math.abs(b.dist - a.dist)).toBeLessThanOrEqual(8 * 2 ** -23 * a.dist);
       expect(got[1].box).toBe(got[0].box);
     }
     for (const r of which) await page.locator(`#${r}`).screenshot({ path: shotPath(info, `points3d-box-${r}`) });
@@ -76,24 +77,17 @@ test('the 3-D view has a box with ticks on x, y and z and the default three-quar
   }
 });
 
-/** Pixels of exactly rgb, and pixels that are rgb scaled down with its hue kept. */
-function census(px: { data: Uint8Array }, rgb: readonly number[]) {
-  let exact = 0, dimmed = 0, darkest = 255;
-  const m = Math.max(...rgb);
+/** Counts pixels within tol per RGB channel of want (tol = 0 for exact match, 1 for rgba8unorm rounding). */
+function countRgb(px: { data: Uint8Array }, want: readonly number[], tol = 0): number {
+  let n = 0;
   for (let i = 0; i < px.data.length; i += 4) {
-    const p = [px.data[i], px.data[i + 1], px.data[i + 2]];
-    if (p[0] === rgb[0] && p[1] === rgb[1] && p[2] === rgb[2]) {
-      exact++;
-      continue;
-    }
-    const f = Math.max(...p) / m;
-    if (f < 0.45 || f >= 1) continue;
-    if (p.every((v, k) => Math.abs(v - rgb[k] * f) <= 2)) {
-      dimmed++;
-      darkest = Math.min(darkest, Math.max(...p));
-    }
+    if (
+      Math.abs(px.data[i] - want[0]) <= tol &&
+      Math.abs(px.data[i + 1] - want[1]) <= tol &&
+      Math.abs(px.data[i + 2] - want[2]) <= tol
+    ) n++;
   }
-  return { exact, dimmed, darkest };
+  return n;
 }
 
 test('a point in front of the target is drawn larger than one behind it, which is dimmer with its hue kept', async ({ page }, info) => {
@@ -102,15 +96,27 @@ test('a point in front of the target is drawn larger than one behind it, which i
   try {
     const which = renderers(info.project.name);
     await open(page, prod, which);
+    // Depth-cue dimming (web/src/views/points.ts, points@1 draw.wgsl):
+    // Bbox is [-1, 1]^3 (radius sqrt(3)) and the far point sits at (-0.45, -0.45, -0.45).
+    // Along the default camera direction e, w_far - fadeW0 = -dot(p_far, e), and
+    // fade = 1 - 0.5 * (w_far - fadeW0) / radius. Both TS (1/32 sprite step) and WGSL
+    // round PALETTE[3] * fade to the same RGB triple, within +-1 rgba8unorm rounding.
+    const ce = Math.cos(CAMERA.EL), se = Math.sin(CAMERA.EL);
+    const ca = Math.cos(CAMERA.AZ), sa = Math.sin(CAMERA.AZ);
+    const farDepth = 0.45 * (ce * ca + se + ce * sa);
+    const farFade = 1 - 0.5 * (farDepth / Math.sqrt(3));
+    const wantFar = PALETTE[3].map((v) => Math.round(v * farFade));
     for (const r of which) {
       const { px } = await bodyPixels(page, `#${r}`);
-      const near = census(px, PALETTE[1]), far = census(px, PALETTE[3]);
-      console.log(`${info.project.name} ${r}: near ${near.exact} px exact; far ${far.exact} exact, ${far.dimmed} dimmed (brightest channel ${far.darkest})`);
-      expect(near.exact, r).toBeGreaterThan(10);
-      expect(far.exact, r).toBe(0);
-      expect(far.dimmed, r).toBeGreaterThan(5);
-      expect(near.exact, r).toBeGreaterThan(far.dimmed);
-      expect(far.darkest, r).toBeLessThan(PALETTE[3][0]);
+      const nearExact = countRgb(px, PALETTE[1], 0);
+      const farExact = countRgb(px, PALETTE[3], 0);
+      const farDimmed = countRgb(px, wantFar, 1);
+      console.log(`${info.project.name} ${r}: near ${nearExact} px exact; far ${farExact} exact, ${farDimmed} at dimmed ${wantFar.join(',')}`);
+      // Structural counts (> 0 and near > far): Canvas2D arc discs and WebGPU square quads rasterise different pixel areas.
+      expect(nearExact, r).toBeGreaterThan(0);
+      expect(farExact, r).toBe(0);
+      expect(farDimmed, r).toBeGreaterThan(0);
+      expect(nearExact, r).toBeGreaterThan(farDimmed);
       await page.locator(`#${r}`).screenshot({ path: shotPath(info, `points3d-cues-${r}`) });
     }
   } finally {
@@ -154,7 +160,7 @@ test('the rotate toggle turns the 3-D view until a drag stops it', async ({ page
       await drawn(page, `#${r}`, 3);
       const az1 = await az(r);
       await drawn(page, `#${r}`, 5);
-      expect(await az(r), r).toBeCloseTo(az1, 6);
+      expect(await az(r), r).toBe(az1);
     }
   } finally {
     prod.stop();

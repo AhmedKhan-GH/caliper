@@ -29,12 +29,12 @@ Both lanes in `.github/workflows/build.yml` run these core steps:
 
 1. Check out the repository and run `./init-submodules.sh`, which clears `third_party/` and build directories before submodule setup.
 2. Restore the LibTorch cache after submodule setup and initialize `sccache`.
-3. Configure with `cmake --preset release -DCALIPER_WITH_SLANG=OFF`, `sccache` launchers, and external probe directories (`CALIPER_SDK_PROBE_DIR`, `CALIPER_EMBED_PROBE_DIR`).
+3. Configure with `cmake --preset release`, `sccache` launchers, and external probe directories (`CALIPER_SDK_PROBE_DIR`, `CALIPER_EMBED_PROBE_DIR`).
 4. Build with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
 5. Run `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
 6. Upload `Testing/Temporary/LastTest.log` on failure.
-7. Install Caliper SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper SDK, `examples/mnist/instrument`.
-8. Run `scripts/check_host_names_no_instrument.py` on macOS to check host-instrument naming isolation.
+7. Install Caliper SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper SDK, `examples/mnist`, then run `caliper new starter-check` and build and test that project against the installed Caliper SDK.
+8. Run `scripts/check_host_names_no_instrument.py` to check host-instrument naming isolation.
 9. Run `scripts/check_theme_colors.py` to check theme color tokens and generated color drift, like `scripts/shared_colors.py --check`.
 10. Print `sccache --show-stats`.
 
@@ -44,10 +44,10 @@ The macOS lane adds Python, builder, interpretability, and browser-parity checks
 - Verifies Rust tools and sets `CALIPER_WGSL_FROM_SOURCE=ON` to compile the runtime WGSL library.
 - Builds `_producer`, `_native`, and `_live` in `cmake-build-python` against `libcaliper_wgsl.a` and copies them into `python/caliper/`.
 - Runs `builder_agent_py` in its own CTest step with a 900 s timeout and fails if the suite skips.
-- Runs the MNIST acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, and `caliper_mnist_agent_instrument_acceptance`), and fails on any skip except a missing Metal device.
-- Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`examples/mnist/train.py --mode none --steps 20`).
+- Runs the MNIST acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, and `caliper_mnist_agent_acceptance`), and fails on any skip except a missing Metal device.
+- Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper_interpret_command_host` and Caliper MCP (`caliper-mcp`).
-- Builds WebAssembly views with pinned Emscripten and runs draw parity and dashboard parity on SwiftShader (`web/test/draw_parity.spec.ts`, `web/test/interp_pieces.spec.ts`, `web/test/draw_parity_dashboard.spec.ts`).
+- Builds WebAssembly views with pinned Emscripten and runs draw parity and dashboard parity on SwiftShader (`web/test/draw_parity.spec.ts`, `web/test/interp_pieces.spec.ts`, `web/test/draw_parity_dashboard.spec.ts`). The step sets `CALIPER_REQUIRE_PARITY_APP=1`, thus a missing Metal device or a skipped comparison with the app fails the step. The next step writes the `metrics` lines of both browser logs into the job summary and uploads the files `parity-metrics-*.json` as the artifact `macos-parity-metrics`, also when the comparison fails.
 
 Hosted runners do not guarantee a GPU. GPU suites (`gfx`, `embed`, `torch`, `live`) exit with code 77 and report as skipped without a Metal or Vulkan device. On Windows, Caliper has no fallback renderer, so `caliper_gfx_tests`, drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp`, `caliper_cli_shot_data_dir`, and the offscreen run of `caliper_embed_install` skip with explicit reasons. The refusal suites (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl`, and `embed/refusal`) need no GPU and pass on both lanes. Set `CALIPER_REQUIRE_GPU=1` on a dedicated GPU lane to make skips fail.
 

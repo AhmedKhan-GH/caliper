@@ -96,7 +96,7 @@ BlueprintEdit apply_blueprint_edit(const blueprint::Blueprint& blueprint, std::s
 BlueprintEdit apply_control_edit(const blueprint::Blueprint& blueprint, std::string_view name, const nlohmann::json& args,
                             const blueprint::SourceResolver& resolver);
 
-// The empty blueprint of blueprint.new: {"id", "title", "description"}.
+// The empty blueprint of blueprint.new: {"title", "description", "layout_locked"}.
 blueprint::Blueprint new_blueprint_from_args(const nlohmann::json& args);
 
 // Parses and validates the text of a blueprint, with every diagnostic located in
