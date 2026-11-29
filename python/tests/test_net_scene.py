@@ -31,6 +31,7 @@ import torch
 
 import caliper
 from caliper import _net_scene, _scene, _wire as w
+from net_helpers import confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -68,7 +69,8 @@ def run(coro, timeout=30.0):
 
 
 class Viewer:
-    """A viewer that announces "scenes" (or not) and decodes everything."""
+    """A viewer that announces "scenes" (or not) and decodes everything. The connection ends at
+    the VIEWS that confirms the attachment (net_helpers.confirm_attachment)."""
 
     def __init__(self, server, caps=(w.CAP_SCENES, w.CAP_SCENE_PIECES)):
         self.url = server.stream_url
@@ -84,6 +86,7 @@ class Viewer:
                                 close_timeout=1).__aenter__()
         await self.ws.send(w.encode(w.Hello("viewer", self.caps)))
         self.welcome = await self.expect(w.Welcome)
+        await confirm_attachment(self)
         return self
 
     async def __aexit__(self, *exc):
@@ -251,7 +254,7 @@ def test_2d_scene_mesh(server):
 
     async def body():
         async with Viewer(server) as v:
-            assert w.scene_view_info((await v.expect(w.Views)).views[0])["space"] == "2d"
+            assert w.scene_view_info(await views_entry(v, "flat"))["space"] == "2d"
             await v.subscribe(1, "flat")
             await v.state(1, 0)
             sc.mesh("shape", tri, colors=[(10, 20, 30)] * 3)
