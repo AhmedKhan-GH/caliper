@@ -10,6 +10,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <string>
 #include <variant>
@@ -164,7 +166,9 @@ TEST_CASE("scale bar: in 3-D the bar is the length laid across the picture at th
                         transform_h(vp, t + right * (0.5 * b.length), c);
                         const double px = std::fabs(c[0] / c[3] - a[0] / a[3]) * 0.5 * s[0];
                         INFO("up ", int(up), " distance ", dist, " az ", az, " el ", el, " size ", s[0], "x", s[1]);
-                        CHECK(std::fabs(px - b.pixels) <= 1.0);
+                        // IEEE 754 float64 projection round-off; subtracting target (~1.1) and eye at dist >= 0.01 amplifies by ~||t|| / d.
+                        const double cond = std::max(1.0, length(t) / std::min(dist, 0.5 * b.length));
+                        CHECK(std::fabs(px - b.pixels) <= 64.0 * DBL_EPSILON * cond * b.pixels);
                         ++checked;
                     }
     CHECK(checked == 3 * 4 * 3 * 4 * 4);
@@ -183,14 +187,17 @@ TEST_CASE("scale bar: in 2-D the bar is exact, without \"at target\"") {
                 const ScaleBar b = scale_bar(ViewCamera(p), true, "px", s[0], s[1]);
                 REQUIRE(b.visible);
                 const double upp = 2.0 * hh / s[1];
-                CHECK(std::fabs(b.pixels - b.length / upp) <= 0.5);
+                // IEEE 754 float64 round-off of b.pixels = b.length / upp (scale_bar.cpp:139).
+                CHECK(std::fabs(b.pixels - b.length / upp) <= 64.0 * DBL_EPSILON * b.pixels);
                 CHECK(b.label.find("at target") == std::string::npos);
                 // The same through the projection: x in clip space spans length / half width.
                 const Mat4 m = panzoom_projection(p, s[0] / s[1]);
                 double a[4], c[4];
                 transform_h(m, {0, 0, 0}, a);
                 transform_h(m, {b.length, 0, 0}, c);
-                CHECK(std::fabs(std::fabs(c[0] - a[0]) * 0.5 * s[0] - b.pixels) <= 0.5);
+                // IEEE 754 float64 round-off of (c[0] - a[0]) * 0.5 * s[0], accounting for cancellation when |center| >> hh.
+                const double scale_px = std::max(b.pixels, (std::fabs(a[0]) + std::fabs(c[0])) * 0.5 * s[0]);
+                CHECK(std::fabs(std::fabs(c[0] - a[0]) * 0.5 * s[0] - b.pixels) <= 64.0 * DBL_EPSILON * scale_px);
             }
 }
 

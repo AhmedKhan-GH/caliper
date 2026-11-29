@@ -336,7 +336,9 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
             time.sleep(0.05)
         assert len(lines) == 2, "\n".join(app.lines[-40:])
         where = Where(lines[1])
-        assert where.target_px[0] > 100 and where.target_px[1] > 100
+        # Render target size in src/host/live/live_views_scene.cpp:527-528: int(size * pixel_scale).
+        assert where.area[2] > 0 and where.area[3] > 0
+        assert where.target_px == (int(where.area[2] * where.scale), int(where.area[3] * where.scale))
 
         png = app.capture()
         keep("scene-view-app.png", png)
@@ -344,23 +346,28 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         k = img.shape[1] / WINDOW[0]                                   # framebuffer pixels per point
         ax, ay, aw, ah = (v * k for v in where.area)
         area = img[int(ay):int(ay + ah), int(ax):int(ax + aw)]
-        assert len({tuple(c) for c in area[::7, ::7].reshape(-1, 3)}) > 20, "the scene view is blank"
+        assert (area != area[0, 0]).any(), "the scene view is blank"
 
+        # Primitive colour checks use tol=1 for RGBA8Unorm +-1 LSB quantization and default r=1
+        # for 1 px projection rounding.
         # The marker, unlit and flat: its colour at its projected pixel.
         ok, got = near(img, where.pixel(path[-1].tolist(), k), MARKER, 1)
         assert ok, f"marker: {got}"
-        # The box: its colour on the middle of its top front edge.
+        # The box, unlit (src/builder/programs/library/pieces/lines/1/draw.wgsl:90, 182):
+        # its colour on the middle of its top front edge.
         top = frame_box()
-        ok, got = near(img, where.pixel(((top[8] + top[9]) / 2).tolist(), k), BOX, 2, r=2)
+        ok, got = near(img, where.pixel(((top[8] + top[9]) / 2).tolist(), k), BOX, 1)
         assert ok, f"box: {got}"
-        # The surface's flat floor at the centre: viridis at the floor's value, lit as a face
-        # whose normal is the up axis (0.30 + 0.70 |n.z| in view space, so sin(elevation)).
+        # The surface's flat floor at the centre: RGBA8Unorm viridis LUT texel lit by
+        # f32(0.30 + 0.70 * abs(view_normal(n).z)) (src/builder/programs/library/pieces/mesh/1/draw.wgsl:121-122).
         def floor_colour(shift):
+            f = np.float32
             v = float(values.new_tensor(-2.0 + shift).clamp(VMIN, VMAX))
-            lit = 0.30 + 0.70 * abs(math.sin(where.elevation))
-            return tuple(int(round(c / 255.0 * lit * 255.0)) for c in viridis(index_of(v, VMIN, VMAX)))
+            lit = f(f(0.30) + f(0.70) * abs(f(math.sin(where.elevation))))
+            return tuple(int(round(float(f(f(c) / f(255.0) * lit) * f(255.0))))
+                         for c in viridis(index_of(v, VMIN, VMAX)))
         centre = where.pixel([0.0, 0.0, float(height(torch.tensor(0.0), torch.tensor(0.0)))], k)
-        ok, got = near(img, centre, floor_colour(0.0), 3)
+        ok, got = near(img, centre, floor_colour(0.0), 1)
         assert ok, f"surface centre: {got}, expected {floor_colour(0.0)}"
 
         # One mesh update of the same size recolours the surface, and the app draws it.
@@ -370,7 +377,7 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         while time.monotonic() < end and not ok:
             png = app.capture()
             img = read_png(png)
-            ok, got = near(img, centre, floor_colour(2.5), 3)
+            ok, got = near(img, centre, floor_colour(2.5), 1)
         keep("scene-view-update.png", png)
         assert ok, f"surface centre after the update: {got}, expected {floor_colour(2.5)}"
         assert near(img, where.pixel(path[-1].tolist(), k), MARKER, 1)[0]

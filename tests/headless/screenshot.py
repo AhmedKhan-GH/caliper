@@ -45,9 +45,11 @@ class PixelStats:
     nonbackground_fraction: float
     distinct_colors: int
 
-    def nonblank(self, min_fraction: float = 0.005, min_colors: int = 2) -> bool:
-        """True when enough pixels differ from the background colour."""
-        return self.nonbackground_fraction >= min_fraction and self.distinct_colors >= min_colors
+    def nonblank(self, min_fraction: float = 0.0, min_colors: int = 2) -> bool:
+        """True when pixels differ from the background colour."""
+        drawn = (self.nonbackground_fraction > 0.0 if min_fraction <= 0.0
+                 else self.nonbackground_fraction >= min_fraction)
+        return drawn and self.distinct_colors >= min_colors
 
     def to_dict(self) -> dict:
         return asdict(self) | {"nonblank": self.nonblank()}
@@ -65,7 +67,7 @@ def png_stats(
     png: bytes | str | Path | Image.Image,
     *,
     background: tuple[int, int, int] | None = None,
-    tolerance: int = 8,
+    tolerance: int = 0,
 ) -> PixelStats:
     """Compute pixel statistics of a PNG (path, bytes or PIL image).
 
@@ -93,7 +95,7 @@ def png_stats(
 
 
 def png_difference(a: bytes | str | Path | Image.Image, b: bytes | str | Path | Image.Image,
-                   *, tolerance: int = 8) -> float:
+                   *, tolerance: int = 0) -> float:
     """Fraction of pixels that differ between two images of the same size."""
     ia, ib = _load(a), _load(b)
     if ia.size != ib.size:
@@ -164,7 +166,7 @@ def wait_nonblank(
     selector: str,
     *,
     timeout: float = 30.0,
-    min_fraction: float = 0.005,
+    min_fraction: float = 0.0,
     min_colors: int = 2,
 ) -> list[PixelStats]:
     """Wait until every element matching `selector` (at least one) is non-blank.

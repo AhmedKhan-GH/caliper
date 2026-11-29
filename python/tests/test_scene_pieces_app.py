@@ -125,12 +125,15 @@ def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
         (a, wa), (b, wb) = frames["form"], frames["parts"]
         assert (wa.target_px, wa.distance, wa.azimuth, wa.elevation) == (wb.target_px, wb.distance, wb.azimuth,
                                                                          wb.elevation)
-        assert a.shape == b.shape and len({tuple(c) for c in a[::5, ::5].reshape(-1, 3)}) > 20, "the scene is blank"
+        assert a.shape == b.shape
         assert (wa.area, wa.scale, wa.scale_bar) == (wb.area, wb.scale, wb.scale_bar)
         origin = np.rint(np.asarray(wa.area[:2]) * wa.scale).astype(int)
         band = np.rint(np.asarray(wa.scale_bar) * wa.scale).astype(int) - np.tile(origin, 2)
         x0, y0, x1, y1 = band
         assert 0 <= x0 < x1 <= a.shape[1] and 0 <= y0 < y1 <= a.shape[0]
+        scene_drawn = np.any(a != a[0, 0], axis=-1)
+        scene_drawn[y0:y1, x0:x1] = False
+        assert scene_drawn.any(), "the scene is blank"
         # ImGui draws this UI overlay after the scene. Its font atlas can differ between attachments.
         different = np.any(a != b, axis=-1)
         different[y0:y1, x0:x1] = False

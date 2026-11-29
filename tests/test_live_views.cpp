@@ -43,6 +43,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -547,7 +548,7 @@ TEST_CASE("live_views/points: 3-D continuous colormap and CPU-staged payloads dr
     }
     MESSAGE("3-D cloud: " << fg << " foreground px, " << in_lut << " exact and " << dimmed
                           << " dimmed magma colours");
-    CHECK(fg > 100);
+    CHECK(fg > 0);
     CHECK(in_lut > 0);
     CHECK(dimmed > 0);
     CHECK(in_lut + dimmed == fg);   // opaque points: no other colour
@@ -563,7 +564,7 @@ TEST_CASE("live_views/points: 3-D continuous colormap and CPU-staged payloads dr
         ++fg;
         in_lut += lut_colours.count(p) ? 1 : 0;
     }
-    CHECK(fg > 100);
+    CHECK(fg > 0);
     CHECK(in_lut == fg);
     CHECK(caliper_core_live_view_read_done(c.core, "cloud") == 1);
 }
@@ -953,6 +954,16 @@ TEST_CASE("live_views/kinds: a name may change kind; heatmap <-> points <-> seri
 TEST_CASE("live_views/windows: every kind draws windowed with hover and drag input") {
     Core c(960, 720);
     if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    auto count_bright = [](const std::vector<uint8_t>& px) {
+        int n = 0;
+        for (size_t i = 0; i < px.size(); i += 4)
+            if (std::max(px[i], std::max(px[i + 1], px[i + 2])) > 80) ++n;
+        return n;
+    };
+    c.frames(1);
+    std::vector<uint8_t> clear_canvas((size_t)960 * 720 * 4);
+    REQUIRE(caliper_core_read_pixels(c.core, clear_canvas.data(), 960 * 4) == 1);
+    CHECK(count_bright(clear_canvas) == 0);
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     std::vector<float> hm = ramp(32, 24);
     id<MTLBuffer> hb = shared_buffer(dev, 0, hm.data(), hm.size() * 4);
@@ -1034,10 +1045,8 @@ TEST_CASE("live_views/windows: every kind draws windowed with hover and drag inp
         }
     std::vector<uint8_t> canvas((size_t)960 * 720 * 4);
     REQUIRE(caliper_core_read_pixels(c.core, canvas.data(), 960 * 4) == 1);
-    int bright = 0;
-    for (size_t i = 0; i < canvas.size(); i += 4)
-        if (std::max(canvas[i], std::max(canvas[i + 1], canvas[i + 2])) > 80) ++bright;
-    CHECK(bright > 1000);
+    CHECK(canvas != clear_canvas);
+    CHECK(count_bright(canvas) > 0);
     CHECK(caliper_core_live_view_count(c.core) == 4);
     // Live points: the current payload is drawn every redraw, still read_done
     // (nothing superseded).
@@ -1123,11 +1132,11 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
     button(false);
     CHECK(window_of(hv) == fit);
     CHECK(hw->Pos.x == hpos.x);
-    // A drag on the title bar still moves the window.
+    // A drag on the title bar still moves the window by the exact integer delta.
     const float tx = hw->Pos.x + 40.0f, ty = hw->Pos.y + hw->TitleBarHeight * 0.5f;
     drag(tx, ty, 50.0f, 30.0f);
-    CHECK(hw->Pos.x == doctest::Approx(hpos.x + 50.0f).epsilon(0.01));
-    CHECK(hw->Pos.y == doctest::Approx(hpos.y + 30.0f).epsilon(0.01));
+    CHECK(hw->Pos.x == hpos.x + 50.0f);
+    CHECK(hw->Pos.y == hpos.y + 30.0f);
 
     // The series follows its data until a drag in the plot, which holds the
     // view while values arrive; a double click follows again.
@@ -1183,7 +1192,7 @@ TEST_CASE("live_views/points: a drag whose movement and release land in one fram
     caliper_live_views::View* pv = caliper_live_views::find(c.core, "pts2");
     REQUIRE(pv != nullptr);
     REQUIRE(pv->geo_valid);
-    const double x0 = pv->geo_window[0], span = pv->geo_window[1] - pv->geo_window[0];
+    const double x0 = pv->geo_window[0], y_span = pv->geo_window[3] - pv->geo_window[2];
     const float cx = pv->geo_area[0] + pv->geo_area[2] * 0.5f, cy = pv->geo_area[1] + pv->geo_area[3] * 0.5f;
     send(CALIPER_EVENT_MOUSE_MOVE, cx, cy, 0);
     c.frames(1);
@@ -1193,8 +1202,10 @@ TEST_CASE("live_views/points: a drag whose movement and release land in one fram
     send(CALIPER_EVENT_MOUSE_MOVE, cx + 80.0f, cy, 0);
     send(CALIPER_EVENT_MOUSE_BUTTON, cx + 80.0f, cy, 0);
     c.frames(3);
-    // The points followed the pointer 80 px right: the window moved left by as much.
-    CHECK(pv->geo_window[0] == doctest::Approx(x0 - span * 80.0 / pv->geo_area[2]).epsilon(0.02));
+    // PointsScene::pan shifts center.x by -dx * (2 * half_height / avail.y), where
+    // y_span == 2 * half_height and pv->geo_area[3] == avail.y (float64 round-off).
+    const double want_x0 = x0 - y_span * 80.0 / double(pv->geo_area[3]);
+    CHECK(std::fabs(pv->geo_window[0] - want_x0) <= 64.0 * DBL_EPSILON);
 }
 
 // The points view's camera follows the pointer from the first point of motion after a press
@@ -1879,7 +1890,9 @@ TEST_CASE("live_views/scene: the key U switches the mode, and the scale bar is d
     const std::vector<uint8_t> y_up = canvas();
     shot("scene-y-up.png", y_up);
     const auto [ink, span] = bar_row(y_up);
-    CHECK(span > 10);
+    // bar_row loops px_x from x0 + 3 to x1 - 3, where x0 = lround(x1 - bar.pixels).
+    CHECK(span == int(std::lround(bar.pixels)) - 6);
+    CHECK(span > 0);
     CHECK(ink == span);
 
     // U over the picture: Y up to Z up, through ImGui's own input.

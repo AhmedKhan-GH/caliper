@@ -11,6 +11,7 @@
 #include "producer/caliper_producer.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -177,7 +178,8 @@ TEST_CASE("the runtime imports a tensor in place, runs a geometry pass and reads
             const auto row = uint32_t(p[i * 3]);
             REQUIRE(row < kRows);
             seen[row] = true;
-            CHECK(p[i * 3 + 1] == doctest::Approx((float(row) + scale) * std::sqrt(8.0f)).epsilon(1e-5));
+            // Metal Shading Language spec Table 7.3: f32 sqrt <= 3 ULP, plus f32 sum and multiply rounding.
+            CHECK(p[i * 3 + 1] == doctest::Approx((float(row) + scale) * std::sqrt(8.0f)).epsilon(8 * FLT_EPSILON));
             CHECK(p[i * 3 + 2] == step);
         }
         for (bool s : seen) CHECK(s);
@@ -239,8 +241,9 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     REQUIRE(caliper_producer_read_output(f.rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(out.count == kRows);
     const float* p = static_cast<const float*>([(__bridge id<MTLBuffer>)out.buffer contents]);
+    // Metal Shading Language spec Table 7.3: f32 sqrt <= 3 ULP, plus f32 sum and multiply rounding.
     for (uint32_t i = 0; i < kRows; ++i)
-        CHECK(p[i * 3 + 1] == doctest::Approx((p[i * 3] + 5.0f) * std::sqrt(8.0f)).epsilon(1e-5));
+        CHECK(p[i * 3 + 1] == doctest::Approx((p[i * 3] + 5.0f) * std::sqrt(8.0f)).epsilon(8 * FLT_EPSILON));
 
     // Another size needs a compile: refused, and the program keeps its binding.
     t.byte_size = 64;

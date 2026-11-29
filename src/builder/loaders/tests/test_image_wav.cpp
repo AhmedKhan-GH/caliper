@@ -104,9 +104,9 @@ TEST_CASE("JPEG decodes close to its source") {
     TensorReadResult r = read_image(dir + "/flat.jpg");
     REQUIRE_MESSAGE(r.error.ok(), r.error.message);
     CHECK(r.tensors[0].data.shape() == std::vector<int64_t>{8, 8, 3});
-    CHECK(std::abs(r.tensors[0].data.element(0) - 200) <= 4);
-    CHECK(std::abs(r.tensors[0].data.element(1) - 100) <= 4);
-    CHECK(std::abs(r.tensors[0].data.element(2) - 50) <= 4);
+    // stbi_write_jpg_to_func (quality 100) + stbi_load on a flat 8x8 block is deterministic on CPU.
+    const std::vector<double> want(pixels.begin(), pixels.end());
+    CHECK(values(r.tensors[0].data) == want);
 }
 
 TEST_CASE("the image reader refuses hostile files") {

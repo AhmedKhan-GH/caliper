@@ -301,7 +301,10 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         assert o["x"] <= c["x"] and c["x"] + c["width"] <= o["x"] + o["width"] + 1
         assert o["y"] <= c["y"] and c["y"] + c["height"] <= o["y"] + o["height"] + 1
         v = view.bounding_box()                               # height= is the whole element
-        assert abs(v["height"] - 320) <= 2 and c["height"] > 200 and c["width"] > 200
+        # Default height=320 (python/caliper/_widget.py:123) sets :host height: 320px
+        # (web/src/element.ts:47); inner .plate uses box-sizing: border-box (lines 50-51).
+        assert v["height"] == 320, v
+        assert 0 < c["height"] <= v["height"] and 0 < c["width"] <= v["width"], (c, v)
 
         # The picker: layer 1, head 2; the trait reaches Python, the view follows.
         view.locator('select[data-dim="layer"]').select_option("i:1")

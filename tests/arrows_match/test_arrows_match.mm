@@ -143,7 +143,7 @@ Json params_of(const Arrows& l) {
 Fields index_of(std::uint32_t k) { return {{"index", double(k)}}; }
 
 Comparison run_case(Metal& m, const std::string& name, const Arrows& l, const std::vector<std::uint32_t>& items,
-                    std::size_t min_lit, float pixel_ratio = 1.0f, const std::string& capture_name = "") {
+                    bool expect_interior = true, float pixel_ratio = 1.0f, const std::string& capture_name = "") {
     CAPTURE(name);
     ReferenceScene b(*m.backend, pixel_ratio);
     add_fixture(b, "arrows", l);
@@ -152,7 +152,7 @@ Comparison run_case(Metal& m, const std::string& name, const Arrows& l, const st
     Program p;
     make_program(m, "arrows", tensors_of(l), params_of(l), kPick, &p);
     const Drawn drawn = draw_programs(*m.backend, {&p}, mvp, pixel_ratio);
-    return check_case(name, b, builtin, drawn, p, items, index_of, min_lit, capture_name);
+    return check_case(name, b, builtin, drawn, p, items, index_of, expect_interior, capture_name);
 }
 
 // n arrows from a ring outward and up, each a different length.
@@ -185,7 +185,7 @@ TEST_CASE("arrows_match: arrows in each color mode draw as the built-in arrows")
     {   // Values through viridis at fixed ends, width 4.
         Arrows l = ring(24, 4.0f);
         for (std::uint32_t i = 0; i < 24; ++i) l.sources.push_back(level_value(i + 1));
-        run_case(m, "values through viridis", l, {0, 12, 23}, 400, 1.0f, "arrows-match");
+        run_case(m, "values through viridis", l, {0, 12, 23}, true, 1.0f, "arrows-match");
         // Values from -2 to 6 through magma, a range from the values.
         Arrows a = l;
         a.sources.clear();
@@ -194,7 +194,7 @@ TEST_CASE("arrows_match: arrows in each color mode draw as the built-in arrows")
         a.sources[7] = bits_of(6.0f);
         a.colormap = 1;
         a.auto_range = true;
-        run_case(m, "values through magma, automatic range", a, {0, 23}, 400);
+        run_case(m, "values through magma, automatic range", a, {0, 23}, true);
         // A packed RGBA for each arrow, then one of them translucent.
         Arrows c = l;
         c.sources.clear();
@@ -203,19 +203,19 @@ TEST_CASE("arrows_match: arrows in each color mode draw as the built-in arrows")
             c.sources.push_back(rgba(std::uint32_t(128 + 120 * r.next()), std::uint32_t(128 + 120 * r.next()),
                                      std::uint32_t(128 + 120 * r.next()), 255));
         c.colors = true;
-        run_case(m, "RGBA of each arrow", c, {0, 12, 23}, 400);
+        run_case(m, "RGBA of each arrow", c, {0, 12, 23}, true);
         c.sources[5] = rgba(255, 255, 255, 90);
-        run_case(m, "RGBA of each arrow, one translucent", c, {0, 23}, 400);
+        run_case(m, "RGBA of each arrow, one translucent", c, {0, 23}, true);
         // One translucent color for all, wide arrows that overlap.
         Arrows t = ring(24, 9.0f);
         t.flat = rgba(90, 200, 255, 150);
-        run_case(m, "one translucent color", t, {0, 23}, 400);
+        run_case(m, "one translucent color", t, {0, 23}, true);
         // One value for all through rdbu, an automatic range of equal values.
         Arrows o = l;
         o.sources = {bits_of(0.3f)};
         o.colormap = 2;
         o.auto_range = true;
-        run_case(m, "one value for all through rdbu, equal range", o, {0, 23}, 400);
+        run_case(m, "one value for all through rdbu, equal range", o, {0, 23}, true);
     }
     {   // Two-column rows on the plane z = 0, greys, and a pixel ratio of 2.
         Arrows l = ring(20, 3.0f);
@@ -228,9 +228,9 @@ TEST_CASE("arrows_match: arrows in each color mode draw as the built-in arrows")
         for (std::uint32_t i = 0; i < 20; ++i) f.sources.push_back(level_value(3 * i));
         f.colormap = 3;
         f.width = 3.0f;
-        run_case(m, "(N, 2) rows through greys", f, {0, 19}, 300);
+        run_case(m, "(N, 2) rows through greys", f, {0, 19}, true);
         f.width = 1.5f;
-        run_case(m, "(N, 2) rows, width 1.5 at a pixel ratio of 2", f, {0, 19}, 100, 2.0f);
+        run_case(m, "(N, 2) rows, width 1.5 at a pixel ratio of 2", f, {0, 19}, true, 2.0f);
     }
 }
 
@@ -246,13 +246,13 @@ TEST_CASE("arrows_match: NaN, length 0, the depth offset, one arrow and the edge
         l.sources[9] = 0x7fc00000u;
         l.vectors[3 * 12 + 0] = l.vectors[3 * 12 + 1] = l.vectors[3 * 12 + 2] = 0.0f;
         l.auto_range = true;
-        run_case(m, "NaN origin, NaN vector, NaN value, length 0", l, {0, 9, 12, 15}, 300);
+        run_case(m, "NaN origin, NaN vector, NaN value, length 0", l, {0, 9, 12, 15}, true);
         // One arrow; and one arrow with a NaN origin, which draws nothing.
         Arrows one;
         one.origins = {-0.6f, -0.3f, 0.0f};
         one.vectors = {1.1f, 0.7f, 0.2f};
         one.width = 6.0f;
-        run_case(m, "one arrow", one, {0}, 300);
+        run_case(m, "one arrow", one, {0}, true);
         Arrows none = one;
         none.origins[0] = NAN;
         none.origins.insert(none.origins.end(), {0.0f, 0.0f, 0.0f});   // a second arrow, for the camera's bounds
@@ -290,7 +290,7 @@ TEST_CASE("arrows_match: NaN, length 0, the depth offset, one arrow and the edge
         make_program(m, "arrows", tensors_of(a), params_of(a), kPick, &pa);
         make_program(m, "arrows", tensors_of(c), params_of(c), kPick + 1, &pb);
         const Drawn drawn = draw_programs(*m.backend, {&pa, &pb}, mvp);
-        check_case("depth offset of 2 over coplanar arrows", b, builtin, drawn, pa, {0, 11}, index_of, 500);
+        check_case("depth offset of 2 over coplanar arrows", b, builtin, drawn, pa, {0, 11}, index_of, true);
     }
 }
 
@@ -323,7 +323,7 @@ TEST_CASE("arrows_match: the most arrows that the piece publishes, and the count
         make_program(m, "arrows", tensors_of(l), params_of(l), kPick, &p);
         CHECK(find_published(p.published, "arrows")->count == kMost);
         const Drawn drawn = draw_programs(*m.backend, {&p}, mvp);
-        check_case("1,048,576 arrows", b, builtin, drawn, p, {0, kMost - 1}, index_of, 1);
+        check_case("1,048,576 arrows", b, builtin, drawn, p, {0, kMost - 1}, index_of, true);
     }
     {   // Above the published limit the piece draws its first 1,048,576 arrows.
         Arrows more = l;

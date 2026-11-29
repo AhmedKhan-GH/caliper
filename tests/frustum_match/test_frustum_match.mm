@@ -93,15 +93,19 @@ Outcome run_case(Metal& m, const cs::Piece& piece, const std::string& name, cons
 
     // Picks: frustum pixels of the piece away from the room, where both pictures show the same
     // color; the built-in gives the camera's frustum, and the piece's item map the camera, element 0.
-    for (int y = 2; y < int(kSize) - 2 && o.probes < 12; y += 3)
-        for (int x = 2; x < int(kSize) - 2 && o.probes < 12; x += 3) {
-            if (identity_of(d.ids, x, y) != 1 || pixel_of(d.color, x, y) != pixel_of(builtin, x, y)) continue;
+    constexpr std::size_t kMaxProbes = 12;
+    std::size_t eligible = 0;
+    for (int y = 2; y < int(kSize) - 2; y += 3)
+        for (int x = 2; x < int(kSize) - 2; x += 3) {
+            if (identity_of(d.ids, x, y) != 1) continue;
             bool clear = true;
             for (int dy = -9; dy <= 9 && clear; ++dy)
                 for (int dx = -9; dx <= 9 && clear; ++dx)
                     clear = !mask[std::size_t(std::clamp(y + dy, 0, int(kSize) - 1)) * kSize +
                                   std::size_t(std::clamp(x + dx, 0, int(kSize) - 1))];
             if (!clear) continue;
+            ++eligible;
+            if (o.probes >= kMaxProbes || pixel_of(d.color, x, y) != pixel_of(builtin, x, y)) continue;
             ++o.probes;
             const std::optional<sc::Hit> hit = b.pick(x, y);
             const bool same = hit && hit->part == sc::DrawPart::Frustum && b.view->tree().path(hit->entity) == "rig/cam";
@@ -111,7 +115,10 @@ Outcome run_case(Metal& m, const cs::Piece& piece, const std::string& name, cons
             CHECK(picked->fields.size() == 1);
             o.agree += same && picked->fields.size() == 1 && picked->fields[0].second == 0.0;
         }
-    CHECK_MESSAGE(o.probes >= 4, name, ": ", o.probes, " frustum pixels to pick");
+    CHECK_MESSAGE(eligible > 0, name, ": no eligible frustum pixels to pick");
+    CHECK_MESSAGE(o.probes == std::min(kMaxProbes, eligible), name, ": ", o.probes,
+                  " frustum pixels picked of ", eligible, " eligible (cap ", kMaxProbes, ")");
+    CHECK(o.agree == o.probes);
     return o;
 }
 

@@ -117,6 +117,9 @@ TEST_CASE("depth_match: depth@1 passes piece.check, and each of its passes compo
     const Checked c = check_piece(piece);
     CHECK_MESSAGE(c.ok, c.messages);
     CHECK(c.passes == 4);   // two derive passes and two draw passes
+    // Published resource limits from docs/reference/piece-format.md (Quantitative Limits):
+    // kPublishedTextureBytesMax = 256 MiB (8192 x 8192 r32uint texture) and
+    // kPublishedResourceBytesMax = 128 MiB (WebGPU default maxStorageBufferBindingSize).
     std::uint64_t bytes = 0;
     std::size_t textures = 0;
     for (const cs::Resource& r : piece.resources) {
@@ -136,8 +139,8 @@ TEST_CASE("depth_match: depth@1 passes piece.check, and each of its passes compo
         }
     }
     CHECK(textures == 1);
-    CHECK(bytes > (256ull << 20));
-    CHECK(bytes <= (257ull << 20));
+    // Exact sum of published resources in pieces/depth/1/piece.toml: 256 MiB pixels + 96 B DepthInfo.
+    CHECK(bytes == (256ull << 20) + 96ull);
 }
 
 TEST_CASE("depth_match: depth@1 draws each depth map as the built-in depth image draws it") {
@@ -276,7 +279,6 @@ TEST_CASE("depth_match: depth@1 draws each depth map as the built-in depth image
         k.params.insert({{"vmin", 1.0}, {"vmax", 2.0}, {"auto_range", 0}, {"cloud", 1}});
         k.width = w;
         k.height = h;
-        k.min_lit = 500;
         k.field = [d](std::uint32_t i) { return double(d[i]); };
         run_case(fx.m, fx.piece, k);
     }
@@ -313,9 +315,14 @@ TEST_CASE("depth_match: depth@1 draws each depth map as the built-in depth image
         k.params = {{"vmin", 1.0}, {"vmax", 2.0}, {"auto_range", 0}};
         k.width = w;
         k.height = h;
-        k.min_lit = 0;
+        k.expect_interior = false;
         const Outcome o = run_case(fx.m, fx.piece, k);
-        CHECK(o.c.edge > 50000);
+        // PanZoom fits with a 1.08 margin (src/host/scene/camera.cpp:223): the quad covers 238 x 238
+        // viewport pixels, and with > 1 texel per pixel every quad pixel plus its 1-px outer ring
+        // (240 x 240 = 57600) is an ID boundary edge.
+        CHECK(o.c.lit == 0);
+        CHECK(o.c.edge == 240u * 240u);
+        CHECK(o.c.edge + o.c.interior == kSize * kSize);
     }
 }
 
