@@ -1,4 +1,4 @@
-"""Unit tests for generate_mcp_reference.py, generate_piece_reference.py, and generate_packages_reference.py."""
+"""Unit tests for generate_mcp_reference.py, generate_piece_reference.py, generate_packages_reference.py, and generate_examples_docs.py."""
 
 import json
 import subprocess
@@ -10,9 +10,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import generate_mcp_reference as gen_mcp  # noqa: E402
-import generate_packages_reference as gen_pkgs  # noqa: E402
-import generate_piece_reference as gen_piece  # noqa: E402
+import generate_examples_docs as gen_examples
+import generate_mcp_reference as gen_mcp
+import generate_packages_reference as gen_pkgs
+import generate_piece_reference as gen_piece
+import registry_examples
 
 
 class McpGeneratorTest(unittest.TestCase):
@@ -418,6 +420,264 @@ regex = '^PYTHON_PACKAGE = "(?P<value>[^"]+)"$'
         problems, rendered = gen_pkgs.generate(self.root)
         self.assertEqual(problems, [])
         self.assertIn("`caliper` `0.2.5`", rendered)
+
+
+class ExamplesDocsGeneratorTest(unittest.TestCase):
+    COMMIT_A = "1111111111111111111111111111111111111111"
+    COMMIT_B = "2222222222222222222222222222222222222222"
+    COMMIT_C = "3333333333333333333333333333333333333333"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_text(self, rel: str, text: str) -> None:
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def _write_bytes(self, rel: str, payload: bytes) -> None:
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(payload)
+
+    def test_live_repo_generates_index_and_circuit_trace(self):
+        repo_root = HERE.parent
+        entries = registry_examples.load_examples(repo_root)
+        circuit = next(entry for entry in entries if entry["slug"] == "circuit-trace")
+
+        problems, rendered_files, binary_assets = gen_examples.generate(repo_root)
+        self.assertEqual(problems, [])
+        self.assertIn(gen_examples.NAV_REL, rendered_files)
+        self.assertIn(gen_examples.INDEX_REL, rendered_files)
+        self.assertIn("examples/circuit-trace.md", rendered_files)
+
+        poster_key = "examples/assets/circuit-trace.jpg"
+        self.assertIn(poster_key, binary_assets)
+        self.assertEqual(binary_assets[poster_key], (repo_root / circuit["media"]["poster"]).resolve())
+        self.assertTrue(binary_assets[poster_key].is_file())
+
+        nav_yml = rendered_files[gen_examples.NAV_REL]
+        self.assertLess(nav_yml.index("index.md"), nav_yml.index("MNIST: mnist.md"))
+        self.assertLess(nav_yml.index("MNIST: mnist.md"), nav_yml.index("Circuit Trace: circuit-trace.md"))
+
+        index_md = rendered_files[gen_examples.INDEX_REL]
+        self.assertTrue(index_md.startswith("---\nkind: index\n---\n"))
+        self.assertIn("# Examples", index_md)
+        self.assertIn("## Example Catalog", index_md)
+        self.assertIn("[Installation](../introduction/installation.md)", index_md)
+        self.assertIn("[MNIST Example](../instruments/mnist-example.md)", index_md)
+        self.assertLess(
+            index_md.index("[MNIST](mnist.md)"),
+            index_md.index("[Circuit Trace](circuit-trace.md)"),
+        )
+        self.assertIn(circuit["question"], index_md)
+        self.assertIn(circuit["summary"], index_md)
+        expected_tree_url = f"{circuit['repository']}/tree/{circuit['commit']}"
+        expected_repo_link = f"[caliper-circuit-trace@{circuit['commit'][:8]}]({expected_tree_url})"
+        self.assertIn(expected_repo_link, index_md)
+
+        page_md = rendered_files["examples/circuit-trace.md"]
+        self.assertIn("# Circuit Trace", page_md)
+        self.assertIn("## Research Question", page_md)
+        self.assertIn("## System Requirements", page_md)
+        self.assertIn("## Execution Steps", page_md)
+        self.assertIn(circuit["question"], page_md)
+        self.assertIn(circuit["summary"], page_md)
+        self.assertIn(f"`{circuit['id']}`", page_md)
+        self.assertIn(f"`{circuit['commit']}`", page_md)
+        self.assertIn(f"`{circuit['caliper_min']}`", page_md)
+        self.assertIn(expected_repo_link, page_md)
+        self.assertIn("[Installation](../introduction/installation.md)", page_md)
+        self.assertIn("![Circuit Trace](assets/circuit-trace.jpg)", page_md)
+        for req in circuit["requirements"]:
+            self.assertIn(f"- {req}", page_md)
+        for step in circuit["run_steps"]:
+            self.assertIn(step["summary"], page_md)
+            indented_cmd = "\n".join(f"    {ln}" for ln in step["command"].splitlines())
+            self.assertIn(indented_cmd, page_md)
+
+        try:
+            from sternbild_docs import headings as sb_headings
+        except ModuleNotFoundError:
+            sb_headings = None
+        if sb_headings is not None:
+            for rel, content in rendered_files.items():
+                if not rel.endswith(".md"):
+                    continue
+                tmp_md = self.root / rel
+                tmp_md.parent.mkdir(parents=True, exist_ok=True)
+                tmp_md.write_text(content, encoding="utf-8")
+                for _, _, heading_text in sb_headings.headings(tmp_md):
+                    self.assertIsNone(
+                        sb_headings.judge(heading_text),
+                        f"{rel}: heading {heading_text!r} broke Sternbild heading rule",
+                    )
+
+    def test_fixture_preserves_order_and_handles_optional_media(self):
+        self._write_bytes("site/assets/examples/zeta.jpg", b"jpg-zeta")
+        self._write_bytes("site/assets/examples/zeta.mp4", b"mp4-zeta")
+        self._write_bytes("site/assets/examples/zeta.calrec", b"calrec-zeta")
+        self._write_bytes("site/assets/examples/retired.png", b"png-retired")
+        self._write_bytes("site/assets/examples/alpha.png", b"png-alpha")
+        self._write_bytes("site/assets/examples/alpha.json", b"{}")
+        self._write_text(
+            registry_examples.EXAMPLES_TOML_REL,
+            f"""\
+schema_version = 1
+
+[entries.zeta_demo]
+id = "ai.caliperapp.zeta-demo"
+title = "Zeta Demo"
+question = "How does Zeta behave under intervention?"
+summary = "Zeta traces layer projections during live runs."
+repository = "https://example.org/org/zeta-demo"
+commit = "{self.COMMIT_A}"
+caliper_min = "0.2.0"
+requirements = ["Python 3.12", "Caliper 0.2.0 or later"]
+run_steps = [
+    {{ summary = "Run Zeta.", command = "zeta --show" }},
+]
+media = {{ poster = "site/assets/examples/zeta.jpg", video = "site/assets/examples/zeta.mp4" }}
+playback = "site/assets/examples/zeta.calrec"
+
+[entries.retired_old]
+id = "ai.caliperapp.retired-old"
+title = "Retired Old"
+question = "Legacy question?"
+summary = "Retired entry."
+repository = "https://example.org/org/retired-old"
+commit = "{self.COMMIT_B}"
+caliper_min = "0.1.0"
+status = "retired"
+replaced_by = "ai.caliperapp.alpha-demo"
+requirements = ["Python 3.12"]
+run_steps = [
+    {{ summary = "Legacy.", command = "legacy" }},
+]
+media = {{ poster = "site/assets/examples/retired.png", video = "" }}
+
+[entries.alpha_demo]
+id = "ai.caliperapp.alpha-demo"
+title = "Alpha Demo"
+question = "How does Alpha separate clusters?"
+summary = "Alpha projects embeddings into 3-D."
+repository = "https://example.org/org/alpha-demo"
+commit = "{self.COMMIT_C}"
+caliper_min = "abcdef12"
+requirements = ["Python 3.12"]
+run_steps = [
+    {{ summary = "Clone Alpha.", command = "git clone https://example.org/org/alpha-demo.git" }},
+    {{ summary = "Run Alpha.", command = "alpha --run" }},
+]
+media = {{ poster = "site/assets/examples/alpha.png", video = "" }}
+playback = "site/assets/examples/alpha.json"
+""",
+        )
+
+        problems, rendered_files, binary_assets = gen_examples.generate(self.root)
+        self.assertEqual(problems, [])
+        self.assertEqual(
+            set(rendered_files.keys()),
+            {"examples/.nav.yml", "examples/index.md", "examples/zeta-demo.md", "examples/alpha-demo.md"},
+        )
+        self.assertEqual(
+            set(binary_assets.keys()),
+            {
+                "examples/assets/zeta-demo.jpg",
+                "examples/assets/zeta-demo-video.mp4",
+                "examples/assets/zeta-demo.calrec",
+                "examples/assets/alpha-demo.png",
+                "examples/assets/alpha-demo.json",
+            },
+        )
+
+        nav_yml = rendered_files[gen_examples.NAV_REL]
+        self.assertNotIn("retired-old", nav_yml)
+        self.assertLess(nav_yml.index("MNIST: mnist.md"), nav_yml.index("Zeta Demo: zeta-demo.md"))
+        self.assertLess(nav_yml.index("Zeta Demo: zeta-demo.md"), nav_yml.index("Alpha Demo: alpha-demo.md"))
+
+        index_md = rendered_files[gen_examples.INDEX_REL]
+        self.assertNotIn("Retired Old", index_md)
+        self.assertLess(index_md.index("[MNIST](mnist.md)"), index_md.index("[Zeta Demo](zeta-demo.md)"))
+        self.assertLess(index_md.index("[Zeta Demo](zeta-demo.md)"), index_md.index("[Alpha Demo](alpha-demo.md)"))
+
+        zeta_md = rendered_files["examples/zeta-demo.md"]
+        self.assertIn("Caliper version `0.2.0` or later", zeta_md)
+        self.assertIn("![Zeta Demo](assets/zeta-demo.jpg)", zeta_md)
+        self.assertIn('<video controls preload="metadata" poster="../assets/zeta-demo.jpg">', zeta_md)
+        self.assertIn('<source src="../assets/zeta-demo-video.mp4">', zeta_md)
+        self.assertIn("## Recorded Playback", zeta_md)
+        self.assertIn("[zeta-demo.calrec](assets/zeta-demo.calrec)", zeta_md)
+        self.assertIn("<caliper-replay", zeta_md)
+        self.assertIn('src="../assets/zeta-demo.calrec"', zeta_md)
+
+        alpha_md = rendered_files["examples/alpha-demo.md"]
+        self.assertIn("Caliper commit `abcdef12` or later", alpha_md)
+        self.assertIn("![Alpha Demo](assets/alpha-demo.png)", alpha_md)
+        self.assertNotIn("<video", alpha_md)
+        self.assertNotIn("<caliper-replay", alpha_md)
+        self.assertIn("[alpha-demo.json](assets/alpha-demo.json)", alpha_md)
+
+        proc = subprocess.run(
+            [sys.executable, str(HERE / "generate_examples_docs.py"), "--root", str(self.root), "--stdout"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("=== examples/zeta-demo.md ===", proc.stdout)
+
+    def test_fixture_reports_validation_errors(self):
+        # Missing registry file.
+        problems, files, assets = gen_examples.generate(self.root)
+        self.assertTrue(problems)
+        self.assertEqual(files, {})
+        self.assertEqual(assets, {})
+
+        # Invalid TOML syntax.
+        self._write_text(registry_examples.EXAMPLES_TOML_REL, "schema_version = [\n")
+        problems, files, assets = gen_examples.generate(self.root)
+        self.assertTrue(problems)
+        self.assertEqual(files, {})
+        self.assertEqual(assets, {})
+
+        # Missing poster file on disk.
+        self._write_text(
+            registry_examples.EXAMPLES_TOML_REL,
+            f"""\
+schema_version = 1
+
+[entries.broken_demo]
+id = "ai.caliperapp.broken-demo"
+title = "Broken Demo"
+question = "Does missing media fail?"
+summary = "Broken media test."
+repository = "https://example.org/org/broken-demo"
+commit = "{self.COMMIT_A}"
+caliper_min = "0.1.0"
+requirements = ["Python 3.12"]
+run_steps = [
+    {{ summary = "Run.", command = "broken" }},
+]
+media = {{ poster = "site/assets/examples/missing.jpg", video = "" }}
+""",
+        )
+        problems, files, assets = gen_examples.generate(self.root)
+        self.assertTrue(any("media.poster" in p for p in problems), problems)
+        self.assertEqual(files, {})
+        self.assertEqual(assets, {})
+
+        proc = subprocess.run(
+            [sys.executable, str(HERE / "generate_examples_docs.py"), "--root", str(self.root)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
 
 
 if __name__ == "__main__":

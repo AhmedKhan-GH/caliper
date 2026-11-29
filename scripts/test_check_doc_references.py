@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import check_doc_references as chk  # noqa: E402
+import check_doc_references as chk
 
 
 class CheckDocReferencesTest(unittest.TestCase):
@@ -107,6 +107,81 @@ class CheckDocReferencesTest(unittest.TestCase):
             "# Guide\n\nSee [Packages and Dependencies](reference/packages-and-dependencies.md).\n",
         )
         self.assertEqual(chk.check(self.root), [])
+
+    def test_build_time_examples_pages_and_anchors(self):
+        self._write(
+            "site/assets/examples/circuit-trace.jpg",
+            "jpg-stub",
+        )
+        self._write(
+            "site/assets/examples/retired-demo.jpg",
+            "jpg-stub",
+        )
+        self._write(
+            "registry/examples.toml",
+            """\
+schema_version = 1
+
+[entries.circuit_trace]
+id = "ai.caliperapp.circuit-trace"
+title = "Circuit Trace"
+question = "How does the model route facts?"
+summary = "Circuit Trace inspects attribution graphs."
+repository = "https://example.org/org/circuit-trace"
+commit = "58fd56a64525b9ad1090a434e7dd3aea162b885a"
+caliper_min = "d1665162"
+requirements = ["Python 3.12"]
+run_steps = [
+    { summary = "Run the trace.", command = "circuit-trace --show" },
+]
+media = { poster = "site/assets/examples/circuit-trace.jpg", video = "" }
+playback = ""
+
+[entries.retired_demo]
+id = "ai.caliperapp.retired-demo"
+title = "Retired Demo"
+question = "Legacy question?"
+summary = "Retired entry."
+repository = "https://example.org/org/retired-demo"
+commit = "1111111111111111111111111111111111111111"
+caliper_min = "0.1.0"
+status = "retired"
+replaced_by = "ai.caliperapp.circuit-trace"
+requirements = ["Python 3.12"]
+run_steps = [
+    { summary = "Legacy.", command = "legacy" },
+]
+media = { poster = "site/assets/examples/retired-demo.jpg", video = "" }
+playback = ""
+""",
+        )
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nSee [Examples](examples/index.md), "
+            "[Circuit Trace](examples/circuit-trace.md), "
+            "and [Execution Steps](examples/circuit-trace.md#execution-steps).\n",
+        )
+        self.assertEqual(chk.check(self.root), [])
+
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nSee [Bad Anchor](examples/circuit-trace.md#missing-anchor).\n",
+        )
+        problems = chk.check(self.root)
+        self.assertTrue(
+            any("broken anchor `#missing-anchor` on `docs/examples/circuit-trace.md`" in p for p in problems),
+            problems,
+        )
+
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nSee [Retired](examples/retired-demo.md).\n",
+        )
+        problems = chk.check(self.root)
+        self.assertTrue(
+            any("broken link `examples/retired-demo.md`" in p for p in problems),
+            problems,
+        )
 
     def test_codes_registry_active_and_retired_codes_pass(self):
         self._write(
