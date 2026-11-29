@@ -26,7 +26,9 @@ add_library(caliper_builder_loaders STATIC
     inference.cpp
     python_loader.cpp
     store.cpp)
-target_include_directories(caliper_builder_loaders PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
+target_include_directories(caliper_builder_loaders
+    PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}"
+    PRIVATE "${_caliper_repo_root}/src/host")
 
 # The Python loader's host script is embedded in the library, so that the app
 # can write it next to a run and start it by path without Caliper LIB.

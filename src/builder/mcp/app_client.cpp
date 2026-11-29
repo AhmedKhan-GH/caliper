@@ -151,7 +151,8 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
             req.method = "GET";
             req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands";
             HttpLimits limits;
-            limits.read_timeout_ms = limits.total_timeout_ms = options_.table_timeout_ms;
+            limits.read_timeout_ms = options_.table_timeout_ms;
+            limits.total_timeout_ms = 0;
             limits.max_body_bytes = options_.max_table_bytes;
             Sent s = send(req, limits, nullptr);
             bool cache = false;
@@ -221,7 +222,8 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
     HttpRequest req;
     HttpLimits limits;
     limits.max_body_bytes = options_.max_response_bytes;
-    limits.read_timeout_ms = limits.total_timeout_ms = options_.app_timeout_ms;
+    limits.read_timeout_ms = options_.app_timeout_ms;
+    limits.total_timeout_ms = 0;
     enum class Route { info, instruments, launch, capture, command } route = Route::command;
     if (d.name == "app.info") {
         route = Route::info;
@@ -247,7 +249,8 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         req.body = body;
         req.headers.push_back({"Content-Type", "application/json"});
         req.headers.push_back({"X-Caliper-Origin", options_.origin});
-        limits.read_timeout_ms = limits.total_timeout_ms = options_.command_timeout_ms;
+        limits.read_timeout_ms = options_.command_timeout_ms;
+        limits.total_timeout_ms = 0;
         if (d.name == "events.wait") {
             // A long poll (design/instruments.md, Long Poll): the app holds
             // the call up to timeout_s, 10 when absent and 60 at most, and
@@ -255,14 +258,14 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
             // whatever the command timeout says.
             const auto t = args.find("timeout_s");
             const double wait_s = t != args.end() && t->is_number() ? std::clamp(t->get<double>(), 0.0, 60.0) : 10.0;
-            limits.read_timeout_ms = limits.total_timeout_ms =
-                static_cast<int>(wait_s * 1000.0) + std::max(options_.app_timeout_ms, 0);
+            limits.read_timeout_ms = static_cast<int>(wait_s * 1000.0) + std::max(options_.app_timeout_ms, 0);
+            limits.total_timeout_ms = 0;
         }
     }
 
     Sent s = send(req, limits, cancel);
     if (s.file_error) return tool_error_result(s.file_error);
-    if (s.response.error) return tool_error_result(transport_error(s.response.error, limits.total_timeout_ms));
+    if (s.response.error) return tool_error_result(transport_error(s.response.error, limits.read_timeout_ms));
     const HttpResponse& r = s.response;
 
     if (route == Route::capture) {

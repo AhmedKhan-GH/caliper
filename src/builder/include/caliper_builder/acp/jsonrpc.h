@@ -127,16 +127,23 @@ public:
 
     void start();
 
-    // Sends a request. `timeout_ms` <= 0 waits without limit. The callback
-    // runs exactly once, on the reader thread (or on the calling thread when
-    // the request cannot be sent). Returns the request id, or -1.
+    // Sends a request. `timeout_ms` > 0 is a silence interval that resets on
+    // incoming peer progress or note_progress(); <= 0 waits without limit. The
+    // callback runs exactly once, on the reader thread (or on the calling
+    // thread when the request cannot be sent). Returns the request id, or -1.
     std::int64_t call_async(const std::string& method, const nlohmann::json& params, int timeout_ms,
                             CallCallback callback);
-    // Sends a request and waits for its outcome.
+    // Sends a request and waits for its outcome. `timeout_ms` > 0 is a silence
+    // interval; <= 0 waits without limit.
     RpcResult call_sync(const std::string& method, const nlohmann::json& params, int timeout_ms);
-    // Moves the deadline of a pending call to `timeout_ms` from now (<= 0:
-    // no limit). Returns false when the call is no longer pending.
+    // Sets a hard deadline of `timeout_ms` from now on a pending call (<= 0:
+    // no limit), independent of ongoing peer progress. Returns false when the
+    // call is no longer pending.
     bool set_call_timeout(std::int64_t id, int timeout_ms);
+    // Signals forward progress from an external source (such as stderr output
+    // while an agent starts or runs tools), extending active silence-watched
+    // calls without affecting calls that have a hard deadline.
+    void note_progress(std::size_t units = 1);
 
     Error notify(const std::string& method, const nlohmann::json& params);
     Error respond(const nlohmann::json& id, const nlohmann::json& result);
@@ -156,8 +163,11 @@ public:
 private:
     struct Pending {
         std::string method;
+        std::int64_t started_ns = 0;
+        std::int64_t silence_ms = 0;
         std::chrono::steady_clock::time_point deadline;
         bool has_deadline = false;
+        bool hard_deadline = false;
         CallCallback callback;
     };
 
@@ -191,6 +201,7 @@ private:
     std::atomic<bool> closed_{false};
     std::atomic<bool> started_{false};
     std::atomic<std::int64_t> last_receive_ns_{0};
+    std::atomic<std::int64_t> last_progress_ns_{0};
     std::thread reader_;
     std::thread writer_;
     std::thread::id reader_id_;

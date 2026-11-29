@@ -84,6 +84,12 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_DUCKDB_DATA_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `data.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
 | `CALIPER_DUCKDB_ARTIFACTS_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_THREADS`. |
 | `CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
+| `CALIPER_WATCHDOG_SILENCE_MS` | `string` | `30000` | Sets the default silence limit in milliseconds or duration syntax (`500ms`, `30s`, `2m`) for progress watchdogs when no specific variable applies. |
+| `CALIPER_ACP_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for ACP setup requests and before the side chat marks a turn `STALLED`. |
+| `CALIPER_MCP_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for Caliper MCP loopback HTTP requests while no socket bytes progress. |
+| `CALIPER_QUERY_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for workspace database queries while no rows or DuckDB progress arrive. |
+| `CALIPER_PROBE_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for `caliper-agent probe` child runs and streamed token reads. |
+| `CALIPER_PROBE_HEARTBEAT` | `bool` | `0` | Emits rate-limited `[probe]` progress lines on standard error during `caliper-agent probe` when equal to `1`. |
 <!-- END generated env host -->
 
 On Linux and macOS, Caliper App reads `HOME` (on Windows, `USERPROFILE`) to shorten paths in the Activity log and find the app-data folder.
@@ -204,6 +210,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper HTTP A
 | `CALIPER_FEATURE_INDEX` | `path` | Unset | Sets the path of the feature index for hosted interpretability runs in place of dictionary auto-resolution. |
 | `CALIPER_PRESET_MANIFEST` | `path` | Unset | Sets the path of the JSON intervention manifest that registers preset actions in hosted inference. |
 | `CALIPER_FIXTURE_DISPLAY_MPS` | `bool` | `0` | Set to `1` to copy `tiny-lm` CPU tensors onto MPS for display in hosted inference. |
+| `CALIPER_PROBE_SILENCE_S` | `string` | `30` | Sets the silence limit in seconds or duration syntax for `caliper-agent probe` requests between streamed tokens. |
 <!-- END generated env python -->
 
 `CALIPER_DATA_DIR` (under [Host Variables](#host-variables)) also sets the data folder for an in-process window or offscreen canvas when you omit the `data_dir` argument. Without either value, Caliper Python uses a private temporary folder. See [Caliper Python Reference](../python/caliper-lib-api.md) for the calls themselves.
@@ -229,6 +236,10 @@ These expert variables override the default memory budgets and pressure level ac
 | `CALIPER_GPU_MEMORY_BYTES` | `string` | Unset | Overrides detected active GPU memory capacity in bytes across Caliper App and Caliper Python for testing and diagnosis. |
 | `CALIPER_MEMORY_PRESSURE_OVERRIDE` | `string` | Unset | Forces the memory-pressure level to `normal`, `warning`, or `critical` for tests and diagnosis. |
 <!-- END generated env memory -->
+
+## Progress Watchdog Variables
+
+Progress watchdogs across Caliper App, Caliper MCP, workspace database queries, and Caliper Agent default to 30 seconds (three 10-second heartbeat intervals of Caliper Wire Protocol). Each watchdog resets when output, tokens, or protocol events arrive. See `CALIPER_WATCHDOG_SILENCE_MS`, `CALIPER_ACP_SILENCE_MS`, `CALIPER_MCP_SILENCE_MS`, `CALIPER_QUERY_SILENCE_MS`, and `CALIPER_PROBE_SILENCE_MS` under [Host Variables](#host-variables), and `CALIPER_PROBE_SILENCE_S` under [Python Variables](#python-variables).
 
 ## Startup Log Lines
 
