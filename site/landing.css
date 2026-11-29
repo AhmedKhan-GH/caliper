@@ -1,0 +1,14 @@
+/* Landing page styles. The header bars keep their approved inline styles in index.html. */
+
+/* Ocean backdrop. The canvas sits at z-index -1 in the root stacking context, below the
+   header bars and the content. The gradient on .ocean is the fallback when WebGL is missing;
+   ocean.js adds .is-live after its first frame, and the canvas fades in over it. */
+body { background: transparent; }
+.ocean {
+  position: fixed; top: 0; left: 0; z-index: -1;
+  width: 100%; height: 100vh; height: 100lvh;
+  pointer-events: none;
+  background: linear-gradient(180deg, #123d3a 0%, #0c2828 30%, #0d1a19 62%, #12110f 100%);
+}
+.ocean-canvas { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity 1.2s ease; }
+.ocean.is-live .ocean-canvas { opacity: 1; }

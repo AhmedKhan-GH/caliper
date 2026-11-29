@@ -69,6 +69,11 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   .cal-nav { order: 3; flex-basis: 100%; margin-top: 12px; height: 44px; align-items: center; gap: 28px; border-top: 1px solid var(--rule-faint); font-size: 16px; }
 }
 </style>
+<link rel="stylesheet" href="landing.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
+<link rel="modulepreload" href="vendor/three-0.187.0/three.module.min.js">
+<link rel="modulepreload" href="vendor/three-0.187.0/three.core.min.js">
+<script type="module" src="ocean.js"></script>
 </head>
 <body>
 <div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="assets/sternbild-logo-web.svg" width="44" height="44" alt=""><span class="sb-name">Sternbild</span></a><a class="sb-cta" href="https://ahmedkhan-gh.github.io/organization/">Learn More</a></div></div>
@@ -85,6 +90,79 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     <span class="cal-cta is-disabled" role="link" aria-disabled="true" title="Download arrives with the packaged install">Download</span>
   </div>
 </header>
-<main></main>
+<div class="ocean" aria-hidden="true"><canvas class="ocean-canvas"></canvas></div>
+<main>
+  <section class="hero" id="top" data-ocean="hero">
+    <div class="wrap">
+      <h1 class="hero-heading">[Hero heading]</h1>
+      <p class="hero-line">[Hero line]</p>
+    </div>
+  </section>
+
+  <section class="demo" id="stir-the-water" data-ocean="stir">
+    <div class="wrap">
+      <p class="demo-index">01</p>
+      <h2 class="demo-title">Stir the Water</h2>
+      <figure class="demo-figure">
+        <div class="slot" data-demo="stir-the-water"></div>
+        <figcaption class="demo-caption">[Caption line]</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="demo" id="currents" data-ocean="currents">
+    <div class="wrap">
+      <p class="demo-index">02</p>
+      <h2 class="demo-title">Currents</h2>
+      <figure class="demo-figure">
+        <div class="slot" data-demo="currents"></div>
+        <figcaption class="demo-caption">[Caption line]</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="demo" id="schools" data-ocean="schools">
+    <div class="wrap">
+      <p class="demo-index">03</p>
+      <h2 class="demo-title">Schools</h2>
+      <figure class="demo-figure">
+        <div class="slot" data-demo="schools"></div>
+        <figcaption class="demo-caption">[Caption line]</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="demo" id="reef" data-ocean="reef">
+    <div class="wrap">
+      <p class="demo-index">04</p>
+      <h2 class="demo-title">Reef</h2>
+      <figure class="demo-figure">
+        <div class="slot" data-demo="reef"></div>
+        <figcaption class="demo-caption">[Caption line]</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="start" id="start" data-ocean="start">
+    <div class="wrap">
+      <h2 class="start-title">Start</h2>
+      <div class="start-actions">
+        <a class="start-link" href="https://ahmedkhan-gh.github.io/caliper/docs/">Docs</a>
+        <a class="start-link" href="https://github.com/AhmedKhan-GH/caliper"><svg class="gh" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Source</span></a>
+        <span class="cal-cta is-disabled" role="link" aria-disabled="true" title="Download arrives with the packaged install">Download</span>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="site-foot" data-ocean="floor">
+  <div class="wrap">
+    <a class="foot-brand" href="./"><img src="assets/caliper-icon-minerals-web.svg" width="28" height="28" alt=""><span class="foot-name">Caliper</span></a>
+    <nav class="foot-nav" aria-label="Footer">
+      <a href="https://ahmedkhan-gh.github.io/caliper/docs/">Docs</a>
+      <a href="https://github.com/AhmedKhan-GH/caliper">Source</a>
+      <a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a>
+    </nav>
+  </div>
+</footer>
 </body>
 </html>
