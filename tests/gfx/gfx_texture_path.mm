@@ -30,6 +30,7 @@
 //                                          exact texels
 //   CALIPER_GFX_TEXTURE_CASES=<substring>  runs only the cases whose names contain it
 #define DOCTEST_CONFIG_IMPLEMENT
+#include "../../src/host/env_gen.h"
 #include "../gpu_skip.h"
 
 #include <caliper/embed.h>
@@ -137,7 +138,7 @@ struct Line {
 class References {
 public:
     References() {
-        const char* other = env("CALIPER_GFX_REFERENCES");
+        const char* other = env(caliper_env::kGfxReferences);
         path_ = other ? other : std::string(CALIPER_TEST_SOURCE_ROOT) + "/tests/gfx/references/texture_path.txt";
         std::ifstream in(path_);
         std::string text;
@@ -149,14 +150,14 @@ public:
     }
     ~References() { flush(); }
     const std::string& path() const { return path_; }
-    bool recording() const { return env("CALIPER_GFX_RECORD") != nullptr; }
+    bool recording() const { return env(caliper_env::kGfxRecord) != nullptr; }
     const Line* find(const std::string& name) const {
         const auto it = lines_.find(name);
         return it == lines_.end() ? nullptr : &it->second;
     }
     void record(const Line& l) { recorded_[l.name] = l; }
     void flush() {
-        const char* out = env("CALIPER_GFX_RECORD");
+        const char* out = env(caliper_env::kGfxRecord);
         if (!out || recorded_.empty()) return;
         std::ofstream f(out);
         f << "# The texture path's references (tests/gfx/gfx_texture_path.mm): one line per case, the readback's\n"
@@ -175,7 +176,7 @@ private:
 
 // The readback's exact texels as texture-<case>.png in CALIPER_GFX_CAPTURE_DIR.
 void capture(const std::string& name, const std::vector<uint8_t>& rgba, int w, int h) {
-    const char* dir = env("CALIPER_GFX_CAPTURE_DIR");
+    const char* dir = env(caliper_env::kGfxCaptureDir);
     if (dir == nullptr || rgba.size() != (size_t)w * h * 4) return;
     const std::string path = std::string(dir) + "/texture-" + name + ".png";
     CHECK_MESSAGE(stbi_write_png(path.c_str(), w, h, 4, rgba.data(), w * 4) != 0, "could not write ", path);

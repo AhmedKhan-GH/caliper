@@ -1,5 +1,6 @@
 // The builder session in the app (app_session.h).
 #include "builder/app_session.h"
+#include "env_gen.h"
 
 #if defined(__APPLE__) && defined(CALIPER_HAVE_METAL)
 #include "gfx/metal_backend.h"
@@ -1461,7 +1462,7 @@ void gate_command_script(AppSession::Options* o, bool scripts_allowed, std::stri
     if (scripts_allowed || o->script.empty()) return;
     o->script.clear();
     o->results.clear();
-    if (refused) *refused = "CALIPER_COMMAND_SCRIPT runs only in the hidden app (--hidden) and in caliper shot; ignored";
+    if (refused) *refused = std::string(caliper_env::kCommandScript) + " runs only in the hidden app (--hidden) and in caliper shot; ignored";
 }
 
 }  // namespace caliper_host

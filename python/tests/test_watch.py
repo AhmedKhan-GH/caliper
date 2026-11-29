@@ -11,6 +11,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import caliper
+from caliper._env_gen import (
+    CALIPER_NETIO,
+    CALIPER_SESSION,
+    CALIPER_WATCH_STEPS,
+    CALIPER_WATCH_TIMING,
+)
 import overhead_targets
 from conftest import live_views_or_skip, mps_available
 
@@ -99,13 +105,13 @@ def test_watch_is_free_when_nothing_is_attached():
     caliper.close()                       # no transport at all: the hooks call a no-op
     try:
         import os
-        os.environ["CALIPER_SESSION"] = "0"
+        os.environ[CALIPER_SESSION] = "0"
         caliper._auto_tried = False
         with caliper.watch(net, gradients=True):
             _step(net, "cpu")
         assert caliper._native_core() is None
     finally:
-        os.environ.pop("CALIPER_SESSION", None)
+        os.environ.pop(CALIPER_SESSION, None)
         caliper.offscreen(256, 256)
 
 
@@ -136,8 +142,8 @@ except ImportError:
 def run_env(monkeypatch):
     """No route open, a fresh Controls, the server and the scene closed after the test."""
     caliper.close()
-    monkeypatch.setenv("CALIPER_SESSION", "0")
-    monkeypatch.setenv("CALIPER_NETIO", "1" if NATIVE else "0")
+    monkeypatch.setenv(CALIPER_SESSION, "0")
+    monkeypatch.setenv(CALIPER_NETIO, "1" if NATIVE else "0")
     c = C.Controls()
     monkeypatch.setattr(C, "CONTROLS", c)
     monkeypatch.setattr(caliper, "_CTL", c)
@@ -446,8 +452,8 @@ def _untimed(net, opt, x, y):
         opt.step()
 
 
-@pytest.mark.skipif(os.environ.get("CALIPER_WATCH_TIMING") != "1",
-                    reason="a bounded timing: CALIPER_WATCH_TIMING=1 in a slot on a quiet machine")
+@pytest.mark.skipif(os.environ.get(CALIPER_WATCH_TIMING) != "1",
+                    reason=f"a bounded timing: {CALIPER_WATCH_TIMING}=1 in a slot on a quiet machine")
 def test_the_throughput_cost_of_the_hook(run_env):
     """Measure training throughput under watch(model, optimizer) with a separate viewer process for
     loss, lr, and the scene across five interleaved runs. The test reports the median speed ratio
@@ -456,7 +462,7 @@ def test_the_throughput_cost_of_the_hook(run_env):
     import subprocess
     import sys
     torch.set_num_threads(4)
-    steps = int(os.environ.get("CALIPER_WATCH_STEPS", "3000"))
+    steps = int(os.environ.get(CALIPER_WATCH_STEPS, "3000"))
     x, y = torch.randn(256, 64), torch.randn(256, 10)
 
     def make():

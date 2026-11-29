@@ -2,6 +2,7 @@
 // the checks of caliper check.
 #include "cli_build.h"
 
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <algorithm>
@@ -96,7 +97,7 @@ SdkSearch find_sdk_prefix(const char* sdk_dir_env, const std::string& exe_dir, c
         if (holds_sdk(sdk_dir_env))
             s.prefix = fs::absolute(sdk_dir_env, ec).lexically_normal().string();
         else
-            s.error = std::string("CALIPER_SDK_DIR is ") + sdk_dir_env + ", which holds no " +
+            s.error = std::string(caliper_env::kSdkDir) + " is " + sdk_dir_env + ", which holds no " +
                       std::string(caliper_names::kProductSdkTitle) + " (no " + sdk_config_file() + " in it)";
         return s;
     }
@@ -130,7 +131,7 @@ std::string find_cmake(const char* cmake_env, const char* path_env, const std::v
                        std::string* error) {
     if (cmake_env && *cmake_env) {
         if (is_program(cmake_env)) return cmake_env;
-        *error = std::string("CALIPER_CMAKE is ") + cmake_env + ", which is not a program";
+        *error = std::string(caliper_env::kCmake) + " is " + cmake_env + ", which is not a program";
         return {};
     }
 #ifdef _WIN32
@@ -151,7 +152,8 @@ std::string find_cmake(const char* cmake_env, const char* path_env, const std::v
     }
     for (const std::string& f : fallbacks)
         if (is_program(f)) return f;
-    *error = "cmake was not found: install CMake 3.18 or later and put it on PATH, or set CALIPER_CMAKE to its path";
+    *error = std::string("cmake was not found: install CMake 3.18 or later and put it on PATH, or set ") +
+             caliper_env::kCmake + " to its path";
     return {};
 }
 
@@ -192,12 +194,12 @@ int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, s
 #else
     std::string why;
     const std::string cmake =
-        find_cmake(std::getenv("CALIPER_CMAKE"), std::getenv("PATH"), default_cmake_fallbacks(), &why);
+        find_cmake(std::getenv(caliper_env::kCmake), std::getenv("PATH"), default_cmake_fallbacks(), &why);
     if (cmake.empty()) {
         err << "caliper: " << why << "\n";
         return 1;
     }
-    const SdkSearch sdk = find_sdk_prefix(std::getenv("CALIPER_SDK_DIR"), ctx.exe_dir, std::getenv("HOME"));
+    const SdkSearch sdk = find_sdk_prefix(std::getenv(caliper_env::kSdkDir), ctx.exe_dir, std::getenv("HOME"));
     if (!sdk.error.empty()) {
         err << "caliper: " << sdk.error << "\n";
         return 1;
@@ -231,7 +233,7 @@ int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, s
                 err << "caliper: no " << caliper_names::kProductSdkTitle << " was found. Install it from a "
                     << caliper_names::kProductAppTitle
                     << " build with cmake --install <build folder> --prefix <prefix> --component sdk, then set "
-                       "CALIPER_SDK_DIR=<prefix> or use the prefix ~/caliper-sdk\n";
+                    << caliper_env::kSdkDir << "=<prefix> or use the prefix ~/caliper-sdk\n";
                 break;
             case BuildLack::SdkVersion:
                 err << "caliper: the " << caliper_names::kProductSdkTitle

@@ -52,6 +52,7 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import _env_gen
 from . import _ring
 from ._names_gen import PRODUCT_TITLES, PROGRAM_VIEWER
 
@@ -101,11 +102,11 @@ def viewer_executable(path: str | None = None) -> str:
     Raises:
         FileNotFoundError: When the viewer does not exist at that path.
     """
-    exe = path or os.environ.get("CALIPER_VIEWER") or \
+    exe = path or os.environ.get(_env_gen.CALIPER_VIEWER) or \
         str(Path(__file__).parent / "bin" / "caliper-viewer")   # not resolve(): staged symlinks
     if not os.path.exists(exe):
         raise FileNotFoundError(
-            f"{PRODUCT_TITLES['viewer']} ({PROGRAM_VIEWER}) not found at {exe} (set CALIPER_VIEWER)")
+            f"{PRODUCT_TITLES['viewer']} ({PROGRAM_VIEWER}) not found at {exe} (set {_env_gen.CALIPER_VIEWER})")
     return exe
 
 

@@ -47,6 +47,7 @@
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <duckdb.hpp>
@@ -407,10 +408,10 @@ std::string real_refusal() {
                " is set: a test run never reaches a hosted provider";
     if (set("CTEST_INTERACTIVE_DEBUG_MODE") || set("PYTEST_CURRENT_TEST"))
         return "--real is refused under ctest or pytest: a test run never reaches a hosted provider";
-    const char* opt_in = std::getenv("CALIPER_CONFORMANCE_REAL");
+    const char* opt_in = std::getenv(caliper_env::kConformanceReal);
     if (!opt_in || std::string(opt_in) != "1")
-        return "--real also needs CALIPER_CONFORMANCE_REAL=1 in the environment, set by the person who runs it on "
-               "purpose";
+        return std::string("--real also needs ") + caliper_env::kConformanceReal +
+               "=1 in the environment, set by the person who runs it on purpose";
     return {};
 }
 
@@ -870,11 +871,11 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
         write_file(script, json{{"steps", script_steps(task[o.scripted], colour)},
                                 {"capabilities", {{"vision", caps.vision}}},
                                 {"backoff_scale", 0}}.dump());
-        spawn.env.push_back({"CALIPER_AGENT_TEST_SCRIPT", script});
-        spawn.env_remove.erase(std::remove(spawn.env_remove.begin(), spawn.env_remove.end(), "CALIPER_AGENT_TEST_SCRIPT"),
+        spawn.env.push_back({caliper_env::kAgentTestScript, script});
+        spawn.env_remove.erase(std::remove(spawn.env_remove.begin(), spawn.env_remove.end(), caliper_env::kAgentTestScript),
                                spawn.env_remove.end());
     } else {
-        spawn.env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
+        spawn.env_remove.push_back(caliper_env::kAgentTestScript);
     }
     acp::AcpClientOptions co;
     co.agent_argv = {o.python, "-P", "-m", "caliper.agent", "--command-table",
@@ -979,7 +980,7 @@ bool probe(const Options& o, const Provider& p, ModelCaps* caps, std::string* se
     }
     acp::SpawnOptions spawn;
     if (!sidecar_env(p, &spawn, secret, problem)) return false;
-    spawn.env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
+    spawn.env_remove.push_back(caliper_env::kAgentTestScript);
     spawn.argv = {o.python, "-P", "-m", "caliper.agent", "probe"};
     for (const auto& a : provider_args(o, p)) spawn.argv.push_back(a);
     if (o.model.empty()) spawn.argv.insert(spawn.argv.end(), {"--model", "claude-haiku-5-5"});

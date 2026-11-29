@@ -16,6 +16,7 @@
 // Every wait timeout in this file (runner.wait_for, child->wait, PassGate,
 // and the poll loops) is a hang guard that stops a stuck test, not a speed
 // bar.
+#include "../../env_gen.h"
 #include "runner/child_process.h"
 #include "runner/model_runner.h"
 #include "runner/run_connection.h"
@@ -256,7 +257,7 @@ TEST_CASE("runner: native interpretation validation and protocol errors need no 
 namespace {
 
 std::string fresh_dir(const std::string& name) {
-    const char* root = std::getenv("CALIPER_RUNNER_TEST_TMP");
+    const char* root = std::getenv(caliper_env::kRunnerTestTmp);
     const fs::path p = fs::path(root && *root ? root : CALIPER_RUNNER_TEST_TMP) / name;
     std::error_code ec;
     fs::remove_all(p, ec);
@@ -729,9 +730,9 @@ TEST_CASE("runner: a script that ends with another code than 0 during a stop fai
     // A script that serves without a checkpoint, and ends with 3 when the file quit is in its folder.
     std::ofstream(t.w.ws + "/scripts/quits.py")
         << "import os, sys, time\nimport caliper\nserver = caliper.serve()\n"
-           "run_dir = os.environ['CALIPER_RUN_DIR']\n"
+           "run_dir = os.environ['" << caliper_env::kRunDir << "']\n"
            "with open(os.path.join(run_dir, 'link.tmp'), 'w') as f:\n    f.write(server.url)\n"
-           "os.replace(os.path.join(run_dir, 'link.tmp'), os.environ['CALIPER_RUN_LINK_FILE'])\n"
+           "os.replace(os.path.join(run_dir, 'link.tmp'), os.environ['" << caliper_env::kRunLinkFile << "'])\n"
            "while not os.path.exists(os.path.join(run_dir, 'quit')):\n    time.sleep(0.02)\n"
            "sys.exit(3)\n";
     cr::ModelRunner& runner = t.runner;
@@ -1082,7 +1083,7 @@ TEST_CASE("runner: semantic probe metadata survives the managed connection") {
               "done = threading.Event()\n"
               "caliper.action('caliper.stop', done.set)\n"
               "server = caliper.serve(control=True)\n"
-              "Path(os.environ['CALIPER_RUN_LINK_FILE']).write_text(server.url)\n"
+              "Path(os.environ['" << caliper_env::kRunLinkFile << "']).write_text(server.url)\n"
               "while not done.wait(0.01):\n"
               "    caliper.step()\n"
               "caliper.close()\n"
@@ -1127,7 +1128,7 @@ TEST_CASE("runner: intervention discriminators survive the managed route") {
     std::ofstream script(workspace.ws + "/scripts/discriminator_fixture.py");
     script << "import os, threading\nfrom pathlib import Path\n"
               "print('fixture_pid=' + str(os.getpid()), flush=True)\n"
-              "Path(os.environ['CALIPER_RUN_LINK_FILE']).write_text('ws://127.0.0.1:"
+              "Path(os.environ['" << caliper_env::kRunLinkFile << "']).write_text('ws://127.0.0.1:"
            << server.port() << "/v3/stream?token=native_fixture_0123456789')\n"
               "threading.Event().wait(60)\n";
     script.close();
@@ -1211,7 +1212,7 @@ TEST_CASE("runner: intervention discriminators survive the managed route") {
 
 TEST_CASE("runner: interpretation uses the managed connection without attachment") {
     Workspace w("interpretation");
-    if (const char* python = std::getenv("CALIPER_INTERPRET_PYTHON")) w.python = python;
+    if (const char* python = std::getenv(caliper_env::kInterpretPython)) w.python = python;
     REQUIRE(!w.python.empty());
     std::ofstream script(w.ws + "/scripts/stand_in_run.py");
     script << R"PY(import os
@@ -1221,7 +1222,7 @@ from caliper._controls import CONTROLS
 from caliper.interp._service import register_service
 service = register_service()
 server = caliper.serve(control=True)
-Path(os.environ["CALIPER_RUN_LINK_FILE"]).write_text(server.url)
+Path(os.environ[")PY" << caliper_env::kRunLinkFile << R"PY("]).write_text(server.url)
 while True:
     with CONTROLS.cond:
         CONTROLS.cond.wait_for(lambda: service.pending, timeout=1)
@@ -1263,7 +1264,7 @@ while True:
 
 TEST_CASE("runner: interpretation final replies survive reordered transport replies") {
     Workspace w("interpretation-replies");
-    if (const char* python = std::getenv("CALIPER_INTERPRET_PYTHON")) w.python = python;
+    if (const char* python = std::getenv(caliper_env::kInterpretPython)) w.python = python;
     REQUIRE(!w.python.empty());
     std::ofstream script(w.ws + "/scripts/stand_in_run.py");
     script << R"PY(import os
@@ -1292,7 +1293,7 @@ def reordered(route, conn, meta, **kwargs):
 
 CONTROLS._on_control = reordered
 server = caliper.serve(control=True)
-Path(os.environ["CALIPER_RUN_LINK_FILE"]).write_text(server.url)
+Path(os.environ[")PY" << caliper_env::kRunLinkFile << R"PY("]).write_text(server.url)
 threading.Event().wait()
 )PY";
     script.close();
@@ -1330,7 +1331,7 @@ threading.Event().wait()
 
 TEST_CASE("runner: native inference keeps prompts out of arguments and excludes shadow packages") {
     Workspace w("inference-entry");
-    if (const char* python = std::getenv("CALIPER_INTERPRET_PYTHON")) w.python = python;
+    if (const char* python = std::getenv(caliper_env::kInterpretPython)) w.python = python;
     REQUIRE(!w.python.empty());
     std::string installation;
     bool check_fork = false;
@@ -1369,8 +1370,8 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
         }
     } environment;
     environment.set("PYTHONPATH", w.ws + "/shadow-path");
-    environment.set("CALIPER_RUN_PROMPT", "stale inherited prompt");
-    environment.set("CALIPER_RUN_PYTHON", "");
+    environment.set(caliper_env::kRunPrompt, "stale inherited prompt");
+    environment.set(caliper_env::kRunPython, "");
     cr::ModelRunner::Options options;
     options.workspace = w.ws;
     if (check_fork) options.start_limit_s = 60;
@@ -1386,7 +1387,7 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
     const std::string hold = w.ws + "/hold-inference";
     if (check_fork) {
         std::ofstream(hold) << "held";
-        environment.set("CALIPER_TEST_INFERENCE_HOLD", hold);
+        environment.set(caliper_env::kTestInferenceHold, hold);
     }
     const auto wait_for_output = [&](const std::string& id) {
         // Hang guard: stops a stuck inference probe, not a speed bar.

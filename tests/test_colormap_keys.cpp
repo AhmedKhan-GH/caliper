@@ -5,6 +5,7 @@
 // (label slow). CALIPER_CMAP_BENCH=1 runs a row that times a derivation and a cache hit.
 #include <doctest/doctest.h>
 
+#include "../src/host/env_gen.h"
 #include "gfx/colormap_keys.h"
 #include "shaders/colormap_cases.h"
 #include "tensor_bridge.h"
@@ -249,7 +250,7 @@ TEST_CASE("colormap keys: the cache derives each mapping once, keeps exact bits 
 }
 
 TEST_CASE("colormap keys: timing — one derivation and one cache hit") {
-    if (std::getenv("CALIPER_CMAP_BENCH") == nullptr) return;
+    if (std::getenv(caliper_env::kCmapBench) == nullptr) return;
     using clock = std::chrono::steady_clock;
     auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
     auto p95 = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[size_t(0.95 * (v.size() - 1))]; };

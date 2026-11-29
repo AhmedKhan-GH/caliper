@@ -1,6 +1,7 @@
 #include "artifact_store.h"
 
 #include "duckdb_config.h"   // explicit threads/memory_limit (§11)
+#include "env_gen.h"
 #include "sha256.h"
 
 #include <duckdb.hpp>
@@ -71,7 +72,11 @@ bool ArtifactStore::open(const std::string& root_dir) {
     try {
         std::string db_path = (fs::path(root_dir) / "artifacts.duckdb").string();
         duckdb::DBConfig cfg;
-        duckdb_apply_limits(cfg, "ARTIFACTS", kArtifactsDuckDBLimits);
+        duckdb_apply_resolved_limits(
+            "ARTIFACTS", caliper_env::kDuckdbArtifactsThreads,
+            caliper_env::kDuckdbArtifactsMemoryLimit, kArtifactsDuckDBLimits,
+            [&](int64_t n) { cfg.SetOptionByName("threads", duckdb::Value::BIGINT(n)); },
+            [&](const std::string& m) { cfg.SetOptionByName("memory_limit", duckdb::Value(m)); });
         impl_->db  = std::make_unique<duckdb::DuckDB>(db_path.c_str(), &cfg);
         impl_->con = std::make_unique<duckdb::Connection>(*impl_->db);
     } catch (...) {

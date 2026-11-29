@@ -28,6 +28,7 @@
 // Override: CALIPER_MEMORY_PRESSURE_OVERRIDE ("normal", "warning", "critical",
 // case-insensitive) overrides current_level() and current_memory_pressure_level()
 // for deterministic testing and diagnosis.
+#include "env_gen.h"
 #include "machine_budget.h"
 
 #include <atomic>
@@ -116,7 +117,7 @@ inline bool parse_memory_pressure_level(const char* text, MemoryPressureLevel* o
 
 // Reads CALIPER_MEMORY_PRESSURE_OVERRIDE when set and valid.
 inline bool memory_pressure_override(MemoryPressureLevel* out) {
-    const char* v = std::getenv("CALIPER_MEMORY_PRESSURE_OVERRIDE");
+    const char* v = std::getenv(caliper_env::kMemoryPressureOverride);
     if (!v || !*v) return false;
     return parse_memory_pressure_level(v, out);
 }

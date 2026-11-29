@@ -6,6 +6,7 @@
 #include "builder/widget_agent_acp.h"
 
 #include "app_paths.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <caliper_builder/agent/key_store.h>
@@ -64,14 +65,14 @@ AppWidgetEnv app_widget_env(bool hidden, const std::string& workspace, const std
     AppWidgetEnv e;
     e.hidden = hidden;
     e.workspace = workspace;
-    e.python = env_text("CALIPER_AGENT_PYTHON");
-    e.source = env_text("CALIPER_AGENT_SOURCE");
+    e.python = env_text(caliper_env::kAgentPython);
+    e.source = env_text(caliper_env::kAgentSource);
     if (e.source.empty()) {
         const fs::path built(CALIPER_WIDGET_AGENT_SOURCE);
         std::error_code ec;
         if (!built.empty() && fs::is_directory(built / "python" / "caliper" / "agent", ec)) e.source = built.string();
     }
-    if (hidden) e.test_script = env_text("CALIPER_AGENT_TEST_SCRIPT");
+    if (hidden) e.test_script = env_text(caliper_env::kAgentTestScript);
     e.settings_path = caliper::app_data_path("widget-agent.json");
     e.cache_dir = caliper::app_data_dir();
     // The sidecar's own API file, with an agent token the app issued for it.
@@ -86,7 +87,7 @@ bool app_widget_agent_options(const AppWidgetEnv& env, AcpWidgetAgentOptions* o,
     };
     namespace fs = std::filesystem;
     std::error_code ec;
-    if (env.python.empty()) return none("caliper-agent is not set up (CALIPER_AGENT_PYTHON)");
+    if (env.python.empty()) return none(std::string("caliper-agent is not set up (") + caliper_env::kAgentPython + ")");
     const bool has_source = !env.source.empty();
     const fs::path source(env.source);
     if (has_source && !fs::is_directory(source / "python" / "caliper" / "agent", ec))
@@ -127,7 +128,7 @@ bool app_widget_agent_options(const AppWidgetEnv& env, AcpWidgetAgentOptions* o,
     o->keys = keys;
     o->provider = launch.account;
     o->key_required = launch.key_required;
-    o->env_remove = {"CALIPER_AGENT_TEST_SCRIPT"};
+    o->env_remove = {caliper_env::kAgentTestScript};
     if (launch.local && env.live_attached) {
         std::function<bool()> live = env.live_attached;
         o->note = [live] { return live() ? std::string("Shared GPU") : std::string(); };

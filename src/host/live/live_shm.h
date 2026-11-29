@@ -11,6 +11,7 @@
 #include <caliper/tensor.h>
 
 #include "app_paths.h"   // caliper::app_data_dir (honours the embed data_dir override)
+#include "../env_gen.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -177,7 +178,7 @@ inline bool header_ok(const CaliperLiveSegmentHeader* h, uint64_t map_len, std::
 // data dir (caliper::app_data_dir, which an embed core's data_dir overrides).
 inline std::string data_root(const char* explicit_root) {
     if (explicit_root && explicit_root[0]) return explicit_root;
-    const char* env = std::getenv("CALIPER_DATA_DIR");
+    const char* env = std::getenv(caliper_env::kDataDir);
     if (env && env[0]) return env;
     return caliper::app_data_dir();
 }

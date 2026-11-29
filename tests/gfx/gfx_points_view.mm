@@ -20,6 +20,7 @@
 //   CALIPER_GFX_POINTS_CASES=<substring>   runs only the cases whose names contain it
 //   CALIPER_GFX_POINTS_BENCH=1             runs the timing row (draw cost by count)
 #define DOCTEST_CONFIG_IMPLEMENT
+#include "../../src/host/env_gen.h"
 #include "../gpu_skip.h"
 
 #include <caliper/embed.h>
@@ -210,7 +211,7 @@ std::vector<Case> cases() {
 }
 
 bool selected_case(const Case& c) {
-    const char* only = std::getenv("CALIPER_GFX_POINTS_CASES");
+    const char* only = std::getenv(caliper_env::kGfxPointsCases);
     return !only || !*only || c.name.find(only) != std::string::npos;
 }
 
@@ -505,7 +506,7 @@ size_t check_lattice_colours(const Case& c, const Result& r, std::string* first,
 }
 
 void capture(const Case& c, const Result& r) {
-    const char* dir = std::getenv("CALIPER_GFX_CAPTURE_DIR");
+    const char* dir = std::getenv(caliper_env::kGfxCaptureDir);
     if (!dir) return;
     const std::string path = std::string(dir) + "/points-view-" + c.name + ".png";
     CHECK(stbi_write_png(path.c_str(), r.width, r.height, 4, r.rgba.data(), r.width * 4) != 0);
@@ -570,7 +571,7 @@ Match match_pictures(int W, int H, const std::vector<uint8_t>& reference, const 
 }
 
 void capture_named(const std::string& name, int W, int H, const std::vector<uint8_t>& rgba) {
-    const char* dir = std::getenv("CALIPER_GFX_CAPTURE_DIR");
+    const char* dir = std::getenv(caliper_env::kGfxCaptureDir);
     if (!dir) return;
     const std::string path = std::string(dir) + "/points-view-" + name + ".png";
     CHECK(stbi_write_png(path.c_str(), W, H, 4, rgba.data(), W * 4) != 0);
@@ -868,8 +869,8 @@ fragment float4 fs(P in [[stage_in]]) { return float4(1.0); }
 }
 
 TEST_CASE("gfx/Metal points view: timing — a redraw by count") {
-    if (!std::getenv("CALIPER_GFX_POINTS_BENCH")) return;
-    setenv("CALIPER_METAL_STATS", "1", 1);
+    if (!std::getenv(caliper_env::kGfxPointsBench)) return;
+    setenv(caliper_env::kMetalStats, "1", 1);
     for (const uint64_t n : {100000ull, 1000000ull, 4000000ull}) {
         Core core;
         if (!core.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU");

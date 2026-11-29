@@ -35,6 +35,7 @@
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 
+#include "env_gen.h"
 #include "export_service.h"
 
 #include <caliper_builder/agent/key_store.h>
@@ -140,7 +141,7 @@ int main(int argc, char** argv) {
             p = up;
         }
     }
-    o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}};
+    o.probe_env = {{caliper_env::kAgentOffline, "1"}};
     const bool live = scenario == "gpu-note";
     o.live_attached = [live] { return live; };
     settings.start(o);

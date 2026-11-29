@@ -23,11 +23,13 @@ import threading
 import traceback
 from typing import Iterable
 
+from .._env_gen import CALIPER_MODEL_API_KEY
+
 # The variable the Claude API SDK reads, and the only way the Claude key enters
 # the sidecar.
 KEY_ENV = "ANTHROPIC_API_KEY"
 # The key of an OpenAI-compatible server, when it needs one (openai_compat.py).
-MODEL_KEY_ENV = "CALIPER_MODEL_API_KEY"
+MODEL_KEY_ENV = CALIPER_MODEL_API_KEY
 
 # Variables that would let the SDK pick another credential, send requests to
 # another host, add headers or log requests. They are removed at start so that

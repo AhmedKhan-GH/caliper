@@ -12,6 +12,7 @@
 // live as members / in an internal id table; the uint64 texture ids handed to
 // callers are sequential handles, never raw retained pointers (§5.4).
 #include "host_renderer.h"
+#include "../env_gen.h"
 #include "gfx/gfx.h"
 #include "gfx/metal_backend.h"
 #include <caliper/services/tensor_bridge_v1_2.h>   // CALIPER_ALLOC_HANDLE_MTLBUFFER
@@ -807,7 +808,7 @@ private:
                      gmx, (unsigned long long)gn, (unsigned long long)c.copies, (unsigned long long)c.bytes);
     }
 
-    const bool stats_on_ = std::getenv("CALIPER_METAL_STATS") != nullptr;
+    const bool stats_on_ = std::getenv(caliper_env::kMetalStats) != nullptr;
     bool stats_printed_ = false;
     StatSamples stats_window_, stats_run_;   // frame thread: frame times, updates, frames
     std::shared_ptr<GpuTimes> gpu_times_ = std::make_shared<GpuTimes>();

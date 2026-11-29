@@ -22,13 +22,18 @@ from pathlib import Path
 import pytest
 
 from conftest import AGENT_DIR, FAKE_KEY
+from caliper._env_gen import (
+    CALIPER_AGENT_CONFORMANCE,
+    CALIPER_AGENT_OFFLINE,
+    CALIPER_CONFORMANCE_REAL,
+)
 from fake_openai import FakeOpenAI, png_colour
 
-RUNNER = os.environ.get("CALIPER_AGENT_CONFORMANCE", "")
+RUNNER = os.environ.get(CALIPER_AGENT_CONFORMANCE, "")
 TASKS = json.loads((AGENT_DIR / "conformance" / "tasks.json").read_text())["tasks"]
 
 pytestmark = pytest.mark.skipif(not RUNNER or not Path(RUNNER).is_file(),
-                                reason="CALIPER_AGENT_CONFORMANCE does not name a built caliper-agent-conformance")
+                                reason=f"{CALIPER_AGENT_CONFORMANCE} does not name a built caliper-agent-conformance")
 
 
 def run_suite(tmp_path: Path, *args: str, env_extra: dict | None = None,
@@ -136,18 +141,18 @@ def test_real_needs_the_opt_in_and_never_runs_in_a_test(tmp_path):
     # loopback port nothing listens on, so even a runner that failed to refuse
     # would reach nothing.
     args = ("--real", "--provider", "openai-compatible", "--base-url", "http://127.0.0.1:9/v1", "--model", "m")
-    markers = ("CALIPER_AGENT_OFFLINE", "PYTEST_CURRENT_TEST", "CTEST_INTERACTIVE_DEBUG_MODE")
-    opt_in = {"CALIPER_CONFORMANCE_REAL": "1"}
-    assert os.environ.get("CALIPER_AGENT_OFFLINE") == "1"   # conftest, and ctest
+    markers = (CALIPER_AGENT_OFFLINE, "PYTEST_CURRENT_TEST", "CTEST_INTERACTIVE_DEBUG_MODE")
+    opt_in = {CALIPER_CONFORMANCE_REAL: "1"}
+    assert os.environ.get(CALIPER_AGENT_OFFLINE) == "1"   # conftest, and ctest
     for env_extra, env_remove, expected in [
-        (opt_in, (), "CALIPER_AGENT_OFFLINE is set"),                             # the switch of every test run
-        (opt_in, ("CALIPER_AGENT_OFFLINE", "CTEST_INTERACTIVE_DEBUG_MODE"), "under ctest or pytest"),
-        ({**opt_in, "CTEST_INTERACTIVE_DEBUG_MODE": "1"}, ("CALIPER_AGENT_OFFLINE", "PYTEST_CURRENT_TEST"),
+        (opt_in, (), f"{CALIPER_AGENT_OFFLINE} is set"),                             # the switch of every test run
+        (opt_in, (CALIPER_AGENT_OFFLINE, "CTEST_INTERACTIVE_DEBUG_MODE"), "under ctest or pytest"),
+        ({**opt_in, "CTEST_INTERACTIVE_DEBUG_MODE": "1"}, (CALIPER_AGENT_OFFLINE, "PYTEST_CURRENT_TEST"),
          "under ctest or pytest"),
-        ({}, markers, "CALIPER_CONFORMANCE_REAL=1"),                               # no opt-in
-        ({"CALIPER_CONFORMANCE_REAL": "yes"}, markers, "CALIPER_CONFORMANCE_REAL=1"),
+        ({}, markers, f"{CALIPER_CONFORMANCE_REAL}=1"),                               # no opt-in
+        ({CALIPER_CONFORMANCE_REAL: "yes"}, markers, f"{CALIPER_CONFORMANCE_REAL}=1"),
     ]:
-        assert "CALIPER_CONFORMANCE_REAL" not in env_extra or set(env_remove) != set(markers) \
-            or env_extra["CALIPER_CONFORMANCE_REAL"] != "1"
+        assert CALIPER_CONFORMANCE_REAL not in env_extra or set(env_remove) != set(markers) \
+            or env_extra[CALIPER_CONFORMANCE_REAL] != "1"
         code, doc, _, err = run_suite(tmp_path, *args, env_extra=env_extra, env_remove=env_remove)
         assert code == 2 and expected in err and doc is None, (env_extra, env_remove, err)

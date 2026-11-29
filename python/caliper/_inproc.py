@@ -47,6 +47,7 @@ import threading
 import time
 from typing import Callable
 
+from ._env_gen import CALIPER_DATA_DIR
 from ._ring import (LOCK, ROLE_AUX, ROLE_PAYLOAD, ROLE_STATS, SnapshotRing, Slot, SnapshotMeta,
                     ViewSpec)
 
@@ -182,7 +183,7 @@ class Window:
         n = _native()
         self._owned_dir = None
         if data_dir is None:
-            data_dir = os.environ.get("CALIPER_DATA_DIR")
+            data_dir = os.environ.get(CALIPER_DATA_DIR)
         if data_dir is None:
             # A private per-process store root: the viewer needs no persistence,
             # and a shared root would contend for DuckDB's file lock.

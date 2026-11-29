@@ -58,6 +58,8 @@ import sys
 import time
 from pathlib import Path
 
+from caliper._env_gen import CALIPER_BENCH_KEEP_RAW, CALIPER_DATA_DIR
+
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 REPO = HERE.parent.parent
@@ -244,7 +246,7 @@ def run_row(mode: str, size: int, device: str, seconds: float, warmup: float, ta
     # The viewer's log and latency samples are read back below. They go to the
     # private data folder unless CALIPER_BENCH_KEEP_RAW is set: a row's tag can
     # repeat a committed file's name in results/.
-    raw = RESULTS if os.environ.get("CALIPER_BENCH_KEEP_RAW") else Path(os.environ["CALIPER_DATA_DIR"])
+    raw = RESULTS if os.environ.get(CALIPER_BENCH_KEEP_RAW) else Path(os.environ[CALIPER_DATA_DIR])
     vlog = raw / f"S-raw-{tag}-viewer.txt"
     llog = raw / f"S-raw-{tag}-latency.txt"
     tr = None
@@ -785,10 +787,10 @@ def main():
     import atexit
     import shutil
     import tempfile
-    if not os.environ.get("CALIPER_DATA_DIR"):
+    if not os.environ.get(CALIPER_DATA_DIR):
         # Session files of the benchmark go to a private root (children inherit it).
         d = tempfile.mkdtemp(prefix="caliper-bench-")
-        os.environ["CALIPER_DATA_DIR"] = d
+        os.environ[CALIPER_DATA_DIR] = d
         atexit.register(shutil.rmtree, d, True)
     atexit.register(teardown_viewer)
     ap = argparse.ArgumentParser()

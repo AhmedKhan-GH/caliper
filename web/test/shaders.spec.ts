@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { CALIPER_COLORMAP_CASES } from '../src/env.gen.js';
 import { type ColormapCase, readColormapCases } from './colormap_cases.js';
 import { expect, REPO, serve, test } from './util.js';
 
@@ -28,8 +29,8 @@ const codes = Object.fromEntries(listing.programs.map((p) => {
 
 // ---- colormap cases ------------------------------------------------------------------------
 
-const CASES = process.env.CALIPER_COLORMAP_CASES;
-const NO_CASES = 'needs CALIPER_COLORMAP_CASES, the file that caliper_colormap_cases writes';
+const CASES = process.env[CALIPER_COLORMAP_CASES];
+const NO_CASES = `needs ${CALIPER_COLORMAP_CASES}, the file that caliper_colormap_cases writes`;
 const cases = CASES ? readColormapCases(CASES) : [];
 
 /** Pads a case's inputs with +0 to whole rows of 256, the expected with +0's colour (input 0). */

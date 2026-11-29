@@ -6,6 +6,7 @@
 // annotation, the item labels of a scene whose anchors fall within two
 // pixels, and the layout shares at two window sizes. With
 // CALIPER_BLUEPRINT_TEST_DUMP=<folder> each image is kept as a PNG, to look at.
+#include "../../env_gen.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 
 #include "scene/label_layout.h"
@@ -33,7 +34,7 @@ using nlohmann::json;
 namespace {
 
 void dump(const Image& img, const std::string& name) {
-    const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP");
+    const char* dir = std::getenv(caliper_env::kBlueprintTestDump);
     if (!dir || !*dir || img.px.empty()) return;
     export_write_png_atomic(std::string(dir) + "/" + name + ".png", img.px.data(), (uint32_t)img.w, (uint32_t)img.h);
 }

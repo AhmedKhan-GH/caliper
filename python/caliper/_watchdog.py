@@ -19,6 +19,8 @@ import threading
 import time
 from typing import Callable
 
+from ._env_gen import CALIPER_WATCHDOG_SILENCE_MS
+
 __all__ = [
     "PROTOCOL_HEARTBEAT_S",
     "DEFAULT_SILENCE_S",
@@ -88,8 +90,8 @@ def resolve_silence_s(
     candidates: list[str] = []
     if env_var:
         candidates.append(env_var)
-    if "CALIPER_WATCHDOG_SILENCE_MS" not in candidates:
-        candidates.append("CALIPER_WATCHDOG_SILENCE_MS")
+    if CALIPER_WATCHDOG_SILENCE_MS not in candidates:
+        candidates.append(CALIPER_WATCHDOG_SILENCE_MS)
 
     for name in candidates:
         raw = os.environ.get(name)
