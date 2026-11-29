@@ -5,6 +5,8 @@ import * as THREE from 'three';
 // Total descent in world units from the top of the page to the bottom.
 const SINK_TOTAL = 22;
 const MAX_POINTS = 40000;
+// Plankton depth range in world units. Nothing sits nearer than NEAR, so no point is ever on the lens.
+const NEAR = 4, FAR = 18;
 const TRAIL_SIZE = 32;
 const TRAIL_LIFE = 1.6;
 
@@ -364,7 +366,7 @@ function makePoints() {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
-  const dn3 = 1, df3 = 16 * 16 * 16;
+  const dn3 = NEAR ** 3, df3 = FAR ** 3;
   const depth = () => Math.cbrt(dn3 + (df3 - dn3) * rnd());
   const clusters = Array.from({ length: 14 }, () => ({ u: rnd() * 2 - 1, v: rnd() * 2 - 1, d: depth() }));
   const a = new Float32Array(MAX_POINTS * 4), b = new Float32Array(MAX_POINTS * 4), c = new Float32Array(MAX_POINTS * 4);
@@ -376,7 +378,7 @@ function makePoints() {
       const k = clusters[Math.floor(rnd() * clusters.length)];
       u = k.u + gauss() * 0.12;
       v = k.v + gauss() * 0.08;
-      d = Math.min(16, Math.max(1, k.d + gauss() * 1.5));
+      d = Math.min(FAR, Math.max(NEAR, k.d + gauss() * 1.5));
     } else {
       u = rnd() * 2 - 1; v = rnd() * 2 - 1; d = depth();
     }
@@ -499,7 +501,7 @@ void main() {
   float kind = aC.w;
   float thr = (kind > 0.5 && kind < 1.5) ? uDensity : uDensity * (1.0 - 0.85 * uPatch);
   float vis = 1.0 - smoothstep(thr - 0.08, thr, aA.w);
-  float alpha = vis * clamp((uCount - float(gl_InstanceID)) / 300.0, 0.0, 1.0) * smoothstep(1.0, 1.6, d);
+  float alpha = vis * clamp((uCount - float(gl_InstanceID)) / 300.0, 0.0, 1.0) * smoothstep(${NEAR.toFixed(1)}, ${(NEAR + 0.8).toFixed(1)}, d);
   if (alpha < 0.003) return;
 
   float t = uTime;
@@ -531,14 +533,14 @@ void main() {
     float st = exp(-dot(dd, dd) / (r * r)) * exp(-age / 0.45) * smoothstep(0.0, 0.08, age);
     flare = max(flare, st);
   }
-  float depthW = 1.0 - 0.5 * smoothstep(6.0, 16.0, d);
+  float depthW = smoothstep(5.0, 7.5, d) * (1.0 - 0.45 * smoothstep(12.0, 18.0, d));
   flare = min(1.0, flare * aB.w * uSens * depthW * 1.8);
 
   // Size and depth of field.
   float focal = uRes.y * 0.5 / uTanHalf;
-  float core = 0.016 * aB.z * (1.0 + 1.2 * flare);
+  float core = 0.016 * aB.z * (1.0 + 0.6 * flare);
   float corePx = core * focal / d;
-  float coc = abs(1.0 / d - 1.0 / 6.0) * 55.0 * (uRes.y / 900.0) * (d > 6.0 ? 0.35 : 1.0);
+  float coc = abs(1.0 / d - 1.0 / 9.0) * 20.0 * (uRes.y / 900.0) * (d > 9.0 ? 0.35 : 1.0);
   float rad = max(sqrt(corePx * corePx + coc * coc) + 1.0, 1.5);
   float cp = max(corePx, 0.7);
   float energy = min(1.0, (cp * cp) / (rad * rad));
@@ -549,10 +551,10 @@ void main() {
   float br = aC.z;
   float base = 0.1 + 1.6 * br * br * br * br;
   float tw = step(0.6, fract(br * 13.7)) * pow(max(0.0, sin(t * aC.x + aC.y)), 60.0) * uTwinkle;
-  float absorb = exp(-d * 0.12);
+  float absorb = exp(-d * 0.1);
   // Large slow patches where the plankton glows brighter, fixed to the water so they rise with the descent.
   float bloom = smoothstep(0.3, 0.75, vnoise3(vec3(x * 0.22, (y - uSink) * 0.22, d * 0.3 + t * 0.015)));
-  float rest = base * energy * absorb * mix(0.4, 1.0, sharpW) * (1.0 + 3.0 * tw * mix(0.3, 1.0, sharpW)) * (0.55 + 0.9 * bloom) * 1.7;
+  float rest = base * energy * absorb * mix(0.4, 1.0, sharpW) * (1.0 + 3.0 * tw * mix(0.3, 1.0, sharpW)) * (0.55 + 0.9 * bloom) * 2.1;
   float fl = flare * mix(0.25, 1.0, sharpW);
   float glow = fl * (0.9 + 1.6 * br) * min(1.0, energy * 2.2) * pow(absorb, 0.35) * 2.0;
   vGlow = fl;
