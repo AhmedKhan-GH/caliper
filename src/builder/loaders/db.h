@@ -29,7 +29,7 @@ struct DbOptions {
     std::vector<std::string> allowed_files;        // canonical paths
     std::string temp_directory;                    // empty: DuckDB's default
     int threads = 2;
-    std::string memory_limit = "1GB";
+    std::string memory_limit;  // empty derives from kWorkspaceDuckDBLimits (10% RAM, 1000 MB floor)
 };
 
 class Db {

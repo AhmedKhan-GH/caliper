@@ -41,6 +41,7 @@ Each row below links to the canonical source file on GitHub, lists its generated
 | Versions and Epochs | [`registry/versions.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/versions.toml) | Active contract epochs, package versions, protocol versions, and format versions. | [Compatibility and Epochs](../development/compatibility-and-epochs.md) | Edit `registry/versions.toml`, then run `python scripts/registry.py --write`. |
 | Environment Variables | [`registry/env.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/env.toml) | Environment variables that configure host paths, sessions, renderers, tests, and agents. | [Folders and Environment](folders-and-environment.md) | Edit `registry/env.toml`, then run `python scripts/registry.py --write`. |
 | Product and Surface Names | [`registry/names.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/names.toml) | Canonical product, component, CLI, and protocol names across code and documentation. | [Naming](naming.md), [Glossary](glossary.md) | Edit `registry/names.toml`, then run `python scripts/registry.py --write`. |
+| Product Limits | [`registry/limits.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/limits.toml) | Runtime memory budgets, progress watchdogs, streaming rules, input bounds, and tuning constants. | [Product Limits](limits.md) | Edit `registry/limits.toml`, then run `python scripts/registry.py --write`. |
 
 ## Generated Reference Pages
 

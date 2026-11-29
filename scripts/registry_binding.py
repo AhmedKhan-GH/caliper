@@ -38,8 +38,8 @@ _REGISTRY_META: dict[str, tuple[str, str]] = {
         "Canonical product, component, CLI, and protocol names across code and documentation.",
     ),
     "limits": (
-        "Resource and Protocol Limits",
-        "Numeric bounds for frames, blueprints, pieces, views, and runtime buffers.",
+        "Product Limits",
+        "Runtime memory budgets, progress watchdogs, streaming rules, input bounds, and tuning constants.",
     ),
     "codes": (
         "Diagnostic and Refusal Codes",

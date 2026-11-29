@@ -53,6 +53,7 @@ struct DuckDBSizing {
 inline constexpr DuckDBSizing kMetricsDuckDBLimits   {0.02,  512,  4000,  4, 1,  4};
 inline constexpr DuckDBSizing kArtifactsDuckDBLimits {0.01,  256,  2000, 16, 1,  2};
 inline constexpr DuckDBSizing kDataDuckDBLimits      {0.25, 2000, 32000,  2, 2, 16};
+inline constexpr DuckDBSizing kWorkspaceDuckDBLimits {0.10, 1000, 16000,  4, 2,  8};
 
 // What the rule is computed from; 0 = could not be read (the floors apply).
 struct MachineResources {
