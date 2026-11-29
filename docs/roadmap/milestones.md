@@ -15,7 +15,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M6, Graphics Consolidation | Library scene pieces, typed resources, dashboard parity, and removal of the built-in draw route | Done | [#42](https://github.com/AhmedKhan-GH/caliper/pull/42) |
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/AhmedKhan-GH/caliper/pull/45), [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
-| M9, Saved and Editable Instruments | Bundling workspace pieces into saved blueprint-based instruments, and the node editor | Planned | |
+| M9, Saved and Editable Instruments | Saved and editable blueprint-based instruments with workspace pieces, installable instruments as packages, and the node editor | Planned | |
 | M10, Packaged Install | A one-command install on Apple Silicon with the app bundle, a draft release, and feature setup | Planned | |
 | M11, Browser Parity | The rest of an instrument in Caliper Web | Planned | |
 | M12, Training Debugger | First acceptance demo | Planned | |
@@ -71,4 +71,4 @@ M7 and M8 delivered live tensor publication and controls for TransformerLens, ci
 
 ## Later Milestones
 
-M9 adds saved and editable instruments with the node editor. M10 packages Caliper for a one-command install on Apple Silicon. A script installs the app, the CLI, and a private Python environment for Caliper Agent, and the user adds features such as torch or interpretability with one command or in settings. The app reads the environment of the login shell at startup, thus agents on the `PATH` start when the app opens from Finder. The app has only an ad-hoc signature until a Developer ID exists. M11 completes Caliper Web parity beyond the dashboard viewer. M12 to M15 cover the two acceptance demos, image data, and vector drawing. M16 and M17 defer recordings, timelines, and custom WebAssembly views.
+M9 adds installable instruments and the node editor. These saved and editable instruments bundle workspace pieces and install as packages. M10 packages Caliper for a one-command install on Apple Silicon. A script installs the app, the CLI, and a private Python environment for Caliper Agent, and the user adds features such as torch or interpretability with one command or in settings. The app reads the environment of the login shell at startup, thus agents on the `PATH` start when the app opens from Finder. The app has only an ad-hoc signature until a Developer ID exists. M11 completes Caliper Web parity beyond the dashboard viewer. M12 to M15 cover the two acceptance demos, image data, and vector drawing. M16 and M17 defer recordings, timelines, and custom WebAssembly views.
