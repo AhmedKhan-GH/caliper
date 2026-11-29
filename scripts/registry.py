@@ -41,7 +41,7 @@ ENV_ENTRY_KEYS: frozenset[str] = frozenset(
     {"type", "default", "area", "config", "summary", "source", "status", "replaced_by", "copies"}
 )
 ENV_TYPES: frozenset[str] = frozenset({"bool", "int", "float", "string", "path", "path_list"})
-ENV_AREAS: tuple[str, ...] = ("host", "renderer", "examples", "test", "python")
+ENV_AREAS: tuple[str, ...] = ("host", "renderer", "examples", "test", "python", "memory")
 ENV_VAR_NAME_RE = re.compile(r"^CALIPER_[A-Z0-9_]+\Z")
 ENV_FALSE_POSITIVE_KEY_RE = re.compile(r"^CALIPER_[A-Z0-9_]*\Z")
 ENV_SCAN_DIRS: tuple[str, ...] = ("src", "python", "web/src", "include", "sdk")

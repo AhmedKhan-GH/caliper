@@ -830,6 +830,17 @@ status = "active"
 copies = [
     { file = "python/caliper/__init__.py", pattern = 'os\\.environ\\.get\\("CALIPER_SESSION"' },
 ]
+
+[entries.CALIPER_HISTORY_BUDGET]
+type = "string"
+default = ""
+area = "memory"
+summary = "Overrides the byte budget for step history."
+source = "Read by src/host/machine_budget.h."
+status = "active"
+copies = [
+    { file = "src/host/machine_budget.h", pattern = '"(?P<value>CALIPER_HISTORY_BUDGET)"' },
+]
 """
 
 SAMPLE_ENV_DOC_TEMPLATE = """\
@@ -866,6 +877,12 @@ stale test table
 <!-- BEGIN generated env python -->
 stale python table
 <!-- END generated env python -->
+
+## Memory Budget Variables
+
+<!-- BEGIN generated env memory -->
+stale memory table
+<!-- END generated env memory -->
 
 Closing prose after environment tables.
 """
@@ -925,6 +942,11 @@ class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         )
         self._write(
             root,
+            "src/host/machine_budget.h",
+            'inline constexpr const char* kHistoryEnv = "CALIPER_HISTORY_BUDGET";\n',
+        )
+        self._write(
+            root,
             "web/src/index.ts",
             'export const READY = true;\n',
         )
@@ -934,13 +956,13 @@ class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
             'inline constexpr int kSdkFlag = 1;\n',
         )
 
-    def test_write_and_check_round_trip_all_five_areas(self):
+    def test_write_and_check_round_trip_all_six_areas(self):
         # Before --write, stale blocks fail --check with exit 1.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
         self.assertEqual(code, 1)
         self.assertIn(registry.ENV_DOC_REL, stderr)
 
-        # --write regenerates all 5 blocks and exits 0.
+        # --write regenerates all 6 blocks and exits 0.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
@@ -1003,6 +1025,13 @@ class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
             "| `CALIPER_SESSION` | `bool` | `1` | Controls automatic live session startup. |\n"
             "<!-- END generated env python -->"
         )
+        expected_memory = (
+            "<!-- BEGIN generated env memory -->\n"
+            f"{banner}\n"
+            f"{header}\n"
+            "| `CALIPER_HISTORY_BUDGET` | `string` | Unset | Overrides the byte budget for step history. |\n"
+            "<!-- END generated env memory -->"
+        )
 
         self.assertIn("Introductory prose before environment tables.", doc)
         self.assertIn(expected_host, doc)
@@ -1010,6 +1039,7 @@ class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertIn(expected_examples, doc)
         self.assertIn(expected_test, doc)
         self.assertIn(expected_python, doc)
+        self.assertIn(expected_memory, doc)
         self.assertIn("Closing prose after environment tables.", doc)
 
     def test_unregistered_literal_in_each_scan_dir_fails_check(self):
