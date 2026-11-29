@@ -154,14 +154,14 @@ def _write_notebook(path: Path, *sources: str) -> Path:
 
 def test_run_notebook_runs_a_trivial_notebook(page_dir):
     path = _write_notebook(page_dir / "trivial.ipynb", "x = 6 * 7", "print(x)")
-    nb = run_notebook(path, timeout=60)
+    nb = run_notebook(path, timeout=60)  # hang guard
     assert nb.cells[1].outputs[0]["text"].strip() == "42"
 
 
 def test_run_notebook_reports_the_failing_cell(page_dir):
     path = _write_notebook(page_dir / "failing.ipynb", "y = 1", "y / 0", "print('never')")
     with pytest.raises(NotebookCellError) as info:
-        run_notebook(path, timeout=60)
+        run_notebook(path, timeout=60)  # hang guard
     assert info.value.cell == 1 and info.value.ename == "ZeroDivisionError"
     assert "y / 0" in info.value.traceback
 
@@ -172,7 +172,7 @@ def test_notebook_session_fails_fast_and_cleans_up(page_dir):
         with notebook_session(path, work=page_dir) as session:
             server = session.server
             kernels = _children(server.process.pid)
-            session.wait(idle=True, timeout=60)
+            session.wait(idle=True, timeout=60)  # hang guard
     assert info.value.cell == 1 and info.value.ename == "ZeroDivisionError"
     assert server.process.poll() is not None
     assert kernels and not any(_alive(k) for k in kernels)
@@ -193,15 +193,15 @@ def test_screenshot_notebook_shows_the_widget(shots):
 def test_widget_stays_live_while_a_later_cell_runs(shots):
     with notebook_session(SELFTEST, env={"MOCK_LOOP_SECONDS": "60"}) as session:
         session.wait("() => __caliperHarness.deepQueryAll('canvas')"
-                     ".some(c => c.getRootNode() instanceof ShadowRoot)", timeout=60)
-        session.wait(nonblank=CANVAS, timeout=60)
+                     ".some(c => c.getRootNode() instanceof ShadowRoot)", timeout=60)  # hang guard
+        session.wait(nonblank=CANVAS, timeout=60)  # hang guard
         # Cell 2 is the loop; take both shots while it is running.
         session.wait(lambda page: any(c["running"] and c["index"] == 2
-                                      for c in session.state()["cells"]), timeout=30)
+                                      for c in session.state()["cells"]), timeout=30)  # hang guard
         first = session.page.locator(CANVAS).screenshot(path=str(shots / "live-a.png"))
         # Three more frames of the stream arrive (the widget draws each as it comes).
         got = session.page.evaluate(RECEIVED)
-        session.wait(f"() => ({RECEIVED})() >= {got + 3}", timeout=30)
+        session.wait(f"() => ({RECEIVED})() >= {got + 3}", timeout=30)  # hang guard
         second = session.page.locator(CANVAS).screenshot(path=str(shots / "live-b.png"))
         assert session.state()["cells"][2]["running"], "the loop ended before the second shot"
         assert png_stats(first).nonblank() and png_stats(second).nonblank()
@@ -213,9 +213,9 @@ def test_widget_stays_live_while_a_later_cell_runs(shots):
 
         # The widget reports its count to the server once a second; the loop
         # stops once it has sent one, and the server closes before its report.
-        session.wait(f"() => ({REPORTED})() > 0", timeout=30)
+        session.wait(f"() => ({REPORTED})() > 0", timeout=30)  # hang guard
         (session.server.root / "stop-loop").write_text("")
-        session.wait(idle=True, timeout=60)
+        session.wait(idle=True, timeout=60)  # hang guard
         report = json.loads((session.server.root / "mock_stream_report.json").read_text())
 
     assert webgpu["adapter"] and webgpu["device"], webgpu

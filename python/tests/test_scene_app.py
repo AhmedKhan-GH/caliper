@@ -266,7 +266,7 @@ class App:
         for line in self.p.stderr:
             self.lines.append(line.rstrip("\n"))
 
-    def wait_for(self, pred, timeout=60.0):
+    def wait_for(self, pred, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             for line in list(self.lines):
@@ -281,7 +281,7 @@ class App:
         with open(os.path.join(self.data, "api.json")) as f:
             api = json.load(f)
         url = f"http://127.0.0.1:{api['port']}/v0/capture.png?token={api['token']}"
-        with urllib.request.urlopen(url, timeout=20) as r:
+        with urllib.request.urlopen(url, timeout=20) as r:  # hang guard
             assert r.status == 200
             return r.read()
 
@@ -289,7 +289,7 @@ class App:
         if self.p.poll() is None:
             self.p.terminate()
             try:
-                self.p.wait(20)
+                self.p.wait(20)  # hang guard
             except subprocess.TimeoutExpired:
                 self.p.kill()
         return self.p.returncode
@@ -314,23 +314,23 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
 
         sub = Subscriber(s.stream_url)
         sub.start()
-        assert sub.ready.wait(10), "the websockets viewer did not subscribe"
+        assert sub.ready.wait(10), "the websockets viewer did not subscribe"  # hang guard
         positions, tri, values = surface()
         assert scene.mesh("surface", positions, tri, values=values, cmap="viridis", vmin=VMIN, vmax=VMAX)
         path = path_points()
         assert scene.lines("path", path, strip_lengths=[len(path)], colors=PATH, width=3.0)
         assert scene.points("current", path[-1:], colors=MARKER)
-        end = time.monotonic() + 10
+        end = time.monotonic() + 10  # hang guard
         while time.monotonic() < end and {"surface", "path", "current"} - {p for p, _ in sub.updates}:
             time.sleep(0.05)
 
         # A late attach: the app receives the reset, the static box and the batches held.
         app = App(s.stream_url, tmp, "where landscape; wait 40; where landscape; wait 400")
-        renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)
+        renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)  # hang guard
         if renderer is None or "metal" not in renderer:
             pytest.skip(f"the app has no Metal renderer here ({renderer})")
         lines = []
-        end = time.monotonic() + 60
+        end = time.monotonic() + 60  # hang guard
         while time.monotonic() < end and len(lines) < 2:
             lines = [l for l in app.lines if l.startswith("[ui] where landscape ")]
             time.sleep(0.05)
@@ -373,7 +373,7 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         # One mesh update of the same size recolours the surface, and the app draws it.
         positions, tri, values = surface(shift=2.5)
         assert scene.mesh("surface", positions, tri, values=values, cmap="viridis", vmin=VMIN, vmax=VMAX)
-        end, ok = time.monotonic() + 15, False
+        end, ok = time.monotonic() + 15, False  # hang guard
         while time.monotonic() < end and not ok:
             png = app.capture()
             img = read_png(png)

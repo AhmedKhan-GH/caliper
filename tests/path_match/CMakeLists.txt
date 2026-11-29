@@ -21,6 +21,7 @@ function(caliper_path_match_targets)
     target_compile_definitions(caliper_path_match_tests PRIVATE CALIPER_MATCH_SUITE="path")
     set_property(TEST caliper_path_match APPEND PROPERTY ENVIRONMENT
         "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
+    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_path_match PROPERTIES LABELS "gfx;path_match" SKIP_RETURN_CODE 77 TIMEOUT 300)
 endfunction()
 

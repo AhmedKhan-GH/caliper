@@ -253,6 +253,7 @@ TEST_CASE("the query helper is read-only and bounded") {
 
     r = f.db->query("SELECT count(*) FROM range(10000000000) a", 10, 100);
     CHECK(r.error.code == "query.timeout");
+    // Hang guard: stops a stuck query timeout, not a speed bar.
     CHECK(r.elapsed_ms < 5000);
     CHECK(f.all("SELECT 1") == json::parse("[[1]]"));  // the connection still works
 

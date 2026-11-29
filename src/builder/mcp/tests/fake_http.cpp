@@ -175,6 +175,7 @@ void FakeHttpServer::serve(int fd) {
     std::size_t head_end = std::string::npos;
     std::size_t want = 0;
     bool have_length = false;
+    // Hang guard: stops a stuck connection read, not a speed bar.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (!stopping_.load() && std::chrono::steady_clock::now() < deadline) {
         if (head_end != std::string::npos && buf.size() >= head_end + 4 + want) break;

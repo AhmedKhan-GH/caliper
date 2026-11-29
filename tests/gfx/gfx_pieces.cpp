@@ -133,6 +133,7 @@ struct Panel {
             // The time comes with the completion handler, which may run after the wait.
             double ms = -1;
             if (g.caps().has(gfx::kCapTimestamps)) {
+                // hang guard: stops a stuck GPU timestamp poll, not a speed bar.
                 const auto start = std::chrono::steady_clock::now();
                 while (!g.submit_gpu_ms(s, &ms) && std::chrono::steady_clock::now() - start < std::chrono::seconds(2))
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -534,6 +535,7 @@ struct ViewRig {
         const gfx::Serial last = g->last_use(view->color());
         REQUIRE(g->wait(last));
         double ms = 0;
+        // hang guard: stops a stuck GPU timestamp poll, not a speed bar.
         const auto start = std::chrono::steady_clock::now();
         while (!g->submit_gpu_ms(last, &ms) && std::chrono::steady_clock::now() - start < std::chrono::seconds(2))
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -674,6 +676,7 @@ fn slow(in: CaliperFullscreen) -> @location(0) vec4<f32> {
             if (rt->instance().program == "slow_field") return rt->status();
         return cd::DrawStatus{};
     };
+    // hang guard: stops the wait if the over-time warning never arrives.
     while (frames < 60 && slow_state().warning.ok()) {
         rig.frame();
         ++frames;

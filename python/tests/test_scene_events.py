@@ -61,7 +61,7 @@ class App:
         for line in self.p.stderr:
             self.lines.append(line.rstrip("\n"))
 
-    def wait_for(self, pred, timeout=60.0):
+    def wait_for(self, pred, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             for line in list(self.lines):
@@ -76,7 +76,7 @@ class App:
         if self.p.poll() is None:
             self.p.terminate()
             try:
-                self.p.wait(20)
+                self.p.wait(20)  # hang guard
             except subprocess.TimeoutExpired:
                 self.p.kill()
         return self.p.returncode
@@ -95,13 +95,13 @@ def test_picks_hovers_and_selections_in_the_apps_scene_view_reach_the_script(mon
         s.events()
 
         app = App(s.stream_url, tmp, UI)
-        renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)
+        renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)  # hang guard
         if renderer is None or "metal" not in renderer:
             pytest.skip(f"the app has no Metal renderer here ({renderer})")
 
         # The first event of each type from the scene view; the driver's log says where it is.
         got: dict[str, dict] = {}
-        end = time.monotonic() + 60
+        end = time.monotonic() + 60  # hang guard
         while time.monotonic() < end and not {"hover", "pick", "select"} <= got.keys():
             for ev in s.events():
                 if ev["view"] == "world":

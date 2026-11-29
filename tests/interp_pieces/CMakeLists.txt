@@ -35,6 +35,7 @@ function(caliper_interp_piece_targets)
             CALIPER_MATCH_SUITE="interp_pieces"
             CALIPER_INTERP_PIECES_DEFAULT_OUT="${CMAKE_BINARY_DIR}/tests/interp_pieces/out")
         add_test(NAME caliper_interp_piece_gpu COMMAND caliper_interp_piece_gpu)
+        # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
         set_tests_properties(caliper_interp_piece_gpu PROPERTIES LABELS "gfx;pieces;interp" SKIP_RETURN_CODE 77 TIMEOUT 180)
     endif()
 endfunction()

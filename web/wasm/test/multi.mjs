@@ -39,6 +39,7 @@ const ready = new Promise((resolve, reject) => {
 let browser = null;
 // Waits until every instance but skip has published a frame count from a
 // frame that began after this call, and then k - 1 frames more.
+// Timeout is a hang guard that stops a stuck test, not a speed bar.
 async function framesPass(page, skip, k, timeout = 60000) {
   const counts = () => page.evaluate(() => globalThis.caliperMulti.handles.map((h) => h.stats.frames));
   const grown = async (min) => (await page.waitForFunction(([min, skip]) => {
@@ -65,7 +66,7 @@ try {
   await page.goto(`http://127.0.0.1:${port}/multi.html?${new URLSearchParams({ token, views: opt.views })}`);
   await page.waitForFunction(() => document.readyState === 'complete');
   const before = await heap();
-  await page.waitForFunction(() => globalThis.caliperMulti?.done, null, { timeout: 120000, polling: 'raf' });
+  await page.waitForFunction(() => globalThis.caliperMulti?.done, null, { timeout: 120000, polling: 'raf' }); // hang guard
   // Every instance has published a frame count from a frame after that, and
   // drawn 15 frames more (waits on frames drawn, never on a fixed time).
   await framesPass(page, null, 15);

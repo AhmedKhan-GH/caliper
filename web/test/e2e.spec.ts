@@ -38,7 +38,7 @@ async function plates(page: Page, n: number) {
   await page.waitForFunction((n) => {
     const els = [...document.querySelectorAll('caliper-view')] as (HTMLElement & { debugState(): Record<string, unknown> })[];
     return els.length === n && els.every((e) => e.debugState().status === 'connected' && e.debugState().renderer);
-  }, n, { timeout: 20_000 });
+  }, n, { timeout: 20_000 }); // hang guard: stops a stuck test, not a speed bar
 }
 
 const state = (page: Page, view: string) => page.evaluate((v) =>
@@ -118,8 +118,8 @@ test('a selection in the page reaches the producer as an event', async ({ page, 
       await page.mouse.up();
       await page.keyboard.up('Shift');
     }
-    await expect.poll(() => selects().length, { timeout: 10_000 }).toBeGreaterThan(0);
-  }).toPass({ timeout: 45_000 });
+    await expect.poll(() => selects().length, { timeout: 10_000 }).toBeGreaterThan(0); // hang guard
+  }).toPass({ timeout: 45_000 }); // hang guard: bounds drag retries, not a speed bar
   expect(selects()).toEqual([
     expect.objectContaining({ view: 'weights', type: 'select', detail: { rows: [2, 6], cols: [4, 10] } }),
   ]);

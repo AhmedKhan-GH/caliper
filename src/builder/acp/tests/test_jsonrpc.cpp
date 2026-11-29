@@ -31,6 +31,7 @@ void write_raw(ByteChannel& ch, const std::string& text) {
 }
 
 // Reads one line from a raw channel.
+// Hang guard: timeout_ms stops a stuck reader, not a speed bar.
 std::string read_line(ByteChannel& ch, int timeout_ms = 2000) {
     std::string line;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -63,6 +64,7 @@ struct Faults {
     }
 };
 
+// Hang guard: timeout_ms stops a stuck poll, not a speed bar.
 template <class Pred>
 bool eventually(Pred pred, int timeout_ms = 3000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -168,6 +170,7 @@ TEST_CASE("calls time out, deadlines move and late answers are reported") {
     // The peer expires a call when its steady clock reaches the deadline, thus
     // never before the timeout.
     CHECK(ms >= timeout_ms);
+    // Hang guard: stops a stuck call, not a speed bar.
     CHECK(ms < 2000);
 
     // A late answer to the expired call is dropped and reported.
@@ -416,6 +419,7 @@ TEST_CASE("a peer that stops reading fills the queue, which is then refused") {
     const json big = {{"s", std::string(1000, 'z')}};
     // Flood until the queue stays full: the pipe is full too, so nothing drains.
     int refused_in_a_row = 0;
+    // Hang guard: the 100000 iteration cap stops a stuck flood loop, not a speed bar.
     for (int i = 0; i < 100000 && refused_in_a_row < 10; ++i) {
         const Error e = a.notify("flood", big);
         if (e.ok()) {

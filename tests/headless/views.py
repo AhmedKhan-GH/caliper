@@ -29,6 +29,7 @@ def received(page: Page, view: str) -> float:
     return page.evaluate(f"(n) => ({RECEIVED})(({FIND})(n).debugState())", view)
 
 
+# Hang guard: timeout stops a stuck test, not a speed bar.
 def snapshots_pass(page: Page, view: str, k: int, timeout: float = 60.0) -> None:
     """Waits until the view has received k more snapshots."""
     want = received(page, view) + k
@@ -36,6 +37,7 @@ def snapshots_pass(page: Page, view: str, k: int, timeout: float = 60.0) -> None
                            arg=[view, want], polling="raf", timeout=timeout * 1000)
 
 
+# Hang guard: timeout stops a stuck test, not a speed bar.
 def drawn(page: Page, view: str, frames: int = 2, timeout: float = 60.0) -> None:
     """Waits until the view has drawn what it holds. The element's own views
     draw on demand: settled() resolves once no frame is pending, and while data

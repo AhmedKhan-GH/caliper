@@ -79,6 +79,7 @@ TEST_CASE("camera press: a drag of a point a frame moves the camera on its first
         for (std::size_t k = 1; k < after.size(); ++k) CHECK(after[k] != after[k - 1]);
         CHECK_FALSE(frame(p, v, 130.0f, 50.0f, true));   // a drag
         CHECK(v.now == after.back());
+        // IEEE 754 float64 round-off from repeated 0.01-per-point drag increments.
         if (pan) CHECK(v.now.target == doctest::Approx(press.target - 0.30).epsilon(1e-12));
         else CHECK(v.now.azimuth == doctest::Approx(press.azimuth + 0.30).epsilon(1e-12));
         CHECK(v.now.moved);
@@ -109,6 +110,7 @@ TEST_CASE("camera press: a drag out to 30 points and back within one is a drag")
     for (int k = 1; k <= 30; ++k) frame(p, v, float(k), 0.0f);
     for (int k = 29; k >= 1; --k) frame(p, v, float(k), 0.0f);
     CHECK_FALSE(frame(p, v, 1.0f, 0.0f, true));
+    // IEEE 754 float64 round-off from repeated 0.01-per-point drag increments.
     CHECK(v.now.azimuth == doctest::Approx(before.azimuth + 0.01).epsilon(1e-12));
     CHECK(v.now.moved);
 }
@@ -175,6 +177,7 @@ TEST_CASE("camera press: a change from outside during a click stays, the wobble 
         camera_press_begin(p, v, 0.0f, 0.0f);
         frame(p, v, 1.0f, 0.0f);
         camera_press_change(p, v, [&] { v.fit(); });
+        // IEEE 754 float64 round-off from 0.01-per-point drag arithmetic.
         CHECK(v.now.azimuth == doctest::Approx(FakeState{}.azimuth + 0.01).epsilon(1e-12));   // the wobble stays on top
         frame(p, v, 2.0f, 0.0f);
         camera_press_change(p, v, [&] { v.zoom(0.5); });
@@ -194,6 +197,7 @@ TEST_CASE("camera press: a change from outside during a click stays, the wobble 
         camera_press_change(p, v, [&] { v.fit(); });
         CHECK_FALSE(frame(p, v, 10.0f, 0.0f, true));
         CHECK(v.now.target == 0.0);
+        // IEEE 754 float64 round-off from repeated 0.01-per-point drag increments.
         CHECK(v.now.azimuth == doctest::Approx(FakeState{}.azimuth + 0.10).epsilon(1e-12));
     }
 }

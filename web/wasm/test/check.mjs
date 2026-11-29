@@ -78,6 +78,7 @@ const ready = new Promise((resolve, reject) => {
     }
   });
   server.on('exit', (code) => reject(new Error(`stream_server.py exited with ${code}`)));
+  // Hang guard: stops a stuck startup wait, not a speed bar.
   setTimeout(() => reject(new Error('stream_server.py did not start')), 20000);
 });
 
@@ -85,6 +86,7 @@ const ready = new Promise((resolve, reject) => {
 // after this call (it publishes at the end of a frame), then k - 1 frames more.
 // Checks wait on frames drawn, never on a fixed time: a software adapter on a
 // CI runner draws a frame in a second or more.
+// Timeout is a hang guard that stops a stuck test, not a speed bar.
 async function framesPass(page, k = 2, timeout = 60000) {
   const f0 = await page.evaluate(() => globalThis.caliperViews.caliperStats.frames);
   const f1 = await (await page.waitForFunction((f) => {
@@ -121,7 +123,7 @@ try {
       if (s.error) return true;
       const heat = /kind=1,/.test(s.viewInfo || '');
       return s.frames >= n && s.updates > 0 && (!heat || s.checkState === 2);
-    }, wantFrames, { timeout: 120000, polling: 'raf' });
+    }, wantFrames, { timeout: 120000, polling: 'raf' }); // hang guard
   } catch (e) {
     error = String(e);
   }
@@ -137,7 +139,7 @@ try {
     if (!sent) error = 'set_data_view refused';
     // The stream's reply, then two frames that draw what it sends.
     else {
-      await page.waitForFunction((n) => globalThis.caliperDataViews.length > n, replies, { polling: 'raf', timeout: 60000 });
+      await page.waitForFunction((n) => globalThis.caliperDataViews.length > n, replies, { polling: 'raf', timeout: 60000 }); // hang guard
       await framesPass(page);
     }
   }
@@ -195,7 +197,7 @@ try {
     await page.waitForFunction(([w, h]) => {
       const s = globalThis.caliperViews.caliperStats;
       return s.cssW !== w || s.cssH !== h;
-    }, was, { polling: 'raf', timeout: 60000 });
+    }, was, { polling: 'raf', timeout: 60000 }); // hang guard
     await framesPass(page);
     await page.screenshot({ path: opt.out.replace(/\.png$/, '') + '-resized.png' });
     report.resized = await page.evaluate(() => {

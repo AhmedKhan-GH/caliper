@@ -176,7 +176,7 @@ def open_page(
     mode: str = DEFAULT_MODE,
     viewport: tuple[int, int] = (1280, 800),
     device_scale_factor: float = 1,
-    timeout: float = 30.0,
+    timeout: float = 30.0,  # hang guard: stops a stuck test, not a speed bar
     extra_args: tuple[str, ...] | list[str] = (),
 ) -> Iterator[Page]:
     """Start a browser, open one page (at `url` if given) and close both on exit."""
@@ -193,6 +193,7 @@ def probe_page(page: Page) -> dict:
     return page.evaluate(PROBE_JS)
 
 
+# Hang guard: timeout stops a stuck probe, not a speed bar.
 def probe_webgpu(mode: str = DEFAULT_MODE, *, timeout: float = 30.0) -> dict:
     """Ask headless Chromium in `mode` for a WebGPU adapter and device.
 
@@ -246,7 +247,7 @@ def static_server(directory: str | Path | None) -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=5)
+        thread.join(timeout=5)  # hang guard
 
 
 def _main() -> None:

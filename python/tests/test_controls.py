@@ -114,7 +114,7 @@ def control(route, op, conn="c1", **kw):
     return reply
 
 
-def wait_for(fn, timeout=5.0):
+def wait_for(fn, timeout=5.0):  # hang guard: stops a stuck test, not a speed bar
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if fn():
@@ -508,11 +508,11 @@ def test_step_from_running_pauses_after_that_many_checkpoints(ctl, fast):
     def between(count):
         if count == 3:
             at_boundary.set()
-            go.wait(5.0)
+            go.wait(5.0)  # hang guard
 
     with Loop(delay=0.001, between=between) as loop:
         try:
-            assert at_boundary.wait(5.0)
+            assert at_boundary.wait(5.0)  # hang guard
             assert ctl.state == "running"
             before_n = ctl.n
             before_count = loop.count
@@ -543,7 +543,7 @@ def test_a_running_run_reports_the_step_of_its_latest_checkpoint(ctl, fast, monk
     # No CONTROLS per step: the first checkpoint sends one, and a running run reports again at
     # most once every RUN_REPORT_S (caliper/_controls.py, _arm_report).
     assert len(t.controls()) <= 1 + elapsed / C.RUN_REPORT_S
-    end = time.monotonic() + 15
+    end = time.monotonic() + 15  # hang guard
     while t.controls()[-1]["run"]["step"] == 1 and time.monotonic() < end:
         caliper.step()
         time.sleep(0.01)
@@ -584,6 +584,7 @@ def test_ctrl_c_ends_a_paused_checkpoint(ctl, fast):
     start = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         caliper.step()
+    # Lower 0.25 s is the 0.3 s timer less scheduling slack, and upper 10 s is a hang guard.
     assert 0.25 < time.monotonic() - start < 10       # the interrupt, not a wait for the run
     assert ctl.state == "running"
     caliper.step()                                     # the next call does not wait
@@ -759,6 +760,8 @@ def test_an_action_that_raises(ctl):
     (_, err), (_, ok) = t.replies
     assert err["status"] == "error" and err["error"]["code"] == "action_failed"
     assert "ZeroDivisionError" in err["error"]["message"]
+    # CALIPER_NET_TEXT_MAX is 1,024 bytes (docs/reference/wire-protocol.md:196,
+    # docs/reference/run-control-messages.md:176).
     assert len(ok["message"].encode("utf-8")) <= 1024 and ok["message"] == "é" * 512
 
 
@@ -1078,7 +1081,7 @@ def test_details_errors_time_outs_and_stale_results(ctl, routes, fast):
     gate = threading.Event()
 
     def slow(ids):
-        gate.wait(5)
+        gate.wait(5)  # hang guard
         return {"label": list(ids)}
 
     caliper.items("test", details=slow)

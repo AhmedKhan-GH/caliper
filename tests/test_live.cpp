@@ -783,7 +783,7 @@ TEST_CASE("live/heartbeat: attached() follows the viewer's polls; staleness and 
     CHECK(vpid == (int32_t)getpid());
     CHECK(age < CALIPER_LIVE_ATTACH_WINDOW_NS);
 
-    // Stale: a heartbeat older than the window means "not attached".
+    // Stale: 1.5 s exceeds CALIPER_LIVE_ATTACH_WINDOW_NS (1 s in include/caliper/live.h), thus not attached.
     CaliperLiveControl* ctl = map_ctl(s);
     __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns() - 1500000000ull, __ATOMIC_RELEASE);
     CHECK(caliper_live_client_attached(c) == 0);
@@ -811,6 +811,7 @@ TEST_CASE("live/heartbeat: attached() follows the viewer's polls; staleness and 
     __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns(), __ATOMIC_RELEASE);
     CHECK(caliper_core_live_attach(core, s.c_str()) == 0);
     CHECK(std::string(caliper_core_last_error(core)).find("one viewer per session") != std::string::npos);
+    // 1.5 s exceeds CALIPER_LIVE_ATTACH_WINDOW_NS (1 s in include/caliper/live.h).
     __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns() - 1500000000ull, __ATOMIC_RELEASE);
     CHECK(caliper_core_live_attach(core, s.c_str()) == 1);
     caliper_core_live_poll(core);

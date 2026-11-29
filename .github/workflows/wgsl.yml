@@ -38,6 +38,7 @@ jobs:
           - os: windows-latest
             platform: windows-x64
     runs-on: ${{ matrix.os }}
+    # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 60
     defaults:
       run:

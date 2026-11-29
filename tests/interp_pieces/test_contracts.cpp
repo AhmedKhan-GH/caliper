@@ -74,6 +74,8 @@ TEST_CASE("example, output, and recovery pieces compile within their budgets") {
         const auto checked = caliper_builder::check_piece_json(caliper_builder::blueprint::to_json(piece), false, nullptr);
         REQUIRE_MESSAGE(checked.at("ok").get<bool>(), checked.dump(2));
         REQUIRE(piece.derive); REQUIRE(piece.draw);
+        // Piece limits from docs/reference/piece-format.md (Derive Table Keys, Quantitative Limits):
+        // kDerivePasses = 8 and derive.time_ms range 0.01 to 50 ms.
         CHECK(piece.derive->passes.size() <= 8);
         CHECK(piece.derive->time_ms.value_or(4) <= 50);
         CHECK(piece.derive->memory_mb.value_or(64) == 64);

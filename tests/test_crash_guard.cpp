@@ -187,6 +187,7 @@ TEST_CASE("guard: exception thrown by an instrument quarantines it, host survive
 }
 
 namespace {
+// Hang guard: stops a stuck test, not a speed bar.
 bool wait_for(const std::function<bool()>& pred, int ms) {
     const auto until = std::chrono::steady_clock::now() +
                        std::chrono::milliseconds(ms);

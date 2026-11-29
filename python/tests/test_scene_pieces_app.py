@@ -50,12 +50,12 @@ def log_scene(scene) -> int:
 
 def attach(url, tmp, name, log):
     app = App(url, os.path.join(tmp, name), f"where {SCENE}; wait 60; where {SCENE}; wait 400")
-    renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)
+    renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)  # hang guard
     if renderer is None or "metal" not in renderer:
         app.close()
         pytest.skip(f"the app has no Metal renderer here ({renderer})")
     lines = []
-    end = time.monotonic() + 60
+    end = time.monotonic() + 60  # hang guard
     while time.monotonic() < end and len(lines) < 2:
         lines = [l for l in app.lines if l.startswith(f"[ui] where {SCENE} ")]
         time.sleep(0.05)
@@ -75,7 +75,7 @@ def area_of(png, where):
     return img[ay:ay + ah, ax:ax + aw]
 
 
-def stable(app, where, timeout=30.0):
+def stable(app, where, timeout=30.0):  # hang guard: stops a stuck test, not a speed bar
     """The scene view's area once two captures in a row agree (the frames have every batch)."""
     end, last = time.monotonic() + timeout, None
     while time.monotonic() < end:
@@ -97,9 +97,9 @@ def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
         scene = caliper.scene(SCENE, up="+z", units="")
         sub = Subscriber(s.stream_url)
         sub.start()
-        assert sub.ready.wait(10), "the websockets viewer did not subscribe"
+        assert sub.ready.wait(10), "the websockets viewer did not subscribe"  # hang guard
         log_scene(scene)
-        end = time.monotonic() + 10
+        end = time.monotonic() + 10  # hang guard
         while time.monotonic() < end and {"cloud", "ring", "blocks", "rig/rgb", "rig/grey"} - {p for p, _ in sub.updates}:
             time.sleep(0.05)
 
