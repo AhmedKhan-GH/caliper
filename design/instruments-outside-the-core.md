@@ -24,7 +24,7 @@ format and the entry points for hot reload under [Undecided](roadmap.md#undecide
   `git filter-repo` rather than copied as a fresh start, because it is the
   record of how each instrument was built.
 - `CALIPER_BUILD_INSTRUMENTS` goes away with them.
-- `examples/hello_world` and `examples/mnist/instrument` stay, because the tutorials embed
+- `examples/hello_world` and `examples/mnist` stay, because the tutorials embed
   them and the tests load them.
 
 ### Shipping the SDK

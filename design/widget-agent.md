@@ -237,7 +237,7 @@ outside the session's scope as well (`agent.out_of_scope`), whatever the model n
 command table: for each kind of target its reads and its edits, the commands that are never in a scope (`blueprint.set_text`,
 `blueprint.new`, `blueprint.open`, `instrument.open`, `layout.set`, `data.import`) and the groups that are never in one (`history`,
 `instrument`, `preview`), and `panel.render` as the one command that needs vision. Both the sidecar
-(`caliper_agent/widget.py`, which reads it at start) and the app's context bundle (which embeds it at build time) apply
+(`python/caliper/agent/widget.py`, which reads it at start) and the app's context bundle (which embeds it at build time) apply
 the same rule to the command table, so the two agree from one definition, and the rule reads each command's flags and
 arguments schema rather than a list of schemas: a listed read that mutates, or a listed edit that loses its boolean
 `dry_run` or becomes destructive, drops out of the scope. A property's scope depends on its owner, so the file has a
@@ -526,8 +526,8 @@ them.
   frame thread never waits. An answer that arrives after the model or the address changed is dropped, and does not
   count as a change.
 
-**Built: the presets as data.** The table below is one file, `src/builder/agent/caliper_agent/presets.json`, which the
-sidecar reads (`caliper_agent/presets.py`, `--preset <id>`) and the key store embeds at build time, so both know the
+**Built: the presets as data.** The table below is one file, `python/caliper/agent/presets.json`, which the
+sidecar reads (`python/caliper/agent/presets.py`, `--preset <id>`) and the key store embeds at build time, so both know the
 same ids, base URLs and key variables; a test keeps the file and both tables of this section equal. The ids are
 `anthropic` (the Claude preset, which keeps the key store's existing id and Keychain account), `openai`, `gemini`,
 `openrouter`, `ollama`, `lmstudio` and `custom`. No preset names a default model: the person picks one, and the Claude
@@ -606,7 +606,7 @@ can override either answer, and can run the probe again. The context length come
 one, else from the person's setting, else 8,192 tokens are assumed. The Claude preset needs no probe, since every model
 it offers takes tools and images.
 
-**Built: the probe and its cache** (`caliper_agent/probe.py`, `caliper_agent/capabilities.py`), run by the settings
+**Built: the probe and its cache** (`python/caliper/agent/probe.py`, `python/caliper/agent/capabilities.py`), run by the settings
 through `caliper-agent probe`, which prints one JSON object (Widget agent, `docs/agents/widget-agent.md`, has its
 fields). The design above was made concrete as follows:
 

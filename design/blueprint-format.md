@@ -7,7 +7,7 @@ A blueprint is a text file that describes an instrument built from data: the sou
 Built:
 
 - the library `caliper_builder_blueprint` in `src/builder/blueprint/`, with its headers in `src/builder/include/caliper_builder/blueprint/`, which parses a blueprint, validates it, writes it back in canonical TOML and JSON, and applies a JSON merge patch to one panel or source;
-- the JSON Schema of the canonical JSON form, `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json`;
+- the JSON Schema of the canonical JSON form, `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json`;
 - the tests in `src/builder/blueprint/tests/`;
 - the command handlers that edit a blueprint (`blueprint.*`, `source.*`, `panel.*`, `layout.*`), in the builder session ([Builder session](builder-session.md));
 - the first slice of the blueprint runtime in `src/host/blueprint_runtime/`, which draws a blueprint's panels natively from the data the session resolves, with its development harness `caliper-blueprint-shot` and the renderer behind `panel.render`, described in [The blueprint runtime](#the-blueprint-runtime);
@@ -37,8 +37,8 @@ A blueprint is one TOML table. Its keys, at the top level:
 
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `caliper_blueprint` | integer | Yes | | The format version. This page defines version `0`. |
-| `instrument` | table | Yes | | The instrument's identity, in [The instrument](#the-instrument). |
+| `caliper_blueprint` | integer | Yes | | The format version. Current format version is `4` (versions `0` to `3` are retired). |
+| `instrument` | table | No | none | Optional instrument metadata, in [The instrument](#the-instrument). |
 | `source` | array of tables | No | none | The sources, in [Sources](#sources). |
 | `panel` | array of tables | No | none | The panels, in [Panels](#panels). |
 | `layout` | layout node | No | a vertical split of every panel | The arrangement of the panels, in [Layout](#layout). |
@@ -50,11 +50,13 @@ Every key that this page does not name is an error, `blueprint.unknown_key`, so 
 
 ### The instrument
 
+In blueprint format version 4, `[instrument]` is optional and holds no `id` key; the manifest `<stem>.caliper.toml` is the sole source of a saved blueprint instrument's ID.
+
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `id` | id | Yes | | The instrument's id in the workspace. It names the folder `instruments/<id>/` and the files in it. |
-| `title` | text, at most 256 characters, not empty | No | the `id` | The name shown for the instrument. |
+| `title` | text, at most 256 characters, not empty | No | none | The name shown for the instrument. |
 | `description` | long text, at most 4,096 characters | No | none | Prose about the instrument. Comments are not kept by the canonical writer, so this is the place for notes. |
+| `layout_locked` | boolean | No | `false` | Whether the layout is locked and components stay non-closable. |
 | `x` | table | No | none | Extensions. |
 
 An id matches `[a-z][a-z0-9_-]{0,63}`: a lower-case letter, then at most 63 lower-case letters, digits, `_` or `-`. The instrument, every source and every panel have ids of this form. Sources and panels have separate sets of ids, so a source and a panel may share one, as `loss` does in the example; two sources, or two panels, may not.
@@ -305,7 +307,7 @@ A blueprint has one canonical TOML text and one canonical JSON form. Both are a 
 The canonical TOML writer:
 
 - writes `caliper_blueprint`, then, when they are present, a root `layout` that is a panel id and the root `x`, then the tables `[instrument]`, each `[[source]]` followed directly by its `[[source.transform]]` tables indented by two spaces, each `[[panel]]` and `[layout]`, with a blank line before each table except the transforms;
-- writes the keys of each table in a fixed order: `id`, `title`, `description`, `x` in `[instrument]`; `id`, `catalog`, `sql`, `from`, `x` in a source; `op`, `axis`, `index`, `start`, `stop`, `step`, `fn`, `keepdims`, `mode`, `x` in a transform; `id`, `primitive`, `title`, `bind`, `options`, `x` in a panel; and `split` or `tabs`, `ratio`, `title`, `children`, `x` in a layout node;
+- writes the keys of each table in a fixed order: `title`, `description`, `layout_locked`, `x` in `[instrument]`; `id`, `catalog`, `sql`, `from`, `x` in a source; `op`, `axis`, `index`, `start`, `stop`, `step`, `fn`, `keepdims`, `mode`, `x` in a transform; `id`, `primitive`, `title`, `bind`, `options`, `x` in a panel; and `split` or `tabs`, `ratio`, `title`, `children`, `x` in a layout node;
 - writes `bind`, `options`, `x` and nested layout nodes as inline tables on one line, with the keys of `bind`, `options` and `x` in byte order;
 - writes a key only when the `Blueprint` value holds it, so an explicit default such as `keepdims = false` stays as written;
 - writes strings as basic strings with escapes, or as multi-line basic strings when they hold a line feed; integers in decimal; and floating-point numbers in a form that reads back to the same value and always has a `.` or an exponent, so a range written `[0, 255]` is written back as `[0.0, 255.0]`;
@@ -315,25 +317,23 @@ The writer does not keep comments, blank lines or the author's key order. That i
 
 ### Canonical JSON
 
-The canonical JSON form is the document's tables as JSON objects, under the same keys, so the arrays of tables are the arrays `"source"`, `"panel"` and `"transform"`. Keys are sorted in byte order, the text is compact UTF-8, and the empty arrays and tables that the TOML writer leaves out are left out. The JSON Schema `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` (draft 2020-12) describes this form. The web viewer reads it, so it holds nothing that is specific to TOML.
+The canonical JSON form is the document's tables as JSON objects, under the same keys, so the arrays of tables are the arrays `"source"`, `"panel"` and `"transform"`. Keys are sorted in byte order, the text is compact UTF-8, and the empty arrays and tables that the TOML writer leaves out are left out. The JSON Schema `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` (draft 2020-12) describes this form. The web viewer reads it, so it holds nothing that is specific to TOML.
 
 The schema checks the structure, the types, the keys of each table, the enumerations, the ranges, the slots and options of each primitive and the three source forms. It does not check what needs the whole document or the catalog: references, cycles, layout placement, shapes and columns. A document that the schema accepts may still fail validation; a document that validates always passes the schema.
 
 The schema, embedded from its file so that this page cannot drift from it:
 
 ```json
---8<-- "src/builder/blueprint/schema/caliper-blueprint-v3.schema.json"
+--8<-- "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json"
 ```
 
 ## Versioning
 
-`caliper_blueprint` is the version of the format. Version 0 promises that a reader of version 0 reads every version 0 document the same way: the keys, their types, their defaults and their meanings on this page do not change. Because parsing is strict, any new key, primitive, option, colormap or transform, and any change of meaning, makes a new version. Data that does not change the meaning of a blueprint goes in `x` and needs no new version.
+`caliper_blueprint` is the version of the format. Version 4 (`caliper_blueprint = 4`) is the current unified format, retiring versions `0` to `3` and removing `[instrument].id` so the manifest `<stem>.caliper.toml` is the sole source of a saved blueprint instrument's ID. Because parsing is strict, any new key, primitive, option, colormap or transform, and any change of meaning, makes a new version. Data that does not change the meaning of a blueprint goes in `x` and needs no new version.
 
 A reader refuses a version it does not know with `blueprint.unsupported_version`, whose message names the document's version and the versions the reader knows, and asks for a newer Caliper when the document is newer. It reports no other error for that document, because the keys of a later version would only add noise. A value of `caliper_blueprint` that is not an integer is `blueprint.wrong_type`.
 
-A later reader keeps reading version 0. It migrates an older document in its JSON form, one version at a time, before decoding it, and the canonical writer then writes the newest version, so a saved blueprint moves forward only when it is saved. Version 0 has no migrations.
-
-Version 1 adds the primitive `scene` and the array `control`, and [Instruments](instruments.md) defines both. The library reads the versions 0 and 1. Version 1 is a strict superset of version 0, so the migration changes only the number, and the canonical writers write the version that the blueprint holds. A version 0 document that uses a key of version 1 gets the errors of version 0, `blueprint.unknown_primitive` or `blueprint.unknown_key`. An edit that adds a scene panel or a control to a version 0 blueprint raises its version to 1 in the same step (`required_version()` in `blueprint.h`). The schema of version 1 is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json`, and `caliper-mcp` serves it as a second resource.
+The JSON Schema for version 4 is `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` (`$id = "urn:caliper:schema:blueprint:v4"`), and `caliper-mcp` serves it at `caliper://schema/caliper-blueprint-v4.schema.json`.
 
 ### Programs and Provenance
 
@@ -473,7 +473,7 @@ blueprint = "attention-entropy.blueprint.toml"
 
 - `[compat].abi_epoch` is not required for a blueprint-based instrument and is not written, because there is no binary to check. The loader refuses it as a manifest error, and likewise `[compat].torch`, `[build]`, `[services]` and `[data]`, so that a library's manifest with `kind = "blueprint"` added by mistake is never taken for a blueprint-based instrument. `[compat].min_host` still applies. `[data].schema` has no meaning for a blueprint-based instrument, which keeps no data of its own: the host gives it no data folder.
 - The manifest's `instrument.id` keeps the manifest's grammar (`[a-z0-9.-]`, dot-separated), which has no `_`. `instrument.save` writes `local.<id>`, with each `_` of the workspace id replaced by `-`, unless the caller names another id; it refuses an id that another instrument of the workspace already has. The loader never compares the folder's name with the manifest id.
-- `instrument.save` writes `name` from the blueprint's `instrument.title` (or its id), `summary` from `instrument.description` when that is one line of at most 200 characters, and `version = "0.1.0"` for a new instrument.
+- `instrument.save` writes `name` from the blueprint's `instrument.title` (or the workspace id), `summary` from `instrument.description` when that is one line of at most 200 characters, and `version = "0.1.0"` for a new instrument.
 - The blueprint names the format version it needs with `caliper_blueprint`. When it lists the instrument, the loader reads that line without parsing the TOML and refuses a version it does not read.
 
 ### The blueprint-based instrument in the loader
@@ -485,7 +485,7 @@ Built in `src/host/instrument_manifest.*`, `src/host/instrument_loader.*` and `s
 - Listing is cheap: the manifest (at most 64 KiB and no dotted key of more than 32 parts, one folder down or in the workspace), the blueprint file (a regular file in the manifest's folder, not a symbolic link, at most 512 KiB), its `caliper_blueprint` line, `min_host`, the blueprint runtime and the format version.
 - With the builder (`CALIPER_WITH_BUILDER`), `caliper_host_lib` links `caliper_builder_blueprint`, and `InstrumentLoader::check_blueprint` reads the blueprint again, parses it with `parse_toml`, validates it with `validate` and locates every diagnostic; the first error becomes the instrument's reason. `read_blueprint_file` in `instrument_blueprint.h` returns the parsed blueprint for the app. Without the builder every blueprint-based instrument is refused with the reason that the build has no blueprint runtime.
 - `launch()` on a blueprint-based instrument validates it and returns false, leaving a valid one `READY` with a recognisable reason until the app opens its page instead.
-- `caliper list` and `caliper check` print each instrument's kind, `caliper check` validates a blueprint-based instrument fully and prints the validator's diagnostics with their lines and columns, `caliper install` refuses a blueprint-based instrument, and `GET /v0/instruments` has a `kind` field.
+- `caliper list` and `caliper check` print each instrument's kind, `caliper check` validates a blueprint-based instrument fully and prints the validator's diagnostics with their lines and columns, `caliper install` installs both library and blueprint-based instruments, and `GET /v0/instruments` has a `kind` field.
 - A test saves an instrument through a `Session` and lists it through the loader, which accepts what `instrument.save` writes unchanged.
 
 ## Limits

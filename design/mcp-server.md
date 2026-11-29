@@ -373,7 +373,7 @@ other flags when `caliper-mcp` parses the app's table; its annotations stay `rea
 |---|---|---|
 | `caliper://docs/<path>` | A Markdown page (`.md`) under the `--docs` folder | `text/markdown` |
 | `caliper://sdk/<path>` | A header (`.h`, `.hpp`) under the `--sdk` folder | `text/x-c`, `text/x-c++hdr` |
-| `caliper://schema/caliper-blueprint-v3.schema.json` | The JSON Schema of a blueprint's canonical JSON, compiled into `caliper-mcp` from `src/builder/blueprint/schema/` | `application/schema+json` |
+| `caliper://schema/caliper-blueprint-v4.schema.json` | The JSON Schema of a blueprint's canonical JSON, compiled into `caliper-mcp` from `src/builder/blueprint/schema/` | `application/schema+json` |
 | `caliper://commands/command_table.json` | The command table the tools come from, in the form of `GET /v0/commands` | `application/json` |
 
 `resources/list` lists them sorted by URI, 200 to a page, with an opaque `nextCursor`. `resources/templates/list`

@@ -16,7 +16,7 @@ The migration from version 0 to version 1 changes only the number, because versi
 
 An edit that adds a scene panel or a control to a version 0 blueprint raises the version to 1 in the same command. The edit and the new number are one undo step. The fixtures of version 0 and their canonical text thus stay unchanged.
 
-The JSON Schema of version 1 is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json`, beside the schema of version 0. Its `$id` is `urn:caliper:schema:blueprint:v3`.
+The current unified JSON Schema is format version 4 (`src/builder/blueprint/schema/caliper-blueprint-v4.schema.json`, `$id` `urn:caliper:schema:blueprint:v4`), which retires versions `0` to `3` and removes `[instrument].id` so the manifest `<stem>.caliper.toml` is the sole source of a saved blueprint instrument's ID.
 
 ### Scene Primitive
 
