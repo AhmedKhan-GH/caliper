@@ -88,7 +88,7 @@ __all__ = [
     "SceneUpdate", "SceneTransforms", "SceneClear", "SceneClasses", "entity_path_ok",
     "scene_view_info", "resolve_scene_data_view",
     "Text", "Recordings", "RecordingOpen", "Cursor", "TimeState", "stamp_text_ok",
-    "SplitUpdates",
+    "SplitUpdates", "split_update",
     "Program", "ProgramState", "Resource", "SplitResources", "resource_parts",
 ]
 

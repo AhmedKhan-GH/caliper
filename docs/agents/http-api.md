@@ -31,7 +31,7 @@ caliper shot --instruments build --launch com.example.my-viewer --frames 216000 
 When the HTTP interface listens, the process prints the address and **your session token**. It also writes the address and a token for outside agents to the **connection file** (`api.json`):
 
 ```text
-[api] Caliper API on http://127.0.0.1:7341/v0 with the session token <token> (agents read <API file>, whose commands are reviewed)
+[api] Caliper HTTP API on http://127.0.0.1:7341/v0 with the session token <token> (agents read <API file>, whose commands are reviewed)
 [api] Instruments in a browser at http://127.0.0.1:7341/v0/blueprint?token=<viewer token>&instrument=<id>
 ```
 

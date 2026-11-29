@@ -163,6 +163,10 @@ public:
     // button does (SideChat::use_ollama()).
     bool has_ollama_offer() const;
     bool use_ollama();
+    // Answers the oldest open agent permission request with the first option
+    // matching `policy` ("allow" or "deny"), as a click on that button does;
+    // returns the answered card's label, or "" when no request is open.
+    std::string answer_permission(const std::string& policy);
 
     // Before the session and the UI context go: stops the agent.
     void shutdown();

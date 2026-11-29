@@ -483,14 +483,16 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                             float y = p.y + (open ? m.pad * 0.5f : 0.0f);
                             const float tw = draw_tag(cdl, L, v2(ix, y), line, open ? L.secondary : L.faint, "PERMISSION");
                             const float x = ix + tw + gap;
+                            const float aw = open ? 0.0f : extent(L.ui, L.small_size, it.answer).x;
+                            const float lw = side_chat_detail::permission_label_width(iw, tw, aw, gap, open);
                             if (!it.command.empty())
                                 draw_str(cdl, L.mono, L.mono_size, v2(x, y + (line - mono_h) * 0.5f), open ? L.text : L.secondary,
-                                         fit(L.mono, L.mono_size, label, ix + iw - x));
+                                         fit(L.mono, L.mono_size, label, lw));
                             else
                                 draw_str(cdl, L.ui, L.ui_size, v2(x, y + (line - ui_h) * 0.5f), open ? L.text : L.secondary,
-                                         fit(L.ui, L.ui_size, label, ix + iw - x));
+                                         fit(L.ui, L.ui_size, label, lw));
                             if (!open) {
-                                const float ax = p.x + w - extent(L.ui, L.small_size, it.answer).x;
+                                const float ax = p.x + w - aw;
                                 draw_str(cdl, L.ui, L.small_size, v2(ax, y + (line - small_h) * 0.5f), L.faint, it.answer);
                                 return;
                             }

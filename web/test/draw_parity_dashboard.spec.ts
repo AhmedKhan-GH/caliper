@@ -26,14 +26,15 @@
 //     of each region is printed and recorded (parity-metrics), not gated;
 //   - text: the app draws its text with ImGui's rasterizer and the page with the browser's, so the
 //     comparison masks the box of every string the page draws (globalThis.caliperTextLog, grown by
-//     2 pixels) in both pictures, and checks the strings and their places on their own: the
+//     1 pixel for the Math.round vs IM_TRUNC origin and ascent-ceiling difference between Canvas 2D
+//     and ImGui) in both pictures, and checks the strings and their places on their own: the
 //     layout's rectangles of every panel and control are the app's to the pixel, the tab labels are
 //     the app's, and each panel's title is drawn by the page at the app's place exactly, as the
 //     same rule computes it on both sides. The legend's names and the toggle's text are drawn. The
 //     labels that the programs' text tables give are drawn by the same ImGui code in both, over each
 //     scene; each side reports their strings and boxes (the app's report.json, the module's stats),
 //     the test checks the same strings in the same boxes and each scene on the app's rectangle,
-//     exactly, and masks those boxes in both pictures, as the page's text.
+//     exactly, and masks those exact boxes in both pictures.
 //
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
 // folder and CALIPER_DRAW_PARITY_CAPTURES, and the test's figures as parity-metrics-dashboard-<project>.json
@@ -592,11 +593,23 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     state.panels.filter((p: Json) => p.primitive === 'scene').map((p: Json) => p.id).sort());
 
   // The pixels, with the text masked: the page's strings and the labels over the scenes, of both sides.
+  // Page text boxes from globalThis.caliperTextLog are grown by 1 px: look.ts:88-89 rounds origins with
+  // Math.round and places the baseline at top + size * ASCENT, whereas ImFont::RenderText truncates origins
+  // with IM_TRUNC (third_party/imgui/imgui_draw.cpp:5823-5824) and ceilings ascent with ImCeil (:4768),
+  // shifting ImPlot ticks, legend text, and mono descenders by up to 1 px relative to the logged box
+  // (measured on this fixture: 39 differing glyph pixels in the 1 px ring, 0 in the 2 px ring on SwiftShader
+  // and WebGPU). Scene labels run the same ImGui code on both sides and DrawnLabel already includes the 1 px
+  // shadow (src/host/live/scene_overlays.cpp:159), so their exact boxes need 0 px growth (0 differing pixels
+  // outside them).
+  const PAGE_TEXT_MASK_PAD = 1;
   const mask = new Uint8Array(W * H);
-  const masked = [...shot.texts, ...Object.values(appLabels).flat(), ...Object.values(shot.labels).flat()];
-  for (const t of masked)
-    for (let y = Math.max(0, Math.floor(t.y) - 2); y < Math.min(H, Math.ceil(t.y + t.h) + 2); y++)
-      for (let x = Math.max(0, Math.floor(t.x) - 2); x < Math.min(W, Math.ceil(t.x + t.w) + 2); x++) mask[y * W + x] = 1;
+  const maskBoxes = (boxes: TextBox[], pad: number) => {
+    for (const t of boxes)
+      for (let y = Math.max(0, Math.floor(t.y) - pad); y < Math.min(H, Math.ceil(t.y + t.h) + pad); y++)
+        for (let x = Math.max(0, Math.floor(t.x) - pad); x < Math.min(W, Math.ceil(t.x + t.w) + pad); x++) mask[y * W + x] = 1;
+  };
+  maskBoxes(shot.texts, PAGE_TEXT_MASK_PAD);
+  maskBoxes([...Object.values(appLabels).flat(), ...Object.values(shot.labels).flat()], 0);
   // The regions: each panel and control on the app's rectangle, each tab strip, and the rest (the splitters).
   const names = ['rest'], kinds = ['rest'], region = new Uint8Array(W * H);
   const paint = (r: { x: number; y: number; w: number; h: number }, name: string, kind: string) => {

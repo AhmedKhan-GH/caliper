@@ -47,6 +47,8 @@ import os
 import sys
 from pathlib import Path
 
+from caliper._names_gen import PRODUCT_TITLES, PROGRAM_AGENT
+
 from . import __version__
 from .keyguard import KEY_ENV, MODEL_KEY_ENV, SCRUBBER, KeyStatus, install_guards, take_key_from_environment
 
@@ -89,9 +91,10 @@ def _widget_requests(text: str) -> int:
     try:
         value = int(text)
     except ValueError:
-        raise argparse.ArgumentTypeError("the widget agent's budget is a whole number of requests") from None
+        raise argparse.ArgumentTypeError(
+            f"{PRODUCT_TITLES['agent']}'s widget budget is a whole number of requests") from None
     if not 1 <= value <= 20:
-        raise argparse.ArgumentTypeError("the widget agent's budget is from 1 to 20 requests")
+        raise argparse.ArgumentTypeError(f"{PRODUCT_TITLES['agent']}'s widget budget is from 1 to 20 requests")
     return value
 
 
@@ -103,13 +106,14 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "probe":
         return probe_main(argv[1:])
-    parser = argparse.ArgumentParser(prog="caliper-agent",
-                                     description="The widget agent of Caliper, an ACP agent on stdio.")
-    parser.add_argument("--api-file", help="Caliper API's file (default: api.json in the app-data folder); a session "
-                                           "whose session/new hands Caliper's MCP server uses that server's --api-file")
+    parser = argparse.ArgumentParser(prog=PROGRAM_AGENT,
+                                     description=f"{PRODUCT_TITLES['agent']}, an ACP agent on stdio.")
+    parser.add_argument("--api-file", help=f"{PRODUCT_TITLES['http_api']} file (default: api.json in the app-data "
+                                           f"folder); a session whose session/new hands the {PRODUCT_TITLES['mcp']} "
+                                           "server uses that server's --api-file")
     parser.add_argument("--command-table", help="the command descriptor table as JSON")
-    parser.add_argument("--widget-scopes", help="the widget agent's scope rule (default: widget_scopes.json beside "
-                                                "the command table)")
+    parser.add_argument("--widget-scopes", help=f"{PRODUCT_TITLES['agent']}'s widget scope rule (default: "
+                                                "widget_scopes.json beside the command table)")
     parser.add_argument("--tools", help="only these commands, as a comma-separated list of names and groups")
     parser.add_argument("--preset", help="a provider preset of presets.json: anthropic (Claude), openai, gemini, "
                                          "openrouter, ollama, lmstudio or custom")
@@ -127,8 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--context-length", type=_context_length,
                         help="the model's context length in tokens, the person's setting (default: the cached probe, "
                              "else 8192 for an OpenAI-compatible model); for the Ollama preset, the context length "
-                             "the model is loaded with in every session (default: 32768 for the widget agent, 81920 "
-                             "for the general role)")
+                             f"the model is loaded with in every session (default: 32768 for {PRODUCT_TITLES['agent']} "
+                             "widget sessions, 81920 for the general role)")
     parser.add_argument("--cache-dir", help="the folder of the capability cache (model-capabilities.json)")
     parser.add_argument("--no-compaction", action="store_true", help="turn server-side compaction off")
     parser.add_argument("--widget-requests", type=_widget_requests,
@@ -137,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="store_true", help="print the version and exit")
     args = parser.parse_args(argv)
     if args.version:
-        print(f"caliper-agent {__version__}")
+        print(f"{PROGRAM_AGENT} {__version__}")
         return 0
 
     reader, writer = _protocol_streams()
@@ -167,13 +171,13 @@ def main(argv: list[str] | None = None) -> int:
 
     table = Path(args.command_table) if args.command_table else _default_command_table()
     if table is None:
-        print("caliper-agent: no command table; pass --command-table.", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: no command table; pass --command-table.", file=sys.stderr)
         return 2
     try:
         commands = load_command_table(table)
         tools = derive_tools(commands, name_filter(args.tools) if args.tools else None)
     except TableError as exc:
-        print(f"caliper-agent: {exc}", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: {exc}", file=sys.stderr)
         return 2
     scope_file = Path(args.widget_scopes) if args.widget_scopes else default_scope_file(table)
     scope_rule = None
@@ -181,10 +185,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             scope_rule = ScopeRule.load(scope_file)
         except WidgetError as exc:
-            print(f"caliper-agent: {exc}", file=sys.stderr)
+            print(f"{PROGRAM_AGENT}: {exc}", file=sys.stderr)
             return 2
     else:
-        print("caliper-agent: no widget scope file; widget sessions are refused.", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: no widget scope file; widget sessions are refused.", file=sys.stderr)
 
     script = None
     script_path = os.environ.get(SCRIPT_ENV, "")
@@ -192,28 +196,28 @@ def main(argv: list[str] | None = None) -> int:
         try:
             script = load_script(script_path)
         except (OSError, ValueError) as exc:
-            print(f"caliper-agent: the test script cannot be read: {exc}", file=sys.stderr)
+            print(f"{PROGRAM_AGENT}: the test script cannot be read: {exc}", file=sys.stderr)
             return 2
     backoff = float(script.get("backoff_scale", 1.0)) if script is not None else 1.0
 
     cache = ProbeCache(args.cache_dir) if args.cache_dir else None
     for warning in (cache.warnings if cache is not None else []):
-        print(f"caliper-agent: {warning}", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: {warning}", file=sys.stderr)
 
     try:
         choice = choose(args.preset, args.provider, args.base_url)
     except (PresetError, BaseUrlError) as exc:
-        print(f"caliper-agent: {exc}", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: {exc}", file=sys.stderr)
         return 2
     for warning in choice.warnings():
-        print(f"caliper-agent: {warning['message']}", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: {warning['message']}", file=sys.stderr)
 
     provider = None
     refusal: OfflineError | None = None
     if choice.api == "claude":
         model_ids = tuple(m.id for m in MODELS)
         if args.model is not None and args.model not in model_ids:
-            print(f"caliper-agent: unknown model {args.model}; choose one of {', '.join(model_ids)}.",
+            print(f"{PROGRAM_AGENT}: unknown model {args.model}; choose one of {', '.join(model_ids)}.",
                   file=sys.stderr)
             return 2
         key_status, key_required, default_model = claude_status, True, args.model or DEFAULT_MODEL
@@ -230,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                     refusal = exc
     else:
         if not args.model:
-            print("caliper-agent: an OpenAI-compatible server needs --model.", file=sys.stderr)
+            print(f"{PROGRAM_AGENT}: an OpenAI-compatible server needs --model.", file=sys.stderr)
             return 2
         key_status, key_required, default_model = model_status, False, args.model
         base_url = choice.base_url
@@ -263,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
         except OfflineError as exc:
             refusal = exc
     if refusal is not None:
-        print(f"caliper-agent: {refusal}", file=sys.stderr)
+        print(f"{PROGRAM_AGENT}: {refusal}", file=sys.stderr)
 
     graph = build_agent(tools, SYSTEM_PROMPT)
 
@@ -308,7 +312,7 @@ def probe_main(argv: list[str]) -> int:
     """`caliper-agent probe`: prints one JSON object on stdout; 2 for bad usage."""
     import json
 
-    parser = argparse.ArgumentParser(prog="caliper-agent probe",
+    parser = argparse.ArgumentParser(prog=f"{PROGRAM_AGENT} probe",
                                      description="Checks what a model can do (tool calling, vision, context length) "
                                                  "and prints one JSON object.")
     parser.add_argument("--preset", help="a provider preset of presets.json")
@@ -341,7 +345,7 @@ def probe_main(argv: list[str]) -> int:
     from .stub_transport import StubTransport
 
     def fail(message: str) -> int:
-        print(SCRUBBER.scrub(f"caliper-agent probe: {message}"), file=sys.stderr)
+        print(SCRUBBER.scrub(f"{PROGRAM_AGENT} probe: {message}"), file=sys.stderr)
         return 2
 
     try:

@@ -1,6 +1,6 @@
 # Side Chat
 
-The side chat is a pane in Caliper App where your own agent works with you over the Agent Client Protocol (ACP). It supports Claude Code and Codex through their adapters, Gemini CLI, opencode, and any other ACP agent that you add by command. [Agent Roles](agent-roles.md) explains when to use the side chat and when to use Caliper Agent.
+The side chat is a pane in Caliper App where your own agent works with you over the Agent Client Protocol (ACP). It supports Claude Code and Codex through their adapters, Antigravity, opencode, and any other ACP agent that you add by command. [Agent Roles](agent-roles.md) explains when to use the side chat and when to use Caliper Agent.
 
 ## Side Chat Access
 
@@ -18,7 +18,7 @@ The app detects four agents by checks for their commands on `PATH`. It runs no p
 |---|---|---|
 | Claude Code | `npx -y @agentclientprotocol/claude-agent-acp` | `npx` and `claude` |
 | Codex | `npx -y @agentclientprotocol/codex-acp` | `npx` and `codex` |
-| Gemini CLI | `gemini --acp` | `gemini` |
+| Antigravity | `agy acp` | `agy` |
 | opencode | `opencode acp` | `opencode` |
 
 A custom agent has a name and one command line. The app splits the line into words as a POSIX shell does, with single quotes, double quotes, and backslashes only. It supports no variables, globbing, or redirection, and it executes the program without a shell. The chosen agent and the custom command belong to app settings, never to a workspace.

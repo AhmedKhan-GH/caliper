@@ -65,12 +65,35 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     const picks = JSON.parse(fs.readFileSync(path.join(fixture, 'picks.json'), 'utf8'));
     const frames = fs.readFileSync(path.join(fixture, 'frames.bin')).toString('base64');
     const density = variant !== '' && variant !== 'exposure' && variant !== 'sparse_graph';
-    const rasterCount = variant === 'narrow_cells' ? 16 : variant === 'connected_cells' ? 93 : 512;
+    // Derive each dense variant's expected node count and 1-px density-marker IDs from the fixture's
+    // graph_dense.viewer.json `nodes` resource (exported by tests/interp_pieces/test_gpu.mm and
+    // tests/interp_pieces/dense_cells.h): nodes.count is the total node count (512 for density and
+    // density_narrow, 16 for narrow_cells, 93 for connected_cells), and node_vs of
+    // src/builder/programs/library/pieces/attribution_graph/1/draw.wgsl:186-199 switches a node to a
+    // single-pixel density marker when its screen radius `nodes[i].position.w * (plan.size * 0.5) < 2.0`
+    // (position.w is f32 at byte 12 of each 48-byte node record under identity clip; all nodes in
+    // density/density_narrow/narrow_cells and nodes 0..90 in connected_cells).
+    let rasterCount = 0;
+    const densityIds = new Set<number>();
+    if (density) {
+      const viewer = JSON.parse(fs.readFileSync(path.join(fixture, 'graph_dense.viewer.json'), 'utf8'));
+      const nodes = viewer.resources.find((r: { resource: string }) => r.resource === 'nodes');
+      expect(nodes, 'graph_dense.viewer.json holds the nodes resource').toBeDefined();
+      rasterCount = nodes.count;
+      expect(rasterCount, 'the fixture nodes resource is non-empty').toBeGreaterThan(0);
+      const nodeBytes = Buffer.from(nodes.bytes);
+      for (let i = 0; i < nodes.count; ++i) {
+        const radiusPx = nodeBytes.readFloatLE(i * nodes.stride + 12) * (plan.size * 0.5);
+        if (radiusPx < 2.0) densityIds.add(i);
+      }
+      expect(densityIds.size, 'the fixture holds density markers (radius < 2 px)').toBeGreaterThan(0);
+    }
     expect(plan.programs.map((p: { id: string }) => p.id).sort()).toEqual(
       density ? ['graph_dense'] : variant === 'exposure' ? ['graph', 'graph_selected', 'graph_selected_weak'] :
         variant === 'sparse_graph' ? ['graph', 'graph_selected'] :
         ['examples_0', 'examples_1', 'graph', 'graph_selected', 'logits', 'recovery']);
     if (density) {
+      // Viewport sizes from tests/interp_pieces/test_gpu.mm:305-307 (512, 256, 256) and dense_cells.h:226,251 (512).
       expect(plan.size).toBe(variant === 'density' || variant === 'connected_cells' ? 512 : 256);
       expect(picks.graph_dense).toHaveLength(rasterCount);
       expect(new Set(picks.graph_dense.map(([x, y]: number[]) => `${x},${y}`)).size).toBe(rasterCount);
@@ -144,7 +167,8 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
             visible.set(webIds[p + 1], (visible.get(webIds[p + 1]) ?? 0) + 1);
           }
           expect([...visible.keys()].sort((a, b) => a - b)).toEqual(Array.from({ length: rasterCount }, (_, i) => i));
-          const markers = [...visible.entries()].filter(([id]) => variant !== 'connected_cells' || id < 91);
+          const markers = [...visible.entries()].filter(([id]) => densityIds.has(id));
+          expect(markers).toHaveLength(densityIds.size);
           expect(markers.every(([, count]) => count === 1), 'Each density marker occupies one pixel.').toBe(true);
         }
         for (const [x, y, item] of picks[pp.id]) {

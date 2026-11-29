@@ -87,6 +87,8 @@ from pydantic_ai.messages import (CompactionPart, FunctionToolResultEvent, Model
                                   PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, ThinkingPart,
                                   SystemPromptPart, ThinkingPartDelta, ToolCallPart, ToolReturnPart)
 
+from caliper._names_gen import PRODUCT_TITLES, PROGRAM_AGENT
+
 from .acp import Connection, PeerClosed, RpcError
 from .caliper_api import CaliperApi, ToolOutput
 from .keyguard import scrub
@@ -737,8 +739,8 @@ class TurnRunner:
 
     def _say_context_full(self, model_id: str, exc: _ContextFull) -> None:
         limit = exc.limit
-        where = ("the widget agent's settings" if self.role == "widget"
-                 else "caliper-agent's command line (--context-length)")
+        where = (f"{PRODUCT_TITLES['agent']} settings" if self.role == "widget"
+                 else f"{PROGRAM_AGENT}'s command line (--context-length)")
         kv = (getattr(self._provider, "native", None) or {}).get("kv_bytes_per_token")
         cost = (f"; {2 * limit:,} tokens would take about {limit * kv / 1e9:.1f} GB more memory for this model"
                 if isinstance(kv, int) and kv > 0 else ", which takes more memory")

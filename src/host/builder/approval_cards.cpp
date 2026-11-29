@@ -7,6 +7,7 @@
 
 #if CALIPER_WITH_BUILDER
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "names_gen.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"   // JobsTrayPresence
 
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <string>
 #endif
 
 namespace caliper_host {
@@ -82,9 +84,10 @@ std::string upper(std::string s) {
 
 std::string approval_who(const cb::CommandInvocation& inv) {
     switch (inv.origin) {
-        case cb::CommandOrigin::mcp: return "MCP agent";
-        case cb::CommandOrigin::agent: return inv.preview.empty() ? "Side chat" : "Widget agent";
-        case cb::CommandOrigin::api: return "API";
+        case cb::CommandOrigin::mcp: return std::string(caliper_names::kProductMcpTitle);
+        case cb::CommandOrigin::agent:
+            return inv.preview.empty() ? std::string("Side chat") : std::string(caliper_names::kProductAgentTitle);
+        case cb::CommandOrigin::api: return std::string(caliper_names::kProductHttpApiTitle);
         case cb::CommandOrigin::builder: return "Builder";
         case cb::CommandOrigin::ui: return "App";
         case cb::CommandOrigin::viewer: return "Viewer";
@@ -1039,6 +1042,14 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
         const float s = L.text_scale;
         const float lh = std::round(24.0f * s);
         const BlueprintLook& look = L;
+        float who_col = std::round(110.0f * s);
+        for (const ApprovalCard& c : cards.cards()) {
+            if (c.state != ApprovalState::waiting && c.state != ApprovalState::deciding) continue;
+            const std::string who = upper(c.who);
+            who_col = std::max(who_col, std::ceil(sternbild::text_tracked_width(look.ui, look.small_size, who.c_str(),
+                                                                                tracking(look))) +
+                                            std::round(12.0f * s));
+        }
         for (const ApprovalCard& c : cards.cards()) {
             if (c.state != ApprovalState::waiting && c.state != ApprovalState::deciding) continue;
             ImGui::PushID(c.id.c_str());
@@ -1049,7 +1060,7 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
             const std::string who = upper(c.who);
             sternbild::text_tracked(dl, look.ui, look.small_size, ImVec2(p.x, std::round(p.y + (lh - small_h) * 0.5f)),
                                     look.secondary, who.c_str(), tracking(look));
-            const float wx = p.x + std::round(110.0f * s);
+            const float wx = p.x + who_col;
             card_draw_text(dl, look.ui, look.ui_size, ImVec2(wx, p.y + (lh - ui_h) * 0.5f), look.text,
                            card_fit_text(look.ui, look.ui_size, c.what, std::round(300.0f * s)));
             const float tx = wx + std::round(310.0f * s);

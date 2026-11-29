@@ -56,7 +56,6 @@ __all__ = ["scene", "Scene", "SceneState", "Batch", "Transform", "Classes", "Cle
 KIND_SCENE = int(_wire.Kind.SCENE)
 _CMAPS = dict(LIVE_COLORMAPS)
 DEFAULT_RATE_HZ = 60.0
-META_MARGIN = 4096                       # bytes of metadata a batch frame may need, at most
 PART_ORDER = {p: i for i, p in enumerate(_wire.PARTS)}
 PRIMITIVES = tuple(p for p in _wire.PARTS if p != _wire.PART_CAMERA)
 IMAGE_FORMS = {b"\x89PNG\r\n\x1a\n": _wire.FORMAT_PNG, b"\xff\xd8\xff": _wire.FORMAT_JPEG}
@@ -1709,23 +1708,76 @@ def _frame_bytes(spec: _Spec) -> int:
     for name, t in spec.extra.items():
         if isinstance(t, (list, tuple)):
             out += len(t) * 4
-        elif name == "radii":
+        elif name in ("radii", "class_ids"):
             out += rows * 4
         elif name in ("pixels", "texture"):
+            torch = _TORCH or _torch()
             h, w = t.shape[0], t.shape[1]
-            out += h * w * (4 if t.ndim == 3 else 2)
+            if t.ndim == 3:
+                bps = 4
+            elif spec.depth:
+                bps = 2 if t.dtype == torch.uint16 else 4
+            elif spec.segmentation:
+                bps = 1 if t.dtype == torch.uint8 else 2
+            else:
+                bps = 1
+            out += h * w * bps
         else:
             out += t.numel() * 4
     return out
 
 
+def _check_resource_limits(spec: _Spec) -> None:
+    """Refuse a batch whose piece form would need a single RESOURCE above its protocol limit."""
+    if spec.encoded is not None:
+        return
+    buf_max = _wire.RESOURCE_VERSION_MAX_BYTES
+    tex_max = _wire.RESOURCE_TEXTURE_VERSION_MAX_BYTES
+    buf = tex = 0
+    if spec.part == _wire.PART_POINTS:
+        rows = min(spec.positions.shape[0], _wire.DEFAULT_MAX_POINTS)
+        buf = rows * 32
+    elif spec.part == _wire.PART_LINES:
+        v, d = spec.positions.shape
+        mode = spec.params["mode"]
+        if mode == _wire.LINES_SEGMENTS:
+            segs = min(v // 2, _wire.SCENE_DEFAULT_MAX_ITEMS)
+            buf = max(segs * 32, 2 * segs * d * 4)
+        elif mode == _wire.LINES_STRIPS:
+            buf = max(max(0, v - 1) * 32, v * d * 4)
+        else:
+            e = spec.extra["indices"].shape[0]
+            buf = max(e * 32, v * d * 4)
+    elif spec.part == _wire.PART_ARROWS:
+        buf = spec.positions.shape[0] * 32
+    elif spec.part == _wire.PART_BOXES:
+        rows = spec.corners.shape[0] if spec.corners is not None else spec.positions.shape[0]
+        buf = rows * 64
+    elif spec.part == _wire.PART_MESH:
+        v = spec.positions.shape[0]
+        faces = spec.extra["indices"].shape[0] * 12 if "indices" in spec.extra else v * 4
+        buf = max(v * 32, faces)
+        if "texture" in spec.extra:
+            t = spec.extra["texture"]
+            tex = t.shape[0] * t.shape[1] * 4
+    elif spec.part == _wire.PART_IMAGE:
+        px = spec.extra["pixels"]
+        tex = px.shape[0] * px.shape[1] * 4
+    if buf > buf_max:
+        raise ValueError(f"this batch needs a {buf}-byte buffer resource, more than the "
+                         f"{buf_max >> 20} MiB resource version limit")
+    if tex > tex_max:
+        raise ValueError(f"this batch needs a {tex}-byte texture resource, more than the "
+                         f"{tex_max >> 20} MiB texture resource version limit")
+
+
 def _log(st: SceneState, path: str, spec: _Spec, static: bool, iv) -> bool:
     _live(st)
     nbytes = _frame_bytes(spec)
-    if nbytes + META_MARGIN > _wire.MAX_FRAME_BYTES:
-        if nbytes > _wire.MAX_UPDATE_BYTES:
-            raise ValueError(f"this batch needs {nbytes} bytes, more than the "
-                             f"{_wire.MAX_UPDATE_BYTES >> 20} MiB of a scene batch")
+    if nbytes > _wire.MAX_UPDATE_BYTES:
+        raise ValueError(f"this batch needs {nbytes} bytes, more than the "
+                         f"{_wire.MAX_UPDATE_BYTES >> 20} MiB of a scene batch")
+    _check_resource_limits(spec)
     key = (path, spec.part)
     _admit(st, path, spec.part)
     watching = _watching(st)

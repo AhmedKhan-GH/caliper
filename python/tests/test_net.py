@@ -1697,6 +1697,165 @@ def test_control_queue_is_bounded_for_a_peer_that_never_reads(server):
     assert caliper.show(W, name="w") is False         # still returns at once, nothing attached
 
 
+def test_producer_state_broadcasts_coalesce_without_overflow(server, mode):
+    """Rapid producer-originated state broadcasts (CONTROLS, SELECTION per space,
+    unrequested PROGRAM_STATE, and VIEWS) coalesce in place for a stalled viewer
+    without triggering overflow_closed (1008), while the viewer receives the
+    latest state once it resumes reading."""
+    big = torch.randn(512, 512)
+
+    async def go():
+        ws = await connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
+                           close_timeout=1, max_queue=1)
+        await ws.send(w.encode(w.Hello(
+            "viewer",
+            capabilities=[w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS],
+            software={"name": "slow", "version": "0"},
+        )))
+        # Complete handshake and wait for initial attachment before calling show().
+        while True:
+            m = w.decode(await asyncio.wait_for(ws.recv(), 10.0))
+            if isinstance(m, w.Views) and m.session is not None:
+                break
+        got_views = False
+        while not got_views:
+            caliper.show(big, name="big", rate=0)
+            try:
+                m = w.decode(await asyncio.wait_for(ws.recv(), 0.05))
+            except asyncio.TimeoutError:
+                continue
+            if isinstance(m, w.Views) and any(v["name"] == "big" for v in m.views):
+                got_views = True
+        await ws.send(w.encode(w.Subscribe(1, "big", 101, 240.0)))
+        while True:
+            m = w.decode(await asyncio.wait_for(ws.recv(), 10.0))
+            if isinstance(m, w.ViewReply) and m.request_id == 101:
+                break
+
+        # Stop reading on `ws` and fill its transport buffer until snapshots supersede.
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            caliper.show(big, name="big", rate=0)
+            conns = server.stats()["connections"]
+            if conns and conns[0].get("superseded", 0) >= 3:
+                break
+            await asyncio.sleep(0.002)
+        conns = server.stats()["connections"]
+        assert conns and conns[0].get("superseded", 0) >= 3, conns
+        conn_id = conns[0]["id"]
+        link = next(iter(server.producer.links))
+
+        frames = []
+        for i in range(1, 151):
+            frames.append((
+                i,
+                w.encode_frame(w.MsgType.CONTROLS, {
+                    "run": {"state": "running", "step": i},
+                    "params": [],
+                    "actions": [],
+                }),
+                w.encode_frame(w.MsgType.SELECTION, {
+                    "space": "samples", "items": [i], "truncated": False,
+                }),
+                w.encode_frame(w.MsgType.SELECTION, {
+                    "space": "step", "items": [1000 + i], "truncated": False,
+                }),
+                w.encode_frame(w.MsgType.PROGRAM_STATE, {
+                    "programs": [], "step": i,
+                }),
+            ))
+
+        # Burst 150 CONTROLS, 150 SELECTIONs on two spaces, 150 unrequested PROGRAM_STATEs,
+        # and VIEWS updates while the viewer is stalled.
+        if mode == "native":
+            for i, ctl, sel_a, sel_b, ps in frames:
+                assert server.nio.send(conn_id, ctl)
+                assert server.nio.send(conn_id, sel_a)
+                assert server.nio.send(conn_id, sel_b)
+                assert server.nio.send(conn_id, ps)
+                if i % 10 == 0:
+                    server.nio.set_views("[]", "")
+        else:
+            done = threading.Event()
+            err = []
+
+            def burst_on_loop():
+                try:
+                    for i, ctl, sel_a, sel_b, ps in frames:
+                        assert link.push(ctl)
+                        assert link.push(sel_a)
+                        assert link.push(sel_b)
+                        assert link.push(ps)
+                        if i % 10 == 0:
+                            link.queue_views()
+                except BaseException as exc:
+                    err.append(exc)
+                finally:
+                    done.set()
+
+            server._loop.call_soon_threadsafe(burst_on_loop)
+            assert done.wait(10.0)
+            if err:
+                raise err[0]
+
+        stalled_stats = server.stats()
+        assert stalled_stats["producer"].get("overflow_closed", 0) == 0
+        assert len(stalled_stats["connections"]) == 1
+        assert stalled_stats["connections"][0]["control_frames"] <= 16
+
+        # Resume reading: viewer must receive the latest coalesced state for every broadcast type.
+        last_ctl_step = None
+        last_sel = {}
+        last_ps_step = None
+        read_deadline = time.monotonic() + 15.0
+        while time.monotonic() < read_deadline:
+            raw = await asyncio.wait_for(ws.recv(), 5.0)
+            m = w.decode(raw)
+            if isinstance(m, w.Controls):
+                last_ctl_step = m.run.get("step")
+            elif isinstance(m, w.Selection):
+                last_sel[m.space] = list(m.items)
+            elif isinstance(m, w.ProgramState) and m.request_id is None:
+                last_ps_step = m.step
+            if (last_ctl_step == 150 and last_sel.get("samples") == [150]
+                    and last_sel.get("step") == [1150] and last_ps_step == 150):
+                break
+        await ws.close()
+        return last_ctl_step, last_sel, last_ps_step, server.stats()["producer"].get("overflow_closed", 0)
+
+    ctl_step, sel, ps_step, overflow = run(go(), timeout=45.0)
+    assert ctl_step == 150
+    assert sel == {"samples": [150], "step": [1150]}
+    assert ps_step == 150
+    assert overflow == 0
+
+
+def test_link_preserves_requested_program_state_replies_while_coalescing_broadcasts():
+    """PROGRAM_STATE replies carrying request_id are queued individually, whereas
+    unrequested PROGRAM_STATE broadcasts coalesce in place."""
+    import collections
+    dummy_producer = types.SimpleNamespace(
+        counters=collections.Counter(),
+        views_msg=lambda ln: w.Views([], None),
+    )
+    ln = _net.Link(dummy_producer)
+    ln.push(w.encode_frame(w.MsgType.PROGRAM_STATE, {"programs": [], "step": 1}))
+    ln.push(w.encode_frame(w.MsgType.PROGRAM_STATE, {"programs": [], "step": 2}))
+    ln.push(w.encode_frame(w.MsgType.PROGRAM_STATE, {"programs": [], "request_id": 11, "step": 3}))
+    ln.push(w.encode_frame(w.MsgType.PROGRAM_STATE, {"programs": [], "request_id": 12, "step": 4}))
+    ln.push(w.encode_frame(w.MsgType.PROGRAM_STATE, {"programs": [], "step": 5}))
+    out = []
+    while True:
+        frame, _ = ln.next_frame(0.0)
+        if frame is None:
+            break
+        out.append(w.decode(frame))
+    assert len(out) == 3
+    assert out[0].request_id is None and out[0].step == 5
+    assert out[1].request_id == 11 and out[1].step == 3
+    assert out[2].request_id == 12 and out[2].step == 4
+
+
 # ---------------------------------------------------------------------------
 # the frame limit
 # ---------------------------------------------------------------------------

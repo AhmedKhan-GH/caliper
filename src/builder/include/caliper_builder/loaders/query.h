@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,14 +28,21 @@ struct QueryResult {
     Error error;
     std::vector<ColumnInfo> columns;
     nlohmann::json rows = nlohmann::json::array();
-    bool truncated = false;  // more rows existed than the row limit allowed
+    uint64_t total_rows = 0;  // total rows produced by the SELECT across all pages
+    std::optional<uint64_t> next_cursor;  // zero-based row index for the next page, or nullopt at the end
+    bool truncated = false;  // more rows remain after this page (truncated == next_cursor.has_value())
     double elapsed_ms = 0;
 
-    // {"columns": [...], "rows": [[...]], "truncated": bool, "elapsed_ms": x}
+    // {"columns": [...], "rows": [[...]], "total_rows": n, "next_cursor": n|null, "truncated": bool, "elapsed_ms": x}
     nlohmann::json to_json() const {
         nlohmann::json cols = nlohmann::json::array();
         for (const ColumnInfo& c : columns) cols.push_back(c.to_json());
-        return {{"columns", cols}, {"rows", rows}, {"truncated", truncated}, {"elapsed_ms", elapsed_ms}};
+        return {{"columns", cols},
+                {"rows", rows},
+                {"total_rows", total_rows},
+                {"next_cursor", next_cursor ? nlohmann::json(*next_cursor) : nlohmann::json(nullptr)},
+                {"truncated", truncated},
+                {"elapsed_ms", elapsed_ms}};
     }
 };
 
@@ -42,10 +50,5 @@ struct QueryResult {
 // 30,000 ms (3 x 10 s protocol heartbeat), overridable via
 // CALIPER_QUERY_SILENCE_MS or CALIPER_WATCHDOG_SILENCE_MS.
 uint32_t default_query_silence_ms();
-
-// Row bound that query() clamps its row_limit argument to.
-constexpr uint64_t kMaxQueryRows = 100000;
-// Legacy compatibility constant; query() no longer clamps its silence limit.
-constexpr uint32_t kMaxQueryTimeoutMs = 60000;
 
 }  // namespace caliper_builder

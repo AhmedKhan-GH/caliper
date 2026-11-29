@@ -2,6 +2,7 @@
 #include <caliper_builder/mcp/api_file.h>
 
 #include "codec.h"
+#include "names_gen.h"
 
 #include <nlohmann/json.hpp>
 
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <string>
 #include <thread>
 
 #if defined(__APPLE__)
@@ -138,8 +140,9 @@ ApiFileRead read_api_file(const std::string& path) {
         std::error_code ec;
         if (!std::filesystem::exists(path, ec)) {
             out.error = {"mcp.no_api_file",
-                         "Caliper API is not running: there is no API file. Start the app with --api, or pass "
-                         "--api-file with the file it writes.",
+                         std::string(caliper_names::kProductHttpApiTitle) +
+                             " is not running: there is no API file. Start the app with --api, or pass "
+                             "--api-file with the file it writes.",
                          path};
             return out;
         }

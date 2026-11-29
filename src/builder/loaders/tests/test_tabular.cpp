@@ -247,9 +247,16 @@ TEST_CASE("the query helper is read-only and bounded") {
     CHECK(r.columns[0].type == "BIGINT");
     r = f.db->query("SELECT x FROM t", 10, 5000);
     CHECK_FALSE(r.truncated);
-    r = f.db->query("FROM range(250000)", 1000000, 5000);  // the limit is clamped
-    CHECK(r.rows.size() == kMaxQueryRows);
+    r = f.db->query("FROM range(250000)", 1000000, 5000);  // no fixed 100k row cap
+    CHECK(r.rows.size() == 250000);
+    CHECK(r.total_rows == 250000);
+    CHECK_FALSE(r.truncated);
+    CHECK_FALSE(r.next_cursor.has_value());
+    r = f.db->query("FROM range(250000)", 150000, 5000, 0);
+    CHECK(r.rows.size() == 150000);
+    CHECK(r.total_rows == 250000);
     CHECK(r.truncated);
+    CHECK(r.next_cursor == std::optional<uint64_t>(150000));
 
     r = f.db->query("SELECT count(*) FROM range(10000000000) a", 10, 100);
     CHECK(r.error.code == "query.timeout");

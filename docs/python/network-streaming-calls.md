@@ -43,7 +43,7 @@ Every request must name the server in its `Host` header, `127.0.0.1:<port>` or `
 
 The server keeps the last 1,048,576 values of each series whether or not a viewer watches it. It sends them first to a viewer that subscribes late.
 
-The server limits queued replies and control messages per connection to 65,536 messages and 0.1 percent of physical RAM, with a 16 MiB floor. `CALIPER_CONTROL_QUEUE_BYTES` overrides the byte bound. The server keeps one PONG waiting, for the latest PING. Only a viewer that keeps sending requests while it reads nothing reaches the limit. The server then closes its connection with code 1008, as the hub does with a send queue that overflows. The training loop is not affected.
+Producer state broadcasts for views, sessions, controls, selections per item space, and unrequested program states coalesce in place per connection. Slow viewers thus wait on socket drain without a close code 1008 disconnect. The server limits peer-provoked replies and errors per connection to 65,536 messages and 0.1 percent of physical RAM, with a 16 MiB floor. `CALIPER_CONTROL_QUEUE_BYTES` overrides the byte bound, and the server keeps one PONG for the latest PING. Only a peer that floods inbound requests or pings and does not read replies reaches that limit and closes with code 1008. The training loop continues without delay.
 
 Scene messages travel in the same queue, in order with the replies, but the server counts them apart. It hands a connection at most two of them at a time, each at most a frame of 64 MiB, so they are bounded by 128 MiB and never close a connection that the protocol allows. These are limits of the server in Caliper Python, not rules of the protocol.
 

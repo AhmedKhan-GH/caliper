@@ -44,7 +44,10 @@ constexpr double kLimitRate = CALIPER_NET_LIMIT_RATE_HZ;
 constexpr double kBurst = 2.0;
 constexpr size_t kSeriesKeep = CALIPER_NET_SERIES_RETAIN_MIN;   // a history never shrinks below this
 constexpr size_t kEventQueueLimit = size_t(1) << 20;            // producer send queue that drops events
+constexpr size_t kWsFrameOverhead = 14;                         // max RFC 6455 frame header bytes (ws.cpp)
 constexpr uint16_t kCloseOverflow = 1008;                        // RFC 6455 policy violation
+
+enum class SendStatus { Sent, Backpressured, Failed };
 
 inline std::string canon(const Json& j) { return j.is_object() ? j.dump() : std::string("{}"); }
 
@@ -346,8 +349,13 @@ struct Peer {
     std::string sending_key;
     size_t sending_next = 0;
     bool sent_part = false;
+    bool pending_sessions = false;
+    bool pending_views = false;
     SharedBytes pending_controls;
+    SharedBytes pending_program_state;
     std::map<std::string, SharedBytes> pending_selections;
+    std::map<std::string, SharedBytes> pending_draw_halves;
+    std::vector<std::string> pending_draw_order;
     size_t controls_waiting = 0;
     // A CONTROLS held for the data the hub had for this viewer when it came:
     // per subscription, the pending snapshot (its pending_n) and the series
@@ -426,6 +434,7 @@ struct Hub::Impl {
     }
 
     // ---- sending (hub.cpp) ---------------------------------------------------------
+    bool can_queue(ConnId conn, size_t frame_bytes) const;
     bool send_bytes(ConnId conn, std::vector<uint8_t>&& b);
     bool send(ConnId conn, const wire::Message& m);
     void overflow(ConnId conn);
@@ -455,7 +464,7 @@ struct Hub::Impl {
     hub_detail::VSub* vsub(const hub_detail::SubKey& k);
     void set_latest(hub_detail::Channel& ch, hub_detail::SnapPtr snap);
     double want_rate(const hub_detail::Channel& ch);
-    void send_subscribe(hub_detail::Session& s, hub_detail::Channel& ch);
+    bool send_subscribe(hub_detail::Session& s, hub_detail::Channel& ch);
     bool subscribe_upstream(hub_detail::Session& s, hub_detail::Channel& ch);
     void unsubscribe_upstream(hub_detail::Session& s, hub_detail::Channel& ch);
     void adjust_rate(hub_detail::Session& s, hub_detail::Channel& ch);
@@ -501,8 +510,14 @@ struct Hub::Impl {
     static constexpr uint64_t kOrderWaitUs = 2000000;
 #endif
 
+    static bool has_pending_meta(const hub_detail::Peer& p);
+    void offer_sessions(hub_detail::Peer& p, const SharedBytes& frame);
+    void offer_views(hub_detail::Peer& p, const SharedBytes& frame);
+    void offer_views(hub_detail::Peer& p, const hub_detail::Session* s);
     void offer_controls(hub_detail::Peer& p, const SharedBytes& frame);
+    void offer_program_state(hub_detail::Peer& p, const SharedBytes& frame);
     void offer_selection(hub_detail::Peer& p, const std::string& space, const SharedBytes& frame);
+    void offer_draw_half(hub_detail::Peer& p, const std::string& id, const SharedBytes& frame);
     void flush_meta(hub_detail::Peer& p);
     void deliver_controls(hub_detail::Peer& p, const SharedBytes& frame);
     void release_controls(hub_detail::Peer& p, uint64_t now);
@@ -555,7 +570,8 @@ struct Hub::Impl {
     void release_scene(hub_detail::Channel& ch);
     void join_scene(hub_detail::VSub& v, const hub_detail::Channel& ch);
     void resync_scene(hub_detail::Session& s, hub_detail::Channel& ch, hub_detail::VSub& v);
-    bool send_scene_frame(hub_detail::Peer& p, hub_detail::VSub& v, const hub_detail::ScenePtr& msg, bool state);
+    hub_detail::SendStatus send_scene_frame(hub_detail::Peer& p, hub_detail::VSub& v,
+                                            const hub_detail::ScenePtr& msg, bool state);
     bool send_scene_part(hub_detail::Peer& p, hub_detail::VSub& v);
     bool send_scene(hub_detail::Peer& p, hub_detail::VSub& v, const hub_detail::ScenePtr& msg, bool state);
 

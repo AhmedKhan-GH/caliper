@@ -1279,3 +1279,65 @@ TEST_CASE("net/hub 3.2: scene bundles larger than the send queue drain in order 
     check_bundle(*b, 9, true);
     CHECK(h.hub->stats().viewers == 2);
 }
+
+TEST_CASE("net/hub 3.2: slow viewer backpressures PROGRAM_STATE, draw halves, and RESOURCE without 1008") {
+    const std::vector<std::string> caps = {CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_RESOURCES};
+    Runner h(size_t(4) << 20, true, 32 * 1024);
+    World32 w;
+    auto p = cap_producer(w, h, caps);
+    auto slow = scene_viewer(w, h, caps);
+
+    // Send a draw half and stall `slow` with 16 KiB resource frames (each fits in 32 KiB).
+    wire::Program draw = std::get<wire::Program>(golden32("program_set_piece_draw"));
+    p->send(draw);
+    REQUIRE(w.until([&] { return slow->all<wire::Program>().size() == 1; }));
+
+    w.peers.erase(std::find(w.peers.begin(), w.peers.end(), slow.get()));
+    const std::vector<uint8_t> payload(16 * 1024, 0x5Au);
+    auto send_res = [&](uint64_t step) {
+        wire::Resource r;
+        r.program = draw.id;
+        r.resource = "heads";
+        r.step = step;
+        r.count = uint32_t(payload.size() / 4);
+        r.stride = 4;
+        r.data = wire::Section::make(CALIPER_NET_SECTION_RESOURCE, CALIPER_NET_DTYPE_U8,
+                                     {(int64_t)payload.size()}, payload.data(), payload.size());
+        p->send(r);
+    };
+    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    for (uint64_t step = 1;
+         (h.hub->stats().queued_bytes == 0 || h.hub->stats().resources_superseded < 3) &&
+         std::chrono::steady_clock::now() < stall_limit;
+         ++step) {
+        send_res(step);
+        p->poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.hub->stats().queued_bytes > 0);
+    REQUIRE(h.hub->stats().resources_superseded >= 3);
+
+    // Burst unrequested PROGRAM_STATEs, draw-half relays, and final resource while stalled.
+    for (uint64_t k = 1; k <= 25; ++k) {
+        wire::ProgramState ps = program_state(std::nullopt);
+        ps.step = 500 + k;
+        p->send(ps);
+        p->send(draw);
+    }
+    send_res(9999);
+    // Wait until the hub has ingested the burst.
+    REQUIRE(w.until([&] { return h.hub->stats().program_relays_in >= 26 && h.hub->stats().backpressured > 0; }));
+    CHECK(h.hub->stats().overflow_closes == 0);
+    CHECK(h.hub->stats().viewers == 1);
+
+    // Resume reading on `slow`: it gets the latest PROGRAM_STATE, draw half, and resource step 9999.
+    w.peers.push_back(slow.get());
+    REQUIRE(w.until([&] {
+        const auto* ps = slow->last<wire::ProgramState>();
+        const auto* res = slow->last<wire::Resource>();
+        return ps && ps->step && *ps->step == 525 && res && res->step == 9999 &&
+               slow->all<wire::Program>().size() >= 2;
+    }, 15000));
+    CHECK(h.hub->stats().overflow_closes == 0);
+    CHECK(h.hub->stats().backpressured > 0);
+}

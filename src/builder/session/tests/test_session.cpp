@@ -163,15 +163,99 @@ TEST_CASE("the catalog and data commands read the loader outputs") {
 
     const json q = ok(*f.s, "data.query", {{"sql", "SELECT step, loss FROM metrics ORDER BY step"}, {"limit", 3}});
     CHECK(q["rows"].size() == 3);
+    CHECK(q["total_rows"] == 4);
+    CHECK(q["next_cursor"] == 3);
     CHECK(q["truncated"] == true);
     CHECK(q["columns"][0]["name"] == "step");
     const json nan = ok(*f.s, "data.query", {{"sql", "SELECT loss FROM metrics WHERE step = 3"}});
     CHECK(nan["rows"][0][0] == "nan");
+    CHECK(nan["total_rows"] == 1);
+    CHECK(nan["next_cursor"].is_null());
+    CHECK(nan["truncated"] == false);
     CHECK(err(*f.s, "data.query", {{"sql", "DELETE FROM metrics"}}) == "data.not_select");
     CHECK(err(*f.s, "data.query", {{"sql", "SELECT * FROM nowhere"}}) == "data.sql_error");
     CHECK(err(*f.s, "data.query", {{"sql", "SELECT 1; SELECT 2"}}) == "data.not_select");
     CHECK(err(*f.s, "data.query", {{"sql", "SELECT * FROM read_csv('" + f.outside + "/other.csv')"}}) == "data.sql_error");
     CHECK(err(*f.s, "data.query", {{"sql", "SELECT 1"}, {"limit", 0}}) == "command.invalid_args");
+    CHECK(err(*f.s, "data.query", {{"sql", "SELECT 1"}, {"cursor", -1}}) == "command.invalid_args");
+}
+
+TEST_CASE("data.query cursor paging, past-end cursor, and 8 MiB JSON page limit") {
+    Fixture f("query-paging");
+    ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
+
+    // Page across multiple pages with limit = 2 until next_cursor is null.
+    const std::string sql = "SELECT i FROM range(5) t(i)";
+    std::vector<int64_t> collected;
+    json cursor = 0;
+    int pages = 0;
+    while (!cursor.is_null()) {
+        const json page = ok(*f.s, "data.query", {{"sql", sql}, {"limit", 2}, {"cursor", cursor}});
+        CHECK(page["total_rows"] == 5);
+        for (const auto& row : page["rows"]) collected.push_back(row[0].get<int64_t>());
+        cursor = page["next_cursor"];
+        CHECK(page["truncated"] == !cursor.is_null());
+        ++pages;
+        REQUIRE(pages <= 5);
+    }
+    CHECK(pages == 3);
+    CHECK(collected == std::vector<int64_t>{0, 1, 2, 3, 4});
+
+    // Cursor at or past total_rows returns an empty page with total_rows and null next_cursor.
+    for (int off : {5, 50}) {
+        const json past = ok(*f.s, "data.query", {{"sql", sql}, {"limit", 2}, {"cursor", off}});
+        CHECK(past["rows"] == json::array());
+        CHECK(past["total_rows"] == 5);
+        CHECK(past["truncated"] == false);
+        CHECK(past["next_cursor"].is_null());
+    }
+
+    // Requesting > 100,000 rows in one page is allowed without a fixed row cap.
+    const json large_rows =
+        ok(*f.s, "data.query", {{"sql", "SELECT i FROM range(120000) t(i)"}, {"limit", 120000}});
+    CHECK(large_rows["rows"].size() == 120000);
+    CHECK(large_rows["total_rows"] == 120000);
+    CHECK(large_rows["truncated"] == false);
+    CHECK(large_rows["next_cursor"].is_null());
+
+    // A result exceeding 8 MiB of serialized JSON stops cleanly and advances via next_cursor.
+    const std::string wide_sql = "SELECT i, repeat('x', 200000) AS pad FROM range(60) t(i)";
+    std::vector<int64_t> wide_ids;
+    json wide_cursor = 0;
+    int wide_pages = 0;
+    while (!wide_cursor.is_null()) {
+        const json page = ok(*f.s, "data.query", {{"sql", wide_sql}, {"limit", 100}, {"cursor", wide_cursor}});
+        CHECK(page["total_rows"] == 60);
+        REQUIRE(!page["rows"].empty());
+        for (const auto& row : page["rows"]) wide_ids.push_back(row[0].get<int64_t>());
+        if (wide_pages == 0) {
+            CHECK(page["rows"].size() < 60);
+            CHECK(page["truncated"] == true);
+            CHECK(page["next_cursor"] == page["rows"].size());
+        }
+        wide_cursor = page["next_cursor"];
+        CHECK(page["truncated"] == !wide_cursor.is_null());
+        ++wide_pages;
+        REQUIRE(wide_pages <= 10);
+    }
+    CHECK(wide_pages >= 2);
+    REQUIRE(wide_ids.size() == 60);
+    for (int64_t i = 0; i < 60; ++i) CHECK(wide_ids[static_cast<std::size_t>(i)] == i);
+
+    // Even when a single row exceeds 8 MiB, the page returns it so next_cursor strictly advances.
+    const std::string huge_row_sql = "SELECT i, repeat('a', 9000000) AS big FROM range(2) t(i)";
+    const json h1 = ok(*f.s, "data.query", {{"sql", huge_row_sql}, {"limit", 10}, {"cursor", 0}});
+    REQUIRE(h1["rows"].size() == 1);
+    CHECK(h1["rows"][0][0] == 0);
+    CHECK(h1["total_rows"] == 2);
+    CHECK(h1["truncated"] == true);
+    CHECK(h1["next_cursor"] == 1);
+    const json h2 = ok(*f.s, "data.query", {{"sql", huge_row_sql}, {"limit", 10}, {"cursor", h1["next_cursor"]}});
+    REQUIRE(h2["rows"].size() == 1);
+    CHECK(h2["rows"][0][0] == 1);
+    CHECK(h2["total_rows"] == 2);
+    CHECK(h2["truncated"] == false);
+    CHECK(h2["next_cursor"].is_null());
 }
 
 TEST_CASE("the loader commands save, run, update and delete loaders with exact undo") {

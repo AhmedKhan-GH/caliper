@@ -4,6 +4,7 @@
 #include "builder/side_chat.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
+#include "names_gen.h"
 
 #include <caliper_builder/acp/acp_client.h>
 #include <caliper_builder/commands/approval.h>
@@ -139,18 +140,19 @@ ChatDraft chat_handoff_draft(const WidgetChatRequest& request, const caliper_bui
         d.chips.push_back(chip_of(b));
     }
     if (!request.conversation.empty() || request.handoff) {
-        std::string t = "The widget agent's conversation about this target so far:\n";
+        std::string t = std::string(caliper_names::kProductAgentTitle) + "'s conversation about this target so far:\n";
         for (const WidgetExchange& x : request.conversation)
             t += "Request: " + x.request + "\nReply: " + (x.reply.empty() ? std::string("(none)") : x.reply) + "\n";
         if (request.handoff)
-            t += "The widget agent handed the request to the chat (" + request.handoff->kind + "): " +
-                 request.handoff->reason + "\n";
+            t += std::string(caliper_names::kProductAgentTitle) + " handed the request to the chat (" +
+                 request.handoff->kind + "): " + request.handoff->reason + "\n";
         d.blocks.push_back(for_assistant(text_block(t)));
         d.chips.push_back("conversation");
     }
     if (!request.diff.empty()) {
         d.blocks.push_back(for_assistant(text_block(
-            "The widget agent's preview, NOT APPLIED: nothing of it is in the blueprint. Its diff of the blueprint's canonical "
+            std::string(caliper_names::kProductAgentTitle) +
+            "'s preview, NOT APPLIED: nothing of it is in the blueprint. Its diff of the blueprint's canonical "
             "TOML:\n" + request.diff)));
         d.chips.push_back("preview diff");
     }

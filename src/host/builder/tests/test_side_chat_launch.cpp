@@ -50,7 +50,7 @@ TEST_CASE("side chat: the four agents are detected on PATH without running them"
     const fs::path other = fresh("chat-detect/other");
     fake_program(bin, "npx");
     fake_program(bin, "claude");
-    fake_program(other, "gemini");
+    fake_program(other, "agy");
     fake_program(other, "codex");   // without npx on PATH, Codex's adapter has no launcher
     const std::string path = bin.string() + ":" + other.string();
 
@@ -58,14 +58,16 @@ TEST_CASE("side chat: the four agents are detected on PATH without running them"
     REQUIRE(agents.size() == 4);
     CHECK(agents[0].id == "claude");
     CHECK(agents[1].id == "codex");
-    CHECK(agents[2].id == "gemini");
+    CHECK(agents[2].id == "antigravity");
     CHECK(agents[3].id == "opencode");
     CHECK(by_id(agents, "claude")->found);
     CHECK(by_id(agents, "claude")->needs == std::vector<std::string>{"npx", "claude"});
     CHECK(by_id(agents, "claude")->argv == std::vector<std::string>{(bin / "npx").string(), "-y",
                                                                      "@agentclientprotocol/claude-agent-acp"});
-    CHECK(by_id(agents, "gemini")->found);
-    CHECK(by_id(agents, "gemini")->argv == std::vector<std::string>{(other / "gemini").string(), "--acp"});
+    CHECK(by_id(agents, "antigravity")->found);
+    CHECK(by_id(agents, "antigravity")->needs == std::vector<std::string>{"agy"});
+    CHECK(by_id(agents, "antigravity")->argv == std::vector<std::string>{(other / "agy").string(), "acp"});
+    CHECK(by_id(agents, "gemini") == nullptr);
     CHECK(by_id(agents, "codex")->found);   // npx and codex are both on PATH
     CHECK_FALSE(by_id(agents, "opencode")->found);
     CHECK(by_id(agents, "opencode")->argv == std::vector<std::string>{"opencode", "acp"});
@@ -74,14 +76,14 @@ TEST_CASE("side chat: the four agents are detected on PATH without running them"
     agents = detect_chat_agents(other.string());
     CHECK_FALSE(by_id(agents, "claude")->found);
     CHECK_FALSE(by_id(agents, "codex")->found);
-    CHECK(by_id(agents, "gemini")->found);
+    CHECK(by_id(agents, "antigravity")->found);
 
     // An empty PATH finds nothing.
     agents = detect_chat_agents(fresh("chat-detect/empty").string());
     for (const ChatAgent& a : agents) CHECK_FALSE(a.found);
 
     // Nothing ran.
-    for (const char* n : {"npx", "claude", "gemini", "codex"}) {
+    for (const char* n : {"npx", "claude", "agy", "codex"}) {
         CHECK_FALSE(fs::exists(bin / (std::string("ran-") + n)));
         CHECK_FALSE(fs::exists(other / (std::string("ran-") + n)));
     }
@@ -159,7 +161,7 @@ TEST_CASE("side chat: the launch of each detected agent and of a custom command"
     const fs::path root = fresh("chat-launch");
     const fs::path bin = root / "bin";
     fs::create_directories(bin);
-    for (const char* n : {"npx", "claude", "codex", "gemini", "opencode"}) fake_program(bin, n);
+    for (const char* n : {"npx", "claude", "codex", "agy", "opencode"}) fake_program(bin, n);
     const fs::path ws = root / "workspace";
     fs::create_directories(ws);
     const fs::path api = root / "api.json";
@@ -287,6 +289,10 @@ TEST_CASE("side chat: a Caliper tool's call names its command, as each agent nam
         return t;
     };
     CHECK(caliper_command_of(call("mcp__caliper__panel_create")) == "panel.create");
+    CHECK(caliper_command_of(call("caliper: panel_create")) == "panel.create");
+    CHECK(caliper_command_of(call("caliper: blueprint_new")) == "blueprint.new");
+    CHECK(caliper_command_of(call("mcp.caliper.panel_create")) == "panel.create");
+    CHECK(caliper_command_of(call("Run mcp_caliper_blueprint_new")) == "blueprint.new");
     CHECK(caliper_command_of(call("caliper__blueprint_get")) == "blueprint.get");
     CHECK(caliper_command_of(call("caliper.catalog_describe")) == "catalog.describe");
     CHECK(caliper_command_of(call("caliper/layout_set")) == "layout.set");
@@ -296,6 +302,10 @@ TEST_CASE("side chat: a Caliper tool's call names its command, as each agent nam
     CHECK(caliper_command_of(call("MCP", {{"server", "caliper"}, {"tool", "blueprint_validate"}})) == "blueprint.validate");
     // Another server's tool, a tool the table does not have, or no prefix.
     CHECK(caliper_command_of(call("mcp__github__create_issue")).empty());
+    CHECK(caliper_command_of(call("other: panel_create")).empty());
+    CHECK(caliper_command_of(call("mcp.other.panel_create")).empty());
+    CHECK(caliper_command_of(call("Run mcp_other_blueprint_new")).empty());
+    CHECK(caliper_command_of(call("caliper: Edit notes.txt")).empty());
     CHECK(caliper_command_of(call("mcp__caliper__no_such")).empty());
     CHECK(caliper_command_of(call("panel_create")).empty());
     CHECK(caliper_command_of(call("Edit demo.blueprint.toml")).empty());

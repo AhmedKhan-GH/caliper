@@ -354,7 +354,7 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     bool api_line = false;
     for (const ChatItem& it : chat->items())
         if (it.kind == ChatItem::Kind::notice && it.text == "API" && !it.lines.empty())
-            api_line = it.lines[0] == "Caliper API started on 127.0.0.1:61234 for this chat";
+            api_line = it.lines[0] == "Caliper HTTP API started on 127.0.0.1:61234 for this chat";
     CHECK(api_line);
 
     // A panel.create from the origin agent, held for review.
@@ -449,5 +449,52 @@ TEST_CASE("chat pane: local Ollama offer arrives dynamically and saves only the 
     const std::string raw = read_file(path);
     CHECK(raw.find("11434") == std::string::npos);
     CHECK(raw.find("http://") == std::string::npos);
+    pane.shutdown();
+}
+
+TEST_CASE("chat pane: answer_permission answers an open agent permission request with allow or deny") {
+    const fs::path dir = fresh("chat-pane-permission");
+    fs::create_directories(dir / "empty");
+    const fs::path api = dir / "api.json";
+    std::ofstream(api) << "{}\n";
+    const std::string path = (dir / "side-chat.json").string();
+    ChatPaneSettings s = stub_settings();
+    s.open = true;
+    REQUIRE(write_chat_settings(path, s));
+    App a(dir / "ws");
+    ChatPane pane;
+    ChatPane::Options o;
+    o.settings_path = path;
+    o.path = (dir / "empty").string();
+    ChatPane::Hooks h;
+    h.start_api = [&](std::string*, std::string*) { return api.string(); };
+    pane.start(o, h);
+    REQUIRE(a.run(pane, [&] { return pane.state() == "idle" && a.app.session(); }));
+
+    SideChat* chat = chat_pane_chat(pane);
+    REQUIRE(chat != nullptr);
+    // Nothing open yet.
+    CHECK(pane.answer_permission("allow").empty());
+    CHECK(pane.answer_permission("invalid").empty());
+
+    // First turn carries the opening block; start the session cleanly first.
+    chat->set_text("hello");
+    chat->send();
+    REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
+
+    // Stub agent sends a permission request on "edit"; allow completes the turn.
+    chat->set_text("edit");
+    chat->send();
+    REQUIRE(a.run(pane, [&] { return pane.has_item("permission", "", "open"); }));
+    CHECK(pane.answer_permission("allow") == "Edit demo.blueprint.toml");
+    REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
+    CHECK_FALSE(pane.has_item("permission", "", "open"));
+
+    // Deny also answers cleanly and completes the turn.
+    chat->set_text("edit");
+    chat->send();
+    REQUIRE(a.run(pane, [&] { return pane.has_item("permission", "", "open"); }));
+    CHECK(pane.answer_permission("deny") == "Edit demo.blueprint.toml");
+    REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
     pane.shutdown();
 }
