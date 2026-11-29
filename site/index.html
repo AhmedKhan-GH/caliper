@@ -39,9 +39,9 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 .cal-head .wrap { height: 88px; padding: 0 32px; display: flex; align-items: center; gap: 56px; }
 .cal-brand { display: inline-flex; align-items: center; gap: 14px; }
 .cal-brand img { width: 44px; height: 44px; flex: none; }
-.cal-lockup { display: inline-flex; flex-direction: column; align-items: flex-end; }
+.cal-lockup { position: relative; display: inline-block; padding-top: 2px; }
 .cal-name { font: 22px/1 var(--display); letter-spacing: .22em; text-transform: uppercase; margin-right: -.22em; color: var(--parchment); }
-.cal-by { font: 13px/1 var(--text); letter-spacing: .02em; color: var(--faint); margin-top: 7px; }
+.cal-by { position: absolute; right: 0; top: 100%; white-space: nowrap; font: 13px/1 var(--text); letter-spacing: .02em; color: var(--faint); margin-top: 7px; }
 .cal-nav { display: flex; gap: 36px; font: 17px/1 var(--text); color: var(--secondary); }
 .cal-nav a { transition: color .15s; }
 .cal-nav a:hover, .cal-nav a:focus-visible { color: var(--parchment); }
@@ -61,7 +61,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   .cal-name { font-size: 18px; }
   .cal-by { font-size: 12px; margin-top: 6px; }
   .cal-cta { height: 38px; padding: 0 16px; font-size: 13px; letter-spacing: .14em; }
-  .cal-nav { order: 3; flex-basis: 100%; margin-top: 12px; height: 44px; align-items: center; gap: 28px; border-top: 1px solid var(--rule-faint); font-size: 16px; }
+  .cal-nav { order: 3; flex-basis: 100%; margin-top: 26px; height: 44px; align-items: center; gap: 28px; border-top: 1px solid var(--rule-faint); font-size: 16px; }
 }
 </style>
 </head>
