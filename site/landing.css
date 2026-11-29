@@ -20,7 +20,7 @@ body { background: transparent; }
 .hero-heading { margin: 0; font: 400 64px/1.05 var(--text); letter-spacing: -.015em; color: var(--parchment); }
 .hero-line { margin: 20px 0 0; max-width: 36em; font: 20px/1.5 var(--text); color: var(--secondary); }
 
-.demo { display: flex; align-items: center; min-height: calc(100svh - 88px); padding: 96px 0; }
+.demo { display: flex; align-items: center; min-height: calc(100svh - 88px); padding: 22svh 0; }
 .demo-index { margin: 0 0 14px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
 .demo-title, .start-title { margin: 0 0 32px; font: 400 36px/1.15 var(--text); color: var(--parchment); }
 .demo-figure { margin: 0; }
@@ -48,7 +48,7 @@ body { background: transparent; }
   .hero { min-height: calc(100svh - 168px); padding-bottom: 14svh; }
   .hero-heading { font-size: 40px; }
   .hero-line { font-size: 18px; }
-  .demo { min-height: calc(100svh - 88px); padding: 64px 0; }
+  .demo { min-height: calc(100svh - 88px); padding: 16svh 0; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
   .start { padding: 64px 0 96px; }
   .site-foot .inner { flex-direction: column; align-items: flex-start; gap: 20px; }

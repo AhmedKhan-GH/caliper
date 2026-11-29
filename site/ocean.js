@@ -5,7 +5,7 @@ import * as THREE from 'three';
 // Total descent in world units from the top of the page to the bottom.
 const SINK_TOTAL = 22;
 const MAX_POINTS = 40000;
-const TRAIL_SIZE = 24;
+const TRAIL_SIZE = 32;
 const TRAIL_LIFE = 1.6;
 
 // Section presets. Values blend between section anchors while scrolling.
@@ -259,7 +259,7 @@ function start() {
     if (target_ && target_.closest && target_.closest(IGNORE)) return;
     const now = performance.now();
     const moved = lastPx === null ? 99 : Math.hypot(x - lastPx, y - lastPy);
-    if (!force && !(moved > 6 || (moved > 0 && now - trailLast > 30))) return;
+    if (!force && !(moved > 48 || (moved > 3 && now - trailLast > 50))) return;
     lastPx = x; lastPy = y; trailLast = now;
     const slot = trailIndex % TRAIL_SIZE;
     U.uTrail.value[slot].set((x / cssW) * 2 - 1, 1 - (y / cssH) * 2, oceanTime, sink);
@@ -409,41 +409,41 @@ float noise1(float x) {
   return mix(hash21(vec2(i, 3.1)), hash21(vec2(i + 1.0, 3.1)), f);
 }
 vec3 ramp(float d) {
-  vec3 c0 = vec3(0.078, 0.267, 0.247); // #14443f
-  vec3 c1 = vec3(0.047, 0.165, 0.165); // #0c2a2a
-  vec3 c2 = vec3(0.043, 0.149, 0.153); // #0b2627
-  vec3 c3 = vec3(0.060, 0.100, 0.098);
+  vec3 c0 = vec3(0.067, 0.235, 0.224); // #113c39 lit surface water
+  vec3 c1 = vec3(0.043, 0.176, 0.176); // #0b2d2d
+  vec3 c2 = vec3(0.035, 0.137, 0.141); // #092324
+  vec3 c3 = vec3(0.043, 0.098, 0.094); // #0b1918
   vec3 c4 = vec3(0.071, 0.067, 0.059); // #12110f
-  vec3 c = mix(c0, c1, smoothstep(0.0, 0.22, d));
-  c = mix(c, c2, smoothstep(0.22, 0.5, d));
-  c = mix(c, c3, smoothstep(0.5, 0.85, d));
-  c = mix(c, c4, smoothstep(0.85, 1.3, d));
+  vec3 c = mix(c0, c1, smoothstep(0.0, 0.3, d));
+  c = mix(c, c2, smoothstep(0.25, 0.6, d));
+  c = mix(c, c3, smoothstep(0.55, 0.9, d));
+  c = mix(c, c4, smoothstep(0.85, 1.15, d));
   return c;
 }
 void main() {
-  float depth = uWater + (1.0 - vUv.y) * 0.35;
+  float depth = uWater * 0.92 + (1.0 - vUv.y) * mix(0.5, 0.36, smoothstep(0.0, 0.3, uWater));
   vec3 col = ramp(depth);
 
   // Slow water variation, shifted a little with the descent.
   vec2 q = vec2(vUv.x * uAspect, vUv.y) * 1.6 + vec2(uTime * 0.008, uSink * 0.03);
   col *= 1.0 + 0.07 * (fbm(q) - 0.5);
 
-  // Light shafts and surface glow, hero only.
+  // Light shafts from the surface, slanting down from the upper left, hero only.
   if (uLight > 0.0) {
     vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y);
-    vec2 o = vec2(0.08 * sin(uTime * 0.03), 1.45);
+    vec2 o = vec2(-0.3 * uAspect + 0.04 * sin(uTime * 0.03), 1.3);
     vec2 v = p - o;
     float ang = atan(v.x, -v.y);
     float len = length(v);
-    float n = 0.6 * noise1(ang * 6.0 + uTime * 0.025) + 0.4 * noise1(ang * 15.0 - uTime * 0.035 + 20.0);
-    float shaft = smoothstep(0.5, 0.8, n);
-    float cone = smoothstep(0.85, 0.3, abs(ang));
-    float fall = exp(-(len - 0.45) * 1.7);
-    col += vec3(0.30, 0.78, 0.72) * shaft * cone * fall * 0.05 * uLight;
-    col += vec3(0.12, 0.42, 0.40) * exp(-(1.0 - vUv.y) * 7.0) * 0.10 * uLight;
+    float n = 0.6 * noise1(ang * 9.0 + uTime * 0.02) + 0.4 * noise1(ang * 23.0 - uTime * 0.03 + 20.0);
+    float shaft = smoothstep(0.42, 0.85, n);
+    float cone = smoothstep(0.75, 0.1, abs(ang - 0.42));
+    float fall = exp(-max(len - 0.5, 0.0) * 1.9);
+    col += vec3(0.30, 0.78, 0.72) * shaft * cone * fall * 0.075 * uLight;
+    col += vec3(0.10, 0.36, 0.34) * exp(-(1.0 - vUv.y) * 4.5) * 0.16 * uLight;
   }
 
-  col *= mix(1.0, 0.5, uDim);
+  col *= mix(1.0, 0.8, uDim);
   col += (hash21(gl_FragCoord.xy) - 0.5) * (2.0 / 255.0);
   fragColor = vec4(col, 1.0);
 }`;
@@ -454,16 +454,32 @@ in vec4 aB; // wobble phase a, wobble phase b, size jitter, flare sensitivity
 in vec4 aC; // twinkle rate, twinkle phase, brightness random, kind
 uniform float uTime, uSink, uSwell, uTwinkle, uDensity, uPatch, uSens, uDim, uCount, uAspect, uTanHalf;
 uniform vec2 uRes, uDrift;
-uniform vec4 uTrail[24];
+uniform vec4 uTrail[${TRAIL_SIZE}];
 uniform int uTrailCount;
 out vec2 vUv;
 out vec3 vCol;
 out float vSharp;
+out float vGlow;
+
+float h31(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float vnoise3(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(h31(i), h31(i + vec3(1, 0, 0)), f.x), mix(h31(i + vec3(0, 1, 0)), h31(i + vec3(1, 1, 0)), f.x), f.y),
+    mix(mix(h31(i + vec3(0, 0, 1)), h31(i + vec3(1, 0, 1)), f.x), mix(h31(i + vec3(0, 1, 1)), h31(i + vec3(1, 1, 1)), f.x), f.y),
+    f.z);
+}
 
 void main() {
   vUv = position.xy;
   vCol = vec3(0.0);
   vSharp = 1.0;
+  vGlow = 0.0;
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 
   float d = aA.z;
@@ -491,23 +507,23 @@ void main() {
 
   // Disturbance trail.
   float flare = 0.0;
-  for (int i = 0; i < 24; i++) {
+  for (int i = 0; i < ${TRAIL_SIZE}; i++) {
     if (i >= uTrailCount) break;
     vec4 s = uTrail[i];
     float age = t - s.z;
     if (age < 0.0 || age > 1.6) continue;
     vec2 p = vec2(x / halfW, (y - (uSink - s.w)) / halfH);
     vec2 dd = (p - s.xy) * vec2(uAspect, 1.0);
-    float r = 0.07 + 0.08 * age;
+    float r = 0.08 + 0.1 * age;
     float st = exp(-dot(dd, dd) / (r * r)) * exp(-age / 0.45) * smoothstep(0.0, 0.08, age);
     flare = max(flare, st);
   }
-  float depthW = 1.0 - 0.7 * smoothstep(6.0, 16.0, d);
+  float depthW = 1.0 - 0.5 * smoothstep(6.0, 16.0, d);
   flare = min(1.0, flare * aB.w * uSens * depthW * 1.8);
 
   // Size and depth of field.
   float focal = uRes.y * 0.5 / uTanHalf;
-  float core = 0.016 * aB.z * (1.0 + 0.5 * flare);
+  float core = 0.016 * aB.z * (1.0 + 1.2 * flare);
   float corePx = core * focal / d;
   float coc = abs(1.0 / d - 1.0 / 6.0) * 55.0 * (uRes.y / 900.0) * (d > 6.0 ? 0.35 : 1.0);
   float rad = max(sqrt(corePx * corePx + coc * coc) + 1.0, 1.5);
@@ -515,15 +531,22 @@ void main() {
   float energy = min(1.0, (cp * cp) / (rad * rad));
   vSharp = clamp(corePx / rad, 0.0, 1.0);
 
-  // Intensity and colour.
+  // Intensity and colour. Out-of-focus discs stay faint; flares and flashes belong to sharp points.
+  float sharpW = smoothstep(0.15, 0.6, vSharp);
   float br = aC.z;
-  float base = 0.12 + 2.2 * br * br * br * br;
-  float tw = pow(max(0.0, sin(t * aC.x + aC.y)), 24.0) * uTwinkle;
-  float absorb = exp(-d * 0.11);
-  float inten = (base + 1.6 * flare) * energy * absorb * (1.0 + 4.0 * flare + 3.0 * tw) * mix(1.0, 0.45, uDim) * 1.7;
+  float base = 0.1 + 1.6 * br * br * br * br;
+  float tw = step(0.6, fract(br * 13.7)) * pow(max(0.0, sin(t * aC.x + aC.y)), 60.0) * uTwinkle;
+  float absorb = exp(-d * 0.12);
+  // Large slow patches where the plankton glows brighter, fixed to the water so they rise with the descent.
+  float bloom = smoothstep(0.3, 0.75, vnoise3(vec3(x * 0.22, (y - uSink) * 0.22, d * 0.3 + t * 0.015)));
+  float rest = base * energy * absorb * mix(0.4, 1.0, sharpW) * (1.0 + 3.0 * tw * mix(0.3, 1.0, sharpW)) * (0.55 + 0.9 * bloom) * 1.7;
+  float fl = flare * mix(0.25, 1.0, sharpW);
+  float glow = fl * (0.9 + 1.6 * br) * min(1.0, energy * 2.2) * pow(absorb, 0.35) * 2.0;
+  vGlow = fl;
+  float inten = (rest + glow) * mix(1.0, 0.65, uDim);
   float h = fract(br * 37.0) - 0.5;
   vec3 col = vec3(0.173, 0.624, 0.592) + h * vec3(-0.04, 0.05, 0.07);
-  col = mix(col, vec3(0.376, 0.965, 0.925), clamp(flare + tw * 0.8, 0.0, 1.0));
+  col = mix(col, vec3(0.376, 0.965, 0.925), clamp(fl + tw * 0.8, 0.0, 1.0));
   if (kind > 1.5) { col = vec3(0.757, 0.729, 0.667); inten *= 0.2; }
   vCol = col * inten * alpha;
 
@@ -536,12 +559,13 @@ layout(location = 0) out highp vec4 fragColor;
 in vec2 vUv;
 in vec3 vCol;
 in float vSharp;
+in float vGlow;
 void main() {
   float r = length(vUv);
   if (r > 1.0) discard;
-  float soft = smoothstep(1.0, 0.7, r);
+  float soft = smoothstep(1.0, 0.25, r);
   float sig = max(vSharp, 0.12) * 0.5;
-  float g = exp(-r * r / (2.0 * sig * sig)) + 0.08 * exp(-r * r * 4.0);
+  float g = exp(-r * r / (2.0 * sig * sig)) + (0.08 + 0.3 * vGlow) * exp(-r * r * 4.0);
   g *= smoothstep(1.0, 0.75, r);
   float k = smoothstep(0.35, 0.8, vSharp);
   float profile = mix(soft, g, k);
