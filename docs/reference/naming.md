@@ -37,6 +37,14 @@ Identifiers follow one separator rule for each domain. Every pattern below match
 | CSS Custom Properties | `-` | `^--caliper-[a-z0-9]+(?:-[a-z0-9]+)*$` | `--caliper-ground`, `--caliper-bronze` | CSS custom properties start with `--caliper-` and join lowercase words with dashes. |
 | MCP Commands | `.` | `^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$` | `instrument.save`, `panel.create` | Command-layer and Caliper MCP commands use `group.verb` with a dot between group and verb. |
 
+### Allowed Legacy Exceptions
+
+Established public names that predate a rule stay valid only when the registry lists them below. New names must match the pattern.
+
+| Kind | Allowed Exceptions |
+|---|---|
+| Environment Variables | `CALIPER_AUTOLAUNCH`, `CALIPER_AUTOATTACH`, `CALIPER_WORKSPACE`, `CALIPER_CHROMELESS`, `CALIPER_API`, `CALIPER_CMAKE`, `CALIPER_RENDERER`, `CALIPER_SESSION`, `CALIPER_VIEWER`, `CALIPER_NETIO`, `CALIPER_HIDDEN` |
+
 ## Shared Strings
 
 Common prefixes, custom elements, program names, and file extensions come from one canonical definition. Code generators copy these values into C++, Python, and TypeScript.
