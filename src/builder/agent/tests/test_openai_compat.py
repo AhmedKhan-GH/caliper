@@ -140,3 +140,16 @@ def test_arguments_streamed_in_any_shape_run_the_call(openai_agent, caliper, sty
     response, updates = agent.prompt(sid, "What data do I have?")
     assert response["result"]["stopReason"] == "end_turn"
     assert [c["args"] for c in caliper.commands("catalog.list")] == [{"kind": "table"}]
+
+
+def test_blank_optional_arguments_from_local_models_are_omitted(openai_agent, caliper):
+    agent, server = openai_agent([
+        {"tool_calls": [_call("call_1", "catalog_list", '{"kind": "", "prefix": ""}')]},
+        {"tool_calls": [_call("call_2", "blueprint_get", '{"instrument": ""}')]},
+        {"text": "Checked."},
+    ])
+    sid = agent.start_session()
+    response, _ = agent.prompt(sid, "Check the workspace")
+    assert response["result"]["stopReason"] == "end_turn"
+    assert [c["args"] for c in caliper.commands("catalog.list")] == [{"prefix": ""}]
+    assert [c["args"] for c in caliper.commands("blueprint.get")] == [{}]

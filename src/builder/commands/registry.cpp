@@ -386,8 +386,9 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
     if (it == commands_.end())
         return CommandResult::failure(inv.id, Error("command.unknown", "No command is named " + inv.name + ".", "name"));
     const Entry& entry = it->second;
-    // A null on an optional argument is the argument left out, so the policy,
-    // the review, the journal and the handler see the call as it is understood.
+    // A null or blank string on an optional argument whose schema excludes it
+    // is the argument left out, so the policy, the review, the journal and the
+    // handler see the call as it is understood.
     drop_null_optional_args(entry.descriptor.args, &inv.args);
     // The arguments first: a caller learns that its call is malformed even
     // from an app that has no handler for the command yet.

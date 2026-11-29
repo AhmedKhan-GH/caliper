@@ -321,3 +321,63 @@ TEST_CASE("a null on an optional argument is dropped before validation, and noth
     CHECK(cb::drop_null_optional_args(s, &scalar) == 0);
     CHECK(cb::drop_null_optional_args(s, nullptr) == 0);
 }
+
+TEST_CASE("a blank string on an optional argument whose schema excludes it is dropped before validation") {
+    // Local models often send "" for unused optional arguments of any type.
+    json call = {{"id", "layer0"}, {"catalog", "live:entropy.l0"}, {"sql", ""}, {"from", ""},
+                 {"transform", ""}, {"history", ""}, {"dry_run", ""}};
+    const json& add = args_of("source.add");
+    CHECK(fault(add, call) == "args.dry_run");
+    CHECK(cb::drop_null_optional_args(add, &call) == 5);
+    CHECK(call == json({{"id", "layer0"}, {"catalog", "live:entropy.l0"}}));
+    CHECK(fault(add, call) == "ok");
+
+    // Optional enum or pattern strings with "" are dropped too.
+    json list = {{"kind", ""}, {"prefix", ""}};
+    const json& catalog_list = args_of("catalog.list");
+    CHECK(fault(catalog_list, list) == "args.kind");
+    CHECK(cb::drop_null_optional_args(catalog_list, &list) == 1);
+    CHECK(list == json({{"prefix", ""}}));   // prefix admits ""
+    CHECK(fault(catalog_list, list) == "ok");
+
+    json bp = {{"instrument", ""}};
+    const json& bp_get = args_of("blueprint.get");
+    CHECK(fault(bp_get, bp) == "args.instrument");
+    CHECK(cb::drop_null_optional_args(bp_get, &bp) == 1);
+    CHECK(bp == json::object());
+    CHECK(fault(bp_get, bp) == "ok");
+
+    // A required argument with "" stays and still fails validation.
+    json blank_id = {{"id", ""}, {"catalog", "live:entropy.l0"}};
+    CHECK(cb::drop_null_optional_args(add, &blank_id) == 0);
+    CHECK(blank_id["id"] == "");
+    CHECK(fault(add, blank_id) == "args.id");
+
+    // Nested optional blank strings drop; required nested ones stay.
+    json nested = {{"id", "e"}, {"catalog", "live:attn"},
+                   {"transform", json::array({{{"op", "reduce"}, {"axis", -1}, {"fn", "entropy"}, {"keepdims", ""},
+                                               {"mode", ""}},
+                                              {{"op", ""}, {"axis", ""}}})}};
+    CHECK(cb::drop_null_optional_args(add, &nested) == 3);
+    CHECK(nested["transform"][0] == json({{"op", "reduce"}, {"axis", -1}, {"fn", "entropy"}}));
+    CHECK(nested["transform"][1] == json({{"op", ""}}));
+    CHECK(fault(add, nested) == "args.transform[1].op");
+
+    // Merge patch: null removes title (admitted), "" does not pass minLength: 1 and drops;
+    // an optional free-form string (x_label) admits "" and keeps it.
+    json patch = {{"id", "loss"}, {"patch", {{"title", ""}, {"options", {{"colormap", ""}, {"x_label", ""}, {"y_log", nullptr}}}}}};
+    const json& panel_patch = args_of("panel.patch");
+    CHECK(cb::drop_null_optional_args(panel_patch, &patch) == 2);
+    CHECK(patch == json({{"id", "loss"}, {"patch", {{"options", {{"x_label", ""}, {"y_log", nullptr}}}}}}));
+    CHECK(fault(panel_patch, patch) == "ok");
+
+    // Hand-written schemas: enum with "" keeps "", untyped keeps "", additionalProperties untouched.
+    const json s = {{"type", "object"},
+                    {"properties", {{"mode", {{"type", "string"}, {"enum", json::array({"a", ""})}}},
+                                    {"any", json::object()},
+                                    {"pat", {{"type", "string"}, {"pattern", "^[a-z]+$"}}},
+                                    {"map", {{"type", "object"}, {"additionalProperties", {{"type", "integer"}}}}}}}};
+    json v = {{"mode", ""}, {"any", ""}, {"pat", ""}, {"map", {{"k", ""}}}};
+    CHECK(cb::drop_null_optional_args(s, &v) == 1);
+    CHECK(v == json({{"mode", ""}, {"any", ""}, {"map", {{"k", ""}}}}));
+}

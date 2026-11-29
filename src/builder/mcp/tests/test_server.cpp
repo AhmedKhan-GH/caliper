@@ -315,6 +315,16 @@ TEST_CASE("tools/call checks the tool and its arguments before it looks for the 
     CHECK(tool_error(h.request(7, "tools/call",
                                modern({{"name", "source_add"}, {"arguments", {{"id", nullptr}, {"catalog", "x"}}}})))["code"] ==
           "command.invalid_args");
+
+    // Empty strings on optional arguments whose schema excludes "" are dropped
+    // too; a required argument with "" still fails validation.
+    const json blanks = {{"id", "layer0"}, {"catalog", "live:entropy.l0"}, {"sql", ""}, {"from", ""},
+                         {"transform", ""}, {"dry_run", ""}};
+    CHECK(tool_error(h.request(8, "tools/call", modern({{"name", "source_add"}, {"arguments", blanks}})))["code"] ==
+          "mcp.no_api_file");
+    CHECK(tool_error(h.request(9, "tools/call",
+                               modern({{"name", "source_add"}, {"arguments", {{"id", ""}, {"catalog", "live:entropy.l0"}}}})))["code"] ==
+          "command.invalid_args");
 }
 
 TEST_CASE("subscriptions are acknowledged with what the server honours and closed at shutdown") {

@@ -298,6 +298,36 @@ bool admits_null(const json& s) {
     return true;
 }
 
+// Whether "" passes the schema's type, enum, minLength and pattern; a schema without those admits it.
+bool admits_empty_string(const json& s) {
+    if (s.is_boolean()) return s.get<bool>();
+    if (!s.is_object()) return true;
+    if (s.contains("type")) {
+        const json& t = s["type"];
+        bool string_type = false;
+        if (t.is_string()) string_type = t.get<std::string>() == "string";
+        else if (t.is_array())
+            for (const auto& one : t) string_type = string_type || (one.is_string() && one.get<std::string>() == "string");
+        if (!string_type) return false;
+    }
+    if (s.contains("enum") && s["enum"].is_array()) {
+        const json& e = s["enum"];
+        if (std::find(e.begin(), e.end(), json("")) == e.end()) return false;
+    }
+    if (s.contains("minLength") && s["minLength"].is_number() && s["minLength"].get<double>() > 0) return false;
+    if (s.contains("pattern") && s["pattern"].is_string()) {
+        std::string error;
+        const auto re = patterns().get(s["pattern"].get<std::string>(), error);
+        if (!re) return false;
+        try {
+            if (!std::regex_search(std::string(), *re)) return false;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::size_t drop_null_node(const json& s, json& v, std::size_t depth) {
     if (depth > CommandSchemaLimits::max_schema_depth || !s.is_object()) return 0;
     std::size_t dropped = 0;
@@ -312,7 +342,8 @@ std::size_t drop_null_node(const json& s, json& v, std::size_t depth) {
                 continue;
             }
             const bool is_required = required && std::find(required->begin(), required->end(), json(it.key())) != required->end();
-            if (it->is_null() && !is_required && !admits_null(*p)) {
+            const bool blank = it->is_string() && it->get_ref<const std::string&>().empty();
+            if (!is_required && ((it->is_null() && !admits_null(*p)) || (blank && !admits_empty_string(*p)))) {
                 it = v.erase(it);
                 ++dropped;
                 continue;

@@ -208,7 +208,8 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
 }
 
 json AppClient::call(const CommandDescriptor& d, const json& sent, const std::atomic<bool>* cancel) {
-    // As the command layer reads it: a null on an optional argument is the argument left out.
+    // As the command layer reads it: a null or blank string on an optional argument
+    // whose schema excludes it is the argument left out.
     json args = sent;
     drop_null_optional_args(d.args, &args);
     if (Error err = validate_command_value(d.args, args, "args")) return tool_error_result(err);
