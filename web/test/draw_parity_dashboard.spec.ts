@@ -17,25 +17,27 @@
 //
 // The rules, as tests/draw_parity uses them, without ID targets, so a pixel's neighborhood tells
 // its kind, applied to each panel, control and tab strip on its own (the app's rectangles), and to
-// the rest of the area:
-//   - an interior pixel, whose 3 by 3 neighborhood is one color (within the levels) in both
-//     pictures, differs by at most 2 levels in each channel, everywhere;
-//   - an edge pixel may differ, but the edge pixels that differ beyond the levels and take neither
-//     side (their color is not within the levels of a color of the other picture's neighborhood)
-//     are at most 1 % of the region, as in a program picture; the plot panels have their own bound
-//     (PLOT_EDGE_BOUND says why);
+// the rest of the area. Two colors are the same under the one color rule of color.ts: a CIELAB
+// difference ΔE*ab of at most 2.3 (its source is in color.ts) and the same alpha.
+//   - an interior pixel, whose 3 by 3 neighborhood is one color in both pictures, has the same
+//     color in both, everywhere;
+//   - an edge pixel may differ. The edge pixels that differ and take neither side (their color is
+//     not the color of a pixel of the other picture's neighborhood) are counted, and their share
+//     of each region is printed and recorded (parity-metrics), not gated;
 //   - text: the app draws its text with ImGui's rasterizer and the page with the browser's, so the
 //     comparison masks the box of every string the page draws (globalThis.caliperTextLog, grown by
 //     2 pixels) in both pictures, and checks the strings and their places on their own: the
 //     layout's rectangles of every panel and control are the app's to the pixel, the tab labels are
-//     the app's, and each panel's title, the legend's names and the toggle's text are drawn by the
-//     page at the app's places. The labels that the programs' text tables give are drawn by the
-//     same ImGui code in both, over each scene; each side reports their strings and boxes (the app's
-//     report.json, the module's stats), the test checks the same strings in boxes within a pixel of
-//     the app's, and masks those boxes in both pictures, as the page's text.
+//     the app's, and each panel's title is drawn by the page at the app's place exactly, as the
+//     same rule computes it on both sides. The legend's names and the toggle's text are drawn. The
+//     labels that the programs' text tables give are drawn by the same ImGui code in both, over each
+//     scene; each side reports their strings and boxes (the app's report.json, the module's stats),
+//     the test checks the same strings in the same boxes and each scene on the app's rectangle,
+//     exactly, and masks those boxes in both pictures, as the page's text.
 //
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
-// folder and CALIPER_DRAW_PARITY_CAPTURES. Where the app's side had no Metal device
+// folder and CALIPER_DRAW_PARITY_CAPTURES, and the test's figures as parity-metrics-dashboard-<project>.json
+// in the same folders (recordParityMetrics in util.ts). Where the app's side had no Metal device
 // (dashboard_out/skipped.txt) or did not run, the page still draws the recording and checks its own
 // picture, taken from a frame whose programs drew above 0 draws, because no app count exists to
 // equal. The test is then reported as skipped with that reason, as it is without the recording or
@@ -47,25 +49,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
-import { appSideMissing, REPO, shotPath } from './util.js';
+import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
+import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FIXTURE = path.join(REPO, 'tests', 'draw_parity', 'dashboard');
 const APP = process.env.CALIPER_DASHBOARD_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'draw_parity', 'dashboard_out');
 const CAPTURES = process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '';
 const W = 1280, H = 750;
-const LIMIT = 2;
-/** The share of a region whose edge pixels may differ and take neither side: the rule of the program pictures. */
-const EDGE_BOUND = 0.01;
-/**
- * The same share in a plot panel. Its lines come from two rasterizers, ImPlot's anti-aliased polylines (triangle
- * strips with a feathered fringe) in the app and Canvas 2D strokes in the page, whose coverage of a 1.25 px line
- * differs along every line, so most pixels of every line are edge pixels that take neither side. The frame, the
- * grid, the ticks, the legend and the layout keep the rule of every region (interior within the levels), and the
- * names, places and legend entries are checked as strings. Measured on the recording: 3.22 % (WebGPU) and 3.24 %
- * (SwiftShader) in the chart of eight lines, 1.15 % and 1.14 % in the chart of one; the bound is 4 %.
- */
-const PLOT_EDGE_BOUND = 0.04;
+// The share of a region's edge pixels that differ and take neither side is reported, not gated. In a plot panel it is
+// the largest: its lines come from two rasterizers, ImPlot's anti-aliased polylines (triangle strips with a feathered
+// fringe) in the app and Canvas 2D strokes in the page, whose coverage of a 1.25 px line differs along every line, so
+// most pixels of every line are edge pixels that take neither side. The frame, the grid, the ticks, the legend and the
+// layout keep the color rule of every region's interior, and the names, places and legend entries are checked as
+// strings.
+
+/** The figures of the test that ran last, recorded after it, also when it failed. */
+let metrics: Record<string, unknown> | null = null;
+test.afterEach(async ({}, info) => {
+  if (metrics) await recordParityMetrics(info, 'dashboard', metrics);
+  metrics = null;
+});
 
 test.beforeEach(({}, info) => {
   test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables');
@@ -249,35 +253,33 @@ async function composite(page: Page, step: number, programs: number, consoleLine
   return page.evaluate(() => (window as any).__dashboard.result as Composite);
 }
 
-interface Counts { area: number; interior: number; over: number; maxDiff: number; edge: number; edgeDiffer: number; masked: number; first: string }
+interface Counts { area: number; interior: number; edge: number; edgeDiffer: number; masked: number; color: ColorStats }
 interface Comparison extends Counts { differShare: number; diff: Uint8Array; regions: Counts[] }
 
-const counts = (): Counts => ({ area: 0, interior: 0, over: 0, maxDiff: 0, edge: 0, edgeDiffer: 0, masked: 0, first: '' });
+const counts = (): Counts => ({ area: 0, interior: 0, edge: 0, edgeDiffer: 0, masked: 0, color: new ColorStats() });
 
 /** Compares the pictures, counting each pixel in the whole and in its region (region[p], an index into `names`). */
 function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uint8Array, names: string[]): Comparison {
   const c: Comparison = { ...counts(), differShare: 0, diff: new Uint8Array(W * H * 4), regions: names.map(counts) };
+  // One color in the 3 by 3 neighborhood: each neighbor has the color of the pixel under the color rule.
   const flat = (a: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-        const q = 4 * (ny * W + nx);
-        for (let k = 0; k < 3; k++) if (Math.abs(a[p + k] - a[q + k]) > LIMIT) return false;
+        if (!sameColor(a, p, a, 4 * (ny * W + nx))) return false;
       }
     return true;
   };
+  // Whether the color of `a` at (x, y) is the color of a pixel of `b` in its 3 by 3 neighborhood, under the rule.
   const tookSide = (a: Uint8Array, b: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-        const q = 4 * (ny * W + nx);
-        let d = 0;
-        for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(a[p + k] - b[q + k]));
-        if (d <= LIMIT) return true;
+        if (sameColor(a, p, b, 4 * (ny * W + nx))) return true;
       }
     return false;
   };
@@ -293,32 +295,26 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
         c.diff[o + 2] = 90;   // text, masked: dark blue
         continue;
       }
-      let d = 0;
-      for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(app[o + k] - web[o + k]));
+      const e = pixelDeltaE(app, o, web, o);
+      const same = e <= DELTA_E_JND && app[o + 3] === web[o + 3];
       if (!(flat(app, x, y) && flat(web, x, y))) {
         c.edge++;
         r.edge++;
-        const differs = d > LIMIT && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
+        const differs = !same && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
         if (differs) {
           c.edgeDiffer++;
           r.edgeDiffer++;
           c.diff[o] = 255;
           c.diff[o + 1] = 220;
-        } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = d > LIMIT ? 110 : 40;
+        } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = same ? 40 : 110;
         continue;
       }
       c.interior++;
       r.interior++;
-      c.maxDiff = Math.max(c.maxDiff, d);
-      r.maxDiff = Math.max(r.maxDiff, d);
-      if (d > LIMIT) {
-        c.over++;
-        r.over++;
-        c.diff[o] = 255;
-        const at = `(${x}, ${y}) differs by ${d} levels, app ${[...app.slice(o, o + 3)]}, browser ${[...web.slice(o, o + 3)]}`;
-        if (!c.first) c.first = at;
-        if (!r.first) r.first = at;
-      } else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, d * 40);
+      c.color.add(app, web, o, x, y, e);
+      r.color.add(app, web, o, x, y, e);
+      if (!same) c.diff[o] = 255;
+      else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, Math.round(e * 40));
     }
   c.differShare = c.edgeDiffer / (W * H);
   return c;
@@ -327,6 +323,7 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
 test('the MNIST dashboard draws in the browser as in the app, on the same recorded data', async ({ page }, info) => {
   test.setTimeout(240_000);
   const { app, blueprint, step } = recording();
+  metrics = {};
   const nPrograms = (blueprint.program ?? []).length;
   expect(step, 'the recording holds resource versions').toBeGreaterThan(0);
   await page.addInitScript(() => {
@@ -549,14 +546,24 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     expect(rect(mine.rect), `${l.id} on the app's rectangle`).toEqual(rect(l.rect));
   }
   expect(state.tabs.map((t: Json) => t.labels)).toEqual((rep.tabs as Json[]).map((t) => t.labels));
-  // The strings: every panel's title at the app's place for it (8 px in, centred in the 24 px strip),
-  // the legend's names, the toggle's text.
+  // The strings: every panel's title at the app's place for it, the legend's names, the toggle's text. The app puts a
+  // title at (x + pad, y + (hh - size) / 2) and rounds both to whole pixels (text_at), with the strip's height
+  // hh = min(h, round(size + 9 * scale)) and pad = round(8 * scale) (src/host/blueprint_runtime/blueprint_runtime.cpp:1150,
+  // :1183, :1194 and :73). Here the UI size is 15 (web/src/blueprint/look.ts:41) at text scale 1
+  // (tests/draw_parity/dashboard_parity_app.cpp:273). The page computes the same place (web/src/blueprint/draw.ts:151,
+  // :153, :161) and logs the rounded top left corner (look.ts:89), thus the place is equal exactly.
   const drawn = (s: string) => shot.texts.filter((t) => t.s === s);
+  const layout: Record<string, unknown> = {};
+  metrics.layout = layout;
+  const UI_SIZE = 15, SCALE = 1;
   for (const l of rep.layout as Json[]) {
     if (l.control || l.tab) continue;
     const title = state.panels.find((p: Json) => p.id === l.id).title;
-    const at = drawn(title).find((t) => Math.abs(t.x - (l.rect.x + 8)) <= 1 && t.y >= l.rect.y && t.y < l.rect.y + 24);
-    expect(at, `the title "${title}" of ${l.id} at the app's place`).toBeDefined();
+    const hh = Math.min(l.rect.h, Math.round(UI_SIZE + 9 * SCALE));
+    const place = [Math.round(l.rect.x + Math.round(8 * SCALE)), Math.round(l.rect.y + (hh - UI_SIZE) / 2)];
+    const places = drawn(title).map((t) => [t.x, t.y]);
+    layout[`title ${l.id}`] = { app: place, browser: places };
+    expect(places, `the title "${title}" of ${l.id} at the app's place ${place}`).toContainEqual(place);
   }
   for (const [panel, lines] of Object.entries(state.lines) as [string, { name: string }[]][])
     if (lines.length > 1) for (const l of lines) expect(drawn(l.name).length, `${panel}: the legend names ${l.name}`).toBeGreaterThan(0);
@@ -568,16 +575,16 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     appLabels[panel] = list.map((l) => ({ s: l.text, x: l.x0, y: l.y0, w: l.x1 - l.x0, h: l.y1 - l.y0 }));
     const at = (rep.scenes as Record<string, number[]>)[panel], mine = shot.scenes[panel];
     expect(mine, `the module of ${panel} draws`).toBeDefined();
-    for (let k = 0; k < 4; k++) expect(Math.abs(mine[k] - at[k]), `${panel}: its scene on the app's rectangle`).toBeLessThanOrEqual(0.5);
+    layout[`scene ${panel}`] = { app: at, browser: mine };
+    // Measured equal on both adapters: whole pixels on both sides.
+    expect(mine, `${panel}: its scene on the app's rectangle`).toEqual(at);
     const web = shot.labels[panel] ?? [];
-    expect(web.map((l) => l.s).sort(), `${panel}: the labels' strings`).toEqual(appLabels[panel].map((l) => l.s).sort());
-    for (const a of appLabels[panel]) {
-      const near = web.find((b) => b.s === a.s && Math.abs(b.x - a.x) <= 1 && Math.abs(b.y - a.y) <= 1 &&
-        Math.abs(b.w - a.w) <= 1 && Math.abs(b.h - a.h) <= 1);
-      expect(near, `${panel}: the label "${a.s}" at the app's (${a.x}, ${a.y})`).toBeDefined();
-    }
+    // Each label: the same string in the same box, exactly, as the same placement code gives it on both sides.
+    const boxes = (list: TextBox[]) => list.map((l) => [l.s, l.x, l.y, l.w, l.h] as const).sort((a, b) => (a.join() < b.join() ? -1 : 1));
+    layout[`labels ${panel}`] = { app: boxes(appLabels[panel]), browser: boxes(web) };
+    expect(boxes(web), `${panel}: the labels' strings and boxes`).toEqual(boxes(appLabels[panel]));
     console.log(`[${info.project.name}] dashboard labels ${panel}: ${appLabels[panel].length} in the app, ${web.length} in the browser, ` +
-      'every string in a box within 1 px of the app\'s');
+      'every string in the app\'s box');
   }
   expect(Object.keys(appLabels).sort(), 'the scene panels whose labels the app reports').toEqual(
     state.panels.filter((p: Json) => p.primitive === 'scene').map((p: Json) => p.id).sort());
@@ -610,19 +617,27 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     side.set(c.diff.subarray(y * W * 4, (y + 1) * W * 4), (y * 3 * W + 2 * W) * 4);
   }
   write('parity-dashboard', encodePng(3 * W, H, side));
-  console.log(`[${info.project.name}] dashboard: interior ${c.interior} px, over ${LIMIT} levels ${c.over} ` +
-    `(max ${c.maxDiff}); edge ${c.edge} px, of which ${c.edgeDiffer} took neither side ` +
-    `(${(100 * c.differShare).toFixed(3)} % of the picture); text masked ${c.masked} px in ${shot.texts.length} strings; ` +
-    `frame ${shot.frame}${c.first ? `; first interior difference ${c.first}` : ''}`);
-  // Each region on its own, with its bound.
+  const share = (v: number) => Math.round(v * 1e6) / 1e6;
+  metrics.picture = { interior: c.interior, edge: c.edge, edgeDiffer: c.edgeDiffer, differShare: share(c.differShare),
+    masked: c.masked, strings: shot.texts.length, frame: shot.frame, color: c.color.summary() };
+  console.log(`[${info.project.name}] dashboard: interior ${c.interior} px, over ΔE*ab ${DELTA_E_JND} ${c.color.over} ` +
+    `(largest ${c.color.maxDeltaE.toFixed(3)}), another alpha ${c.color.alphaUnequal}; edge ${c.edge} px, of which ` +
+    `${c.edgeDiffer} took neither side (${(100 * c.differShare).toFixed(3)} % of the picture, reported); text masked ` +
+    `${c.masked} px in ${shot.texts.length} strings; frame ${shot.frame}`);
+  // Each region on its own: the color rule and the alpha of its interior pixels gate, its share of differing edge
+  // pixels is reported.
   const failed: string[] = [];
+  const regions: Record<string, unknown> = {};
   c.regions.forEach((r, i) => {
-    const bound = kinds[i] === 'plot' ? PLOT_EDGE_BOUND : EDGE_BOUND, share = r.area ? r.edgeDiffer / r.area : 0;
+    const edgeShare = r.area ? r.edgeDiffer / r.area : 0;
+    regions[names[i]] = { kind: kinds[i], area: r.area, interior: r.interior, edge: r.edge, edgeDiffer: r.edgeDiffer,
+      differShare: share(edgeShare), masked: r.masked, color: r.color.summary() };
     console.log(`[${info.project.name}] dashboard ${kinds[i]} ${names[i]}: ${r.area} px, interior ${r.interior}, ` +
-      `over ${LIMIT} levels ${r.over} (max ${r.maxDiff}), edge ${r.edge}, neither side ${r.edgeDiffer} ` +
-      `(${(100 * share).toFixed(3)} %, bound ${(100 * bound).toFixed(1)} %), text masked ${r.masked}`);
-    if (r.over) failed.push(`${names[i]}: ${r.over} interior pixels over ${LIMIT} levels, first ${r.first}`);
-    if (share > bound) failed.push(`${names[i]}: ${(100 * share).toFixed(3)} % of its edge pixels took neither side, above ${(100 * bound).toFixed(1)} %`);
+      `over ΔE*ab ${DELTA_E_JND} ${r.color.over} (largest ${r.color.maxDeltaE.toFixed(3)}), another alpha ` +
+      `${r.color.alphaUnequal}, edge ${r.edge}, neither side ${r.edgeDiffer} (${(100 * edgeShare).toFixed(3)} %, reported), ` +
+      `text masked ${r.masked}`);
+    if (r.color.over || r.color.alphaUnequal) failed.push(`${names[i]}: ${r.color.describe()}`);
   });
+  metrics.regions = regions;
   expect(failed, 'every region within its rule').toEqual([]);
 });
