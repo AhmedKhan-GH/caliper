@@ -90,7 +90,7 @@ TEST_CASE("blueprint-based instruments: listed Ready with their kind, and nothin
     CHECK(a.dylib_path.empty());
     CHECK(a.data_dir.empty());
     CHECK(L.find("local.demo") == 0);
-    CHECK(blueprint_format_version() == 3);
+    CHECK(blueprint_format_version() == 4);
 
     std::vector<BlueprintDiagnostic> found;
     CHECK(L.check_blueprint(0, &found));
@@ -315,14 +315,14 @@ TEST_CASE("blueprint-based instruments: the format version line") {
     TempDir t("version");
     const fs::path dir = t.path / "a";
     write_blueprint_instrument(dir / "later", "later", "local.later", "0.1.0",
-                          "caliper_blueprint = 4\n[instrument]\nid = \"later\"\n");
+                          "caliper_blueprint = 5\n[instrument]\ntitle = \"later\"\n");
     write_blueprint_instrument(dir / "older", "older", "local.older", "0.1.0",
-                          "caliper_blueprint = 1\n[instrument]\nid = \"older\"\n");
+                          "caliper_blueprint = 3\n[instrument]\nid = \"older\"\n");
     write_blueprint_instrument(dir / "text", "text", "local.text", "0.1.0",
-                          "caliper_blueprint = \"2\"\n[instrument]\nid = \"text\"\n");
-    write_blueprint_instrument(dir / "none", "none", "local.none", "0.1.0", "[instrument]\nid = \"none\"\n");
+                          "caliper_blueprint = \"2\"\n[instrument]\ntitle = \"text\"\n");
+    write_blueprint_instrument(dir / "none", "none", "local.none", "0.1.0", "[instrument]\ntitle = \"none\"\n");
     write_blueprint_instrument(dir / "late", "late", "local.late", "0.1.0",
-                          "[instrument]\nid = \"late\"\ncaliper_blueprint = 3\n");
+                          "[instrument]\ntitle = \"late\"\ncaliper_blueprint = 4\n");
     InstrumentLoader L(caps(), t.str("data"));
     L.scan(dir.string());
     auto entry = [&](const std::string& stem) -> const InstrumentEntry& {
@@ -332,10 +332,10 @@ TEST_CASE("blueprint-based instruments: the format version line") {
     };
     CHECK(entry("later").status == InstrumentStatus::Refused);
     CHECK(entry("later").status_text ==
-          "Written in blueprint format 4; this host reads blueprint format 3 — update Caliper to open it.");
-    CHECK(entry("later").status_text == blueprint_version_reason(4, 3));
+          "Written in blueprint format 5; this host reads blueprint format 4 — update Caliper to open it.");
+    CHECK(entry("later").status_text == blueprint_version_reason(5, 4));
     CHECK(entry("older").status == InstrumentStatus::Refused);
-    CHECK(entry("older").status_text == "Written in blueprint format 1; this host reads blueprint format 3.");
+    CHECK(entry("older").status_text == "Written in blueprint format 3; this host reads blueprint format 4.");
     CHECK(entry("text").status == InstrumentStatus::Failed);
     CHECK(entry("text").status_text ==
           "blueprint file text.blueprint.toml has a caliper_blueprint that is not a decimal integer");
@@ -348,15 +348,15 @@ TEST_CASE("blueprint-based instruments: the format version line") {
     }
 
     // The forms of the line that TOML allows.
-    for (const char* text : {"caliper_blueprint = 3\n", "\xEF\xBB\xBF# c\n\ncaliper_blueprint=3 # v3\n",
-                             "\"caliper_blueprint\" = +3\r\n", "'caliper_blueprint'\t=\t0_3\n",
-                             "layout = \"p\"\ncaliper_blueprint = 3\n[instrument]\n"}) {
+    for (const char* text : {"caliper_blueprint = 4\n", "\xEF\xBB\xBF# c\n\ncaliper_blueprint=4 # v4\n",
+                             "\"caliper_blueprint\" = +4\r\n", "'caliper_blueprint'\t=\t0_4\n",
+                             "layout = \"p\"\ncaliper_blueprint = 4\n[instrument]\n"}) {
         CAPTURE(text);
         std::istringstream in(text);
         int64_t v = 7;
         std::string why;
         CHECK(read_blueprint_version_line(in, v, why));
-        CHECK(v == 3);
+        CHECK(v == 4);
     }
     for (const char* text : {"caliper_blueprint = 0x0\n", "caliper_blueprint = 1.0\n", "caliper_blueprint = 0 x\n",
                              "caliper_blueprint = 1__0\n", "caliper_blueprint = 9999999999999999999\n"}) {
@@ -403,12 +403,21 @@ TEST_CASE("blueprint-based instruments: a blueprint that parses but fails valida
 
     // A blueprint that fails to parse fails with the parser's first error.
     write_blueprint_instrument(t.path / "b" / "garbled", "garbled", "local.garbled", "0.1.0",
-                          "caliper_blueprint = 3\n[instrument]\nid = \"garbled\"\nwhat = 1\n");
+                          "caliper_blueprint = 4\n[instrument]\ntitle = \"garbled\"\nwhat = 1\n");
     InstrumentLoader parse(caps(), t.str("data"));
     parse.scan(t.str("b"));
     CHECK_FALSE(parse.check_blueprint(0, &found));
     CHECK(parse.at(0).status_text.rfind("garbled.blueprint.toml:4:", 0) == 0);
     CHECK(parse.at(0).status_text.find("blueprint.unknown_key") != std::string::npos);
+
+    // Format v4 refuses [instrument].id as an unknown key.
+    write_blueprint_instrument(t.path / "d" / "oldid", "oldid", "local.oldid", "0.1.0",
+                          "caliper_blueprint = 4\n[instrument]\nid = \"oldid\"\n");
+    InstrumentLoader oldid(caps(), t.str("data"));
+    oldid.scan(t.str("d"));
+    CHECK_FALSE(oldid.check_blueprint(0, &found));
+    CHECK(oldid.at(0).status_text.rfind("oldid.blueprint.toml:3:", 0) == 0);
+    CHECK(oldid.at(0).status_text.find("blueprint.unknown_key") != std::string::npos);
 
     // Warnings do not fail a blueprint.
     write_blueprint_instrument(t.path / "c" / "warned", "warned", "local.warned", "0.1.0", kWarningBlueprint);

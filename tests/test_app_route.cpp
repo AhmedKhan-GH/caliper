@@ -281,7 +281,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     CHECK(feeds["entries"].size() > 0);
 
     // The dashboard of dashboard.blueprint.toml, command by command.
-    ok(port, token, "blueprint.new", {{"id", "run42-dashboard"}, {"title", "Run 42"}});
+    ok(port, token, "blueprint.new", {{"title", "Run 42"}});
     ok(port, token, "source.add", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}});
     ok(port, token, "source.add",
        {{"id", "attn"},
@@ -307,7 +307,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
           {"nodes",
            {{{"id", "main"}, {"split", "vertical"}, {"ratio", 0.65}, {"children", {"top", "rows"}}},
             {{"id", "top"}, {"split", "horizontal"}, {"children", {"curves", "attention"}}}}}}}});
-    const json saved = ok(port, token, "instrument.save");
+    const json saved = ok(port, token, "instrument.save", {{"id", "run42-dashboard"}});
     CHECK(saved["manifest"] == "instruments/run42-dashboard/run42-dashboard.caliper.toml");
 
     // The app lists the saved instrument at once, as a blueprint-based instrument.
@@ -352,7 +352,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
         const json got = child.call("get", "blueprint_get", json::object());
         INFO(got.dump());
         CHECK(got["isError"] == false);
-        CHECK(got["structuredContent"]["json"]["instrument"]["id"] == "run42-dashboard");
+        CHECK(got["structuredContent"]["id"] == "run42-dashboard");
         CHECK(child.finish().success());
         CHECK(child.all_err().find(token) == std::string::npos);
         CHECK(child.all_err().find(api["token"].get<std::string>()) == std::string::npos);
@@ -414,7 +414,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
         CHECK_MESSAGE(ss.str().find(person) == std::string::npos, e.path().string());
     }
     // The person's scripting: unreviewed.
-    ok(port, person, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}});
+    ok(port, person, "blueprint.new", {{"title", "Dash"}});
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}};
     // The API file's token, with no X-Caliper-Origin and with one that claims
     // api: both run as mcp, are held for review, and the person denies them.
@@ -449,11 +449,11 @@ TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrumen
     // import a file outside the workspace; shot then opens it.
     const std::vector<json> script = {
         {{"name", "data.import"}, {"args", {{"paths", {t.str("inputs/temps.parquet")}}, {"run", true}}}},
-        {{"name", "blueprint.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
+        {{"name", "blueprint.new"}, {"args", {{"title", "Temperatures"}}}},
         {{"name", "source.add"}, {"args", {{"id", "t"}, {"catalog", "table:temps"}}}},
         {{"name", "panel.create"},
          {"args", {{"id", "curve"}, {"primitive", "series"}, {"bind", {{"x", "t.step"}, {"y", {"t.temp"}}}}}}},
-        {{"name", "instrument.save"}},
+        {{"name", "instrument.save"}, {"args", {{"id", "temps-board"}}}},
     };
     std::string text;
     for (const json& j : script) text += j.dump() + "\n";

@@ -16,7 +16,7 @@ test('blueprint buttons draw plain labels and retain the viewer restriction', as
   })]));
   const app: MockApp = {
     blueprints: { buttons: {
-      caliper_blueprint: 3, instrument: { id: 'buttons', title: 'Button Controls' },
+      caliper_blueprint: 4, instrument: { title: 'Button Controls' },
       control: controls, layout: { split: 'vertical', children: controls.map((c) => c.id) },
     } },
     data: { buttons: data }, requests: [],
