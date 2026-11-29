@@ -52,8 +52,8 @@ void Hub::Impl::broadcast_sessions() {
     if (!wire::encode(sessions_msg(), &b)) return;
     auto shared = std::make_shared<const Bytes>(std::move(b));
     for (auto& kv : peers)
-        if (kv.second.role == Peer::Role::Viewer && !kv.second.closing && !server.send(kv.first, shared))
-            overflow(kv.first);
+        if (kv.second.role == Peer::Role::Viewer && !kv.second.closing)
+            offer_sessions(kv.second, shared);
 }
 
 // VIEWS for one viewer: the item spaces of 3.1 only to a viewer that
@@ -89,7 +89,7 @@ size_t Hub::Impl::live_count() const {
 void Hub::Impl::attach(Peer& p, const std::string& sid) {
     if (p.attached == sid) {   // already there: confirm
         Session* s = sid.empty() ? nullptr : &sessions.at(sid);
-        send(p.conn, views_msg(s, p.cap_selection, p.cap_scenes));
+        offer_views(p, s);
         if (s) send_state(p, *s);
         return;
     }
@@ -100,7 +100,7 @@ void Hub::Impl::attach(Peer& p, const std::string& sid) {
         s = &sessions.at(sid);
         s->viewers.insert(p.conn);
     }
-    send(p.conn, views_msg(s, p.cap_selection, p.cap_scenes));
+    offer_views(p, s);
     if (s) send_state(p, *s);
 }
 
@@ -110,9 +110,14 @@ void Hub::Impl::detach_all(Peer& p) {
     for (auto& kv : p.subs) subs.push_back(kv.first);
     for (uint32_t s : subs) end_vsub(p, s);
     p.pending_sub.clear();
-    // The controls and selections of the session it leaves are not sent.
+    p.sending_scene.clear();
+    // The views, controls, state, selections and draw halves of the session it leaves are not sent.
+    p.pending_views = false;
     p.pending_controls.reset();
+    p.pending_program_state.reset();
     p.pending_selections.clear();
+    p.pending_draw_halves.clear();
+    p.pending_draw_order.clear();
     p.pending_resources.clear();   // 3.2 draft
     stop_sending_resource(p);
     drop_held_controls(p);
@@ -175,22 +180,33 @@ double Hub::Impl::want_rate(const Channel& ch) {
     return r > 0 ? r : kDefaultRate;
 }
 
-void Hub::Impl::send_subscribe(Session& s, Channel& ch) {
-    ch.up_request = s.next_request++;
-    if (s.next_request == 0) s.next_request = 1;
-    s.by_up_request[ch.up_request] = ch.id;
-    ch.up_rate = want_rate(ch);
+bool Hub::Impl::send_subscribe(Session& s, Channel& ch) {
+    uint32_t req = s.next_request;
+    if (req == 0) req = 1;
+    const double rate = want_rate(ch);
     wire::Subscribe m;
     m.sub = ch.up_sub;
     m.view = ch.view;
-    m.request_id = ch.up_request;
-    m.max_rate = ch.up_rate;
+    m.request_id = req;
+    m.max_rate = rate;
     m.data_view = ch.requested;
-    send(s.producer, m);
+    std::vector<uint8_t> b;
+    if (!wire::encode(m, &b) || !can_queue(s.producer, b.size()) ||
+        !server.send(s.producer, std::make_shared<const Bytes>(std::move(b)))) {
+        ++c.backpressured;
+        return false;
+    }
+    ch.up_request = req;
+    s.next_request = req + 1;
+    if (s.next_request == 0) s.next_request = 1;
+    s.by_up_request[ch.up_request] = ch.id;
+    ch.up_rate = rate;
+    return true;
 }
 
 // A new producer subscription for a channel that has none. False at the
-// protocol's limit of subscriptions on one connection.
+// protocol's limit of subscriptions on one connection or when the producer's
+// send queue is temporarily full.
 bool Hub::Impl::subscribe_upstream(Session& s, Channel& ch) {
     if (!s.producer || ch.up_sub) return false;
     if (s.by_up_sub.size() >= CALIPER_NET_MAX_SUBSCRIPTIONS) return false;
@@ -199,7 +215,11 @@ bool Hub::Impl::subscribe_upstream(Session& s, Channel& ch) {
     s.by_up_sub[ch.up_sub] = ch.id;
     ch.scene_seen = false;       // 3.2 draft: the producer sends the scene's state again
     ch.scene_forgotten = false;
-    send_subscribe(s, ch);
+    if (!send_subscribe(s, ch)) {
+        s.by_up_sub.erase(ch.up_sub);
+        ch.up_sub = 0;
+        return false;
+    }
     return true;
 }
 
@@ -208,7 +228,9 @@ void Hub::Impl::unsubscribe_upstream(Session& s, Channel& ch) {
     if (s.producer) {
         wire::Unsubscribe u;
         u.sub = ch.up_sub;
-        send(s.producer, u);
+        std::vector<uint8_t> b;
+        if (wire::encode(u, &b) && can_queue(s.producer, b.size()))
+            server.send(s.producer, std::make_shared<const Bytes>(std::move(b)));
     }
     s.by_up_sub.erase(ch.up_sub);
     if (ch.up_request) s.by_up_request.erase(ch.up_request);
@@ -272,7 +294,9 @@ void Hub::Impl::destroy_channel(Session& s, uint64_t id, const char* code, const
         if (s.producer) {
             wire::Unsubscribe u;
             u.sub = ch.up_sub;
-            send(s.producer, u);
+            std::vector<uint8_t> b;
+            if (wire::encode(u, &b) && can_queue(s.producer, b.size()))
+                server.send(s.producer, std::make_shared<const Bytes>(std::move(b)));
         }
         s.by_up_sub.erase(ch.up_sub);
     }
@@ -324,7 +348,7 @@ void Hub::Impl::join(Session& s, Peer& p, VSub& v, Channel& ch) {
         // reaches this viewer as the producer's own state.
         if (ch.scene_forgotten && ch.up_sub && !ch.up_request && s.producer) {
             ch.scene_forgotten = false;
-            send_subscribe(s, ch);
+            if (!send_subscribe(s, ch)) ch.scene_forgotten = true;
         }
         join_scene(v, ch);
         p.dirty = true;
@@ -470,8 +494,13 @@ void Hub::Impl::request(Session& s, const std::string& view, const Json& request
     ch.requested = requested.is_object() ? requested : Json::object();
     ch.used_ms = monotonic_ms();
     ch.waiters.push_back(w);
-    Channel& in = s.channels[ch.id] = std::move(ch);
-    subscribe_upstream(s, in);
+    const uint64_t cid = ch.id;
+    Channel& in = s.channels[cid] = std::move(ch);
+    if (!subscribe_upstream(s, in)) {
+        in.waiters.pop_back();
+        fail_waiter(s, view, w, CALIPER_NET_ERR_LIMIT, "the producer send queue is busy; try again");
+        destroy_channel(s, cid);
+    }
 }
 
 // ---- viewers: messages ---------------------------------------------------------------
@@ -563,7 +592,11 @@ void Hub::Impl::viewer_event(Peer& p, const wire::DecodeResult& r, const wire::E
         ++c.events_dropped;
         return;
     }
-    send_bytes(s->producer, std::move(b));
+    if (!can_queue(s->producer, b.size()) || !server.send(s->producer, std::make_shared<const Bytes>(std::move(b)))) {
+        ++c.events_dropped;
+        ++c.backpressured;
+        return;
+    }
     ++c.events_forwarded;
 }
 
@@ -643,11 +676,17 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
     route.op = ctl.op;
     route.name = ctl.name;
     route.deadline_ms = monotonic_ms() + kReplyWaitMs;
-    s->routes[up] = route;
-    ++p.controls_waiting;
     wire::Control fwd = ctl;   // only the keys of its op; never `args`
     fwd.request_id = up;
-    send(s->producer, fwd);
+    std::vector<uint8_t> b;
+    if (!wire::encode(fwd, &b) || !can_queue(s->producer, b.size()) ||
+        !server.send(s->producer, std::make_shared<const Bytes>(std::move(b)))) {
+        ++c.backpressured;
+        refuse(CALIPER_NET_ERR_LIMIT, "the producer send queue is busy; try again");
+        return;
+    }
+    s->routes[up] = route;
+    ++p.controls_waiting;
     ++c.controls_forwarded;
 }
 
@@ -708,10 +747,16 @@ void Hub::Impl::viewer_program(Peer& p, const wire::Program& m) {
     route.viewer = p.conn;
     route.request_id = m.request_id;
     route.deadline_ms = monotonic_ms() + kReplyWaitMs;
-    s->program_routes[up] = route;
     wire::Program fwd = m;
     fwd.request_id = up;
-    send(s->producer, fwd);
+    std::vector<uint8_t> b;
+    if (!wire::encode(fwd, &b) || !can_queue(s->producer, b.size()) ||
+        !server.send(s->producer, std::make_shared<const Bytes>(std::move(b)))) {
+        ++c.backpressured;
+        refuse(CALIPER_NET_ERR_LIMIT, "the producer send queue is busy; try again");
+        return;
+    }
+    s->program_routes[up] = route;
     ++c.programs_forwarded;
 }
 

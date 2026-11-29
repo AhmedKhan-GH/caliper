@@ -24,43 +24,163 @@ namespace caliper_net {
 
 using namespace hub_detail;
 
-// ---- 3.1: CONTROLS and SELECTION to viewers ----------------------------------------
-// Control messages, sent at once in order; when a viewer's send queue is
-// full they wait, and a newer CONTROLS (or SELECTION of the same item
-// space) replaces the waiting one, as the protocol coalesces them.
+// ---- server-pushed meta & state to viewers -----------------------------------------
+// State and control messages go in order before data; when a slow viewer's
+// send queue lacks room they coalesce in place and wait for Event::Writable
+// instead of disconnecting the viewer with 1008.
+bool Hub::Impl::has_pending_meta(const Peer& p) {
+    return p.pending_sessions || p.pending_views || p.pending_controls || p.pending_program_state ||
+           !p.pending_selections.empty() || !p.pending_draw_halves.empty();
+}
+
+void Hub::Impl::offer_sessions(Peer& p, const SharedBytes& frame) {
+    if (p.closing || !frame) return;
+    if (!p.pending_sessions && server.queued_bytes(p.conn) < kMetaQueueLimit &&
+        can_queue(p.conn, frame->size()) && server.send(p.conn, frame))
+        return;
+    p.pending_sessions = true;
+    if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
+    ++c.backpressured;
+}
+
+void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
+    if (p.closing || !frame) return;
+    if (!p.pending_sessions && !p.pending_views && server.queued_bytes(p.conn) < kMetaQueueLimit &&
+        can_queue(p.conn, frame->size()) && server.send(p.conn, frame))
+        return;
+    p.pending_views = true;
+    if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
+    ++c.backpressured;
+}
+
+void Hub::Impl::offer_views(Peer& p, const Session* s) {
+    std::vector<uint8_t> b;
+    if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes), &b)) return;
+    offer_views(p, std::make_shared<const Bytes>(std::move(b)));
+}
+
 void Hub::Impl::offer_controls(Peer& p, const SharedBytes& frame) {
-    if (!p.cap_controls || !frame) return;
-    if (!p.pending_controls && server.queued_bytes(p.conn) < kMetaQueueLimit) {
-        if (!server.send(p.conn, frame)) overflow(p.conn);
+    if (!p.cap_controls || p.closing || !frame) return;
+    if (!p.pending_sessions && !p.pending_views && !p.pending_controls &&
+        server.queued_bytes(p.conn) < kMetaQueueLimit && can_queue(p.conn, frame->size()) &&
+        server.send(p.conn, frame)) {
         ++c.controls_out;
-    } else {
-        p.pending_controls = frame;
+        return;
     }
+    p.pending_controls = frame;
+    if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
+    ++c.backpressured;
+}
+
+void Hub::Impl::offer_program_state(Peer& p, const SharedBytes& frame) {
+    if (!p.cap_programs || p.closing || !frame) return;
+    if (!p.pending_sessions && !p.pending_views && !p.pending_program_state &&
+        server.queued_bytes(p.conn) < kMetaQueueLimit && can_queue(p.conn, frame->size()) &&
+        server.send(p.conn, frame)) {
+        ++c.program_states_out;
+        return;
+    }
+    p.pending_program_state = frame;
+    if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
+    ++c.backpressured;
 }
 
 void Hub::Impl::offer_selection(Peer& p, const std::string& space, const SharedBytes& frame) {
-    if (!p.cap_selection || !frame) return;
-    if (!p.pending_selections.count(space) && server.queued_bytes(p.conn) < kMetaQueueLimit) {
-        if (!server.send(p.conn, frame)) overflow(p.conn);
+    if (!p.cap_selection || p.closing || !frame) return;
+    if (!p.pending_sessions && !p.pending_views && !p.pending_selections.count(space) &&
+        server.queued_bytes(p.conn) < kMetaQueueLimit && can_queue(p.conn, frame->size()) &&
+        server.send(p.conn, frame)) {
         ++c.selections_out;
-    } else {
-        p.pending_selections[space] = frame;
+        return;
     }
+    p.pending_selections[space] = frame;
+    if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
+    ++c.backpressured;
 }
 
-// In pump(), before data: what waited, once the queue has room.
+void Hub::Impl::offer_draw_half(Peer& p, const std::string& id, const SharedBytes& frame) {
+    if (!p.cap_resources || p.closing || !frame) return;
+    if (!p.pending_sessions && !p.pending_views && p.pending_draw_halves.empty() &&
+        server.queued_bytes(p.conn) < kMetaQueueLimit && can_queue(p.conn, frame->size()) &&
+        server.send(p.conn, frame)) {
+        ++c.program_relays_out;
+        return;
+    }
+    if (!p.pending_draw_halves.count(id)) p.pending_draw_order.push_back(id);
+    p.pending_draw_halves[id] = frame;
+    if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
+    ++c.backpressured;
+}
+
+// In pump(), before data: drain coalesced meta and state frames in protocol
+// order once the send queue has room.
 void Hub::Impl::flush_meta(Peer& p) {
+    if (p.closing || !server.is_open(p.conn)) return;
     if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+    if (p.pending_sessions) {
+        std::vector<uint8_t> b;
+        if (wire::encode(sessions_msg(), &b)) {
+            if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                ++c.backpressured;
+                return;
+            }
+        }
+        p.pending_sessions = false;
+    }
+    if (p.pending_views) {
+        if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+        std::vector<uint8_t> b;
+        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes), &b)) {
+            if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                ++c.backpressured;
+                return;
+            }
+        }
+        p.pending_views = false;
+    }
     if (p.pending_controls) {
-        if (!server.send(p.conn, p.pending_controls)) overflow(p.conn);
+        if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+        if (!can_queue(p.conn, p.pending_controls->size()) || !server.send(p.conn, p.pending_controls)) {
+            ++c.backpressured;
+            return;
+        }
         p.pending_controls.reset();
         ++c.controls_out;
     }
-    for (auto& kv : p.pending_selections) {
-        if (!server.send(p.conn, kv.second)) overflow(p.conn);
-        ++c.selections_out;
+    if (p.pending_program_state) {
+        if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+        if (!can_queue(p.conn, p.pending_program_state->size()) || !server.send(p.conn, p.pending_program_state)) {
+            ++c.backpressured;
+            return;
+        }
+        p.pending_program_state.reset();
+        ++c.program_states_out;
     }
-    p.pending_selections.clear();
+    for (auto it = p.pending_selections.begin(); it != p.pending_selections.end();) {
+        if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+        if (!can_queue(p.conn, it->second->size()) || !server.send(p.conn, it->second)) {
+            ++c.backpressured;
+            return;
+        }
+        ++c.selections_out;
+        it = p.pending_selections.erase(it);
+    }
+    while (!p.pending_draw_order.empty()) {
+        const std::string id = p.pending_draw_order.front();
+        auto it = p.pending_draw_halves.find(id);
+        if (it == p.pending_draw_halves.end()) {
+            p.pending_draw_order.erase(p.pending_draw_order.begin());
+            continue;
+        }
+        if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+        if (!can_queue(p.conn, it->second->size()) || !server.send(p.conn, it->second)) {
+            ++c.backpressured;
+            return;
+        }
+        p.pending_draw_halves.erase(it);
+        p.pending_draw_order.erase(p.pending_draw_order.begin());
+        ++c.program_relays_out;
+    }
 }
 
 // A hub delivers a run state after the data it received before it, or
@@ -156,21 +276,12 @@ SharedBytes Hub::Impl::controls_for(const Peer& p, const Session& s) {
 // data pending, so its CONTROLS goes at once, before any SUBSCRIBE.
 void Hub::Impl::send_state(Peer& p, const Session& s) {
     if (p.cap_controls && s.controls) deliver_controls(p, controls_for(p, s));
-    if (p.cap_programs && s.program_state) {
-        if (!server.send(p.conn, s.program_state)) overflow(p.conn);
-        ++c.program_states_out;
-    }
+    if (p.cap_programs && s.program_state) offer_program_state(p, s.program_state);
     if (p.cap_selection)
         for (const auto& kv : s.selections)
             if (!kv.second.empty) offer_selection(p, kv.first, kv.second.frame);
     if (p.cap_resources) {   // 3.2 draft: the draw halves first, then their resources as data
-        for (const auto& kv : s.draw_halves) {
-            if (!server.send(p.conn, kv.second.frame)) {
-                overflow(p.conn);
-                return;
-            }
-            ++c.program_relays_out;
-        }
+        for (const auto& kv : s.draw_halves) offer_draw_half(p, kv.first, kv.second.frame);
         for (const auto& kv : s.kept_resources) offer_resource(p, kv.first, kv.second);
     }
 }
@@ -218,14 +329,21 @@ void Hub::Impl::pump(Peer& p, uint64_t now) {
 // has drained: series before snapshots, the subscription that waited
 // longest first, each at most at its max_rate.
 void Hub::Impl::pump_data(Peer& p, uint64_t now) {
-    if (p.pending_controls || !p.pending_selections.empty()) flush_meta(p);   // control messages first
+    if (has_pending_meta(p)) {
+        flush_meta(p);   // control, views, sessions, and draw halves before data/resources
+        if (has_pending_meta(p)) return;
+    }
     if (p.in_flight) return;
     Session* s = session_of(p);
     if (!s) return;
     if (!p.sending_scene.empty()) {
         auto it = p.subs.find(p.sending_scene_sub);
         if (it != p.subs.end() && it->second.ticket == p.sending_scene_ticket) {
-            p.in_flight = send_scene_part(p, it->second);
+            if (send_scene_part(p, it->second)) {
+                it->second.last_us = now;
+                it->second.sent_any = true;
+                p.in_flight = true;
+            }
             return;
         }
         p.sending_scene.clear();
@@ -323,18 +441,22 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
                 (single == p.pending_resources.end() || it->second.first < single->second.first))
                 single = it;
         }
-        SharedBytes buf;
-        if (p.sending_resource && (!p.sent_part || single == p.pending_resources.end())) {
-            buf = (*p.sending_resource)[p.sending_next++];
+        const bool from_sending = p.sending_resource && (!p.sent_part || single == p.pending_resources.end());
+        auto next = p.sending_resource ? single : oldest;
+        if (!from_sending && next == p.pending_resources.end()) return;
+        const SharedBytes& buf = from_sending ? (*p.sending_resource)[p.sending_next] : (*next->second.second)[0];
+        if (!can_queue(p.conn, buf->size()) || !server.send(p.conn, buf)) {
+            ++c.backpressured;
+            return;
+        }
+        if (from_sending) {
+            ++p.sending_next;
             p.sent_part = true;
             if (p.sending_next == p.sending_resource->size()) stop_sending_resource(p);
         } else {
-            auto next = p.sending_resource ? single : oldest;
-            if (next == p.pending_resources.end()) return;
             ResourceVersion v = std::move(next->second.second);
             const std::string key = next->first;
             p.pending_resources.erase(next);
-            buf = (*v)[0];
             p.sent_part = false;
             if (v->size() > 1) {
                 p.sending_resource = std::move(v);
@@ -342,10 +464,6 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
                 p.sending_next = 1;
                 p.sent_part = true;
             }
-        }
-        if (!server.send(p.conn, buf)) {
-            overflow(p.conn);
-            return;
         }
         ++c.resources_out;
         p.in_flight = true;
@@ -367,38 +485,61 @@ bool Hub::Impl::send_series(Peer& p, Session& s, VSub& v) {
     uint64_t start = std::max(v.next, h.first);
     if (!v.sent_any && v.backfill != std::numeric_limits<uint64_t>::max())
         start = std::max(start, h.end() > v.backfill ? h.end() - v.backfill : 0);
-    const uint64_t stop = std::min<uint64_t>(h.end(), start + CALIPER_NET_SERIES_MAX_VALUES);
-    if (stop <= start) return false;
-    std::vector<float> vals((size_t)(stop - start));
-    for (uint64_t i = start; i < stop; ++i) vals[(size_t)(i - start)] = h.v[(size_t)(i - h.first)];
-    wire::Series m;
-    m.sub = v.sub;
-    m.view = v.view;
-    m.start = start;
-    m.total = std::max(h.total, stop);
-    m.stamp_ns = h.stamp_ns;
-    m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()}, vals.data(),
-                                   vals.size() * sizeof(float));
-    v.next = stop;
-    if (!send(p.conn, m)) return false;
-    ++c.series_out;
-    c.series_values_out += stop - start;
-    return true;
+    if (h.end() <= start) return false;
+    constexpr size_t kSeriesMetaSlack = 1024;
+    const size_t max_payload = opt.max_queued_bytes > kSeriesMetaSlack + kWsFrameOverhead
+                                   ? opt.max_queued_bytes - kSeriesMetaSlack - kWsFrameOverhead
+                                   : sizeof(float);
+    uint64_t max_vals = std::min<uint64_t>(CALIPER_NET_SERIES_MAX_VALUES,
+                                           std::max<size_t>(1, max_payload / sizeof(float)));
+    for (;;) {
+        const uint64_t stop = std::min<uint64_t>(h.end(), start + max_vals);
+        if (stop <= start) return false;
+        std::vector<float> vals((size_t)(stop - start));
+        for (uint64_t i = start; i < stop; ++i) vals[(size_t)(i - start)] = h.v[(size_t)(i - h.first)];
+        wire::Series m;
+        m.sub = v.sub;
+        m.view = v.view;
+        m.start = start;
+        m.total = std::max(h.total, stop);
+        m.stamp_ns = h.stamp_ns;
+        m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()}, vals.data(),
+                                       vals.size() * sizeof(float));
+        std::vector<uint8_t> b;
+        if (!wire::encode(m, &b)) return false;
+        if (b.size() + kWsFrameOverhead > opt.max_queued_bytes && stop - start > 1) {
+            max_vals = std::max<uint64_t>(1, (stop - start) / 2);
+            continue;
+        }
+        if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+            ++c.backpressured;
+            return false;
+        }
+        v.next = stop;
+        ++c.series_out;
+        c.series_values_out += stop - start;
+        return true;
+    }
 }
 
 bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
-    SnapPtr snap = std::move(v.pending);
-    v.pending.reset();
+    if (!v.pending) return false;
+    const SnapPtr& snap = v.pending;
     Json meta = snap->meta;
     meta.set("sub", v.sub);
     std::vector<uint8_t> head;
     if (!wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, snap->tail_len(), &head, nullptr,
-                           CALIPER_NET_PROTOCOL_MINOR, snap->flags))
-        return false;
-    if (!server.send(p.conn, std::move(head), snap->frame, snap->tail, snap->tail_len())) {
-        overflow(p.conn);
+                           CALIPER_NET_PROTOCOL_MINOR, snap->flags)) {
+        v.pending.reset();
         return false;
     }
+    const size_t frame_bytes = head.size() + snap->tail_len();
+    if (!can_queue(p.conn, frame_bytes) ||
+        !server.send(p.conn, std::move(head), snap->frame, snap->tail, snap->tail_len())) {
+        ++c.backpressured;
+        return false;
+    }
+    v.pending.reset();
     ++c.snapshots_out;
     return true;
 }

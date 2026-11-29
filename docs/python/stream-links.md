@@ -152,7 +152,17 @@ Linked selections need no extra flag because selecting does not mutate training 
 | Total retained hub memory | 2 percent of physical RAM, 1 GiB floor (`CALIPER_HUB_RETAINED_BYTES`) | Eviction order above |
 | Item spaces kept per session | 16 | Extra spaces dropped |
 | Waiting controls per viewer / session | 64 / 1,024 | `CONTROL_REPLY limit` |
-| Send queue per connection | 0.5 percent of physical RAM, 160 MiB floor (`CALIPER_HUB_QUEUE_BYTES`) | Close code 1008 |
+| Send queue per connection | 0.5 percent of physical RAM, 160 MiB floor (`CALIPER_HUB_QUEUE_BYTES`) | Backpressure on data and state, close code 1008 on request floods |
+
+Slow viewers do not disconnect with close code 1008 when producer data or state exceeds socket throughput. Snapshots, scene batches, resources, controls, selections, view lists, program states, and session lists coalesce or wait until the socket drains. Series subscriptions advance from retained rings. When a producer send queue fills, the hub returns a limit error to the viewer instead of a producer disconnect. Close code 1008 applies only when a peer floods inbound requests or pings and does not read replies.
+
+### Wire Protocol 3.3 Backpressure
+
+Caliper Wire Protocol 3.2 handles backpressure locally through socket drain waits, latest-wins state updates, and retained rings. Wire-level flow control requires a new protocol minor version and stays deferred to Caliper Wire Protocol 3.3:
+
+- Receiver-granted flow-control credits per subscription that let a viewer pace multi-frame bundles before transmission.
+- Loss-free producer pause handshakes when a slow subscriber falls behind the retained series or text ring capacity.
+- Explicit wire status notifications that report subscription rate limits and coalesced frame counts to the viewer interface.
 
 ## Troubleshooting and Security
 

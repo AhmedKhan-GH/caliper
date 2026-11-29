@@ -31,11 +31,16 @@
 // a newer one, and serves series values from its retained history by index,
 // coalesced and never dropped while retained. Scene bundles also send one
 // frame at a time. Their resources and final update stay together before
-// other data, even when the bundle exceeds the send queue. Control messages go first.
-// Each subscription gets its max_rate messages per second on average, in
-// bursts of at most two, so that a producer sending at that very rate with
-// some jitter passes through without waiting. A slow viewer therefore delays
-// only itself, and the hub keeps reading every producer.
+// other data, even when the bundle exceeds the send queue. Control and state
+// messages (SESSIONS, VIEWS, CONTROLS, PROGRAM_STATE, SELECTION, and PROGRAM
+// draw halves) go first and coalesce while a slow viewer's send queue drains,
+// waiting for Event::Writable rather than disconnecting the viewer with 1008.
+// Close code 1008 applies only as an input-safety guard when a peer floods
+// direct request/ping replies without reading. Each subscription gets its
+// max_rate messages per second on average, in bursts of at most two, so that a
+// producer sending at that very rate with some jitter passes through without
+// waiting. A slow viewer therefore delays only itself, and the hub keeps
+// reading every producer.
 //
 // SESSIONS THAT END. When a producer disconnects, its session stays listed as
 // `ended` with its last snapshots and series, and viewers can still attach and
@@ -210,6 +215,8 @@ struct HubStats {
     uint64_t refused_host = 0, refused_origin = 0, refused_token = 0, refused_full = 0;
     uint64_t http_files = 0, http_not_found = 0;
     uint64_t sessions_evicted = 0;
+    uint64_t backpressured = 0;        // sends held or coalesced while a send queue waited to drain
+    uint64_t overflow_closes = 0;      // connections closed with 1008 on send-queue overflow
     uint64_t loops = 0;
 };
 
