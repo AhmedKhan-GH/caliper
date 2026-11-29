@@ -3,15 +3,21 @@
 /* Ocean backdrop. The canvas sits at z-index -1 in the root stacking context, below the
    header bars and the content. The gradient on html is the fallback when WebGL is missing;
    ocean.js adds .is-live after its first frame, and the canvas fades in over it. */
-/* The fallback water spans the whole document, so it descends with the scroll like the scene:
-   the same Beer-Lambert colors as ocean.js, from sunlit reef turquoise to the page charcoal. */
-html { background: #12110f linear-gradient(180deg, #1c90a1 0%, #0f7184 12.5%, #07576c 25%, #034358 37.5%, #013347 50%, #012639 62.5%, #041a2a 75%, #0e1217 87.5%, #12110f 100%); }
+/* Without WebGL the water spans the whole document, so it descends with the scroll like the scene:
+   the same Beer-Lambert colors as ocean.js, from reef turquoise to the page charcoal. */
+html { background: #12110f linear-gradient(180deg, #198a9b 0%, #0e6c80 12.5%, #065469 25%, #034156 37.5%, #013146 50%, #002539 62.5%, #041929 75%, #0e1217 87.5%, #12110f 100%); }
 body { background: transparent; }
 .ocean {
   position: fixed; top: 0; left: 0; z-index: -1;
   width: 100%; height: 100vh; height: 100lvh;
   pointer-events: none;
+  /* The ocean's first frame at the top of the page, sampled from the canvas: the water rows and the
+     soft glow of the surface window. It shows before WebGL draws, so the canvas swap is invisible. */
+  background:
+    radial-gradient(ellipse 48% 30% at 50% 6%, rgba(60, 220, 235, .3), rgba(60, 220, 235, 0)),
+    linear-gradient(180deg, #22a2b4 0%, #198799 12.5%, #147a8d 25%, #107084 37.5%, #0c677b 50%, #095e73 62.5%, #07576b 75%, #055065 87.5%, #044a5f 100%);
 }
+.ocean.is-static { background: none; }
 .ocean-canvas { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity .2s ease; }
 .ocean.is-live .ocean-canvas { opacity: 1; }
 

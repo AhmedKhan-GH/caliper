@@ -33,9 +33,10 @@ function start() {
     const gl = canvas.getContext('webgl2', {
       antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power',
     });
-    if (!gl) return;
+    if (!gl) { oceanEl.classList.add('is-static'); return; }
     renderer = new THREE.WebGLRenderer({ canvas, context: gl });
   } catch (e) {
+    oceanEl.classList.add('is-static');
     return;
   }
 
@@ -98,7 +99,10 @@ function start() {
   let lastInput = performance.now();
   let easing = true, paused = false, stopped = false, lost = false;
   let trailIndex = 0, trailLast = -1e9, lastPx = null, lastPy = null, lastSampleAt = -1e9;
-  let calib = [], lastCalib = 0, refresh = 0, winSum = 0, winCount = 0, skipFrames = 8, slowWindows = 0;
+  // Frame budget: 60 frames per second. A display that runs faster still passes; a scene that cannot
+  // hold 60 sheds points. No measurement delays the first frame.
+  const refresh = 1000 / 60;
+  let winSum = 0, winCount = 0, skipFrames = 8, slowWindows = 0;
   const ratios = new Map();
   let firstRatios = true;
   const drift = U.uDrift.value;
@@ -183,9 +187,8 @@ function start() {
   }
 
   // ---- Adaptive point count ----
-  // The refresh interval comes from empty frames before the first render (see tick), so it
-  // reflects the display, not this scene. Two slow windows in a row cut the count; good windows
-  // let the ceiling recover slowly, so a passing hitch does not lower the count for good.
+  // The count starts full. Two slow windows in a row cut it; good windows let the ceiling recover
+  // slowly, so a passing hitch does not lower the count for good.
   function adapt(interval) {
     if (skipFrames > 0) { skipFrames--; return; }
     winSum += interval; winCount++;
@@ -219,16 +222,6 @@ function start() {
 
   function tick(now) {
     raf = 0;
-    if (!refresh) {
-      if (lastCalib) calib.push(now - lastCalib);
-      lastCalib = now;
-      if (calib.length >= 16) {
-        calib.sort((a, b) => a - b);
-        refresh = calib[Math.floor(calib.length * 0.25)];
-      }
-      schedule();
-      return;
-    }
     const sinceInput = now - lastInput;
     const trailLive = oceanTime - lastSampleAt < TRAIL_LIFE;
     const full = sinceInput < 4000 || easing || trailLive;
@@ -253,7 +246,7 @@ function start() {
   function still() {
     oceanTime = 30;
     U.uTrailCount.value = 0;
-    target = Math.min(desired, 6000);
+    target = desired;
     update(0, true);
     draw();
   }
@@ -353,15 +346,17 @@ function start() {
     lost = true;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     oceanEl.classList.remove('is-live');
+    oceanEl.classList.add('is-static');
     live = false;
   });
 
-  // ---- Go ----
+  // ---- Go: compile the shaders and draw the first frame at once, at the full point count ----
   resize();
   computeAnchors();
-  target = Math.min(desired, 6000);
+  target = desired;
+  renderer.compile(scene, camera);
   if (reduced.matches) still();
-  else schedule();
+  else { update(0, true); first = false; draw(); schedule(); }
 }
 
 // ---- Point data ----
@@ -454,10 +449,10 @@ vec2 seaSlope(vec2 p, float t) {
   return d;
 }
 void main() {
-  // The page starts several meters down (0.14 of the curve), below the bright shallows. The span
+  // The page starts several meters down (0.16 of the curve), below the bright shallows. The span
   // shown on one screen narrows with depth, so the bottom settles fully into the charcoal.
   float span = mix(0.26, 0.12, uWater);
-  float depth = 0.14 + uWater * (0.86 - span) + (1.0 - vUv.y) * span;
+  float depth = 0.16 + uWater * (0.84 - span) + (1.0 - vUv.y) * span;
   vec3 col = toSrgb(waterLinear(depth));
 
   // Slow water variation, shifted a little with the descent.
