@@ -3,7 +3,7 @@ viewer and the native viewer, as separate processes on 127.0.0.1.
 
     PYTHONPATH=python CALIPER_SESSION=0 python tests/hub/e2e.py --build cmake-build-release
 
-It needs a build with the `caliper` and `caliper_viewer` targets, and a
+It needs a build with the `caliper` and `caliper-viewer` targets, and a
 Python environment with torch, numpy and websockets. It checks, in order:
 
 1. `caliper serve --port 0` starts and writes its hub file (mode 0600).
@@ -11,7 +11,7 @@ Python environment with torch, numpy and websockets. It checks, in order:
    small models; both sessions are listed as live.
 3. A Python viewer (tests/hub/viewer.py) attaches to each session and receives
    snapshots of both weight heatmaps and the loss series from the start.
-4. The native viewer, `caliper_viewer --headless --url <link>&session=<id>
+4. The native viewer, `caliper-viewer --headless --url <link>&session=<id>
    --exit-after 5 --stats`, attaches to each session and draws every view.
 5. The test tells the second script to end: its session is listed as ended, and a viewer that
    attaches afterwards still gets its last snapshots and its whole loss series.
@@ -140,10 +140,10 @@ def main() -> int:
                          "data it received before it")
     a = ap.parse_args()
     caliper = os.path.join(a.build, "caliper")
-    caliper_viewer = os.path.join(a.build, "caliper_viewer")
-    for exe in (caliper, caliper_viewer):
+    viewer_exe = os.path.join(a.build, "caliper-viewer")
+    for exe in (caliper, viewer_exe):
         if not os.access(exe, os.X_OK):
-            print(f"missing {exe}: build the caliper and caliper_viewer targets", file=sys.stderr)
+            print(f"missing {exe}: build the caliper and caliper-viewer targets", file=sys.stderr)
             return 2
     work = a.work or tempfile.mkdtemp(prefix="caliper-hub-e2e-")
     os.makedirs(work, exist_ok=True)
@@ -220,11 +220,11 @@ def main() -> int:
         # 4. the native viewer on each session
         link = h["url"]
         for sid in (ida, idb):
-            n = native_viewer(caliper_viewer, f"{link}&session={sid}", work)
+            n = native_viewer(viewer_exe, f"{link}&session={sid}", work)
             rss.append((time.monotonic(), rss_mib(hub.pid)))
             views = n["views"]
             check(n["code"] == 0 and n["session"] == (sid, 1),
-                  f"caliper_viewer --headless attaches to the live session {sid} (exit {n['code']}, {n['session']})")
+                  f"caliper-viewer --headless attaches to the live session {sid} (exit {n['code']}, {n['session']})")
             check(all(views.get(v, {}).get("updates", 0) > 0 for v in ("fc1.weight", "fc2.weight", "loss"))
                   and views.get("loss", {}).get("series", 0) > 0,
                   f"it draws every view of {sid}: {views}")
@@ -248,7 +248,7 @@ def main() -> int:
         loss = r["series"].get("loss", {})
         check(loss.get("first") == 0 and loss.get("contiguous") and loss.get("values") == b_done.get("loss_values"),
               f"and its whole loss series: {loss.get('values')} of {b_done.get('loss_values')} values")
-        n = native_viewer(caliper_viewer, f"{link}&session={idb}", work, seconds=3)
+        n = native_viewer(viewer_exe, f"{link}&session={idb}", work, seconds=3)
         check(n["code"] == 0 and n["views"].get("fc1.weight", {}).get("updates", 0) > 0,
               f"the native viewer shows the ended session too: {n['views']} {n['session']}")
         r = asyncio.run(viewer.watch(url, ida, 30.0, until=lambda snaps, vals: snaps.get("fc1.weight", 0) > 0))

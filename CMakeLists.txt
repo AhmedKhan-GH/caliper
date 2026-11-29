@@ -90,7 +90,7 @@ option(CALIPER_WITH_TORCH   "Resolve and link LibTorch for torch instruments and
 # (examples/hello_world and, with libtorch, examples/mnist) here,
 # through the same caliper_add_instrument() that builds them against the installed SDK.
 option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core build" OFF)
-option(CALIPER_BUILD_VIEWER "Build the caliper_viewer live-viewer process" ON)
+option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
@@ -566,7 +566,7 @@ endif()
 # src/host/live: the live-streaming attach (typed views fed from shared-memory
 # or network snapshots). Listed explicitly so new files enter libcaliper and
 # caliper_embed only by design; its .mm files compile with ARC like the backend.
-# viewer_main.mm belongs only to caliper_viewer below.
+# viewer_main.mm belongs only to caliper-viewer below.
 set(CALIPER_LIVE_SOURCES
     src/host/live/live_controls.cpp
     src/host/live/live_points.cpp
@@ -658,16 +658,16 @@ endif()
 # cmake/CaliperEmbed.cmake describes the package. macOS and Windows only.
 include(cmake/CaliperEmbed.cmake)
 
-# caliper_viewer — the standalone live viewer process (src/host/live/
+# caliper-viewer — the standalone live viewer process (src/host/live/
 # viewer_main.mm): an AppKit window hosting the embed core attached to a
 # training process's live session. Thin shell; the attach logic is in libcaliper.
 if(APPLE AND CALIPER_BUILD_VIEWER)
-    add_executable(caliper_viewer src/host/live/viewer_main.mm)
+    add_executable(caliper-viewer src/host/live/viewer_main.mm)
     set_source_files_properties(src/host/live/viewer_main.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(caliper_viewer PRIVATE libcaliper caliper::sdk
+    target_link_libraries(caliper-viewer PRIVATE libcaliper caliper::sdk
         "-framework Cocoa" "-framework QuartzCore" "-framework Metal")
-    set_target_properties(caliper_viewer PROPERTIES
+    set_target_properties(caliper-viewer PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
 endif()
@@ -1061,22 +1061,22 @@ if(TARGET caliper_builder_session)
         endif()
         # The acceptance case "plot attention entropy per layer while it
         # trains" (tests/test_app_live.cpp): the hidden app attached to the
-        # stream of caliper_attention_producer, a test tool with a hub of its
+        # stream of caliper-attention-producer, a test tool with a hub of its
         # own that streams a model's sharpening attention, and a blueprint over the
         # live sources built and opened through Caliper API. macOS only, as
         # the app's network source is.
         if(APPLE AND TARGET caliper_net)
-            add_executable(caliper_attention_producer tests/live_attention_producer.cpp)
-            target_link_libraries(caliper_attention_producer PRIVATE caliper_net)
-            target_include_directories(caliper_attention_producer PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
-            set_target_properties(caliper_attention_producer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+            add_executable(caliper-attention-producer tests/live_attention_producer.cpp)
+            target_link_libraries(caliper-attention-producer PRIVATE caliper_net)
+            target_include_directories(caliper-attention-producer PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
+            set_target_properties(caliper-attention-producer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
             add_executable(caliper_app_live_tests tests/test_app_live.cpp)
             target_link_libraries(caliper_app_live_tests PRIVATE caliper_builder_test_main doctest::doctest
                 nlohmann_json::nlohmann_json)
             target_include_directories(caliper_app_live_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests
                 ${CMAKE_SOURCE_DIR}/third_party/stb)
             set_target_properties(caliper_app_live_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-            add_dependencies(caliper_app_live_tests caliper caliper_attention_producer)
+            add_dependencies(caliper_app_live_tests caliper caliper-attention-producer)
             if(TARGET hello_world)
                 add_dependencies(caliper_app_live_tests hello_world)
             endif()
@@ -1109,7 +1109,7 @@ if(TARGET caliper_builder_session)
                 list(GET _parts 1 _filter)
                 add_test(NAME caliper_app_${_name} COMMAND caliper_app_live_tests "--test-case=${_filter}")
                 set_tests_properties(caliper_app_${_name} PROPERTIES LABELS "cli;builder;live" TIMEOUT 240
-                    ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper_attention_producer>;CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments;CALIPER_AGENT_OFFLINE=1"
+                    ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper-attention-producer>;CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments;CALIPER_AGENT_OFFLINE=1"
                     SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
             endforeach()
         endif()

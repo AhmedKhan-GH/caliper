@@ -58,7 +58,7 @@ CALL_TIMEOUT_S = 130.0
 CONNECT_TIMEOUT_S = 5.0
 
 _TOKEN = re.compile(r"^[A-Za-z0-9_\-]{16,256}$")
-_INSTRUMENT_ID = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
+_INSTRUMENT_ID = re.compile(r"^(?=.{1,128}\Z)[a-z0-9-]+(?:\.[a-z0-9-]+)*\Z")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -366,7 +366,11 @@ class CaliperApi:
         if command == "app.launch":
             instrument = args.get("id")
             if not isinstance(instrument, str) or not _INSTRUMENT_ID.match(instrument):
-                return _error("command.invalid_args", "id must be 1 to 128 characters of A-Z a-z 0-9 . _ -.", "args.id")
+                return _error(
+                    "command.invalid_args",
+                    "id must be 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments.",
+                    "args.id",
+                )
             response = await self._send("POST", f"/v0/instruments/{quote(instrument, safe='')}/launch")
             return self._plain(response, {404: "app.instrument_not_found", 409: "app.launch_refused",
                                           400: "command.invalid_args"})

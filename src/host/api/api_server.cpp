@@ -259,11 +259,18 @@ bool viewer_command(const std::string& name) {
 
 bool plausible_instrument_id(const std::string& id) {
     if (id.empty() || id.size() > 128) return false;
-    for (char c : id)
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
-              c == '_' || c == '-'))
-            return false;
-    return true;
+    int seg = 0;
+    for (char c : id) {
+        if (c == '.') {
+            if (seg == 0) return false;
+            seg = 0;
+            continue;
+        }
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if (!ok) return false;
+        seg++;
+    }
+    return seg > 0;
 }
 
 bool plausible_approval_id(const std::string& id) {
@@ -437,7 +444,8 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     }
     if (v.routed.route == Route::Launch && !plausible_instrument_id(v.routed.instrument_id)) {
         v.status = 400;
-        v.message = "not an instrument id: an id is 1 to 128 characters of A-Z, a-z, 0-9, '.', '_' and '-'";
+        v.message =
+            "not an instrument id: an id is 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments";
         return v;
     }
     if (rt == Route::Approval && !plausible_approval_id(v.routed.name)) {

@@ -1,7 +1,7 @@
-// caliper_builder_command_table: prints the descriptor table as the JSON of
+// caliper-builder-command-table: prints the descriptor table as the JSON of
 // GET /v0/commands, or writes it to a file. It regenerates
 // src/builder/commands/command_table.json after the table changes:
-//   caliper_builder_command_table --write src/builder/commands/command_table.json
+//   caliper-builder-command-table --write src/builder/commands/command_table.json
 #include <caliper_builder/commands/command_table.h>
 
 #include <cstdio>
@@ -29,6 +29,6 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    std::cerr << "usage: caliper_builder_command_table [--write <path>]\n";
+    std::cerr << "usage: caliper-builder-command-table [--write <path>]\n";
     return 2;
 }

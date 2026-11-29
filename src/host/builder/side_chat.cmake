@@ -124,9 +124,9 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32 AND TARGET caliper)
     add_test(NAME caliper_chat_pane COMMAND caliper_chat_pane_tests --test-suite-exclude=app)
     set(_chat_app_env "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>")
     if(APPLE AND TARGET caliper_net)
-        # caliper_attention_producer is defined later, under the same condition.
-        add_dependencies(caliper_chat_pane_tests caliper_attention_producer)
-        list(APPEND _chat_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper_attention_producer>"
+        # caliper-attention-producer is defined later, under the same condition.
+        add_dependencies(caliper_chat_pane_tests caliper-attention-producer)
+        list(APPEND _chat_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper-attention-producer>"
             "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments")
     endif()
     add_test(NAME caliper_side_chat_app COMMAND caliper_chat_pane_tests --test-suite=app)

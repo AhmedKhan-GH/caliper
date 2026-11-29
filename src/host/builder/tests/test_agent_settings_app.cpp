@@ -5,7 +5,7 @@
 //     key store but the hidden app's in-memory one is used;
 //   - with the Ollama preset on loopback chosen in widget-agent.json, the
 //     settings show the Shared GPU note while the app is attached to the
-//     stream of caliper_attention_producer, and not after the stream is
+//     stream of caliper-attention-producer, and not after the stream is
 //     detached (⌘D Detach on the live page; esc Home keeps it attached).
 // It needs the caliper executable (CALIPER_TEST_CALIPER_EXE), and the second
 // case the producer (CALIPER_TEST_PRODUCER_EXE) and the built instruments

@@ -12,5 +12,5 @@ for f in "$ROOT"/python/caliper/*.py; do ln -sf "$f" "$PKG/$(basename "$f")"; do
 for so in "$BUILD"/python/_native*.so "$BUILD"/python/_live*.so; do
     [ -e "$so" ] && ln -sf "$so" "$PKG/$(basename "$so")"
 done
-for v in "$BUILD/caliper-viewer" "$BUILD/caliper_viewer"; do [ -e "$v" ] && ln -sf "$v" "$PKG/bin/caliper-viewer"; done
+if [ -e "$BUILD/caliper-viewer" ]; then ln -sf "$BUILD/caliper-viewer" "$PKG/bin/caliper-viewer"; fi
 echo "staged $PKG:"; ls "$PKG" "$PKG/bin"

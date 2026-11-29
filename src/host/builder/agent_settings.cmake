@@ -78,9 +78,9 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         add_dependencies(caliper_agent_settings_tests caliper)
         set(_settings_app_env "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>")
         if(APPLE AND TARGET caliper_net)
-            # caliper_attention_producer is defined later, under the same condition.
-            add_dependencies(caliper_agent_settings_tests caliper_attention_producer)
-            list(APPEND _settings_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper_attention_producer>"
+            # caliper-attention-producer is defined later, under the same condition.
+            add_dependencies(caliper_agent_settings_tests caliper-attention-producer)
+            list(APPEND _settings_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper-attention-producer>"
                 "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments")
         endif()
         add_test(NAME caliper_agent_settings_app COMMAND caliper_agent_settings_tests --test-suite=app)

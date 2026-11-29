@@ -169,7 +169,7 @@ if(WIN32)
 endif()
 # The throwing fixture (a raw descriptor that throws across the ABI) backs the
 # crash guard's exception case; it builds into test-instruments, not instruments.
-add_subdirectory(fixtures/throwing_instrument)
+add_subdirectory(fixtures/throwing)
 add_dependencies(caliper_tests hello_world throwing_instrument)
 if(CALIPER_WITH_TORCH)
     add_dependencies(caliper_tests mnist)
@@ -491,15 +491,15 @@ if(TARGET caliper)
     if(NOT WIN32)
         add_test(NAME caliper_cli_api
                  COMMAND caliper_tests "--test-case=api: caliper shot --api serves*")
-        # With caliper_viewer built, the native viewer also attaches through
+        # With caliper-viewer built, the native viewer also attaches through
         # /v3/stream on the API port (headless, no window).
         # The app passes its environment on to any caliper-agent it starts
         # (src/host/builder/widget_app.cpp), so the switch is here too, beside
         # the tree-wide one of caliper_offline_tests().
         set(_api_env "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
                      "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments" "CALIPER_AGENT_OFFLINE=1")
-        if(TARGET caliper_viewer)
-            list(APPEND _api_env "CALIPER_TEST_VIEWER_EXE=$<TARGET_FILE:caliper_viewer>")
+        if(TARGET caliper-viewer)
+            list(APPEND _api_env "CALIPER_TEST_VIEWER_EXE=$<TARGET_FILE:caliper-viewer>")
         endif()
         set_tests_properties(caliper_cli_api PROPERTIES LABELS "cli;shot;api" TIMEOUT 180
             ENVIRONMENT "${_api_env}"

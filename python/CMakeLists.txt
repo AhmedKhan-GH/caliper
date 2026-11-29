@@ -100,9 +100,8 @@ endif()
 install(TARGETS _netio LIBRARY DESTINATION caliper COMPONENT python)
 
 # The viewer process ships inside the wheel as caliper/bin/caliper-viewer.
-if(TARGET caliper_viewer)
-    set_target_properties(caliper_viewer PROPERTIES OUTPUT_NAME caliper-viewer)
-    install(TARGETS caliper_viewer RUNTIME DESTINATION caliper/bin COMPONENT python)
+if(TARGET caliper-viewer)
+    install(TARGETS caliper-viewer RUNTIME DESTINATION caliper/bin COMPONENT python)
 endif()
 
 # The widget agent sidecar (caliper[agent]) ships the command table and widget scope
