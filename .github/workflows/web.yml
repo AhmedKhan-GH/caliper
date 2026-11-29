@@ -36,6 +36,7 @@ jobs:
     # macOS, as in the Build workflow's first lane: the headless checks' flags
     # (web/wasm/README.md, "Checking") are verified on macOS.
     runs-on: macos-15
+    # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 60
     env:
       # test_assets.py fails instead of skipping without the views.
@@ -171,6 +172,7 @@ jobs:
     needs: views
     if: github.event_name != 'pull_request'
     runs-on: macos-15
+    # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7

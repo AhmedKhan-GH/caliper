@@ -153,6 +153,7 @@ TEST_CASE("connection faults and time limits are reported") {
     l.read_timeout_ms = 300;
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(get(slow, l).error.code == "http.read_timeout");
+    // Hang guard: stops a stuck timeout check, not a speed bar.
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(2500));
 
     // A server that trickles bytes keeps the idle limit happy but not the total one.
@@ -180,6 +181,7 @@ TEST_CASE("connection faults and time limits are reported") {
     const auto t1 = std::chrono::steady_clock::now();
     HttpRequest cr;
     CHECK(loopback_http_request("127.0.0.1", slow.port(), cr, long_wait, &cancel).error.code == "http.cancelled");
+    // Hang guard: stops a stuck cancel wait, not a speed bar.
     CHECK(std::chrono::steady_clock::now() - t1 < std::chrono::milliseconds(2000));
     canceller.join();
 }

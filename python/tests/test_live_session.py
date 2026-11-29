@@ -235,7 +235,7 @@ def test_killed_script_is_reclaimed_by_the_lister(root):
 # ---------------------------------------------------------------------------
 # with a viewer process (headless caliper-viewer)
 # ---------------------------------------------------------------------------
-def wait_for(pred, timeout=10.0):
+def wait_for(pred, timeout=10.0):  # hang guard: stops a stuck test, not a speed bar
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         v = pred()
@@ -264,7 +264,7 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
     v = tr.launch_viewer(args=("--headless", "--dump-dir", str(dump), "--size", "64x64",
                                "--stats", "--exit-after", "60"), log=str(log))
     try:
-        if not tr.wait_attached(15):
+        if not tr.wait_attached(15):  # hang guard
             pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
         assert tr.attached() is True and tr.viewer_alive()
         assert tr.stats()["viewer_pid"] == v.pid
@@ -304,9 +304,9 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
         # The viewer dies: nothing blocks, attached() turns False, publishing
         # still works (snapshots just stop being drawn).
         v.send_signal(signal.SIGKILL)
-        v.wait(10)
+        v.wait(10)  # hang guard
         t0 = time.monotonic()
-        assert wait_for(lambda: not tr.attached(), timeout=15.0)
+        assert wait_for(lambda: not tr.attached(), timeout=15.0)  # hang guard
         gone_s = time.monotonic() - t0
         print(f"[{device}] attached() False {gone_s:.2f} s after the viewer was SIGKILLed")
         tr.publish("ramp", slots[2], meta(2, vmin=0.0, vmax=1.0))
@@ -314,7 +314,7 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
     finally:
         if v.poll() is None:
             v.kill()
-            v.wait(5)
+            v.wait(5)  # hang guard
 
 
 def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path):
@@ -324,7 +324,7 @@ def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path):
     v = tr.launch_viewer(args=("--headless", "--dump-dir", str(dump), "--size", "32x32",
                                "--stats", "--exit-after", "60"), log=str(log))
     try:
-        if not tr.wait_attached(15):
+        if not tr.wait_attached(15):  # hang guard
             pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
         slots = alloc_slots(tr, "w", heatmap_spec(8, 8, "cpu"))
         slots[0].payload.fill_(0.5)
@@ -332,11 +332,11 @@ def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path):
         assert wait_for(lambda: dumped(dump, "w", 1))
         t0 = time.monotonic()
         tr.close()                       # the script ends cleanly; never waits on the viewer
-        assert time.monotonic() - t0 < 5.0
+        assert time.monotonic() - t0 < 5.0  # hang guard: well under the 60 s viewer exit limit
         assert v.poll() is None          # the viewer stays up
-        assert wait_for(lambda: "client=exited" in log.read_text(), timeout=30.0), log.read_text()[-800:]
+        assert wait_for(lambda: "client=exited" in log.read_text(), timeout=30.0), log.read_text()[-800:]  # hang guard
         line = [ln for ln in log.read_text().splitlines() if "client=exited" in ln][-1]
         assert " views=1" in line        # it keeps what it received
     finally:
         v.terminate()
-        v.wait(5)
+        v.wait(5)  # hang guard

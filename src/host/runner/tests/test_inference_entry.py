@@ -29,6 +29,7 @@ def invoke(installation, overrides, options=()):
     return subprocess.run(
         [str(python), "-E", "-P", "-u", "-m", "caliper.interp._entry",
          "--model=fixture", "--dictionary=fixture", *options],
+        # Hang guard: stops a stuck probe, not a speed bar.
         cwd=workspace, env=env, capture_output=True, text=True, timeout=10,
     )
 

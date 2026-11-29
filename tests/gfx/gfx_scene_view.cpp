@@ -432,6 +432,7 @@ namespace {
 // Waits for the view's pick on Metal (the test may block; a view never does) and takes it.
 caliper_scene::PickResult take_pick(Backend& gfx, SceneView& v, caliper_scene::Hit* hit) {
     caliper_scene::PickResult r = caliper_scene::PickResult::Pending;
+    // hang guard: stops a stuck pick poll, not a speed bar.
     for (int tries = 0; tries < 100 && r == caliper_scene::PickResult::Pending; ++tries) {
         gfx.wait(gfx.last_use(v.id_target()));
         gfx.poll();
@@ -808,6 +809,7 @@ TEST_CASE("gfx/Metal scene view: switching to Z up draws the point at +z above t
     // The bar keeps its length and its label.
     const cs::ScaleBar bar1 = v.scale_bar(W, H);
     CHECK(bar1.label == bar0.label);
+    // IEEE 754 float64 round-off across the up-axis switch.
     CHECK(bar1.pixels == doctest::Approx(bar0.pixels).epsilon(1e-12));
 
     // And back to Y up: the first picture's points where they were.
@@ -1033,6 +1035,7 @@ ShapeComparison compare_shapes(const std::vector<uint8_t>& piece, const std::vec
 // The answer to a pick that the view asked, once its readbacks are in.
 caliper_scene::PickResult take_any_pick(Backend& gfx, SceneView& v, caliper_scene::Hit* hit) {
     caliper_scene::PickResult r = caliper_scene::PickResult::Pending;
+    // hang guard: stops a stuck pick poll, not a speed bar.
     for (int tries = 0; tries < 10000 && r == caliper_scene::PickResult::Pending; ++tries) {
         gfx.wait(gfx.last_use(v.id_target()));
         // The pieces' pick reads the ID target and the depth: each readback is a use of its texture.

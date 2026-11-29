@@ -81,6 +81,7 @@ test.describe('generated shader programs', () => {
     for (const form of ['probe', 'texture'] as const) {
       test(`the colormap by keys matches the C++ byte for byte through the ${form} on a ${level} device`, async ({ page }, info) => {
         test.skip(!CASES, NO_CASES);
+        // Hang guard: stops a stuck test, not a speed bar.
         test.setTimeout(240_000);
         let total = 0, bad = 0;
         const first: string[] = [];

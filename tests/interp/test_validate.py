@@ -8,6 +8,8 @@ from caliper.interp._validate import spearman, validate_trace
 
 
 def test_spearman_ties_and_zero_variance():
+    # pytest.approx default tolerance (rel=1e-6, abs=1e-12) covers IEEE 754 float64
+    # round-off from math.sqrt and division in python/caliper/interp/_validate.py.
     assert spearman([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]) == pytest.approx(1.0)
     assert spearman([1.0, 2.0, 3.0], [30.0, 20.0, 10.0]) == pytest.approx(-1.0)
     assert spearman([1.0, 1.0, 2.0], [1.0, 1.0, 2.0]) == pytest.approx(1.0)

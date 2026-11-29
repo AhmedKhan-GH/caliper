@@ -28,7 +28,7 @@ export async function connected(page: Page, views: number) {
   await page.waitForFunction((n) => {
     const els = [...document.querySelectorAll('caliper-view')] as (HTMLElement & { debugState(): Record<string, unknown> })[];
     return els.length === n && els.every((e) => e.debugState().status === 'connected');
-  }, views, { timeout: 90_000 });
+  }, views, { timeout: 90_000 }); // hang guard: stops a stuck test, not a speed bar
 }
 
 /**

@@ -32,6 +32,7 @@ std::filesystem::path tmp_dir(const std::string& name) {
     return p;
 }
 
+// Hang guard: timeout_ms stops a stuck child read, not a speed bar.
 std::string read_first_line(Process& p, int timeout_ms = 3000) {
     std::string out;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -111,6 +112,7 @@ TEST_CASE("large output on both streams does not deadlock") {
     CHECK(r.err.size() == n);
     CHECK(r.out.find_first_not_of('o') == std::string::npos);
     CHECK(r.err.find_first_not_of('e') == std::string::npos);
+    // Hang guard: stops a deadlocked child, not a speed bar.
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20));
 }
 
@@ -141,6 +143,7 @@ TEST_CASE("a child past its time limit is terminated") {
     RunResult r = run_process(child({"hang"}), limits);
     CHECK(r.timed_out);
     CHECK(r.status.signal == SIGTERM);
+    // Hang guard: stops a stuck child termination, not a speed bar.
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
 }
 
@@ -158,6 +161,7 @@ TEST_CASE("terminate escalates to SIGKILL after the grace period") {
     CHECK(st.signal == SIGKILL);
     // SIGKILL comes only when the steady clock reaches the end of the grace.
     CHECK(ms >= grace_ms);
+    // Hang guard: stops a stuck terminate call, not a speed bar.
     CHECK(ms < 5000);
     // Terminating again is harmless.
     CHECK(p->terminate(300).signal == SIGKILL);
@@ -186,6 +190,7 @@ TEST_CASE("terminate reaches the child's own children through its process group"
     CHECK(kill(grandchild, 0) == 0);
     p->terminate(1000);
     bool gone = false;
+    // Hang guard: stops a stuck poll for grandchild exit, not a speed bar.
     for (int i = 0; i < 200 && !gone; ++i) {
         gone = kill(grandchild, 0) != 0 && errno == ESRCH;
         if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -256,6 +261,7 @@ TEST_CASE("reads report timeout and then end of file") {
     p->close_stdin();
     std::string out;
     IoStatus st = IoStatus::timeout;
+    // Hang guard: stops a stuck EOF loop, not a speed bar.
     for (int i = 0; i < 100 && st != IoStatus::eof; ++i) {
         st = p->read_stdout(buf, sizeof buf, &got, 50);
         if (st == IoStatus::ok) out.append(buf, got);
@@ -263,6 +269,7 @@ TEST_CASE("reads report timeout and then end of file") {
     CHECK(out == "hi");
     CHECK(st == IoStatus::eof);
     ExitStatus status;
+    // Hang guard: stops a stuck exit wait, not a speed bar.
     CHECK(p->wait_for(2000, &status));
     CHECK(status.success());
 }

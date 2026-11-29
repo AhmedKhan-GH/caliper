@@ -47,6 +47,7 @@ execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env ${env}
         "${EXE}" shot --instruments "${INSTRUMENTS}" --launch "${ID}" --size "${SIZE}"
         --frames "${FRAMES}" --out "${out}"
+    # TIMEOUT is a hang guard that stops a stuck process, not a speed bar.
     RESULT_VARIABLE code OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 120)
 message(STATUS "caliper shot ${ID}\n--- stdout\n${stdout}--- stderr\n${stderr}--- exit ${code}")
 if(NOT code EQUAL 0)

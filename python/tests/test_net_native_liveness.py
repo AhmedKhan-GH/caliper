@@ -57,7 +57,7 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
         if rid == 1:
             acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
             entered.set()
-            assert release.wait(5), "The test did not release the control handler."
+            assert release.wait(5), "The test did not release the control handler."  # hang guard
             port.reply(link, w.ControlReply(rid, "interpret", "ok", result={}).to_meta())
             return None
         return w.ControlReply(rid, "interpret", "ok", result={}).to_meta()
@@ -100,7 +100,7 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
         async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
             producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
             try:
-                await asyncio.wait_for(done, 5)
+                await asyncio.wait_for(done, 5)  # hang guard
             finally:
                 release.set()
                 await asyncio.to_thread(producer.close)
@@ -144,7 +144,7 @@ def test_native_reconnect_after_close_or_idle_timeout(local):
             nio.connect_upstream(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream",
                                  json.dumps(IDENTITY))
             try:
-                await asyncio.wait_for(reconnected.wait(), 5)
+                await asyncio.wait_for(reconnected.wait(), 5)  # hang guard
                 state = nio.upstream()
                 assert state["connected"] and state["connects"] == 2
             finally:
@@ -180,7 +180,7 @@ async def gil_probe_hub():
 
     async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1) as server:
         print(server.sockets[0].getsockname()[1], flush=True)
-        await asyncio.wait_for(done, 5)
+        await asyncio.wait_for(done, 5)  # hang guard
 
 
 async def gil_probe_viewer(url):
@@ -222,11 +222,11 @@ def test_native_heartbeats_do_not_need_the_gil(upstream):
     finally:
         if child.poll() is None:
             child.terminate()
-        child.communicate(timeout=5)
+        child.communicate(timeout=5)  # hang guard
         nio.close()
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--gil-probe"]:
     asyncio.run(gil_probe_hub())
 elif __name__ == "__main__" and sys.argv[1:2] == ["--gil-probe-viewer"]:
-    asyncio.run(asyncio.wait_for(gil_probe_viewer(sys.argv[2]), 5))
+    asyncio.run(asyncio.wait_for(gil_probe_viewer(sys.argv[2]), 5))  # hang guard

@@ -67,11 +67,13 @@ public:
     }
 
     void send_raw(const std::string& bytes) {
+        // Hang guard: stops a stuck stdin write, not a speed bar.
         REQUIRE(proc_->write_stdin_all(bytes.data(), bytes.size(), 10000) == IoStatus::ok);
     }
     void send(const json& j) { send_raw(j.dump() + "\n"); }
 
     // The next message, or null when none comes in time or stdout ends.
+    // Hang guard: timeout_ms stops a stuck read, not a speed bar.
     json next(int timeout_ms) {
         const auto end = McpClock::now() + std::chrono::milliseconds(timeout_ms);
         for (;;) {
@@ -97,6 +99,7 @@ public:
     }
 
     // The response with this id; other messages are kept in `notes`.
+    // Hang guard: timeout_ms stops a stuck response wait, not a speed bar.
     json await(const json& id, int timeout_ms = 20000) {
         const auto end = McpClock::now() + std::chrono::milliseconds(timeout_ms);
         for (;;) {
@@ -122,6 +125,7 @@ public:
     }
 
     // Closes stdin, reads what is left on stdout and waits for the exit.
+    // Hang guard: timeout_ms stops a stuck child exit, not a speed bar.
     ExitStatus finish(int timeout_ms = 10000) {
         proc_->close_stdin();
         const auto end = McpClock::now() + std::chrono::milliseconds(timeout_ms);

@@ -43,7 +43,7 @@ def test_a_kept_value_has_the_step_it_was_taken_at(server, ctl):
                     # A fast machine delivers a snapshot steps after it was taken, and a slow one can
                     # deliver it within its own step. The run goes on in both cases, so wait for it to
                     # pass the step: the kept value must still hold the step it was taken at.
-                    deadline = time.monotonic() + 30
+                    deadline = time.monotonic() + 30  # hang guard
                     while ctl.n <= step and time.monotonic() < deadline:
                         await asyncio.sleep(0.002)
                     kept.append((step, ctl.n))

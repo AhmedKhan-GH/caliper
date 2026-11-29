@@ -739,7 +739,7 @@ def watching(monkeypatch):
     NP.disable()
 
 
-async def _collect(url, caps, until, timeout=60.0):
+async def _collect(url, caps, until, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
     """A viewer that announces ``caps`` and keeps every frame until ``until(frames)``."""
     from websockets.asyncio.client import connect
     frames = []
@@ -779,7 +779,7 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
 
     async def both():
         with_res = asyncio.ensure_future(_collect(server.stream_url, caps + [w.CAP_RESOURCES], arcs_advanced))
-        without = asyncio.ensure_future(_collect(server.stream_url, caps, lambda fs: with_res.done(), 90.0))
+        without = asyncio.ensure_future(_collect(server.stream_url, caps, lambda fs: with_res.done(), 90.0))  # hang guard
         await asyncio.sleep(0)
         return await with_res, await without
 
@@ -788,7 +788,7 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
         def start():
             nonlocal trainer
             # The viewers are attached before the install, thus the install relays to them.
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 20  # hang guard
             while time.monotonic() < deadline and len(
                     [ln for c in P._controls_ports() for ln in P._resource_links(c)]) < 1:
                 time.sleep(0.01)
@@ -796,11 +796,11 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
             trainer = threading.Thread(target=train, daemon=True)
             trainer.start()
         threading.Thread(target=start, daemon=True).start()
-        got, other = asyncio.run(asyncio.wait_for(both(), 120))
+        got, other = asyncio.run(asyncio.wait_for(both(), 120))  # hang guard
     finally:
         stop.set()
         if trainer is not None:
-            trainer.join(30)
+            trainer.join(30)  # hang guard
         P.detach()
         rt = P._STATE["rt"]
         if rt is not None:
@@ -863,7 +863,7 @@ class _Reader(threading.Thread):
             self.closed = e.rcvd.code if e.rcvd is not None else -1
 
 
-def _wait(cond, what, timeout=60.0):
+def _wait(cond, what, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
     deadline = time.monotonic() + timeout
     while not cond():
         assert time.monotonic() < deadline, what

@@ -65,7 +65,7 @@ class FakeTransport:
         self.removed.append(name)
 
     def last(self, name):
-        assert caliper.flush(timeout=5.0) == 0
+        assert caliper.flush(timeout=5.0) == 0  # hang guard
         got = [p for p in self.published if p["name"] == name]
         return got[-1] if got else None
 
@@ -459,6 +459,8 @@ def test_apply_matches_numpy(case, device):
     ref = np_reference(npy(x.float()) if dt == "f16" else npy(x), off, rv)
     assert tuple(out.shape) == ref.shape
     assert list(out.shape[:2]) == p.extent or kind in ("points", "histogram")
+    # Float32 uses 1e-5 for IEEE 754 float32 reduction round-off against the float64 NumPy reference.
+    # Float16 uses 2e-3 relative and 1e-3 absolute, about 2 ULP of IEEE 754 float16 epsilon (9.77e-4).
     np.testing.assert_allclose(npy(out).astype(np.float64), ref, rtol=2e-3 if dt == "f16" else 1e-5,
                                atol=1e-3 if dt == "f16" else 1e-5, equal_nan=True)
 
@@ -474,6 +476,8 @@ def test_image_pools_by_mean_and_keeps_uint8(layout_, device):
     out = dv.apply(x.to(device), dv.compile_view(off, rv))
     assert out.dtype == torch.uint8 and tuple(out.shape) == (16, 16, 3)
     ref = np_pool(np_pool(npy(hwc[1]).astype(np.float64), 0, 16, "mean"), 1, 16, "mean")
+    # Nearest-integer uint8 rounding (python/caliper/_dataview.py:583) adds at most 0.5, and 1e-4
+    # covers float32 mean-pooling round-off against float64.
     assert np.abs(npy(out).astype(np.float64) - ref).max() <= 0.5 + 1e-4
 
 
@@ -734,7 +738,7 @@ def test_watch_groups_beside_the_existing_views(fake, device):
         assert _hook_count(net) == 6 and len(h) == 9
         assert h.groups == ["weights", "activations", "gradients"]
         _step(net, x)
-        assert caliper.flush(timeout=5.0) == 0
+        assert caliper.flush(timeout=5.0) == 0  # hang guard
         names = {p["name"] for p in fake.published}
         assert set(h.views) | set(h.groups) <= names
         assert torch.equal(fake.last("activations")["payload"], c1[0, 0])        # batch 0, channel 0

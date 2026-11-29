@@ -31,6 +31,7 @@ const CI_SWIFTSHADER_SKIPS = ['codec.spec.ts', 'controls.spec.ts', 'e2e.spec.ts'
 export default defineConfig({
   testDir: 'test',
   testMatch: '*.spec.ts',
+  // Hang guard: stops a stuck test, not a speed bar. Failure means the test never finished.
   timeout: 60_000,
   fullyParallel: true,
   workers: CI ? 2 : 4,

@@ -59,7 +59,7 @@ def main(argv=None):
                   executable=sys.executable)
     print(json.dumps(values), flush=True)
     release = os.environ.get("CALIPER_TEST_INFERENCE_HOLD")
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 60  # hang guard: stops a stuck probe, not a speed bar
     while release and Path(release).exists():
         if time.monotonic() >= deadline:
             raise RuntimeError("the native test did not release its inference fixture")

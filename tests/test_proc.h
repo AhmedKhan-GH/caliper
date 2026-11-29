@@ -67,11 +67,13 @@ struct Proc {
             text.append(buf, (size_t)r);
         }
     }
+    // Hang guard: stops a stuck test, not a speed bar.
     bool read_until(const std::string& needle, int ms) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (text.find(needle) == std::string::npos && std::chrono::steady_clock::now() < end) read_some(20);
         return text.find(needle) != std::string::npos;
     }
+    // Hang guard: stops a stuck test, not a speed bar.
     // The exit code, or -1 when it did not exit within `ms` (then it is killed).
     int wait(int ms) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);

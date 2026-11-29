@@ -73,6 +73,7 @@ async function wasmStats(page: Page, view: string): Promise<Record<string, unkno
  * The module's self-check of a view ("view:kind:mismatches:maxdiff"), waited on
  * until it matches re. A failure prints what the module reported: its checks,
  * how many frames it drew and how fast, and its adapter.
+ * Hang guard: timeout stops a stuck test, not a speed bar.
  */
 async function moduleCheck(page: Page, view: string, re: RegExp, timeout = 30_000): Promise<string> {
   const read = async () => {
@@ -94,7 +95,7 @@ async function plates(page: Page, n: number) {
   await page.waitForFunction((n) => {
     const els = [...document.querySelectorAll('caliper-view')] as El[];
     return els.length === n && els.every((e) => e.debugState().status === 'connected' && e.debugState().renderer);
-  }, n, { timeout: 30_000 });
+  }, n, { timeout: 30_000 }); // hang guard: stops a stuck test, not a speed bar
 }
 
 test('auto draws each view with the WebAssembly views when they list its kind, and with the TypeScript views otherwise', async ({ page, producer }, info) => {
@@ -139,7 +140,7 @@ test('auto draws each view with the WebAssembly views when they list its kind, a
     expect(st.gfxErrors).toBe('');
     // The histogram holds the producer's bins, once its module has published them.
     const histInfo = async () => String(((await state(page, 'weight_hist')).wasmStats as { viewInfo?: string } | null)?.viewInfo ?? '');
-    await expect.poll(histInfo, { timeout: 30_000, message: 'weight_hist: the module\'s view info' })
+    await expect.poll(histInfo, { timeout: 30_000, message: 'weight_hist: the module\'s view info' }) // hang guard
       .toMatch(/weight_hist:kind=5,updates=\d+,count=[1-9]\d*/);
   }
   await drawn(page);
@@ -267,6 +268,7 @@ test('the graphics layer draws an indexed quad and instanced draws, dispatches a
           },
           print: () => {}, printErr: () => {},
         });
+        // Hang guard: stops a stuck test after 10 s (400 polls of 25 ms), not a speed bar.
         const until = async (f: () => boolean) => {
           for (let i = 0; i < 400 && !f(); i++) await new Promise((ok) => setTimeout(ok, 25));
           return f();
@@ -384,7 +386,7 @@ test('the fixed heatmaps and points draw the same pixels as the reference set', 
   const srv = await fixedPage(page);
   try {
     for (const v of ['h', 'ha', 'p'])
-      await expect.poll(async () => String((await wasmStats(page, v)).checks ?? ''), { timeout: 20_000 }).toMatch(new RegExp(`^${v}:\\d+:0:\\d+$`));
+      await expect.poll(async () => String((await wasmStats(page, v)).checks ?? ''), { timeout: 20_000 }).toMatch(new RegExp(`^${v}:\\d+:0:\\d+$`)); // hang guard
     await page.mouse.move(1, 1);
     // Every view draws 30 more frames once the pointer has left it, so no hover is left in the
     // pictures; a wait on frames, not on time, holds on a slow runner too.
@@ -392,7 +394,7 @@ test('the fixed heatmaps and points draw the same pixels as the reference set', 
     const frames = async (v: string) => Number((await wasmStats(page, v)).frames ?? 0);
     const f0 = await Promise.all(views.map(frames));
     for (const [i, v] of views.entries())
-      await expect.poll(() => frames(v), { timeout: 20_000 }).toBeGreaterThanOrEqual(f0[i] + 30);
+      await expect.poll(() => frames(v), { timeout: 20_000 }).toBeGreaterThanOrEqual(f0[i] + 30); // hang guard
     const ref = process.env.CALIPER_VIEWS_REFERENCE;
     for (const v of ['h', 'ha', 'p']) {
       const shot = await page.locator(`caliper-view[view="${v}"] .body .wasm canvas`).screenshot();
@@ -439,9 +441,9 @@ async function geometry(page: Page, view: string) {
   // Past the module's 30 start-up frames the windows are laid out, and the
   // module publishes every 250 ms instead of every 15 frames.
   await page.waitForFunction((v) => Number(((document.querySelector(`caliper-view[view="${v}"]`) as El)
-    .debugState().wasmStats as { frames?: number } | null)?.frames ?? 0) > 30, view, { polling: 'raf', timeout: 30_000 });
+    .debugState().wasmStats as { frames?: number } | null)?.frames ?? 0) > 30, view, { polling: 'raf', timeout: 30_000 }); // hang guard
   await expect.poll(async () => JSON.parse(String((await wasmStats(page, view)).geometry ?? '{}'))[view] ?? null,
-    { timeout: 10_000 }).not.toBeNull();
+    { timeout: 10_000 }).not.toBeNull(); // hang guard
   const geo = JSON.parse(String((await wasmStats(page, view)).geometry))[view] as Geo;
   const box = (await page.locator(`caliper-view[view="${view}"] .body .wasm canvas`).boundingBox())!;
   /** Page coordinates of data point (x, y): columns and rows for a heatmap. */
@@ -774,6 +776,7 @@ test.describe('pan and zoom in the WebAssembly views', () => {
 
 test('data view changes and resizes do not grow what the module holds', async ({ page, producer }, info) => {
   test.skip(info.project.name !== 'webgpu', 'measured on the machine\'s GPU only');
+  // Hang guard: stops a stuck test, not a speed bar.
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto(producer.url);
@@ -792,7 +795,7 @@ test('data view changes and resizes do not grow what the module holds', async ({
       // Until the module has made the heatmap's texture of this shape (its
       // header says so), and drawn a frame at the new width.
       await page.waitForFunction((want) => String((document.querySelector('caliper-view[view="attention"]') as El)
-        .debugState().info ?? '').startsWith(want), shapes[i % 2], { polling: 'raf', timeout: 10_000 });
+        .debugState().info ?? '').startsWith(want), shapes[i % 2], { polling: 'raf', timeout: 10_000 }); // hang guard
     }
     await drawn(page, 'caliper-view[view="attention"], caliper-view[view="embedding"]', 5);
   };
@@ -907,7 +910,7 @@ test('a scene\'s entity transform arrives intact through the stream, and the fit
         Math.abs(z - 0.25) <= 8 * 2 ** -23;
       return targetOk && Math.abs(d - wantD) <= 8 * 2 ** -23 * wantD ? 'framed' : `orbit ${JSON.stringify(o)}`;
     };
-    await expect.poll(fit, { timeout: 30_000 }).toBe('framed');
+    await expect.poll(fit, { timeout: 30_000 }).toBe('framed'); // hang guard
     // Whatever makes a fit fail, a camera or a scale bar that is not finite or not above zero fails here.
     const g = await geo();
     const [x, y, z, d] = g.orbit as number[];

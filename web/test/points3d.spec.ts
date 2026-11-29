@@ -45,7 +45,7 @@ async function open(page: Page, prod: Producer, which: Renderer[], dims = 3): Pr
     const s = (document.getElementById(id) as El | null)?.debugState();
     return !!s && s.status === 'connected' && !!s.renderer && (id !== 'wasm' || s.wasmReady) &&
       s.dims === dims && (dims === 2 || String(s.box ?? '').includes('x='));
-  }), [which, dims] as const, { timeout: 30_000 });
+  }), [which, dims] as const, { timeout: 30_000 }); // hang guard
   await drawn(page);
 }
 
@@ -139,8 +139,8 @@ test('the rotate toggle turns the 3-D view until a drag stops it', async ({ page
       await button.click();
       await expect(button).toHaveAttribute('aria-pressed', 'true');
       // It turns: the state says so and the azimuth grows, frame by frame.
-      await expect.poll(async () => (await state(page, r)).rotate, { timeout: 30_000, message: `${r}: rotate` }).toBe(true);
-      await expect.poll(() => az(r), { timeout: 30_000, message: `${r}: azimuth while turning` }).toBeGreaterThan(az0 + 1e-3);
+      await expect.poll(async () => (await state(page, r)).rotate, { timeout: 30_000, message: `${r}: rotate` }).toBe(true); // hang guard
+      await expect.poll(() => az(r), { timeout: 30_000, message: `${r}: azimuth while turning` }).toBeGreaterThan(az0 + 1e-3); // hang guard
       // The TypeScript view applies input at once and turns on every frame; the
       // module draws two more frames.
       if (r === 'wasm') await drawn(page, '#wasm', 2);
@@ -153,7 +153,7 @@ test('the rotate toggle turns the 3-D view until a drag stops it', async ({ page
       await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2, { steps: 4 });
       await page.mouse.up();
       await expect(button).toHaveAttribute('aria-pressed', 'false');
-      await expect.poll(async () => (await state(page, r)).rotate, { timeout: 30_000, message: `${r}: rotate after the drag` }).toBe(false);
+      await expect.poll(async () => (await state(page, r)).rotate, { timeout: 30_000, message: `${r}: rotate after the drag` }).toBe(false); // hang guard
       // Once the drag's own turn has been drawn, the azimuth stays, however
       // many frames follow: the TypeScript view has no frame pending (it would
       // while turning), and the module draws five more.

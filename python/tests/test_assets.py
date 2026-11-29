@@ -97,7 +97,7 @@ def test_serve_names_the_two_commands_once_when_the_views_are_missing(tmp_path):
             "s = caliper.serve(); s.close()\n")
     env = dict(os.environ, PYTHONPATH=str(REPO / "python"), CALIPER_WEB_DIR=str(web), CALIPER_SESSION="0")
     r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
-                       timeout=120)
+                       timeout=120)  # hang guard
     assert r.returncode == 0, r.stderr
     notes = [l for l in r.stderr.splitlines() if "WebAssembly views" in l]
     assert len(notes) == 1, r.stderr
@@ -105,7 +105,7 @@ def test_serve_names_the_two_commands_once_when_the_views_are_missing(tmp_path):
     for name in _assets.WASM_VIEWS:
         (web / name).write_text("x")
     r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
-                       timeout=120)
+                       timeout=120)  # hang guard
     assert r.returncode == 0, r.stderr
     assert "WebAssembly views" not in r.stderr
 

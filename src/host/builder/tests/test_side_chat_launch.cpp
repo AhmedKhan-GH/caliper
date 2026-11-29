@@ -196,6 +196,7 @@ TEST_CASE("side chat: the agent sees the declined capabilities and the MCP serve
     auto turn = [&](const std::string& text) -> json {
         chat.set_text(text);
         chat.send();
+        // Hang guard: stops a stuck agent turn, not a speed bar.
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         while (std::chrono::steady_clock::now() < end) {
             chat.update();

@@ -20,6 +20,7 @@ jobs:
       matrix:
         os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
+    # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 15
     env:
       PYTHONPATH: python

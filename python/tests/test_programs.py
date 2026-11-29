@@ -326,6 +326,9 @@ def test_a_loop_that_waits_at_each_step_gets_sparse_marks(sim):
     low, high = _bounds(0.5, 0.0, 1.3)               # 10 and 13.5
     assert low <= st["every"] <= high
     passes = 1600 / st["every"]
+    # Sparse mode records a mark every P.SPARSE steps plus two marks per pass (the step before
+    # the pass and the pass step, python/caliper/_programs_cadence.py:267), and + 2 covers
+    # partial-cycle boundary rounding across the 1600-step window.
     assert s.records - records <= 1600 / P.SPARSE + 2 * passes + 2
 
 
@@ -482,6 +485,8 @@ def test_control_work_in_step_does_not_inflate_pass_cost(sim):
     # Exact on the fake clock: below the GPU's 0.42 ms, because the late middle mark also makes b
     # smaller.
     assert item["step_ms"] == 0.4128000000043741
+    # The injected 5.0 s (5,000 ms) pause in s.t above does not enter pass cost, so last_cost_ms
+    # stays well below 5.0 ms (pass_s is 0.1 ms).
     assert item["last_cost_ms"] < 5.0
 
 
@@ -901,7 +906,7 @@ def test_training_keeps_its_step_rate_after_a_pass_times_out(run):
     assert reaping == 1, "the step returned only after the GPU ended the pass"
     assert before[0] < pass_s, (before, pass_s)      # a step that waited would last the whole pass
     assert sorted(after)[5] < 10 * sorted(baseline)[2] + 0.1, (after, baseline)
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 30                 # hang guard: 3x the 10 s spin pass
     while _producer.reaping() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert _producer.reaping() == 0

@@ -35,7 +35,7 @@ def test_offline_command_sidecar(actual, tmp_path, monkeypatch):
         try:
             while not done.is_set():
                 with controls.cond:
-                    controls.cond.wait_for(lambda: actual.pending or done.is_set(), timeout=5)
+                    controls.cond.wait_for(lambda: actual.pending or done.is_set(), timeout=5)  # hang guard
                 if actual.pending:
                     controls.step()
         except BaseException as exc:
@@ -48,17 +48,17 @@ def test_offline_command_sidecar(actual, tmp_path, monkeypatch):
         with controls.cond:
             controls.cond.notify_all()
         if worker.ident is not None:
-            worker.join(10)
+            worker.join(10)  # hang guard
             assert not worker.is_alive(), "The fixture boundary thread did not stop."
 
     def stop_process(process):
         if process.poll() is None:
             process.terminate()
         try:
-            process.wait(timeout=10)
+            process.wait(timeout=10)  # hang guard
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait(timeout=10)
+            process.wait(timeout=10)  # hang guard
 
     from caliper._net import current_server
     assert current_server() is None, "The fixture requires an isolated server."
@@ -83,7 +83,7 @@ def test_offline_command_sidecar(actual, tmp_path, monkeypatch):
         def line_from(process):
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
-                assert selector.select(30), (tmp_path / "host.log").read_text()
+                assert selector.select(30), (tmp_path / "host.log").read_text()  # hang guard
             return process.stdout.readline()
 
         assert line_from(host_process).strip() == "ready"
@@ -111,7 +111,7 @@ def test_offline_command_sidecar(actual, tmp_path, monkeypatch):
 
         def complete(name, params):
             reply = tool(name, params)
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 30  # hang guard
             while not reply.get("isError") and reply["structuredContent"]["pending"]:
                 assert time.monotonic() < deadline
                 reply = tool(name, {"request_id": reply["structuredContent"]["request_id"]})
@@ -139,7 +139,7 @@ def test_offline_command_sidecar(actual, tmp_path, monkeypatch):
         actual.index = None
         actual.tracer = None
         reply = tool("feature.dictionary", {})
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 30  # hang guard
         while not reply.get("isError"):
             assert time.monotonic() < deadline
             assert reply["structuredContent"]["pending"]

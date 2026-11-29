@@ -787,6 +787,8 @@ TEST_CASE("the lines and mesh library layouts retain full scene capacities withi
             std::size_t storage = 0;
             for (const auto& binding : compiled.reflection.bindings)
                 storage += binding.kind == cp::BindingKind::storage_buffer;
+            // The WebGPU limit maxStorageBuffersPerShaderStage defaults to 8
+            // (kStageStorageMax in src/builder/programs/piece_reflection.cpp).
             CHECK(storage <= 8);
             if (name == "mesh" && pass.entry == "copy_vertices") CHECK(storage == 8);
         }

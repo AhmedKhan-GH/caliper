@@ -35,6 +35,7 @@ def test_ramp_matches_cpu_reference(device):
     diff = np.abs(px.astype(np.int16) - ref.astype(np.int16))
     print(f"[{device}] read_pixels vs CPU reference: max abs diff {diff.max()} "
           f"(rgb {diff[..., :3].max()}), mismatching texels {(diff.max(-1) > 0).sum()}")
+    # RGBA8Unorm framebuffer rounding allows at most +-1 LSB, while view_readback below checks exact equality.
     assert diff[..., :3].max() <= 1
 
     tex = caliper.view_readback("ramp")

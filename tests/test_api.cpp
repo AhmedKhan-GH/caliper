@@ -127,6 +127,7 @@ api_sock open_socket(uint16_t port) {
         api_close(fd);
         return (api_sock)-1;
     }
+    // Hang guard: bounds a stuck socket read, not a speed bar.
 #ifdef _WIN32
     DWORD ms = 10000;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
@@ -178,6 +179,7 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
     caliper_net::Client c;
     if (!c.connect(url, why)) return false;
     bool open = false;
+    // Hang guard: stops a stuck handshake wait, not a speed bar.
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < end) {
         for (auto& e : c.poll(10)) {
@@ -539,6 +541,7 @@ TEST_CASE("api: a call the frame thread does not answer times out, and waiting c
     const auto sent = std::chrono::steady_clock::now();
     ::send(a, get.data(), (int)get.size(), 0);
     ::send(b, get.data(), (int)get.size(), 0);
+    // Hang guard: stops a stuck wait, not a speed bar.
     const auto t0 = std::chrono::steady_clock::now();
     while (app.server->stats().pending < 2 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -572,6 +575,7 @@ TEST_CASE("api: stopping answers the calls still waiting with 503") {
     const api_sock a = open_socket(port);
     const std::string get = "GET /v0/capture.png?token=" + kToken + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n\r\n";
     ::send(a, get.data(), (int)get.size(), 0);
+    // Hang guard: stops a stuck wait, not a speed bar.
     const auto t0 = std::chrono::steady_clock::now();
     while (app->server->stats().pending < 1 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -679,6 +683,7 @@ api_sock send_command(uint16_t port, const std::string& name, const std::string&
     return fd;
 }
 
+// Hang guard: stops a stuck test, not a speed bar.
 bool wait_for(const std::function<bool()>& done, int ms = 3000) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (std::chrono::steady_clock::now() < end) {
@@ -1191,7 +1196,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
                     {"shot", "--instruments", instruments, "--launch", "ai.caliperapp.hello-world", "--size", "640x400",
                      "--frames", "36000", "--out", out_png, "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos &&
            p.text.find("shot cannot draw offscreen") == std::string::npos &&
            std::chrono::steady_clock::now() < deadline && p.pid > 0) {
@@ -1316,14 +1321,14 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     if (const char* viewer = std::getenv("CALIPER_TEST_VIEWER_EXE"); viewer && *viewer) {
         TinyProducer prod;
         REQUIRE(prod.connect("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person));
-        const auto ready = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto ready = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
         while (!prod.welcomed && std::chrono::steady_clock::now() < ready) prod.pump(10);
         REQUIRE(prod.welcomed);
         Proc v;
         REQUIRE(v.start(viewer, {"--headless", "--url", "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person,
                                  "--exit-after", "3", "--stats", "--data-dir", t.str("viewer-data")}, {}));
         int code = -1;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);   // hang guard
         while (std::chrono::steady_clock::now() < until) {
             prod.pump(5);
             v.read_some(0);
@@ -1345,7 +1350,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
             Proc b;
             REQUIRE(b.start(viewer, {"--headless", "--url", bad + person, "--exit-after", "3",
                                      "--data-dir", t.str("viewer-data")}, {}));
-            const int bad_code = b.wait(30000);
+            const int bad_code = b.wait(30000);   // hang guard
             CHECK_MESSAGE(bad_code == 2, b.text);
             CHECK_MESSAGE(b.text.find(person) == std::string::npos, b.text);
             CHECK_MESSAGE(b.text.find(bad.substr(0, bad.find('?'))) != std::string::npos, b.text);
@@ -1364,7 +1369,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     // shows and leaves neither the API file nor a listening socket.
     REQUIRE(p.pid > 0);
     ::kill(p.pid, SIGTERM);
-    CHECK(p.wait(15000) == 0);
+    CHECK(p.wait(15000) == 0);   // hang guard
 #ifndef CALIPER_TESTS_NO_TORCH_INSTRUMENTS
     const std::string expected_shot_id = "ai.caliperapp.mnist";
 #else
@@ -1411,7 +1416,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400"}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
            p.pid > 0) {
         p.read_some(20);
@@ -1499,7 +1504,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     // API file goes, nothing listens, no layout was written.
     REQUIRE(p.pid > 0);
     ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(20000) == 0, p.text);
+    CHECK_MESSAGE(p.wait(20000) == 0, p.text);   // hang guard
     CHECK_FALSE(fs::exists(api_file));
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
     CHECK(open_socket(port) == (api_sock)-1);
