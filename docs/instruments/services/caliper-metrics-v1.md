@@ -34,7 +34,7 @@ Metrics is an optional service, thus probe for it and stream only when it is pre
 
 ## `caliper.metrics.v1_1`
 
-`caliper.metrics.v1` is write-only across Instrument ABI and immutable. A consumer such as a Caliper Embed host ([Caliper Embed](../../web/embedding-api.md#host-service-access)) cannot list runs or read scalars through it. `caliper.metrics.v1_1` is the additive read revision. Its table starts with the byte-identical v1 writer prefix and appends two entries: `query` and `last_error`.
+`caliper.metrics.v1` is write-only across Instrument ABI and immutable. A consumer such as a Caliper Embed host ([Caliper Embed Reference](../../embed/embedding-api.md#host-service-access)) cannot list runs or read scalars through it. `caliper.metrics.v1_1` is the additive read revision. Its table starts with the byte-identical v1 writer prefix and appends two entries: `query` and `last_error`.
 
 ### Calls
 

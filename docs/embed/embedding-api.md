@@ -1,8 +1,8 @@
-# Caliper Embed
+# Caliper Embed Reference
 
 Caliper Embed is the framework core. It holds the instrument loader, the service registry, the host-neutral services, `HostRenderer` (Metal or Vulkan), and the tensor bridge. Its code is the static library `libcaliper`. The `caliper-embed` package installs it as one shared library, `libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows. A small C interface sits in front of the library. Thus a host binary runs the instrument canvas inside a view it owns without linking ImGui, torch, or any renderer type.
 
-The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). The guide [Program Embedding](program-embedding.md) shows the steps.
+The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). Start with [Program Embedding](program-embedding.md), then see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 
 This page describes the Caliper Embed interface, not Instrument ABI. Instruments link Caliper SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper SDK. Install the two packages into separate prefixes for full separation.
 

@@ -388,60 +388,60 @@ entries:
   item: Examples of calls.
   ids:
   - AGT-01
-- page: docs/web/embedding-api.md#core-calls
+- page: docs/embed/embedding-api.md#core-calls
   item: The core calls of embed.h create, attach a canvas, load an instrument, run a frame and shut down.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#embedh-functions
+- page: docs/embed/embedding-api.md#embedh-functions
   item: Every function in embed.h.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#ownership
+- page: docs/embed/embedding-api.md#ownership
   item: Ownership rules for what the core returns.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#per-core-settings-and-limits
+- page: docs/embed/embedding-api.md#per-core-settings-and-limits
   item: One core per process, and a second canvas is refused.
   ids:
   - EMB-07
   - EMB-12
-- page: docs/web/embedding-api.md#versions
+- page: docs/embed/embedding-api.md#versions
   item: Caliper Embed versions in major, minor and patch, now 1.4.0.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#host-service-access
+- page: docs/embed/embedding-api.md#host-service-access
   item: A host reaches the core services through caliper_core_get_service.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#built-in-tensor-views
+- page: docs/embed/embedding-api.md#built-in-tensor-views
   item: The core draws a CaliperTensor a host hands it as a texture in a window titled with the view name.
   ids:
   - EMB-25
-- page: docs/web/embedding-api.md#accepted-layouts
+- page: docs/embed/embedding-api.md#accepted-layouts
   item: Tensor layouts the built-in views accept.
   ids:
   - EMB-25
-- page: docs/web/embedding-api.md#device-paths
+- page: docs/embed/embedding-api.md#device-paths
   item: Two device paths with no silent fallback.
   ids:
   - EMB-25
-- page: docs/web/embedding-api.md#typed-live-views
+- page: docs/embed/embedding-api.md#typed-live-views
   item: Typed live views apply a heatmap, image, points, series or histogram snapshot to a named view.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#caliper-embed-package
+- page: docs/embed/embedding-api.md#caliper-embed-package
   item: The caliper-embed package installs one shared library, headers and a CMake package.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#embed_host-offscreen-mode
+- page: docs/embed/embedding-api.md#embed_host-offscreen-mode
   item: embed_host has an offscreen mode that opens no window.
   ids:
   - EMB-07
-- page: docs/web/embedding-api.md#torch-free-build
+- page: docs/embed/embedding-api.md#torch-free-build
   item: Caliper Embed builds and runs with no libtorch, with a release-notorch preset.
   ids:
   - EMB-26
-- page: docs/web/embedding-api.md#header-listing
+- page: docs/embed/embedding-api.md#header-listing
   item: The embed.h header embedded verbatim.
   ids:
   - EMB-07
@@ -953,7 +953,7 @@ entries:
   item: One viewer per session today.
   ids:
   - STR-18
-- page: docs/web/embedding-api.md#live-session-attachment
+- page: docs/embed/embedding-api.md#live-session-attachment
   item: Attach from an embed host.
   ids:
   - EMB-07
@@ -982,7 +982,7 @@ entries:
   item: Find what stalls the frame with the frame watchdog.
   ids:
   - COR-53
-- page: docs/web/program-embedding.md
+- page: docs/embed/program-embedding.md
   item: 'Embed Caliper in a program: install the package, link it from CMake and drive the core.'
   ids:
   - EMB-07

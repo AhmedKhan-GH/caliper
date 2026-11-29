@@ -54,7 +54,7 @@ Caliper Embed is Caliper App without the window, built as static `libcaliper` an
 
 The embedder supplies a native view and input events, and `libcaliper` owns the instrument canvas end to end. The ImGui context, renderer, and tensor bridge all operate inside it. The embedder chrome wraps around the canvas and never paints instrument pixels. One canvas owner keeps Instrument ABI identical in every host.
 
-An external program embeds the core through the `caliper-embed` package. [Caliper Embed](../web/embedding-api.md) gives the package layout and include roots, and [Program Embedding](../web/program-embedding.md) builds an embedder against the package. `caliper_core_create` refuses a second live core in the same process, and external embedders avoid duplicate ML runtimes in one process.
+An external program embeds the core through the `caliper-embed` package. [Caliper Embed Reference](../embed/embedding-api.md) gives the package layout and include roots, and [Program Embedding](../embed/program-embedding.md) builds an embedder against the package. `caliper_core_create` refuses a second live core in the same process, and external embedders avoid duplicate ML runtimes in one process.
 
 ## Design Decisions
 
