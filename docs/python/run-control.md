@@ -4,7 +4,7 @@ kind: concept
 
 # Run Control
 
-Run control lets viewers pause a training script, step it one batch at a time, update registered parameters, invoke registered actions, and apply live model interventions without breaking step atomicity. Every control request travels over wire protocol 3.1 or 3.2 and takes effect only at explicit checkpoints on the training thread.
+Run control lets viewers pause a training script, step it one batch at a time, update registered parameters, invoke registered actions, and apply live model interventions without breaking step atomicity. Every control request travels over Caliper Wire Protocol version 3.1 or 3.2 and takes effect only at explicit checkpoints on the training thread.
 
 ```mermaid
 flowchart LR
@@ -62,7 +62,7 @@ stateDiagram-v2
 
 A paused script never deadlocks permanently if all controlling viewers disappear. If no connection with control permission stays attached for 10 seconds, `caliper.step()` automatically releases the pause so training resumes. Closing the server or sending `KeyboardInterrupt` also ends the wait immediately.
 
-In managed runs launched by the Caliper app (`CALIPER_RUN_DIR` set), `caliper.watch()` registers the `caliper.checkpoint` and `caliper.stop` actions automatically. Invoking `caliper.stop` flushes pending frames, closes the stream server cleanly, and raises `SystemExit(0)` at the next checkpoint before weights change.
+In managed runs launched by Caliper App (`CALIPER_RUN_DIR` set), `caliper.watch()` registers the `caliper.checkpoint` and `caliper.stop` actions automatically. Invoking `caliper.stop` flushes pending frames, closes the stream server cleanly, and raises `SystemExit(0)` at the next checkpoint before weights change.
 
 ## Live Interventions
 
@@ -79,6 +79,6 @@ Control permissions follow explicit opt-in rules enforced by the transport layer
 | Local shared-memory session | No control channel (view-only) | Use `caliper.serve()` or `caliper.connect()` |
 | Direct `caliper.serve()` | Allowed for any local client with session token | Pass `caliper.serve(control=False)` for read-only |
 | `caliper serve` hub | Denied (`forbidden`) for all viewers | Start hub with `caliper serve --allow-control` |
-| App `--api` embedded hub | Denied (`forbidden`) for all viewers | Start app with `--api --allow-control` |
+| Caliper App `--api` hub | Denied (`forbidden`) for all viewers | Start the app with `--api --allow-control` |
 
-Every stream connection requires a loopback host and a valid session token. When control is disabled, viewers still inspect the run state, parameter values, actions, and interventions in read-only mode, and any mutation request receives `forbidden`. Linked selection (`caliper.items`) is observational rather than mutating, so viewers can select items regardless of `--allow-control`. Wire details appear in [Run Control Messages](../reference/run-control-messages.md) and API details in [Run Control Calls](run-control-calls.md).
+Every stream connection requires a loopback host and a valid session token. When control is disabled, viewers still inspect the run state, parameter values, actions, and interventions in read-only mode, and any mutation request receives `forbidden`. Linked selection (`caliper.items`) is observational rather than mutating, so viewers can select items regardless of `--allow-control`. Wire details appear in [Run Control Messages](../reference/run-control-messages.md), and Caliper Python call details appear in [Run Control Calls](run-control-calls.md).

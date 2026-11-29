@@ -1,6 +1,6 @@
 # Hello World
 
-An instrument written in C++ is a shared library that the Caliper app loads at runtime. This page walks through the **Hello World** instrument (`ai.caliperapp.hello-world`) on ABI epoch 4. It explains each library source, the `caliper new` loop, and the landing screen. For the canonical ML instrument with LibTorch, see [MNIST Example](mnist-example.md).
+An instrument written in C++ is a shared library that Caliper App loads at runtime. This page walks through the **Hello World** instrument (`ai.caliperapp.hello-world`) on Instrument ABI epoch 4. It explains each library source, the Caliper CLI `caliper new` loop, and the landing screen. For the canonical ML instrument with LibTorch, see [MNIST Example](mnist-example.md).
 
 The host owns the window, renderer, ImGui context, frame loop, job system, stores, docked desktop, persistence, and crash containment ([Architecture](../introduction/architecture.md)). An instrument never creates a window, a graphics context, or an ImGui context. Instead, an instrument supplies three items:
 
@@ -10,7 +10,7 @@ The host owns the window, renderer, ImGui context, frame loop, job system, store
 
 ```mermaid
 flowchart LR
-    core["Core build"] -->|"installs"| sdk["SDK package"]
+    core["Core build"] -->|"installs"| sdk["Caliper SDK"]
     sdk -->|"caliper new"| project["Instrument project"]
     project -->|"cmake build"| lib["Library and manifest"]
     lib -->|"caliper check"| ready["READY"]
@@ -32,17 +32,17 @@ Install platform toolchains and build the host first, as [Installation](../intro
 
 | Library | Source | Link Target | Notes |
 |---|---|---|---|
-| SDK headers | Installed `caliper-sdk` package (`sdk/include/`) | `caliper::sdk` | Header-only INTERFACE target for ABI, services, sugar, and adapters. |
-| ImGui, ImPlot, ImPlot3D, FileDialog | Pinned sources inside `caliper-sdk` | `caliper::ui_stack` | Compiled in the instrument build without a graphics backend. Do not supply another copy because the pin is part of the ABI ([Compatibility and Epochs](../development/compatibility-and-epochs.md)). |
-| LibTorch | Prebuilt archive named by the SDK | `caliper_add_instrument(... TORCH)` | Links the host LibTorch version and records it in the manifest. `caliper` and `libcaliper` do not link LibTorch ([Architecture](../introduction/architecture.md#design-decisions)). |
-| curl, zlib | Platform system SDK | `CURL::libcurl`, `ZLIB::ZLIB` | Optional for instruments that download or decompress data. |
-| DuckDB | Host-internal | Not exposed | No DuckDB type crosses the ABI. Use `caliper.metrics.v1`, `caliper.artifacts.v1`, and `caliper.data.v1` instead. |
+| Caliper SDK headers | Installed `caliper-sdk` package (`sdk/include/`) | `caliper::sdk` | Header-only INTERFACE target for Instrument ABI, services, sugar, and adapters. |
+| ImGui, ImPlot, ImPlot3D, FileDialog | Pinned sources inside `caliper-sdk` | `caliper::ui_stack` | Compiled in the instrument build without a graphics backend. Do not supply another copy because the pin is part of Instrument ABI ([Compatibility and Epochs](../development/compatibility-and-epochs.md)). |
+| LibTorch | Prebuilt archive named by Caliper SDK | `caliper_add_instrument(... TORCH)` | Links the host LibTorch version and records it in the manifest. `caliper` and `libcaliper` do not link LibTorch ([Architecture](../introduction/architecture.md#design-decisions)). |
+| curl, zlib | Platform system libraries | `CURL::libcurl`, `ZLIB::ZLIB` | Optional for instruments that download or decompress data. |
+| DuckDB | Host-internal | Not exposed | No DuckDB type crosses Instrument ABI. Use `caliper.metrics.v1`, `caliper.artifacts.v1`, and `caliper.data.v1` instead. |
 
-[SDK Package](sdk-package.md) describes the installed package layout in full.
+[Caliper SDK Package](sdk-package.md) describes the installed package layout in full.
 
 ## Manifest
 
-The host reads `hello_world.caliper.toml` before it loads any instrument code. The manifest declares the instrument identity, ABI epoch, minimum host version, and required framework services:
+The host reads `hello_world.caliper.toml` before it loads any instrument code. The manifest declares the instrument identity, Instrument ABI epoch, minimum host version, and required framework services:
 
 ```toml
 --8<-- "examples/hello_world/hello_world.caliper.toml"
@@ -58,7 +58,7 @@ One header and one class form the C++ surface. `#include <caliper/caliper.hpp>` 
 --8<-- "examples/hello_world/hello_world.cpp"
 ```
 
-`CALIPER_INSTRUMENT(HelloWorldInstrument, ...)` generates the C ABI glue for epoch 4 without manual `extern "C"` code. It exports `caliper_instrument_descriptor` and wraps every entry point in an exception wall. It also calls `ui::connect()` to share the host UI contexts and allocators. The argument order is fixed: `id`, `version`, `name`, `summary`, `tag`, and `services`.
+`CALIPER_INSTRUMENT(HelloWorldInstrument, ...)` generates the Instrument ABI glue for epoch 4 without manual `extern "C"` code. It exports `caliper_instrument_descriptor` and wraps every entry point in an exception wall. It also calls `ui::connect()` to share the host UI contexts and allocators. The argument order is fixed: `id`, `version`, `name`, `summary`, `tag`, and `services`.
 
 ## Instrument Lifecycle
 
@@ -89,7 +89,7 @@ if (playing_) phase_ += (float)f.delta_sec;
 
 ## Build
 
-Build C++ instruments against the installed Caliper SDK in a folder outside the Caliper repository. First build the host and install the SDK from the checkout ([Installation](../introduction/installation.md)):
+Build C++ instruments against the installed Caliper SDK in a folder outside the Caliper repository. First build the host and install the package from the checkout ([Installation](../introduction/installation.md)):
 
 ```bash
 cmake --preset release
@@ -115,14 +115,14 @@ The `CMakeLists.txt` file calls `find_package(caliper-sdk)` and `caliper_add_ins
 --8<-- "examples/hello_world/CMakeLists.txt"
 ```
 
-For an ML instrument that links LibTorch, see `examples/mnist/instrument/CMakeLists.txt` in [MNIST Example](mnist-example.md#manifest-and-build), which passes `TORCH` to `caliper_add_instrument()`. Outside the repository, `find_package(caliper-sdk)` provides `caliper_add_instrument()`, links `caliper::sdk` and `caliper::ui_stack`, and validates the manifest at configure time. It also writes a stamped manifest beside the library with the SDK version and UI-stack hash ([SDK Package](sdk-package.md)).
+For an ML instrument that links LibTorch, see `examples/mnist/instrument/CMakeLists.txt` in [MNIST Example](mnist-example.md#manifest-and-build), which passes `TORCH` to `caliper_add_instrument()`. Outside the repository, `find_package(caliper-sdk)` provides `caliper_add_instrument()`, links `caliper::sdk` and `caliper::ui_stack`, and validates the manifest at configure time. It also writes a stamped manifest beside the library with the Caliper SDK version and UI-stack hash ([Caliper SDK Package](sdk-package.md)).
 
 ## Development Loop
 
 Use `caliper new` to create a fresh instrument project instead of a copy of `examples/hello_world`:
 
 ```bash
-# 1. Once, in the Caliper checkout: build the host and install the SDK
+# 1. Once, in the Caliper checkout: build Caliper App and install Caliper SDK
 cmake --preset release
 cmake --build --preset release
 cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
@@ -152,7 +152,7 @@ CALIPER_AUTOLAUNCH=dev.example.my-viewer "$CALIPER" dev build/instruments
 
 Set `CALIPER_EXIT_AFTER=<sec>` for timed automated exits. In CLion, open the instrument folder as its own project and add `-DCMAKE_PREFIX_PATH=<sdk prefix>` to CMake options. Put downloads, caches, and scratch files inside `host.data_dir()`, which `CALIPER_DATA_DIR` relocates ([Folders and Environment](../reference/folders-and-environment.md)).
 
-Inside the Caliper repository, the core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON`, except the `examples/hello_world` and `examples/mnist/instrument` test fixtures. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs the SDK and builds repository instruments standalone against it.
+Inside the Caliper repository, the core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON`, except the `examples/hello_world` and `examples/mnist/instrument` test fixtures. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs Caliper SDK and builds repository instruments standalone against it.
 
 ## Instrument Loading
 
@@ -167,15 +167,15 @@ READY  ai.caliperapp.hello-world  0.1.0  library  <instrument folder>/build/inst
 1 of 1 instruments pass the checks
 ```
 
-Then start the Caliper app with the build folder searched first:
+Then start the app with the build folder searched first:
 
 ```bash
 "$CALIPER" dev build/instruments
 ```
 
-On Windows the executable is `cmake-build-release\caliper.exe`. `caliper dev` searches the given folder before every other instrument folder, ahead of `--instruments <dir>` and `CALIPER_INSTRUMENT_PATH`. At equal versions, the host loads the first copy and marks duplicates `SHADOWED`. The host keeps a library mapped until exit. Quit the Caliper app and run `caliper dev` again after each rebuild.
+On Windows the executable is `cmake-build-release\caliper.exe`. `caliper dev` searches the given folder before every other instrument folder, ahead of `--instruments <dir>` and `CALIPER_INSTRUMENT_PATH`. At equal versions, the host loads the first copy and marks duplicates `SHADOWED`. The host keeps a library mapped until exit. Quit the app and run `caliper dev` again after each rebuild.
 
-To install the instrument for regular use, run `"$CALIPER" install build/instruments`. That command checks and copies the library and manifest into the user instruments folder ([CLI](../reference/cli.md)).
+To install the instrument for regular use, run `"$CALIPER" install build/instruments`. That command checks and copies the library and manifest into the user instruments folder ([Caliper CLI](../reference/cli.md)).
 
 ## App Visibility
 
@@ -201,7 +201,7 @@ The command bar filters Projects and Instruments as you type. Every space-separa
 | `Esc` | Clear the filter and focus Instruments, or return Home when no popup or text field uses it. |
 | `Enter` | Launch the selected instrument. A double-click does the same. |
 | `⌘1`–`⌘4` | Focus Projects, Instruments, Inspector, or Activity. |
-| `⌘R` | Unload and relaunch an instrument quarantined by a C++ exception. After a signal, restart the Caliper app. |
+| `⌘R` | Unload and relaunch an instrument quarantined by a C++ exception. After a signal, restart the app. |
 | `F4` | List live sessions and streams. Press Enter to attach or Esc to return. |
 | `F5` | Open the live page of the attached session. |
 | `F6` | Open the blueprint page of the instrument open in the builder. |
@@ -210,7 +210,7 @@ On Windows and Linux, use `Ctrl` in place of `⌘`.
 
 ### Training Script Attachment
 
-A Python script that calls `caliper.show()` opens a live session on macOS Metal. Press `F4` to list sessions in `~/Library/Application Support/Caliper/live/` and `caliper.serve()` streams, newest first ([Script Attachment](../python/script-attachment.md)).
+A script that calls `caliper.show()` in Caliper Python opens a live session on macOS Metal. Press `F4` to list sessions in `~/Library/Application Support/Caliper/live/` and `caliper.serve()` streams, newest first ([Caliper Viewer Attachment](../python/script-attachment.md)).
 
 | Column | Contents |
 |---|---|
@@ -226,4 +226,4 @@ Only `running`, `starting`, and `stream` rows attach. The host removes stale ses
 
 The **Jobs** tray sits above the status bar while a job runs or a failure stays visible. It shows progress with a `cancel` button, lists failed jobs with reasons, and stays open until you click `clear finished`.
 
-The Caliper app saves window layout in `imgui.ini` inside the app-data folder. Landing panes stay docked and only dividers move. Delete `imgui.ini` to restore defaults. The window opens at 95% of the screen work area unless `CALIPER_WINDOW_SIZE=<W>x<H>` (for example `1440x900`) sets a valid size.
+The app saves window layout in `imgui.ini` inside the app-data folder. Landing panes stay docked and only dividers move. Delete `imgui.ini` to restore defaults. The window opens at 95% of the screen work area unless `CALIPER_WINDOW_SIZE=<W>x<H>` (for example `1440x900`) sets a valid size.

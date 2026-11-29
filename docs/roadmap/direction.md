@@ -8,15 +8,15 @@ Caliper is for ML engineers and researchers who work in PyTorch on their own Mac
 
 ## Workflow
 
-The engineer connects a model with one line in the training script, `caliper.watch(model)`, or opens the model directly in Caliper. Caliper then reads the model's tensors on the GPU while it runs, without a copy and without slowing the training.
+The engineer connects a model with one line in Caliper Python (`caliper.watch(model)`) or opens the model directly in Caliper App. Caliper then reads the model's tensors on the GPU while it runs, without a copy and without slowing the training.
 
-The engineer asks a question in plain words, in Caliper or in a coding agent, such as "why does the loss spike?" or "what does this attention head look at?". The agent builds an instrument for that question in seconds. An instrument holds plots, 3-D views, visuals that the GPU computes from the model's tensors, and controls. The engineer can also build or change an instrument by hand.
+The engineer asks a plain-language question in Caliper App or an external agent. Examples include "why does the loss spike?" and "what does this attention head look at?". The agent builds an instrument for that question in seconds. An instrument holds plots, 3-D views, visuals that the GPU computes from the model's tensors, and controls. The engineer can also build or change an instrument by hand.
 
 The engineer then works with the instrument. A click, a selection, a step through training, a new input, a pause or a changed parameter goes back to the model, and the model responds while it runs. Thus the engineer tests an idea instead of only looking at a chart. Finally, the engineer saves the instrument and uses it again on the next run or the next model, or shares it.
 
 ## Distinction
 
-An instrument is live, so it shows the model while it runs, not a log after the run. It reads tensors on the GPU, so training keeps its speed. It works in two directions, so the engineer steers the model as well as watches it. An agent builds it on demand, so nobody writes a dashboard by hand. It runs in the Caliper app and in a browser.
+An instrument is live, so it shows the model while it runs, not a log after the run. It reads tensors on the GPU, so training keeps its speed. It works in two directions, so the engineer steers the model as well as watches it. An agent builds it on demand, so nobody writes a dashboard by hand. It runs in Caliper App and Caliper Web.
 
 Caliper is not an experiment tracker, a plotting library, a game engine or a training framework.
 

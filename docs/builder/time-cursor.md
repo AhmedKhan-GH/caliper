@@ -4,7 +4,7 @@ The time cursor moves over the recent steps that Caliper keeps. Every panel that
 
 ## Step History
 
-The app keeps the recent values of a source in its own memory. The script keeps nothing for it. The key `history` of a source sets how many steps the app keeps.
+Caliper App keeps the recent values of a source in its own memory. The script keeps nothing for it. The key `history` of a source sets how many steps the app keeps.
 
 ```toml
 [[source]]
@@ -19,7 +19,7 @@ transform = [
 
 The app keeps the value after the longest run of steps from the start that read no reference. A source without references thus keeps its final value. It keeps one value for each step, and a later value of a step replaces an earlier one. The step comes from the stamp of the snapshot. A run that is faster than the app reads it keeps steps with gaps between them.
 
-While the script calls `caliper.step()`, a live source updates only on the pass steps of the shared cadence, a few times a second on a fast run. The gaps between kept steps are thus as wide as the steps between two passes. A watched series still delivers every value. See [Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence).
+While the script calls `caliper.step()` in Caliper Python, a live source updates only on the pass steps of the shared cadence, a few times a second on a fast run. The gaps between kept steps are thus as wide as the steps between two passes. A watched series still delivers every value. See [Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence).
 
 | Rule | Value |
 |---|---|

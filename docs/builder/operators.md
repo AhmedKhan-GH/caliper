@@ -32,7 +32,7 @@ When R is above `max_points`, the operator keeps every s-th row, with the smalle
 
 ## Operator Placement
 
-A source chain runs in two places. An operator that is the first step of a source whose root is a live tensor runs in the script. Every other step runs in the app, where an operator uses its CPU reference.
+A source chain runs in two places. An operator that is the first step of a source whose root is a live tensor runs in the script. Every other step runs in Caliper App, where an operator uses its CPU reference.
 
 In the script, the operator is a built-in program with the id `operator.<source>.<step index>`. It reads the live tensor on the device of the script, under the same sandbox, the same cadence and the same time watchdog as the program of an agent. Only its pooled result travels to the app. The app sends the program again when the shape of the input changes. The built-in program is never reviewed, because Caliper knows its hash.
 

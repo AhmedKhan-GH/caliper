@@ -1,13 +1,13 @@
 # yaml-language-server: $schema=schema.json
-title: Widget agent plan page
+title: Caliper Agent plan page
 kind: page
 source: design/widget-agent.md
 ref: main
 summary: The trimmed plan page design/widget-agent.md on main, keeping the unbuilt standalone Python
-  packaging and open widget-agent items after the shipped surface moved to docs/.
+  packaging and open Caliper Agent items after the shipped surface moved to docs/.
 entries:
-- heading: Widget Agent
-  item: The shipped widget agent lives in docs/; this page holds the remaining packaging and preview items.
+- heading: Caliper Agent
+  item: The shipped Caliper Agent lives in docs/, and this page holds the remaining packaging and preview items.
   ids:
   - AGT-05
 - heading: Bundled Python Runtime
@@ -20,11 +20,11 @@ entries:
   ids:
   - PLT-13
 - heading: Open Items
-  item: Redraw dependent panels during a preview when a widget-agent prompt edits a source property.
+  item: Redraw dependent panels during a preview when a Caliper Agent prompt edits a source property.
   ids:
   - AGT-29
 - heading: Open Items
-  item: Consume Escape and Command-K inside the widget-agent settings popup while it is open.
+  item: Consume Escape and Command-K inside the Caliper Agent settings popup while it is open.
   reason: maintenance
 - heading: Open Items
   item: Include the owning panel or source id in property prompt anchors.

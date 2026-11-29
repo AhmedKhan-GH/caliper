@@ -1,14 +1,14 @@
 # yaml-language-server: $schema=schema.json
 prefix: EMB
-title: Web and Embedding
+title: Caliper Web and Caliper Embed
 order: 8
-summary: "This pillar covers how Caliper reaches a browser or another program: the web viewer, its views and elements, the embedding package, and the planned steps to the whole interface in a browser and to other languages."
+summary: "This pillar covers how Caliper reaches a browser or another program: Caliper Web, its views and custom elements, Caliper Embed, and the planned steps to the whole interface in a browser and to other languages."
 features:
   - id: EMB-01
-    title: Web Viewer
+    title: Caliper Web
     status: shipped
     scope: core
-    summary: The web viewer shows live views from a Caliper stream in a browser, as the viewer page that caliper.serve() serves and as the notebook widget.
+    summary: Caliper Web shows live views from a Caliper stream in a browser, as the viewer page that caliper.serve() serves and as the notebook widget.
     depends_on: [EMB-05, STR-05]
     docs: docs/web/browser-elements.md#viewer-page-and-widgets
     issue: null
@@ -41,10 +41,10 @@ features:
     issue: null
 
   - id: EMB-05
-    title: Browser Elements
+    title: Caliper Web Elements
     status: shipped
     scope: core
-    summary: The web package defines the custom elements caliper-view and caliper-controls, which read a wire protocol v3 stream and share one WebSocket per source.
+    summary: Caliper Web defines the custom elements caliper-view and caliper-controls, which read a Caliper Wire Protocol stream and share one WebSocket per source.
     depends_on: [STR-02]
     docs: docs/web/browser-elements.md
     issue: null
@@ -53,7 +53,7 @@ features:
     title: Blueprint Page
     status: shipped
     scope: core
-    summary: A saved blueprint-based instrument opens in a browser tab at the page that Caliper API serves at /v0/blueprint, drawn with the blueprint page's layout and look from the app's panel data.
+    summary: A saved blueprint-based instrument opens in a browser tab at the page that Caliper HTTP API serves at /v0/blueprint, drawn with the blueprint page's layout and look from the app's panel data.
     depends_on: [AGT-01, SPC-08]
     docs: docs/agents/http-api.md#get-v0blueprint
     issue: null
@@ -62,7 +62,7 @@ features:
     title: Caliper Embed 1.4.0
     status: shipped
     scope: supporting
-    summary: Caliper Embed 1.4.0 is the framework core behind a small C ABI, installed as one shared library with headers and a CMake package, with a version call and typed live views.
+    summary: Caliper Embed 1.4.0 is the framework core behind a small C interface, installed as one shared library with headers and a CMake package, with a version call and typed live views.
     depends_on: [COR-01]
     docs: docs/web/embedding-api.md#versions
     issue: null
@@ -81,7 +81,7 @@ features:
     title: ImPlot3D in the Browser
     status: planned
     scope: peripheral
-    summary: ImPlot3D, which C++ instruments use for 3-D plots, is part of the browser module so that its views draw in a browser.
+    summary: ImPlot3D, which C++ instruments use for 3-D plots, joins Caliper Web to draw its views in a browser.
     depends_on: [EMB-02]
     issue: null
 
@@ -121,7 +121,7 @@ features:
     title: Rust Bindings
     status: planned
     scope: peripheral
-    summary: Rust bindings let a Rust program embed Caliper through the embed ABI.
+    summary: Rust bindings let a Rust program embed Caliper through the Caliper Embed C interface.
     depends_on: [EMB-07]
     issue: null
 
@@ -129,7 +129,7 @@ features:
     title: Swift Bindings
     status: planned
     scope: peripheral
-    summary: Swift bindings let a Swift program embed Caliper through the embed ABI.
+    summary: Swift bindings let a Swift program embed Caliper through the Caliper Embed C interface.
     depends_on: [EMB-07]
     issue: null
 
@@ -165,7 +165,7 @@ features:
     title: Clipboard and Multi-Touch in the Browser
     status: planned
     scope: supporting
-    summary: The browser views accept the clipboard and multi-touch gestures in the canvas.
+    summary: Caliper Web views accept the clipboard and multi-touch gestures in the canvas.
     depends_on: [EMB-04]
     issue: null
 
@@ -173,7 +173,7 @@ features:
     title: More Browsers Tested
     status: planned
     scope: supporting
-    summary: The browser views are tested in Safari, in Firefox and on Windows, beside headless Chromium.
+    summary: Caliper Web views are tested in Safari, in Firefox, and on Windows, beside headless Chromium.
     depends_on: [EMB-04]
     issue: null
 

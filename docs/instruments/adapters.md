@@ -1,10 +1,10 @@
 # Adapters
 
-The adapter headers are instrument-side helpers. They are header-only, and the host never includes them. They cover the torch adapter, the allocation registry, the exportable pool, the OBJ loader and the orbit camera.
+The adapter headers in Caliper SDK are instrument-side helpers. They are header-only, and Caliper App never includes them. They cover the torch adapter, the allocation registry, the exportable pool, the OBJ loader, and the orbit camera.
 
 ## `torch.hpp`
 
-`caliper/adapters/torch.hpp` is a header-only bridge from a `torch::Tensor` to the frozen [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header). It compiles against the libtorch of the instrument, so torch stays out of the ABI. The host links no torch. It hands the `CaliperTensor` to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
+`caliper/adapters/torch.hpp` is a header-only bridge from a `torch::Tensor` to the frozen [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header). It compiles against the libtorch of the instrument, so torch stays out of Instrument ABI. The host links no torch. It hands the `CaliperTensor` to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
 
 The adapter has three entry points:
 

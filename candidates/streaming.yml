@@ -5,7 +5,7 @@ proposed: false
 candidates:
   - key: video-streams
     title: "Compressed Video Streams"
-    summary: "Caliper LIB sends camera frames as an encoded H.264, H.265 or AV1 stream that the viewer decodes."
+    summary: "Caliper Python sends camera frames as an encoded H.264, H.265, or AV1 stream that the viewer decodes."
     serves: "Long camera runs over a network need far less bandwidth than raw frames."
     origin: cut
     depends_on: [STR-05, STR-09]
@@ -29,7 +29,7 @@ candidates:
     depends_on: [STR-10]
   - key: grpc-transport
     title: "gRPC Transport"
-    summary: "The live protocol is also offered over gRPC for tools that already speak it."
+    summary: "Caliper Wire Protocol is also offered over gRPC for tools that already speak it."
     serves: "Existing robotics and serving stacks connect without a WebSocket client."
     origin: cut
     depends_on: [STR-05]
@@ -47,19 +47,19 @@ candidates:
     depends_on: [STR-12]
   - key: recording-dataframe-api
     title: "Dataframe Queries over Recordings"
-    summary: "A Python API returns any recorded entity or series over a time range as a dataframe."
+    summary: "Caliper Python returns any recorded entity or series over a time range as a dataframe."
     serves: "Analysis after a run starts from the recording, with no export step."
     origin: cut
     depends_on: [STR-12, STR-28]
   - key: caliper-lib-cpp
-    title: "Caliper LIB for C++"
-    summary: "A C++ library streams tensors, series and scenes to Caliper as the Python library does."
+    title: "C++ Sender Library"
+    summary: "A C++ library streams tensors, series, and scenes to Caliper as Caliper Python does."
     serves: "Simulators, robot stacks and inference engines written in C++ stream without a Python process."
     origin: cut
     depends_on: [STR-02]
   - key: caliper-lib-rust
-    title: "Caliper LIB for Rust"
-    summary: "A Rust crate streams tensors, series and scenes to Caliper."
+    title: "Rust Sender Crate"
+    summary: "A Rust crate streams tensors, series, and scenes to Caliper."
     serves: "Rust training and robotics code streams natively."
     origin: cut
     depends_on: [STR-02]
@@ -161,7 +161,7 @@ candidates:
     depends_on: [REN-08, REN-66, INT-19]
   - key: env-var-auto-attach
     title: "Environment-Variable Auto-Attach"
-    summary: "A variable that makes any script using the library attach to a named hub or recording without code changes."
+    summary: "A variable that makes any script using Caliper Python attach to a named hub or recording without code changes."
     serves: "Lets existing scripts be watched without editing them."
     origin: field
     depends_on: [STR-01, STR-06]

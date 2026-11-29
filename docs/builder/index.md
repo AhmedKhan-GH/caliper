@@ -1,6 +1,6 @@
 # Builder
 
-The builder is the part of Caliper where you build an instrument by hand as a blueprint instead of writing C++ code. It is for anyone who wants to turn data into panels, scenes, controls and queries without compiling a library. The result is a blueprint, a text file of sources, panels, controls and a layout. The app draws a saved blueprint as an instrument (`kind = "blueprint"`).
+The builder is the part of Caliper where you build an instrument by hand as a blueprint instead of writing C++ code. It is for anyone who wants to turn data into panels, scenes, controls and queries without compiling a library. The result is a blueprint, a text file of sources, panels, controls and a layout. Caliper App draws a saved blueprint as an instrument (`kind = "blueprint"`).
 
 ## Builder Session
 
@@ -18,13 +18,13 @@ flowchart LR
     sources -->|choose a primitive| panels[Panels]
     panels -->|arrange and edit| blueprint[Blueprint text]
     blueprint -->|save| instrument[Saved instrument]
-    instrument -->|open in browser| viewer[Browser viewer]
+    instrument -->|open in browser| viewer[Caliper Web]
 ```
 
 ## Saved Blueprints
 
 A save writes the instrument into the workspace's `instruments/` folder. The instrument then appears under Projects on the landing screen. An instrument written as a blueprint has no library, so the host never loads code for it. The blueprint stays small and the loader checks it before it reads it.
 
-You can also open a saved instrument in a browser. The browser viewer shows the blueprint without the builder pane, so it suits a quick look or a shared screen. The viewer runs through Caliper API, which listens on the loopback address only.
+You can also open a saved instrument in a browser. Caliper Web shows the blueprint without the builder pane, so it suits a quick look or a shared screen. The browser page runs through Caliper HTTP API, which listens on the loopback address only.
 
 The builder is also the surface that the [agents](../agents/index.md) work on. An agent edits a blueprint through the same commands, and each change waits for your review unless you turn review off.

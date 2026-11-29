@@ -1,12 +1,12 @@
 # Instruments
 
-An instrument is anything that the Caliper app opens. An instrument is written in C++ (`kind = "library"`) or written as a blueprint (`kind = "blueprint"`), and it can connect to a live run. This section explains how to build, load, and debug an instrument and how the Caliper app draws and contains it.
+An instrument is anything that Caliper App opens. An instrument is written in C++ (`kind = "library"`) or as a blueprint (`kind = "blueprint"`), and it can connect to a live run. This section explains how to build, load, and debug an instrument and how the app draws and contains it.
 
 ## Implementation Forms
 
-How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at runtime through a small C contract. It draws its pages with ImGui, ImPlot, and ImPlot3D and requests host resources through services. An instrument written as a blueprint (`kind = "blueprint"`) has no library. It contains a manifest and a blueprint file of sources, panels, controls, and a layout. The Caliper app draws a blueprint directly and never executes code from it, as [Builder](../builder/index.md) describes.
+How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at runtime through Instrument ABI, a small C contract. It draws its pages with ImGui, ImPlot, and ImPlot3D and requests host resources through services. An instrument written as a blueprint (`kind = "blueprint"`) has no library. It contains a manifest and a blueprint file of sources, panels, controls, and a layout. The app draws a blueprint directly and never executes code from it, as [Builder](../builder/index.md) describes.
 
-Every instrument ships a manifest that the host reads before it loads any code. The manifest declares the instrument identity, the ABI epoch of its build, and the services it needs. If the host cannot meet the manifest, it refuses the instrument and shows the reason on the landing screen. [Manifest](manifest.md) gives the full schema.
+Every instrument ships a manifest that the host reads before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of its build, and the services it needs. If the host cannot meet the manifest, it refuses the instrument and shows the reason on the landing screen. [Manifest](manifest.md) gives the full schema.
 
 ## Host Services
 
@@ -26,7 +26,7 @@ flowchart LR
 
 ## Examples and Workflow
 
-Install the host and the Caliper SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then `caliper check` validates the manifest and library against the host, and `caliper dev` opens the build folder directly.
+Install Caliper App and Caliper SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then Caliper CLI validates the manifest and library against the host with `caliper check`, and `caliper dev` opens the build folder directly.
 
 Two worked examples show the full workflow:
 

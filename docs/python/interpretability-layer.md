@@ -4,7 +4,7 @@ kind: concept
 
 # Interpretability Layer
 
-The `caliper.interp` package connects live tensor publication, GPU pieces, and wire protocol 3.2 controls to `transformer-lens`, `circuit-tracer`, and `sae-lens`. Models, transcoders, and sparse autoencoders stay inside the Python process on the compute device. The Caliper app and Browser View render attribution graphs, feature examples, next-token bars, and activation patching grids.
+The `caliper.interp` subpackage in Caliper Python connects live tensors, GPU pieces, and controls over Caliper Wire Protocol version 3.2 to `transformer-lens`, `circuit-tracer`, and `sae-lens`. Models, transcoders, and sparse autoencoders stay inside the Python process on the compute device. Caliper App and Caliper Web render attribution graphs, feature examples, next-token bars, and activation patch grids.
 
 ```mermaid
 flowchart TB
@@ -79,6 +79,6 @@ Graphs up to 512 nodes and 8,192 edges use `(512, 8192)` tensor capacities, and 
 
 ## Service and Hosted Inference
 
-`InterpretationService` exposes tracing, feature inspection, output comparison, and patch sweeps over wire protocol 3.2 `interpretation` control messages. Network threads validate requests and push them onto a bounded 32-item queue without running PyTorch code. At each `caliper.step()` boundary, the run thread executes queued requests, updates status, and replies with structured JSON or refusal codes.
+`InterpretationService` exposes attribution traces, feature inspection, output comparison, and patch sweeps through `interpretation` controls over Caliper Wire Protocol version 3.2. Network threads validate requests and push them onto a bounded 32-item queue without running PyTorch code. At each `caliper.step()` boundary, the run thread executes queued requests, updates status, and replies with structured JSON or refusal codes.
 
 `HostedInference` (`python/caliper/interp/_hosted.py`, launched by `ModelRunner` via `python/caliper/interp/_entry.py`) wraps one `Backend`, `FeatureIndex` or `LiveFeatureIndex`, `Tracer`, `Output`, `InterpretationService`, live parameters, and `.json` run checkpoints into an interactive managed inference session. `MemoryGuard` derives its budget from the active device and host RAM, shrinks caches on warning memory pressure, and stops cleanly with `CleanStop` on critical pressure before out-of-memory kills occur. Tool schemas and paging rules are in [Interpretation Tools](../agents/interpretation.md).

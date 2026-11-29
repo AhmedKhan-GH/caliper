@@ -149,7 +149,7 @@ entries:
 - branch: sprint3
   state: on-main
   commits: 0 commits that main lacks (82 ahead of the merge base)
-  item: Work on the sprint 3 integration of the builder, side chat and widget agent, which reached main
+  item: Work on the sprint 3 integration of the builder, side chat and Caliper Agent, which reached main
     through a pull request (patch ids and subjects match).
   ids:
   - SPC-07
@@ -165,7 +165,7 @@ entries:
 - branch: sprint3-agent
   state: on-main
   commits: 0 commits that main lacks (66 ahead of the merge base)
-  item: Work on the BYOK widget agent and its end-to-end test on the real command layer, which reached
+  item: Work on the BYOK Caliper Agent and its end-to-end test on the real command layer, which reached
     main through a pull request (patch ids and subjects match).
   ids:
   - AGT-05
@@ -179,7 +179,7 @@ entries:
 - branch: sprint3-int-api
   state: on-main
   commits: 0 commits that main lacks (96 ahead of the merge base)
-  item: Work on the command endpoints of Caliper API, which reached main through a pull request (patch
+  item: Work on the command endpoints of Caliper HTTP API, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-01
@@ -209,7 +209,7 @@ entries:
 - branch: sprint3-int-inline
   state: on-main
   commits: 0 commits that main lacks (238 ahead of the merge base)
-  item: Work on the inline surface of the widget agent, which reached main through a pull request (patch
+  item: Work on the inline surface of Caliper Agent, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-05
@@ -247,7 +247,7 @@ entries:
 - branch: sprint3-int-pr2fix
   state: on-main
   commits: 0 commits that main lacks (7 ahead of the merge base)
-  item: Work on a fix of the widget agent settings, which reached main through a pull request (patch ids
+  item: Work on a fix of Caliper Agent settings, which reached main through a pull request (patch ids
     and subjects match).
   ids:
   - AGT-05
@@ -325,7 +325,7 @@ entries:
 - branch: sprint3-pydantic-ai
   state: on-main
   commits: 0 commits that main lacks (82 ahead of the merge base)
-  item: Work on Pydantic AI as the widget agent framework, which reached main through a pull request (patch
+  item: Work on Pydantic AI as the Caliper Agent framework, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-05
@@ -345,7 +345,7 @@ entries:
 - branch: sprint3-roles
   state: on-main
   commits: 0 commits that main lacks (73 ahead of the merge base)
-  item: Work on naming the side chat and the widget agent, which reached main through a pull request (patch
+  item: Work on naming the side chat and Caliper Agent, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-03
@@ -637,7 +637,7 @@ entries:
   - main
   wip: false
   commits: 1 commit, 6a86cf8c; the other 16 are on main
-  item: A roadmap edit that marks the controls of wire protocol 3.1 as done through caliper.serve() and
+  item: A roadmap edit that marks the controls of Caliper Wire Protocol 3.1 as done through caliper.serve() and
     the hub on both senders, with interventions on a model as the next step.
   ids:
   - STR-03
@@ -990,7 +990,7 @@ entries:
   state: unique
   wip: true
   commits: '177 commits, 2 not in sprint4-integ3: 6273f1d1, ab10d6ea'
-  item: Timelines in Caliper LIB on both senders; WIP hub forwarding of stamps.
+  item: Timelines in Caliper Python on both senders; WIP hub forwarding of stamps.
   ids:
   - STR-23
 - branch: sprint4-ts9
@@ -1011,7 +1011,7 @@ entries:
   - sprint4-integ3
   wip: false
   commits: 70 commits, none outside sprint4-integ3
-  item: Verification fixes of the browser views.
+  item: Verification fixes of Caliper Web views.
   ids:
   - REN-13
 - branch: sprint4-view
@@ -1112,7 +1112,7 @@ entries:
 - branch: sprint4-integ3
   state: unique
   commits: 82cc4160, 12910c3f, b004c31b, d7a0c19c, a6fe68f2, b56fa3d3, 9b4e0b50
-  item: The WebGPU backend of the graphics layer on webgpu.h, with the browser views drawing their resources
+  item: The WebGPU backend of the graphics layer on webgpu.h, with Caliper Web views drawing their resources
     through the layer, a validation error scope per submit and a self-test in the page.
   ids:
   - REN-13
@@ -1128,7 +1128,7 @@ entries:
 - branch: sprint4-integ3
   state: unique
   commits: 0e8f6bfb, a70a8911, 25cab979
-  item: Browser views docs and module sizes.
+  item: Caliper Web docs and module sizes.
   ids:
   - REN-13
 - branch: sprint4-integ3
@@ -1174,7 +1174,7 @@ entries:
 - branch: sprint4-integ3
   state: unique
   commits: 5a69b9f4, 3a22baac, 4ad8fdc1, efc1aeed, 078cedde
-  item: Caliper LIB caliper.scene, the first calls (scene.points, scene.lines, scene.mesh) on both senders,
+  item: Caliper Python caliper.scene, the first calls (scene.points, scene.lines, scene.mesh) on both senders,
     with a default budget gathered on the device, retained static items and rate limits, and a nothing-attached
     cost of about 2.5 to 3 microseconds.
   ids:
@@ -1342,7 +1342,7 @@ entries:
 - branch: sprint4-time
   state: unique
   commits: ab10d6ea
-  item: 'Timelines in Caliper LIB: step, time and up to six timelines of the script''s own (caliper.step,
+  item: 'Timelines in Caliper Python: step, time and up to six timelines of the script''s own (caliper.step,
     caliper.timeline, caliper.set_time), stamped once at each call on both senders and sent only to peers
     that announced timelines, with a test that a frozen 3.1 codec decodes every frame.'
   ids:

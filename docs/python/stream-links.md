@@ -4,7 +4,7 @@ kind: procedure
 
 # Network Streams
 
-A script streams live views over a loopback WebSocket directly with `caliper.serve()` or routes multiple runs through a persistent `caliper serve` hub with `caliper.connect()`. Package setup lives in [Installation](../introduction/installation.md), and the wire transport design lives in [Network Streaming](network-streaming.md).
+A script streams live views over a loopback WebSocket directly with `caliper.serve()` or routes multiple runs through a persistent `caliper serve` hub with `caliper.connect()`. Caliper Python setup lives in [Installation](../introduction/installation.md), and the network transport design lives in [Network Streaming](network-streaming.md).
 
 ```mermaid
 sequenceDiagram
@@ -18,7 +18,7 @@ sequenceDiagram
     S->>F: remove file at close
 ```
 
-Viewers attach to either a single script or a hub using the same protocol links and CLI flags.
+Viewers attach to a single script or a hub with the same Caliper Wire Protocol links and command-line flags.
 
 ## Single-Script Server
 
@@ -30,13 +30,13 @@ import caliper
 server = caliper.serve()
 ```
 
-The server binds to `127.0.0.1` on an available port (or a specific `port=`), generates a random session token, and prints the Browser View link `http://127.0.0.1:<port>/?token=<token>`. Pass `control=False` to serve views read-only. Call `server.close()` or `caliper.close()` at shutdown.
+The server binds to `127.0.0.1` on an available port (or a specific `port=`), generates a random session token, and prints the Caliper Web link `http://127.0.0.1:<port>/?token=<token>`. Pass `control=False` to serve views read-only. Call `server.close()` or `caliper.close()` at shutdown.
 
 ### Stream Listing
 
 While `caliper.serve()` listens, it writes a stream file `streams/<pid>.json` with mode `0600` inside a mode `0700` folder under the Caliper data directory ([Folders and Environment](../reference/folders-and-environment.md)). The server removes that file when it closes.
 
-The Caliper app `F4` session list reads `streams/` and displays each active stream with state `stream` so you can attach without pasting a link. `caliper-viewer` does not list stream files. The app accepts a stream file only when all four checks pass:
+The Caliper App `F4` session list reads `streams/` and displays each active stream with state `stream`. Caliper Viewer (`caliper-viewer`) does not list stream files. The app accepts a stream file only when all four checks pass:
 
 - The file belongs to the same user with no group or world read bits.
 - The file was written on this computer.
@@ -47,23 +47,23 @@ Stale stream files from exited processes are removed automatically on the next l
 
 ### Link Forms
 
-Attach to a stream from another data directory or a hub using the printed link. The Caliper app and `caliper-viewer` accept both forms, and `localhost` can replace `127.0.0.1`:
+Attach to a stream from another data directory or a hub with the printed link. Caliper App and Caliper Viewer accept both forms, and `localhost` can replace `127.0.0.1`:
 
-- **Browser View link:** `http://127.0.0.1:<port>/?token=<token>`
+- **Caliper Web link:** `http://127.0.0.1:<port>/?token=<token>`
 - **WebSocket stream link:** `ws://127.0.0.1:<port>/v3/stream?token=<token>`
 
 When a hub holds multiple sessions, append `&session=<session id>` to select one run. When a hub holds one live session, viewers attach to it automatically.
 
-### Viewer Attachment
+### Stream Attachment
 
-1. In the Caliper app, press `F4`, select a listed stream row, and press Enter. Or paste a link into the field below the session list and click `Attach link`.
-2. To open the Caliper app directly onto a stream, pass `--url`:
+1. In Caliper App, press `F4`, select a listed stream row, and press Enter. Or paste a link below the session list and click `Attach link`.
+2. To open Caliper App directly on a stream, pass `--url`:
 
 ```sh
 caliper --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN"
 ```
 
-3. To attach `caliper-viewer` or run a headless CI check, pass `--url`:
+3. To attach Caliper Viewer (`caliper-viewer`) or run a headless CI check, pass `--url`:
 
 ```sh
 caliper-viewer --headless --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN" --exit-after 5 --stats
@@ -98,7 +98,7 @@ chmod 600 ~/.caliper-hub-token
 caliper serve --token-file ~/.caliper-hub-token
 ```
 
-To serve the Browser View page from the hub, pass `--assets` pointing to the `_web` folder inside the installed `caliper` package:
+To serve the Caliper Web page from the hub, pass `--assets` with the `_web` folder inside Caliper Python:
 
 ```sh
 caliper serve --assets "$(python3 -c 'import caliper, os; print(os.path.join(os.path.dirname(caliper.__file__), "_web"))')"

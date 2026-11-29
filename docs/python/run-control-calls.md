@@ -5,13 +5,13 @@ figure: none
 
 # Run Control Calls
 
-The run control calls let viewers pause a training loop, change its parameters, run its actions and link selections across views.
+The run control calls in Caliper Python let viewers pause a training loop, change its parameters, run its actions, and link selections across views.
 
 ## Controls
 
 Controls let viewers reach back into the running script. They pause, resume and single-step its training loop, change the parameters it registered and run the actions it registered. Linked selection makes a selection in one view highlight the same items in the other views.
 
-Both travel on the stream as messages of wire protocol 3.1 ([Controls](../reference/run-control-messages.md#controls) and [Linked selection](../reference/linked-selection-messages.md#linked-selection)). Thus they work while a notebook cell runs, when the kernel cannot read widget messages. The viewers of `caliper.serve()` may control unless it started with `control=False`. The viewers of a hub that `connect()` streams to may control only when the hub started with `--allow-control`. Both senders carry them.
+Both travel on the stream as messages of Caliper Wire Protocol version 3.1 ([Controls](../reference/run-control-messages.md#controls) and [Linked Selection](../reference/linked-selection-messages.md#linked-selection)). Thus they work while a notebook cell runs, when the kernel cannot read widget messages. The viewers of `caliper.serve()` may control unless it started with `control=False`. The viewers of a hub that `connect()` streams to may control only when the hub started with `--allow-control`. Both senders carry them.
 
 [Script Control](script-control.md) uses them in a training loop. Every call also works without a server. Parameters keep their values, `step()` returns at once, and Python code can call an action.
 
@@ -77,7 +77,7 @@ Both travel on the stream as messages of wire protocol 3.1 ([Controls](../refere
 
 ## Watch With an Optimizer
 
-`caliper.watch(model, optimizer)` is the one line that puts a training script under run control. Its signature is `caliper.watch(model, optimizer=None, *, activations=True, gradients=False, every=1, include=None, rate=None, groups=True, scene=True)`, and every argument after `optimizer` is a keyword. Without an optimizer, the call behaves as before. With one, it starts `caliper.serve()` when no server runs, and it keeps the shared memory session closed. Thus a view does not appear twice in an app that attaches with `--url`.
+`caliper.watch(model, optimizer)` is the one line that puts a training script under run control. Its signature is `caliper.watch(model, optimizer=None, *, activations=True, gradients=False, every=1, include=None, rate=None, groups=True, scene=True)`, and every argument after `optimizer` is a keyword. Without an optimizer, the call behaves as before. With one, it starts `caliper.serve()` when no server runs, and it keeps the shared memory session closed. Thus a view does not appear twice when Caliper App attaches with `--url`.
 
 The call makes `optimizer.step()` the checkpoint of the run with a step pre-hook. At each checkpoint the hook publishes the loss, calls `caliper.step()` and writes the parameter `lr` into the parameter groups. Pending parameters apply, queued actions run and a pause waits there, before the weights change. A script that passes an optimizer must not also call `caliper.step()`.
 
@@ -103,7 +103,7 @@ The module `caliper._producer` loads when the first program arrives, thus a scri
 
 An input is `live:<name>`. The name is a parameter name of the watched model, a parameter name with `.grad` added for its gradient, or a module name with `.act` added for the last output of the module. The script gives a geometry output to the publish path of `caliper.scene`, as a batch of the target entity. It gives a pixels output to `caliper.show`, as the live view `program.<id>`. A pick, a selection and a recording then work on the output as on any other. The script answers each PROGRAM with a PROGRAM_STATE, and it sends the status of each program again after a change and at most twice a second while programs run.
 
-The script also lists each module of the model as an intervention point by its dotted name, and each head of an attention module that has a head count and an output projection as `<module>#<h>`. A CONTROL with the op `intervene` sets or clears an `ablate` of a point, and the script applies it at the next step with a forward hook. The wire messages are in the [wire protocol reference](../reference/wire-protocol-3-2.md#gpu-programs-and-interventions).
+The script also lists each module of the model as an intervention point by its dotted name, and each head of an attention module that has a head count and an output projection as `<module>#<h>`. A CONTROL with the op `intervene` sets or clears an `ablate` of a point, and the script applies it at the next step with a forward hook. The wire messages are in [Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md#gpu-programs-and-interventions).
 
 ## Watch in a Managed Run
 

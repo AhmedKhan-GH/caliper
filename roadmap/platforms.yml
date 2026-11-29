@@ -26,7 +26,7 @@ features:
     title: Continuous Integration
     status: shipped
     scope: supporting
-    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed SDK, and checks that the host names no instrument.
+    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed Caliper SDK, and checks that the host names no instrument.
     depends_on: []
     docs: docs/development/ci.md
     issue: null
@@ -61,30 +61,30 @@ features:
     issue: null
 
   - id: PLT-07
-    title: Caliper LIB on Windows
+    title: Caliper Python on Windows
     status: planned
     scope: supporting
-    summary: Caliper LIB gets Windows wheels built with MSVC, its network transport is verified and measured on CUDA, and its in-process window runs on Vulkan.
+    summary: Caliper Python gets Windows wheels built with MSVC, its network transport is verified and measured on CUDA, and its in-process window runs on Vulkan.
     depends_on: [PLT-05, STR-01]
-    design: design/windows-parity.md#3-caliper-lib
+    design: design/windows-parity.md#3-caliper-python
     issue: null
 
   - id: PLT-08
-    title: Streaming, the Hub and Caliper API on Windows
+    title: Streaming, the Hub, and Caliper HTTP API on Windows
     status: planned
     scope: supporting
-    summary: Windows gets the app's network source, the caliper serve hub and Caliper API v0 on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
+    summary: Windows gets the app's network source, the caliper serve hub, and Caliper HTTP API on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
     depends_on: [AGT-01, PLT-05, STR-06]
-    design: design/windows-parity.md#4-streaming-hub-and-caliper-api
+    design: design/windows-parity.md#4-streaming-hub-and-caliper-http-api
     issue: null
 
   - id: PLT-09
-    title: Web Viewer and Notebooks on Windows
+    title: Caliper Web and Notebooks on Windows
     status: planned
     scope: supporting
-    summary: The web viewer is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
+    summary: Caliper Web is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
     depends_on: [EMB-01, PLT-07, PLT-08, STR-07]
-    design: design/windows-parity.md#5-web-viewer-and-notebooks
+    design: design/windows-parity.md#5-caliper-web-and-notebooks
     issue: null
 
   - id: PLT-10
@@ -108,7 +108,7 @@ features:
     title: Signing and Packaging on Windows
     status: planned
     scope: peripheral
-    summary: Windows gets Authenticode signing of the app, the CLI entry point and the first-party instrument DLLs, an installer, and a winget package that puts the CLI on the path.
+    summary: Windows gets Authenticode signing of Caliper App, the Caliper CLI entry point, and the first-party instrument DLLs, an installer, and a winget package that puts Caliper CLI on the path.
     depends_on: [PLT-06]
     design: design/windows-parity.md#8-signing-packaging-and-distribution
     issue: null
@@ -117,7 +117,7 @@ features:
     title: Builder Agents on Windows
     status: planned
     scope: supporting
-    summary: Windows gets process spawning, the caliper-mcp HTTP client and a Credential Manager key store, so that the side chat and the widget agent run there.
+    summary: Windows gets process spawning, the caliper-mcp HTTP client, and a Credential Manager key store, and the side chat and Caliper Agent then run there.
     depends_on: [AGT-03, AGT-05, PLT-08]
     design: design/windows-parity.md#9-builder-agents
     issue: null
@@ -126,7 +126,7 @@ features:
     title: Linux arm64
     status: planned
     scope: peripheral
-    summary: Caliper builds, tests and ships on Linux on arm64, including a Caliper LIB wheel, once a Linux arm64 machine is available.
+    summary: Caliper builds, tests, and ships on Linux on arm64, including a Caliper Python wheel, once a Linux arm64 machine is available.
     depends_on: [PLT-15]
     issue: null
 
@@ -167,6 +167,6 @@ features:
     title: Release Workflow
     status: planned
     scope: supporting
-    summary: A release workflow attaches the WebAssembly views to each release and publishes Caliper LIB's wheel.
+    summary: A release workflow attaches the WebAssembly views to each release and publishes the Caliper Python wheel.
     depends_on: [EMB-04, PLT-03, STR-01]
     issue: null
