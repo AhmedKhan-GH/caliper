@@ -919,7 +919,8 @@ if(BUILD_TESTS)
         add_test(NAME caliper_theme_colors_script COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/test_check_theme_colors.py")
         set_tests_properties(caliper_theme_colors caliper_theme_colors_script PROPERTIES LABELS "boundary")
-        # caliper_registry: scripts/registry.py checks every version copy against registry/versions.toml.
+        # caliper_registry: scripts/registry.py validates and checks copies for
+        # registry/versions.toml, registry/env.toml, registry/names.toml, and registry/limits.toml.
         # caliper_registry_script tests scripts/registry.py.
         add_test(NAME caliper_registry COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/registry.py" --check --root "${CMAKE_SOURCE_DIR}")
