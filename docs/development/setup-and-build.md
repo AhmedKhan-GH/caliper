@@ -207,13 +207,14 @@ Pass `--check` to verify byte-exact agreement with committed files, or `--driver
 
 ## Reference Generation and Documentation Preview
 
-Three scripts generate reference pages from repository sources. Run each script with `--write` after its upstream source changes, or with `--check` to verify zero drift.
+Two scripts generate committed reference pages from repository sources. Run each script with `--write` after its upstream source changes, or with `--check` to verify zero drift.
 
 | Command | Generated File | Canonical Source |
 |---|---|---|
 | `python3 scripts/generate_mcp_reference.py --write` | `docs/reference/mcp-commands.md` | `src/builder/commands/command_table.json` |
 | `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` |
-| `python3 scripts/generate_packages_reference.py --write` | `docs/reference/packages-and-dependencies.md` | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` |
+
+The `mkdocs-gen-files` plugin builds [Packages and Dependencies](../reference/packages-and-dependencies.md) during `mkdocs build` through `docs-theme/gen_packages_reference.py` and `scripts/generate_packages_reference.py`. It reads `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, and `web/wasm/emscripten-version.txt` without a committed Markdown file.
 
 Install the `[docs]` extra from `pyproject.toml` into `.docs-venv` and run the same documentation gates that `.github/workflows/docs.yml` executes:
 
@@ -231,7 +232,7 @@ PY
 .docs-venv/bin/python scripts/check_api_reference.py
 .docs-venv/bin/python scripts/generate_mcp_reference.py --check
 .docs-venv/bin/python scripts/generate_piece_reference.py --check
-.docs-venv/bin/python scripts/generate_packages_reference.py --check
+.docs-venv/bin/python scripts/registry.py --check
 .docs-venv/bin/python scripts/check_doc_references.py
 .docs-venv/bin/mkdocs build --strict
 .docs-venv/bin/mkdocs build --strict -f design/mkdocs.yml

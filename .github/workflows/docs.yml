@@ -8,7 +8,7 @@ on:
     # and the command table, piece definitions, and root docs checked here.
     paths: ['docs/**', 'design/**', 'docs-theme/**', 'mkdocs.yml',
             'sdk/include/**', 'include/caliper/**', 'python/caliper/**', 'examples/**', 'roadmap/**',
-            'candidates/**', 'pyproject.toml', '.gitmodules',
+            'candidates/**', 'pyproject.toml', '.gitmodules', 'third_party/*',
             'cmake/Dependencies.cmake', 'web/package.json', 'web/docs-embed/**',
             'web/wasm/emscripten-version.txt', 'CONTRIBUTING.md', 'README.md',
             'src/builder/commands/command_table.json',
@@ -66,7 +66,6 @@ jobs:
       # Fails when any generated reference page drifts from its source definitions.
       - run: python scripts/generate_mcp_reference.py --check
       - run: python scripts/generate_piece_reference.py --check
-      - run: python scripts/generate_packages_reference.py --check
       - run: python scripts/registry.py --check
       # Fails on broken links/anchors, stale repository paths, or unknown commands, CLI subcommands,
       # or Python symbols across docs, CONTRIBUTING.md and README.md.
