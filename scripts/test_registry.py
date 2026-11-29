@@ -17,8 +17,28 @@ sys.path.insert(0, str(HERE))
 import registry_binding
 
 import registry
+from test_registry_codes import CodesRegistryTest  # noqa: F401
 from test_registry_env_binding import EnvBindingTest  # noqa: F401
 from test_registry_examples import ExamplesRegistryTest  # noqa: F401
+
+SAMPLE_MINIMAL_CODES_TOML = """\
+schema_version = 1
+
+[prefixes.blueprint]
+title = "Blueprint Validation"
+summary = "Blueprint parse and validation codes."
+source = "src/blueprint_validate.cpp"
+status = "active"
+copies = []
+
+[entries."blueprint.bad_binding"]
+summary = "A panel binding references a missing source."
+source = "src/blueprint_validate.cpp"
+status = "active"
+copies = [
+    { file = "src/blueprint_validate.cpp", pattern = '"(?P<value>blueprint\\.bad_binding)"' },
+]
+"""
 
 SAMPLE_VERSIONS_TOML = """\
 schema_version = 1
@@ -393,7 +413,12 @@ class DriftDetectionTest(RegistryFixtureMixin, unittest.TestCase):
             ),
             check_copies=registry.HANDLERS["codes"].check_copies,
         )
-        self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
+        self._write(self.root, "registry/codes.toml", SAMPLE_MINIMAL_CODES_TOML)
+        self._write(
+            self.root,
+            "src/blueprint_validate.cpp",
+            'const char* kBadBinding = "blueprint.bad_binding";\n',
+        )
         original = registry.HANDLERS["codes"]
         registry.HANDLERS["codes"] = custom
         try:
@@ -714,19 +739,16 @@ class ForwardCompatibilityTest(RegistryFixtureMixin, unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_codes_registry_works_without_code_changes(self):
-        self._write(
-            self.root,
-            "registry/codes.toml",
-            """\
+    def test_generic_handler_works_for_future_registries(self):
+        synthetic_toml = """\
 schema_version = 1
 
 [entries.E_NOT_FOUND]
 summary = "Requested resource does not exist."
-source = "Returned by host lookup helpers."
+source = "Returned by lookup helpers."
 status = "active"
 copies = [
-    { file = "src/codes.cpp", pattern = 'kCodeNotFound = "([^"]+)"' },
+    { file = "src/synthetic.cpp", pattern = 'kSyntheticNotFound = "([^"]+)"' },
 ]
 
 [entries.E_LIMIT]
@@ -735,77 +757,109 @@ summary = "Too many requests."
 source = "Returned when rate controls trip."
 status = "active"
 copies = [
-    { file = "src/codes.cpp", pattern = 'kCodeLimit = (\\d+);' },
+    { file = "src/synthetic.cpp", pattern = 'kSyntheticLimit = (\\d+);' },
 ]
-""",
-        )
+"""
+        self._write(self.root, "registry/synthetic.toml", synthetic_toml)
         self._write(
             self.root,
-            "src/codes.cpp",
-            'inline constexpr const char* kCodeNotFound = "E_NOT_FOUND";\n'
-            "inline constexpr int kCodeLimit = 429;\n",
+            "src/synthetic.cpp",
+            'inline constexpr const char* kSyntheticNotFound = "E_NOT_FOUND";\n'
+            "inline constexpr int kSyntheticLimit = 429;\n",
         )
 
-        # Discovery respects KNOWN_REGISTRIES order.
-        self.assertEqual(
-            registry.resolve_registries(self.root),
-            ["versions", "codes"],
-        )
+        # Direct verification of _make_generic_handler("synthetic").
+        generic = registry._make_generic_handler("synthetic")
+        parsed = tomllib.loads(synthetic_toml)
+        generic.validate(parsed)
+        self.assertEqual(generic.check_copies(self.root, parsed), [])
 
-        # Before --write regenerates docs/reference/registries.md, full --check
-        # reports index drift while targeted single-registry checks still pass.
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
-        self.assertEqual(code, 1)
-        self.assertIn(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/", stderr)
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
-        self.assertEqual(code, 0, stderr)
+        with self.assertRaises(ValueError):
+            generic.validate({"schema_version": 1, "entries": "not-a-table"})
+        with self.assertRaises(ValueError):
+            generic.validate(
+                {
+                    "schema_version": 1,
+                    "entries": {
+                        "E_BAD": {
+                            "value": True,
+                            "summary": "Bool value.",
+                            "source": "Synthetic.",
+                            "status": "active",
+                            "copies": [],
+                        }
+                    },
+                }
+            )
 
-        # Full --write updates docs/reference/registries.md in KNOWN_REGISTRIES order.
-        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write"])
-        self.assertEqual(code, 0, stderr)
-        self.assertIn(registry.REGISTRIES_INDEX_REL, stdout)
+        original_known = registry.KNOWN_REGISTRIES
+        registry.KNOWN_REGISTRIES = (*original_known, "synthetic")
+        registry.HANDLERS["synthetic"] = generic
+        try:
+            # Discovery respects KNOWN_REGISTRIES order.
+            self.assertEqual(
+                registry.resolve_registries(self.root),
+                ["versions", "synthetic"],
+            )
 
-        index_text = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
-        versions_pos = index_text.index("registry/versions.toml")
-        codes_pos = index_text.index("registry/codes.toml")
-        self.assertLess(versions_pos, codes_pos)
+            # Before --write regenerates docs/reference/registries.md, full --check
+            # reports index drift while targeted single-registry checks still pass.
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+            self.assertEqual(code, 1)
+            self.assertIn(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/", stderr)
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 0, stderr)
 
-        # Full check and targeted checks pass.
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
-        self.assertEqual(code, 0, stderr)
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
-        self.assertEqual(code, 0, stderr)
+            # Full --write updates docs/reference/registries.md in KNOWN_REGISTRIES order.
+            code, stdout, stderr = self._run_main(["--root", str(self.root), "--write"])
+            self.assertEqual(code, 0, stderr)
+            self.assertIn(registry.REGISTRIES_INDEX_REL, stdout)
 
-        # Drift in codes.toml value entry fails both targeted and full checks.
-        self._write(
-            self.root,
-            "src/codes.cpp",
-            'inline constexpr const char* kCodeNotFound = "E_NOT_FOUND";\n'
-            "inline constexpr int kCodeLimit = 500;\n",
-        )
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
-        self.assertEqual(code, 1)
-        self.assertIn(
-            "src/codes.cpp: E_LIMIT is '500', expected '429' from registry/codes.toml",
-            stderr,
-        )
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
-        self.assertEqual(code, 1)
-        self.assertIn("registry/codes.toml", stderr)
+            index_text = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+            versions_pos = index_text.index("registry/versions.toml")
+            synthetic_pos = index_text.index("registry/synthetic.toml")
+            self.assertLess(versions_pos, synthetic_pos)
+            self.assertIn("None (verified in place)", index_text)
 
-        # Drift in codes.toml (no value field -> uses entry_id) fails check.
-        self._write(
-            self.root,
-            "src/codes.cpp",
-            'inline constexpr const char* kCodeNotFound = "E_MISSING";\n'
-            "inline constexpr int kCodeLimit = 429;\n",
-        )
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
-        self.assertEqual(code, 1)
-        self.assertIn(
-            "src/codes.cpp: E_NOT_FOUND is 'E_MISSING', expected 'E_NOT_FOUND' from registry/codes.toml",
-            stderr,
-        )
+            # Full check and targeted checks pass.
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+            self.assertEqual(code, 0, stderr)
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 0, stderr)
+
+            # Drift in synthetic.toml value entry fails both targeted and full checks.
+            self._write(
+                self.root,
+                "src/synthetic.cpp",
+                'inline constexpr const char* kSyntheticNotFound = "E_NOT_FOUND";\n'
+                "inline constexpr int kSyntheticLimit = 500;\n",
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/synthetic.cpp: E_LIMIT is '500', expected '429' from registry/synthetic.toml",
+                stderr,
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+            self.assertEqual(code, 1)
+            self.assertIn("registry/synthetic.toml", stderr)
+
+            # Drift in synthetic.toml (no value field -> uses entry_id) fails check.
+            self._write(
+                self.root,
+                "src/synthetic.cpp",
+                'inline constexpr const char* kSyntheticNotFound = "E_MISSING";\n'
+                "inline constexpr int kSyntheticLimit = 429;\n",
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/synthetic.cpp: E_NOT_FOUND is 'E_MISSING', expected 'E_NOT_FOUND' from registry/synthetic.toml",
+                stderr,
+            )
+        finally:
+            registry.HANDLERS.pop("synthetic", None)
+            registry.KNOWN_REGISTRIES = original_known
 
 
 CANONICAL_VERSIONS_DATA = {
@@ -1125,7 +1179,12 @@ class RegistriesIndexTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertNotIn("generate_packages_reference.py --write", index)
 
     def test_index_discovers_all_five_registries_and_generated_doc_targets(self):
-        self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
+        self._write(self.root, "registry/codes.toml", SAMPLE_MINIMAL_CODES_TOML)
+        self._write(
+            self.root,
+            "src/blueprint_validate.cpp",
+            'const char* kBadBinding = "blueprint.bad_binding";\n',
+        )
         self._write(
             self.root,
             "registry/limits.toml",
@@ -1211,7 +1270,9 @@ copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGE
         self.assertIn("[Folders and Environment](folders-and-environment.md)", index)
         self.assertIn("[Naming](naming.md), [Glossary](glossary.md)", index)
         self.assertIn("[Product Limits](limits.md)", index)
-        self.assertIn("None (verified in place)", index)
+        self.assertIn("[Refusal Codes](refusal-codes.md)", index)
+        self.assertNotIn("None (verified in place)", index)
+        self.assertTrue((self.root / registry.CODES_DOC_REL).is_file())
         self.assertIn(
             f"- From `registry/env.toml`, `scripts/registry.py` generates "
             f"`{registry.ENV_HEADER_REL}`, `{registry.ENV_PYTHON_REL}`, and `{registry.ENV_TS_REL}`.",
@@ -1242,7 +1303,21 @@ copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGE
         # Generate everything including the index, then add codes.toml without updating index.
         code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
         self.assertEqual(code, 0, stderr)
-        self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
+        self._write(self.root, "registry/codes.toml", SAMPLE_MINIMAL_CODES_TOML)
+        self._write(
+            self.root,
+            "src/blueprint_validate.cpp",
+            'const char* kBadBinding = "blueprint.bad_binding";\n',
+        )
+
+        # Targeted --write codes writes refusal-codes.md without touching registries.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "codes"])
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue((self.root / registry.CODES_DOC_REL).is_file())
+        self.assertNotIn(
+            "registry/codes.toml",
+            (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8"),
+        )
 
         # Targeted --check codes and --write versions stay scoped and pass.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])

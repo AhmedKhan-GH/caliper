@@ -23,9 +23,10 @@ on:
             'scripts/generate_packages_reference.py', 'scripts/check_doc_references.py',
             'scripts/test_doc_generators.py', 'scripts/test_check_doc_references.py',
             'registry/**', 'scripts/registry.py', 'scripts/registry_binding.py',
-            'scripts/registry_env_binding.py', 'scripts/registry_examples.py',
+            'scripts/registry_env_binding.py', 'scripts/registry_codes.py',
+            'scripts/registry_examples.py',
             'scripts/test_registry.py', 'scripts/test_registry_env_binding.py',
-            'scripts/test_registry_examples.py',
+            'scripts/test_registry_codes.py', 'scripts/test_registry_examples.py',
             'src/caliper_versions.gen.h', 'src/host/env_gen.h', 'src/host/names_gen.h',
             'web/src/versions.gen.ts', 'web/src/env.gen.ts', 'web/src/names.gen.ts',
             '.github/pull_request_template.md', '.github/workflows/docs.yml']

@@ -73,6 +73,21 @@ except ModuleNotFoundError:  # pragma: no cover - package import fallback
     )
 
 try:
+    from registry_codes import (
+        CODES_DOC_REL,
+        check_codes,
+        render_codes_doc,
+        validate_codes,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_codes import (
+        CODES_DOC_REL,
+        check_codes,
+        render_codes_doc,
+        validate_codes,
+    )
+
+try:
     from registry_examples import validate_examples, validate_examples_paths
 except ModuleNotFoundError:  # pragma: no cover - package import fallback
     from scripts.registry_examples import validate_examples, validate_examples_paths
@@ -2697,7 +2712,12 @@ HANDLERS: dict[str, RegistryHandler] = {
         validate=validate_examples,
         validate_paths=validate_examples_paths,
     ),
-    "codes": _make_generic_handler("codes"),
+    "codes": RegistryHandler(
+        name="codes",
+        validate=validate_codes,
+        full_targets=(FullTarget(rel=CODES_DOC_REL, render=render_codes_doc),),
+        check_copies=check_codes,
+    ),
 }
 
 
