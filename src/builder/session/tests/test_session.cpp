@@ -455,9 +455,12 @@ TEST_CASE("instrument.save writes the manifest id the caller names, and an overw
     CHECK(manifest_id("circuit_trace") == "ai.caliperapp.circuit-trace");
 
     // The manifest's grammar: [a-z0-9.-], dot-separated segments, none empty, at most 128 characters.
+    // An empty string on an optional argument is treated as omitted and keeps the saved manifest id.
     for (const std::string& bad : std::vector<std::string>{"Ai.Caliperapp.x", "ai.caliperapp.circuit_trace", "a..b", ".lead",
-                                                          "trail.", "../x", "a/b", "", std::string(129, 'a')})
+                                                          "trail.", "../x", "a/b", std::string(129, 'a')})
         CHECK(err(*f.s, "instrument.save", {{"overwrite", true}, {"manifest_id", bad}}) == "command.invalid_args");
+    ok(*f.s, "instrument.save", {{"overwrite", true}, {"manifest_id", ""}});
+    CHECK(manifest_id("circuit_trace") == "ai.caliperapp.circuit-trace");
     ok(*f.s, "instrument.save", {{"overwrite", true}, {"manifest_id", std::string(128, 'a')}});
     CHECK(manifest_id("circuit_trace") == std::string(128, 'a'));
     ok(*f.s, "instrument.save", {{"overwrite", true}, {"manifest_id", "ai.caliperapp.circuit-trace"}});
