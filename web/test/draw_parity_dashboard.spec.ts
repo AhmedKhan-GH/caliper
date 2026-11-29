@@ -28,11 +28,12 @@
 //     comparison masks the box of every string the page draws (globalThis.caliperTextLog, grown by
 //     2 pixels) in both pictures, and checks the strings and their places on their own: the
 //     layout's rectangles of every panel and control are the app's to the pixel, the tab labels are
-//     the app's, and each panel's title, the legend's names and the toggle's text are drawn by the
-//     page at the app's places. The labels that the programs' text tables give are drawn by the
-//     same ImGui code in both, over each scene; each side reports their strings and boxes (the app's
-//     report.json, the module's stats), the test checks the same strings in boxes within a pixel of
-//     the app's, and masks those boxes in both pictures, as the page's text.
+//     the app's, and each panel's title is drawn by the page at the app's place exactly, as the
+//     same rule computes it on both sides. The legend's names and the toggle's text are drawn. The
+//     labels that the programs' text tables give are drawn by the same ImGui code in both, over each
+//     scene; each side reports their strings and boxes (the app's report.json, the module's stats),
+//     the test checks the same strings in the same boxes and each scene on the app's rectangle,
+//     exactly, and masks those boxes in both pictures, as the page's text.
 //
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
 // folder and CALIPER_DRAW_PARITY_CAPTURES, and the test's figures as parity-metrics-dashboard-<project>.json
@@ -545,14 +546,24 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     expect(rect(mine.rect), `${l.id} on the app's rectangle`).toEqual(rect(l.rect));
   }
   expect(state.tabs.map((t: Json) => t.labels)).toEqual((rep.tabs as Json[]).map((t) => t.labels));
-  // The strings: every panel's title at the app's place for it (8 px in, centred in the 24 px strip),
-  // the legend's names, the toggle's text.
+  // The strings: every panel's title at the app's place for it, the legend's names, the toggle's text. The app puts a
+  // title at (x + pad, y + (hh - size) / 2) and rounds both to whole pixels (text_at), with the strip's height
+  // hh = min(h, round(size + 9 * scale)) and pad = round(8 * scale) (src/host/blueprint_runtime/blueprint_runtime.cpp:1150,
+  // :1183, :1194 and :73). Here the UI size is 15 (web/src/blueprint/look.ts:41) at text scale 1
+  // (tests/draw_parity/dashboard_parity_app.cpp:273). The page computes the same place (web/src/blueprint/draw.ts:151,
+  // :153, :161) and logs the rounded top left corner (look.ts:89), thus the place is equal exactly.
   const drawn = (s: string) => shot.texts.filter((t) => t.s === s);
+  const layout: Record<string, unknown> = {};
+  metrics.layout = layout;
+  const UI_SIZE = 15, SCALE = 1;
   for (const l of rep.layout as Json[]) {
     if (l.control || l.tab) continue;
     const title = state.panels.find((p: Json) => p.id === l.id).title;
-    const at = drawn(title).find((t) => Math.abs(t.x - (l.rect.x + 8)) <= 1 && t.y >= l.rect.y && t.y < l.rect.y + 24);
-    expect(at, `the title "${title}" of ${l.id} at the app's place`).toBeDefined();
+    const hh = Math.min(l.rect.h, Math.round(UI_SIZE + 9 * SCALE));
+    const place = [Math.round(l.rect.x + Math.round(8 * SCALE)), Math.round(l.rect.y + (hh - UI_SIZE) / 2)];
+    const places = drawn(title).map((t) => [t.x, t.y]);
+    layout[`title ${l.id}`] = { app: place, browser: places };
+    expect(places, `the title "${title}" of ${l.id} at the app's place ${place}`).toContainEqual(place);
   }
   for (const [panel, lines] of Object.entries(state.lines) as [string, { name: string }[]][])
     if (lines.length > 1) for (const l of lines) expect(drawn(l.name).length, `${panel}: the legend names ${l.name}`).toBeGreaterThan(0);
@@ -564,16 +575,16 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     appLabels[panel] = list.map((l) => ({ s: l.text, x: l.x0, y: l.y0, w: l.x1 - l.x0, h: l.y1 - l.y0 }));
     const at = (rep.scenes as Record<string, number[]>)[panel], mine = shot.scenes[panel];
     expect(mine, `the module of ${panel} draws`).toBeDefined();
-    for (let k = 0; k < 4; k++) expect(Math.abs(mine[k] - at[k]), `${panel}: its scene on the app's rectangle`).toBeLessThanOrEqual(0.5);
+    layout[`scene ${panel}`] = { app: at, browser: mine };
+    // Measured equal on both adapters: whole pixels on both sides.
+    expect(mine, `${panel}: its scene on the app's rectangle`).toEqual(at);
     const web = shot.labels[panel] ?? [];
-    expect(web.map((l) => l.s).sort(), `${panel}: the labels' strings`).toEqual(appLabels[panel].map((l) => l.s).sort());
-    for (const a of appLabels[panel]) {
-      const near = web.find((b) => b.s === a.s && Math.abs(b.x - a.x) <= 1 && Math.abs(b.y - a.y) <= 1 &&
-        Math.abs(b.w - a.w) <= 1 && Math.abs(b.h - a.h) <= 1);
-      expect(near, `${panel}: the label "${a.s}" at the app's (${a.x}, ${a.y})`).toBeDefined();
-    }
+    // Each label: the same string in the same box, exactly, as the same placement code gives it on both sides.
+    const boxes = (list: TextBox[]) => list.map((l) => [l.s, l.x, l.y, l.w, l.h] as const).sort((a, b) => (a.join() < b.join() ? -1 : 1));
+    layout[`labels ${panel}`] = { app: boxes(appLabels[panel]), browser: boxes(web) };
+    expect(boxes(web), `${panel}: the labels' strings and boxes`).toEqual(boxes(appLabels[panel]));
     console.log(`[${info.project.name}] dashboard labels ${panel}: ${appLabels[panel].length} in the app, ${web.length} in the browser, ` +
-      'every string in a box within 1 px of the app\'s');
+      'every string in the app\'s box');
   }
   expect(Object.keys(appLabels).sort(), 'the scene panels whose labels the app reports').toEqual(
     state.panels.filter((p: Json) => p.primitive === 'scene').map((p: Json) => p.id).sort());
