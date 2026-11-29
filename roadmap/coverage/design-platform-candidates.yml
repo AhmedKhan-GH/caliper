@@ -6,7 +6,7 @@ ref: main
 summary: The plan page design/platform-candidates.md on main, read heading by heading; each plan heading
   has an entry or is listed as holding no feature.
 entries:
-- heading: Platform candidates
+- heading: Platform Candidates
   item: Phase 2 settles the split into native computation and WebAssembly interface; drawing pieces belong
     to the interface, computing pieces stay native.
   ids:
@@ -31,7 +31,7 @@ entries:
   ids:
   - SPC-20
 - heading: Candidates
-  item: 'Colour by value: colours points by a chosen value with a scale and key, in caliper::viz.'
+  item: 'Color by value: colors points by a chosen value with a scale and key, in caliper::viz.'
   ids:
   - SPC-20
 - heading: Candidates
@@ -47,18 +47,18 @@ entries:
   item: 'Text scale: one factor applied to fonts, metrics and pane minimums, a host setting in caliper.ui.'
   ids:
   - SPC-17
-- heading: Findings about existing services
+- heading: Findings About Existing Services
   item: caliper.jobs.v1 needs a quiet job kind that dismisses itself.
   ids:
   - COR-27
-- heading: Findings about existing services
+- heading: Findings About Existing Services
   item: 'Screen capture belongs to the host: a service that owns capture, scripting and recording, starting
-    from caliper shot and Caliper API''s capture.'
+    from caliper shot and Caliper HTTP API capture.'
   ids:
   - SPC-16
   - COR-08
-- heading: Findings about existing services
-  item: ImGui errors went unnoticed; development builds of the host should show them.
+- heading: Findings About Existing Services
+  item: ImGui errors went unnoticed, and development builds of the host should show them.
   reason: maintenance
 - heading: Order
   item: 'The order: 1 sidecar service, 2 layout grid and text scale, 3 tour service, 4 automation and

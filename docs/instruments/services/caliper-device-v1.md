@@ -1,6 +1,6 @@
 # caliper.device.v1
 
-Service id `caliper.device.v1` gives the compute device that the host negotiates.
+Service id `caliper.device.v1` gives the compute device that Caliper App negotiates.
 
 ## Types
 
@@ -18,9 +18,9 @@ Service id `caliper.device.v1` gives the compute device that the host negotiates
 
 The host negotiates the device and the instrument maps it. The host detects one compute device and vends it through this service. The instrument reads the `kind` and maps it to the device of its own framework. This follows an [architectural rule](../../introduction/architecture.md#design-decisions): the host never links torch or any other ML framework.
 
-On Apple, the host uses the Metal API only to detect the device. On other systems, the host detects CUDA devices through the CUDA driver API, which it loads at run time. Thus it links no CUDA toolkit. If there is no NVIDIA driver or no device, the service reports the CPU.
+On Apple, the host uses Metal only to detect the device. On other systems, the host detects CUDA devices through the CUDA driver library, which it loads at runtime. Thus it links no CUDA toolkit. If there is no NVIDIA driver or no device, the service reports the CPU.
 
-A kind names a memory and API domain, not a backend. `METAL` does not say "MPS" because it names the Metal memory and API domain. This domain covers torch-MPS, MLX and ggml-Metal (see [Types that never cross the boundary](../../development/compatibility-and-epochs.md#excluded-boundary-types)). "MPS" is a torch-specific backend name and must not appear in the ABI. An instrument that uses libtorch maps `CALIPER_DEV_METAL` to `torch::kMPS` itself:
+A kind names a memory and compute domain, not a backend. `METAL` does not say "MPS" because it names the Metal memory and compute domain. This domain covers torch-MPS, MLX, and ggml-Metal (see [Excluded Boundary Types](../../development/compatibility-and-epochs.md#excluded-boundary-types)). "MPS" is a torch-specific backend name and must not appear in Instrument ABI. An instrument that uses libtorch maps `CALIPER_DEV_METAL` to `torch::kMPS` itself:
 
 ```cpp
 torch::Device dev =

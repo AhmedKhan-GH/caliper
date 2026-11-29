@@ -9,7 +9,7 @@ entries:
   item: Integration head, the verification runs of pull request 1 and the merge mechanics of sprint 3.
   reason: context
 - file: _notes/HANDOFF-sprint3.md
-  item: Pull request 1 of sprint 3 (the builder libraries, caliper-mcp, the side chat, the widget agent,
+  item: Pull request 1 of sprint 3 (the builder libraries, caliper-mcp, the side chat, Caliper Agent,
     the builder pane) was pushed as PR 17 and merged into main.
   ids:
   - SPC-06
@@ -18,18 +18,18 @@ entries:
   - AGT-03
   - AGT-05
 - file: _notes/HANDOFF-sprint3.md
-  item: The widget agent settings in the app and the three other entry points of the inline prompt (selection,
+  item: Caliper Agent settings in the app and the three other entry points of the inline prompt (selection,
     dropped file, property) were built on sprint3-int-models and sprint3-int-inline, carried onto sprint3-pr2
     and merged as PR 18.
   ids:
   - AGT-05
 - file: _notes/HANDOFF-sprint3.md
   item: 'Review items deferred to the design pages: the expectation on preview.commit, approvals from
-    api that never expire, and a command joining another origin''s undo step.'
+    the HTTP interface that never expire, and a command joining another origin''s undo step.'
   ids:
   - AGT-11
 - file: _notes/HANDOFF-sprint3.md
-  item: 'Deferred review items for the chat: the life cycle of the API the chat starts, and a second app
+  item: 'Deferred review items for the chat: the life cycle of the HTTP interface the chat starts, and a second app
     overwriting api.json.'
   ids:
   - AGT-03
@@ -73,7 +73,7 @@ entries:
   - AGT-03
   - AGT-05
 - file: _notes/HANDOFF-sprint3.md
-  item: 'The Ollama context fix: a translating transport to Ollama''s native chat API with num_ctx and
+  item: 'The Ollama context fix: a translating transport to Ollama''s native chat endpoint with num_ctx and
     keep_alive, a warning in the settings for a large cache, and the user''s allowed fallback alias for
     the demo only.'
   ids:
@@ -220,13 +220,13 @@ entries:
   ids:
   - REN-46
 - file: _notes/HANDOFF-sprint4.md
-  item: Caliper LIB still refuses items= on points, so linked selection of scene points is covered by
+  item: Caliper Python still refuses items= on points, so linked selection of scene points is covered by
     the native test only.
   ids:
   - REN-46
   - STR-10
 - file: _notes/HANDOFF-sprint4.md
-  item: Timelines in Caliper LIB are finished on both senders; the hub forwarding stamps only to viewers
+  item: Timelines in Caliper Python are finished on both senders; the hub forwarding stamps only to viewers
     that announced timelines is unfinished (WIP).
   ids:
   - STR-23
@@ -339,7 +339,7 @@ entries:
   - EMB-18
   - EMB-17
 - file: _notes/HANDOFF-sprint4.md
-  item: 'Trim: text log and bar chart drawing with their Caliper LIB calls moved to sprint 5; their wire
+  item: 'Trim: text log and bar chart drawing with their Caliper Python calls moved to sprint 5; their wire
     codec stays.'
   ids:
   - REN-51
@@ -374,7 +374,7 @@ entries:
   reason: context
 - file: _notes/SPRINT4-BUILD.md
   item: Rule that each migration step replaces the old code and deletes it in the same series, with no
-    dual paths and no backwards compatibility in the graphics API.
+    dual paths and no backwards compatibility in the graphics interface.
   ids:
   - REN-09
   - REN-10
@@ -478,7 +478,7 @@ entries:
   ids:
   - STR-09
 - file: s4-proto3/STATUS.md
-  item: Caliper LIB scene calls on both senders and the hub's class tables, transforms, cameras and split
+  item: Caliper Python scene calls on both senders and the hub's class tables, transforms, cameras and split
     updates.
   ids:
   - STR-10
@@ -636,7 +636,7 @@ entries:
   ids:
   - REN-15
 - file: s4-time/STATUS.md
-  item: 'Timelines in Caliper LIB on both senders: step, time and up to six of the script''s own, caliper.timeline,
+  item: 'Timelines in Caliper Python on both senders: step, time and up to six of the script''s own, caliper.timeline,
     caliper.set_time, static=, stamps on every snapshot, series, control and scene item.'
   ids:
   - STR-23
@@ -669,7 +669,7 @@ entries:
   - STR-12
 - file: s4-rec/STATUS.md
   item: 'caliper.record: Python bindings over the Recorder with a writer thread and a 64 MiB coalescing
-    queue, and the 3.2 stamps from Caliper LIB, are not built.'
+    queue, and the 3.2 stamps from Caliper Python, are not built.'
   ids:
   - STR-12
 - file: s4-rec/STATUS.md
@@ -794,7 +794,7 @@ entries:
   - SPC-05
   - SPC-06
 - file: sprint3-integration/PR.md
-  item: caliper-mcp, a stdio MCP server whose tools mirror the commands.
+  item: Caliper MCP (caliper-mcp), a stdio Model Context Protocol server whose tools mirror the commands.
   ids:
   - AGT-02
 - file: sprint3-integration/PR.md
@@ -804,12 +804,12 @@ entries:
   - AGT-03
   - AGT-04
 - file: sprint3-integration/PR.md
-  item: The widget agent, caliper-agent, a sidecar on Pydantic AI opened inline with cmd-K, with the key
+  item: Caliper Agent, caliper-agent, a sidecar on Pydantic AI opened inline with cmd-K, with the key
     only in the OS credential store.
   ids:
   - AGT-05
 - file: sprint3-integration/PR.md
-  item: 'In the app: command endpoints of Caliper API, blueprint runtime and blueprint-based instrument kind, catalog providers,
+  item: 'In the app: command endpoints of Caliper HTTP API, blueprint runtime and blueprint-based instrument kind, catalog providers,
     builder pane, drag and drop, approval cards and stacked previews; in the browser GET /v0/blueprint, panel.data
     and a viewer token.'
   ids:
@@ -834,7 +834,7 @@ entries:
     plus three test-only CI fixes.
   reason: context
 - file: sprint3-integration/PR.md
-  item: 'Deferred findings 7 and 8: approvals from api never expire, and a command can join another origin''s
+  item: 'Deferred findings 7 and 8: approvals from the HTTP interface never expire, and a command can join another origin''s
     undo step.'
   ids:
   - AGT-11
@@ -852,7 +852,7 @@ entries:
   item: Revoking a token does not close a stream that is already open.
   reason: maintenance
 - file: sprint3-integration/PR2.md
-  item: 'The widget agent''s settings in the app: provider preset, base URL, model, effort, key and capabilities,
+  item: 'Caliper Agent settings in the app: provider preset, base URL, model, effort, key and capabilities,
     kept in widget-agent.json without the key.'
   ids:
   - AGT-05
@@ -884,8 +884,8 @@ entries:
   - AGT-05
   - SPC-07
 - file: sprint3-integration/PR3.md
-  item: The Ollama preset talks to Ollama's own chat API with context per role (16,384 for cmd-K, 32,768
-    for the side chat), keep_alive on every request, and caliper-agent can be the side chat's agent.
+  item: The Ollama preset talks to Ollama's own chat endpoint with context per role (16,384 for cmd-K, 32,768
+    for the side chat), keep_alive on every request, and Caliper Agent can run in the side chat.
   ids:
   - AGT-04
   - AGT-05
@@ -897,7 +897,7 @@ entries:
   - AGT-06
   - AGT-01
 - file: sprint3-integration/PR3.md
-  item: The side chat's agent never falls back to api.json, and a permission card is labelled with the
+  item: An agent in the side chat never falls back to api.json, and a permission card is labelled with the
     agent's own title.
   ids:
   - AGT-03
@@ -980,8 +980,8 @@ entries:
   ids:
   - AGT-30
 - file: sprint3-integration/PR31.md
-  item: 'Known gaps: the Python package''s tests were not run, the browser tests and the sidecar''s default
-    API file are not guarded, custom agents share one rule key, and the close cross covers the end of
+  item: 'Known gaps: Caliper Python tests were not run, the browser tests and the sidecar''s default
+    Caliper HTTP API file are not guarded, custom agents share one rule key, and the close cross covers the end of
     a strip''s stats.'
   reason: maintenance
 - file: sprint3-integration/PR31.md
@@ -1025,12 +1025,12 @@ entries:
   ids:
   - SPC-07
 - file: sprint2/PR.md
-  item: Wire protocol v3 and 3.1 with golden frames decoded by the Python, C++ and TypeScript codecs.
+  item: Caliper Wire Protocol v3 and 3.1 with golden frames decoded by the Python, C++ and TypeScript codecs.
   ids:
   - STR-02
   - STR-03
 - file: sprint2/PR.md
-  item: 'Caliper LIB: caliper.serve, caliper.widget, caliper.controls, caliper.connect, a native sender
+  item: 'Caliper Python: caliper.serve, caliper.widget, caliper.controls, caliper.connect, a native sender
     and a Python fallback.'
   ids:
   - STR-01
@@ -1041,7 +1041,7 @@ entries:
   ids:
   - STR-08
 - file: sprint2/PR.md
-  item: 'Browser views: caliper-view and caliper-controls elements with WebAssembly views on WebGPU and
+  item: 'Caliper Web: caliper-view and caliper-controls elements with WebAssembly views on WebGPU and
     TypeScript views on Canvas 2D.'
   ids:
   - EMB-05
@@ -1052,7 +1052,7 @@ entries:
   ids:
   - STR-06
 - file: sprint2/PR.md
-  item: Caliper API v0 and the caliper serve and caliper build subcommands.
+  item: Caliper HTTP API and the caliper serve and caliper build subcommands.
   ids:
   - AGT-01
   - COR-11
@@ -1063,7 +1063,7 @@ entries:
   - STR-07
 - file: sprint2/PR.md
   item: macOS 14 deployment target, WebAssembly views built in CI with a pinned Emscripten, and new workflows
-    for the browser views and docs builds.
+    for Caliper Web and docs builds.
   ids:
   - PLT-03
   - PLT-01
@@ -1087,13 +1087,13 @@ entries:
   - STR-17
 - file: sprint2/PR.md
   item: 'Windows is untested at run time: caliper serve, caliper build, --api and --url refuse there and
-    the socket, hub and API tests are not built; follow-up is to compile and run the network layer on
+    the socket, hub and Caliper HTTP API tests are not built; follow-up is to compile and run the network layer on
     Windows.'
   ids:
   - PLT-08
   - PLT-05
 - file: sprint2/PR.md
-  item: VS Code notebooks are unverified; the Browser views job had not passed on a hosted runner; the
+  item: VS Code notebooks are unverified; the Caliper Web job had not passed on a hosted runner; the
     wheel job had not run; two unexplained single test failures.
   reason: maintenance
 - file: sprint2/PR.md
@@ -1157,7 +1157,7 @@ entries:
   - HYG-03
 - file: codebase-hygiene/BRIEF.md
   item: Codebase hygiene brief, Release Tags and Changelog row, which deletes the leftover rebase backup
-    tags and adds version tags for the app, the SDK, Caliper LIB and Caliper Embed, and a CHANGELOG.
+    tags and adds version tags for Caliper App, Caliper SDK, Caliper Python and Caliper Embed, and a CHANGELOG.
   ids:
   - HYG-04
 - file: codebase-hygiene/BRIEF.md
@@ -1171,7 +1171,7 @@ entries:
   ids:
   - HYG-06
 - file: codebase-hygiene/BRIEF.md
-  item: Codebase hygiene brief, Generated API Reference row, the Python and C API reference generated
+  item: Codebase hygiene brief, Generated Reference row, the Caliper Python and C interface reference generated
     from docstrings and header comments, under construction on the roadmap/coverage branch.
   ids:
   - HYG-07

@@ -4,7 +4,7 @@ kind: concept
 
 # Live Sessions
 
-A PyTorch training script keeps full speed while Caliper shows its tensors live, because each view call avoids GPU waits and display waits. The `caliper` Python package opens a session automatically on the first view call and routes snapshots to every active viewer.
+A PyTorch training script keeps full speed while Caliper shows its tensors live, because each view call avoids GPU waits and display waits. Caliper Python opens a session automatically on the first view call and routes snapshots to every active viewer.
 
 ```mermaid
 flowchart TB
@@ -14,8 +14,8 @@ flowchart TB
     ring -->|network stream| net["Network Sender"]
     sess -->|slot copy| shm[("Shared Memory")]
     win -->|completed snapshot| render["Render Thread"]
-    net -->|WebSocket| hub["Hub or Browser View"]
-    shm -->|reads| viewer["Caliper App or Viewer"]
+    net -->|WebSocket| hub["Hub or Caliper Web"]
+    shm -->|reads| viewer["Caliper App or Caliper Viewer"]
     viewer -.->|heartbeat| shm
     viewer -->|apply| embed["Caliper Embed"]
     render -->|apply| embed
@@ -37,9 +37,9 @@ When the script closes the session, it marks the session closed, unlinks its sha
 
 ## Producer and Hub Flow
 
-The `caliper` Python package supports two transport families from the same view calls. A local live session writes tensors into shared memory for the Caliper app or `caliper-viewer` on the same machine. A network stream sends reduced snapshots over a loopback WebSocket through `caliper.serve()` or `caliper.connect()`.
+Caliper Python supports two transport families from the same view calls. A local live session writes tensors into shared memory for Caliper App or Caliper Viewer (`caliper-viewer`) on the same machine. A network stream sends reduced snapshots over a loopback WebSocket through `caliper.serve()` or `caliper.connect()`.
 
-In a direct stream, `caliper.serve()` runs a loopback WebSocket server inside the training process. A Browser View, a notebook widget, the Caliper app, or `caliper-viewer` connects directly to that script. When the script exits, that server closes.
+In a direct stream, `caliper.serve()` runs a loopback WebSocket server inside the training process. Caliper Web, a notebook widget, Caliper App, or Caliper Viewer connects directly to that script. When the script exits, that server closes.
 
 In a hub setup, `caliper serve` runs as a separate process that outlives individual scripts. Multiple training scripts call `caliper.connect()` and stream as producers into the hub. Viewers connect to the hub, list live and ended runs, and switch sessions without reconnecting. [Network Streaming](network-streaming.md) explains the wire transport and hub relay in detail.
 
@@ -77,22 +77,22 @@ View calls apply no back-pressure and never wait for a slot, the GPU, or the vie
 
 ## Display Modes
 
-The `caliper` Python package drives six display surfaces from one set of calls. Every surface shares the same view kinds, names, and snapshot semantics.
+Caliper Python drives six display surfaces from one set of calls. Every surface shares the same view kinds, names, and snapshot semantics.
 
 | Display Mode | Route | Process Model | Best Fit |
 |---|---|---|---|
-| Caliper app (`F4`) | Local session or WebSocket stream | Separate desktop process | Full Instruments, panels, and run control |
-| `caliper-viewer` | Local session or WebSocket stream | Lightweight viewer process | Fast grid display and headless CI checks |
+| Caliper App (`F4`) | Local session or WebSocket stream | Separate desktop process | Full Instruments, panels, and run control |
+| Caliper Viewer (`caliper-viewer`) | Local session or WebSocket stream | Lightweight viewer process | Fast grid display and headless CI checks |
 | `caliper.window()` | In-process Metal render thread | Same process as script | Quick standalone window during local runs |
 | `caliper.offscreen()` | Synchronous offscreen canvas | Same process as script | Deterministic tests and pixel readback |
 | Notebook widgets | Loopback WebSocket (`caliper.serve()`) | Browser inside JupyterLab or VS Code | Inline charts and controls inside notebooks |
-| Browser View | Loopback WebSocket or `caliper serve` hub | Local browser tab | Multi-view grid and hub session switching |
+| Caliper Web | Loopback WebSocket or `caliper serve` hub | Local browser tab | Multi-view grid and hub session switching |
 
-The separate desktop Caliper app or `caliper-viewer` is the primary local mode. Because the viewer runs in its own process, the training loop cannot freeze the window or its input. The window keeps repainting during long training steps and keeps the last frames after the script stops or crashes. Conversely, a viewer hang never interrupts training.
+Caliper App or Caliper Viewer is the primary local mode. Because the viewer runs in its own process, the training loop cannot freeze the window or its input. The window still repaints during long training steps and keeps the last frames after the script stops or crashes. Conversely, a viewer hang never interrupts training.
 
 `caliper.window()` opens a window inside the training process without a second binary. A background render thread repaints at 60 Hz, but AppKit delivers mouse, keyboard, resize, and close events only on the main thread. When the training loop runs on the main thread, window input waits unless you run training on a worker thread with `caliper.run(train)`. A process holds at most one in-process window, and closing or crashing the script closes that window.
 
-`caliper.offscreen()` opens a synchronous offscreen canvas with no window. Every view call completes and renders before returning a `ShowStats` object, which makes readback tests deterministic. Notebook widgets (`caliper.widget()`) and the Browser View connect over `caliper.serve()` or a hub and update independently while Python executes.
+`caliper.offscreen()` opens a synchronous offscreen canvas with no window. Every view call completes and renders before it returns a `ShowStats` object, which makes readback tests deterministic. Notebook widgets (`caliper.widget()`) and Caliper Web connect over `caliper.serve()` or a hub and update independently while Python executes.
 
 ## Limits
 

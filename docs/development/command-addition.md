@@ -1,6 +1,6 @@
 # Command Addition
 
-Caliper routes all UI actions, MCP tools, HTTP API calls, and agent edits through one canonical command table. One table addition updates schema validation, journal records, permission checks, and generated references together.
+Caliper routes all UI actions, Caliper MCP tools, Caliper HTTP API calls, and agent edits through one canonical command table. One table addition updates schema validation, journal records, permission checks, and generated references together.
 
 ## Minimal Command Workflow
 
@@ -10,14 +10,14 @@ Follow these steps to add a minimal read or session command:
 
 1. Add schema fragments in `kFragments[]`, append the row in `kRows[]`, and add `kEffects[]` in `src/builder/commands/command_table.cpp`.
 2. Run `caliper_builder_command_table --write src/builder/commands/command_table.json` to regenerate the JSON table.
-3. Run `python3 scripts/generate_mcp_reference.py --write` to update [MCP Command Reference](../reference/mcp-commands.md).
+3. Run `python3 scripts/generate_mcp_reference.py --write` to update [Caliper MCP Commands](../reference/mcp-commands.md).
 4. Implement the handler in a domain file under `src/builder/session/` such as `session_catalog.cpp` or `session_blueprint.cpp`.
 5. Bind the command inside `Session::Impl::bind_all()` in `src/builder/session/session.cpp`.
 6. Update `kV0[]` and flag checks in `src/builder/commands/tests/test_command_table.cpp` and `src/builder/commands/tests/test_permissions.cpp`.
 
 ## Transport and Agent Exposure
 
-After table registration and session binding, every surface exposes the command automatically with zero transport edits. `caliper-mcp` (`src/builder/mcp/`) exposes descriptors as MCP tools, and `ApiServer` (`src/host/api/api_server.cpp`) serves them over loopback HTTP. `caliper-agent` (`src/builder/agent/caliper_agent/tools.py`) derives tool definitions from `src/builder/commands/command_table.json`, and ACP side chat (`src/host/builder/side_chat.cpp`) calls the same session queue.
+After table registration and session binding, every surface exposes the command automatically with zero transport edits. Caliper MCP (`caliper-mcp`, `src/builder/mcp/`) exposes descriptors as Model Context Protocol tools, and `ApiServer` (`src/host/api/api_server.cpp`) serves them over Caliper HTTP API. Caliper Agent (`caliper-agent`, `src/builder/agent/caliper_agent/tools.py`) derives tool definitions from `src/builder/commands/command_table.json`, and ACP side chat (`src/host/builder/side_chat.cpp`) calls the same session queue.
 
 ## Specialized Command Categories
 

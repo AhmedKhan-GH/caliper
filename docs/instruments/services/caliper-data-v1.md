@@ -1,6 +1,6 @@
 # caliper.data.v1
 
-The service runs SQL over the host's embedded analytical store. Datasets are named, shared resources, and results cross the ABI as **Arrow C streams**. Service id: `caliper.data.v1`.
+The service runs SQL over the embedded analytical store of Caliper App. Datasets are named, shared resources, and results cross Instrument ABI as **Arrow C streams**. Service id: `caliper.data.v1`.
 
 ## Calls
 
@@ -12,7 +12,7 @@ The service runs SQL over the host's embedded analytical store. Datasets are nam
 
 ## Semantics
 
-The query engine is the host's embedded DuckDB. Results cross the ABI as [**Arrow C streams**](../tensor-and-arrow-headers.md#arrow-header), so no DuckDB or Arrow C++ type appears in the frozen header. The service has four entry points, and a **job thread** can call all of them. A statement that returns no rows, such as DDL or `INSERT`, still succeeds with an empty stream. The host wraps a registered `uri` in a view, and it splices the dataset `name` into SQL. A name that is not a SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`) is thus refused, which also guards against injection.
+The query engine is the host's embedded DuckDB. Results cross the contract as [**Arrow C streams**](../tensor-and-arrow-headers.md#arrow-header), so no DuckDB or Arrow C++ type appears in the frozen header. The service has four entry points, and a **job thread** can call all of them. A statement that returns no rows, such as DDL or `INSERT`, still succeeds with an empty stream. The host wraps a registered `uri` in a view, and it splices the dataset `name` into SQL. A name that is not a SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`) is thus refused, which also guards against injection.
 
 ### Stream Ownership Protocol
 
@@ -40,7 +40,7 @@ CREATE OR REPLACE TEMP TABLE embed_points(label INT, pred INT, x REAL, y REAL, z
 
 A `TEMP` table lives in memory and disappears when the host exits, so nothing reaches the log. The service keeps one connection, so every later call from any thread sees a `TEMP` table that one call made. Use an ordinary table only for data that must outlive the session.
 
-Run the rebuild on a thread that the instrument owns, never on the frame thread. A query is file and catalog work with a cost that differs by platform, and a slow query on the frame thread stalls every window. See [The frame loop](../../introduction/architecture.md#frame-loop).
+Run the rebuild on a thread that the instrument owns, never on the frame thread. A query is file and catalog work with a cost that differs by platform, and a slow query on the frame thread stalls every window. See [Frame Loop](../../introduction/architecture.md#frame-loop).
 
 ### Resource Limits
 
@@ -81,7 +81,7 @@ CALIPER_DUCKDB_MEMORY_LIMIT=1GB CALIPER_DUCKDB_DATA_MEMORY_LIMIT=8GB ./build/cal
 
 ### C++ Sugar
 
-The [`caliper::Data`](../cpp-sugar.md) wrapper is falsy-inert when the host does not vend the service. It exposes the raw stream API and one helper, `drain_numeric`. This helper drains an all-numeric result into column-major `double` values **and releases the stream**, so simple consumers never touch Arrow buffers:
+The [`caliper::Data`](../cpp-sugar.md) wrapper is falsy-inert when the host does not vend the service. It exposes the raw stream interface and one helper, `drain_numeric`. This helper drains an all-numeric result into column-major `double` values **and releases the stream**, so simple consumers never touch Arrow buffers:
 
 ```cpp
 caliper::Data data(host);                       // falsy if the host does not vend it

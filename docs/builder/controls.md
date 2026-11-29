@@ -51,7 +51,7 @@ A choice of a segmented group may have a key. The key selects the choice, or tur
 key = [ "shift+" ] ( "a" .. "z" | "0" .. "9" )
 ```
 
-A shortcut acts only while the window has focus and no text field holds the keyboard. The grammar refuses chords with Command, Control or Option. The keys of the app win. The validator refuses a reserved key with `blueprint.reserved_shortcut`: Space, the arrow keys, Home, End, Escape, Tab, Return, Delete, and each single key that a view of the app uses, such as `F` and `U`. Two choices with one key are `blueprint.duplicate_shortcut`. A `control` event gets the key `key` when a shortcut made the change.
+A shortcut acts only while the window has focus and no text field holds the keyboard. The grammar refuses chords with Command, Control or Option. The keys of Caliper App win. The validator refuses a reserved key with `blueprint.reserved_shortcut`: Space, the arrow keys, Home, End, Escape, Tab, Return, Delete, and each single key that a view of the app uses, such as `F` and `U`. Two choices with one key are `blueprint.duplicate_shortcut`. A `control` event gets the key `key` when a shortcut made the change.
 
 ## Control Values
 

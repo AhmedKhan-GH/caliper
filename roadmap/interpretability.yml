@@ -59,10 +59,10 @@ features:
     issue: null
 
   - id: INT-10
-    title: Intervention API
+    title: Intervention Calls
     status: planned
     scope: core
-    summary: Intervention points declared on a PyTorch model in Caliper LIB let the viewer ablate, scale, steer and patch at step boundaries, with each intervention recorded with the run and compared with the original.
+    summary: Intervention points declared on a PyTorch model in Caliper Python let the viewer ablate, scale, steer, and patch at step boundaries, with each intervention recorded with the run and compared with the original.
     depends_on: [INT-20, INT-32, RUN-05]
     sprint: 6
     issue: null
@@ -132,7 +132,7 @@ features:
     title: Interventions and the Inspector
     status: decision
     scope: peripheral
-    summary: This decision sets when the inspector branch, which already holds a J-space Trace pane and J-space interventions, merges, and how those interventions become the general intervention API of sprint 6.
+    summary: This decision sets when the inspector branch, which already holds a J-space Trace pane and J-space interventions, merges, and how those interventions become the general intervention calls of sprint 6.
     depends_on: []
     issue: null
 
@@ -211,7 +211,7 @@ features:
     title: Interventions in the Trace Pane
     status: planned
     scope: peripheral
-    summary: The Trace pane drives the intervention API, so that a person intervenes from the trace view on any model that the API supports and compares the run before and after.
+    summary: The Trace pane drives the intervention calls, and a user intervenes from the trace view on any supported model and compares the run before and after.
     depends_on: [INT-10, INT-15]
     sprint: 6
     issue: null
@@ -265,7 +265,7 @@ features:
     title: Graph Pieces
     status: shipped
     scope: core
-    summary: Library pieces draw attribution graphs, feature examples, activation heatmaps, and paired output probabilities in the native app and browser viewer.
+    summary: Library pieces draw attribution graphs, feature examples, activation heatmaps, and paired output probabilities in Caliper App and Caliper Web.
     depends_on: [INT-38]
     docs: docs/python/interpretability-layer.md#attribution-graphs-and-publication
     issue: null

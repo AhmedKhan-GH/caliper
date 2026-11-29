@@ -1,6 +1,6 @@
 # Panel Primitive Addition
 
-A blueprint panel primitive defines one visual family across TOML checks, session data serialization, native ImGui display, and browser canvas display. Before you add a primitive, verify whether the feature belongs to `blueprint::Primitive` or to one of four related taxonomies.
+A blueprint panel primitive defines one visual family across TOML checks, session data serialization, Caliper App ImGui display, and Caliper Web canvas display. Before you add a primitive, verify whether the feature belongs to `blueprint::Primitive` or to one of four related taxonomies.
 
 ## Visual Taxonomies
 
@@ -27,7 +27,7 @@ Update all nine primitive name lists first:
 5. `src/builder/commands/command_table.cpp`, then regenerate `src/builder/commands/command_table.json` and `docs/reference/mcp-commands.md`.
 6. `src/host/builder/builder_pane_edits.cpp` (palette entries, display labels, and default slots).
 7. `src/host/builder/builder_pane_layout.cpp` (palette row budget in the builder pane).
-8. `src/builder/agent/caliper_agent/prompt.py` (primitive list in the agent prompt).
+8. `src/builder/agent/caliper_agent/prompt.py` (primitive list in the Caliper Agent prompt).
 9. `web/src/blueprint/types.ts` (`Primitive` type union and payload interface).
 
 Next, implement validation, bounded serialization, native display, and browser display:
@@ -36,7 +36,7 @@ Next, implement validation, bounded serialization, native display, and browser d
 2. Serialize bounded JSON and base64 arrays for `/v0/blueprint` in `src/builder/session/panel_data.cpp`.
 3. Implement native data preparation in `src/host/blueprint_runtime/blueprint_prepare.cpp` and ImGui draw code in `src/host/blueprint_runtime/blueprint_runtime.cpp`.
 4. Mirror layout, preparation, and Canvas 2D draw code in `web/src/blueprint/layout.ts`, `web/src/blueprint/prepare.ts`, and `web/src/blueprint/draw.ts`.
-5. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and browser assets.
+5. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and Caliper Web assets.
 
 ## Primitive Parity Tests
 
