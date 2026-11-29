@@ -120,6 +120,7 @@ const char* widget_action_label(WidgetAction action) {
         case WidgetAction::rephrase: return "Rephrase";
         case WidgetAction::model: return "Model";
         case WidgetAction::setup: return "Setup";
+        case WidgetAction::use_ollama: return "Use Ollama";
         case WidgetAction::close: return "Close";
         case WidgetAction::text: return "Text";
     }
@@ -674,6 +675,9 @@ void WidgetSurface::act(WidgetAction action) {
         case WidgetAction::rephrase: rephrase(); break;
         case WidgetAction::model:
         case WidgetAction::setup: open_model(); break;
+        case WidgetAction::use_ollama:
+            if (hooks_.use_ollama) hooks_.use_ollama();
+            break;
         case WidgetAction::close: close(); break;
         case WidgetAction::text: toggle_diff(); break;
     }
@@ -737,7 +741,10 @@ std::vector<WidgetAction> WidgetSurface::row_actions() const {
     using A = WidgetAction;
     switch (state_) {
         case WidgetState::prompt: return {A::ask_in_chat};
-        case WidgetState::unavailable: return {A::setup, A::ask_in_chat};
+        case WidgetState::unavailable:
+            if (hooks_.use_ollama && hooks_.ollama_available && hooks_.ollama_available())
+                return {A::use_ollama, A::setup, A::ask_in_chat};
+            return {A::setup, A::ask_in_chat};
         case WidgetState::running: return {A::cancel};
         case WidgetState::preview:
         case WidgetState::declined:

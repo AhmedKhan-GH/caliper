@@ -46,7 +46,7 @@ One `caliper-agent` process serves every ⌘K prompt. It starts at the first ⌘
 | Handoff | The handoff kind as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW DASHBOARD, ANOTHER TARGET, OUTSIDE SCOPE) and the agent reason | Ask in chat, Rephrase, esc Close |
 | CONFLICT | The open blueprint changed and the edit no longer applies | Refine (a new preview from the current blueprint), esc Reject, Diff |
 | STOPPED, FAILED | The error code | Retry, esc Close |
-| NO PROVIDER | The input. No agent starts | Setup, Ask in chat (Enter) |
+| NO PROVIDER | The input. No agent starts | Use Ollama (when local Ollama answers), Setup, Ask in chat (Enter) |
 
 Ask in chat hands the request, target, conversation so far, and preview diff to the side chat, and it closes the prompt. The diff carries a not-applied mark.
 
@@ -58,7 +58,7 @@ The Caliper Agent settings open as a popup over any page. The popup opens from *
 
 | Row | Content |
 |---|---|
-| Provider | The presets, one chosen |
+| Provider | The presets, one chosen. Shows Ollama detected and Use Ollama when local Ollama answers with no provider set up |
 | Base URL | Fixed text for Claude, OpenAI, Gemini, and OpenRouter. An editable field for Ollama, LM Studio, and Custom, with the tags Remote address, Unencrypted, and Invalid address |
 | Model | A text field, plus choices for the four Claude models or the server list after **List** (`caliper-agent probe --list-models`) |
 | Effort | Claude only: low, medium, high, xhigh, and max, supported by each of the four models |
@@ -93,5 +93,7 @@ The app starts `caliper-agent` with `--preset`, `--base-url` (Ollama, LM Studio,
 - An OpenAI-compatible preset has no model.
 - A required key is absent.
 - The model lacks tool support (from a user override or a probe answer younger than 30 days).
+
+On first run with no provider set up, the app probes Ollama on localhost over loopback only. When Ollama answers, the NO PROVIDER row and settings offer **Use Ollama**. That action selects the Ollama preset and an installed model without a settings-file edit.
 
 Settings name that state in a tag: No provider, Invalid address, No model, No key, or `No tool calling`. While the GPU note applies, the prompt row shows it after the model that the session reports.

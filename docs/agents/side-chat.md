@@ -23,7 +23,9 @@ The app detects four agents by checks for their commands on `PATH`. It runs no p
 
 A custom agent has a name and one command line. The app splits the line into words as a POSIX shell does, with single quotes, double quotes, and backslashes only. It supports no variables, globbing, or redirection, and it executes the program without a shell. The chosen agent and the custom command belong to app settings, never to a workspace.
 
-Caliper Agent (`caliper-agent`), which powers ⌘K ([Caliper Agent](widget-agent.md#side-chat-use)), can also run as the custom agent. It then runs the side chat on a local model without an account. It needs a Python interpreter with its dependencies and an Ollama model that supports tool calls. The command line is:
+Caliper Agent (`caliper-agent`), which powers ⌘K ([Caliper Agent](widget-agent.md#side-chat-use)), can also run in the side chat. When no provider is set up and local Ollama answers on its default loopback address, the side chat offers **Use Ollama** in the NO AGENT view and in the agent picker. That action runs Caliper Agent on the Ollama preset and an installed model with no settings-file edit. The same offer appears when settings already select the Ollama preset with a model.
+
+You can also configure Caliper Agent manually as a custom agent. It needs a Python interpreter with its dependencies and an Ollama model that supports tool calls. The command line is:
 
 ```text
 /usr/bin/env PYTHONPATH=/path/to/caliper/python /path/to/python -P -m caliper.agent --preset ollama --base-url http://127.0.0.1:11434/v1 --model <model>
@@ -58,7 +60,7 @@ The pane sits in the lower part of the right column, under Selection and Propert
 | LOGIN | The agent needs a login | Restart |
 | EXITED | The agent process ended. The tag shows the exit status and the last line of standard error | Restart |
 | FAILED | The agent failed to start, for example because it speaks another protocol version | Restart |
-| NO AGENT | No agent was found and no custom command is set | Custom command |
+| NO AGENT | No agent was found and no custom command is set | Use Ollama (when local Ollama answers), Custom command |
 
 The conversation holds your messages, the agent text, its thoughts as one line, and its plan. Each tool call appears as a row with its command name or title and its status (`pending`, `running`, `done`, `failed`, or `stopped`). Each turn ends with one word: DONE, STOPPED, DECLINED, LIMIT, or FAILED.
 
@@ -91,7 +93,7 @@ An agent with its own file access can edit `agent-permissions.json`, thus the fi
 
 ## Local Models
 
-Your chat agent may run its model on your own machine, such as opencode with a model from Ollama. The app cannot detect where the model runs, thus you mark it yourself. Choose Local model in the agent picker to set or clear the mark for the chosen agent. The mark attaches to the agent id, thus it returns when you choose the same agent again.
+Your chat agent may run its model on your own machine, such as opencode with a model from Ollama. The app cannot detect where an external chat agent runs its model, thus you mark it yourself. Choose Local model in the agent picker to set or clear the mark for the chosen agent. The mark attaches to the agent id, thus it returns when you choose the same agent again. When you choose **Use Ollama** on a loopback address, the app sets the local mark automatically.
 
 While a training run streams into the app (the app attaches to a live session) and the chosen agent carries the mark, the chat header shows **Shared GPU** after the agent name, framed in bronze. The model and the run then share the same GPU and memory. [GPU Sharing](widget-agent-setup.md#gpu-sharing) gives advice for that case.
 

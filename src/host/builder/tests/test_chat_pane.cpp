@@ -403,6 +403,55 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     CHECK(ended_files == issued);
 }
 
+TEST_CASE("chat pane: local Ollama offer arrives dynamically and saves only the agent id") {
+    const fs::path dir = fresh("chat-pane-ollama");
+    fs::create_directories(dir / "empty");
+    const fs::path bin = dir / "bin";
+    fs::create_directories(bin);
+    const fs::path py = bin / "fake-python";
+    std::ofstream(py) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(py, fs::perms::owner_all, fs::perm_options::replace);
+    const fs::path src = dir / "src";
+    fs::create_directories(src / "python" / "caliper" / "agent");
+
+    const std::string path = (dir / "side-chat.json").string();
+    App a(dir / "ws");
+    ChatPane pane;
+    ChatPane::Options o;
+    o.settings_path = path;
+    o.path = (dir / "empty").string();
+    o.python = py.string();
+    o.source = src.string();
+    std::optional<ChatPane::OllamaOffer> offer;
+    int accepted = 0;
+    ChatPane::Hooks h;
+    h.ollama_offer = [&] { return offer; };
+    h.use_ollama = [&] { ++accepted; };
+    pane.start(o, h);
+    pane.set_open(true);
+    REQUIRE(a.run(pane, [&] { return pane.state() == "no_agent"; }));
+    CHECK_FALSE(pane.has_ollama_offer());
+
+    // Offer arrives after background local Ollama detection completes.
+    offer = ChatPane::OllamaOffer{"http://127.0.0.1:11434/v1", "qwen3.8:27b"};
+    REQUIRE(a.run(pane, [&] { return pane.has_ollama_offer(); }));
+    CHECK(pane.state() == "no_agent");   // stays opt-in
+    REQUIRE(pane.use_ollama());
+    CHECK(pane.state() == "idle");
+    CHECK_FALSE(pane.has_ollama_offer());
+    CHECK(accepted == 1);
+
+    // side-chat.json records only the agent id and local flag, never an address or key.
+    ChatPaneSettings saved;
+    REQUIRE(read_chat_settings(path, &saved));
+    CHECK(saved.chat.agent == "ollama");
+    CHECK(saved.chat.local_model_agents == std::vector<std::string>{"ollama"});
+    const std::string raw = read_file(path);
+    CHECK(raw.find("11434") == std::string::npos);
+    CHECK(raw.find("http://") == std::string::npos);
+    pane.shutdown();
+}
+
 TEST_CASE("chat pane: answer_permission answers an open agent permission request with allow or deny") {
     const fs::path dir = fresh("chat-pane-permission");
     fs::create_directories(dir / "empty");

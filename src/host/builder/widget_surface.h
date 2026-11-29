@@ -152,7 +152,7 @@ const char* widget_state_name(WidgetState state);
 std::string widget_plain_reply(std::string text);
 
 // The actions a state offers, in their order on the surface.
-enum class WidgetAction { accept, reject, refine, diff, ask_in_chat, cancel, retry, rephrase, model, setup, close, text };
+enum class WidgetAction { accept, reject, refine, diff, ask_in_chat, cancel, retry, rephrase, model, setup, use_ollama, close, text };
 const char* widget_action_label(WidgetAction action);   // the noun on the surface
 const char* widget_action_key(WidgetAction action);     // its key ("⏎", "esc") or ""
 
@@ -181,6 +181,10 @@ public:
         // The widget agent's settings: the model (Model), or the provider's
         // setup when none is set up (Setup).
         std::function<void()> open_settings;
+        // First-run local Ollama offer: true when no provider is set up and
+        // Ollama answered on loopback; use_ollama() accepts the offer.
+        std::function<bool()> ollama_available;
+        std::function<void()> use_ollama;
         std::function<std::chrono::steady_clock::time_point()> now;
         // The id of the next preview; "widget-<hex>-<n>" by default. The
         // session's preview ids are [a-z][a-z0-9_-]{0,63}.

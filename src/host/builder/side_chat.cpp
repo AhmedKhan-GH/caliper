@@ -236,6 +236,7 @@ const char* chat_action_label(ChatAction action) {
         case ChatAction::cancel: return "Cancel";
         case ChatAction::restart: return "Restart";
         case ChatAction::custom: return "Custom command";
+        case ChatAction::use_ollama: return "Use Ollama";
         case ChatAction::clear: return "Clear";
     }
     return "";
@@ -272,8 +273,14 @@ struct SideChat::StartJob {
 };
 
 SideChat::SideChat(Options options, Hooks hooks) : options_(std::move(options)), hooks_(std::move(hooks)) {
+    ollama_offer_ = options_.ollama_offer;
     if (options_.agents.empty()) refresh_agents();
     else agents_ = options_.agents;
+    if (options_.settings.agent == "ollama" && ollama_offer_ && ollama_offer_->found) {
+        agents_.erase(std::remove_if(agents_.begin(), agents_.end(), [](const ChatAgent& a) { return a.id == "ollama"; }),
+                      agents_.end());
+        agents_.push_back(*ollama_offer_);
+    }
     const ChatAgent* chosen = agent();
     if (!chosen) {
         // The settings' agent, else the custom agent, else the first found.
@@ -324,6 +331,7 @@ std::string SideChat::agent_title() const {
 bool SideChat::local_model() const {
     const ChatAgent* a = agent();
     if (!a) return false;
+    if (a->local) return true;
     const std::vector<std::string>& marked = options_.settings.local_model_agents;
     return std::find(marked.begin(), marked.end(), a->id) != marked.end();
 }
@@ -404,6 +412,52 @@ Error SideChat::set_custom_agent(const std::string& name, const std::string& lin
     options_.settings.agent.clear();
     choose_agent("custom");
     return {};
+}
+
+void SideChat::set_ollama_offer(std::optional<ChatAgent> offer) {
+    ollama_offer_ = std::move(offer);
+    const auto it = std::find_if(agents_.begin(), agents_.end(), [](const ChatAgent& a) { return a.id == "ollama"; });
+    if (ollama_offer_ && ollama_offer_->found) {
+        if (it != agents_.end()) {
+            const bool argv_changed = it->argv != ollama_offer_->argv;
+            *it = *ollama_offer_;
+            if (argv_changed && options_.settings.agent == "ollama" && state_ != ChatState::idle &&
+                state_ != ChatState::no_agent) {
+                retire_client();
+                state_ = ChatState::idle;
+            }
+        } else if (options_.settings.agent == "ollama") {
+            agents_.push_back(*ollama_offer_);
+            if (state_ == ChatState::no_agent) state_ = ChatState::idle;
+        }
+    } else if (it != agents_.end()) {
+        agents_.erase(it);
+        if (options_.settings.agent == "ollama") {
+            retire_client();
+            state_ = ChatState::no_agent;
+        }
+    }
+}
+
+bool SideChat::has_ollama_offer() const {
+    if (!ollama_offer_ || !ollama_offer_->found) return false;
+    const ChatAgent* a = agent();
+    return !a || a->id != "ollama";
+}
+
+bool SideChat::use_ollama() {
+    if (!ollama_offer_ || !ollama_offer_->found) return false;
+    agents_.erase(std::remove_if(agents_.begin(), agents_.end(), [](const ChatAgent& a) { return a.id == "ollama"; }),
+                  agents_.end());
+    agents_.push_back(*ollama_offer_);
+    if (ollama_offer_->local) {
+        std::vector<std::string>& marked = options_.settings.local_model_agents;
+        if (std::find(marked.begin(), marked.end(), "ollama") == marked.end()) marked.push_back("ollama");
+    }
+    options_.settings.agent.clear();
+    choose_agent("ollama");
+    if (hooks_.use_ollama) hooks_.use_ollama();
+    return true;
 }
 
 bool SideChat::set_local_model(bool on) {
@@ -668,6 +722,7 @@ void SideChat::act(ChatAction action) {
         case ChatAction::cancel: cancel(); break;
         case ChatAction::restart: restart(); break;
         case ChatAction::custom: custom_open_ = true; break;
+        case ChatAction::use_ollama: use_ollama(); break;
         case ChatAction::clear: clear_draft(); break;
     }
 }

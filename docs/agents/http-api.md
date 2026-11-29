@@ -216,7 +216,7 @@ Commands act on the builder session workspace (`--workspace` or `CALIPER_WORKSPA
 The command layer reports command errors inside the same envelope:
 
 - `command.unknown` for an unknown command name. Thus HTTP 404 always means the app lacks a command layer.
-- `command.invalid_args` for schema failures, non-object JSON bodies, or nesting deeper than 64 levels. A null on an optional argument whose schema excludes null counts as omitted.
+- `command.invalid_args` for schema failures, non-object JSON bodies, or nesting deeper than 64 levels. A null or empty string on an optional argument counts as omitted when its schema excludes that value.
 - `command.invalid_invocation` for a malformed group or preview id.
 - Any error raised by the command itself.
 

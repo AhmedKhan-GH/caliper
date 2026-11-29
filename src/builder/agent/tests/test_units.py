@@ -524,3 +524,30 @@ def test_a_null_on_an_optional_argument_is_dropped_as_the_command_layer_drops_it
     patch = table["panel.patch"].args
     kept, n = drop_null_optionals({"id": "loss", "patch": {"title": None, "bind": None}}, patch)
     assert n == 1 and kept == {"id": "loss", "patch": {"title": None}}
+
+
+def test_a_blank_string_on_an_optional_argument_is_dropped_as_the_command_layer_drops_it():
+    from caliper.agent.schema import drop_null_optionals
+    from caliper.agent.tools import load_command_table
+    from conftest import COMMAND_TABLE
+    table = {c.name: c for c in load_command_table(COMMAND_TABLE)}
+    add = table["source.add"].args
+    call = {"id": "layer0", "catalog": "live:entropy.l0", "sql": "", "from": "", "transform": "", "dry_run": ""}
+    assert validate(call, add) is not None
+    understood, dropped = drop_null_optionals(call, add)
+    assert dropped == 4 and understood == {"id": "layer0", "catalog": "live:entropy.l0"}
+    assert validate(understood, add) is None
+    assert call["sql"] == ""   # caller's dict is not mutated
+    # Required blank argument stays and fails validation.
+    blank_req, n = drop_null_optionals({"id": "", "catalog": "live:entropy.l0"}, add)
+    assert n == 0 and blank_req["id"] == "" and validate(blank_req, add) is not None
+    # Nested optional blank drops; required nested blank stays.
+    nested, n = drop_null_optionals({"id": "e", "transform": [{"op": "reduce", "axis": -1, "mode": ""}, {"op": ""}]}, add)
+    assert n == 1 and nested["transform"] == [{"op": "reduce", "axis": -1}, {"op": ""}]
+    # Optional string that admits "" (prefix, x_label) stays; optional enum/minLength drops.
+    cat = table["catalog.list"].args
+    listed, n = drop_null_optionals({"kind": "", "prefix": ""}, cat)
+    assert n == 1 and listed == {"prefix": ""} and validate(listed, cat) is None
+    patch = table["panel.patch"].args
+    patched, n = drop_null_optionals({"id": "loss", "patch": {"title": "", "options": {"colormap": "", "x_label": ""}}}, patch)
+    assert n == 2 and patched == {"id": "loss", "patch": {"options": {"x_label": ""}}} and validate(patched, patch) is None
