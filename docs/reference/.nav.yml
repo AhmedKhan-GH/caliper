@@ -20,6 +20,7 @@ nav:
       - Version 3.2 Changes: wire-protocol-3-2.md
   - Files and Settings:
       - Folders and Environment: folders-and-environment.md
+      - Product Limits: limits.md
       - Refusal Messages: refusal-messages.md
   - Naming: naming.md
   - Glossary: glossary.md
