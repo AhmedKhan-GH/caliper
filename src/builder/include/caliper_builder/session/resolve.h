@@ -68,7 +68,7 @@ struct ResolveLimits {
     std::uint64_t max_rows = 100000;                       // rows read from one tabular source
     std::uint64_t max_cells = std::uint64_t(1) << 22;      // rows times columns of one tabular source
     std::uint64_t max_tensor_bytes = std::uint64_t(256) << 20;  // one tensor made by a transform
-    std::uint32_t query_timeout_ms = 10000;
+    std::uint32_t query_timeout_ms = default_query_silence_ms();
 };
 
 struct SlotData {

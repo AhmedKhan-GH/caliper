@@ -42,6 +42,7 @@ add_executable(caliper_tests
     test_negotiation.cpp
     test_crash_guard.cpp
     test_watchdog.cpp
+    test_progress_watchdog.cpp
     test_sugar.cpp
     test_jobs.cpp
     test_device.cpp
@@ -173,9 +174,9 @@ add_dependencies(caliper_tests hello_world throwing_instrument)
 if(CALIPER_WITH_TORCH)
     add_dependencies(caliper_tests mnist)
     caliper_test_needs_torch_dlls(caliper_tests)
-    if(APPLE)
+    if(APPLE OR UNIX)
         set_target_properties(caliper_tests PROPERTIES
-            BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+            BUILD_RPATH "${LIBTORCH_DIR}/lib")
     endif()
 else()
     target_compile_definitions(caliper_tests PRIVATE CALIPER_TESTS_NO_TORCH_INSTRUMENTS=1)
@@ -484,10 +485,10 @@ if(TARGET caliper)
         caliper_cli_test(windows_build ARGS "build|${_cli_work}" EXIT 1
             ERROR "caliper build is not available on Windows yet")
         caliper_cli_test(windows_api ARGS "--api|--api-port|0" EXIT 1
-            ERROR "Caliper API \\(--api\\) is not available on Windows yet")
+            ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_shot_api
             ARGS "shot|--launch|ai.caliperapp.hello-world|--out|${_cli_work}/x-windows_shot_api.png|--api" EXIT 1
-            ERROR "Caliper API \\(--api\\) is not available on Windows yet")
+            ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_url ARGS "--url|ws://127.0.0.1:9/v3/stream?token=x" EXIT 1
             ERROR "attaching to a stream \\(--url\\) is not available on Windows yet")
     endif()
@@ -647,8 +648,10 @@ if(APPLE)
     # ObjC++ + ARC for the Metal device query of the live cases.
     set_source_files_properties(test_export.cpp PROPERTIES
         COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
-    set_target_properties(caliper_export_tests PROPERTIES
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+    if(CALIPER_WITH_TORCH)
+        set_target_properties(caliper_export_tests PROPERTIES
+            BUILD_RPATH "${LIBTORCH_DIR}/lib")
+    endif()
 endif()
 add_test(NAME caliper_export_tests COMMAND caliper_export_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
@@ -676,9 +679,11 @@ set_target_properties(caliper_torch_tests PROPERTIES
 # needs their include dirs (caliper::ui_stack — the same interface caliper_tests
 # links). ImTextureID etc. are header-only typedefs; the libs come along harmlessly.
 target_link_libraries(caliper_torch_tests PRIVATE caliper::ui_stack)
-if(APPLE)
+if(APPLE OR UNIX)
     set_target_properties(caliper_torch_tests PROPERTIES
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+        BUILD_RPATH "${LIBTORCH_DIR}/lib")
+endif()
+if(APPLE)
     # adapters/torch.hpp reaches the producer MTLCommandQueue through the C
     # ObjC runtime (objc_msgSend/sel_registerName), so any macOS TU
     # including it must link libobjc.
@@ -720,9 +725,9 @@ add_dependencies(caliper_embed_tests hello_world)
 if(CALIPER_WITH_TORCH)
     add_dependencies(caliper_embed_tests mnist)
     caliper_test_needs_torch_dlls(caliper_embed_tests)
-    if(APPLE)
+    if(APPLE OR UNIX)
         set_target_properties(caliper_embed_tests PROPERTIES
-            BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+            BUILD_RPATH "${LIBTORCH_DIR}/lib")
     endif()
 else()
     target_compile_definitions(caliper_embed_tests PRIVATE CALIPER_TESTS_NO_TORCH_INSTRUMENTS=1)

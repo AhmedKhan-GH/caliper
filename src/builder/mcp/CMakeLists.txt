@@ -35,7 +35,9 @@ add_library(caliper_builder_mcp STATIC
     app_client.cpp
     server.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/blueprint_schema_embed.cpp")
-target_include_directories(caliper_builder_mcp PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
+target_include_directories(caliper_builder_mcp
+    PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}"
+    PRIVATE "${_caliper_repo_root}/src/host")
 # The built-in library of pieces is served as resources (caliper_builder_programs).
 target_link_libraries(caliper_builder_mcp PUBLIC caliper_builder_commands nlohmann_json::nlohmann_json Threads::Threads
                       PRIVATE caliper_builder_programs)
@@ -43,6 +45,7 @@ target_compile_features(caliper_builder_mcp PUBLIC cxx_std_17)
 target_compile_definitions(caliper_builder_mcp PRIVATE CALIPER_MCP_VERSION="0.1.0")
 
 add_executable(caliper-mcp main.cpp)
+target_include_directories(caliper-mcp PRIVATE "${_caliper_repo_root}/src/host")
 target_link_libraries(caliper-mcp PRIVATE caliper_builder_mcp)
 
 if(BUILD_TESTS)
@@ -55,7 +58,8 @@ if(BUILD_TESTS)
     if(NOT WIN32)
         # The loopback client, the fake API and the child process are POSIX
         # only for now.
-        list(APPEND _mcp_test_sources tests/fake_http.cpp tests/test_http.cpp tests/test_process.cpp)
+        list(APPEND _mcp_test_sources tests/fake_http.cpp tests/test_http.cpp tests/test_loopback_http.cpp
+             tests/test_app_client.cpp tests/test_process.cpp)
     endif()
     caliper_builder_add_tests(mcp SOURCES ${_mcp_test_sources} LIBS caliper_builder_mcp caliper_builder_acp)
     add_dependencies(caliper_builder_mcp_tests caliper-mcp)

@@ -27,6 +27,7 @@
 import { acquire, release } from './client/socket.js';
 import { ReplaySource } from './client/replay.js';
 import type { StreamClient, StreamListener } from './client/stream.js';
+import { PRODUCTS } from './names.gen.js';
 import {
   CAP, KIND_IDS, kindName, LIMITS, type ControlReplyMsg, type DataView, type Kind, type SelectionMsg, type SeriesMsg,
   type SnapshotMsg, type ViewEntry,
@@ -67,12 +68,17 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 1px s
 .tool[aria-pressed="true"] { color: ${C.bronze}; border-color: ${C.bronze}; }
 .tool:disabled { opacity: .45; cursor: default; }
 .tool:disabled:hover { color: ${C.faint}; }
+.tool[hidden] { display: none; }
+.retry:hover { border-color: ${C.bronze}; }
+.reconnect { font: 11px ${FONT_MONO}; color: ${C.bronze}; white-space: nowrap; }
+.reconnect[hidden] { display: none; }
 .run { display: inline-flex; align-items: center; gap: 4px; }
 .run[hidden], .run [hidden] { display: none; }
 .badge { font: 11px ${FONT_MONO}; color: ${C.faint}; border: 1px solid ${C.rule}; border-radius: 3px; padding: 1px 6px; white-space: nowrap; }
 .badge[data-state="paused"], .badge[data-state="pausing"] { color: ${C.bronze}; border-color: ${C.bronze}; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; border: 1px solid ${C.faint}; }
 .dot[data-state="connected"] { background: ${C.bronze}; border-color: ${C.bronze}; }
+.dot[data-state="reconnecting"] { border-color: ${C.bronze}; }
 .dot[data-state="ended"] { background: ${C.rule}; border-color: ${C.rule}; }
 .body { position: relative; flex: 1; min-height: 0; }
 .body canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -102,7 +108,7 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 1px s
 `;
 
 /** What a scene's plate says where the WebAssembly views cannot draw it. */
-const SCENE_NOTICE = 'A scene needs WebGPU and Caliper\'s WebAssembly views, which this browser or server does not have';
+const SCENE_NOTICE = `A scene needs WebGPU and ${PRODUCTS.web.title} WebAssembly views, which this browser or server does not have`;
 const HOVER_MS = 1000 / 30;
 
 export class CaliperView extends HTMLElement {
@@ -144,9 +150,9 @@ export class CaliperView extends HTMLElement {
   private readonly runBar = new RunBar(() => this.client, false, (r) => this.replied(r));
   private readonly root: ShadowRoot;
   private readonly parts: {
-    name: HTMLElement; info: HTMLElement; tools: HTMLElement; dot: HTMLElement; body: HTMLElement;
-    overlay: HTMLCanvasElement; tip: HTMLElement; msg: HTMLElement; plate: HTMLElement; wasm: HTMLElement; details: HTMLElement;
-    scrub: HTMLElement; scrubBtn: HTMLButtonElement; scrubRange: HTMLInputElement; scrubStep: HTMLElement;
+    name: HTMLElement; info: HTMLElement; tools: HTMLElement; reconnect: HTMLElement; retry: HTMLButtonElement; dot: HTMLElement;
+    body: HTMLElement; overlay: HTMLCanvasElement; tip: HTMLElement; msg: HTMLElement; plate: HTMLElement; wasm: HTMLElement;
+    details: HTMLElement; scrub: HTMLElement; scrubBtn: HTMLButtonElement; scrubRange: HTMLInputElement; scrubStep: HTMLElement;
   };
   /** 3.1: the linked selection this view draws, if one of its axes carries the selection's space. */
   private linked: { space: string; axis: LinkAxis; items: readonly number[] } | null = null;
@@ -160,7 +166,8 @@ export class CaliperView extends HTMLElement {
       return e;
     };
     this.parts = {
-      name: el('span', 'name'), info: el('span', 'info'), tools: el('span', 'tools'), dot: el('span', 'dot'),
+      name: el('span', 'name'), info: el('span', 'info'), tools: el('span', 'tools'), reconnect: el('span', 'reconnect'),
+      retry: el('button', 'tool retry'), dot: el('span', 'dot'),
       body: el('div', 'body'), overlay: el('canvas', 'overlay'), tip: el('div', 'tip'), msg: el('div', 'msg'),
       plate: el('div', 'plate'), wasm: el('div', 'wasm'), details: el('div', 'details'),
       scrub: el('div', 'scrub'), scrubBtn: el('button', 'scrub-btn'), scrubRange: el('input', 'scrub-range'), scrubStep: el('span', 'scrub-step'),
@@ -206,7 +213,7 @@ export class CaliperView extends HTMLElement {
   debugState(): Record<string, unknown> {
     return {
       view: this.names.join(','), renderer: this.renderer, drawer: this.drawer, wasmReady: this.wasmReady,
-      subs: [...this.subs], status: this.parts.dot.dataset.state, dataView: this.dataView,
+      subs: [...this.subs], status: this.parts.dot.dataset.state, reconnecting: !!this.client?.reconnecting, dataView: this.dataView,
       adapter: this.wasm?.stats?.adapter ?? null, wasmStats: this.wasm?.stats ?? null, info: this.parts.info.textContent,
       linked: this.linked, details: this.parts.details.hidden ? null : this.parts.details.textContent,
       run: this.runBar.el.hidden ? null : this.runBar.el.querySelector('.badge')?.textContent ?? null,
@@ -256,6 +263,11 @@ export class CaliperView extends HTMLElement {
    */
   resetView(): boolean {
     return this.wasm?.resetView?.() ?? false;
+  }
+
+  /** Retries a disconnected stream immediately when reconnecting. */
+  retry(): void {
+    this.client?.retryNow?.();
   }
 
   // --- 3.1: run controls ---------------------------------------------------------
@@ -459,8 +471,13 @@ export class CaliperView extends HTMLElement {
     const head = document.createElement('div');
     head.className = 'head';
     const p = this.parts;
+    p.reconnect.hidden = true;
+    p.retry.type = 'button';
+    p.retry.textContent = 'Retry';
+    p.retry.hidden = true;
+    p.retry.addEventListener('click', () => this.retry());
     p.dot.setAttribute('role', 'status');
-    head.append(p.name, this.picker.el, p.info, this.runBar.el, p.tools, p.dot);
+    head.append(p.name, this.picker.el, p.info, this.runBar.el, p.tools, p.reconnect, p.retry, p.dot);
     this.runBar.setButtons(this.hasAttribute('run-controls'));
     p.tip.hidden = true;
     p.wasm.hidden = true;
@@ -774,6 +791,8 @@ export class CaliperView extends HTMLElement {
     this.unlistenTimeline?.();
     this.unlistenTimeline = null;
     this.parts.scrub.hidden = true;
+    this.parts.reconnect.hidden = true;
+    this.parts.retry.hidden = true;
     if (this.wasm) {
       try {
         this.wasm.destroy();
@@ -823,6 +842,10 @@ export class CaliperView extends HTMLElement {
     }
     if (k && this.drawer === 'ts') this.ensureLive(k);
     if (this.gotData || this.wasmReady) return;
+    if (this.client?.reconnecting) {
+      this.message('Reconnecting to stream…');
+      return;
+    }
     const missing = !e && this.client?.state === 'open';
     this.message(missing ? `No view named ${this.names.join(', ')} yet` : 'Waiting for data');
   }
@@ -860,14 +883,28 @@ export class CaliperView extends HTMLElement {
   private status(): void {
     const c = this.client;
     const drawn = this.drawer === 'wasm' ? this.wasmReady : this.gotData;
-    const state = !c || c.state === 'ended' ? 'ended' : c.state === 'open' && drawn ? 'connected' : 'waiting';
+    const reconnecting = !!c?.reconnecting;
+    const state = !c || c.state === 'ended' ? 'ended' : reconnecting ? 'reconnecting' : c.state === 'open' && drawn ? 'connected' : 'waiting';
     const dot = this.parts.dot;
-    if (dot.dataset.state !== state) {
+    const prev = dot.dataset.state;
+    if (prev !== state) {
       dot.dataset.state = state;
-      dot.title = state === 'connected' ? 'Connected' : state === 'waiting' ? 'Waiting for data' : 'Ended';
+      dot.title = state === 'connected' ? 'Connected' : state === 'reconnecting' ? 'Reconnecting' : state === 'waiting' ? 'Waiting for data' : 'Ended';
       dot.setAttribute('aria-label', dot.title);
     }
+    this.parts.reconnect.hidden = !reconnecting;
+    this.parts.retry.hidden = !reconnecting;
+    if (reconnecting) {
+      const attempts = c?.retryCount ?? 0;
+      const delay = c?.nextRetryDelayMs;
+      this.parts.reconnect.textContent = 'Reconnecting';
+      this.parts.reconnect.title = typeof delay === 'number'
+        ? `Reconnecting (attempt ${attempts}, retry in ${(delay / 1000).toFixed(1)}s)`
+        : attempts > 0 ? `Reconnecting (attempt ${attempts})` : 'Reconnecting';
+    }
     if (state === 'ended' && !drawn) this.message('The stream has ended');
+    else if (state === 'reconnecting' && !drawn) this.message('Reconnecting to stream…');
+    else if (prev === 'reconnecting' && state === 'waiting' && !drawn) this.message('Waiting for data');
   }
 
   private pick(dv: DataView): void {
@@ -985,7 +1022,7 @@ export class CaliperView extends HTMLElement {
     const span = document.createElement('span');
     span.textContent = text;
     m.append(span);
-    if (error) this.msgTimer = setTimeout(() => this.message(this.gotData ? null : 'Waiting for data'), 5000);
+    if (error) this.msgTimer = setTimeout(() => this.message(this.gotData ? null : this.client?.reconnecting ? 'Reconnecting to stream…' : 'Waiting for data'), 5000);
   }
 
   private report(type: 'select' | 'pick' | 'hover', detail: Record<string, unknown>): void {

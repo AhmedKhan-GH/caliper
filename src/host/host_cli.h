@@ -72,6 +72,7 @@
 // (run_shot in shot.h).
 // ============================================================================
 #include "instrument_loader.h"
+#include "names_gen.h"
 #include "negotiation.h"
 #include "net/hub.h"
 #include "net/json.h"
@@ -177,7 +178,10 @@ inline const char* windows_unavailable(const CommandLine& cl) {
     if (cl.command == C::Serve) return "caliper serve";
     if (cl.command == C::Build) return "caliper build";
     if (cl.command != C::Run && cl.command != C::Dev && cl.command != C::Shot) return nullptr;
-    if (cl.api) return "Caliper API (--api)";
+    if (cl.api) {
+        static const std::string kApi = std::string(caliper_names::kProductHttpApiTitle) + " (--api)";
+        return kApi.c_str();
+    }
     if (!cl.url.empty()) return "attaching to a stream (--url)";
     return nullptr;
 }

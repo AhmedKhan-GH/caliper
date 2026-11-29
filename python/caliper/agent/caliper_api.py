@@ -43,6 +43,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from caliper._names_gen import PRODUCT_TITLES
+
 from .keyguard import SCRUBBER, describe_exception
 
 MAX_API_FILE_BYTES = 64 << 10
@@ -154,7 +156,7 @@ def read_api_file(path: Path) -> Endpoint:
             data = f.read(MAX_API_FILE_BYTES + 1)
     except FileNotFoundError:
         raise ApiFileError("caliper.no_api_file",
-                           "Caliper API is not running: there is no API file. Start Caliper with the API on.") from None
+                           f"{PRODUCT_TITLES['http_api']} is not running: there is no API file. Start Caliper with the API on.") from None
     except OSError as exc:
         raise ApiFileError("caliper.no_api_file", f"The API file cannot be read: {exc.strerror or 'error'}.") from None
     endpoint = parse_api_file(data)
@@ -251,7 +253,8 @@ def _with_image(result: dict, png: bytes) -> ToolOutput:
 def output_from_envelope(envelope: Any) -> ToolOutput:
     """A command result envelope (contracts section 7) as a tool output."""
     if not isinstance(envelope, dict) or not isinstance(envelope.get("ok"), bool):
-        return _error("caliper.bad_response", "Caliper API answered with something that is not a result envelope.")
+        return _error("caliper.bad_response",
+                      f"{PRODUCT_TITLES['http_api']} answered with something that is not a result envelope.")
     if not envelope["ok"]:
         err = envelope.get("error") if isinstance(envelope.get("error"), dict) else {}
         code = err.get("code") if isinstance(err.get("code"), str) else "command.failed"
@@ -323,7 +326,8 @@ class CaliperApi:
                 async for chunk in response.aiter_bytes():
                     total += len(chunk)
                     if total > MAX_RESPONSE_BYTES:
-                        raise ApiFileError("caliper.response_too_large", "Caliper API sent more than 32 MiB.")
+                        raise ApiFileError("caliper.response_too_large",
+                                           f"{PRODUCT_TITLES['http_api']} sent more than 32 MiB.")
                     chunks.append(chunk)
             finally:
                 await response.aclose()
@@ -340,12 +344,13 @@ class CaliperApi:
             return _error(exc.code, str(exc))
         except httpx2.ConnectError:
             return _error("caliper.unreachable",
-                          "Caliper API is not reachable. Is Caliper running with the API on?")
+                          f"{PRODUCT_TITLES['http_api']} is not reachable. Is Caliper running with the API on?")
         except httpx2.TimeoutException:
             return _error("caliper.timeout",
-                          f"Caliper API did not answer within {int(CALL_TIMEOUT_S)} seconds.")
+                          f"{PRODUCT_TITLES['http_api']} did not answer within {int(CALL_TIMEOUT_S)} seconds.")
         except httpx2.HTTPError as exc:
-            return _error("caliper.transport", f"The call to Caliper API failed: {describe_exception(exc)}")
+            return _error("caliper.transport",
+                          f"The call to {PRODUCT_TITLES['http_api']} failed: {describe_exception(exc)}")
 
     async def _call(self, command: str, args: dict, group: str, preview: str = "") -> ToolOutput:
         if command in self._not_for_agents:
@@ -374,7 +379,8 @@ class CaliperApi:
 
         body = json.dumps(args, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(body) > MAX_ARGS_BYTES:
-            return _error("command.invalid_args", "The arguments are larger than 1 MiB, the most Caliper API takes.")
+            return _error("command.invalid_args",
+                          f"The arguments are larger than 1 MiB, the most {PRODUCT_TITLES['http_api']} takes.")
         headers = {"X-Caliper-Origin": "agent"}
         if group:
             headers["X-Caliper-Group"] = group
@@ -383,14 +389,15 @@ class CaliperApi:
         response = await self._send("POST", f"/v0/commands/{quote(command, safe='.')}", body=body, headers=headers)
         if response.status_code == 404:
             return _error("caliper.no_command_layer",
-                          "This Caliper app has no command layer yet (Caliper API answered 404), "
+                          f"{PRODUCT_TITLES['app']} has no command layer yet ({PRODUCT_TITLES['http_api']} answered 404), "
                           "so only app_info, app_instruments, app_launch and capture_frame work.")
         if response.status_code != 200:
             return self._status_error(response)
         try:
             envelope = json.loads(response.content)
         except ValueError:
-            return _error("caliper.bad_response", "Caliper API answered with something that is not JSON.")
+            return _error("caliper.bad_response",
+                          f"{PRODUCT_TITLES['http_api']} answered with something that is not JSON.")
         return output_from_envelope(envelope)
 
     def _status_error(self, response: RawResponse, codes: dict | None = None) -> ToolOutput:
@@ -402,7 +409,7 @@ class CaliperApi:
         except ValueError:
             pass
         code = (codes or {}).get(response.status_code, f"caliper.http_{response.status_code}")
-        message = f"Caliper API answered HTTP {response.status_code}"
+        message = f"{PRODUCT_TITLES['http_api']} answered HTTP {response.status_code}"
         return _error(code, f"{message}: {reason}" if reason else f"{message}.")
 
     def _plain(self, response: RawResponse, codes: dict | None = None) -> ToolOutput:
@@ -411,7 +418,8 @@ class CaliperApi:
         try:
             result = json.loads(response.content)
         except ValueError:
-            return _error("caliper.bad_response", "Caliper API answered with something that is not JSON.")
+            return _error("caliper.bad_response",
+                          f"{PRODUCT_TITLES['http_api']} answered with something that is not JSON.")
         return ToolOutput(ok=True, text=_truncate(json.dumps(result, sort_keys=True, ensure_ascii=False)), result=result)
 
     async def blueprint_text(self, preview: str = "") -> tuple[str, str] | None:

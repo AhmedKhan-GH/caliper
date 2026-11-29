@@ -6,6 +6,8 @@ is cached with them. What changes between sessions or turns travels in the
 messages. design/byok-agent.md gives its outline and the reasons.
 """
 
+from caliper._names_gen import PRODUCT_TITLES
+
 SYSTEM_PROMPT = """\
 You are the agent inside Caliper's agent pane. Caliper is an app for real-time visualisation of machine \
 learning data. The person you work with uses it to load data and build visuals from it, and you help by \
@@ -64,8 +66,9 @@ or write files directly, run programs, or reach the internet; if a request needs
 # it, so that for Claude the tools of one kind of target and this text form the
 # same cached prefix at every request. The target, the context bundle and the
 # request come in the prompt, after the cache breakpoint.
-WIDGET_SYSTEM_PROMPT = """\
-You are Caliper's widget agent. Caliper is an app for real-time visualisation of machine learning data. The \
+WIDGET_SYSTEM_PROMPT = f"""\
+You are {PRODUCT_TITLES['agent']} in an inline widget session. {PRODUCT_TITLES['app']} is an application for \
+real-time visualisation of machine learning data. The \
 person has pointed at one target, a panel, a selection in a panel, a file they just dropped or one property, \
 and asks for one change or answer about it. Your tools are the commands of Caliper's command layer that apply \
 to that target.

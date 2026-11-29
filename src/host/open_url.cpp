@@ -1,8 +1,11 @@
 // Opening a link of the browser viewer in the default browser (open_url.h).
 #include "open_url.h"
 
+#include "names_gen.h"
+
 #include <cctype>
 #include <cstring>
+#include <string>
 #include <thread>
 
 #ifdef _WIN32
@@ -122,7 +125,7 @@ bool spawn_detached(const std::vector<std::string>& args, std::string* why) {
 
 bool open_in_default_browser(const std::string& url, std::string* why) {
     if (!viewer_link_openable(url)) {
-        if (why) *why = "not a link of the browser viewer";
+        if (why) *why = std::string("not a link of ") + std::string(caliper_names::kProductWebTitle);
         return false;
     }
 #ifdef _WIN32

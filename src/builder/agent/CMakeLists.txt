@@ -23,7 +23,9 @@ if(APPLE)
 endif()
 
 add_library(caliper_builder_agent STATIC ${_agent_sources})
-target_include_directories(caliper_builder_agent PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
+target_include_directories(caliper_builder_agent
+    PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}"
+    PRIVATE "${_caliper_repo_root}/src/host")
 target_link_libraries(caliper_builder_agent PUBLIC caliper_builder_acp)
 target_compile_features(caliper_builder_agent PUBLIC cxx_std_17)
 # The provider presets, which caliper-agent reads at start, embedded in the key
@@ -84,7 +86,9 @@ if(BUILD_TESTS AND NOT WIN32 AND TARGET caliper_builder_session_host AND TARGET 
         "${CMAKE_CURRENT_BINARY_DIR}/generated/caliper_builder/conformance_tasks_json.h" @ONLY)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_tasks}")
     add_executable(caliper-agent-conformance conformance/conformance_main.cpp)
-    target_include_directories(caliper-agent-conformance PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_include_directories(caliper-agent-conformance
+        PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        PRIVATE "${_caliper_repo_root}/src/host")
     target_link_libraries(caliper-agent-conformance PRIVATE caliper_builder_session_host caliper_builder_session
         caliper_builder_acp caliper_builder_agent caliper_builder_duckdb)
     target_compile_definitions(caliper-agent-conformance PRIVATE

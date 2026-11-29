@@ -15,10 +15,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-# libtorch is fetched by cmake/Dependencies.cmake at configure time when
-# third_party/libtorch* is absent (PYTORCH_VERSION there); the cache key pins
-# the same version so a bump in CMake misses the cache instead of reusing a
-# stale archive.
+# libtorch is resolved by cmake/Dependencies.cmake at configure time into the
+# shared cache (~/.cache/caliper/libtorch) when TorchConfig.cmake is absent.
+# LIBTORCH_VERSION matches registry/versions.toml (checked by scripts/registry.py)
+# so a version bump misses stale archives instead of reusing them.
 #
 # Compilers run through sccache (configure sets it as the compiler launcher),
 # which stores each object in the GitHub Actions cache, so a run recompiles
@@ -51,16 +51,14 @@ jobs:
     steps:
       # Submodules come from the repo's own script, not checkout's recursion:
       # some pins are not fetchable from their remotes (init-submodules.sh
-      # explains which and falls back to the default branch). It wipes
-      # third_party/ first, so the libtorch cache is restored only after it
-      # has run.
+      # explains which and falls back to the default branch).
       - uses: actions/checkout@v7
       - run: brew install ninja uv
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
-          path: third_party/libtorch
-          key: libtorch-macos-arm64-${{ env.LIBTORCH_VERSION }}
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
@@ -214,8 +212,8 @@ jobs:
       # hit the exact same sccache keys as macos-cpp.
       - uses: actions/cache@v6
         with:
-          path: third_party/libtorch
-          key: libtorch-macos-arm64-${{ env.LIBTORCH_VERSION }}
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
@@ -575,8 +573,8 @@ jobs:
       # hit the exact same sccache keys as macos-cpp.
       - uses: actions/cache@v6
         with:
-          path: third_party/libtorch
-          key: libtorch-macos-arm64-${{ env.LIBTORCH_VERSION }}
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
@@ -842,8 +840,8 @@ jobs:
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
-          path: third_party/libtorch-release
-          key: libtorch-win-cpu-${{ env.LIBTORCH_VERSION }}
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0

@@ -48,7 +48,9 @@
 #include "api/api_server.h"
 #include "api/session_gateway.h"
 #include "export_service.h"
+#include "names_gen.h"
 #include "net/hub.h"
+#include "progress_watchdog.h"
 
 #include <caliper_builder/session/session.h>
 
@@ -279,7 +281,8 @@ int main(int argc, char** argv) {
     auto server = std::make_unique<caliper_api::Server>(ao);
     server->set_command_gateway(caliper_api::make_session_gateway(*session));
     std::string err;
-    if (!server->start(&err)) return fail("Caliper API did not start: " + err);
+    if (!server->start(&err))
+        return fail(std::string(caliper_names::kProductHttpApiTitle) + " did not start: " + err);
     const fs::path api_file = data_dir / "api.json";
     {
         json f{{"version", 1},       {"pid", (long long)::getpid()}, {"port", server->port()},
@@ -299,7 +302,7 @@ int main(int argc, char** argv) {
     co.settings.custom_name = "Stub agent";
     co.settings.custom_command = "'" + agent_exe + "' --gate-dir '" + gate_dir.string() + "'";
     co.settings.agent = "custom";
-    co.client.stall_timeout_ms = 120000;
+    co.client.stall_timeout_ms = caliper_host::clamp_silence_int_ms(caliper_host::acp_silence_ms());
     SideChat::Hooks hooks;
     hooks.pending_approvals = [&session] { return session->registry().pending_approvals(); };
     auto chat = std::make_unique<SideChat>(co, hooks);

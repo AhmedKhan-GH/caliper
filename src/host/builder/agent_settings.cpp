@@ -2,6 +2,7 @@
 #include "builder/agent_settings.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "names_gen.h"
 
 #include <caliper_builder/agent/key_store.h>
 
@@ -19,6 +20,7 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <string>
 #include <thread>
 
 #ifndef _WIN32
@@ -679,7 +681,6 @@ void end_child(std::int64_t pid) {
 // before this thread reaps it.
 void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::SpawnOptions& spawn,
                      int timeout_ms) {
-    using clock = std::chrono::steady_clock;
     constexpr std::size_t kMaxOutput = 4u << 20;
     acp::RunResult r;
     std::unique_ptr<acp::Process> p = acp::Process::spawn(spawn, &r.error);
@@ -691,11 +692,12 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
             cancelled = shared->cancel;
         }
         p->close_stdin();
-        const auto deadline = clock::now() + std::chrono::milliseconds(timeout_ms);
+        caliper_host::ProgressWatchdog watchdog(timeout_ms);
         bool out_open = true, err_open = true;
         std::vector<char> buf(16 * 1024);
         auto take = [&](acp::IoStatus st, std::size_t got, std::string* sink, bool* truncated, bool* open) {
             if (st == acp::IoStatus::ok) {
+                if (got > 0) watchdog.touch(static_cast<std::uint64_t>(got));
                 const std::size_t room = kMaxOutput > sink->size() ? kMaxOutput - sink->size() : 0;
                 sink->append(buf.data(), std::min(got, room));
                 if (got > room) *truncated = true;
@@ -704,7 +706,7 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
             }
         };
         while (!cancelled && (out_open || err_open)) {
-            if (clock::now() >= deadline) {
+            if (watchdog.expired()) {
                 r.timed_out = true;
                 break;
             }
@@ -729,15 +731,17 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
         if (cancelled || r.timed_out) {
             r.status = p->terminate(2000);
         } else {
-            // Both streams closed: the child is ending. Wait for it within the
-            // deadline, and end it if the settings go meanwhile.
+            // Both streams closed: the child is ending. Wait for it within a
+            // bounded reaping window, and end it if the settings go meanwhile.
+            const std::int64_t reap_ms = timeout_ms > 0 ? std::min<std::int64_t>(timeout_ms, 5000) : 5000;
+            watchdog.reset(reap_ms);
             while (!p->wait_for(50, &r.status)) {
                 bool c = false;
                 {
                     std::lock_guard<std::mutex> lock(shared->m);
                     c = shared->cancel;
                 }
-                if (c || clock::now() >= deadline) {
+                if (c || watchdog.expired()) {
                     r.timed_out = !c;
                     r.status = p->terminate(2000);
                     break;
@@ -766,7 +770,8 @@ AgentSettings::~AgentSettings() { shutdown(); }
 void AgentSettings::start(Options o) {
     options_ = std::move(o);
     std::string why;
-    if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log) options_.log("settings", "widget agent", why);
+    if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log)
+        options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
 }
 
 void AgentSettings::set_open(bool open) {
@@ -788,7 +793,8 @@ void AgentSettings::bump() {
 void AgentSettings::save() {
     if (options_.settings_path.empty()) return;
     std::string why;
-    if (!write_agent_settings(options_.settings_path, data_, &why) && options_.log) options_.log("settings", "widget agent", why);
+    if (!write_agent_settings(options_.settings_path, data_, &why) && options_.log)
+        options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
 }
 
 void AgentSettings::choose_preset(const std::string& id) {
@@ -798,7 +804,7 @@ void AgentSettings::choose_preset(const std::string& id) {
     data_.providers[id];   // remembered from now on
     answer_ = {};
     changed();
-    if (options_.log) options_.log("provider", agent::find_preset(id)->name, "widget agent");
+    if (options_.log) options_.log("provider", agent::find_preset(id)->name, std::string(caliper_names::kProductAgentTitle));
 }
 
 void AgentSettings::set_base_url(std::string url) {
@@ -935,9 +941,11 @@ void AgentSettings::run_probe(std::vector<std::string> extra, bool list_only) {
     for (auto& a : extra) spawn.argv.push_back(std::move(a));
     if (!options_.source.empty()) {
         const fs::path source(options_.source);
-        spawn.env = {{"PYTHONPATH", (source / "python").string()}, {"PYTHONDONTWRITEBYTECODE", "1"}};
+        spawn.env = {{"PYTHONPATH", (source / "python").string()},
+                     {"PYTHONDONTWRITEBYTECODE", "1"},
+                     {"CALIPER_PROBE_HEARTBEAT", "1"}};
     } else {
-        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}};
+        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}, {"CALIPER_PROBE_HEARTBEAT", "1"}};
     }
     for (const auto& v : options_.probe_env) spawn.env.push_back(v);
     spawn.env_remove = options_.probe_env_remove;
@@ -1098,7 +1106,8 @@ std::string model_name(const AgentChoice& c, const std::string& id) {
 
 std::vector<std::string> AgentSettings::visible_text() const {
     const AgentChoice c = choice();
-    std::vector<std::string> out = {"Widget agent", "esc Close", "Provider", "Base URL", "Model", "List"};
+    std::vector<std::string> out = {std::string(caliper_names::kProductAgentTitle), "esc Close", "Provider", "Base URL",
+                                    "Model", "List"};
     for (const auto& p : agent::provider_presets()) out.push_back(p.name);
     const std::string note = gpu_note();
     if (!note.empty()) out.push_back(note);
@@ -1290,7 +1299,8 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
     auto label = [&](const WidgetRect& r, const char* t) { text_at(dl, L.ui, L.ui_size, ImVec2(r.x, r.y + ty), L.faint, t); };
 
     // The title strip.
-    text_at(dl, L.ui, L.ui_size, ImVec2(lay.title.x, lay.title.y + ty), L.text, "Widget agent");
+    text_at(dl, L.ui, L.ui_size, ImVec2(lay.title.x, lay.title.y + ty), L.text,
+            std::string(caliper_names::kProductAgentTitle));
     if (house_button(L, dl, lay.close, "##settings.close", "esc Close")) set_open(false);
     dl->AddLine(ImVec2(W.x + m.pad, lay.title.bottom() + m.gap), ImVec2(W.right() - m.pad, lay.title.bottom() + m.gap),
                 L.rule_faint);

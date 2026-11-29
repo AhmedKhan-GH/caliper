@@ -2,8 +2,11 @@
 // the one file of the module that includes duckdb.hpp.
 #include "db.h"
 
+#include "progress_watchdog.h"
+
 #include <duckdb.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -14,6 +17,12 @@
 #include <thread>
 
 namespace caliper_builder {
+
+uint32_t default_query_silence_ms() {
+    const int clamped = caliper_host::clamp_silence_int_ms(caliper_host::query_silence_ms());
+    return static_cast<uint32_t>(std::max(1, clamped));
+}
+
 namespace detail {
 
 using json = nlohmann::json;
@@ -218,8 +227,7 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
     const auto start = std::chrono::steady_clock::now();
     if (row_limit < 1) row_limit = 1;
     if (row_limit > kMaxQueryRows) row_limit = kMaxQueryRows;
-    if (timeout_ms < 1) timeout_ms = 1;
-    if (timeout_ms > kMaxQueryTimeoutMs) timeout_ms = kMaxQueryTimeoutMs;
+    if (timeout_ms == 0) timeout_ms = default_query_silence_ms();
     duckdb::Connection& con = *impl_->con;
     std::vector<duckdb::unique_ptr<duckdb::SQLStatement>> statements;
     try {
@@ -238,19 +246,66 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
         result.error = error_of(e);
         return result;
     }
-    // The watchdog interrupts the query when the time limit passes; it never fires after `done`.
+    // Enable DuckDB operator progress tracking without printing a terminal bar
+    // so the silence watchdog observes forward progress between fetched chunks.
+    struct ProgressConfigGuard {
+        duckdb::ClientContext* ctx = nullptr;
+        bool prev_enable = false;
+        bool prev_print = true;
+        int prev_wait = 2000;
+        explicit ProgressConfigGuard(duckdb::ClientContext* c) : ctx(c) {
+            if (!ctx) return;
+            prev_enable = ctx->config.enable_progress_bar;
+            prev_print = ctx->config.print_progress_bar;
+            prev_wait = ctx->config.wait_time;
+            ctx->config.enable_progress_bar = true;
+            ctx->config.print_progress_bar = false;
+            ctx->config.wait_time = 0;
+        }
+        ~ProgressConfigGuard() {
+            if (!ctx) return;
+            ctx->config.enable_progress_bar = prev_enable;
+            ctx->config.print_progress_bar = prev_print;
+            ctx->config.wait_time = prev_wait;
+        }
+    };
+    ProgressConfigGuard progress_guard(con.context.get());
+
+    // The silence watchdog interrupts the query when no progress is observed
+    // for `timeout_ms`; it never fires after `done`.
     std::mutex m;
     std::condition_variable cv;
     bool done = false, fired = false;
-    std::thread watchdog([&] {
+    caliper_host::ProgressWatchdog watchdog(static_cast<int64_t>(timeout_ms));
+    const auto poll_ms = std::clamp<uint32_t>(timeout_ms / 4, 5, 50);
+    std::thread watchdog_thread([&] {
+        uint64_t last_rows = 0;
+        double last_pct = 0.0;
         std::unique_lock<std::mutex> lock(m);
-        if (!cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return done; })) {
-            fired = true;
-            con.Interrupt();
+        while (!done) {
+            if (cv.wait_for(lock, std::chrono::milliseconds(poll_ms), [&] { return done; })) {
+                break;
+            }
+            if (con.context) {
+                auto qp = con.context->GetQueryProgress();
+                const uint64_t rows = qp.GetRowsProcesseed();
+                const double pct = qp.GetPercentage();
+                if (pct >= 0.0 && (rows != last_rows || pct != last_pct)) {
+                    last_rows = rows;
+                    last_pct = pct;
+                    watchdog.touch();
+                }
+            }
+            if (watchdog.expired()) {
+                fired = true;
+                con.Interrupt();
+                break;
+            }
         }
     });
     try {
         auto r = con.SendQuery(std::move(statements[0]));
+        watchdog.touch();
         if (r->HasError()) {
             result.error = error_of(*r);
         } else {
@@ -265,6 +320,7 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
                     if (r->HasError()) result.error = error_of(*r);
                     break;
                 }
+                watchdog.touch(static_cast<uint64_t>(chunk->size()));
                 for (duckdb::idx_t row = 0; row < chunk->size(); ++row) {
                     if (count == row_limit) {
                         result.truncated = true;
@@ -277,6 +333,7 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
                     }
                     result.rows.push_back(std::move(values));
                     ++count;
+                    if ((count & 1023u) == 0) watchdog.touch(1024);
                 }
             }
         }
@@ -288,13 +345,14 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
         done = true;
     }
     cv.notify_all();
-    watchdog.join();
+    watchdog_thread.join();
     try {
         con.Rollback();
     } catch (...) {
     }
     if (result.error && fired) {
-        result.error = Error("query.timeout", "The query ran past its time limit of " + std::to_string(timeout_ms) + " ms.");
+        result.error = Error("query.timeout",
+                             "The query made no progress within its silence limit of " + std::to_string(timeout_ms) + " ms.");
     }
     if (result.error) {
         result.rows = json::array();

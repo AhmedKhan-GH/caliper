@@ -622,7 +622,7 @@ entries:
   ids:
   - AGT-03
 - page: docs/agents/side-chat.md#agents
-  item: 'The agents the side chat runs: Claude Code, Codex, Gemini CLI, opencode or any ACP agent.'
+  item: 'The agents the side chat runs: Claude Code, Codex, Antigravity, opencode or any ACP agent.'
   ids:
   - AGT-03
 - page: docs/agents/widget-agent-startup.md#agent-startup

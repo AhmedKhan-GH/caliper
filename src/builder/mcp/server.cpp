@@ -2,6 +2,7 @@
 #include <caliper_builder/mcp/server.h>
 
 #include "codec.h"
+#include "names_gen.h"
 
 #include <caliper_builder/mcp/api_file.h>
 #include <caliper_builder/mcp/app_client.h>
@@ -16,6 +17,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #ifdef _WIN32
@@ -57,14 +59,21 @@ const char* const kMetaClientCapabilities = "io.modelcontextprotocol/clientCapab
 const char* const kMetaServerInfo = "io.modelcontextprotocol/serverInfo";
 const char* const kMetaSubscriptionId = "io.modelcontextprotocol/subscriptionId";
 
-const char* const kInstructions =
-    "caliper-mcp drives the Caliper app that runs on this machine, through Caliper API. app_info and app_instruments "
-    "describe the app and its instruments, app_launch opens an instrument's page, and capture_frame returns the frame the app "
-    "shows as a PNG. The other tools are the commands of Caliper's command layer: they read the data catalog, make "
-    "loaders and build instruments written as blueprints. An app without a command layer answers them with the error "
-    "mcp.no_command_layer. A command that deletes or overwrites saved data waits until the person approves it in the "
-    "app, for up to two minutes. The resources hold the Caliper documentation, the SDK headers, the JSON Schema of "
-    "the blueprint format and the command table.";
+const std::string& instructions_text() {
+    static const std::string text =
+        std::string(caliper_names::kProductMcpCodeName) + " drives " +
+        std::string(caliper_names::kProductAppTitle) + " that runs on this machine, through " +
+        std::string(caliper_names::kProductHttpApiTitle) +
+        ". app_info and app_instruments describe the app and its instruments, app_launch opens an instrument's page, "
+        "and capture_frame returns the frame the app shows as a PNG. The other tools are the commands of Caliper's "
+        "command layer: they read the data catalog, make loaders and build instruments written as blueprints. An app "
+        "without a command layer answers them with the error mcp.no_command_layer. A command that deletes or overwrites "
+        "saved data waits until the person approves it in the app, for up to two minutes. The resources hold the "
+        "Caliper documentation, " +
+        std::string(caliper_names::kProductSdkTitle) +
+        " headers, the JSON Schema of the blueprint format and the command table.";
+    return text;
+}
 
 constexpr std::size_t kResourcePage = 200;
 constexpr int kTtlStatic = 3600000;   // what changes only with caliper-mcp itself
@@ -73,7 +82,11 @@ constexpr int kTtlApp = 0;            // what depends on the running app
 
 std::string dump(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
-json server_info() { return {{"name", "caliper-mcp"}, {"title", "Caliper"}, {"version", CALIPER_MCP_VERSION}}; }
+json server_info() {
+    return {{"name", std::string(caliper_names::kProductMcpCodeName)},
+            {"title", std::string(caliper_names::kProductMcpTitle)},
+            {"version", CALIPER_MCP_VERSION}};
+}
 
 json capabilities() { return {{"tools", {{"listChanged", true}}}, {"resources", json::object()}}; }
 
@@ -271,7 +284,7 @@ struct Server::Impl {
     Reply discover() {
         return Reply::ok({{"supportedVersions", supported_protocol_versions()},
                           {"capabilities", capabilities()},
-                          {"instructions", kInstructions}},
+                          {"instructions", instructions_text()}},
                          kTtlStatic);
     }
 
@@ -292,7 +305,7 @@ struct Server::Impl {
         return Reply::ok({{"protocolVersion", chosen},
                           {"capabilities", capabilities()},
                           {"serverInfo", server_info()},
-                          {"instructions", kInstructions}});
+                          {"instructions", instructions_text()}});
     }
 
     Reply tools_list(const json& params) {
@@ -641,6 +654,7 @@ Server::Server(ServerOptions options, Sink sink, Log log) : impl_(std::make_uniq
     ao.origin = impl_->opt.origin;
     ao.command_timeout_ms = impl_->opt.command_timeout_ms;
     ao.app_timeout_ms = impl_->opt.app_timeout_ms;
+    ao.table_timeout_ms = impl_->opt.table_timeout_ms;
     ao.builtin = impl_->opt.builtin_table;
     Impl* impl = impl_.get();
     impl_->app = std::make_unique<AppClient>(std::move(ao), [impl](const std::string& l) { impl->diag(l); });

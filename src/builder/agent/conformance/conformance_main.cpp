@@ -47,6 +47,8 @@
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
+#include "names_gen.h"
+
 #include <duckdb.hpp>
 #include <nlohmann/json.hpp>
 
@@ -81,7 +83,10 @@ using namespace caliper_builder;
 
 namespace {
 
-constexpr const char* kSuiteName = "Caliper widget agent conformance";
+const std::string& suite_name() {
+    static const std::string name = std::string(caliper_names::kProductAgentTitle) + " conformance";
+    return name;
+}
 constexpr int kSuiteVersion = 1;
 constexpr const char* kFakeKey = "sk-ant-api03-TESTONLY-conformance-0123456789abcdef-fakeAA";
 constexpr int kRows = 200;
@@ -883,7 +888,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
     co.agent_env = spawn.env;
     co.agent_env_remove = spawn.env_remove;
     co.agent_cwd = w.ws;
-    co.request_timeout_ms = 60000;
+    co.request_timeout_ms = caliper_builder::acp::default_acp_silence_ms();
     co.stall_timeout_ms = o.timeout_s * 1000;
     acp::AcpClient client(co);
     acp::AgentInfo info;
@@ -1093,7 +1098,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    json doc = {{"suite", kSuiteName},
+    json doc = {{"suite", suite_name()},
                 {"suite_version", kSuiteVersion},
                 {"date", today()},
                 {"mode", p.kind == "scripted" ? "scripted-" + o.scripted : (p.offline ? "offline" : "real")},

@@ -26,6 +26,11 @@ interface Sub {
   subscribeId: number;
 }
 
+/** Initial reconnect delay in milliseconds (matches the native producer's 0.5 s base). */
+export const RECONNECT_BASE_MS = 500;
+/** Maximum reconnect delay in milliseconds (matches Wire Protocol v3 LIMITS.idleTimeoutMs, 30 s, and the native producer's 30 s cap). */
+export const RECONNECT_CAP_MS = 30_000;
+
 /** Close codes after which reconnecting cannot help. */
 const FINAL_CODES = new Set<number>([
   CLOSE.normal, CLOSE.goingAway, CLOSE.unsupportedMajor, CLOSE.roleRefused, CLOSE.protocolError,
@@ -60,7 +65,7 @@ export class SocketClient implements StreamClient {
   private closedByUs = false;
   private ended = false;
   private retries = 0;
-  private everOpen = false;
+  private _nextRetryDelayMs: number | null = null;
   private lastInput = 0;
   private pinged = false;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -77,9 +82,38 @@ export class SocketClient implements StreamClient {
     this.wantSession = s;
   }
 
+  get reconnecting(): boolean {
+    return this.state === 'connecting' && !this.closedByUs && !this.ended && (this.retryTimer !== null || this.retries > 0);
+  }
+
+  get retryCount(): number {
+    return this.retries;
+  }
+
+  get nextRetryDelayMs(): number | null {
+    return this._nextRetryDelayMs;
+  }
+
   connect(): void {
-    if (this.ws || this.closedByUs || this.ended) return;
+    if (this.ws || this.retryTimer || this.closedByUs || this.ended) return;
     this.open();
+  }
+
+  retryNow(): void {
+    if (this.closedByUs || this.ended) return;
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this._nextRetryDelayMs = null;
+      emit(this.listeners, 'onStatus', this.state);
+      this.open();
+      return;
+    }
+    if (!this.ws) {
+      this._nextRetryDelayMs = null;
+      emit(this.listeners, 'onStatus', this.state);
+      this.open();
+    }
   }
 
   close(): void {
@@ -211,6 +245,7 @@ export class SocketClient implements StreamClient {
   // --- connection -----------------------------------------------------------
 
   private open(): void {
+    this.stopTimers();
     this.ready = false;
     this.welcomed = false;
     this.hub = false;
@@ -232,13 +267,16 @@ export class SocketClient implements StreamClient {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => {
-      this.everOpen = true;
+      if (ws !== this.ws) return;
+      const wasReconnecting = this.retries > 0;
       this.retries = 0;
+      this._nextRetryDelayMs = null;
       this.lastInput = performance.now();
       // 3.1: this viewer shows controls and draws linked selections.
       // 3.2 draft: scenes, so that the producer lists its scene views; the WebAssembly views draw them.
       this.send({ type: 'hello', role: 'viewer', capabilities: [CAP.controls, CAP.selection, CAP.textParams, CAP.interpretation, CAP_SCENES], software: { name: 'caliper-view', version: VERSION } });
       this.startTimers();
+      if (wasReconnecting) emit(this.listeners, 'onStatus', this.state);
     };
     ws.onmessage = (ev) => {
       if (ws !== this.ws) return;
@@ -256,17 +294,23 @@ export class SocketClient implements StreamClient {
       this.ready = false;
       this.stopTimers();
       if (this.closedByUs) return;
-      if (this.ended || FINAL_CODES.has(ev.code) || (!this.everOpen && this.retries >= 3) || this.retries >= 10) {
+      if (this.ended || FINAL_CODES.has(ev.code)) {
         this.ended = true;
         this.setState('ended');
         return;
       }
-      this.setState('connecting');
-      const delay = Math.min(5000, 500 * 2 ** this.retries++);
+      const delay = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** Math.min(this.retries++, 20));
+      this._nextRetryDelayMs = delay;
+      this.state = 'connecting';
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
-        if (!this.closedByUs && !this.ended) this.open();
+        this._nextRetryDelayMs = null;
+        if (!this.closedByUs && !this.ended) {
+          emit(this.listeners, 'onStatus', this.state);
+          this.open();
+        }
       }, delay);
+      emit(this.listeners, 'onStatus', this.state);
     };
   }
 
@@ -290,6 +334,7 @@ export class SocketClient implements StreamClient {
     this.timer = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    this._nextRetryDelayMs = null;
   }
 
   private send(msg: Message): void {

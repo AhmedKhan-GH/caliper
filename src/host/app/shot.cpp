@@ -12,6 +12,7 @@
 #include "export_service.h"
 #include "host_services.h"
 #include "job_system.h"
+#include "names_gen.h"
 #include "negotiation.h"
 #include "pages/instrument_page.h"
 #include "renderer/host_renderer.h"
@@ -332,7 +333,7 @@ int run_shot(const CommandLine& cl) {
         // The API file goes into the data folder above, so a shot without
         // CALIPER_DATA_DIR never replaces the running app's api.json.
         if (!s.api->start(cl, "", data_root.string(), std::cout, &why))
-            return fail("cannot start Caliper API: " + why);
+            return fail("cannot start " + std::string(caliper_names::kProductHttpApiTitle) + ": " + why);
         g_stop = 0;
         old_int = std::signal(SIGINT, shot_on_signal);
         old_term = std::signal(SIGTERM, shot_on_signal);

@@ -62,10 +62,14 @@ scrubber, and the key reaches the SDK client as an explicit argument only.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import inspect
 import json
+import os
 import random
 import struct
+import sys
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -74,18 +78,22 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from ._watchdog import DEFAULT_SILENCE_S, ProgressWatchdog, resolve_silence_s
 from .keyguard import Secret, scrub
 from .offline import OfflineError, check_provider, is_loopback_host, trust_env
 
 PROBE_VERSION = 1
-PROBE_TIMEOUT_S = 60.0       # one test call, including the model's thinking
-LIST_TIMEOUT_S = 10.0        # the list of models and the server's own model entry
+PROBE_SILENCE_S = DEFAULT_SILENCE_S  # silence limit per probe stream (no fixed total wall cap)
+LIST_TIMEOUT_S = 10.0                # the list of models and the server's own model entry
 CONNECT_TIMEOUT_S = 10.0
-PROBE_MAX_TOKENS = 1024      # enough for a short thought and one tool call
+PROBE_MAX_TOKENS = 1024              # enough for a short thought and one tool call
 MAX_LISTED_MODELS = 1000
 MAX_ID_CHARS = 256
 MAX_ERROR_CHARS = 300
-MAX_STREAM_CHARS = 64 << 10  # what the probe reads of one streamed reply
+MAX_STREAM_CHARS = 64 << 10          # what the probe reads of one streamed reply
+
+_TOKEN_HEARTBEAT_INTERVAL_S = 0.25
+_last_token_heartbeat: float | None = None
 
 PROBE_TOOL = "record_number"
 PROBE_NUMBER = 7
@@ -218,7 +226,35 @@ def _context_from_entry(entry: Any) -> int | None:
     return None
 
 
-def _openai_client(base_url: str, key: Secret | None, transport: Any = None, native: dict | None = None):
+def _probe_silence_s() -> float:
+    if os.environ.get("CALIPER_PROBE_SILENCE_S", "").strip():
+        return resolve_silence_s("CALIPER_PROBE_SILENCE_S", PROBE_SILENCE_S)
+    if os.environ.get("CALIPER_PROBE_SILENCE_MS", "").strip():
+        return resolve_silence_s("CALIPER_PROBE_SILENCE_MS", PROBE_SILENCE_S)
+    return resolve_silence_s("CALIPER_PROBE_SILENCE_S", PROBE_SILENCE_S)
+
+
+def _emit_progress(stage: str) -> None:
+    """Emit a stderr progress line when CALIPER_PROBE_HEARTBEAT=1; never writes to stdout."""
+    global _last_token_heartbeat
+    if os.environ.get("CALIPER_PROBE_HEARTBEAT") != "1":
+        return
+    now = time.monotonic()
+    if stage == "token":
+        if _last_token_heartbeat is not None and now - _last_token_heartbeat < _TOKEN_HEARTBEAT_INTERVAL_S:
+            return
+        _last_token_heartbeat = now
+    else:
+        _last_token_heartbeat = None
+    try:
+        sys.stderr.write(f"[probe] {stage}\n")
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def _openai_client(base_url: str, key: Secret | None, transport: Any = None, native: dict | None = None,
+                   *, silence_s: float | None = None):
     from openai import AsyncOpenAI
     if native is not None:
         # Ollama: the test calls go to /api/chat with the preset's context length,
@@ -226,9 +262,13 @@ def _openai_client(base_url: str, key: Secret | None, transport: Any = None, nat
         from .ollama_native import DEFAULT_KEEP_ALIVE, OllamaNativeTransport
         transport = OllamaNativeTransport(base_url, num_ctx=native["num_ctx"],
                                           keep_alive=native.get("keep_alive", DEFAULT_KEEP_ALIVE), inner=transport)
+    effective_silence = _probe_silence_s() if silence_s is None else silence_s
+    read_write = effective_silence if effective_silence is not None and effective_silence > 0 else None
+    timeout = httpx2.Timeout(None, connect=CONNECT_TIMEOUT_S, read=read_write, write=read_write,
+                             pool=CONNECT_TIMEOUT_S)
     return AsyncOpenAI(base_url=base_url, api_key=key.reveal() if key is not None else "not-needed", max_retries=0,
-                       timeout=httpx2.Timeout(PROBE_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
-                       http_client=(httpx2.AsyncClient(transport=transport, trust_env=trust_env())
+                       timeout=timeout,
+                       http_client=(httpx2.AsyncClient(transport=transport, trust_env=trust_env(), timeout=timeout)
                                     if transport is not None or not trust_env() else None))
 
 
@@ -240,41 +280,69 @@ class _Reply:
     finish: str | None = None
 
 
-async def _stream_chat(client: Any, model: str, messages: list, *, tools: list | None, token_field: str) -> _Reply:
+async def _stream_chat(client: Any, model: str, messages: list, *, tools: list | None, token_field: str,
+                       silence_s: float | None = None) -> _Reply:
     """One streamed chat request, assembled; arguments may arrive whole or in pieces."""
     kwargs: dict = {"model": model, "messages": messages, "stream": True, token_field: PROBE_MAX_TOKENS}
     if tools is not None:
         kwargs["tools"] = tools
     reply = _Reply()
-    stream = await client.chat.completions.create(**kwargs)
+    watchdog = ProgressWatchdog(_probe_silence_s() if silence_s is None else silence_s)
+    try:
+        stream = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=watchdog.remaining_s())
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise httpx2.ReadTimeout("stream stalled") from exc
+    watchdog.touch()
+    iterator = aiter(stream)
     read = 0
-    async for chunk in stream:
-        for choice in chunk.choices or []:
-            delta = choice.delta
-            if choice.finish_reason:
-                reply.finish = choice.finish_reason
-            if delta is None:
-                continue
-            if delta.content:
-                reply.text += delta.content
-                read += len(delta.content)
-            extra = getattr(delta, "model_extra", None) or {}
-            for name in ("reasoning", "reasoning_content"):
-                value = extra.get(name)
-                if isinstance(value, str) and value:
-                    reply.reasoning_field = reply.reasoning_field or name
-                    read += len(value)
-            for call in delta.tool_calls or []:
-                slot = reply.calls.setdefault(call.index, {"name": "", "arguments": "", "chunks": 0})
-                if call.function is not None:
-                    if call.function.name:
-                        slot["name"] = call.function.name
-                    if call.function.arguments:
-                        slot["arguments"] += call.function.arguments
-                        slot["chunks"] += 1
-                        read += len(call.function.arguments)
-        if read > MAX_STREAM_CHARS:
-            break
+    try:
+        while True:
+            remaining = watchdog.remaining_s()
+            if remaining is not None and remaining <= 0.0:
+                raise httpx2.ReadTimeout("stream stalled")
+            try:
+                chunk = await asyncio.wait_for(anext(iterator), timeout=remaining)
+            except StopAsyncIteration:
+                break
+            except (asyncio.TimeoutError, TimeoutError) as exc:
+                raise httpx2.ReadTimeout("stream stalled") from exc
+            watchdog.touch()
+            _emit_progress("token")
+            for choice in chunk.choices or []:
+                delta = choice.delta
+                if choice.finish_reason:
+                    reply.finish = choice.finish_reason
+                if delta is None:
+                    continue
+                if delta.content:
+                    reply.text += delta.content
+                    read += len(delta.content)
+                extra = getattr(delta, "model_extra", None) or {}
+                for name in ("reasoning", "reasoning_content"):
+                    value = extra.get(name)
+                    if isinstance(value, str) and value:
+                        reply.reasoning_field = reply.reasoning_field or name
+                        read += len(value)
+                for call in delta.tool_calls or []:
+                    slot = reply.calls.setdefault(call.index, {"name": "", "arguments": "", "chunks": 0})
+                    if call.function is not None:
+                        if call.function.name:
+                            slot["name"] = call.function.name
+                        if call.function.arguments:
+                            slot["arguments"] += call.function.arguments
+                            slot["chunks"] += 1
+                            read += len(call.function.arguments)
+            if read > MAX_STREAM_CHARS:
+                break
+    finally:
+        close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+        if close is not None:
+            try:
+                closed = close()
+                if inspect.isawaitable(closed):
+                    await closed
+            except Exception:
+                pass
     if reply.reasoning_field is None and "<think>" in reply.text:
         reply.reasoning_field = "think_tags"
     return reply
@@ -319,6 +387,7 @@ async def _list_openai_models(client: Any, result: ProbeResult) -> dict | None:
     """Fills `result.models`; returns the chosen model's entry as the server sent it."""
     chosen = None
     models: list[str] = []
+    _emit_progress("models:start")
     try:
         async for m in client.models.list(timeout=LIST_TIMEOUT_S):
             mid = getattr(m, "id", None)
@@ -332,6 +401,8 @@ async def _list_openai_models(client: Any, result: ProbeResult) -> dict | None:
         status, message = _status_and_message(exc)
         result.error("models", _failure_code(exc), message)
         return None
+    finally:
+        _emit_progress("models:done")
     result.models = models
     return chosen
 
@@ -339,6 +410,7 @@ async def _list_openai_models(client: Any, result: ProbeResult) -> dict | None:
 async def _lmstudio_context(base_url: str, model: str, transport: Any, result: ProbeResult) -> int | None:
     parts = urlsplit(base_url)
     url = f"{parts.scheme}://{parts.netloc}/api/v0/models/{quote(model, safe='')}"
+    _emit_progress("lmstudio:start")
     try:
         async with httpx2.AsyncClient(transport=transport, timeout=LIST_TIMEOUT_S, trust_env=False) as http:
             response = await http.get(url)
@@ -348,6 +420,8 @@ async def _lmstudio_context(base_url: str, model: str, transport: Any, result: P
     except Exception as exc:
         result.error("context_length", _failure_code(exc), _status_and_message(exc)[1])
         return None
+    finally:
+        _emit_progress("lmstudio:done")
 
 
 def _kv_bytes_per_token(info: dict) -> int | None:
@@ -378,6 +452,7 @@ async def _ollama_context_in_force(base_url: str, model: str, transport: Any) ->
     """The context length Ollama runs a loaded model with (`GET /api/ps`), or None: another server answers 404."""
     parts = urlsplit(base_url.rstrip("/"))
     root = parts.path[: -len("/v1")] if parts.path.endswith("/v1") else parts.path
+    _emit_progress("ollama_ps:start")
     try:
         async with httpx2.AsyncClient(transport=transport, timeout=LIST_TIMEOUT_S, trust_env=False) as http:
             response = await http.get(f"{parts.scheme}://{parts.netloc}{root}/api/ps")
@@ -386,6 +461,8 @@ async def _ollama_context_in_force(base_url: str, model: str, transport: Any) ->
         loaded = response.json().get("models")
     except Exception:
         return None
+    finally:
+        _emit_progress("ollama_ps:done")
     for m in loaded if isinstance(loaded, list) else []:
         if isinstance(m, dict) and model in (m.get("name"), m.get("model")):
             value = m.get("context_length")
@@ -398,6 +475,7 @@ async def _ollama_show(base_url: str, model: str, transport: Any, result: ProbeR
     """Ollama's model metadata: fills kv_bytes_per_token, and returns the model's context length."""
     parts = urlsplit(base_url.rstrip("/"))
     root = parts.path[: -len("/v1")] if parts.path.endswith("/v1") else parts.path
+    _emit_progress("ollama_show:start")
     try:
         async with httpx2.AsyncClient(transport=transport, timeout=LIST_TIMEOUT_S, trust_env=False) as http:
             response = await http.post(f"{parts.scheme}://{parts.netloc}{root}/api/show", json={"model": model})
@@ -406,6 +484,8 @@ async def _ollama_show(base_url: str, model: str, transport: Any, result: ProbeR
         info = response.json().get("model_info")
     except Exception:
         return None
+    finally:
+        _emit_progress("ollama_show:done")
     if not isinstance(info, dict):
         return None
     per_token = _kv_bytes_per_token(info)
@@ -417,77 +497,86 @@ async def _ollama_show(base_url: str, model: str, transport: Any, result: ProbeR
         else None
 
 
-async def _probe_tools(client: Any, result: ProbeResult) -> None:
+async def _probe_tools(client: Any, result: ProbeResult, *, silence_s: float | None = None) -> None:
     messages = [{"role": "user", "content": PROBE_TOOL_PROMPT}]
     strict, token_field = True, "max_completion_tokens"
     answered = False
-    for _attempt in range(3):
-        try:
-            reply = await _stream_chat(client, result.model, messages, tools=[_tool_definition(strict)],
-                                       token_field=token_field)
-        except Exception as exc:
-            status, message = _status_and_message(exc)
-            lowered = message.lower()
-            if status == 400 and strict and "strict" in lowered:
-                strict = False
-                continue
-            if status == 400 and token_field == "max_completion_tokens" and "max_completion_tokens" in lowered:
-                token_field = "max_tokens"
-                continue
-            if status in (400, 422) and _names_tools(message):
-                result.tools = Capability(False, "probe", "The server refused a request with a tool: " + message)
+    _emit_progress("tools:start")
+    try:
+        for _attempt in range(3):
+            try:
+                reply = await _stream_chat(client, result.model, messages, tools=[_tool_definition(strict)],
+                                           token_field=token_field, silence_s=silence_s)
+            except Exception as exc:
+                status, message = _status_and_message(exc)
+                lowered = message.lower()
+                if status == 400 and strict and "strict" in lowered:
+                    strict = False
+                    continue
+                if status == 400 and token_field == "max_completion_tokens" and "max_completion_tokens" in lowered:
+                    token_field = "max_tokens"
+                    continue
+                if status in (400, 422) and _names_tools(message):
+                    result.tools = Capability(False, "probe", "The server refused a request with a tool: " + message)
+                else:
+                    result.error("tools", _failure_code(exc), message)
+                break
             else:
-                result.error("tools", _failure_code(exc), message)
-            break
-        else:
-            answered = True
-            if reply.reasoning_field:
-                result.quirks["reasoning_field"] = reply.reasoning_field
-            if _called_with_number(reply):
-                result.tools = Capability(True, "probe", f"The model called {PROBE_TOOL} as asked.")
-                chunks = max(c["chunks"] for c in reply.calls.values())
-                result.quirks["streamed_arguments"] = "whole" if chunks <= 1 else "pieces"
-            elif reply.calls:
-                result.tools = Capability(False, "probe", "The model called a tool, but not as asked.")
-            elif reply.finish == "length":
-                # A thinking model can spend the output limit before it calls the
-                # tool; that says nothing about tool calling.
-                result.error("tools", "probe.cut_off", "The reply reached the probe's output limit before it "
-                                                       "called the tool.")
-            else:
-                result.tools = Capability(False, "probe", "The model answered in text instead of calling the tool.")
-            break
-    if answered or result.tools.value is False:
-        # What the server took; unknown when no request got through.
-        result.quirks["strict"] = strict
-        result.quirks["max_tokens_field"] = token_field
+                answered = True
+                if reply.reasoning_field:
+                    result.quirks["reasoning_field"] = reply.reasoning_field
+                if _called_with_number(reply):
+                    result.tools = Capability(True, "probe", f"The model called {PROBE_TOOL} as asked.")
+                    chunks = max(c["chunks"] for c in reply.calls.values())
+                    result.quirks["streamed_arguments"] = "whole" if chunks <= 1 else "pieces"
+                elif reply.calls:
+                    result.tools = Capability(False, "probe", "The model called a tool, but not as asked.")
+                elif reply.finish == "length":
+                    # A thinking model can spend the output limit before it calls the
+                    # tool; that says nothing about tool calling.
+                    result.error("tools", "probe.cut_off", "The reply reached the probe's output limit before it "
+                                                           "called the tool.")
+                else:
+                    result.tools = Capability(False, "probe", "The model answered in text instead of calling the tool.")
+                break
+        if answered or result.tools.value is False:
+            # What the server took; unknown when no request got through.
+            result.quirks["strict"] = strict
+            result.quirks["max_tokens_field"] = token_field
+    finally:
+        _emit_progress("tools:done")
 
 
-async def _probe_vision(client: Any, result: ProbeResult, colour: str) -> None:
+async def _probe_vision(client: Any, result: ProbeResult, colour: str, *, silence_s: float | None = None) -> None:
     png = base64.b64encode(solid_png(COLOURS[colour])).decode("ascii")
     messages = [{"role": "user", "content": [
         {"type": "text", "text": PROBE_VISION_PROMPT},
         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png}"}}]}]
     token_field = result.quirks.get("max_tokens_field", "max_completion_tokens")
+    _emit_progress("vision:start")
     try:
-        reply = await _stream_chat(client, result.model, messages, tools=None, token_field=token_field)
-    except Exception as exc:
-        status, message = _status_and_message(exc)
-        if status in (400, 422) and _names_images(message):
-            result.vision = Capability(False, "probe", "The server refused a request with an image: " + message)
+        try:
+            reply = await _stream_chat(client, result.model, messages, tools=None, token_field=token_field,
+                                       silence_s=silence_s)
+        except Exception as exc:
+            status, message = _status_and_message(exc)
+            if status in (400, 422) and _names_images(message):
+                result.vision = Capability(False, "probe", "The server refused a request with an image: " + message)
+            else:
+                result.error("vision", _failure_code(exc), message)
+            return
+        if reply.reasoning_field and "reasoning_field" not in result.quirks:
+            result.quirks["reasoning_field"] = reply.reasoning_field
+        words = "".join(c if c.isalpha() else " " for c in _visible_text(reply.text).lower()).split()
+        if colour not in words and reply.finish == "length":
+            result.error("vision", "probe.cut_off", "The reply reached the probe's output limit before it named a colour.")
+            return
+        if colour in words:
+            result.vision = Capability(True, "probe", f"The model named the colour of a {colour} image.")
         else:
-            result.error("vision", _failure_code(exc), message)
-        return
-    if reply.reasoning_field and "reasoning_field" not in result.quirks:
-        result.quirks["reasoning_field"] = reply.reasoning_field
-    words = "".join(c if c.isalpha() else " " for c in _visible_text(reply.text).lower()).split()
-    if colour not in words and reply.finish == "length":
-        result.error("vision", "probe.cut_off", "The reply reached the probe's output limit before it named a colour.")
-        return
-    if colour in words:
-        result.vision = Capability(True, "probe", f"The model named the colour of a {colour} image.")
-    else:
-        result.vision = Capability(False, "probe", f"The model did not name the colour of a {colour} image.")
+            result.vision = Capability(False, "probe", f"The model did not name the colour of a {colour} image.")
+    finally:
+        _emit_progress("vision:done")
 
 
 async def probe_openai_compatible(base_url: str, model: str, key: Secret | None, *, preset: str | None = None,
@@ -501,7 +590,8 @@ async def probe_openai_compatible(base_url: str, model: str, key: Secret | None,
     except OfflineError as exc:
         result.error("models", exc.code, str(exc))
         return result
-    client = _openai_client(base_url, key, transport, native)
+    silence_s = _probe_silence_s()
+    client = _openai_client(base_url, key, transport, native, silence_s=silence_s)
     try:
         entry = await _list_openai_models(client, result)
         if list_only:
@@ -519,9 +609,9 @@ async def probe_openai_compatible(base_url: str, model: str, key: Secret | None,
                                                "The context length the preset loads the model with.")
         elif context is not None:
             result.context_length = Capability(context, "server", "Reported by the server's list of models.")
-        await _probe_tools(client, result)
+        await _probe_tools(client, result, silence_s=silence_s)
         if vision:
-            await _probe_vision(client, result, colour or random.choice(sorted(COLOURS)))
+            await _probe_vision(client, result, colour or random.choice(sorted(COLOURS)), silence_s=silence_s)
         else:
             result.vision = Capability(None, "unknown", "The vision probe was not run.")
         if local and native is None and context is None:
@@ -562,6 +652,7 @@ async def probe_claude(model: str, key: Secret | None, *, transport: Any = None,
                                          if transport is not None or not trust_env() else None))
     try:
         models: list[str] = []
+        _emit_progress("claude_models:start")
         try:
             async for m in client.models.list(limit=100):
                 if isinstance(m.id, str) and len(m.id) <= MAX_ID_CHARS:
@@ -571,9 +662,12 @@ async def probe_claude(model: str, key: Secret | None, *, transport: Any = None,
             result.models = models
         except Exception as exc:
             result.error("models", _failure_code(exc), _status_and_message(exc)[1])
+        finally:
+            _emit_progress("claude_models:done")
         if list_only:
             return result
         result.tools = Capability(True, "known", "Every model the Claude API offers calls tools.")
+        _emit_progress("claude_retrieve:start")
         try:
             info = await client.models.retrieve(model)
         except Exception as exc:
@@ -582,6 +676,8 @@ async def probe_claude(model: str, key: Secret | None, *, transport: Any = None,
             if code == "probe.model_unavailable":
                 result.tools = Capability(None, "unknown", "The Claude API does not offer this model to this key.")
             return result
+        finally:
+            _emit_progress("claude_retrieve:done")
         if isinstance(info.max_input_tokens, int) and info.max_input_tokens > 0:
             result.context_length = Capability(info.max_input_tokens, "server", "From the Models API.")
         caps = info.capabilities

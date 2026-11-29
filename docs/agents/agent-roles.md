@@ -1,6 +1,6 @@
 # Agent Roles
 
-Agents in Caliper App work in two roles. The **side chat** is a chat pane where your own agent, such as Claude Code, Codex, Gemini CLI, or opencode, handles conversations and larger tasks. **Caliper Agent** works inline on one target at a time, such as a panel, selection, dropped file, or property. It shows its change in place for you to accept or reject.
+Agents in Caliper App work in two roles. The **side chat** is a chat pane where your own agent, such as Claude Code, Codex, Antigravity, or opencode, handles conversations and larger tasks. **Caliper Agent** works inline on one target at a time, such as a panel, selection, dropped file, or property. It shows its change in place for you to accept or reject.
 
 ```mermaid
 flowchart LR
@@ -31,7 +31,7 @@ Both roles share one journal and one undo history, and their commands run one at
 
 The side chat handles conversations and multi-step tasks. For example, you can ask: "Load the CSV files in runs/, write a loader that joins them on step, and build loss and accuracy panels." The chat agent reads the files and writes the loader. After you approve the loader, the agent runs it, builds the panels, and reports what it did.
 
-The chat agent is your own program, and the app starts it as a separate process. The app detects Claude Code (through its ACP adapter), Codex (through its adapter), Gemini CLI, and opencode. You can also add any other ACP agent by its command. The chat agent calls Caliper tools through Caliper MCP. It also uses its own tools, such as file edits, shell commands, and web search, within its settings.
+The chat agent is your own program, and the app starts it as a separate process. The app detects Claude Code (through its ACP adapter), Codex (through its adapter), Antigravity, and opencode. You can also add any other ACP agent by its command. The chat agent calls Caliper tools through Caliper MCP. It also uses its own tools, such as file edits, shell commands, and web search, within its settings.
 
 ## Caliper Agent
 
@@ -44,7 +44,7 @@ Caliper Agent (`caliper-agent`) is Caliper's built-in ACP agent and runs in a se
 | Aspect | Side Chat | Caliper Agent (Widget Role) |
 |---|---|---|
 | Purpose | Conversations and larger tasks: new dashboards, loader scripts, project code, and explanations | One panel, selection, dropped file, or property in a few seconds |
-| Agent | Your own ACP agent: Claude Code, Codex, Gemini CLI, opencode, or any custom command | `caliper-agent`, Caliper's built-in ACP agent |
+| Agent | Your own ACP agent: Claude Code, Codex, Antigravity, opencode, or any custom command | `caliper-agent`, Caliper's built-in ACP agent |
 | Model | Any hosted or local model that your agent supports | Claude Haiku 5.5 at low effort by default, another hosted model, or a local model server |
 | Login | Done once in your terminal with the agent itself. The app never sees a credential | A provider key stored in the system credential store. A local model server needs no key |
 | Cost | Your external agent plan or account | Your provider account, billed per token. A local model has no bill |

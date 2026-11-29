@@ -497,9 +497,9 @@ TEST_CASE("cli: Windows refuses serve, build, --api and --url with one message, 
     CHECK(refused({"serve"}) == "caliper serve");
     CHECK(refused({"serve", "--port", "0", "--allow-control"}) == "caliper serve");
     CHECK(refused({"build", "/a"}) == "caliper build");
-    CHECK(refused({"--api"}) == "Caliper API (--api)");
-    CHECK(refused({"dev", "/a", "--api", "--api-port", "0"}) == "Caliper API (--api)");
-    CHECK(refused({"shot", "--launch", "x", "--out", "o.png", "--api"}) == "Caliper API (--api)");
+    CHECK(refused({"--api"}) == "Caliper HTTP API (--api)");
+    CHECK(refused({"dev", "/a", "--api", "--api-port", "0"}) == "Caliper HTTP API (--api)");
+    CHECK(refused({"shot", "--launch", "x", "--out", "o.png", "--api"}) == "Caliper HTTP API (--api)");
     CHECK(refused({"--url", "ws://127.0.0.1:1/v3/stream?token=t"}) == "attaching to a stream (--url)");
     for (std::vector<const char*> fine : {std::vector<const char*>{}, {"dev", "/a"}, {"--hidden"},
                                           {"list"}, {"check", "/a"}, {"install", "/a"}, {"new", "x"},

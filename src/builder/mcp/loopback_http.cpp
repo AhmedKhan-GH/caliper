@@ -1,8 +1,11 @@
 // The loopback HTTP/1.1 client (loopback_http.h).
 #include <caliper_builder/mcp/loopback_http.h>
 
+#include "progress_watchdog.h"
+
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 
 #ifndef _WIN32
@@ -17,6 +20,10 @@
 #endif
 
 namespace caliper_builder::mcp {
+
+int default_mcp_silence_ms() {
+    return caliper_host::clamp_silence_int_ms(caliper_host::mcp_silence_ms());
+}
 
 std::string HttpResponse::header(const std::string& lower_name) const {
     for (const auto& h : headers)
@@ -193,7 +200,10 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     if (out.error) return out;
     const std::string where = where_of(port);
     const auto start = Clock::now();
-    const auto deadline = start + std::chrono::milliseconds(std::max(1, limits.total_timeout_ms));
+    const bool has_total_cap = limits.total_timeout_ms > 0;
+    const auto deadline =
+        has_total_cap ? start + std::chrono::milliseconds(limits.total_timeout_ms) : Clock::time_point::max();
+    caliper_host::ProgressWatchdog watchdog(static_cast<int64_t>(std::max(1, limits.read_timeout_ms)));
     auto cancelled = [&] { return cancel && cancel->load(); };
     auto fail = [&](const char* code, std::string message) {
         out.error = {code, std::move(message), where};
@@ -240,8 +250,8 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
         if (errno == ECONNREFUSED) return fail("http.connect_refused", "Nothing listens on " + where + ".");
         if (errno != EINPROGRESS && errno != EINTR)
             return fail("http.connect_failed", "The connection to " + where + " failed: " + std::strerror(errno) + ".");
-        const auto connect_deadline =
-            std::min(deadline, start + std::chrono::milliseconds(std::max(1, limits.connect_timeout_ms)));
+        auto connect_deadline = start + std::chrono::milliseconds(std::max(1, limits.connect_timeout_ms));
+        if (has_total_cap) connect_deadline = std::min(deadline, connect_deadline);
         for (;;) {
             if (cancelled()) return fail("http.cancelled", "The request was cancelled.");
             const int left = ms_left(connect_deadline);
@@ -258,6 +268,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
         if (soerr != 0)
             return fail("http.connect_failed", "The connection to " + where + " failed: " + std::strerror(soerr) + ".");
     }
+    watchdog.touch();
 
     // Send. A server may answer early and close (a refusal); then the answer is
     // still read below.
@@ -265,10 +276,16 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     bool send_broken = false;
     while (sent < wire.size()) {
         if (cancelled()) return fail("http.cancelled", "The request was cancelled.");
-        const int left = ms_left(deadline);
-        if (left == 0) return fail("http.timeout", "The request to " + where + " was not sent in time.");
+        int wait_ms = 100;
+        if (has_total_cap) {
+            const int left_total = ms_left(deadline);
+            if (left_total == 0) return fail("http.timeout", "The request to " + where + " was not sent in time.");
+            wait_ms = std::min(wait_ms, left_total);
+        }
+        if (watchdog.expired()) return fail("http.timeout", "Sending the request to " + where + " stalled.");
+        wait_ms = std::min(wait_ms, static_cast<int>(std::clamp<int64_t>(watchdog.remaining_ms(), 1, 100)));
         pollfd p{sock.fd, POLLOUT, 0};
-        const int r = ::poll(&p, 1, std::min(left, 100));
+        const int r = ::poll(&p, 1, wait_ms);
         if (r < 0) {
             if (errno == EINTR) continue;
             return fail("http.io_error", std::string("poll failed: ") + std::strerror(errno) + ".");
@@ -277,6 +294,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
         const ssize_t n = ::send(sock.fd, wire.data() + sent, wire.size() - sent, send_flags);
         if (n > 0) {
             sent += std::size_t(n);
+            watchdog.touch(static_cast<uint64_t>(n));
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
             continue;
         } else {
@@ -292,18 +310,21 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     std::size_t head_end = std::string::npos;   // the index after the blank line
     long long declared = -1;
     bool head_parsed = false;
-    auto last_byte = Clock::now();
     bool eof = false;
     bool reset = false;
     char chunk[16384];
     while (!eof) {
         if (cancelled()) return fail("http.cancelled", "The request was cancelled.");
-        const int left_total = ms_left(deadline);
-        if (left_total == 0) return fail("http.timeout", "No complete answer from " + where + " in time.");
-        const int left_idle = ms_left(last_byte + std::chrono::milliseconds(std::max(1, limits.read_timeout_ms)));
-        if (left_idle == 0) return fail("http.read_timeout", "The answer from " + where + " stalled.");
+        int wait_ms = 100;
+        if (has_total_cap) {
+            const int left_total = ms_left(deadline);
+            if (left_total == 0) return fail("http.timeout", "No complete answer from " + where + " in time.");
+            wait_ms = std::min(wait_ms, left_total);
+        }
+        if (watchdog.expired()) return fail("http.read_timeout", "The answer from " + where + " stalled.");
+        wait_ms = std::min(wait_ms, static_cast<int>(std::clamp<int64_t>(watchdog.remaining_ms(), 1, 100)));
         pollfd p{sock.fd, POLLIN, 0};
-        const int r = ::poll(&p, 1, std::min({left_total, left_idle, 100}));
+        const int r = ::poll(&p, 1, wait_ms);
         if (r < 0) {
             if (errno == EINTR) continue;
             return fail("http.io_error", std::string("poll failed: ") + std::strerror(errno) + ".");
@@ -322,7 +343,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
             }
             return fail("http.io_error", std::string("Reading the answer failed: ") + std::strerror(errno) + ".");
         }
-        last_byte = Clock::now();
+        watchdog.touch(static_cast<uint64_t>(n));
         buf.append(chunk, std::size_t(n));
         if (!head_parsed) {
             head_end = buf.find("\r\n\r\n");

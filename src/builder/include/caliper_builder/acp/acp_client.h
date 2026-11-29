@@ -2,7 +2,7 @@
 // caliper_builder::acp::AcpClient: the client side of the Agent Client
 // Protocol (https://agentclientprotocol.com), protocol version 1, over the
 // stdio of an agent that it starts as a child process. It knows nothing about
-// which agent it runs: Claude Code through its adapter, Codex, Gemini CLI, a
+// which agent it runs: Claude Code through its adapter, Codex, Antigravity, a
 // Caliper-built agent or the stub of the tests all look the same to it.
 //
 // The life of a client:
@@ -82,6 +82,10 @@ struct McpServer {
     std::vector<EnvVar> env;
 };
 
+// Default ACP silence window: 30 s (3 missed 10 s protocol heartbeats),
+// overridable with CALIPER_ACP_SILENCE_MS or CALIPER_WATCHDOG_SILENCE_MS.
+int default_acp_silence_ms();
+
 struct AcpClientOptions {
     std::vector<std::string> agent_argv;        // the agent's command and arguments
     std::vector<EnvVar> agent_env;              // added to the agent's environment
@@ -90,9 +94,9 @@ struct AcpClientOptions {
     std::string client_name = "caliper";
     std::string client_title = "Caliper";
     std::string client_version = "0.0.0";
-    int request_timeout_ms = 60000;   // initialize, session/new
+    int request_timeout_ms = default_acp_silence_ms();  // initialize, session/new silence limit
     int cancel_timeout_ms = 10000;    // from session/cancel to the end of the turn
-    int stall_timeout_ms = 120000;    // silence in a turn before a stalled event; <= 0: never
+    int stall_timeout_ms = default_acp_silence_ms();    // silence in a turn before a stalled event; <= 0: never
     int kill_grace_ms = 3000;         // from SIGTERM to SIGKILL in shutdown()
     std::size_t max_message_bytes = 8u << 20;
     std::size_t max_events = 20000;   // queued events; past it the oldest chunks are dropped

@@ -2,11 +2,13 @@
 #include <caliper_builder/mcp/app_client.h>
 
 #include "codec.h"
+#include "names_gen.h"
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
 
 #include <algorithm>
+#include <string>
 
 namespace caliper_builder::mcp {
 
@@ -36,9 +38,10 @@ std::string seconds(int ms) {
 // A transport fault, or an API file fault, as a tool error.
 Error transport_error(const Error& http, int timeout_ms) {
     const std::string& c = http.code;
+    const std::string api_name(caliper_names::kProductHttpApiTitle);
     if (c == "http.connect_refused")
         return {"mcp.app_unreachable",
-                "Caliper API does not answer on " + http.where +
+                api_name + " does not answer on " + http.where +
                     ": the app named in the API file may have exited. Start the app with --api.",
                 http.where};
     if (c == "http.connect_timeout" || c == "http.read_timeout" || c == "http.timeout")
@@ -46,25 +49,27 @@ Error transport_error(const Error& http, int timeout_ms) {
     if (c == "http.cancelled") return {"mcp.cancelled", "The call was cancelled.", ""};
     if (c == "http.too_large") return {"mcp.response_too_large", http.message, http.where};
     if (c == "http.bad_response" || c == "http.redirect")
-        return {"mcp.bad_response", "Caliper API gave an answer caliper-mcp does not take: " + http.message, http.where};
-    return {"mcp.app_unreachable", "Caliper API could not be reached: " + http.message, http.where};
+        return {"mcp.bad_response", api_name + " gave an answer caliper-mcp does not take: " + http.message,
+                http.where};
+    return {"mcp.app_unreachable", api_name + " could not be reached: " + http.message, http.where};
 }
 
 // The tool error of an HTTP status that is not success, common to every route.
 Error status_error(const HttpResponse& r, const std::string& what) {
     const std::string msg = server_message(r);
+    const std::string api_name(caliper_names::kProductHttpApiTitle);
     switch (r.status) {
         case 401:
             return {"mcp.unauthorized",
-                    "Caliper API refused the session token from the API file; the app may have restarted. Retry the call.",
+                    api_name + " refused the session token from the API file; the app may have restarted. Retry the call.",
                     what};
-        case 403: return {"mcp.forbidden", "Caliper API refused the request (403): " + msg, what};
+        case 403: return {"mcp.forbidden", api_name + " refused the request (403): " + msg, what};
         case 503: return {"mcp.app_busy", "The app is busy or closing (503): " + msg + ". Retry in a moment.", what};
         case 504:
             return {"mcp.app_timeout", "The app did not take the request in time (504): " + msg + ". Retry in a moment.",
                     what};
         default:
-            return {"mcp.http_error", "Caliper API answered " + std::to_string(r.status) + ": " + msg, what};
+            return {"mcp.http_error", api_name + " answered " + std::to_string(r.status) + ": " + msg, what};
     }
 }
 
@@ -150,7 +155,8 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
             req.method = "GET";
             req.target = "/v0/commands";
             HttpLimits limits;
-            limits.read_timeout_ms = limits.total_timeout_ms = options_.table_timeout_ms;
+            limits.read_timeout_ms = options_.table_timeout_ms;
+            limits.total_timeout_ms = 0;
             limits.max_body_bytes = options_.max_table_bytes;
             Sent s = send(req, limits, nullptr);
             bool cache = false;
@@ -219,7 +225,8 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
     HttpRequest req;
     HttpLimits limits;
     limits.max_body_bytes = options_.max_response_bytes;
-    limits.read_timeout_ms = limits.total_timeout_ms = options_.app_timeout_ms;
+    limits.read_timeout_ms = options_.app_timeout_ms;
+    limits.total_timeout_ms = 0;
     enum class Route { info, instruments, launch, capture, command } route = Route::command;
     if (d.name == "app.info") {
         route = Route::info;
@@ -245,7 +252,8 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         req.body = body;
         req.headers.push_back({"Content-Type", "application/json"});
         req.headers.push_back({"X-Caliper-Origin", options_.origin});
-        limits.read_timeout_ms = limits.total_timeout_ms = options_.command_timeout_ms;
+        limits.read_timeout_ms = options_.command_timeout_ms;
+        limits.total_timeout_ms = 0;
         if (d.name == "events.wait") {
             // A long poll (design/instruments.md, Long Poll): the app holds
             // the call up to timeout_s, 10 when absent and 60 at most, and
@@ -253,14 +261,14 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
             // whatever the command timeout says.
             const auto t = args.find("timeout_s");
             const double wait_s = t != args.end() && t->is_number() ? std::clamp(t->get<double>(), 0.0, 60.0) : 10.0;
-            limits.read_timeout_ms = limits.total_timeout_ms =
-                static_cast<int>(wait_s * 1000.0) + std::max(options_.app_timeout_ms, 0);
+            limits.read_timeout_ms = static_cast<int>(wait_s * 1000.0) + std::max(options_.app_timeout_ms, 0);
+            limits.total_timeout_ms = 0;
         }
     }
 
     Sent s = send(req, limits, cancel);
     if (s.file_error) return tool_error_result(s.file_error);
-    if (s.response.error) return tool_error_result(transport_error(s.response.error, limits.total_timeout_ms));
+    if (s.response.error) return tool_error_result(transport_error(s.response.error, limits.read_timeout_ms));
     const HttpResponse& r = s.response;
 
     if (route == Route::capture) {

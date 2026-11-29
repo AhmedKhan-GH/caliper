@@ -6,6 +6,7 @@
 #include "builder/widget_agent_acp.h"
 
 #include "app_paths.h"
+#include "names_gen.h"
 
 #include <caliper_builder/agent/key_store.h>
 
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 #ifdef _WIN32
 #include <process.h>
@@ -89,7 +91,7 @@ bool app_widget_agent_options(const AppWidgetEnv& env, AcpWidgetAgentOptions* o,
     const fs::path source(env.source);
     if (has_source && !fs::is_directory(source / "python" / "caliper" / "agent", ec))
         return none("caliper-agent's package is not found");
-    if (env.api_file.empty()) return none("Caliper API is not running (--api)");
+    if (env.api_file.empty()) return none(std::string(caliper_names::kProductHttpApiTitle) + " is not running (--api)");
     AgentSettingsData settings;
     if (!env.settings_path.empty()) read_agent_settings(env.settings_path, &settings);
 
