@@ -354,7 +354,7 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     bool api_line = false;
     for (const ChatItem& it : chat->items())
         if (it.kind == ChatItem::Kind::notice && it.text == "API" && !it.lines.empty())
-            api_line = it.lines[0] == "Caliper API started on 127.0.0.1:61234 for this chat";
+            api_line = it.lines[0] == "Caliper HTTP API started on 127.0.0.1:61234 for this chat";
     CHECK(api_line);
 
     // A panel.create from the origin agent, held for review.

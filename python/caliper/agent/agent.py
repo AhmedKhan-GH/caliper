@@ -48,6 +48,8 @@ from typing import Any
 
 from pydantic_ai import Agent as GraphAgent
 
+from caliper._names_gen import PRODUCT_TITLES
+
 from . import __version__
 from .acp import AUTH_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND, Connection, RpcError
 from .caliper_api import CaliperApi, session_api_file
@@ -175,7 +177,8 @@ class Agent:
     # ---- methods -------------------------------------------------------------------
 
     def _initialize(self, params: Any) -> dict:
-        title = "Caliper agent (Claude API)" if self._claude else f"Caliper agent ({self._provider.name})"
+        provider_name = "Claude API" if self._claude else self._provider.name
+        title = f"{PRODUCT_TITLES['agent']} ({provider_name})"
         return {
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
@@ -251,7 +254,7 @@ class Agent:
             # The session's own file has the agent token; falling back to the
             # sidecar's (api.json, the token of outside agents) would hide that
             # its commands run under another origin.
-            raise RpcError(INVALID_PARAMS, "The Caliper MCP server of this session names no API file of its own "
+            raise RpcError(INVALID_PARAMS, f"The {PRODUCT_TITLES['mcp']} server of this session names no API file of its own "
                                            "(--api-file with an absolute path), so this agent cannot reach Caliper "
                                            "with the session's own token.", {"code": "agent.no_session_api_file"})
         state = SessionState(id=sid, cwd=cwd.rstrip("/") or "/", settings=Settings(model=model, effort=effort),

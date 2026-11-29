@@ -45,6 +45,7 @@ target_compile_features(caliper_builder_mcp PUBLIC cxx_std_17)
 target_compile_definitions(caliper_builder_mcp PRIVATE CALIPER_MCP_VERSION="0.1.0")
 
 add_executable(caliper-mcp main.cpp)
+target_include_directories(caliper-mcp PRIVATE "${_caliper_repo_root}/src/host")
 target_link_libraries(caliper-mcp PRIVATE caliper_builder_mcp)
 
 if(BUILD_TESTS)

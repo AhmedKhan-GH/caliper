@@ -14,6 +14,7 @@
 #include "ui/ui_recovery.h"
 #include "host/instrument_loader.h"
 #include "host/host_cli.h"
+#include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/shot.h"
 #include "host/host_services.h"
@@ -81,6 +82,15 @@ enum class AppPage {
     Live,     // an attached training script's views (F4 Attach to process)
     Blueprint,     // the builder session's open blueprint (host/builder/blueprint_page.h)
 };
+
+static std::string app_window_title(const std::string& detail = {}) {
+    std::string title(caliper_names::kProductAppTitle);
+    if (!detail.empty()) {
+        title += " - ";
+        title += detail;
+    }
+    return title;
+}
 
 // The live page's run bar and selection details in the house style: key
 // buttons, secondary labels, the dense booktabs table, and bronze for the
@@ -785,7 +795,8 @@ public:
             api_.stop();
             api_started_here_ = false;
             landing_.log("api stopped", address, "the side chat's agent ended");
-            std::cerr << "[chat] Caliper API stopped on " << address << ": the side chat's agent ended" << std::endl;
+            std::cerr << "[chat] " << caliper_names::kProductHttpApiTitle << " stopped on " << address
+                      << ": the side chat's agent ended" << std::endl;
         };
         chh.show_approval = [this](const std::string& id) { approvals_.point_to(id); };
         // The header's GPU note: a live run is attached.
@@ -901,8 +912,8 @@ public:
                 *started = api_address();
                 const bool chat = user == ApiUser::chat;
                 landing_.log("api started", *started, chat ? "for the side chat" : "for the browser");
-                std::cerr << (chat ? "[chat]" : "[browser]") << " Caliper API started on " << *started
-                          << (chat ? " for the side chat" : " for the browser") << std::endl;
+                std::cerr << (chat ? "[chat] " : "[browser] ") << caliper_names::kProductHttpApiTitle << " started on "
+                          << *started << (chat ? " for the side chat" : " for the browser") << std::endl;
             }
         }
         return api_.running();
@@ -932,7 +943,8 @@ public:
             return why;
         }
         const bool was_running = api_.running();
-        if (!start_api_here(ApiUser::browser, &started)) return "Caliper API did not start; see Activity";
+        if (!start_api_here(ApiUser::browser, &started))
+            return std::string(caliper_names::kProductHttpApiTitle) + " did not start; see Activity";
         const auto refuse = [&](const std::string& reason) {
             landing_.log("browser refused", instrument, reason);
             if (!was_running && api_started_here_ && !api_for_chat_ && !api_for_browser_ && api_.running()) {
@@ -940,7 +952,8 @@ public:
                 api_.stop();
                 api_started_here_ = false;
                 landing_.log("api stopped", address, "no link was handed over");
-                std::cerr << "[browser] Caliper API stopped on " << address << ": no link was handed over" << std::endl;
+                std::cerr << "[browser] " << caliper_names::kProductHttpApiTitle << " stopped on " << address
+                          << ": no link was handed over" << std::endl;
             }
             return reason;
         };
@@ -1035,7 +1048,7 @@ private:
         active_instrument_ = -1;
         agent_blueprint_note_.clear();
         page_ = AppPage::Landing;
-        glfwSetWindowTitle(window_, "Caliper");
+        glfwSetWindowTitle(window_, app_window_title().c_str());
         landing_.log("home", left);
     }
 
@@ -1045,7 +1058,7 @@ private:
     // attaches another; F5 Live page on the landing comes back to it.
     void leave_live_page() {
         page_ = AppPage::Landing;
-        glfwSetWindowTitle(window_, "Caliper");
+        glfwSetWindowTitle(window_, app_window_title().c_str());
         landing_.log("home", live_script_);
     }
 
@@ -1066,7 +1079,7 @@ private:
         note_live_events();   // "detached"
         if (page_ == AppPage::Live) {
             page_ = AppPage::Landing;
-            glfwSetWindowTitle(window_, "Caliper");
+            glfwSetWindowTitle(window_, app_window_title().c_str());
         }
     }
 
@@ -1080,7 +1093,7 @@ private:
         blueprint_page_.enter(session_);   // reads the open blueprint
         if (page_ != AppPage::Blueprint) landing_.log("open", blueprint_page_.title(), "blueprint");
         page_ = AppPage::Blueprint;
-        glfwSetWindowTitle(window_, ("Caliper - " + blueprint_page_.title()).c_str());
+        glfwSetWindowTitle(window_, app_window_title(blueprint_page_.title()).c_str());
         // The workspace's blueprint-based instrument that the page shows is ACTIVE,
         // also when it already was (an agent's open of the dashboard on screen).
         mark_blueprint_entry(workspace_blueprint_entry(blueprint_page_.instrument_id()));
@@ -1094,7 +1107,7 @@ private:
         blueprint_page_.leave();
         mark_blueprint_entry(-1);
         page_ = AppPage::Landing;
-        glfwSetWindowTitle(window_, "Caliper");
+        glfwSetWindowTitle(window_, app_window_title().c_str());
         landing_.log("home", left);
     }
 
@@ -1203,7 +1216,7 @@ private:
         }
         landing_.log("open", blueprint_page_.title(), "blueprint");
         page_ = AppPage::Blueprint;
-        glfwSetWindowTitle(window_, ("Caliper - " + blueprint_page_.title()).c_str());
+        glfwSetWindowTitle(window_, app_window_title(blueprint_page_.title()).c_str());
         mark_blueprint_entry(idx);
         return true;
     }
@@ -1548,8 +1561,7 @@ private:
         page_view_.enter();
         last_frame_time_ = glfwGetTime();
         page_ = AppPage::Instrument;
-        glfwSetWindowTitle(window_,
-                           ("Caliper - " + loader_.at(idx).manifest.name).c_str());
+        glfwSetWindowTitle(window_, app_window_title(loader_.at(idx).manifest.name).c_str());
     }
 
     // Esc goes Home (instrument and live pages) only when it is not cancelling
@@ -1677,7 +1689,7 @@ private:
         attach_stream(next);
         if (on_blueprint && page_ == AppPage::Live) {
             page_ = AppPage::Blueprint;
-            glfwSetWindowTitle(window_, ("Caliper - " + blueprint_page_.title()).c_str());
+            glfwSetWindowTitle(window_, app_window_title(blueprint_page_.title()).c_str());
         }
     }
 
@@ -1910,10 +1922,10 @@ private:
     }
 
     void set_live_title() {
-        std::string t = "Caliper - " + live_script_ + " (pid " + std::to_string(live_pid_) + ")";
+        std::string detail = live_script_ + " (pid " + std::to_string(live_pid_) + ")";
         if (live_.attached() && !live_.status().alive && !live_.status().pending)
-            t += " - session ended";
-        glfwSetWindowTitle(window_, t.c_str());
+            detail += " - session ended";
+        glfwSetWindowTitle(window_, app_window_title(detail).c_str());
     }
 
     // The live page draws at up to 60 fps, like caliper-viewer's 60 Hz timer:
@@ -2143,7 +2155,7 @@ private:
             glfwWindowHint(GLFW_FOCUSED, GLFW_FALSE);
             glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
         }
-        window_ = glfwCreateWindow(ww, wh, "Caliper", nullptr, nullptr);
+        window_ = glfwCreateWindow(ww, wh, app_window_title().c_str(), nullptr, nullptr);
         if (!window_) return false;
         // Files dropped on the window (the Finder, a file manager) are
         // imported into the workspace by the blueprint page's builder.
@@ -2301,9 +2313,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "caliper: %s\n", caliper_host::windows_unavailable_message(what).c_str());
         return 1;
     }
-    if (const char* v = std::getenv("CALIPER_API"); v && std::strcmp(v, "1") == 0)
+    if (const char* v = std::getenv("CALIPER_API"); v && std::strcmp(v, "1") == 0) {
+        const std::string api_name(caliper_names::kProductHttpApiTitle);
         std::fprintf(stderr, "caliper: CALIPER_API is ignored: %s\n",
-                     caliper_host::windows_unavailable_message("Caliper API").c_str());
+                     caliper_host::windows_unavailable_message(api_name.c_str()).c_str());
+    }
 #endif
     if (cl.command == Command::Shot) {
         // The instrument page drawn into an offscreen canvas and written as a
@@ -2350,7 +2364,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::cout << "=== Caliper ===" << std::endl;
+    std::cout << "=== " << caliper_names::kProductAppTitle << " ===" << std::endl;
 
     // --hidden or CALIPER_HIDDEN=1: the real app with its window never shown,
     // a testing aid, which never uses your own app-data folder: without

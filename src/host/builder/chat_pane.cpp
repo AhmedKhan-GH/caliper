@@ -5,6 +5,7 @@
 
 #if CALIPER_WITH_BUILDER
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "names_gen.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
 
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <optional>
 #include <sstream>
+#include <string>
 #endif
 
 namespace caliper_host {
@@ -207,16 +209,20 @@ struct ChatPane::Impl {
             if (!r.ok) log("undo failed", "history.undo", r.error.code);
         };
         h.before_start = [this](ChatEnvironment* env) -> caliper_builder::Error {
-            if (!hooks.start_api) return {"chat.no_api", "Caliper API is not running."};
+            if (!hooks.start_api)
+                return {"chat.no_api", std::string(caliper_names::kProductHttpApiTitle) + " is not running."};
             end_agent_file();   // a restart's agent gets a new token; the old one ends
             // The saved rules that apply are this agent's.
             if (session && chat) session->set_chat_agent(chat->settings().agent);
             std::string why, started;
             const std::string file = hooks.start_api(&why, &started);
-            if (file.empty()) return {"chat.no_api", "Caliper API did not start: " + why};
+            if (file.empty())
+                return {"chat.no_api", std::string(caliper_names::kProductHttpApiTitle) + " did not start: " + why};
             env->api_file = file;
             agent_file = file;
-            if (!started.empty() && chat) chat->note("API", "Caliper API started on " + started + " for this chat");
+            if (!started.empty() && chat)
+                chat->note("API", std::string(caliper_names::kProductHttpApiTitle) + " started on " + started +
+                                      " for this chat");
             return {};
         };
         h.agent_ended = [this] {

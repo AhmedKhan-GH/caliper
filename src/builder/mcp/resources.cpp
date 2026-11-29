@@ -3,9 +3,11 @@
 #include <caliper_builder/programs/pieces.h>
 
 #include "codec.h"
+#include "names_gen.h"
 
 #include <algorithm>
 #include <filesystem>
+#include <string>
 #include <system_error>
 
 namespace caliper_builder::mcp {
@@ -209,8 +211,9 @@ json ResourceStore::templates() const {
     if (!sdk_root_.empty())
         out.push_back({{"uriTemplate", std::string(kSdkUriPrefix) + "{+path}"},
                        {"name", "sdk"},
-                       {"title", "Caliper SDK headers"},
-                       {"description", "A header of the Caliper SDK, by its path under the SDK folder."},
+                       {"title", std::string(caliper_names::kProductSdkTitle) + " headers"},
+                       {"description", "A header of the " + std::string(caliper_names::kProductSdkTitle) +
+                                       ", by its path under the SDK folder."},
                        {"mimeType", "text/x-c"}});
     return out;
 }

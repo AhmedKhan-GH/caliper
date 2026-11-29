@@ -4,6 +4,7 @@
 #include "builder/side_chat.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
+#include "names_gen.h"
 
 #include <caliper_builder/acp/agents.h>
 #include <caliper_builder/acp/subprocess.h>
@@ -102,7 +103,9 @@ Error build_chat_launch(const ChatAgent& agent, const ChatEnvironment& env, Chat
         acp::find_executable(env.mcp_command, "").empty())
         return {"chat.no_mcp", "This build's caliper-mcp was not found.", env.mcp_command};
     if (env.api_file.empty() || !fs::is_regular_file(env.api_file, ec))
-        return {"chat.no_api", "Caliper API is not running, so caliper-mcp has no API file to read.", env.api_file};
+        return {"chat.no_api",
+                std::string(caliper_names::kProductHttpApiTitle) + " is not running, so caliper-mcp has no API file to read.",
+                env.api_file};
     ChatLaunch l;
     l.client = base;
     l.client.agent_argv = agent.argv;

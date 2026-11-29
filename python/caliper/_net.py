@@ -53,6 +53,7 @@ from urllib.parse import parse_qs
 
 from . import _wire
 from ._machine_budget import control_queue_bytes
+from ._names_gen import PRODUCT_TITLES
 from ._net_ring import Group, NetRing, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
 
@@ -1714,7 +1715,7 @@ class StreamFile:
         if getattr(self, "_refused", False):
             return
         self._refused = True
-        print(f"caliper: the stream file is not written, so the Caliper app's session list does not show this "
+        print(f"caliper: the stream file is not written, so {PRODUCT_TITLES['app']}'s session list does not show this "
               f"stream; attach with its link instead: {folder} {why}", file=sys.stderr, flush=True)
 
     def views(self, names) -> None:

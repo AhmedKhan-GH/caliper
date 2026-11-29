@@ -2,6 +2,7 @@
 #include "builder/agent_settings.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "names_gen.h"
 
 #include <caliper_builder/agent/key_store.h>
 
@@ -19,6 +20,7 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <string>
 #include <thread>
 
 #ifndef _WIN32
@@ -768,7 +770,8 @@ AgentSettings::~AgentSettings() { shutdown(); }
 void AgentSettings::start(Options o) {
     options_ = std::move(o);
     std::string why;
-    if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log) options_.log("settings", "widget agent", why);
+    if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log)
+        options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
 }
 
 void AgentSettings::set_open(bool open) {
@@ -790,7 +793,8 @@ void AgentSettings::bump() {
 void AgentSettings::save() {
     if (options_.settings_path.empty()) return;
     std::string why;
-    if (!write_agent_settings(options_.settings_path, data_, &why) && options_.log) options_.log("settings", "widget agent", why);
+    if (!write_agent_settings(options_.settings_path, data_, &why) && options_.log)
+        options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
 }
 
 void AgentSettings::choose_preset(const std::string& id) {
@@ -800,7 +804,7 @@ void AgentSettings::choose_preset(const std::string& id) {
     data_.providers[id];   // remembered from now on
     answer_ = {};
     changed();
-    if (options_.log) options_.log("provider", agent::find_preset(id)->name, "widget agent");
+    if (options_.log) options_.log("provider", agent::find_preset(id)->name, std::string(caliper_names::kProductAgentTitle));
 }
 
 void AgentSettings::set_base_url(std::string url) {
@@ -1102,7 +1106,8 @@ std::string model_name(const AgentChoice& c, const std::string& id) {
 
 std::vector<std::string> AgentSettings::visible_text() const {
     const AgentChoice c = choice();
-    std::vector<std::string> out = {"Widget agent", "esc Close", "Provider", "Base URL", "Model", "List"};
+    std::vector<std::string> out = {std::string(caliper_names::kProductAgentTitle), "esc Close", "Provider", "Base URL",
+                                    "Model", "List"};
     for (const auto& p : agent::provider_presets()) out.push_back(p.name);
     const std::string note = gpu_note();
     if (!note.empty()) out.push_back(note);
@@ -1294,7 +1299,8 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
     auto label = [&](const WidgetRect& r, const char* t) { text_at(dl, L.ui, L.ui_size, ImVec2(r.x, r.y + ty), L.faint, t); };
 
     // The title strip.
-    text_at(dl, L.ui, L.ui_size, ImVec2(lay.title.x, lay.title.y + ty), L.text, "Widget agent");
+    text_at(dl, L.ui, L.ui_size, ImVec2(lay.title.x, lay.title.y + ty), L.text,
+            std::string(caliper_names::kProductAgentTitle));
     if (house_button(L, dl, lay.close, "##settings.close", "esc Close")) set_open(false);
     dl->AddLine(ImVec2(W.x + m.pad, lay.title.bottom() + m.gap), ImVec2(W.right() - m.pad, lay.title.bottom() + m.gap),
                 L.rule_faint);
