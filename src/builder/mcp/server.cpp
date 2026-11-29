@@ -641,6 +641,7 @@ Server::Server(ServerOptions options, Sink sink, Log log) : impl_(std::make_uniq
     ao.origin = impl_->opt.origin;
     ao.command_timeout_ms = impl_->opt.command_timeout_ms;
     ao.app_timeout_ms = impl_->opt.app_timeout_ms;
+    ao.table_timeout_ms = impl_->opt.table_timeout_ms;
     ao.builtin = impl_->opt.builtin_table;
     Impl* impl = impl_.get();
     impl_->app = std::make_unique<AppClient>(std::move(ao), [impl](const std::string& l) { impl->diag(l); });
