@@ -657,7 +657,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   }
 
   // ---- Interaction: drag orbits, hover marks a slab, click or tap pins it ----
-  let hover = '', pinned = '', dragAz = 0, dragEl = 0;
+  let hover = '', pinned = '', dragAz = 0, dragEl = 0, mouse = null, dragging = false;
   const request = () => { if (onRequest) onRequest(); else requestAnimationFrame(render); };
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
@@ -691,6 +691,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
         const dx = e.clientX - down.x, dy = e.clientY - down.y;
         if (!down.moved && Math.hypot(dx, dy) > 5) {
           down.moved = true;
+          dragging = true;
           view.classList.add('is-dragging');
           try { view.setPointerCapture(e.pointerId); } catch (err) { /* the pointer may already be gone */ }
           setHover('');
@@ -703,12 +704,16 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
         }
         return;
       }
-      if (e.pointerType === 'mouse') setHover(slabAt(e.clientX, e.clientY));
+      if (e.pointerType === 'mouse') {
+        mouse = { x: e.clientX, y: e.clientY };
+        setHover(slabAt(e.clientX, e.clientY));
+      }
     });
     const end = (e) => {
       if (!down || down.id !== e.pointerId) return;
       const click = !down.moved && e.type === 'pointerup';
       down = null;
+      dragging = false;
       view.classList.remove('is-dragging');
       if (click) {
         const id = slabAt(e.clientX, e.clientY);
@@ -717,7 +722,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     };
     view.addEventListener('pointerup', end);
     view.addEventListener('pointercancel', end);
-    view.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !down) setHover(''); });
+    view.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { mouse = null; if (!down) setHover(''); } });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pinned) setPinned(''); });
   }
 
@@ -754,13 +759,6 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       const [ox, oy] = rec.tileOrigin(s.p.id, step);
       s.heat.material.uniforms.uOrigin.value.set(ox, oy);
     }
-    highlight.reset();
-    for (const id of new Set([hover, pinned].filter(Boolean))) {
-      const s = slabs.find((q) => q.p.id === id), c = s.group.position, hs = s.p.s / 2, y = c.y + s.p.h / 2;
-      const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => new THREE.Vector3(c.x + x * hs, y, c.z + z * hs));
-      for (let i = 0; i < 4; i++) highlight.add(q[i], q[(i + 1) % 4], BRONZE, 1, 1.8);
-    }
-    highlight.commit();
     const band = (H - reserve * (1 - lift)) / H;
     placeCamera(t, az, el, show, lift, band);
     // lift moves the framing up until the top of the model sits just inside the top of the view,
@@ -775,6 +773,20 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     }
     camera.setViewOffset(W, H, 0, shift, W, H);
     camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    // When scrolling moves the model under a resting mouse, the slab under it changes too.
+    if (mouse && !dragging) {
+      scene.updateMatrixWorld();
+      const id = slabAt(mouse.x, mouse.y);
+      if (id !== hover) { hover = id; view.dataset.hover = id; drawReadouts(step, small); }
+    }
+    highlight.reset();
+    for (const id of new Set([hover, pinned].filter(Boolean))) {
+      const s = slabs.find((q) => q.p.id === id), c = s.group.position, hs = s.p.s / 2, y = c.y + s.p.h / 2;
+      const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => new THREE.Vector3(c.x + x * hs, y, c.z + z * hs));
+      for (let i = 0; i < 4; i++) highlight.add(q[i], q[(i + 1) % 4], BRONZE, 1, 1.8);
+    }
+    highlight.commit();
     renderer.render(scene, camera);
     placeLabels(t, show);
     drawGizmo();
