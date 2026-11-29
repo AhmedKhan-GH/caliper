@@ -261,7 +261,7 @@ int main(int argc, char** argv) {
         // The empty blueprint the scenario builds in.
         cb::CommandInvocation inv;
         inv.name = "blueprint.new";
-        inv.args = {{"id", instrument.id}};
+        inv.args = json::object();
         if (instrument.title) inv.args["title"] = *instrument.title;
         if (instrument.description) inv.args["description"] = *instrument.description;
         inv.origin = cb::CommandOrigin::builder;
@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
                 const auto open = pane.open_blueprint();
-                const std::string title = open ? open->blueprint.instrument.title.value_or(open->blueprint.instrument.id) : "";
+                const std::string title = open ? open->blueprint.instrument.title.value_or(open->id.value_or("")) : "";
                 ImGui::TextUnformatted(title.c_str());
                 ImGui::PopStyleColor();
                 ImGui::Separator();

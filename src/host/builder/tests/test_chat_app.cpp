@@ -134,7 +134,7 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
     }
     const json build = json::array(
         {{{"name", "data.import"}, {"args", {{"paths", {"data/run42_metrics.csv"}}, {"run", true}}}},
-         {{"name", "blueprint.new"}, {"args", {{"id", "run42-dashboard"}, {"title", "Run 42"}}}},
+         {{"name", "blueprint.new"}, {"args", {{"title", "Run 42"}}}},
          {{"name", "source.add"}, {"args", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}}}},
          {{"name", "panel.create"},
           {"args", {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss and accuracy"},
@@ -142,7 +142,7 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
          {{"name", "panel.create"},
           {"args", {{"id", "rows"}, {"primitive", "table"}, {"bind", {{"rows", "metrics"}}},
                     {"place", {{"target", "curves"}, {"where", "below"}}}}}},
-         {{"name", "instrument.save"}, {"args", {{"overwrite", true}}}},
+         {{"name", "instrument.save"}, {"args", {{"id", "run42-dashboard"}, {"overwrite", true}}}},
          {{"name", "instrument.open"}, {"args", {{"id", "run42-dashboard"}}}}});
     {
         std::ofstream f(root / "build.jsonl");
@@ -526,12 +526,12 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
     }
     const json build = json::array(
         {{{"name", "data.import"}, {"args", {{"paths", {"data/run42_metrics.csv"}}, {"run", true}}}},
-         {{"name", "blueprint.new"}, {"args", {{"id", "run42-dashboard"}, {"title", "Run 42"}}}},
+         {{"name", "blueprint.new"}, {"args", {{"title", "Run 42"}}}},
          {{"name", "source.add"}, {"args", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}}}},
          {{"name", "panel.create"},
           {"args", {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss"},
                     {"bind", {{"x", "metrics.step"}, {"y", "metrics.loss"}}}}}},
-         {{"name", "instrument.save"}, {"args", {{"overwrite", true}}}},
+         {{"name", "instrument.save"}, {"args", {{"id", "run42-dashboard"}, {"overwrite", true}}}},
          {{"name", "instrument.open"}, {"args", {{"id", "run42-dashboard"}}}}});
     {
         std::ofstream f(root / "build.jsonl");

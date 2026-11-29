@@ -64,9 +64,7 @@ namespace {
 
 constexpr int kRows = 128, kCols = 16;
 
-const char* const kBlueprint = R"(caliper_blueprint = 3
-[instrument]
-id = "terrain"
+const char* const kBlueprint = R"(caliper_blueprint = 4
 [[source]]
 id = "act"
 catalog = "live:act"
@@ -909,7 +907,7 @@ struct NoData : BlueprintPanelSource {
 // One scene panel `world` whose program tower_arcs draws the inline attention arcs: on the live
 // scene `model` when `live`, else in the panel's own scene.
 blueprint::Blueprint arcs_blueprint(bool live) {
-    std::string text = "caliper_blueprint = 3\n[instrument]\nid = \"arcs\"\n[[panel]]\nid = \"world\"\nprimitive = \"scene\"\n";
+    std::string text = "caliper_blueprint = 4\n[[panel]]\nid = \"world\"\nprimitive = \"scene\"\n";
     if (live) text += "bind = { scene = \"live:model\" }\n";
     blueprint::Blueprint s = parse(text);
     const blueprint::Piece piece = hashed_arcs();

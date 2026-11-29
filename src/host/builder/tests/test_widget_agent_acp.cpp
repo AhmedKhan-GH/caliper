@@ -107,13 +107,13 @@ struct AcpRig {
         }
         const std::string builder = CALIPER_BUILDER_SOURCE_DIR;
         AcpWidgetAgentOptions o;
-        o.argv = {CALIPER_BUILDER_TEST_PYTHON, "-P", "-m", "caliper_agent", "--command-table",
+        o.argv = {CALIPER_BUILDER_TEST_PYTHON, "-P", "-m", "caliper.agent", "--command-table",
                   builder + "/commands/command_table.json", "--api-file", api_file};
         o.argv.insert(o.argv.end(), extra_args.begin(), extra_args.end());
         o.env = {{"ANTHROPIC_API_KEY", kFakeKey},
                  {"CALIPER_AGENT_OFFLINE", "1"},
                  {"CALIPER_AGENT_TEST_SCRIPT", script},
-                 {"PYTHONPATH", builder + "/agent"},
+                 {"PYTHONPATH", CALIPER_PYTHON_SOURCE_DIR},
                  {"PYTHONDONTWRITEBYTECODE", "1"}};
         o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CALIPER_DATA_DIR"};
         o.cwd = ws;
@@ -340,9 +340,9 @@ TEST_CASE("widget agent over ACP: the sidecar inherits the offline switch and re
     std::string api;   // a Caliper API file on loopback that nothing serves; no command is called
     REQUIRE(caliper_builder::write_api_file(root + "/api", 9, caliper_builder::generate_session_token(), &api).ok());
     AcpWidgetAgentOptions o;
-    o.argv = {CALIPER_BUILDER_TEST_PYTHON, "-P", "-m", "caliper_agent", "--command-table",
+    o.argv = {CALIPER_BUILDER_TEST_PYTHON, "-P", "-m", "caliper.agent", "--command-table",
               builder + "/commands/command_table.json", "--api-file", api};
-    o.env = {{"ANTHROPIC_API_KEY", kFakeKey}, {"PYTHONPATH", builder + "/agent"}, {"PYTHONDONTWRITEBYTECODE", "1"}};
+    o.env = {{"ANTHROPIC_API_KEY", kFakeKey}, {"PYTHONPATH", CALIPER_PYTHON_SOURCE_DIR}, {"PYTHONDONTWRITEBYTECODE", "1"}};
     o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CALIPER_DATA_DIR"};
     o.cwd = root;
     o.key_required = false;

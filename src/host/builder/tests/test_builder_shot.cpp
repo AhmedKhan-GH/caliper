@@ -91,7 +91,7 @@ TEST_CASE("caliper-builder-shot: the dashboard built by hand equals the fixture"
     auto last = blueprint::parse_toml(summary["final_text"].get<std::string>());
     REQUIRE(last.ok());
     CHECK(last.blueprint == d);
-    REQUIRE(summary["final_path"] == "instruments/run42-dashboard/run42-dashboard.blueprint.toml");
+    REQUIRE(summary["final_path"] == "instruments/run-42/run-42.blueprint.toml");
     auto saved = blueprint::parse_toml(read_text(ws + "/" + summary["final_path"].get<std::string>()));
     REQUIRE(saved.ok());
     CHECK(saved.blueprint == d);

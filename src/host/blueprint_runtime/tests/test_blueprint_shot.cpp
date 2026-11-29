@@ -65,14 +65,14 @@ TEST_CASE("caliper-blueprint-shot: the dashboard over Parquet and safetensors, b
     {
         auto s = dashboard_workspace(ws, root);
         CHECK(s->open_blueprint()->blueprint == dashboard_fixture());
-        ok(*s, "instrument.save");
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}});
         s->close();
     }
     const std::string out = root + "/dashboard.png";
     const auto r = run_shot({"--workspace", ws, "--instrument", "run42-dashboard", "--size", "960x600", "--out", out});
     INFO(r.err);
     REQUIRE(r.status.success());
-    CHECK(r.out.find("run42-dashboard at 960x600") != std::string::npos);
+    CHECK(r.out.find("Run 42 at 960x600") != std::string::npos);
     const Image img = load(out);
     CHECK(img.w == 960);
     CHECK(img.h == 600);

@@ -109,7 +109,7 @@ inline std::unique_ptr<caliper_builder::Session> dashboard_workspace(const std::
     REQUIRE(imported["refused"].empty());
 
     const caliper_builder::blueprint::Blueprint d = dashboard_fixture();
-    nlohmann::json instrument{{"id", d.instrument.id}};
+    nlohmann::json instrument = nlohmann::json::object();
     if (d.instrument.title) instrument["title"] = *d.instrument.title;
     if (d.instrument.description) instrument["description"] = *d.instrument.description;
     ok(*s, "blueprint.new", instrument);

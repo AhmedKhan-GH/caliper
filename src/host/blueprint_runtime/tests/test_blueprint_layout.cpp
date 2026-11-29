@@ -354,9 +354,7 @@ namespace {
 // over a row of controls, with shares and a minimum on the world. The row of
 // controls takes its own height, so the share of 1 goes unused.
 blueprint::Blueprint shares_blueprint() {
-    const std::string text = R"toml(caliper_blueprint = 3
-[instrument]
-id = "shares"
+    const std::string text = R"toml(caliper_blueprint = 4
 [[source]]
 id = "w"
 catalog = "tensor:w"

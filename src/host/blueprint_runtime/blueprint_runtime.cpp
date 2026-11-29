@@ -2159,7 +2159,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
         dl->AddRectFilled(area.Min, area.Max, L.ground);
-        if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.id}, area, L);
+        if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.title.value_or("")}, area, L);
         else draw_hint("No panels", empty_hint_, area, L);
         return;
     }

@@ -37,7 +37,7 @@ struct CountingSource final : BlueprintPanelSource {
 
 TEST_CASE("blueprint runtime: a panel whose served generation changes is resolved again, and only it") {
     const blueprint::Blueprint s = parse(
-        "caliper_blueprint = 3\n[instrument]\nid = \"t\"\n"
+        "caliper_blueprint = 4\n"
         "[[panel]]\nid = \"a\"\nprimitive = \"text\"\noptions = { text = \"one\" }\n"
         "[[panel]]\nid = \"b\"\nprimitive = \"text\"\noptions = { text = \"two\" }\n");
     BlueprintTextures textures;
@@ -101,7 +101,7 @@ PanelData failed(const std::string& code) {
 // error in its header, and a good value clears it. Without last good data, the
 // panel shows the error state.
 TEST_CASE("blueprint runtime: a value out of range keeps the panel's last good data with the error in its header") {
-    const blueprint::Blueprint s = parse("caliper_blueprint = 3\n[instrument]\nid = \"t\"\n"
+    const blueprint::Blueprint s = parse("caliper_blueprint = 4\n"
                                "[[panel]]\nid = \"a\"\nprimitive = \"series\"\nbind = { y = \"loss.value\" }\n");
     BlueprintTextures textures;
     BlueprintRuntime runtime(textures);

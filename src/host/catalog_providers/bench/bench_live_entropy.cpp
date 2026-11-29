@@ -101,7 +101,7 @@ void bench(const std::filesystem::path& root, std::vector<int64_t> shape, int re
         return f;
     };
     p.live->apply(true, "bench", {frame(1)});
-    run(s, "blueprint.new", {{"id", "bench"}});
+    run(s, "blueprint.new", nlohmann::json::object());
     run(s, "source.add", {{"id", "attn"}, {"catalog", "live:attn.weights"}});
     // Entropy over the keys, then the mean over the query tokens.
     run(s, "source.add", {{"id", "entropy"}, {"from", "attn"},

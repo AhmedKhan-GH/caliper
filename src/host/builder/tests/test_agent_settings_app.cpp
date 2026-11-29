@@ -50,7 +50,7 @@ TEST_CASE("agent settings app: Setup in ⌘K's no-provider state opens the setti
     const std::string ws = root + "/ws";
     {
         auto s = dashboard_workspace(ws, root + "/data-files");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     std::filesystem::create_directories(root + "/data");
@@ -111,7 +111,7 @@ TEST_CASE("agent settings app: a changed setting ends the widget agent at once, 
     const std::string ws = root + "/ws";
     {
         auto s = dashboard_workspace(ws, root + "/data-files");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     const std::string data = root + "/data";
@@ -186,7 +186,7 @@ TEST_CASE("agent settings app: List and Probe from the input driver, and a wait 
     const std::string ws = root + "/ws";
     {
         auto s = dashboard_workspace(ws, root + "/data-files");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     std::filesystem::create_directories(root + "/data");
