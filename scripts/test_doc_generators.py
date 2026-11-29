@@ -112,6 +112,7 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
         problems, rendered = gen_piece.run(self.root, write=True)
         self.assertEqual(problems, [])
         self.assertIn("`piece.bad_manifest`", rendered)
+        self.assertIn("caliper-blueprint-v4.schema.json", rendered)
         problems, _ = gen_piece.run(self.root, write=False)
         self.assertEqual(problems, [])
 
@@ -151,7 +152,7 @@ test = ["pytest>=8"]
 docs = ["mkdocs==1.6.1"]
 
 [project.scripts]
-caliper-agent = "caliper_agent.cli:main"
+caliper-agent = "caliper.agent.cli:main"
 """,
         )
         self._write(
@@ -263,7 +264,10 @@ set(PYTORCH_URL "https://download.pytorch.org/libtorch/${{PYTORCH_VARIANT}}/libt
         self.assertIn("| Instrument SDK | `caliper-sdk`", rendered)
         self.assertIn("[SDK Package](../instruments/sdk-package.md)", rendered)
         self.assertIn("`caliper_add_instrument()`", rendered)
-        self.assertIn("`caliper-agent` (`caliper_agent.cli:main`)", rendered)
+        self.assertIn("`caliper-agent` (`caliper.agent.cli:main`)", rendered)
+        self.assertIn("`python -m caliper.examples.mnist`", rendered)
+        self.assertNotIn("caliper_agent", rendered)
+        self.assertNotIn("examples/mnist/train.py", rendered)
         self.assertIn(f"`{self.GLFW_SHA}`", rendered)
         self.assertIn(f"`{self.DUCKDB_SHA}` (branch `v1.5-variegata`)", rendered)
         self.assertIn("`design-v2.0.0` (commit `%s`)" % self.TOKENS_SHA, rendered)

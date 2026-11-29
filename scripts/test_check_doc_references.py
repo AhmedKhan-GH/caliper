@@ -34,11 +34,16 @@ class CheckDocReferencesTest(unittest.TestCase):
             "python/caliper/interp/__init__.py",
             '__all__ = ["publish"]\ndef publish(n, t):\n    """Publish."""\n',
         )
+        self._write("python/caliper/examples/__init__.py", "")
+        self._write("python/caliper/examples/mnist.py", "def main():\n    pass\n")
+        self._write("python/caliper/agent/__init__.py", "")
+        self._write("python/caliper/agent/cli.py", "def main():\n    pass\n")
         self._write("docs/target.md", "# Target Page\n\n## Details\n\nText.\n")
         self._write(
             "docs/guide.md",
             "# Guide\n\nSee [Target](target.md#details), `src/host/real.cpp`, "
-            "`panel.create`, `caliper list`, `caliper.show`, and `caliper.interp.publish`.\n",
+            "`panel.create`, `caliper list`, `caliper.show`, `caliper.interp.publish`, "
+            "`caliper.examples`, `caliper.examples.mnist`, `caliper.agent`, and `caliper.agent.cli`.\n",
         )
         self._write("docs/ignored.md", "# Ignored\n\n`src/host/does_not_exist.cpp`\n")
 
@@ -82,6 +87,15 @@ class CheckDocReferencesTest(unittest.TestCase):
         self._write("docs/guide.md", "# Guide\n\nCall `caliper.nonexistent`.\n")
         problems = chk.check(self.root)
         self.assertTrue(any("unknown Python symbol `caliper.nonexistent`" in p for p in problems), problems)
+
+    def test_unknown_subpackage_symbol_fails(self):
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nRun `caliper.examples.missing` and `caliper.agent.missing`.\n",
+        )
+        problems = chk.check(self.root)
+        self.assertTrue(any("unknown Python symbol `caliper.examples.missing`" in p for p in problems), problems)
+        self.assertTrue(any("unknown Python symbol `caliper.agent.missing`" in p for p in problems), problems)
 
 
 if __name__ == "__main__":
