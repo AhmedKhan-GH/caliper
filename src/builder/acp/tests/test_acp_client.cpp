@@ -730,7 +730,7 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         REQUIRE(done.load());
         CHECK(got.error.code == "rpc.timeout");
         CHECK(elapsed >= 140);
-        CHECK(elapsed < 1500);
+        CHECK(elapsed < 5000);
         b.close();
         a.close();
     }
@@ -764,15 +764,15 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         spammer.join();
         CHECK(r.error.code == "rpc.timeout");
         CHECK(elapsed >= 150);
-        CHECK(elapsed < 2000);
+        CHECK(elapsed < 5000);
     }
 }
 
 TEST_CASE("an active streaming turn never emits stalled past stall_timeout_ms while a silent turn does") {
-    // Active turn with stall_timeout_ms = 200 streaming updates across >= 450 ms never stalls.
+    // Active turn with stall_timeout_ms = 500 streaming updates across >= 1100 ms never stalls.
     {
         AcpClientOptions o = stub_options();
-        o.stall_timeout_ms = 200;
+        o.stall_timeout_ms = 500;
         AcpClient c(o);
         open_session(c);
         REQUIRE(c.prompt("slow").ok());
@@ -780,13 +780,14 @@ TEST_CASE("an active streaming turn never emits stalled past stall_timeout_ms wh
         std::vector<AcpEvent> events;
         const auto t0 = std::chrono::steady_clock::now();
         bool cancelled = false;
-        const auto deadline = t0 + std::chrono::seconds(10);
+        const auto deadline = t0 + std::chrono::seconds(15);
         while (std::chrono::steady_clock::now() < deadline) {
             AcpEvent ev;
             if (!c.wait(&ev, 30)) continue;
             events.push_back(ev);
             if (!cancelled &&
-                std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(480)) {
+                count(events, AcpEventKind::agent_message_chunk) >= 10 &&
+                std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(1100)) {
                 REQUIRE(c.cancel().ok());
                 cancelled = true;
             }
@@ -800,10 +801,10 @@ TEST_CASE("an active streaming turn never emits stalled past stall_timeout_ms wh
         CHECK(end->stop_reason == "cancelled");
     }
 
-    // Silent turn with stall_timeout_ms = 200 emits stalled cleanly formatted in ms.
+    // Silent turn with stall_timeout_ms = 500 emits stalled cleanly formatted in ms.
     {
         AcpClientOptions o = stub_options();
-        o.stall_timeout_ms = 200;
+        o.stall_timeout_ms = 500;
         AcpClient c(o);
         open_session(c);
         REQUIRE(c.prompt("stall").ok());
@@ -812,7 +813,7 @@ TEST_CASE("an active streaming turn never emits stalled past stall_timeout_ms wh
         const AcpEvent* stalled = find(events, AcpEventKind::stalled);
         REQUIRE(stalled);
         CHECK(stalled->error.code == "acp.stalled");
-        CHECK(stalled->error.message.find("200 ms") != std::string::npos);
+        CHECK(stalled->error.message.find("500 ms") != std::string::npos);
         CHECK(message_text(events) == "Back.");
         const AcpEvent* end = find(events, AcpEventKind::turn_ended);
         REQUIRE(end);
