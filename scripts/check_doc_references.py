@@ -125,8 +125,10 @@ NATIVE_PYTHON_ATTRS = frozenset(
         "_native",
         "_live",
         "_producer",
+        "_names_gen",
         "live",
         "interp",
+        "agent",
         "loader_host",
     }
 )

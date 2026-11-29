@@ -8,37 +8,7 @@ Every product surface uses one canonical name in documentation: `Caliper <Surfac
 
 Acronyms appear only inside their canonical surface names. The acronyms `SDK`, `ABI`, `MCP`, and `CLI` appear only in **Caliper SDK**, **Instrument ABI**, **Caliper MCP**, and **Caliper CLI**. The acronym `API` appears only in **Caliper HTTP API**, and `LIB` never appears in prose, headings, titles, or diagrams. Code identifiers keep the convention of each language rather than the prose name.
 
-| Canonical Name | Surface | Code Name |
-|---|---|---|
-| **Caliper App** | Desktop application | `caliper` executable |
-| **Caliper CLI** | Command line | `caliper <verb>` |
-| **Caliper Python** | Python package | `import caliper` |
-| **Caliper SDK** | C++ instrument kit | `caliper-sdk`, `caliper_add_instrument()` |
-| **Instrument ABI** | C instrument contract (part of Caliper SDK) | `caliper_instrument_descriptor` |
-| **Caliper Embed** | Native embedding library | `caliper/embed.h` |
-| **Caliper Web** | Custom elements and WebAssembly views | `<caliper-view>`, `caliper-views.wasm` |
-| **Caliper MCP** | Model Context Protocol server | `caliper-mcp` |
-| **Caliper HTTP API** | Loopback HTTP interface | `/v0/...` |
-| **Caliper Wire Protocol** | Streaming wire format | version 3.2 |
-| **Caliper Viewer** | Standalone viewer window | `caliper-viewer` |
-| **Caliper Agent** | Built-in ACP chat and inline agent | `caliper-agent` |
-
-Each language, artifact, and interface in the repository follows one identifier convention:
-
-| Scope | Convention |
-|---|---|
-| Python modules and symbols | `caliper.<module>` in `snake_case` |
-| C++ namespaces and types | `caliper_<area>` namespaces and `PascalCase` types |
-| C interfaces | `caliper_*` functions, `Caliper*` types, and `CALIPER_*` macros and constants |
-| CMake functions and options | `caliper_*` functions and `CALIPER_*` cache variables |
-| Web custom elements and bundles | `caliper-*` element tags (`<caliper-view>`) and file names |
-| Command-line executables and subcommands | `caliper <verb>` and `caliper-<tool>` |
-| Command-layer and Caliper MCP identifiers | `<noun>.<verb>` (`<noun>_<verb>` in tool names) |
-| Environment variables | `CALIPER_*` |
-| File extensions | `<stem>.caliper.toml`, `<stem>.blueprint.toml`, and `.calrec` |
-| Instrument identifiers | `ai.caliperapp.<kebab-name>` |
-| GPU piece identifiers | `snake_case` |
-| Documentation titles and headings | Declarative Title Case noun phrases |
+The repository defines canonical names once in `registry/names.toml`. [Naming](../reference/naming.md) is the generated reference for product surface names, code names, identifier separator rules, shared constants, and retired terms. `scripts/registry.py` validates every entry, checks listed copies, and generates constant files and documentation tables from that registry.
 
 ## Domain Vocabulary
 
@@ -125,6 +95,7 @@ Never edit generated artifacts by hand. Update the canonical source file, run it
 | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` | `python3 scripts/generate_packages_reference.py --write` and `--check` | [Packages and Dependencies](../reference/packages-and-dependencies.md) (`docs/reference/packages-and-dependencies.md`) |
 | `web/src/`, `web/wasm/` | `python3 scripts/build_web.py` (`--check`) and `python3 scripts/build_wasm.py` (or `scripts/fetch_wasm.py`) | `python/caliper/_web/` (five committed TypeScript bundles, plus git-ignored `caliper-views-loader.js`, `caliper-views.js`, `caliper-views.wasm`, with `python/caliper/_web/blueprint.html` embedded by CMake) |
 | `tests/fixtures/wire_v3/generate.py` | `python3 tests/fixtures/wire_v3/generate.py` and `--check` | Golden Caliper Wire Protocol frames (`.bin` and `.json`) under `tests/fixtures/wire_v3/` |
+| `registry/versions.toml`, `registry/env.toml`, `registry/names.toml` | `python3 scripts/registry.py --write` and `--check` (also run as CTest `caliper_registry`) | `src/host/names_gen.h`, `python/caliper/_names_gen.py`, `web/src/names.gen.ts`, [Naming](../reference/naming.md), and generated blocks in [Compatibility and Epochs](compatibility-and-epochs.md), [Folders and Environment](../reference/folders-and-environment.md), and [Glossary](../reference/glossary.md) |
 
 Two cross-language subsystems remain manual mirrors and require synchronized edits plus parity tests whenever their contracts change:
 
