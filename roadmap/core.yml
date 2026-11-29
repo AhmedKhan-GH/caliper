@@ -17,7 +17,7 @@ features:
     title: Instrument ABI
     status: shipped
     scope: supporting
-    summary: Instrument ABI epoch 3 is the frozen C header that defines the contract between the host and every instrument, and its epoch changes only when the contract breaks.
+    summary: Instrument ABI epoch 3 is the frozen C header that defines the contract between Caliper App and every instrument, and its epoch changes only when the contract breaks.
     depends_on: []
     docs: docs/instruments/instrument-contract.md
     issue: null
@@ -26,7 +26,7 @@ features:
     title: Service IDs
     status: shipped
     scope: supporting
-    summary: The 13 service ids are 9 services and their additive revisions, which an instrument obtains by id from the host and which the host refuses to serve when it lacks the capability.
+    summary: The 13 service ids are 9 services and their additive revisions, which an instrument obtains by id from Caliper App and which Caliper App refuses to serve when it lacks the capability.
     depends_on: [COR-02]
     docs: docs/instruments/services/service-catalog.md#service-ids
     issue: null
@@ -44,7 +44,7 @@ features:
     title: Instrument Manifests
     status: shipped
     scope: supporting
-    summary: An instrument manifest is a TOML file beside each instrument that declares its identity, Instrument ABI epoch, minimum host version, and required services, and the host parses it before it loads any code.
+    summary: An instrument manifest is a TOML file beside each instrument that declares its identity, Instrument ABI epoch, minimum host version, and required services, and Caliper App parses it before it loads any code.
     depends_on: [COR-02]
     docs: docs/instruments/manifest.md#schema
     issue: null
@@ -53,7 +53,7 @@ features:
     title: Instruments Loaded from Outside the Repository
     status: shipped
     scope: supporting
-    summary: The host searches development folders, the user instruments folder and the app in a fixed order, chooses one copy of each instrument id and checks its manifest before opening the library.
+    summary: Caliper App searches development folders, the user instruments folder and the app in a fixed order, chooses one copy of each instrument id and checks its manifest before opening the library.
     depends_on: [COR-01, COR-05]
     docs: docs/reference/cli.md#search-order
     issue: null
@@ -62,7 +62,7 @@ features:
     title: caliper check
     status: shipped
     scope: supporting
-    summary: caliper check runs the host's pre-load checks on every instrument in one folder, without opening any library, and reports whether each is ready.
+    summary: caliper check runs Caliper App's pre-load checks on every instrument in one folder, without opening any library, and reports whether each is ready.
     depends_on: [COR-06]
     docs: docs/reference/instrument-commands.md#caliper-check
     issue: null
@@ -184,7 +184,7 @@ features:
     title: Instruments in Separate Processes
     status: idea
     scope: supporting
-    summary: Instruments in separate processes would run each instrument in a process of its own, apart from the host, instead of as a library loaded into it.
+    summary: Instruments in separate processes would run each instrument in a process of its own, apart from Caliper App, instead of as a library loaded into it.
     depends_on: [COR-06]
     issue: null
 
@@ -259,7 +259,7 @@ features:
     title: Instruments Written in Python
     status: idea
     scope: supporting
-    summary: An instrument could be written in Python rather than C++ and loaded by the host.
+    summary: An instrument could be written in Python rather than C++ and loaded by Caliper App.
     depends_on: [COR-05]
     issue: null
 
@@ -267,7 +267,7 @@ features:
     title: Scripting Bindings
     status: idea
     scope: peripheral
-    summary: Bindings for a scripting language could let programs outside C++ call the host and its services.
+    summary: Bindings for a scripting language could let programs outside C++ call Caliper App and its services.
     depends_on: [COR-04]
     issue: null
 
@@ -275,7 +275,7 @@ features:
     title: Runtime Packs
     status: idea
     scope: supporting
-    summary: The host could install and manage each large runtime, such as libtorch, once, instead of every instrument bundling its own copy, with the limit that instruments needing different versions cannot share a session.
+    summary: Caliper App could install and manage each large runtime, such as libtorch, once, instead of every instrument bundling its own copy, with the limit that instruments needing different versions cannot share a session.
     depends_on: [COR-16]
     issue: null
 
@@ -283,7 +283,7 @@ features:
     title: Live Input Service
     status: idea
     scope: core
-    summary: Instrument manifests could declare live input slots that the host binds through a live_input service.
+    summary: Instrument manifests could declare live input slots that Caliper App binds through a live_input service.
     depends_on: [COR-05]
     issue: null
 
@@ -291,7 +291,7 @@ features:
     title: More Feed Sources
     status: idea
     scope: peripheral
-    summary: Instruments could register channels of the feed service, and the host could read channels from serial, UDP or MQTT.
+    summary: Instruments could register channels of the feed service, and Caliper App could read channels from serial, UDP or MQTT.
     depends_on: [COR-03]
     issue: null
 
@@ -332,7 +332,7 @@ features:
     title: caliper info
     status: shipped
     scope: supporting
-    summary: caliper info prints the host version, Instrument ABI epoch, Caliper SDK version, libtorch version, UI stack hash, and one line for each service the host serves.
+    summary: caliper info prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, libtorch version, UI stack hash, and one line for each service Caliper App serves.
     depends_on: [COR-03]
     docs: docs/reference/instrument-commands.md#caliper-info
     issue: null
@@ -368,7 +368,7 @@ features:
     title: UI Service
     status: shipped
     scope: supporting
-    summary: caliper.ui.v1 gives an instrument the ImGui, ImPlot and ImPlot3D contexts and the host allocator, and caliper.ui.v1_1 adds the role of each window in the docked layout.
+    summary: caliper.ui.v1 gives an instrument the ImGui, ImPlot and ImPlot3D contexts and the Caliper App allocator, and caliper.ui.v1_1 adds the role of each window in the docked layout.
     depends_on: [COR-03]
     docs: docs/instruments/services/caliper-ui-v1.md
     issue: null
@@ -377,7 +377,7 @@ features:
     title: Log Service
     status: shipped
     scope: supporting
-    summary: caliper.log.v1 writes timestamped log lines from an instrument into the host console from any thread.
+    summary: caliper.log.v1 writes timestamped log lines from an instrument into the Caliper App console from any thread.
     depends_on: [COR-03]
     docs: docs/instruments/services/caliper-log-v1.md
     issue: null
@@ -395,7 +395,7 @@ features:
     title: Device Service
     status: shipped
     scope: supporting
-    summary: caliper.device.v1 reports the compute device the host found, the CPU, CUDA or Metal, so that an instrument maps it to its own framework while the host stays framework-agnostic.
+    summary: caliper.device.v1 reports the compute device Caliper App found, the CPU, CUDA or Metal, so that an instrument maps it to its own framework while Caliper App stays framework-agnostic.
     depends_on: [COR-03]
     docs: docs/instruments/services/caliper-device-v1.md
     issue: null
@@ -404,7 +404,7 @@ features:
     title: Data Service
     status: shipped
     scope: supporting
-    summary: caliper.data.v1 runs SQL over the host's embedded DuckDB store, shares datasets as named resources and returns results as Arrow streams.
+    summary: caliper.data.v1 runs SQL over Caliper App's embedded DuckDB store, shares datasets as named resources and returns results as Arrow streams.
     depends_on: [COR-03, COR-50]
     docs: docs/instruments/services/caliper-data-v1.md
     issue: null
@@ -449,7 +449,7 @@ features:
     title: Crash Guard and Frame Watchdog
     status: shipped
     scope: supporting
-    summary: The host runs every instrument call under a guard, quarantines an instrument that faults, and reports a frame that stalls, as containment rather than a sandbox.
+    summary: Caliper App runs every instrument call under a guard, quarantines an instrument that faults, and reports a frame that stalls, as containment rather than a sandbox.
     depends_on: [COR-01]
     docs: docs/instruments/trust-model.md#fault-quarantine
     issue: null

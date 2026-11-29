@@ -170,7 +170,7 @@ class StubTransport(httpx2.AsyncBaseTransport):
                  "body": body}
         self._log(entry)
         if host != API_HOST:
-            raise httpx2.ConnectError(f"The stub transport refuses the host {host}.", request=request)
+            raise httpx2.ConnectError(f"The stub transport refuses hostname {host}.", request=request)
         if request.method == "GET" and request.url.path.startswith("/v1/models"):
             return self._models(request.url.path)
         if not self._steps:

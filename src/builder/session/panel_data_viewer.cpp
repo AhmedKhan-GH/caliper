@@ -13,6 +13,7 @@
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/text/bound_text.h>
+#include "names_gen.h"
 
 #include <algorithm>
 #include <cmath>
@@ -269,7 +270,8 @@ json control_data_result(const blueprint::Blueprint& blueprint, const blueprint:
     const RunState st = run ? run->state() : RunState{};
     // What the viewer sees and may not change: every control acts on the
     // run or on the app's values, and the viewer origin only reads.
-    d["why"] = "The browser viewer only reads: use the app to change this control.";
+    d["why"] = std::string(caliper_names::kProductWebTitle) + " only reads: use " +
+               std::string(caliper_names::kProductAppTitle) + " to change this control.";
     if (t && (t->kind == T::intervene || t->kind == T::param || t->kind == T::action || t->kind == T::run_pause)) {
         if (!run || !st.attached) d["why"] = "No script is attached.";
     }

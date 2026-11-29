@@ -85,7 +85,7 @@ The app, `caliper dev`, `caliper list` and `caliper shot` search these folders, 
 
 The same folders, and the folders one level down, hold [blueprint-based instruments](../instruments/manifest.md#blueprint-search-order). The app, `caliper dev`, `caliper shot` and `caliper list` also search the `instruments/` folder of the builder's workspace ([Workspace](#workspace)) between items 2 and 3. The workspace is the folder of `--workspace`, else of `CALIPER_WORKSPACE`, else `workspace/` in the app-data folder. They only read it, so a workspace that is not open yet is not created.
 
-The host resolves each development folder from items 1 and 2 as [Build Folders](#build-folders) describes. It searches a folder named twice once, at its first position, and skips empty entries. When several folders hold copies of one instrument id, the host loads the highest version that passes every check. At equal versions it loads the copy found first, and the other copies that pass are `SHADOWED`. [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) states the rule, and [Folders and Environment](folders-and-environment.md) gives the folders on each platform.
+Caliper App resolves each development folder from items 1 and 2 as [Build Folders](#build-folders) describes. It searches a folder named twice once, at its first position, and skips empty entries. When several folders hold copies of one instrument id, the app loads the highest version that passes every check. At equal versions it loads the copy found first, and the other copies that pass are `SHADOWED`. [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) states the rule, and [Folders and Environment](folders-and-environment.md) gives the folders on each platform.
 
 ## Build Folders
 
@@ -130,4 +130,4 @@ The Windows build refuses `caliper serve`, `caliper build`, `--api` (when starti
 | `CALIPER_SDK_DIR` | The prefix of the installed Caliper SDK that `build` uses when this variable is set and not empty. |
 | `CALIPER_CMAKE` | The cmake that `build` runs, when it is set and not empty. |
 
-[Folders and Environment](folders-and-environment.md) lists every variable the host reads.
+[Folders and Environment](folders-and-environment.md) lists every variable that Caliper App reads.

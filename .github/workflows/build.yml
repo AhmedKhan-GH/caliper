@@ -141,7 +141,7 @@ jobs:
       # Every binary must say macOS 14.0 as its minimum (cmake/CaliperMacOSTarget.cmake).
       - run: >-
           python3 scripts/check_macos_min.py 14.0
-          cmake-build-release/caliper cmake-build-release/caliper_viewer
+          cmake-build-release/caliper cmake-build-release/caliper-viewer
           cmake-build-release/libcaliper_embed.dylib
       # The GPU suites (gfx, export, embed, torch) skip without a device and
       # report that as Skipped, not Passed. A hosted runner's Metal
@@ -193,7 +193,7 @@ jobs:
           "$RUNNER_TEMP/starter-check-build/instruments/libstarter_check.dylib"
           "$RUNNER_TEMP/sdk-probe/hello_world-build/instruments/libhello_world.dylib"
           "$RUNNER_TEMP/embed-probe/embed_host-build/embed_host"
-      # The host must name no instrument: no instrument id, name or window title may
+      # Caliper App must name no instrument: no instrument id, name or window title may
       # appear as a string literal in src/ or include/.
       - run: python3 scripts/check_host_names_no_instrument.py
       # The theme reads its colours from the design tokens and holds no raw colour.
@@ -282,13 +282,12 @@ jobs:
       # Build only the runtime binaries needed by the Python, interpretation, and acceptance suites.
       - run: >-
           cmake --build cmake-build-release
-          --target caliper caliper_viewer caliper-mcp caliper_interpret_command_host
+          --target caliper caliper-viewer caliper-mcp caliper-interpret-command-host
           --parallel
-      # Build the Python extension modules (_producer, _native and _live) in a second folder because
-      # CALIPER_BUILD_PYTHON=ON renames caliper_viewer to caliper-viewer for the wheel, whereas the
-      # steps below check cmake-build-release binaries by their own names. That folder reuses the
-      # WGSL compiler library from cmake-build-release, keeps CALIPER_WITH_BUILDER=ON for the
-      # producer sandbox, and copies all three extensions into python/caliper beside caliper._netio.
+      # Build the Python extension modules (_producer, _native and _live) in a second folder with
+      # CALIPER_WITH_TORCH=OFF so they carry no LibTorch alongside Python's own torch. That folder
+      # reuses the WGSL compiler library from cmake-build-release, keeps CALIPER_WITH_BUILDER=ON for
+      # the producer sandbox, and copies all three extensions into python/caliper beside caliper._netio.
       # _native and _live allow test_import.py, test_live_session.py (CPU tests) and test_routing.py
       # to run in CI alongside the GPU programs acceptance tests.
       - name: Build and place the Python modules
@@ -335,13 +334,13 @@ jobs:
       # Within the remaining 35 suites, individual MPS device cases, the 2 Metal viewer cases of
       # test_live_session.py, test_assets.py::test_the_package_ships_the_wasm_views (enforced in web.yml),
       # and the CALIPER_WATCH_TIMING benchmark in test_watch.py skip with explicit reasons on a GPU-less runner.
-      - name: Python tests of Caliper LIB
+      - name: Python tests of Caliper Python
         env:
           PYTHONPATH: python
           CALIPER_AGENT_OFFLINE: '1'
           CALIPER_TEST_NO_WINDOW: '1'
           CALIPER_TEST_CALIPER_EXE: ${{ github.workspace }}/cmake-build-release/caliper
-          CALIPER_VIEWER: ${{ github.workspace }}/cmake-build-release/caliper_viewer
+          CALIPER_VIEWER: ${{ github.workspace }}/cmake-build-release/caliper-viewer
           OMP_NUM_THREADS: '1'
           VECLIB_MAXIMUM_THREADS: '1'
         run: |
@@ -404,7 +403,7 @@ jobs:
           TOKENIZERS_PARALLELISM: 'false'
           CALIPER_DATA_DIR: ${{ runner.temp }}/interpretation-sidecar/data
           TMPDIR: ${{ runner.temp }}/interpretation-sidecar/temp
-          CALIPER_INTERPRET_HOST: ${{ github.workspace }}/cmake-build-release/caliper_interpret_command_host
+          CALIPER_INTERPRET_HOST: ${{ github.workspace }}/cmake-build-release/caliper-interpret-command-host
           CALIPER_MCP_EXE: ${{ github.workspace }}/cmake-build-release/src/builder/mcp/caliper-mcp
           PYTHONPATH: python
           OMP_NUM_THREADS: '2'
@@ -893,7 +892,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk_prefix"
           cmake --build "$starter_build" --parallel
           ctest --test-dir "$starter_build" --output-on-failure
-      # The host must name no instrument, checked here as on macOS. The runner's
+      # Caliper App must name no instrument, checked here as on macOS. The runner's
       # Python is `python`; `python3` is not on PATH in every Windows image.
       - run: python scripts/check_host_names_no_instrument.py
       - run: python scripts/check_theme_colors.py

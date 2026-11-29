@@ -10,20 +10,20 @@ Run `python3 scripts/generate_packages_reference.py --write` after any edit to t
 ## Shipped Packages
 
 Caliper builds five deliverables from this repository for desktop users, Python developers, browser pages, native hosts, and instrument authors.
-The **Caliper Application** builds the native `caliper` desktop host and the `caliper-mcp` server from the C++ core.
+**Caliper App** builds the native `caliper` desktop application and the `caliper-mcp` server from the C++ core.
 The `caliper` executable opens the desktop workspace, runs [Caliper CLI](cli.md) subcommands, and opens instruments.
 The `caliper-mcp` executable ships beside `caliper` and exposes the tools in [MCP Command Reference](mcp-commands.md) over stdio.
 
 The **`caliper` Python Package** (`caliper` `0.1.0`, Python `>=3.12`) ships `caliper`, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`.
 The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.
 The `[project.scripts]` table exposes `caliper-agent` (`caliper.agent.cli:main`), which runs with the `caliper[agent]` extra.
-See [Python API](../python/caliper-lib-api.md) for Python view calls and [Viewer](../python/viewer.md) for `caliper-viewer` options.
+See [Caliper Python Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.
 
-The **Browser Module** (`@caliper/view` `0.1.0` from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements.
+**Caliper Web** (`@caliper/view` `0.1.0` from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements.
 When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten `6.0.13` from `web/wasm/emscripten-version.txt`.
 **Caliper Embed** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.
 **Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.
-See [Browser Elements](../web/browser-elements.md), [Program Embedding](../web/program-embedding.md), and [SDK Package](../instruments/sdk-package.md) for integration details.
+See [Caliper Web Elements](../web/browser-elements.md), [Program Embedding](../web/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.
 
 ### Shipped Package Summary
 
@@ -31,16 +31,16 @@ Each deliverable below maps to its package name, version or pin, and primary ent
 
 | Deliverable | Package or Artifact | Version or Pin | Primary Interface |
 |---|---|---|---|
-| Caliper Application | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |
+| Caliper App | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |
 | Python Package | `caliper` | `0.1.0` (Python `>=3.12`) | `caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`, `caliper-agent` |
-| Browser Module | `@caliper/view`, `caliper-views.wasm` | `0.1.0` (Emscripten `6.0.13`) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |
+| Caliper Web | `@caliper/view`, `caliper-views.wasm` | `0.1.0` (Emscripten `6.0.13`) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |
 | Caliper Embed | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |
 | Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |
 
 ### Python Package Extras
 
 The `[project.optional-dependencies]` table in `pyproject.toml` splits optional Python packages by workflow.
-User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or the side chat agent.
+User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or Caliper Agent.
 The `[test]` and `[docs]` extras are for contributors only and never ship as user runtime requirements.
 
 | Extra | Audience | What It Adds | When to Install |
@@ -49,7 +49,7 @@ The `[test]` and `[docs]` extras are for contributors only and never ship as use
 | `caliper[examples]` | Users | PyTorch (`torch`) and `torchvision` for the shipped training examples. | Install when you run `python -m caliper.examples.mnist` or any other shipped example. |
 | `caliper[notebook]` | Users | `anywidget` interactive notebook widgets. | Install when you display Caliper views inside JupyterLab or notebook cells. |
 | `caliper[interp]` | Users | PyTorch, Hugging Face libraries, `transformer-lens`, `sae-lens`, `nnsight`, and `circuit-tracer`. | Install when you run mechanistic interpretability captures, dictionary queries, or circuit traces. |
-| `caliper[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for the `caliper-agent` CLI. | Install when you run the Caliper side chat agent outside a source checkout. |
+| `caliper[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for the `caliper-agent` CLI. | Install when you run Caliper Agent outside a source checkout. |
 | `caliper[test]` | **Contributors only** | `pytest`, schema validators, `pyarrow`, agent test packages, and interpretability test packages. | Install in a contributor virtual environment to run the repository test suites. |
 | `caliper[docs]` | **Contributors only** | Pinned MkDocs, Material theme, `mkdocstrings`, `ruff`, and `sternbild-docs`. | Install directly into a separate documentation virtual environment to build and check the docs site. |
 
@@ -121,16 +121,16 @@ The `[test]` and `[docs]` groups are for contributors only.
 
 Caliper tracks third-party C++ source trees as Git submodules in `.gitmodules` under `third_party/`.
 Each submodule pins an exact 40-character Git commit in the repository index.
-The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) form part of the frozen instrument ABI epoch.
+The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) form part of the frozen Instrument ABI epoch.
 
 | Submodule | Pinned Commit | Repository | Role |
 |---|---|---|---|
 | `third_party/glfw` | `d9d6f0f1f967807ffade6598ea9a631ebaf37a56` | `https://github.com/glfw/glfw.git` | Window creation, input events, and graphics surface setup for `libcaliper`. |
 | `third_party/glm` | `6f14f4792a0cde5d0cf2c910506724d61cb95834` | `https://github.com/g-truc/glm.git` | Header-only vector and matrix mathematics for 3-D scenes and cameras. |
-| `third_party/imgui` | `5098ce161db7f3919630b2b575347fc3b2ce5c62` | `https://github.com/ocornut/imgui.git` | Immediate-mode UI library (part of the ABI-pinned UI stack). |
-| `third_party/implot` | `93c801b4bb801c5c11031d880b6af1d1f70bd79d` | `https://github.com/epezent/implot.git` | 2-D plotting library for ImGui (part of the ABI-pinned UI stack). |
-| `third_party/ImGuiFileDialog` | `d0e97b2adc3d3452d72c750c7305dc0291acd052` | `https://github.com/aiekick/ImGuiFileDialog.git` | File open and save dialog widget for ImGui (part of the ABI-pinned UI stack). |
-| `third_party/implot3d` | `41ae3e447c0de20ecab95d38a4b4dc0835a3efc2` | `https://github.com/brenocq/implot3d.git` | 3-D plotting library for ImGui (part of the ABI-pinned UI stack). |
+| `third_party/imgui` | `5098ce161db7f3919630b2b575347fc3b2ce5c62` | `https://github.com/ocornut/imgui.git` | Immediate-mode UI library (part of the Instrument ABI UI stack). |
+| `third_party/implot` | `93c801b4bb801c5c11031d880b6af1d1f70bd79d` | `https://github.com/epezent/implot.git` | 2-D plotting library for ImGui (part of the Instrument ABI UI stack). |
+| `third_party/ImGuiFileDialog` | `d0e97b2adc3d3452d72c750c7305dc0291acd052` | `https://github.com/aiekick/ImGuiFileDialog.git` | File open and save dialog widget for ImGui (part of the Instrument ABI UI stack). |
+| `third_party/implot3d` | `41ae3e447c0de20ecab95d38a4b4dc0835a3efc2` | `https://github.com/brenocq/implot3d.git` | 3-D plotting library for ImGui (part of the Instrument ABI UI stack). |
 | `third_party/ImTerm` | `c720144e5b03b068257309f9e5391af26b903c9e` | `https://github.com/Organic-Code/ImTerm.git` | Header-only terminal and console widget for ImGui. |
 | `third_party/ImGuiColorTextEdit` | `ca2f9f1462e3b60e56351bc466acda448c5ea50d` | `https://github.com/BalazsJako/ImGuiColorTextEdit.git` | Syntax-highlighted text editor widget for ImGui. |
 | `third_party/duckdb` | `069cc9f9b5be802405797faecc284961b07c70ef` (branch `v1.5-variegata`) | `https://github.com/duckdb/duckdb.git` | Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions. |

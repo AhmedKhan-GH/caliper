@@ -99,7 +99,7 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
 | `CALIPER_TORCH_DIR` | Empty (or env var) | Uses a local LibTorch root or CMake prefix and skips the shared-cache download |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` (or env var) | Sets the shared LibTorch cache folder across checkouts and worktrees |
-| `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper_viewer`) on macOS |
+| `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper-viewer`) on macOS |
 | `CALIPER_BUILD_EXAMPLES` | `ON` | Builds `examples/embed_host` |
 | `CALIPER_STATIC_CRT` | `OFF` | Uses MSVC `/MT` instead of the default dynamic `/MD` runtime |
 | `USE_CUDA` | `ON` | Enables CUDA support when a toolkit exists (turns `OFF` otherwise) |
@@ -142,7 +142,7 @@ CMake fetches extra source packages with `FetchContent` at configure time: `doct
 
 ## Caliper Python Extensions and Caliper Viewer
 
-`python/CMakeLists.txt` builds four nanobind extensions (`_native`, `_live`, `_netio`, and `_producer`) beside `caliper_viewer`. Every Python extension builds with `CALIPER_WITH_TORCH=OFF` so `libcaliper` coexists with Python's PyTorch in one process. On macOS, each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
+`python/CMakeLists.txt` builds four nanobind extensions (`_native`, `_live`, `_netio`, and `_producer`) beside `caliper-viewer`. Every Python extension builds with `CALIPER_WITH_TORCH=OFF` so `libcaliper` coexists with Python's PyTorch in one process. On macOS, each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
 
 Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on `caliper.serve()` or `src/host/net/`. The script configures `python/netio/CMakeLists.txt`, compiles `python/src/_netio.cpp` and `caliper_net` in seconds without DuckDB, and copies `_netio` into `python/caliper/` and any installed package. Pass `--asan` for an AddressSanitizer debug build.
 
@@ -150,18 +150,18 @@ Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on
 .venv/bin/python scripts/build_netio.py
 ```
 
-`pyproject.toml` builds wheels through `scikit-build-core` inside a persistent `build/{wheel_tag}` directory so DuckDB compiles once. The wheel targets `_native`, `_live`, `_netio`, `_producer`, and `caliper_viewer` (installed as `caliper/bin/caliper-viewer`). It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`.
+`pyproject.toml` builds wheels through `scikit-build-core` inside a persistent `build/{wheel_tag}` directory so DuckDB compiles once. The wheel targets `_native`, `_live`, `_netio`, `_producer`, and `caliper-viewer` (installed as `caliper/bin/caliper-viewer`). It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`.
 
-To stage `_native`, `_live`, and `caliper_viewer` from a CMake build directory without a wheel install, run `scripts/py_stage.sh`. That script creates symlinks to `python/caliper/*.py`, the compiled extensions, and `caliper_viewer` inside `<build-dir>/py/caliper`.
+To stage `_native`, `_live`, and `caliper-viewer` from a CMake build directory without a wheel install, run `scripts/py_stage.sh`. That script creates symlinks to `python/caliper/*.py`, the compiled extensions, and `caliper-viewer` inside `<build-dir>/py/caliper`.
 
 ```sh
 cmake --preset release-notorch -DCALIPER_BUILD_PYTHON=ON -DPython_EXECUTABLE="$PWD/.venv/bin/python"
-cmake --build --preset release-notorch --target _native _live _netio _producer caliper_viewer
+cmake --build --preset release-notorch --target _native _live _netio _producer caliper-viewer
 scripts/py_stage.sh cmake-build-notorch
 PYTHONPATH=cmake-build-notorch/py .venv/bin/python -c "import caliper"
 ```
 
-When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory keeps `cmake-build-release/caliper_viewer` unrenamed, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Python Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
+When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory leaves `cmake-build-release` untouched, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Python Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
 
 ## Caliper Web, WebAssembly, and Shader Builds
 

@@ -28,7 +28,7 @@ int run_new(const CommandLine& cl, const CliContext& ctx, std::ostream& out,
     }
     std::error_code ec;
     const fs::path dir = fs::absolute(
-        cl.operands.size() > 1 ? fs::path(cl.operands[1]) : fs::path(n.short_name), ec)
+        cl.operands.size() > 1 ? fs::path(cl.operands[1]) : fs::path(n.stem), ec)
         .lexically_normal();
     if (fs::exists(dir, ec) || fs::is_symlink(dir, ec)) {
         err << "caliper: " << dir.string() << " already exists; nothing written\n";

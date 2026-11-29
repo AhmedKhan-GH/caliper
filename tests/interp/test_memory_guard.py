@@ -242,7 +242,7 @@ def test_cuda_guard_bounds_device_and_host_and_empties_cache_on_warning(monkeypa
     # Exceeding host RSS budget raises CleanStop.
     state["reserved"] = 8 << 30
     state["rss"] = int(0.80 * host_ram) + 1
-    with pytest.raises(CleanStop, match="process allocation exceeds the host memory budget"):
+    with pytest.raises(CleanStop, match="process allocation exceeds host memory budget"):
         guard.check("host oom")
 
 

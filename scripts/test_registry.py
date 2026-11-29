@@ -1140,7 +1140,21 @@ copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGE
 """,
         )
 
-        self._write(self.root, "registry/names.toml", SAMPLE_NAMES_TOML)
+        self._write(
+            self.root,
+            "registry/names.toml",
+            SAMPLE_NAMES_TOML
+            + '\n[kinds.env_var]\n'
+            + 'title = "Environment Variables"\n'
+            + 'separator = "_"\n'
+            + 'pattern = "^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$"\n'
+            + 'examples = ["CALIPER_DATA_DIR"]\n'
+            + 'allowed_exceptions = ["CALIPER_THEME", "CALIPER_SESSION"]\n'
+            + 'summary = "Environment variables use CALIPER_<AREA>_<NAME>."\n'
+            + 'source = "Registered in registry/env.toml."\n'
+            + 'status = "active"\n'
+            + 'copies = []\n',
+        )
         self._write(self.root, registry.NAMES_GLOSSARY_DOC_REL, SAMPLE_GLOSSARY_DOC_TEMPLATE)
         self._write(
             self.root,
@@ -1984,7 +1998,7 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertIn(registry.NAMES_DOC_REL, stderr)
         self.assertIn(registry.NAMES_GLOSSARY_DOC_REL, stderr)
 
-        # --write generates all 5 targets and exits 0 without printing report-mode output.
+        # --write generates all 5 targets and exits 0 without printing naming-check output.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
@@ -2410,6 +2424,48 @@ status = "active"
 copies = []
 """
             ),
+            "kind_allowed_exceptions_not_list": _build_toml(
+                kind_section="""\
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = "CALIPER_API"
+summary = "Env vars."
+source = "env.toml."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_allowed_exceptions_empty_item": _build_toml(
+                kind_section="""\
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = ["CALIPER_API", ""]
+summary = "Env vars."
+source = "env.toml."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_allowed_exceptions_duplicate": _build_toml(
+                kind_section="""\
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = ["CALIPER_API", "CALIPER_API"]
+summary = "Env vars."
+source = "env.toml."
+status = "active"
+copies = []
+"""
+            ),
             "fixed_empty_copies": _build_toml(
                 fixed_section="""\
 [fixed.id_prefix]
@@ -2547,7 +2603,7 @@ copies = []
                 if case_name == "product_section_error_context":
                     self.assertIn("[products.app]", stderr)
 
-    def test_report_mode_retired_names_and_structured_separators_exit_zero(self):
+    def test_retired_names_and_structured_separators_fail_check(self):
         code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
         self.assertEqual(code, 0, stderr)
 
@@ -2627,7 +2683,7 @@ const char* old_id = "dev.caliper.fenced";
             "src/pieces/flat_piece/piece.toml",
             'name = "mismatched_flat"\n',
         )
-        # 3. CMakeLists.txt add_executable (plus skipped test/imported/variable targets)
+        # 3. CMakeLists.txt add_executable (plus skipped test/example/imported/variable targets)
         self._write(
             self.root,
             "CMakeLists.txt",
@@ -2647,6 +2703,11 @@ add_executable(alias_tool ALIAS caliper)
             self.root,
             "tests/CMakeLists.txt",
             "add_executable(probe probe.cpp)\n",
+        )
+        self._write(
+            self.root,
+            "examples/embed_host/CMakeLists.txt",
+            "add_executable(embed_host main.cpp)\n",
         )
         # 4. pyproject.toml [project.scripts]
         self._write(
@@ -2691,56 +2752,55 @@ add_executable(alias_tool ALIAS caliper)
             "caliper_blueprint = 3\n",
         )
 
-        # --check prints all expected violations to stdout and still exits 0!
+        # --check reports all expected violations to stderr and exits 1.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(stderr, "")
-        self.assertIn("names: reported ", stdout)
-        self.assertIn("naming violation(s) (report mode):", stdout)
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertNotIn("report mode", stderr)
 
         # Retired-name violations expected
-        self.assertIn("retired name 'applet' (-> 'instrument') in README.md:3", stdout)
-        self.assertIn("retired name 'spec' (-> 'blueprint') in docs/guide.md:3", stdout)
-        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in docs/guide.md:4", stdout)
-        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in docs/guide.md:5", stdout)
-        self.assertIn("retired name 'applet' (-> 'instrument') in src/msg.cpp (1 string literal(s))", stdout)
-        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in src/msg.cpp (1 string literal(s))", stdout)
-        self.assertIn("retired name 'spec' (-> 'blueprint') in python/mod.py (1 string literal(s))", stdout)
-        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in web/src/ui.ts (1 string literal(s))", stdout)
+        self.assertIn("retired name 'applet' (-> 'instrument') in README.md:3", stderr)
+        self.assertIn("retired name 'spec' (-> 'blueprint') in docs/guide.md:3", stderr)
+        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in docs/guide.md:4", stderr)
+        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in docs/guide.md:5", stderr)
+        self.assertIn("retired name 'applet' (-> 'instrument') in src/msg.cpp (1 string literal(s))", stderr)
+        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in src/msg.cpp (1 string literal(s))", stderr)
+        self.assertIn("retired name 'spec' (-> 'blueprint') in python/mod.py (1 string literal(s))", stderr)
+        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in web/src/ui.ts (1 string literal(s))", stderr)
 
         # Allowed paths, comments, fenced blocks, test files, and inline code must NOT be reported
-        self.assertNotIn("docs/legacy.md", stdout)
-        self.assertNotIn("docs/archive/old.md", stdout)
-        self.assertNotIn("docs/reference/naming.md", stdout)
-        self.assertNotIn("src/compat_ids.cpp", stdout)
-        self.assertNotIn("src/tests/test_ui.cpp", stdout)
-        self.assertNotIn("python/test_helper.py", stdout)
-        self.assertNotIn("web/src/wasm.spec.ts", stdout)
-        self.assertNotIn("docs/guide.md:6", stdout)
-        self.assertNotIn("docs/guide.md:8", stdout)
-        self.assertNotIn("docs/guide.md:9", stdout)
+        self.assertNotIn("docs/legacy.md", stderr)
+        self.assertNotIn("docs/archive/old.md", stderr)
+        self.assertNotIn("docs/reference/naming.md", stderr)
+        self.assertNotIn("src/compat_ids.cpp", stderr)
+        self.assertNotIn("src/tests/test_ui.cpp", stderr)
+        self.assertNotIn("python/test_helper.py", stderr)
+        self.assertNotIn("web/src/wasm.spec.ts", stderr)
+        self.assertNotIn("docs/guide.md:6", stderr)
+        self.assertNotIn("docs/guide.md:8", stderr)
+        self.assertNotIn("docs/guide.md:9", stderr)
 
         # Structured separator violations expected
         self.assertIn(
             "src/builder/commands/command_table.json: command 'bad-cmd' violates dot-hierarchy rule",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "src/pieces/bad-piece/1/piece.toml: piece folder 'bad-piece' violates underscore rule",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "src/pieces/bad-piece/1/piece.toml: piece name 'wrong_name' does not match folder 'bad-piece'",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "src/pieces/flat_piece/piece.toml: piece name 'mismatched_flat' does not match folder 'flat_piece'",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("good_piece", stdout)
+        self.assertNotIn("good_piece", stderr)
         self.assertIn(
             "CMakeLists.txt: add_executable 'caliper_viewer' violates program dash rule 'caliper-<word>'",
-            stdout,
+            stderr,
         )
         for skipped_target in (
             "commented_out",
@@ -2749,35 +2809,106 @@ add_executable(alias_tool ALIAS caliper)
             "external_tool",
             "alias_tool",
             "probe",
+            "embed_host",
         ):
-            self.assertNotIn(skipped_target, stdout)
+            self.assertNotIn(skipped_target, stderr)
         self.assertIn(
             "pyproject.toml: [project.scripts] 'caliper_bad' violates program dash rule 'caliper-<word>'",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("caliper-agent", stdout)
+        self.assertNotIn("caliper-agent", stderr)
         self.assertIn(
             "web/src/el.ts: customElements.define 'bad_element' violates custom element rule 'caliper-<word>'",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("ignored_comment", stdout)
+        self.assertNotIn("ignored_comment", stderr)
         self.assertIn(
             "src/env_use.cpp: env var 'CALIPER_SINGLE' violates 'CALIPER_<AREA>_<NAME>' rule",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("CALIPER_HOST_PORT", stdout)
+        self.assertNotIn("CALIPER_HOST_PORT", stderr)
         self.assertIn(
             "examples/mnist/instrument/mnist.caliper.toml: manifest folder 'instrument' does not match stem 'mnist'",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "examples/my_tool/my_tool.caliper.toml: instrument id leaf 'other-tool' does not match stem 'my_tool' (expected 'my-tool')",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("hello_world.caliper.toml", stdout)
-        self.assertNotIn("workspace.blueprint.toml", stdout)
+        self.assertNotIn("hello_world.caliper.toml", stderr)
+        self.assertNotIn("workspace.blueprint.toml", stderr)
 
         # When registry/env.toml exists, check 6 reads [entries] from env.toml instead of scanning source dirs.
+        self._write(
+            self.root,
+            "registry/env.toml",
+            """\
+schema_version = 1
+
+[entries.CALIPER_FOO]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Enables foo."
+source = "Read at startup."
+status = "active"
+copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
+""",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(
+            "registry/env.toml: env var 'CALIPER_FOO' violates 'CALIPER_<AREA>_<NAME>' rule",
+            stderr,
+        )
+        self.assertNotIn("CALIPER_SINGLE", stderr)
+
+    def test_examples_add_executable_exempted_while_root_and_src_fail(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        self._write(
+            self.root,
+            "examples/embed_host/CMakeLists.txt",
+            "add_executable(embed_host main.mm)\n",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn("All registry checks passed", stdout)
+
+        self._write(
+            self.root,
+            "src/tool/CMakeLists.txt",
+            "add_executable(bad_name main.cpp)\n",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(
+            "src/tool/CMakeLists.txt: add_executable 'bad_name' violates program dash rule 'caliper-<word>'",
+            stderr,
+        )
+        self.assertNotIn("embed_host", stderr)
+
+    def test_env_var_allowed_exceptions_and_stale_exception_check(self):
+        names_with_env_kind = (
+            SAMPLE_NAMES_TOML
+            + """
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = ["CALIPER_API", "CALIPER_SESSION"]
+summary = "Env vars use CALIPER_ plus area and name."
+source = "registry/env.toml."
+status = "active"
+copies = []
+"""
+        )
+        self._write(self.root, "registry/names.toml", names_with_env_kind)
         self._write(
             self.root,
             "registry/env.toml",
@@ -2788,19 +2919,138 @@ schema_version = 1
 type = "bool"
 default = "0"
 area = "host"
-summary = "Enables the HTTP API."
+summary = "Enables Caliper HTTP API."
 source = "Read at startup."
 status = "active"
-copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
+copies = []
+
+[entries.CALIPER_SESSION]
+type = "bool"
+default = "1"
+area = "python"
+summary = "Controls live sessions."
+source = "Read on import."
+status = "active"
+copies = []
+
+[entries.CALIPER_DATA_DIR]
+type = "path"
+default = ""
+area = "host"
+summary = "Overrides data directory."
+source = "Read at startup."
+status = "active"
+copies = []
+
+[entries.CALIPER_LEGACY]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Retired single-word variable."
+source = "Removed."
+status = "retired"
+replaced_by = "CALIPER_DATA_DIR"
+copies = []
+""",
+        )
+
+        # --write renders the Allowed Legacy Exceptions table into docs/reference/naming.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+        naming_doc = (self.root / registry.NAMES_DOC_REL).read_text(encoding="utf-8")
+        self.assertIn("### Allowed Legacy Exceptions\n", naming_doc)
+        self.assertIn("| Environment Variables | `CALIPER_API`, `CALIPER_SESSION` |", naming_doc)
+
+        # Listed legacy vars and retired entries pass --check.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+
+        # Adding an unlisted single-word var fails with exit 1.
+        env_text = (self.root / "registry/env.toml").read_text(encoding="utf-8")
+        self._write(
+            self.root,
+            "registry/env.toml",
+            env_text
+            + """
+[entries.CALIPER_FOO]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Unlisted short var."
+source = "Test."
+status = "active"
+copies = []
 """,
         )
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
-        self.assertEqual(code, 0, stderr)
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
         self.assertIn(
-            "registry/env.toml: env var 'CALIPER_API' violates 'CALIPER_<AREA>_<NAME>' rule",
-            stdout,
+            "registry/env.toml: env var 'CALIPER_FOO' violates 'CALIPER_<AREA>_<NAME>' rule",
+            stderr,
         )
-        self.assertNotIn("CALIPER_SINGLE", stdout)
+        self.assertNotIn("CALIPER_API", stderr)
+        self.assertNotIn("CALIPER_SESSION", stderr)
+        self.assertNotIn("CALIPER_LEGACY", stderr)
+
+        # Removing a listed exception from registry/env.toml fails --check as a stale exception.
+        self._write(
+            self.root,
+            "registry/env.toml",
+            """\
+schema_version = 1
+
+[entries.CALIPER_API]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Enables Caliper HTTP API."
+source = "Read at startup."
+status = "active"
+copies = []
+""",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(
+            "registry/names.toml: [kinds.env_var].allowed_exceptions lists 'CALIPER_SESSION', "
+            "which is not in registry/env.toml",
+            stderr,
+        )
+
+    def test_build_trees_skipped_during_manifest_and_piece_walks(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        for skipped_manifest in (
+            "cmake-build-release/test-tmp/wrong_folder/foo.caliper.toml",
+            "cmake-build-debug/test-tmp/wrong_folder/bar.caliper.toml",
+            "build/tmp/wrong_folder/baz.caliper.toml",
+            "dist/pkg/wrong_folder/qux.caliper.toml",
+            ".venv/tmp/wrong_folder/venv.caliper.toml",
+            "out/tmp/wrong_folder/out.caliper.toml",
+        ):
+            self._write(
+                self.root,
+                skipped_manifest,
+                '[instrument]\nid = "dev.bad.manifest"\n',
+            )
+        for skipped_piece in (
+            "cmake-build-release/tmp/bad-piece/piece.toml",
+            "build/tmp/bad-piece/piece.toml",
+            ".venv/tmp/bad-piece/piece.toml",
+        ):
+            self._write(
+                self.root,
+                skipped_piece,
+                'name = "mismatch"\n',
+            )
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
 
     def test_inline_code_wasm_spec_ts_does_not_trigger_retired_spec(self):
         code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
@@ -2813,7 +3063,9 @@ copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
         )
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
         self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
         self.assertNotIn("retired name 'spec'", stdout)
+        self.assertNotIn("retired name 'spec'", stderr)
 
 
 SAMPLE_LIMITS_TOML = """\

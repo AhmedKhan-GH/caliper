@@ -22,24 +22,24 @@ The digest is a pure function of the bytes, so identical bytes always land at th
 
 **Run Lineage.** The `run` argument links a blob to the `caliper.metrics.v1` run that produced it. The value `run = 0` means the blob is unlinked, for example a standalone export. Caliper App can list the artifacts of a run with its `by_run` query, so a checkpoint always knows which run made it.
 
-**Unknown Values.** An unknown digest or name returns `false` or `nullptr`. No exception crosses the C boundary. If the store fails to open at host start-up, the host still vends the service, but every call does nothing: `put` returns `false`, `path_of` returns `nullptr` and `exists` returns `false`. The instrument degrades and does not crash.
+**Unknown Values.** An unknown digest or name returns `false` or `nullptr`. No exception crosses the C boundary. If the store fails to open at start-up, Caliper App still vends the service, but every call does nothing. Then `put` returns `false`, `path_of` returns `nullptr`, and `exists` returns `false`. The instrument degrades and does not crash.
 
 ### Threading and String Lifetime
 
-The host serializes every method internally, in the same way as [MetricsStore](caliper-metrics-v1.md#thread-callability). Job threads can thus call `put` concurrently. The host destroys the store after it joins its job threads, so a `put` just before a cancel cannot fault. This holds for a job that honors cancel, and the join gives up after 5 s (see [`caliper.jobs.v1`](caliper-jobs-v1.md)).
+Caliper App serializes every method internally, in the same way as [MetricsStore](caliper-metrics-v1.md#thread-callability). Job threads can thus call `put` concurrently. The app destroys the store after it joins its job threads. As a result, a `put` right before a cancel cannot fault. This holds for a job that honors cancel, and the join gives up after 5 s (see [`caliper.jobs.v1`](caliper-jobs-v1.md)).
 
 The artifacts index opens with its own DuckDB thread count and memory limit. Set them with `CALIPER_DUCKDB_ARTIFACTS_THREADS` and `CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT`, or set both for all stores with `CALIPER_DUCKDB_THREADS` and `CALIPER_DUCKDB_MEMORY_LIMIT`. The defaults and the precedence are in [`caliper.data.v1`: Resource limits](caliper-data-v1.md#resource-limits).
 
 !!! warning "`path_of` returns a host-owned string, valid only until your next call"
     The `const char*` from `path_of` points at host-owned storage. It stays valid until the next `artifacts.v1` call. Copy it into a `std::string` at once if you call the service again before you use it.
-    The host keeps this storage per thread, so two threads that call `path_of` get independent buffers. A second call on the same thread still overwrites the first. To avoid the problem, resolve `path_of` on the frame thread and give the copied path to the worker.
+    The app keeps this storage per thread. Thus two threads that call `path_of` get independent buffers. A second call on the same thread still overwrites the first. To avoid the problem, resolve `path_of` on the frame thread and give the copied path to the worker.
 
 ### C++ Sugar
 
 The [`caliper::Artifacts`](../cpp-sugar.md) wrapper does nothing and tests false when the service is absent. It also hides the `out_digest` buffer.
 
 ```cpp
-caliper::Artifacts art(host);           // falsy if the host does not vend it
+caliper::Artifacts art(host);           // falsy if the app does not vend it
 std::string digest = art.put("mnist-model", bytes.data(), bytes.size(), run);
 if (art.exists("mnist-model"))          // digest OR name
     const char* path = art.path_of("mnist-model");   // copy before next call

@@ -21,7 +21,7 @@ Large host translation units split along clear functional seams so builds stay m
 | `src/host/draw/` | `caliper_draw`, `caliper_draw_host` | `DrawRuntime`, `DrawHost`, `ScenePieces`, `library_pieces.cpp` |
 | `src/host/embed/` | `libcaliper`, `caliper_embed` | Caliper Embed C interface (`embed_core.cpp`, `embed_views.cpp`) |
 | `src/host/gfx/` | `caliper_gfx` | GPU core, `metal_backend.mm`, colormaps, shaders |
-| `src/host/live/` | `libcaliper`, `caliper_viewer` | `ShmSource`, `NetSource`, `SceneView`, `live_views_*.cpp` (Caliper Viewer) |
+| `src/host/live/` | `libcaliper`, `caliper-viewer` | `ShmSource`, `NetSource`, `SceneView`, `live_views_*.cpp` (Caliper Viewer) |
 | `src/host/net/` | `caliper_net` | WebSocket server/client, `wire_*.cpp`, `hub_*.cpp` |
 | `src/host/pages/` | `caliper` | Landing screen and instrument page |
 | `src/host/producer/` | `caliper_producer` | Windowless GPU runtime for Python derive passes |
@@ -37,7 +37,7 @@ The headless builder tree in `src/builder/` contains 11 independent C++ and Pyth
 
 Inside `src/builder/session/`, the core `Session` class splits across five translation units. `session.cpp` handles lifecycle and journal replay, `session_catalog.cpp` handles catalog and loader commands, and `session_blueprint.cpp` handles open-blueprint and `panel.data` commands. `session_preview.cpp` handles review and stacked previews, while `session_permissions.cpp` handles approvals and policy files. Dedicated handler files cover interventions (`intervene_commands.cpp`), run controls (`run_commands.cpp`), hosted runs (`runner_commands.cpp`), and browser blueprint reads (`panel_data_viewer.cpp`). Additional handler files cover pieces (`piece_commands.cpp`), GPU programs (`program_commands.cpp`), resources (`resource_commands.cpp`), annotations, cameras, cursors, entities, selection, and state.
 
-The command layer in `src/builder/commands/command_table.cpp` defines all 97 typed commands and generates `src/builder/commands/command_table.json` through `caliper_builder_command_table`. [Caliper MCP Commands](../reference/mcp-commands.md) documents every agent-visible command derived from that table.
+The command layer in `src/builder/commands/command_table.cpp` defines all 97 typed commands and generates `src/builder/commands/command_table.json` through `caliper-builder-command-table`. [Caliper MCP Commands](../reference/mcp-commands.md) documents every agent-visible command derived from that table.
 
 The programmable graphics library in `src/builder/programs/library/` holds four shared WGSL library modules and 15 built-in library pieces. The shared modules in `src/builder/programs/library/lib/` are `camera`, `colormap`, `easing`, and `pick` (`1.wgsl` each). The 15 version-1 library pieces in `src/builder/programs/library/pieces/` are `arrows`, `attribution_graph`, `boxes`, `depth`, `frustum`, `heat_grid`, `image`, `lines`, `logit_bars`, `mesh`, `path`, `points`, `segmentation`, `surface`, and `token_strip`. `src/builder/programs/programs_text.cmake` embeds all library modules and pieces directly into both the native app and the WebAssembly build.
 
@@ -48,7 +48,7 @@ The programmable graphics library in `src/builder/programs/library/` holds four 
 | `src/builder/text/` | `src/builder/include/caliper_builder/text/` | `caliper_builder_text` | Bound text templates (`bound_text.cpp`) |
 | `src/builder/operators/` | `src/builder/include/caliper_builder/operators/` | `caliper_builder_operators` | Built-in WGSL compute operators (`path.wgsl`, `surface.wgsl`) |
 | `src/builder/catalog/` | `src/builder/include/caliper_builder/catalog/` | `caliper_builder_catalog` | Source catalog entries, memory providers, tensor samples |
-| `src/builder/commands/` | `src/builder/include/caliper_builder/commands/` | `caliper_builder_commands`, `caliper_builder_command_table` | Registry, schema checks, 97 commands, history, queue |
+| `src/builder/commands/` | `src/builder/include/caliper_builder/commands/` | `caliper_builder_commands`, `caliper-builder-command-table` | Registry, schema checks, 97 commands, history, queue |
 | `src/builder/loaders/` | `src/builder/include/caliper_builder/loaders/` | `caliper_builder_loaders` | DuckDB tabular, native tensor/media, Python subprocess loaders |
 | `src/builder/acp/` | `src/builder/include/caliper_builder/acp/` | `caliper_builder_acp`, `caliper-acp-harness` | ACP v1 `AcpClient`, JSON-RPC, subprocess wrapper |
 | `src/builder/session/` | `src/builder/include/caliper_builder/session/` | `caliper_builder_session`, `caliper_builder_session_host`, `caliper-builder-host` | Workspace `Session`, resolver, event ring, command handlers |

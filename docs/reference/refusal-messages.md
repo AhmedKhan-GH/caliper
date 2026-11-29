@@ -1,42 +1,42 @@
 # Refusal Messages
 
-Before Caliper App loads any instrument code, the host runs a pure **negotiation** check on the manifest and host capabilities. See [Manifest](../instruments/manifest.md) and [Instrument ABI](../instruments/instrument-contract.md) (epoch 4). If the instrument is incompatible, the host refuses it, runs no instrument code, and displays one message below on the landing screen.
+Before Caliper App loads any instrument code, it runs a pure **negotiation** check on the manifest and its capabilities. See [Manifest](../instruments/manifest.md) and [Instrument ABI](../instruments/instrument-contract.md) (epoch 4). If the instrument is incompatible, the app refuses it, runs no instrument code, and displays one message below on the landing screen.
 
-The checks run in this fixed order: **Instrument ABI epoch → minimum host version → UI-stack hash → libtorch version → required services → data schema**. See [Compatibility and Epochs](../development/compatibility-and-epochs.md). The first failing check wins, so the host shows only one message. These strings are contractual, and the loader and the landing screen reuse them verbatim.
+The checks run in this fixed order: **Instrument ABI epoch → minimum host version → UI-stack hash → libtorch version → required services → data schema**. See [Compatibility and Epochs](../development/compatibility-and-epochs.md). The first check that fails wins, and Caliper App shows only one message. These strings are contractual, and the loader and the landing screen reuse them verbatim.
 
 ## Negotiation Refusals
 
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
-| `Built for ABI epoch {instrument_epoch}; this host speaks {host_epoch} — check for an instrument update.` | The instrument's `abi_epoch` differs from the host's. | Install an instrument build for this host's epoch, or update the host. |
-| `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `min_host` and the host is older. The comparison is numeric. An empty `min_host` sets no floor. | Update the host to at least `{min_host}`. |
-| `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The manifest's `[build].ui_stack` differs from the host's UI-stack hash. The check runs only when both exist. | Rebuild the instrument against the Caliper SDK of this host. |
-| `Built against libtorch {instrument_torch}; this host provides {host_torch}.` | The manifest's `[compat].torch` differs from the host's libtorch version. | Install an instrument build made against `{host_torch}`, or use a host that provides `{instrument_torch}`. |
-| `Built against libtorch {instrument_torch}; this host provides no libtorch.` | The manifest sets `[compat].torch` and the host has no libtorch. | Use a host built with libtorch `{instrument_torch}`. |
+| `Built for ABI epoch {instrument_epoch}; this host speaks {host_epoch} — check for an instrument update.` | The `abi_epoch` of the instrument differs from the epoch of Caliper App. | Install an instrument build for this epoch, or update Caliper App. |
+| `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `min_host`, and Caliper App is older. The comparison is numeric. An empty `min_host` sets no floor. | Update Caliper App to at least `{min_host}`. |
+| `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The `[build].ui_stack` key in the manifest differs from the UI-stack hash of Caliper App. The check runs only when both exist. | Rebuild the instrument against the Caliper SDK of this app. |
+| `Built against libtorch {instrument_torch}; this host provides {host_torch}.` | The `[compat].torch` key in the manifest differs from the libtorch version of Caliper App. | Install an instrument build for `{host_torch}`, or use a Caliper App build that provides `{instrument_torch}`. |
+| `Built against libtorch {instrument_torch}; this host provides no libtorch.` | The manifest sets `[compat].torch`, and Caliper App has no libtorch. | Use a Caliper App build with libtorch `{instrument_torch}`. |
 | `Requires a capability this host doesn't have: {service_id}.` | A service in the manifest's `required` array is not vended by this host. `{service_id}` is the **first** missing service in declaration order. | Use a host that provides `{service_id}`, or an instrument build that does not require it. Optional services never cause a refusal. |
 | `Stored data is schema {stored}; this instrument reads schema {instrument}.` | The manifest's `[data].schema` is lower than the schema that a newer instrument version stored in the data folder. An instrument without the key is never checked. | Install an instrument version with a schema of at least `{stored}`. |
 
 Placeholders in `{braces}` are filled at runtime. `{min_host}` and `{host_version}` are semver strings such as `0.6.0`. `{service_id}` is a service id such as `caliper.jobs.v1`. `{instrument_torch}` and `{host_torch}` are libtorch versions such as `2.5.1`. `{instrument_ui_stack}` and `{host_ui_stack}` are the first 12 characters of each UI-stack hash. The epoch and schema placeholders are integers.
 
-The host records the highest data schema that opened `data/<id>/` in the file `.caliper-data.toml` in that folder. `launch()` checks this stamp again before it opens the library. If the stamp rose after the scan, the instrument gets the same message and the same `Refused` status. The host raises the stamp before `create()` and `initialize()` run.
+Caliper App records the highest data schema that opened `data/<id>/` in the file `.caliper-data.toml` in that folder. `launch()` checks this stamp again before it opens the library. If the stamp rose after the scan, the instrument gets the same message and the same `Refused` status. The app raises the stamp before `create()` and `initialize()` run.
 
-The required-services check also runs inside `launch()`. After `dlopen` and the descriptor checks, the loader compares the binary's own `required_services` list (set by `.services` in the `CALIPER_INSTRUMENT` macro) with the host's services. A missing service gives the same message and the same `Refused` status before `create()` runs, and the binary stays mapped. This catches a manifest whose `required` list omits a service that the binary needs.
+The required-services check also runs inside `launch()`. After `dlopen` and descriptor checks, the loader compares the binary `required_services` list (from `.services` in `CALIPER_INSTRUMENT`) with the services of Caliper App. A missing service gives the same message and the same `Refused` status before `create()` runs, and the binary stays mapped. This catches a manifest whose `required` list omits a service that the binary needs.
 
 ## Loader Statuses
 
 After an instrument passes negotiation, the **loader** finds the binary, calls `dlopen`, checks the descriptor against the manifest, and runs the lifecycle under the crash guard. It sorts failures into two statuses:
 
-- **Failed**: The instrument is broken but the host is fine. Causes are a bad manifest, a missing or unloadable binary, a descriptor that contradicts its manifest, or a lifecycle hook that returned an honest "no". The instrument can launch again after the cause is fixed.
-- **Quarantined**: The instrument faulted while the host held it, or a job it submitted faulted. A fault is a signal (SIGSEGV, SIGBUS, SIGFPE or SIGILL, including a stack overflow) or a C++ exception that escapes an entry point. The loader never calls the faulted instance again, and the dylib stays mapped.
+- **Failed**: The instrument is broken, but Caliper App works normally. Causes are a bad manifest, a missing or unloadable binary, a descriptor that contradicts its manifest, or a lifecycle hook that returned an honest "no". The instrument can launch again after the cause is fixed.
+- **Quarantined**: The instrument faulted while Caliper App held it, or a job that it submitted faulted. A fault is a signal (SIGSEGV, SIGBUS, SIGFPE or SIGILL, including a stack overflow) or a C++ exception that escapes an entry point. The loader never calls the faulted instance again, and the dylib stays mapped.
 
 What happens next depends on the kind of fault:
 
 - **After a C++ exception**: The process is unharmed. The loader keeps the instance, uncalled, and the Inspector offers `⌘R Restart`. Restart runs the old instance's `cleanup()` (if its `initialize()` succeeded) and `destroy()`, both guarded. Then it launches a fresh instance in the same process. Restart reuses the loaded library, so a rebuilt dylib needs a Caliper restart.
 - **After a signal**: Memory may be corrupt. The loader abandons the instance and calls neither `cleanup()` nor `destroy()`. The instrument stays quarantined until the app restarts, and the Inspector says `restart Caliper to reload`. On Windows, every SEH exception counts as a signal, even a C++ throw that MSVC cannot unwind through Instrument ABI.
 
-`scan()` is manifest-first and never calls `dlopen`. Thus the host decides the parse, missing-binary and negotiation results before any instrument code runs. Everything from `load failed` downward happens only inside `launch()`.
+`scan()` is manifest-first and never calls `dlopen`. Thus Caliper App decides parse, missing-binary, and negotiation results before any instrument code runs. Everything from `load failed` downward happens only inside `launch()`.
 
-A copy can also be **Shadowed**. Of the copies of one instrument id that pass negotiation, the loader keeps one `Ready`. It picks the highest version, and at equal versions the copy found first in the [search order](cli.md#search-order). Every other passing copy is `Shadowed`, with the text `Version {version} in {folder} is used instead.` The host never launches a shadowed copy, and the status bar's instrument count leaves it out. A refused or failed copy keeps its own reason.
+A copy can also be **Shadowed**. Of the copies of one instrument id that pass negotiation, the loader keeps one `Ready`. It picks the highest version, and at equal versions the copy found first in the [search order](cli.md#search-order). Every other passing copy is `Shadowed`, with the text `Version {version} in {folder} is used instead.` Caliper App never launches a shadowed copy, and the status bar excludes it from the instrument count. A refused or failed copy keeps its own reason.
 
 ### Failed Messages
 
@@ -67,7 +67,7 @@ A copy can also be **Shadowed**. Of the copies of one instrument id that pass ne
 | `descriptor id disagrees with manifest` | The descriptor's `id` is NULL or differs from the manifest's `id`. | Make both ids identical. |
 | `descriptor version disagrees with manifest` | The descriptor's `version` is NULL or differs from the manifest's `version`. | Set the same version in both and rebuild. |
 | `descriptor function table incomplete` | One of the required `api` entry points (`create`, `destroy`, `initialize`, `frame`, `cleanup`) is NULL. | Provide all five functions. The `CALIPER_INSTRUMENT` macro wires them. |
-| `could not record the data schema in {stamp_path}` | The manifest declares `[data].schema`, and the host could not write the stamp in the data folder. No entry point has run. | Make the data folder writable. |
+| `could not record the data schema in {stamp_path}` | The manifest declares `[data].schema`, and Caliper App could not write the stamp in the data folder. No entry point ran. | Make the data folder writable. |
 | `create() returned null` | `create()` ran cleanly but returned no instance. | Return a valid instance, or report the real error from `initialize()`. |
 | `initialize() returned false` | `initialize()` ran cleanly but reported failure. The loader calls `destroy()` on the instance. | Check the instrument's logs for the reason. |
 
@@ -99,9 +99,9 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
-| `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `[compat].min_host` and the host is older. | Update the host. |
-| `Requires the blueprint runtime, which this build of Caliper does not have.` | The host was built without the builder (`CALIPER_WITH_BUILDER=OFF`, the default on Windows). | Use a build of Caliper with the builder. |
-| `Written in blueprint format {blueprint_version}; this host reads blueprint format {host_version} — update Caliper to open it.` | The blueprint's `caliper_blueprint` is later than the version the host reads (`4`). For an earlier unread version (`{blueprint_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the blueprint to `caliper_blueprint = 4`. |
+| `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `[compat].min_host`, and Caliper App is older. | Update Caliper App. |
+| `Requires the blueprint runtime, which this build of Caliper does not have.` | This Caliper App build omits the builder (`CALIPER_WITH_BUILDER=OFF`, the default on Windows). | Use a Caliper App build with the builder. |
+| `Written in blueprint format {blueprint_version}; this host reads blueprint format {host_version} — update Caliper to open it.` | The `caliper_blueprint` version is newer than the version that Caliper App reads (`4`). For an earlier unread version (`{blueprint_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the blueprint to `caliper_blueprint = 4`. |
 | `A workspace holds blueprint-based instruments only; a library instrument is installed in the user instruments folder.` | A library instrument's manifest is in the open workspace's `instruments/` folder or one folder below it. The loader never opens its library. | Install it with `caliper install`, and keep the workspace for blueprint-based instruments. |
 
 ### Blueprint Failures
@@ -118,7 +118,7 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 | `manifest has a dotted key of more than 32 parts` | Such a manifest has a dotted key of more than 32 parts. The loader refuses it before it parses the file. | Shorten the key. |
 | `{blueprint}:{line}:{column}: {code}: {message}` | The blueprint fails the full validation. The text is the blueprint library's first error, with its place, its stable code (such as `blueprint.unknown_source`) and its sentence. Without a known place it reads `{blueprint}: {code}: {message} (at {path})`. | Fix the blueprint as the message says. `caliper check <folder>` prints every error and warning. |
 
-`{blueprint}` is the blueprint file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `4`. `{line}` and `{column}` count from 1.
+`{blueprint}` is the blueprint file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and Caliper App reads version `4`. `{line}` and `{column}` count from 1.
 
 An instrument written as a blueprint that passes every check opens on the app blueprint page at launch ([Blueprint Page](../builder/workspace.md#blueprint-page)) and stays `ACTIVE` while the page shows it. `InstrumentLoader::launch()` loads C++ shared-library instruments only. A direct call to `InstrumentLoader::launch()` on a blueprint-based instrument refuses the launch and leaves the instrument `READY`.
 

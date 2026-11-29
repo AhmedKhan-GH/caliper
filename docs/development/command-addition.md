@@ -9,7 +9,7 @@ A minimal read or session command edits five source files and regenerates two ou
 Follow these steps to add a minimal read or session command:
 
 1. Add schema fragments in `kFragments[]`, append the row in `kRows[]`, and add `kEffects[]` in `src/builder/commands/command_table.cpp`.
-2. Run `caliper_builder_command_table --write src/builder/commands/command_table.json` to regenerate the JSON table.
+2. Run `caliper-builder-command-table --write src/builder/commands/command_table.json` to regenerate the JSON table.
 3. Run `python3 scripts/generate_mcp_reference.py --write` to update [Caliper MCP Commands](../reference/mcp-commands.md).
 4. Implement the handler in a domain file under `src/builder/session/` such as `session_catalog.cpp` or `session_blueprint.cpp`.
 5. Bind the command inside `Session::Impl::bind_all()` in `src/builder/session/session.cpp`.

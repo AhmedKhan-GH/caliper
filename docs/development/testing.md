@@ -44,8 +44,8 @@ To run standalone pytest suites without `python/tests/conftest.py`, pass `--noco
 | Manifest | The parser accepts a valid manifest, rejects a missing or malformed field, validates the instrument id and ignores unknown keys. |
 | Negotiation | The pre-load checks run in order: epoch, `min_host`, then required services, each with its refusal message. |
 | Loader | The loader scans a folder, runs the `hello_world` instrument through its full lifecycle, tears down an old instance before a relaunch, checks the descriptor against the manifest, shows a missing binary as a failed card, and refuses a path-escaping id. |
-| Crash guard | A fault or an exception in an instrument call is contained and reported, in the frame call and in a background job. The exception cases use `tests/fixtures/throwing_instrument`, a hand-written descriptor that throws across Instrument ABI, which the sugar would otherwise catch. |
-| UI recovery | The host unwinds its UI stack after an instrument fault leaves windows, plots and style pushes open. |
+| Crash guard | A fault or an exception in an instrument call is contained and reported, in the frame call and in a background job. The exception cases use `tests/fixtures/throwing`, a hand-written descriptor that throws across Instrument ABI, which the sugar would otherwise catch. |
+| UI recovery | Caliper App unwinds its UI stack after an instrument fault leaves windows, plots, and style pushes open. |
 | Frame watchdog | Three consecutive slow frames latch the flag, a good frame resets the streak, and the flag stays until a reset. |
 | Services | Each service store and wrapper has its own tests: jobs, device, metrics, feed, artifacts, data and the tensor bridge. |
 | Sugar | `CALIPER_INSTRUMENT`, the typed service wrappers, exception capture at the Instrument ABI edge, and a run at a `dpi_scale` of 2. |
@@ -172,7 +172,7 @@ Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidd
 - An MPS-style heatmap through the shared-memory session, and `MTLBuffer` payloads of every kind, count no copy in their frames.
 - A CPU heatmap, image and points payload count their uploads.
 - A network snapshot counts its copy into the slot, and series and histogram values count their copy at apply.
-- The host import of the browser counts one copy per buffer on a stand-in renderer with no GPU.
+- Browser CPU-memory import counts one copy per buffer on a stand-in renderer with no GPU.
 
 `caliper_live_views_tests` also checks that `CALIPER_METAL_STATS` records frame times, GPU times and updates by path, and `caliper_tests` checks the counts of the tensor bridge with its stub renderer. The live tests check the controls of Caliper Wire Protocol (version 3.1) at three levels:
 
@@ -225,7 +225,7 @@ The app-data guard backs this up ([Folders and Environment](../reference/folders
 
 ## Builder Suites
 
-With `CALIPER_WITH_BUILDER` on, the default except on Windows, the build also compiles the builder under `src/builder/`, and ctest runs its tests beside the host's tests. Each module has a doctest executable registered as `builder_<module>`, such as `builder_blueprint`, `builder_loaders` and `builder_session`. Other entries run Caliper MCP (`caliper-mcp`), `caliper-acp-harness`, and `caliper-builder-host` as child processes against a stub agent. `builder_agent_py` runs the pytest suite of Caliper Agent (`caliper-agent`). The command `ctest --test-dir cmake-build-release -R '^builder_'` runs only these suites.
+With `CALIPER_WITH_BUILDER` on, the default except on Windows, the build also compiles the builder under `src/builder/`. CTest then runs those tests beside the tests of Caliper App. Each module has a doctest executable registered as `builder_<module>`, such as `builder_blueprint`, `builder_loaders` and `builder_session`. Other entries run Caliper MCP (`caliper-mcp`), `caliper-acp-harness`, and `caliper-builder-host` as child processes against a stub agent. `builder_agent_py` runs the pytest suite of Caliper Agent (`caliper-agent`). The command `ctest --test-dir cmake-build-release -R '^builder_'` runs only these suites.
 
 Two environment variables control the entries that need outside tools:
 
@@ -238,7 +238,7 @@ The builder session in the app has its own entries. The entries that start the h
 |---|---|
 | `caliper_app_session`, `caliper_app_session_hidden` | The session in `src/host/builder/app_session.h`. The first uses a fake frame loop. The second runs a command script ([Workspace](../reference/cli.md#workspace)) that imports a CSV file, builds and saves a blueprint-based instrument and renders a panel, then checks the workspace and its journal. |
 | `caliper_app_route` | The route of an outside agent against the real app, started with `--hidden --api --api-port 0 --workspace`. It imports a Parquet file and a safetensors file, builds, saves and opens the three-panel dashboard, and captures a non-blank frame through Caliper HTTP API. Then it runs `caliper-mcp` and `caliper shot --launch` against the app. |
-| `caliper_app_live_entropy` and four `caliper_app_live_*` entries | The case "plot attention entropy per layer while it trains" (`tests/test_app_live.cpp`, macOS), and the landing screen and live page of the hidden app. `caliper_attention_producer` is a test tool with its own hub and no torch. The entries cover stream attach and detach, a second stream, Home from the live page, and dropped files. |
+| `caliper_app_live_entropy` and four `caliper_app_live_*` entries | The case "plot attention entropy per layer while it trains" (`tests/test_app_live.cpp`, macOS), and the landing screen and live page of the hidden app. `caliper-attention-producer` is a test tool with its own hub and no torch. The entries cover stream attach and detach, a second stream, Home from the live page, and dropped files. |
 | `caliper_app_save_new`, `caliper_app_save_open`, `caliper_app_save_close` | The "Save changes to <name>?" question, through the `save` and `close` steps of the input driver. `app.launch` never asks. |
 | `caliper_app_launch_mcp`, `caliper_app_launch_agent`, `caliper_app_launch_reply` | A launch from the origin `mcp` or `agent`, through `POST /v0/instruments/{id}/launch` and `app.launch`. Over unsaved changes it waits on an approval card and answers `PENDING_APPROVAL` until the person decides. |
 | `caliper_widget_surface`, `caliper_widget_surface_gpu`, `caliper_widget_surface_agent`, `caliper_widget_app` | The inline surface of Caliper Agent (`src/host/builder/widget_surface.h`), headless, offscreen, with the real `caliper-agent` on a scripted model, and in the hidden app. The agent entry skips without `CALIPER_BUILDER_TEST_PYTHON`. |
@@ -283,7 +283,7 @@ A toggle bound to `intervene:fc1` is clicked through `CALIPER_TEST_BLUEPRINT_UI`
 
 ## Programmable Graphics Tests
 
-Pieces have tests at several levels. Each refusal that [Pieces](../agents/pieces.md#refusals) lists has a case at the level of the host that gives it.
+Pieces have tests at several levels. Each refusal that [Pieces](../agents/pieces.md#refusals) lists has a case at the level of the runtime that gives it.
 
 | Level | Entry | Coverage |
 |---|---|---|
@@ -406,7 +406,7 @@ PYTHONPATH=python CALIPER_AGENT_OFFLINE=1 CALIPER_TEST_RUN=1 HF_HUB_OFFLINE=1 \
   pytest -q tests/interp -m "not local_model and not gpu" --strict-markers
 ```
 
-Two integration suites in `tests/interp/` also run in the macOS `Build` workflow after native binaries compile. `tests/interp/test_native_capability.py` checks `caliper._netio` interpretation capability negotiation, and `tests/interp/test_command_sidecar.py` drives `caliper_interpret_command_host` (`tests/interp/command_host.cpp`) and `caliper-mcp` over the live command sidecar.
+Two integration suites in `tests/interp/` also run in the macOS `Build` workflow after native binaries compile. `tests/interp/test_native_capability.py` checks `caliper._netio` interpretation capability negotiation, and `tests/interp/test_command_sidecar.py` drives `caliper-interpret-command-host` (`tests/interp/command_host.cpp`) and `caliper-mcp` over the live command sidecar.
 
 The piece suites in `tests/interp_pieces/` verify `attribution_graph@1`, `token_strip@1`, `logit_bars@1`, and `heat_grid@1`. `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, and `caliper_interp_hover_tests` run on the CPU without a GPU. `caliper_interp_piece_gpu` renders those pieces on Metal, exits with code 77 when no Metal device exists, and feeds `web/test/interp_pieces.spec.ts` for browser parity checks.
 

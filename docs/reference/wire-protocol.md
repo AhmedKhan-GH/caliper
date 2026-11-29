@@ -44,14 +44,14 @@ A client opens a connection with a WebSocket upgrade (RFC 6455) of `GET /v3/stre
 | Check | Rule | Answer when it fails |
 |---|---|---|
 | Path | The path is exactly `/v3/stream` | HTTP 404 |
-| Host | The `Host` header is `127.0.0.1:<port>` or `localhost:<port>`, where `<port>` is the port the server listens on. The host name is not case-sensitive. When the server listens on port 80, the forms without a port are also accepted. This stops DNS rebinding attacks | HTTP 403 |
+| Host | The `Host` header is `127.0.0.1:<port>` or `localhost:<port>`, where `<port>` is the port the server listens on. The hostname is not case-sensitive. When the server listens on port 80, the forms without a port are also accepted. This stops DNS rebinding attacks | HTTP 403 |
 | Origin | The `Origin` header is absent or accepted by the rule below | HTTP 403 |
 | Token | The `token` parameter is present and equal to the session token of the server, compared in constant time. A server may accept more tokens of its own, as the Caliper HTTP API hub does ([Control Permissions](run-control-messages.md#control-permissions)) | HTTP 403 |
 
 The server accepts the `Origin` header when its value is one of these:
 
 1. The literal `null`, which sandboxed frames and some notebook front ends send.
-2. An origin `<scheme>://<host>` or `<scheme>://<host>:<port>` with the scheme `http` or `https`, any port, and the host `127.0.0.1`, `localhost` or `[::1]`. The host name is not case-sensitive. This covers the page of the server itself and notebook front ends on loopback, such as JupyterLab at `http://localhost:8888`.
+2. An origin `<scheme>://<host>` or `<scheme>://<host>:<port>` with the scheme `http` or `https`, any port, and the hostname `127.0.0.1`, `localhost`, or `[::1]`. The hostname is not case-sensitive. This covers the page of the server itself and notebook front ends on loopback, such as JupyterLab at `http://localhost:8888`.
 3. `vscode-webview://` followed by any authority, the origin of the webviews that show notebook output in VS Code.
 
 The server refuses any other value, including an origin with a path or user information. A missing `Origin` means a client that is not a browser, such as the Python producer or the native app. When the origin is `null` or absent, the session token is the only protection.
@@ -291,7 +291,7 @@ Every 3.0 message keeps its meaning and its encoding. As a result, a 3.0 peer an
 
 ## Security
 
-Network streaming stays on the local machine, on the loopback interface and with the session token. A server listens on 127.0.0.1 only. Before every upgrade, it checks the Host header, the Origin header and the session token. The token appears in a URL, so it can reach the history of a browser. It protects against other pages and other users on the machine, but not against someone who can read the files of the user. Controls need nothing more than the stream. Whoever holds the token of `caliper.serve()` may control, unless the script turns controls off.
+Network streaming stays on the local machine, on the loopback interface and with the session token. A server listens on 127.0.0.1 only. Before every upgrade, it checks the `Host` header, the `Origin` header, and the session token. The token appears in a URL, so it can reach the history of a browser. It protects against other pages and other users on the machine, but not against someone who can read the files of the user. Controls need nothing more than the stream. Whoever holds the token of `caliper.serve()` may control, unless the script turns controls off.
 
 The stream carries data, viewer events and, from 3.1, control requests. It never carries host commands or the command layer, and no message carries code. A CONTROL can only name a parameter or an action that the script registered, matched exactly. The producer checks and clamps every value, and an action takes no argument from the viewer. The only code that a message makes a producer run is such a registered action, at a checkpoint on the training thread. One exception exists in the 3.2 draft: PROGRAM, under the capability `programs`, carries the WGSL source of a GPU program. A producer that announces `programs` runs the program only on the GPU after sandbox checks, never on the CPU. It binds every tensor read-only ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). A hub forwards controls only when it starts with `--allow-control`, and only to the producer of the session of the viewer.
 

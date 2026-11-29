@@ -41,7 +41,7 @@ Run the Caliper Python tests with `PYTHONPATH=python`. Use the marker filter bel
 
 ```sh
 PYTHONPATH=python CALIPER_TEST_CALIPER_EXE="$PWD/cmake-build-release/caliper" \
-  CALIPER_VIEWER="$PWD/cmake-build-release/caliper_viewer" \
+  CALIPER_VIEWER="$PWD/cmake-build-release/caliper-viewer" \
   .venv/bin/python -m pytest -q python/tests \
   -m "not gpu and not window and not notebook and not timing" --strict-markers
 ```

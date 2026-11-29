@@ -1555,7 +1555,7 @@ bool Client::connect(const std::string& url, std::string* err, const std::string
     a.sin_family = AF_INET;
     a.sin_port = htons(u.port);
     if (!resolve_ipv4(u.host, &a.sin_addr)) {
-        *err = "the host must be a numeric IPv4 address or localhost: " + u.host;
+        *err = "URL host must be a numeric IPv4 address or localhost: " + u.host;
         return false;
     }
     const sock_t fd = ::socket(AF_INET, SOCK_STREAM, 0);

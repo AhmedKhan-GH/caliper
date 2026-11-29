@@ -688,7 +688,7 @@ Verdict check_piece_source(std::string_view wgsl, std::size_t max_bytes) {
         if (t.text == "@" && i + 1 < toks.size() && (toks[i + 1].text == "group" || toks[i + 1].text == "binding"))
             return fail(kProgramBindingNotAllowed,
                         "The file declares @" + std::string(toks[i + 1].text) +
-                            "; the host writes every binding of a piece from its manifest.",
+                            "; Caliper writes every binding of a piece from its manifest.",
                         {}, t.line, t.column);
         const bool declares = t.text == "fn" || t.text == "struct" || t.text == "const" || t.text == "let" ||
                               t.text == "var" || t.text == "override" || t.text == "alias";
@@ -705,7 +705,7 @@ Verdict check_piece_source(std::string_view wgsl, std::size_t max_bytes) {
             return fail(kProgramReservedName,
                         "The file declares " + std::string(name) +
                             "; the names caliper, caliper_*, Caliper*, CALIPER_* and every name with \"__\" belong "
-                            "to the host and the lib modules.",
+                            "to Caliper and the lib modules.",
                         std::string(name), toks[j].line, toks[j].column);
     }
     return {};

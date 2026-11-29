@@ -1,9 +1,9 @@
 # caliper.feed.v1
 
 Service id `caliper.feed.v1` streams live telemetry from the machine that runs Caliper App.
-The host owns the telemetry providers and buffers their samples in a ring buffer for each channel. Each sample has a timestamp and a sequence number. The host offers a pull-based read surface that any thread can call without blocking. Instruments copy samples into their own tensors on their job threads, so data still flows from tensors to pixels. Caliper Embed callers reach the same surface through `caliper_core_get_service`.
+The app owns the telemetry providers and buffers their samples in a ring buffer for each channel. Each sample has a timestamp and a sequence number. The app offers a pull-based read surface. Any thread can call it, and it never blocks. Instruments copy samples into their own tensors on their job threads, so data still flows from tensors to pixels. Caliper Embed callers reach the same surface through `caliper_core_get_service`.
 
-The caller holds its own cursor. Thus the service needs no callbacks across Instrument ABI and keeps no state in the host for each reader.
+The caller holds its own cursor. Thus the service needs no callbacks across Instrument ABI and keeps no state in the app for each reader.
 
 ## Types
 
@@ -53,11 +53,11 @@ Windows channels:
 |---|---|---|---|
 | `sys.cpu.util` | CPU Utilization | `%` | `GetSystemTimes` deltas |
 | `sys.mem.used` | Memory Used | `%` | `GlobalMemoryStatusEx` `dwMemoryLoad` |
-| `sys.gpu.util` | GPU Utilization | `%` | NVML, loaded at runtime from the driver `nvml.dll`. The host skips failed ticks and the loss is visible. |
+| `sys.gpu.util` | GPU Utilization | `%` | NVML, loaded at runtime from the driver `nvml.dll`. Caliper App skips failed ticks, and the loss is visible. |
 | `sys.gpu.temp` | GPU Temperature | `degC` | NVML |
 | `sys.gpu.power` | GPU Power | `W` | NVML, gated against the device-reported enforced power limit |
 | `sys.power.battery` | Battery Power | `W` | `CallNtPowerInformation`. Negative means discharging, as on macOS. Absent on desktops. |
 
-Windows has no unprivileged path to CPU temperature or fan speed, so those channels do not exist there. The NVML channels exist only when an NVIDIA driver is present. The probe fails closed at start, and the host links no NVML library.
+Windows has no unprivileged path to CPU temperature or fan speed, so those channels do not exist there. The NVML channels exist only when an NVIDIA driver is present. The probe fails closed at start, and the app links no NVML library.
 
 An unavailable signal is not a channel and never has a faked value. A consumer displays whatever enumerates. On a host with no channels, it says so in one line and draws nothing.

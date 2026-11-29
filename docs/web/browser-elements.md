@@ -94,7 +94,7 @@ A change is sent as CONTROL. The control then shows the value it asked for, mark
 
 | Event | `detail` |
 |---|---|
-| `caliper-controls` | The run state, a parameter or an action changed. The value is the CONTROLS message, or null if the session has none |
+| `caliper-controls-change` | The run state, a parameter or an action changed. The value is the CONTROLS message, or null if the session has none |
 | `caliper-reply` | A CONTROL_REPLY to a control this element sent, `queued` included |
 
 ## Viewer Page and Widgets

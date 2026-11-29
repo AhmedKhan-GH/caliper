@@ -4,15 +4,15 @@ An instrument is anything that Caliper App opens. An instrument is written in C+
 
 ## Implementation Forms
 
-How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at runtime through Instrument ABI, a small C contract. It draws its pages with ImGui, ImPlot, and ImPlot3D and requests host resources through services. An instrument written as a blueprint (`kind = "blueprint"`) has no library. It contains a manifest and a blueprint file of sources, panels, controls, and a layout. The app draws a blueprint directly and never executes code from it, as [Builder](../builder/index.md) describes.
+How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that Caliper App opens at runtime. Instrument ABI is the small C contract between the app and the library. It draws its pages with ImGui, ImPlot, and ImPlot3D and requests host resources through services. An instrument written as a blueprint (`kind = "blueprint"`) has no library. It contains a manifest and a blueprint file of sources, panels, controls, and a layout. The app draws a blueprint directly and never executes code from it, as [Builder](../builder/index.md) describes.
 
-Every instrument ships a manifest that the host reads before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of its build, and the services it needs. If the host cannot meet the manifest, it refuses the instrument and shows the reason on the landing screen. [Manifest](manifest.md) gives the full schema.
+Every instrument ships a manifest that the app reads before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of its build, and the services it needs. If the app cannot meet the manifest, it refuses the instrument and shows the reason on the landing screen. [Manifest](manifest.md) gives the full schema.
 
 ## Host Services
 
-A library instrument does not reach into the host. It asks for each service by id, such as `caliper.log.v1` for log lines or `caliper.jobs.v1` for background work. A service revision introduces a new id that adds calls and never changes older calls. Thus an instrument built against an older id continues to work. The [Service Catalog](services/service-catalog.md) lists every id that the host serves.
+A library instrument does not reach into Caliper App. It asks for each service by id, such as `caliper.log.v1` for log lines or `caliper.jobs.v1` for background work. A service revision introduces a new id that adds calls and never changes older calls. Thus an instrument built against an older id continues to work. The [Service Catalog](services/service-catalog.md) lists every id that the app serves.
 
-The host draws tensors on the GPU and hides the graphics backend from the instrument. The instrument hands a tensor to the tensor bridge and receives a texture id. [Rendering](rendering.md) explains this path on each platform. [Graphics and Pieces](../development/graphics-and-pieces.md#build-time-shader-generation) describes how contributors change host shaders, generate MSL and SPIR-V, and test them.
+Caliper App draws tensors on the GPU and hides the graphics backend from the instrument. The instrument hands a tensor to the tensor bridge and receives a texture id. [Rendering](rendering.md) explains this path on each platform. [Graphics and Pieces](../development/graphics-and-pieces.md#build-time-shader-generation) describes how contributors change host shaders, generate MSL and SPIR-V, and test them.
 
 ```mermaid
 flowchart LR
@@ -26,11 +26,11 @@ flowchart LR
 
 ## Examples and Workflow
 
-Install Caliper App and Caliper SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then Caliper CLI validates the manifest and library against the host with `caliper check`, and `caliper dev` opens the build folder directly.
+Install Caliper App and Caliper SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then Caliper CLI validates the manifest and library against Caliper App with `caliper check`, and `caliper dev` opens the build folder directly.
 
 Two worked examples show the full workflow:
 
 - [Hello World](hello-world.md): The smallest torch-free instrument in C++, with one class, one macro, and an interactive plot.
 - [MNIST Example](mnist-example.md): The canonical ML instrument in C++ with LibTorch, background training, GPU textures, and live views.
 
-A library instrument runs in the host process with host privileges, thus the host treats it as trusted code. The host limits fault damage because it guards every call into the instrument and quarantines an instrument that fails. [Trust Model](trust-model.md) describes these checks. When an instrument misbehaves, attach a debugger to the host process as [Instrument Debugging](instrument-debugging.md) shows.
+A library instrument runs in the Caliper App process with its privileges, thus the app treats it as trusted code. Caliper App limits fault damage because it guards every call into the instrument and quarantines an instrument that fails. [Trust Model](trust-model.md) describes these checks. When an instrument misbehaves, attach a debugger to the Caliper App process as [Instrument Debugging](instrument-debugging.md) shows.

@@ -456,7 +456,7 @@ bool shm_exists(const std::string& name) {
 
 NB_MODULE(_live, m) {
     m.doc() = "Caliper live-session client (caliper/live.h): shared-memory snapshot segments and session "
-              "files a viewer process (caliper-viewer, the Caliper app) lists, attaches to and maps. "
+              "files a viewer process (caliper-viewer, Caliper App) lists, attaches to and maps. "
               "Python glue: caliper.live.SessionTransport.";
     m.attr("PROTOCOL_VERSION") = CALIPER_LIVE_PROTOCOL_VERSION;
     m.attr("SLOTS") = CALIPER_LIVE_SLOTS;

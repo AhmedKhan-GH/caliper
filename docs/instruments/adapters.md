@@ -4,7 +4,7 @@ The adapter headers in Caliper SDK are instrument-side helpers. They are header-
 
 ## `torch.hpp`
 
-`caliper/adapters/torch.hpp` is a header-only bridge from a `torch::Tensor` to the frozen [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header). It compiles against the libtorch of the instrument, so torch stays out of Instrument ABI. The host links no torch. It hands the `CaliperTensor` to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
+`caliper/adapters/torch.hpp` is a header-only bridge from a `torch::Tensor` to the frozen [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header). It compiles against the libtorch of the instrument, so torch stays out of Instrument ABI. Caliper App links no torch. The adapter hands the `CaliperTensor` to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
 
 The adapter has three entry points:
 
@@ -12,7 +12,7 @@ The adapter has three entry points:
 |---|---|---|
 | `to_tensor(t)` | none | CPU tensors, or you own the ordering yourself |
 | `synced_to_tensor(t)` | full device drain before handoff | device tensors on a v1 host (always correct, costs a barrier) |
-| `stream_to_tensor(t, caps)` | drain or stream-ordered handoff, negotiated | device tensors. Pass `bridge.caps()` and get the best rung the host honors |
+| `stream_to_tensor(t, caps)` | drain or stream-ordered handoff, negotiated | device tensors. Pass `bridge.caps()` and get the best rung that Caliper App honors |
 
 ### Copy Rejection
 
@@ -45,7 +45,7 @@ The check of the c10 header alone is not enough, because the mac libtorch and th
 
 ### `synced_to_tensor` Cost
 
-`synced_to_tensor` is `to_tensor` preceded by a device drain. Thus the texture that the host uploads this frame reflects every kernel that the instrument has enqueued.
+`synced_to_tensor` is `to_tensor` preceded by a device drain. Thus the texture that Caliper App uploads this frame reflects every kernel that the instrument enqueued.
 
 `torch::mps::synchronize()` and `torch::cuda::synchronize()` are full device barriers. They block the calling CPU thread until the device drains. Pay this cost once at the handoff and not at each frame. CPU tensors need no sync, so the adapter skips the drain for them.
 
@@ -56,7 +56,7 @@ const uint32_t caps = bridge.caps();          // tensor_bridge.v1_1, additive
 auto ct = caliper::adapters::stream_to_tensor(t, caps);
 ```
 
-When the host grants `CALIPER_BRIDGE_CAP_STREAM_ORDERED` (caps bit 0), the adapter skips the drain. It publishes the queue of the producer in `CaliperTensor.stream` instead. This value is an `MTLCommandQueue*` on MPS and a `cudaStream_t` on CUDA. The renderer orders its copy on the GPU after the queued work of the producer, so no CPU thread waits. Without the caps bit, `stream_to_tensor(t, 0)` is the same as `synced_to_tensor`, with byte-identical v1 behavior.
+When Caliper App grants `CALIPER_BRIDGE_CAP_STREAM_ORDERED` (caps bit 0), the adapter skips the drain. It publishes the queue of the producer in `CaliperTensor.stream` instead. This value is an `MTLCommandQueue*` on MPS and a `cudaStream_t` on CUDA. The renderer orders its copy on the GPU after the queued work of the producer, so no CPU thread waits. Without the caps bit, `stream_to_tensor(t, 0)` is the same as `synced_to_tensor`, with byte-identical v1 behavior.
 
 On CUDA, a NULL `stream` can be an honored handoff. The default stream of torch has the handle `nullptr` (the legacy default stream), and the NULL rung of the renderer uses that same stream. Only a producer on a non-default stream carries a non-NULL handle. Do not write assertions that assume otherwise.
 
@@ -78,12 +78,12 @@ Every call takes one mutex, so any thread may use a registry. `ExportablePool` o
 
 ## `exportable_pool.hpp`
 
-`ExportablePool` gives an instrument tensors that the bridge can import, so a texture updates with zero copies of the data. It is instrument-side only, because the [host links no ML framework](../introduction/architecture.md#design-decisions). Every failure degrades to "not pool-backed", and the caller falls back to the `stream_to_tensor` and `update_texture` path.
+`ExportablePool` gives an instrument tensors that the bridge can import, so a texture updates with zero copies of the data. It is instrument-side only, because [Caliper App links no ML framework](../introduction/architecture.md#design-decisions). Every failure degrades to "not pool-backed", and the caller falls back to the `stream_to_tensor` and `update_texture` path.
 
 The class has the same public surface on every platform, and three implementations behind it:
 
 - **CUDA** (not macOS, with the c10 and CUDA runtime headers present). The pool is a `CUDAPluggableAllocator` in a `c10::cuda::MemPool`. It creates each block with a shareable handle type and registers the block in the `AllocRegistry`. It needs no CUDA toolkit link, and torch owns the CUDA context.
-- **MPS** (macOS). Unified memory means that the storage of every MPS tensor already is an `id<MTLBuffer>`, so `use()` does nothing and `to_bridge` imports the storage buffer of the tensor. A tensor passed to `to_bridge` must stay alive until the pool is destroyed or the import is released. Otherwise the MPS caching allocator could hand the same buffer to an unrelated tensor while the host still renders from it. The `storage_offset` of a tensor travels in the returned `offset`.
+- **MPS** (macOS). Unified memory means that the storage of every MPS tensor already is an `id<MTLBuffer>`, so `use()` does nothing and `to_bridge` imports the storage buffer of the tensor. A tensor passed to `to_bridge` must stay alive until the pool is destroyed or the import is released. Otherwise the MPS caching allocator can hand the same buffer to an unrelated tensor while Caliper App still renders from it. The `storage_offset` of a tensor travels in the returned `offset`.
 - **Neither.** Instrument code still compiles, but `ok()` is `false`, `use()` does nothing and `to_bridge` declines.
 
 The members an instrument uses:
@@ -92,7 +92,7 @@ The members an instrument uses:
 |---|---|
 | `ExportablePool(device_index)` | Create the pool. `ok()` reports whether it is backed. |
 | `use()` | Returns a `Scope`. Tensors allocated while the `Scope` is alive land in the pool. The `Scope` cannot be copied or moved, so the begin and end calls balance exactly once. |
-| `to_bridge(bridge, tensor)` | Find the tensor's block, import it into the bridge once (cached by base address, and a refused import is cached too), and return a `BridgeRef` of `{alloc, offset}`. Returns nothing when the tensor is not in the pool or the host declined. |
+| `to_bridge(bridge, tensor)` | Find the tensor's block, import it into the bridge once (cached by base address, and a refused import is cached too), and return a `BridgeRef` of `{alloc, offset}`. Returns nothing when the tensor is not in the pool or the app declines. |
 | `registry()` | The pool's `AllocRegistry`. |
 
 The returned `BridgeRef` goes to the `*_from_alloc` calls of [`caliper.tensor_bridge.v1_2`](services/caliper-tensor-bridge-v1.md). Release and import calls belong to the frame thread, and the destructor of the pool releases the imports it made. Torch may free a block from any thread. Thus the pool queues the release of the import of that block and drains the queue on the frame thread, in `to_bridge` and in the destructor.

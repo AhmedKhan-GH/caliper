@@ -455,7 +455,7 @@ inline constexpr uint32_t k_berlin[256] = {
 };
 
 // The 256-entry table of a built-in colormap id, or nullptr for an id outside 0 to 15.
-// Ids 0 to 2 are the host's viridis, magma and rdbu, id 3 is greys, ids 4 to 15 are the
+// Ids 0 to 2 are built-in viridis, magma and rdbu, id 3 is greys, ids 4 to 15 are the
 // tables above.
 inline const uint32_t* builtin_lut(int32_t id) {
     static const struct Greys {

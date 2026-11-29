@@ -4,7 +4,7 @@
 training loop. It reports throughput against a commit-matched control, the
 cost of each view call, the snapshots and bytes per second that reach a viewer,
 and the step-to-receipt latency at that viewer. Each viewer is `net_client.py`
-running in its own process, as a browser tab or the Caliper app would, so the
+running in its own process, as a browser tab or Caliper App would, so the
 measurement includes a real second process and a real socket. Neither file
 opens a window.
 
@@ -161,7 +161,7 @@ background thread moves it to the host, encodes it, and hands it to a
 `websockets` server on 127.0.0.1 in a second thread. The latest snapshot wins
 per view and viewer, series values travel as deltas, and a view that nobody
 subscribes to costs a dictionary lookup. The framing (`standin_encode` in
-`net_client.py`) has the shape of wire protocol v3 but is not v3.
+`net_client.py`) has the shape of Caliper Wire Protocol v3 but is not v3.
 
 `--host-copy` chooses how the reduced snapshot reaches the host without the
 training thread waiting for the GPU. This is the design question the

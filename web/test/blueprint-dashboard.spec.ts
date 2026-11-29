@@ -61,7 +61,7 @@ export function mnistDashboardData(): Record<string, Json> {
     ablate: { panel: 'ablate', primitive: 'control', version: 'c1', unchanged: false, error: null, state: null, bounds: [],
       data: { id: 'ablate', kind: 'toggle', title: 'Ablate Filter conv1#3', bind: 'intervene:conv1#3', value: true,
         text: 'ablate conv1#3  · since step 45', enabled: false,
-        why: 'The browser viewer only reads: use the app to change this control.' } },
+        why: 'Caliper Web only reads: use Caliper App to change this control.' } },
   };
 }
 

@@ -23,7 +23,7 @@ flowchart LR
 
 ## Saved Blueprints
 
-A save writes the instrument into the workspace's `instruments/` folder. The instrument then appears under Projects on the landing screen. An instrument written as a blueprint has no library, so the host never loads code for it. The blueprint stays small and the loader checks it before it reads it.
+A save writes the instrument into the workspace's `instruments/` folder. The instrument then appears under Projects on the landing screen. An instrument written as a blueprint has no library, thus Caliper App never loads code for it. The blueprint stays small and the loader checks it before it reads it.
 
 You can also open a saved instrument in a browser. Caliper Web shows the blueprint without the builder pane, so it suits a quick look or a shared screen. The browser page runs through Caliper HTTP API, which listens on the loopback address only.
 

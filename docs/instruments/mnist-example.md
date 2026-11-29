@@ -34,7 +34,7 @@ If the cache is absent when the instrument opens, `on_init` still succeeds. The 
 
 ## Manifest and Build
 
-**MNIST Example** requires a Caliper build with LibTorch enabled (`CALIPER_WITH_TORCH=ON`) and an installed `caliper-sdk` (`0.3`). A package installed from `release-notorch` (`CALIPER_WITH_TORCH=OFF`) names no LibTorch and fails configure when an instrument requests `TORCH`. Build the host and install Caliper SDK first, as [Installation](../introduction/installation.md) shows.
+**MNIST Example** requires a Caliper build with LibTorch enabled (`CALIPER_WITH_TORCH=ON`) and an installed `caliper-sdk` (`0.3`). A package installed from `release-notorch` (`CALIPER_WITH_TORCH=OFF`) names no LibTorch and fails configure when an instrument requests `TORCH`. Build Caliper App and install Caliper SDK first, as [Installation](../introduction/installation.md) shows.
 
 The manifest declares four required services and two optional services:
 
@@ -72,7 +72,7 @@ Validate the built library and stamped manifest with Caliper CLI (`caliper check
 "$CALIPER" dev build/instruments
 ```
 
-`caliper check` prints `READY` when the manifest, Instrument ABI epoch, UI-stack hash, and LibTorch version match the host:
+`caliper check` prints `READY` when the manifest, Instrument ABI epoch, UI-stack hash, and LibTorch version match Caliper App:
 
 ```text
 READY  ai.caliperapp.mnist  0.1.0  library  <instrument folder>/build/instruments
@@ -93,7 +93,7 @@ Before training starts, `select_torch_device()` executes a two-sample forward, `
 
 ### Snapshot Updates
 
-`train_job` keeps every LibTorch operation on the worker thread and honors cooperative cancellation within 100 ms. Before each training batch and each test batch, it polls `ctl->cancelled(ctl)` and returns at once when cancelled. While paused, the loop sleeps 20 ms per iteration and still polls `ctl->cancelled(ctl)`. Each step also updates the host jobs tray through `ctl->progress(...)`.
+`train_job` keeps every LibTorch operation on the worker thread and honors cooperative cancellation within 100 ms. Before each training batch and each test batch, it polls `ctl->cancelled(ctl)` and returns at once when cancelled. While paused, the loop sleeps 20 ms per iteration and still polls `ctl->cancelled(ctl)`. Each step also updates the jobs tray of Caliper App through `ctl->progress(...)`.
 
 When [`caliper.metrics.v1`](services/caliper-metrics-v1.md) is present, `train_job` records hyperparameters with `hparams_json`, logs `train/loss`, `train/accuracy`, `test/loss`, and `test/accuracy` scalars, and records `fc1/weight` histograms. A `RunGuard` calls `end_run` on every exit path, even after cancellation or an exception.
 

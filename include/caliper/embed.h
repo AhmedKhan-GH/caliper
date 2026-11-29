@@ -21,7 +21,7 @@ extern "C" {
 /**
  * The major version of this ABI, which is the major part of `CALIPER_EMBED_VERSION`.
  *
- * It bumps when the ABI grows a field or breaks compatibility. Every struct starts with `struct_size`, which is the
+ * It bumps when the C interface grows a field or breaks compatibility. Every struct starts with `struct_size`, which is the
  * compatibility gate. The core requires `struct_size` to be at least its own `sizeof` for the struct
  * and refuses a smaller one, so a caller built against an older header is rejected and never
  * misread. Fields are append-only and land after the old ones. A caller built against a header at
@@ -401,7 +401,7 @@ int caliper_core_colormap_lut(int32_t colormap, uint32_t out256[256]);
     (((major) << 16) | ((minor) << 8) | (patch))
 /**
  * The major version of this header, which equals `CALIPER_EMBED_API_VERSION`. It bumps when a
- * struct grows or the ABI breaks compatibility.
+ * struct grows or the C interface breaks compatibility.
  */
 #define CALIPER_EMBED_VERSION_MAJOR CALIPER_EMBED_API_VERSION
 /**

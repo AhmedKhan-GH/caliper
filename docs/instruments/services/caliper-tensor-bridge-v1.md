@@ -31,7 +31,7 @@ Caliper App validates every tensor before it becomes a texture. A violation retu
 
 The tensor must also be **contiguous** (row-major, no gaps). Its device must be CPU or the active backend's device, which
 is Metal on macOS and CUDA on Windows. The instrument-side [torch adapter](../adapters.md) enforces the mirror of these rules
-before the tensor reaches the host. It rejects a bad tensor and never copies it silently.
+before the tensor reaches the app. It rejects a bad tensor and never copies it silently.
 
 ### Frame Thread Only
 
@@ -85,17 +85,17 @@ Free the memory with `free_shared`. The result depends on the backend:
 
 ### `CaliperTextureId` Lifetime
 
-The host hands out the ImGui-compatible handle of each backend. That handle is the `id<MTLTexture>` pointer on Metal and the descriptor set on Vulkan. Free ids from `texture_from_tensor*` with `release_texture`, and ids from `alloc_shared` with `free_shared`.
+Caliper App provides the ImGui-compatible handle of each backend. That handle is the `id<MTLTexture>` pointer on Metal and the descriptor set on Vulkan. Free ids from `texture_from_tensor*` with `release_texture`, and ids from `alloc_shared` with `free_shared`.
 
 ### Sync Model
 
 v1 is stream-free, so `CaliperTensor.stream` is `NULL`. Correctness on device textures comes from the instrument draining
 the device once at the handoff. The instrument calls `torch::mps::synchronize()` or `torch::cuda::synchronize()` through the
 adapter's `synced_to_tensor`, and then calls `update_texture`. That drain is a full-device barrier, and v1_1 replaces it
-with stream ordering where the host honors it.
+with stream ordering where Caliper App honors it.
 
-On a host that vends `caliper.tensor_bridge.v1_1`, the `caps()` query says what the host honors. Metal honors
-stream-ordered handoff, and Vulkan honors it when the device exports timeline semaphores. Where the host honors it, the
+When the app vends `caliper.tensor_bridge.v1_1`, the `caps()` query reports what it honors. Metal honors
+stream-ordered handoff, and Vulkan honors it when the device exports timeline semaphores. Where the app honors it, the
 adapter skips the drain and puts the producer's stream in `CaliperTensor.stream`. Otherwise the v1 drain applies. The
 adapter side and the reasons are in [Adapters](../adapters.md) and
 [Zero-Copy Tensors](../../python/zero-copy-tensors.md#sync-ladder).
@@ -105,12 +105,12 @@ adapter side and the reasons are in [Adapters](../adapters.md) and
 Both revisions extend the bridge under the [growth rules](../../development/compatibility-and-epochs.md#growth-rules).
 Each struct keeps the same members in the same order with the same semantics, and new members go at the end. Each
 revision adds one capability bit. There is no Instrument ABI epoch bump, and the earlier headers, tables, and ids stay frozen. An
-instrument asks the host for each id and calls `caps()`. A missing id or an unset bit means the instrument falls back to the
+instrument asks Caliper App for each id and calls `caps()`. A missing id or an unset bit means the instrument falls back to the
 previous contract, never a crash.
 
 ### `caliper.tensor_bridge.v1_1` Handoff
 
-v1_1 adds one query, `caps()`, to the six v1 operations. If the host does not vend this id or leaves bit 0 unset, the v1 contract holds. The adapter drains, and `stream` stays `NULL`.
+v1_1 adds one query, `caps()`, to the six v1 operations. If Caliper App does not vend this id or leaves bit 0 unset, the v1 contract holds. The adapter drains, and `stream` stays `NULL`.
 
 <!-- c-api calls sdk/include/caliper/services/tensor_bridge_v1_1.h -->
 

@@ -22,7 +22,7 @@ Every epoch-4 instrument exports exactly one symbol. The `CALIPER_INSTRUMENT` ma
 |---|---|---|
 | `caliper_instrument_descriptor` | `const CaliperInstrumentDescriptor* (void)` | Return the descriptor of the instrument. |
 
-The other calls are the entry points of the instrument and the `get_service` call of the host.
+The other calls are the entry points of the instrument and the `get_service` call of Caliper App.
 
 <!-- c-api calls sdk/include/caliper/abi.h -->
 

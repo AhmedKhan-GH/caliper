@@ -14,7 +14,7 @@ flowchart LR
     host -->|one frame per tick| core
 ```
 
-The host links the package, then creates the core, attaches a canvas, loads an instrument, and pumps frames.
+The embedding program links the package, then creates the core, attaches a canvas, loads an instrument, and pumps frames.
 
 The contract behind each step is in [Caliper Embed](embedding-api.md).
 `examples/embed_host` is a complete program that follows this guide.
