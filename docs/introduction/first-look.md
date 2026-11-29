@@ -1,11 +1,12 @@
 # First Look
 
-This replay shows the first training epoch of the MNIST example, recorded at every step, directly in the browser through WebGPU. Its panels show loss, accuracy, `conv1` filters, `conv1` activations, 3-D digit embeddings from `fc1`, and `fc1` weight histograms.
+This replay shows the first training epoch of the MNIST example, recorded at every step, directly in the browser through WebGPU. Its panels show the 3-D digit embeddings from `fc1` and the `conv1` filters first, then the `conv1` activations, loss, accuracy, and `fc1` weight histograms.
 
 <div>
 <script type="module" src="../../assets/caliper-replay/caliper-replay.js"></script>
 <caliper-replay
   src="../../assets/caliper-replay/mnist/recording.calrec"
+  views="embedding,conv1.filters,conv1.act,loss,accuracy,fc1.weight.hist"
   wasm-base="../../assets/caliper-replay/wasm/"
   fallback="../../assets/caliper-replay/mnist/fallback.png"
   height="260"
