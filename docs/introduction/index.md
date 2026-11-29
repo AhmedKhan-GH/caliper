@@ -19,7 +19,7 @@ To run Caliper locally, follow [Installation](installation.md) for Caliper App a
 
 ## Layer Structure
 
-[Architecture](architecture.md) explains how Caliper separates instruments from the host runtime in Caliper App. Instruments sit at the top layer. An instrument written in C++ depends on Caliper SDK and a pinned UI stack of ImGui and ImPlot. The host implements Caliper SDK, and Caliper SDK depends on nothing else in Caliper. Dependencies point down only.
+[Architecture](architecture.md) explains how Caliper separates instruments from the runtime in Caliper App. Instruments sit at the top layer. An instrument written in C++ depends on Caliper SDK and a pinned UI stack of ImGui and ImPlot. Caliper App implements Caliper SDK, and Caliper SDK depends on nothing else in Caliper. Dependencies point down only.
 
 ```mermaid
 flowchart TB
@@ -30,7 +30,7 @@ flowchart TB
     host -->|libcaliper| embed["Caliper Embed"]
 ```
 
-Four rules hold across every layer. An instrument written in C++ runs inside the host process through Instrument ABI. The host links no ML framework. Data flows one way, from tensors to pixels. When an internal transfer path is absent, the host falls back to a slower path and reports that path.
+Four rules hold across every layer. An instrument written in C++ runs inside the Caliper App process through Instrument ABI. The app links no ML framework. Data flows one way, from tensors to pixels. When an internal transfer path is absent, the app falls back to a slower path and reports that path.
 
 ## Next Areas
 

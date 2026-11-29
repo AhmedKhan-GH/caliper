@@ -18,7 +18,7 @@ To preserve Instrument ABI stability, Caliper keeps all graphics backends out of
 
 Instruments written in C++ render only through ImGui and ImPlot and never issue raw Metal, Vulkan, or WebGPU calls. An instrument passes a [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header) to the tensor bridge and receives an opaque `CaliperTextureId`. Caliper App keeps an internal table from each `CaliperTextureId` to a backend texture handle. Thus the identifier is never a raw Metal or Vulkan pointer. Because the contract hides the backend completely, backend changes require no epoch bump and no instrument rebuild.
 
-`HostRenderer` (`src/host/renderer/host_renderer.h`) is a host-internal interface invisible to Instrument ABI. The host selects one platform backend at startup.
+`HostRenderer` (`src/host/renderer/host_renderer.h`) is a host-internal interface invisible to Instrument ABI. The app selects one platform backend at startup.
 
 ## Backends
 
@@ -26,7 +26,7 @@ Instruments written in C++ render only through ImGui and ImPlot and never issue 
 |---|---|---|---|
 | Metal | Default on macOS | Compute pass (`f32` with colormap) or blit (`u8`) reads the MPS `MTLBuffer` in place | No CPU staging |
 | Vulkan with CUDA Interop | Default on Windows | CUDA kernel writes the Vulkan image directly ([Windows Update Ladder](#windows-update-ladder)) | Details in [Platform and Memory](../development/platform-and-memory.md) |
-| WebGPU | Caliper Web (`web/wasm`) | WGSL compute pass colormaps the host snapshot into the texture | Browser only ([WebGPU Backend](#webgpu-backend)) |
+| WebGPU | Caliper Web (`web/wasm`) | WGSL compute pass colormaps the CPU snapshot into the texture | Browser only ([WebGPU Backend](#webgpu-backend)) |
 
 Vulkan supplies the Windows app interface and tensor textures today without a scene draw path. Metal is the sole desktop backend on macOS, and Vulkan is the sole desktop backend on Windows. [No Fallback Renderer](#no-fallback-renderer) defines behavior when a backend cannot start. Every backend produces byte-identical pixels for the same tensor, and the graphics test suite compares backend readbacks against the CPU reference conversion.
 
@@ -48,7 +48,7 @@ Caliper Web compiles the native view layer to WebAssembly, and `src/host/rendere
 - **Points:** The points view draws through `points@1` on the graphics layer, identical to native Metal. Because browsers cannot import host memory in place, the backend copies each payload buffer, counts its bytes, and reports `points-cpu-staged` ([Points View](../development/graphics-and-pieces.md#points-view)).
 - **Lifetimes:** The layer destroys a released texture after its final submit completes. It also holds the texture view until frame end so ImGui drops temporary bind groups first. Module self-checks use asynchronous layer readbacks.
 
-`WebGpuBackend` implements the full `caliper_gfx::Backend` contract on `webgpu.h`. It keeps power-of-two buffers in a spare pool capped at 64 MiB and 16 buffers, explicit bind group layouts, and render and compute pipelines. It also supports a per-submit uniform arena, 32-bit indexed draws, depth, all three blend modes, and the `RG32Uint` pick target. It respects default and compatibility-mode WebGPU limits and collects asynchronous shader, pipeline, and submit errors in `device_errors()`. The browser renderer refuses device tensors, imported GPU memory, and embed canvases (`web/wasm/README.md`). The host screens also render through ImGui with zero direct graphics backend calls.
+`WebGpuBackend` implements the full `caliper_gfx::Backend` contract on `webgpu.h`. It keeps power-of-two buffers in a spare pool capped at 64 MiB and 16 buffers, explicit bind group layouts, and render and compute pipelines. It also supports a per-submit uniform arena, 32-bit indexed draws, depth, all three blend modes, and the `RG32Uint` pick target. It respects default and compatibility-mode WebGPU limits and collects asynchronous shader, pipeline, and submit errors in `device_errors()`. The browser renderer refuses device tensors, imported GPU memory, and embed canvases (`web/wasm/README.md`). Caliper App screens also render through ImGui with no direct calls to a graphics backend.
 
 ## Pixel-Space Contract
 
@@ -68,15 +68,15 @@ Every rung produces output byte-identical to the CPU reference. When a rung cann
 
 Data flows strictly from tensors to pixels to ImGui ([Design Decisions](../introduction/architecture.md#design-decisions)). Caliper provides no render-to-tensor interface, performs no hot-path readback, and allows no custom shader injection from C++ instruments. `HostRenderer::debug_readback_rgba8()` exists strictly for test verification. Model loops always read their own tensors and never read renderer outputs.
 
-Three tasks belong inside the instrument rather than the host renderer:
+Three tasks belong inside the instrument rather than the renderer of Caliper App:
 
-- **Static Assets:** The instrument parses CAD, OBJ, or glTF files and fills vertex and index tensors, while the host never handles asset formats.
+- **Static Assets:** The instrument parses CAD, OBJ, or glTF files and fills vertex and index tensors, while the app never handles asset formats.
 - **Picking and Selection Math:** Custom C++ instruments cast rays against their own tensors instead of host geometry queries.
 - **Annotations and Overlays:** ImGui draws labels and heads-up displays directly over the view image.
 
 ## Copy Counters and Frame Statistics
 
-The host counts every copy of tensor or geometry data along the display path, and the Metal renderer records optional frame and GPU durations. These counters verify that zero-copy routes remain at zero copies and that renderer edits keep GPU times bounded.
+Caliper App counts every copy of tensor or geometry data along the display path, and the Metal renderer records optional frame and GPU durations. These counters verify that zero-copy routes remain at zero copies and that renderer edits keep GPU times bounded.
 
 Copies include host-to-GPU uploads (staged CPU textures, native or browser CPU point imports, and browser host colormaps) and host staging copies. They also include VRAM-to-VRAM copies (the Windows Vulkan buffer rung), network snapshot slot copies, series or histogram apply copies, and payload readbacks. An update pass that turns a payload into pixels is not a copy ([Zero-Copy Tensors](../python/zero-copy-tensors.md#terms)). Examples include a colormap dispatch, an `RGBA8` blit into a texture, or a draw pass. Colormap lookup tables do not count as tensor data.
 
@@ -107,7 +107,7 @@ The first frame usually sets `max` because pipeline compilation runs there. Cali
 
 The Metal renderer submits tensor updates and frame draws to one `MTLCommandQueue`. Because Metal starts command buffers on a single queue in commit order, the queue solves three synchronization problems automatically:
 
-- **Draw After Update:** The instrument commits each tensor update during `frame()`, before the host commits the frame command buffer. Thus the frame samples finished texels with no extra barrier.
+- **Draw After Update:** The instrument commits each tensor update during `frame()`, before Caliper App commits the frame command buffer. Thus the frame samples finished texels with no extra barrier.
 - **Resource Lifetime:** Each command buffer retains referenced Metal resources until completion, thus a released buffer or texture stays alive while in flight.
 - **Rapid Re-Update:** Successive updates to one texture commit as ordered command buffers on the same queue and execute serially.
 

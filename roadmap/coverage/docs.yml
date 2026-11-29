@@ -354,7 +354,7 @@ entries:
   item: GET /v0/capture.png returns a capture of the frame the app draws.
   ids:
   - AGT-01
-- page: docs/agents/http-api.md#get-v3stream
+- page: docs/agents/http-api.md#wire-protocol-stream
   item: GET /v3/stream serves Caliper Wire Protocol as a hub.
   ids:
   - AGT-01

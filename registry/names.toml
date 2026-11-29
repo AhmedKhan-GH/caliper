@@ -130,10 +130,10 @@ title = "Caliper Viewer"
 code_names = ["caliper-viewer"]
 summary = "Standalone viewer window (`caliper-viewer`) that attaches to a live session in a separate process."
 glossary = "Standalone viewer window (`caliper-viewer`) that attaches to a live session and draws data from a script. It runs separately from the script. See [Caliper Viewer](../python/viewer.md)."
-source = "CMakeLists.txt builds `caliper_viewer`, and `python/CMakeLists.txt` sets its output name to `caliper-viewer`."
+source = "CMakeLists.txt defines the `caliper-viewer` executable target, and `python/caliper/live.py` launches it."
 status = "active"
 copies = [
-    { file = "python/CMakeLists.txt", pattern = 'set_target_properties\(caliper_viewer PROPERTIES OUTPUT_NAME (?P<value>caliper-viewer)\)' },
+    { file = "CMakeLists.txt", pattern = '^\s*add_executable\((?P<value>caliper-viewer) ' },
     { file = "python/caliper/live.py", pattern = 'str\(Path\(__file__\)\.parent / "bin" / "(?P<value>caliper-viewer)"\)' },
 ]
 
@@ -206,6 +206,19 @@ title = "Environment Variables"
 separator = "_"
 pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
 examples = ["CALIPER_DATA_DIR", "CALIPER_METAL_STATS"]
+allowed_exceptions = [
+    "CALIPER_AUTOLAUNCH",
+    "CALIPER_AUTOATTACH",
+    "CALIPER_WORKSPACE",
+    "CALIPER_CHROMELESS",
+    "CALIPER_API",
+    "CALIPER_CMAKE",
+    "CALIPER_RENDERER",
+    "CALIPER_SESSION",
+    "CALIPER_VIEWER",
+    "CALIPER_NETIO",
+    "CALIPER_HIDDEN",
+]
 summary = "Environment variables start with `CALIPER_` and join uppercase area and name words with underscores."
 source = "registry/env.toml registers every active environment variable, and `scripts/registry.py` rejects unregistered `CALIPER_` literals."
 status = "active"
@@ -272,7 +285,7 @@ summary = "Reverse-domain prefix for test instrument identifiers."
 source = "Test fixtures under `tests/fixtures/` and unit tests under `tests/` use `ai.caliperapp.test.` to stay separate from shipped instruments."
 status = "active"
 copies = [
-    { file = "tests/fixtures/throwing_instrument/throwing.caliper.toml", pattern = '^id\s*=\s*"(?P<value>ai\.caliperapp\.test\.)throwing"$' },
+    { file = "tests/fixtures/throwing/throwing.caliper.toml", pattern = '^id\s*=\s*"(?P<value>ai\.caliperapp\.test\.)throwing"$' },
     { file = "tests/test_manifest.cpp", pattern = '^id = "(?P<value>ai\.caliperapp\.test\.)circuitnet"$' },
 ]
 
@@ -331,10 +344,10 @@ copies = [
 category = "program"
 value = "caliper-viewer"
 summary = "Executable name of Caliper Viewer."
-source = "python/CMakeLists.txt sets the `OUTPUT_NAME` of `caliper_viewer` to `caliper-viewer`, and `python/caliper/live.py` launches it."
+source = "CMakeLists.txt defines the `caliper-viewer` executable target, and `python/caliper/live.py` launches it."
 status = "active"
 copies = [
-    { file = "python/CMakeLists.txt", pattern = 'set_target_properties\(caliper_viewer PROPERTIES OUTPUT_NAME (?P<value>caliper-viewer)\)' },
+    { file = "CMakeLists.txt", pattern = '^\s*add_executable\((?P<value>caliper-viewer) ' },
     { file = "python/caliper/live.py", pattern = 'str\(Path\(__file__\)\.parent / "bin" / "(?P<value>caliper-viewer)"\)' },
 ]
 

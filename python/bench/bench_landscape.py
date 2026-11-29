@@ -390,10 +390,10 @@ def main() -> None:
                     f"step {r['step_ms_median']:.2f} ms median")
             if mode == "events":
                 line += (f"; device {r['device_step_ms_when_behind']:.2f} ms a step while behind"
-                         f" the host, {r['lag_end_s']:.2f} s behind at the last step")
+                         f" the CPU, {r['lag_end_s']:.2f} s behind at the last step")
             if variant == "with" and mode in ("events", "sync"):
                 line += (f"; surfaces {sum(r['surface_s']):.2f} s in all ({min(r['surface_s']):.3f}"
-                         f" to {max(r['surface_s']):.3f} s each); the host step holding a surface "
+                         f" to {max(r['surface_s']):.3f} s each); the CPU step holding a surface "
                          f"{min(r['surface_step_ms']):.0f} to {max(r['surface_step_ms']):.0f} ms")
             if variant == "with" and mode == "events":
                 line += (f"; device lag after a surface {min(r['lag_after_surface_s']):.3f} to "

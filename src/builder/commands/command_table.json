@@ -20,7 +20,7 @@
         "additionalProperties": false,
         "properties": {
           "abi_epoch": {
-            "description": "The ABI epoch that instrument libraries must be built for.",
+            "description": "The Instrument ABI epoch that instrument libraries must be built for.",
             "type": "integer"
           },
           "host": {
@@ -66,7 +66,7 @@
         ],
         "type": "object"
       },
-      "summary": "Describes the running Caliper app: its version, the ABI epoch its instrument libraries must be built for, the services it offers, and the versions of the SDK, libtorch and its interface libraries. It changes nothing."
+      "summary": "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing."
     },
     {
       "agents": true,
@@ -149,7 +149,7 @@
             "description": "The instrument's manifest id, such as com.example.my-viewer, from app.instruments.",
             "maxLength": 128,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9._-]{1,128}$",
+            "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$",
             "type": "string"
           }
         },
@@ -393,7 +393,7 @@
                       "type": "string"
                     },
                     "view": {
-                      "description": "The live view's name, as the training script published it with Caliper LIB.",
+                      "description": "The live view's name, as the training script published it with Caliper Python.",
                       "type": "string"
                     },
                     "view_type": {
@@ -449,7 +449,7 @@
                   "type": "array"
                 },
                 "wire": {
-                  "description": "Whether the source can be streamed to the browser viewer, so that a blueprint that binds it also runs on the web.",
+                  "description": "Whether the source can be streamed to Caliper Web, so that a blueprint that binds it also runs on the web.",
                   "type": "boolean"
                 }
               },
@@ -668,7 +668,7 @@
                     "type": "string"
                   },
                   "view": {
-                    "description": "The live view's name, as the training script published it with Caliper LIB.",
+                    "description": "The live view's name, as the training script published it with Caliper Python.",
                     "type": "string"
                   },
                   "view_type": {
@@ -724,7 +724,7 @@
                 "type": "array"
               },
               "wire": {
-                "description": "Whether the source can be streamed to the browser viewer, so that a blueprint that binds it also runs on the web.",
+                "description": "Whether the source can be streamed to Caliper Web, so that a blueprint that binds it also runs on the web.",
                 "type": "boolean"
               }
             },
@@ -752,7 +752,7 @@
         ],
         "type": "object"
       },
-      "summary": "Gives one catalog source in full: its kind, where it comes from, its columns and row count for a table, feed or metric, its dtype and shape for a tensor or live view, its rate, its size, whether it can run in the browser viewer, and any warnings. The id comes from catalog.list."
+      "summary": "Gives one catalog source in full: its kind, where it comes from, its columns and row count for a table, feed or metric, its dtype and shape for a tensor or live view, its rate, its size, whether it can run in Caliper Web, and any warnings. The id comes from catalog.list."
     },
     {
       "agents": true,
@@ -1976,7 +1976,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -2070,7 +2070,7 @@
             "type": "boolean"
           },
           "warnings": {
-            "description": "The warnings, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "The warnings, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -2471,7 +2471,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -3209,7 +3209,7 @@
             "type": "object"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -3295,7 +3295,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -4316,7 +4316,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -6496,7 +6496,7 @@
             "type": "object"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -6582,7 +6582,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -6829,7 +6829,7 @@
         ],
         "type": "object"
       },
-      "summary": "Returns the data of one panel as the browser viewer draws it: the panel's data after its sources' transforms, within the bounds of what a panel can show (long lines as a min/max envelope, large grids and clouds sampled at a stride, a histogram's bin counts, the first 1,000 rows of a table), with a version. Pass the version you have as known, and the answer is unchanged, with no data, until the panel's sources, the blueprint or the catalog change. It reads a saved instrument with instrument, else the open blueprint. It changes nothing."
+      "summary": "Returns the data of one panel as Caliper Web draws it: the panel's data after its sources' transforms, within the bounds of what a panel can show (long lines as a min/max envelope, large grids and clouds sampled at a stride, a histogram's bin counts, the first 1,000 rows of a table), with a version. Pass the version you have as known, and the answer is unchanged, with no data, until the panel's sources, the blueprint or the catalog change. It reads a saved instrument with instrument, else the open blueprint. It changes nothing."
     },
     {
       "agents": true,
@@ -6998,7 +6998,7 @@
             "type": "object"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -7281,7 +7281,7 @@
             "type": "object"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -7364,7 +7364,7 @@
             "type": "boolean"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -7471,7 +7471,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview when its call names the preview's id, which Caliper API takes in the X-Caliper-Preview header; blueprint.get, blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to that target: its edits may change only the target, the sources a target panel binds and the items the preview adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview ends when it is committed or discarded, or after 30 minutes without use."
+      "summary": "Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview when its call names the preview's id, which Caliper HTTP API takes in the X-Caliper-Preview header; blueprint.get, blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to that target: its edits may change only the target, the sources a target panel binds and the items the preview adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview ends when it is committed or discarded, or after 30 minutes without use."
     },
     {
       "agents": true,
@@ -7531,7 +7531,7 @@
             ]
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -7614,7 +7614,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -8274,7 +8274,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -8843,7 +8843,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -8929,7 +8929,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9062,7 +9062,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9155,7 +9155,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9241,7 +9241,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9639,7 +9639,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9734,7 +9734,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9831,7 +9831,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -9926,7 +9926,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -10548,7 +10548,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -12580,7 +12580,7 @@
                     "type": "array"
                   },
                   "camera": {
-                    "description": "The host camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
+                    "description": "The built-in camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
                     "enum": [
                       "orbit",
                       "pan_zoom",
@@ -12646,7 +12646,7 @@
                           ]
                         },
                         "kind": {
-                          "description": "compute: a dispatch that may write draw buffers; render: a draw into the host target or an offscreen target.",
+                          "description": "compute: a dispatch that may write draw buffers; render: a draw into target \"host\" or an offscreen target.",
                           "enum": [
                             "compute",
                             "render"
@@ -12771,7 +12771,7 @@
                           "type": "string"
                         },
                         "scale": {
-                          "description": "The size against the host target: 1, 0.5 or 0.25; 1 when absent.",
+                          "description": "The size against target \"host\": 1, 0.5 or 0.25; 1 when absent.",
                           "maximum": 1,
                           "minimum": 0.25,
                           "type": "number"
@@ -12787,7 +12787,7 @@
                   },
                   "text": {
                     "additionalProperties": false,
-                    "description": "Labels that the host draws and places.",
+                    "description": "Labels that the viewer draws and places.",
                     "properties": {
                       "align": {
                         "description": "placed: the placer chooses one of eight places around the anchor; left, right and center pin each label at its anchor with the start, the end or the middle of its text there. placed when absent.",
@@ -12919,7 +12919,7 @@
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; the host computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -13578,7 +13578,7 @@
             "type": "array"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -14355,7 +14355,7 @@
             "type": "object"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -14442,7 +14442,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in the browser viewer.",
+            "description": "What the validator warns about, such as blueprint.not_portable for a source that cannot run in Caliper Web.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -14798,7 +14798,7 @@
                   "type": "integer"
                 },
                 "sha256": {
-                  "description": "The SHA-256 of the source the host runs, in hex; empty when none runs.",
+                  "description": "The SHA-256 of the source that runs, in hex; empty when none runs.",
                   "type": "string"
                 },
                 "state": {
@@ -15068,7 +15068,7 @@
                     "type": "array"
                   },
                   "camera": {
-                    "description": "The host camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
+                    "description": "The built-in camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
                     "enum": [
                       "orbit",
                       "pan_zoom",
@@ -15134,7 +15134,7 @@
                           ]
                         },
                         "kind": {
-                          "description": "compute: a dispatch that may write draw buffers; render: a draw into the host target or an offscreen target.",
+                          "description": "compute: a dispatch that may write draw buffers; render: a draw into target \"host\" or an offscreen target.",
                           "enum": [
                             "compute",
                             "render"
@@ -15259,7 +15259,7 @@
                           "type": "string"
                         },
                         "scale": {
-                          "description": "The size against the host target: 1, 0.5 or 0.25; 1 when absent.",
+                          "description": "The size against target \"host\": 1, 0.5 or 0.25; 1 when absent.",
                           "maximum": 1,
                           "minimum": 0.25,
                           "type": "number"
@@ -15275,7 +15275,7 @@
                   },
                   "text": {
                     "additionalProperties": false,
-                    "description": "Labels that the host draws and places.",
+                    "description": "Labels that the viewer draws and places.",
                     "properties": {
                       "align": {
                         "description": "placed: the placer chooses one of eight places around the anchor; left, right and center pin each label at its anchor with the start, the end or the middle of its text there. placed when absent.",
@@ -15407,7 +15407,7 @@
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; the host computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -16238,7 +16238,7 @@
                     "type": "array"
                   },
                   "camera": {
-                    "description": "The host camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
+                    "description": "The built-in camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
                     "enum": [
                       "orbit",
                       "pan_zoom",
@@ -16304,7 +16304,7 @@
                           ]
                         },
                         "kind": {
-                          "description": "compute: a dispatch that may write draw buffers; render: a draw into the host target or an offscreen target.",
+                          "description": "compute: a dispatch that may write draw buffers; render: a draw into target \"host\" or an offscreen target.",
                           "enum": [
                             "compute",
                             "render"
@@ -16429,7 +16429,7 @@
                           "type": "string"
                         },
                         "scale": {
-                          "description": "The size against the host target: 1, 0.5 or 0.25; 1 when absent.",
+                          "description": "The size against target \"host\": 1, 0.5 or 0.25; 1 when absent.",
                           "maximum": 1,
                           "minimum": 0.25,
                           "type": "number"
@@ -16445,7 +16445,7 @@
                   },
                   "text": {
                     "additionalProperties": false,
-                    "description": "Labels that the host draws and places.",
+                    "description": "Labels that the viewer draws and places.",
                     "properties": {
                       "align": {
                         "description": "placed: the placer chooses one of eight places around the anchor; left, right and center pin each label at its anchor with the start, the end or the middle of its text there. placed when absent.",
@@ -16577,7 +16577,7 @@
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; the host computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -17282,7 +17282,7 @@
                     "type": "array"
                   },
                   "camera": {
-                    "description": "The host camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
+                    "description": "The built-in camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent.",
                     "enum": [
                       "orbit",
                       "pan_zoom",
@@ -17348,7 +17348,7 @@
                           ]
                         },
                         "kind": {
-                          "description": "compute: a dispatch that may write draw buffers; render: a draw into the host target or an offscreen target.",
+                          "description": "compute: a dispatch that may write draw buffers; render: a draw into target \"host\" or an offscreen target.",
                           "enum": [
                             "compute",
                             "render"
@@ -17473,7 +17473,7 @@
                           "type": "string"
                         },
                         "scale": {
-                          "description": "The size against the host target: 1, 0.5 or 0.25; 1 when absent.",
+                          "description": "The size against target \"host\": 1, 0.5 or 0.25; 1 when absent.",
                           "maximum": 1,
                           "minimum": 0.25,
                           "type": "number"
@@ -17489,7 +17489,7 @@
                   },
                   "text": {
                     "additionalProperties": false,
-                    "description": "Labels that the host draws and places.",
+                    "description": "Labels that the viewer draws and places.",
                     "properties": {
                       "align": {
                         "description": "placed: the placer chooses one of eight places around the anchor; left, right and center pin each label at its anchor with the start, the end or the middle of its text there. placed when absent.",
@@ -17621,7 +17621,7 @@
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; the host computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -19415,7 +19415,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
                   "enum": [
                     "ui",
                     "builder",
@@ -19446,7 +19446,7 @@
         ],
         "type": "object"
       },
-      "summary": "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first."
+      "summary": "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper HTTP API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first."
     },
     {
       "agents": false,
@@ -19514,7 +19514,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
                   "enum": [
                     "ui",
                     "builder",
@@ -19613,7 +19613,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
                   "enum": [
                     "ui",
                     "builder",
@@ -19665,7 +19665,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
                   "enum": [
                     "ui",
                     "builder",

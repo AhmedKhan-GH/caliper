@@ -609,7 +609,7 @@ features:
     title: Exportable Pool
     status: shipped
     scope: core
-    summary: ExportablePool allocates the tensors that the renderer draws in place, and an allocation registry tracks the allocations the host can import.
+    summary: ExportablePool allocates the tensors that the renderer draws in place, and an allocation registry tracks the allocations Caliper App can import.
     depends_on: [REN-08]
     docs: docs/instruments/adapters.md#exportable_poolhpp
     issue: null
@@ -713,7 +713,7 @@ features:
     title: Draw Half of a Piece
     status: shipped
     scope: core
-    summary: The draw half runs in the viewer every frame as a render graph over the published resources, with its own targets, blending and depth, and the host removes a draw that goes over its time or memory budget.
+    summary: The draw half runs in the viewer every frame as a render graph over the published resources, with its own targets, blending and depth, and Caliper App removes a draw that goes over its time or memory budget.
     depends_on: [REN-77]
     docs: docs/agents/pieces.md#draw-half
     issue: null
@@ -731,7 +731,7 @@ features:
     title: Picking of Program Items
     status: shipped
     scope: core
-    summary: A pick pass of a draw half returns the item of a program under the pointer with its fields, a selection command can set the same item, and the host places the text labels that a program publishes.
+    summary: A pick pass of a draw half returns the item of a program under the pointer with its fields, a selection command can set the same item, and Caliper App places the text labels that a program publishes.
     depends_on: [REN-15, REN-79]
     docs: docs/agents/pieces.md#selection-and-picking
     issue: null

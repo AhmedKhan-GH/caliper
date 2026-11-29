@@ -862,6 +862,24 @@ TEST_CASE("cli: new writes a project from the template and never overwrites") {
               .find("find_package(caliper-sdk CONFIG REQUIRED)") != std::string::npos);
 }
 
+TEST_CASE("cli: new defaults the project folder to the stem when dir is omitted") {
+    TempDir t("new-default");
+    const CliContext ctx = context(t);
+    struct CwdGuard {
+        fs::path prev;
+        explicit CwdGuard(const fs::path& next) : prev(fs::current_path()) { fs::current_path(next); }
+        ~CwdGuard() {
+            std::error_code ec;
+            fs::current_path(prev, ec);
+        }
+    } cwd(t.path);
+    const Run r = run({"new", "my-viewer"}, ctx);
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    CHECK(fs::exists(t.path / "my_viewer" / "my_viewer.caliper.toml"));
+    CHECK(fs::exists(t.path / "my_viewer" / "CMakeLists.txt"));
+    CHECK_FALSE(fs::exists(t.path / "my-viewer"));
+}
+
 TEST_CASE("cli: new ai.caliperapp.hello-world matches examples/hello_world") {
     TempDir t("new-hello");
     const CliContext ctx = context(t);

@@ -36,12 +36,12 @@ Most instruments call steps 1, 3 and 6 directly, and Caliper SDK performs steps 
 An instrument chooses one of two routes from a CUDA tensor to a Vulkan image for each tensor. Both routes use step 5.
 
 - **An arbitrary tensor.** Any contiguous CUDA tensor from the default allocator of torch goes through
-  `Bridge::texture_from_tensor_mapped` and `update_texture`. The host loads a CUDA kernel into the context of torch.
+  `Bridge::texture_from_tensor_mapped` and `update_texture`. Caliper App loads a CUDA kernel into the context of torch.
   The kernel reads the tensor in place and writes the Vulkan image, so nothing is copied and the instrument does not change.
-  If the kernel path refuses the tensor, the host copies it inside VRAM. If that also fails, the host stages it on the
+  If the kernel path refuses the tensor, the app copies it inside VRAM. If that also fails, the app stages it on the
   CPU. See [Platform and Memory](../development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability).
 - **The exportable pool.** Tensors from an `ExportablePool` live in `cuMemCreate` blocks with shareable handles. The
-  host imports a block once. Later updates address the tensor as an allocation id and a byte offset.
+  app imports a block once. Later updates address the tensor as an allocation id and a byte offset.
 
 On macOS, neither route needs an allocator change because the storage of an MPS tensor is already an `MTLBuffer`.
 `ExportablePool` on MPS imports the own buffer of the tensor in the same process.
@@ -53,7 +53,7 @@ copy, but a device writer goes through the normal update path. See
 
 ## `ExportablePool` Opt-In
 
-An instrument opts in after the host grants `CALIPER_BRIDGE_CAP_IMPORT_ALLOC`. Follow these rules to keep the opt-in safe:
+An instrument opts in after Caliper App grants `CALIPER_BRIDGE_CAP_IMPORT_ALLOC`. Follow these rules to keep the opt-in safe:
 
 1. **Check `ok()`.** Construction fails quietly when CUDA, the driver or a driver symbol is missing, and `ok()` is then
    `false`. The class compiles on every platform. Where the pool cannot be backed, `use()` does nothing and `to_bridge`
@@ -61,7 +61,7 @@ An instrument opts in after the host grants `CALIPER_BRIDGE_CAP_IMPORT_ALLOC`. F
    which must exist before a pool scope begins.
 2. **Allocate once, inside `pool.use()`, on the worker.** `use()` returns a scope, and tensors allocated while it is
    alive land in the pool. Allocate persistent slot tensors in one scope and write into them in place afterward. Then
-   the host imports each block once and sees a stable address.
+   the app imports each block once and sees a stable address.
 3. **Call `to_bridge` on the frame thread only.** It imports the block of the tensor on first use and caches the import.
    It also releases imports that frees on other threads queued. The destructor of the pool does the same release, so
    destroy the pool on the frame thread.
@@ -69,10 +69,10 @@ An instrument opts in after the host grants `CALIPER_BRIDGE_CAP_IMPORT_ALLOC`. F
    offset that is a multiple of the storage-buffer offset alignment of the device. The u8 path needs a multiple of
    four. A misaligned offset returns `false`.
 5. **Fall back on any miss.** `to_bridge` returns `std::nullopt` for a tensor that is not pool-backed, for a freed
-   block, and for an import that the host declined. It remembers a declined block. The update calls return `false` for an
+   block, and for an import that the app declined. It remembers a declined block. The update calls return `false` for an
    out-of-bounds window or a released allocation. In each case, use the ordinary `update_texture` or the CPU fallback.
-6. **Keep the bytes still.** The host reads an imported tensor in place. Do not rewrite it until the next update of its
+6. **Keep the bytes still.** Caliper App reads an imported tensor in place. Do not rewrite it until the next update of its
    texture. Drain the device before you publish a slot. Write the slot that is neither published nor displayed.
 7. **On macOS, keep the tensor alive.** The MPS variant requires a contiguous MPS tensor, and the tensor must outlive
-   its import. Otherwise the allocator of torch can give the same buffer to an unrelated tensor while the host still
+   its import. Otherwise the allocator of torch can give the same buffer to an unrelated tensor while the app still
    draws from it. Persistent slot tensors satisfy this rule.

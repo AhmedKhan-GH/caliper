@@ -76,12 +76,18 @@ Error status_error(const HttpResponse& r, const std::string& what) {
 
 bool instrument_id_ok(const std::string& id) {
     if (id.empty() || id.size() > 128) return false;
+    int seg = 0;
     for (char c : id) {
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
-                        c == '_' || c == '-';
+        if (c == '.') {
+            if (seg == 0) return false;
+            seg = 0;
+            continue;
+        }
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
         if (!ok) return false;
+        seg++;
     }
-    return true;
+    return seg > 0;
 }
 
 }  // namespace
@@ -241,9 +247,10 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         route = Route::launch;
         const auto id = args.find("id");
         if (id == args.end() || !id->is_string() || !instrument_id_ok(id->get<std::string>()))
-            return tool_error_result({"command.invalid_args",
-                                      "An instrument id is 1 to 128 characters of A-Z, a-z, 0-9, '.', '_' and '-'.",
-                                      "args.id"});
+            return tool_error_result(
+                {"command.invalid_args",
+                 "An instrument id is 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments.",
+                 "args.id"});
         req.method = "POST";
         req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/instruments/" + id->get<std::string>() + "/launch";
     } else if (d.name == "capture.frame") {

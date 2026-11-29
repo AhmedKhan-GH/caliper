@@ -394,13 +394,16 @@ TEST_CASE("api: the routes of v0 and the method each takes") {
     }
 }
 
-TEST_CASE("api: an instrument id in the path is 1 to 128 characters of [A-Za-z0-9._-]") {
+TEST_CASE("api: an instrument id in the path is 1 to 128 characters of lowercase [a-z0-9.-] in non-empty segments") {
     CHECK(caliper_api::plausible_instrument_id("ai.caliperapp.hello-world"));
-    CHECK(caliper_api::plausible_instrument_id("com.example.my-viewer_2"));
+    CHECK(caliper_api::plausible_instrument_id("ai.caliperapp.mnist"));
+    CHECK(caliper_api::plausible_instrument_id("com.example.my-viewer-2"));
     CHECK(caliper_api::plausible_instrument_id(std::string(128, 'a')));
     for (const std::string bad : {std::string(), std::string(129, 'a'), std::string("a%2Fb"),
                                   std::string("a b"), std::string("a\\b"), std::string("a:b"),
-                                  std::string("caf\xc3\xa9")}) {
+                                  std::string("caf\xc3\xa9"), std::string("Com.Example.Viewer"),
+                                  std::string("com.example.my_viewer"), std::string(".."),
+                                  std::string(".a"), std::string("a."), std::string("a..b")}) {
         CAPTURE(bad);
         CHECK_FALSE(caliper_api::plausible_instrument_id(bad));
     }
@@ -1315,7 +1318,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
         CHECK_MESSAGE(viewer_handshake("ws://127.0.0.1:" + std::to_string(port) + path + "?token=" + token, &role, &why), why);
     }
 
-    // The native viewer (caliper_viewer --headless, the app's NetSource)
+    // The native viewer (caliper-viewer --headless, the app's NetSource)
     // attaches through /v3/stream on the API port, unchanged, to a session that
     // a fake producer streams into the app.
     if (const char* viewer = std::getenv("CALIPER_TEST_VIEWER_EXE"); viewer && *viewer) {

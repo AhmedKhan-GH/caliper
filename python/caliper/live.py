@@ -4,7 +4,7 @@ A training script's first show opens a LOCAL LIVE SESSION: shared GPU snapshot
 memory (POSIX shm, one segment per view) plus a session file
 ``<data_root>/live/<pid>.json`` (pid, script, start time, views, session token,
 segment names, protocol version; data_root = ``$CALIPER_DATA_DIR`` or Caliper's
-app-data folder). A viewer process (``caliper-viewer``, the Caliper app's
+app-data folder). A viewer process (``caliper-viewer``, Caliper App's
 "Attach to process") lists the session files, attaches, and draws the newest
 completed snapshot of each view at up to 60 fps; it can detach again. Training
 never waits for it. Same user, local only, no network (caliper/live.h).

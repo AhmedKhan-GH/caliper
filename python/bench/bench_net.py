@@ -942,7 +942,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--transport", choices=("serve", "standin"), default="serve")
     ap.add_argument("--host-copy", default="nonblocking",
-                    help="stand-in only: how a reduced snapshot reaches the host, one or more "
+                    help="stand-in only: how a reduced snapshot reaches CPU memory, one or more "
                     "of nonblocking, direct, event-locked and event, comma-separated")
     ap.add_argument("--device", choices=("mps", "cpu"), default="mps")
     ap.add_argument("--size", type=int, default=1024, help="heatmap W is size x size")

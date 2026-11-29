@@ -10,7 +10,7 @@
 //     chat starts Caliper API, on 127.0.0.1 whatever its settings file says,
 //     and stops it when the agent ends.
 //   - The acceptance case "plot attention entropy per layer while it trains":
-//     the app attached to caliper_attention_producer's stream and started
+//     the app attached to caliper-attention-producer's stream and started
 //     with --api, and the person's message is that sentence. The agent is a
 //     script (caliper_chat_stub_agent): it lists the live sources and builds
 //     the blueprint through caliper-mcp, each edit approved on the cards, and

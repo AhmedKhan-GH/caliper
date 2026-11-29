@@ -163,7 +163,17 @@ NAMES_PRODUCT_KEYS: frozenset[str] = frozenset(
     {"title", "code_names", "glossary", "summary", "source", "status", "copies"}
 )
 NAMES_KIND_KEYS: frozenset[str] = frozenset(
-    {"title", "separator", "pattern", "examples", "summary", "source", "status", "copies"}
+    {
+        "title",
+        "separator",
+        "pattern",
+        "examples",
+        "allowed_exceptions",
+        "summary",
+        "source",
+        "status",
+        "copies",
+    }
 )
 NAMES_FIXED_KEYS: frozenset[str] = frozenset(
     {"category", "value", "summary", "source", "status", "copies"}
@@ -198,10 +208,10 @@ NAMES_MANIFEST_ID_RE = re.compile(
 )
 NAMES_RETIRED_CODE_DIRS: tuple[str, ...] = ("src", "python", "web/src")
 NAMES_CMAKE_SKIP_DIRS: frozenset[str] = frozenset(
-    {"third_party", "site", "docs-theme", ".git", "node_modules", "build"}
+    {"third_party", "site", "docs-theme", ".git", "node_modules", "build", "dist", ".venv", "out"}
 )
 NAMES_WALK_SKIP_DIRS: frozenset[str] = frozenset(
-    {"third_party", ".git", "node_modules", "__pycache__"}
+    {"third_party", ".git", "node_modules", "__pycache__", "build", "dist", ".venv", "out"}
 )
 NAMES_TEST_TARGET_SUFFIXES: tuple[str, ...] = (
     "_tests",
@@ -1319,6 +1329,24 @@ def validate_names(data: dict[str, Any]) -> None:
                     f"{ctx}.examples[{idx}] ({example!r}) does not match pattern {pattern!r}"
                 )
 
+        if "allowed_exceptions" in entry:
+            allowed_exceptions = entry["allowed_exceptions"]
+            if not isinstance(allowed_exceptions, list):
+                raise ValueError(
+                    f"{ctx}.allowed_exceptions must be a list of unique non-empty strings"
+                )  # noqa: TRY004
+            seen_exceptions: set[str] = set()
+            for idx, item in enumerate(allowed_exceptions):
+                if not isinstance(item, str) or not item.strip() or item != item.strip():
+                    raise ValueError(
+                        f"{ctx}.allowed_exceptions[{idx}] must be a non-empty string"
+                    )
+                if item in seen_exceptions:
+                    raise ValueError(
+                        f"{ctx}.allowed_exceptions contains duplicate entry {item!r}"
+                    )
+                seen_exceptions.add(item)
+
         if entry.get("status") != "active":
             raise ValueError(f"{ctx}.status must be 'active', got {entry.get('status')!r}")
         validate_common_entry("names", entry_id, entry, section="kinds")
@@ -1598,6 +1626,29 @@ def render_names_doc(data: dict[str, Any]) -> str:
         reason_col = md_cell(entry["summary"])
         lines.append(f"| {kind_col} | {sep_col} | {pat_col} | {ex_col} | {reason_col} |")
 
+    exception_kinds = [
+        entry for entry in data["kinds"].values() if entry.get("allowed_exceptions")
+    ]
+    if exception_kinds:
+        lines.extend(
+            [
+                "",
+                "### Allowed Legacy Exceptions",
+                "",
+                (
+                    "Established public names that predate a rule stay valid only when "
+                    "the registry lists them below. New names must match the pattern."
+                ),
+                "",
+                "| Kind | Allowed Exceptions |",
+                "|---|---|",
+            ]
+        )
+        for entry in exception_kinds:
+            kind_col = md_cell(entry["title"])
+            exc_col = ", ".join(md_code(ex) for ex in entry["allowed_exceptions"])
+            lines.append(f"| {kind_col} | {exc_col} |")
+
     lines.extend(
         [
             "",
@@ -1764,6 +1815,12 @@ def _format_line_list(line_numbers: list[int], limit: int = 5) -> str:
     return f"{head} (+{len(line_numbers) - limit} more)"
 
 
+def _should_skip_walk_dir(
+    dirname: str, skip_dirs: frozenset[str] = NAMES_WALK_SKIP_DIRS
+) -> bool:
+    return dirname in skip_dirs or dirname.startswith("cmake-build-")
+
+
 def _iter_retired_markdown_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
     files: list[tuple[pathlib.Path, str]] = []
     readme = root / "README.md"
@@ -1772,7 +1829,7 @@ def _iter_retired_markdown_files(root: pathlib.Path) -> list[tuple[pathlib.Path,
     docs_dir = root / "docs"
     if docs_dir.is_dir():
         for dirpath, dirs, fnames in os.walk(docs_dir):
-            dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+            dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
             dir_path = pathlib.Path(dirpath)
             for fname in sorted(fnames):
                 if not fname.endswith(".md"):
@@ -1824,7 +1881,7 @@ def _iter_retired_code_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str
 
 
 def _scan_retired_names(root: pathlib.Path, retired: dict[str, Any]) -> list[str]:
-    """Scan docs and user-facing code strings for retired names (report mode)."""
+    """Scan docs and user-facing code strings for retired names."""
     compiled: list[tuple[str, str, bool, list[str], re.Pattern[str]]] = []
     for entry in retired.values():
         term = entry["term"]
@@ -1934,9 +1991,14 @@ def _scan_retired_names(root: pathlib.Path, retired: dict[str, Any]) -> list[str
     return violations
 
 
-def _check_structured_separators(root: pathlib.Path) -> list[str]:
-    """Check naming separator rules on the seven structured sources (report mode)."""
+def _check_structured_separators(
+    root: pathlib.Path,
+    allowed_env_exceptions: list[str] | set[str] | None = None,
+) -> list[str]:
+    """Check naming separator rules on the seven structured sources."""
     violations: list[str] = []
+    env_exceptions_list = list(allowed_env_exceptions or ())
+    env_exceptions = set(env_exceptions_list)
 
     # 1. src/builder/commands/command_table.json
     cmd_table_rel = "src/builder/commands/command_table.json"
@@ -1957,7 +2019,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
 
     # 2. Piece folders (**/piece.toml)
     for dirpath, dirs, fnames in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
         if "piece.toml" not in fnames:
             continue
         path = pathlib.Path(dirpath) / "piece.toml"
@@ -1988,9 +2050,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
     # 3. add_executable names (**/CMakeLists.txt and **/*.cmake)
     for dirpath, dirs, fnames in os.walk(root):
         dirs[:] = sorted(
-            d
-            for d in dirs
-            if d not in NAMES_CMAKE_SKIP_DIRS and not d.startswith("cmake-build-")
+            d for d in dirs if not _should_skip_walk_dir(d, NAMES_CMAKE_SKIP_DIRS)
         )
         dir_path = pathlib.Path(dirpath)
         for fname in sorted(fnames):
@@ -2000,7 +2060,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
             if not path.is_file():
                 continue
             rel_path = path.relative_to(root)
-            if "tests" in rel_path.parts:
+            if "tests" in rel_path.parts or "examples" in rel_path.parts:
                 continue
             rel_file = rel_path.as_posix()
             raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -2032,7 +2092,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
     src_dir = root / "src"
     if src_dir.is_dir():
         for dirpath, dirs, fnames in os.walk(src_dir):
-            dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+            dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
             if "pyproject.toml" in fnames:
                 path = pathlib.Path(dirpath) / "pyproject.toml"
                 if path.is_file():
@@ -2084,7 +2144,17 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
             env_data = {}
         env_entries = env_data.get("entries")
         if isinstance(env_entries, dict):
-            for var_name in env_entries:
+            for exc_name in env_exceptions_list:
+                if exc_name not in env_entries:
+                    violations.append(
+                        f"{REGISTRY_DIR_REL}/names.toml: [kinds.env_var].allowed_exceptions "
+                        f"lists {exc_name!r}, which is not in {REGISTRY_DIR_REL}/env.toml"
+                    )
+            for var_name, entry in env_entries.items():
+                if isinstance(entry, dict) and entry.get("status") == "retired":
+                    continue
+                if var_name in env_exceptions:
+                    continue
                 if not NAMES_ENV_VAR_RULE_RE.fullmatch(var_name):
                     violations.append(
                         f"{REGISTRY_DIR_REL}/env.toml: env var {var_name!r} violates "
@@ -2095,6 +2165,8 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
             for tok in tokens:
                 if not ENV_VAR_NAME_RE.fullmatch(tok):
                     continue
+                if tok in env_exceptions:
+                    continue
                 if not NAMES_ENV_VAR_RULE_RE.fullmatch(tok):
                     violations.append(
                         f"{rel_file}: env var {tok!r} violates 'CALIPER_<AREA>_<NAME>' rule"
@@ -2102,7 +2174,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
 
     # 7. Manifest IDs against folders (**/*.caliper.toml)
     for dirpath, dirs, fnames in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
         dir_path = pathlib.Path(dirpath)
         for fname in sorted(fnames):
             if not fname.endswith(".caliper.toml"):
@@ -2157,47 +2229,42 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
 
 
 def check_names(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
-    """Check declared copies and print report-mode naming violations to stdout."""
-    copy_issues: list[str] = []
+    """Check declared copies, retired names, and structured separator rules."""
+    issues: list[str] = []
 
     for entry_id, entry in data["products"].items():
         expected_value = entry["code_names"][0] if entry["code_names"] else entry["title"]
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=expected_value, section="products"
             )
         )
     for entry_id, entry in data["kinds"].items():
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=entry_id, section="kinds"
             )
         )
     for entry_id, entry in data["fixed"].items():
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=entry["value"], section="fixed"
             )
         )
     for entry_id, entry in data["retired"].items():
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=entry["term"], section="retired"
             )
         )
 
+    env_kind = data["kinds"].get("env_var", {})
+    allowed_env_exceptions = env_kind.get("allowed_exceptions", [])
     violations = _scan_retired_names(root, data["retired"])
-    violations.extend(_check_structured_separators(root))
+    violations.extend(_check_structured_separators(root, allowed_env_exceptions))
+    issues.extend(f"names: {violation}" for violation in violations)
 
-    if violations:
-        print(
-            f"names: reported {len(violations)} naming violation(s) (report mode):",
-            file=sys.stdout,
-        )
-        for violation in violations:
-            print(f"  names: {violation}", file=sys.stdout)
-
-    return copy_issues
+    return issues
 
 
 # ---------------------------------------------------------------------------

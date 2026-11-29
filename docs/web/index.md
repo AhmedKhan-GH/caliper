@@ -13,7 +13,7 @@ flowchart LR
 
 ## Caliper Embed
 
-Caliper Embed is the framework core as a shared library with a small C interface. A host program links the `caliper-embed` package and creates one core. It attaches a native view or offscreen target, loads an instrument by manifest id, and pumps one frame from its own event loop. The core never owns the process loop. As a result, the host needs no ImGui, no torch, and no renderer type. Metal runs on macOS, and Vulkan runs on Windows.
+Caliper Embed is the framework core as a shared library with a small C interface. A host program links the `caliper-embed` package and creates one core. It attaches a native view or offscreen target, loads an instrument by manifest id, and pumps one frame from its own event loop. The core never owns the process loop. As a result, the embedding program needs no ImGui, no torch, and no renderer type. Metal runs on macOS, and Vulkan runs on Windows.
 
 To start, build the package, link `caliper::embed` with CMake, check the library version, and run a first frame offscreen. [Program Embedding](program-embedding.md) shows each step. [Caliper Embed](embedding-api.md) holds the contract behind the calls, versions, and per-core settings.
 

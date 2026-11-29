@@ -262,7 +262,7 @@ Measured on an RTX 500 Ada laptop GPU (driver 596.47, Release build):
 
 ### DuckDB Sizing
 
-DuckDB defaults to all hardware threads and 80 percent of physical RAM per database instance. Because the host opens three stores (`metrics`, `artifacts`, and `data`) beside UI rendering, jobs, and ML workloads, `src/host/duckdb_sizing.h` computes bounded defaults. `src/host/duckdb_config.h` applies those RAM and core-based limits to `DBConfig`.
+DuckDB defaults to all hardware threads and 80 percent of physical RAM per database instance. Because Caliper App opens three stores (`metrics`, `artifacts`, and `data`) beside UI rendering, jobs, and ML workloads, `src/host/duckdb_sizing.h` computes bounded defaults. `src/host/duckdb_config.h` applies those RAM and core-based limits to `DBConfig`.
 
 | Store | RAM Share | Memory Range (Decimal MB/GB) | Thread Share | Thread Range |
 |---|---|---|---|---|

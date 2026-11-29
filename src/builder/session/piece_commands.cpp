@@ -12,6 +12,7 @@
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/blueprint/format.h>
+#include "names_gen.h"
 
 #include <algorithm>
 #include <atomic>
@@ -135,7 +136,8 @@ Error pieces_root(const std::string& workspace, bool create, fs::path* root) {
     const fs::path p = w / kPiecesFolder;
     fs::file_status st = fs::symlink_status(p, ec);
     if (fs::is_symlink(st))
-        return fail(cp::kPieceBadPath, "The workspace's pieces folder is a link; the host refuses links there.");
+        return fail(cp::kPieceBadPath, "The workspace's pieces folder is a link; " +
+                                           std::string(caliper_names::kProductAppTitle) + " refuses links there.");
     if (!fs::exists(st) && create) {
         fs::create_directory(p, ec);
         if (ec) return fail(cp::kPieceBadPath, "The workspace's pieces folder cannot be made: " + ec.message() + ".");
@@ -183,7 +185,8 @@ Error no_links(const fs::path& folder) {
             return fail(cp::kPieceBadPath, "The piece's folder holds more entries than a piece has.");
         if (it->is_symlink(ec))
             return fail(cp::kPieceBadPath, "The piece's folder holds the link " + it->path().filename().u8string() +
-                                               "; the host refuses links in a piece.");
+                                               "; " + std::string(caliper_names::kProductAppTitle) +
+                                               " refuses links in a piece.");
         if (it.depth() >= 1) it.disable_recursion_pending();
     }
     if (ec) return fail(cp::kPieceBadPath, "The piece's folder cannot be listed.");
@@ -248,7 +251,9 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
     const fs::path folder = root / name / std::to_string(version);
     std::error_code ec;
     if (is_link(root / name) || is_link(folder)) {
-        f.error = fail(cp::kPieceBadPath, "The piece's folder is a link; the host refuses links in the pieces folder.");
+        f.error = fail(cp::kPieceBadPath, "The piece's folder is a link; " +
+                                              std::string(caliper_names::kProductAppTitle) +
+                                              " refuses links in the pieces folder.");
         return f;
     }
     if (!fs::is_directory(fs::symlink_status(folder, ec))) {
@@ -323,7 +328,9 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
     if (Error e = pieces_root(workspace, true, &root)) return e;
     std::error_code ec;
     const fs::path dir = root / piece.name;
-    if (is_link(dir)) return fail(cp::kPieceBadPath, "The piece's folder is a link; the host refuses links there.");
+    if (is_link(dir))
+        return fail(cp::kPieceBadPath, "The piece's folder is a link; " +
+                                           std::string(caliper_names::kProductAppTitle) + " refuses links there.");
     if (!fs::exists(fs::symlink_status(dir, ec))) fs::create_directory(dir, ec);
     if (ec || !fs::is_directory(fs::symlink_status(dir, ec)))
         return fail(cp::kPieceBadPath, "The folder of the piece " + piece.name + " cannot be made.");
@@ -382,7 +389,9 @@ Error remove_workspace_piece(const std::string& workspace, const std::string& na
     const fs::path folder = dir / std::to_string(version);
     std::error_code ec;
     if (is_link(dir) || is_link(folder))
-        return fail(cp::kPieceBadPath, "The piece's folder is a link; the host refuses links in the pieces folder.");
+        return fail(cp::kPieceBadPath, "The piece's folder is a link; " +
+                                           std::string(caliper_names::kProductAppTitle) +
+                                           " refuses links in the pieces folder.");
     if (!fs::is_directory(fs::symlink_status(folder, ec)))
         return fail(cp::kPieceNotFound, "The workspace has no piece " + name + " version " + std::to_string(version) + ".");
     fs::remove_all(folder, ec);  // removes a link inside as a link, never what it names

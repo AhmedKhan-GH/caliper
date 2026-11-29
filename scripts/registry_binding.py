@@ -469,7 +469,7 @@ def render_registries_index(
             f"| MCP Commands | {mcp_sources} | "
             "Command-layer descriptors, MCP tool names, argument schemas, result schemas, and execution flags. | "
             "[MCP Command Reference](mcp-commands.md) | "
-            "Edit `src/builder/commands/command_table.cpp`, run `caliper_builder_command_table --write src/builder/commands/command_table.json`, "
+            "Edit `src/builder/commands/command_table.cpp`, run `caliper-builder-command-table --write src/builder/commands/command_table.json`, "
             "then run `python scripts/generate_mcp_reference.py --write`. |"
         ),
         (

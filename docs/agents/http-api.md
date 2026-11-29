@@ -157,7 +157,7 @@ If a long command blocks blueprint reads, the status is `PENDING`. The open then
 | Status | Condition |
 |---|---|
 | 200 | The instrument page is open. `already_open` is true when it was already open before the request. |
-| 400 | The id is not 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`. |
+| 400 | The id is not 1 to 128 characters of lowercase `a-z`, `0-9`, and `-` in non-empty dot-separated segments. |
 | 404 | No folder in the search order holds an instrument with that id (`app.instrument_not_found`). |
 | 409 | The instrument cannot launch, with the `caliper list` status and reason, or launch failed with the loader reason. |
 
@@ -170,9 +170,9 @@ Returns the frame that the app draws as an opaque PNG. The app reads the frame b
 
 A capture answers 504 if no frame draws within 5 seconds.
 
-### `GET /v3/stream`
+### Wire Protocol Stream
 
-Serves the WebSocket for [Caliper Wire Protocol](../reference/wire-protocol.md) with the app in the hub role. It runs the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the HTTP interface port. Producers connect as sessions, and viewers list and attach to sessions under standard hub rules.
+`GET /v3/stream` is the primary WebSocket endpoint for [Caliper Wire Protocol](../reference/wire-protocol.md), and `api.json` advertises it in `stream_url`. `GET /v0/stream` is its `/v0/` alias on Caliper HTTP API with identical checks. Both paths run the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the HTTP interface port with the app in the hub role. Producers connect as sessions, and viewers list and attach to sessions under standard hub rules.
 
 Because the stream uses the protocol path, every wire client attaches unchanged: `NetSource` in the app, `caliper-viewer --url`, the attach pane link field, and `<caliper-view>`. Clients pass the token in the URL query. Your session token, the token in `api.json`, and an agent token open the stream, while the viewer token cannot.
 
@@ -182,7 +182,7 @@ ws://127.0.0.1:7341/v3/stream?token=<token>
 
 A stream opened with the token from `api.json` or an agent token only watches. It receives data and control state, its `WELCOME` sets `control` false, and the hub answers any `CONTROL` with `forbidden`. Thus an agent cannot pause, step, change a parameter, or run an action directly on the stream. It cannot publish either: the hub answers a producer `HELLO` with `unsupported` and closes with code 4002.
 
-Only a connection opened with your session token may send controls. As with `caliper serve`, the hub forwards controls only when the app started with `--allow-control` beside `--api`. Without it, the hub answers every control with `forbidden` ([Hub Setup](../python/stream-links.md#hub-setup)). `GET /v0/stream` is an alias with identical checks for clients that keep every route under the HTTP interface prefix. The stream carries data, viewer events, and (from version 3.1) controls, never host commands.
+Only a connection opened with your session token may send controls. As with `caliper serve`, the hub forwards controls only when the app started with `--allow-control` beside `--api`. Without it, the hub answers every control with `forbidden` ([Hub Setup](../python/stream-links.md#hub-setup)). Clients that keep every route under the HTTP interface prefix can use the `GET /v0/stream` alias. The stream carries data, viewer events, and (from version 3.1) controls, never host commands.
 
 ### `GET /v0/commands`
 

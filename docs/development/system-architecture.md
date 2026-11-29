@@ -1,6 +1,6 @@
 # System Architecture
 
-Caliper operates as a multi-process, multi-language system across five execution surfaces in C++, Objective-C++, Python, TypeScript, WebAssembly, and Rust. Caliper App, Caliper Embed, the headless builder, Caliper Python, and Caliper Web cooperate across strict library and process boundaries. Everything that users or agents build inside the app stays declarative data rather than native code inside the host process.
+Caliper operates as a multi-process, multi-language system across five execution surfaces in C++, Objective-C++, Python, TypeScript, WebAssembly, and Rust. Caliper App, Caliper Embed, the headless builder, Caliper Python, and Caliper Web cooperate across strict library and process boundaries. Everything that users or agents build stays declarative data rather than native code inside the Caliper App process.
 
 ```mermaid
 flowchart TB
@@ -47,7 +47,7 @@ Caliper App lives in `src/main.cpp` and `src/host/` and compiles into the `calip
 
 ### Caliper Embed
 
-Caliper Embed lives in `include/caliper/` and `src/host/embed/` and builds as static `libcaliper` and shared `caliper_embed`. It exposes the instrument loader, service registry, `HostRenderer`, tensor bridge, and typed live views without a host window. Public C headers in `include/caliper/embed.h`, `include/caliper/live.h`, `include/caliper/live_views.h`, and `include/caliper/live_net.h` define this interface. Caliper App (`caliper`), Caliper Viewer (`caliper_viewer`), `examples/embed_host`, and Caliper Python (`caliper._native`) all embed this same core.
+Caliper Embed lives in `include/caliper/` and `src/host/embed/` and builds as static `libcaliper` and shared `caliper_embed`. It exposes the instrument loader, service registry, `HostRenderer`, tensor bridge, and typed live views without a host window. Public C headers in `include/caliper/embed.h`, `include/caliper/live.h`, `include/caliper/live_views.h`, and `include/caliper/live_net.h` define this interface. Caliper App (`caliper`), Caliper Viewer (`caliper-viewer`), `examples/embed_host`, and Caliper Python (`caliper._native`) all embed this same core.
 
 ### Headless Builder
 

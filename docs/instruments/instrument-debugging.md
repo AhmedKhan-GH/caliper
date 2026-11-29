@@ -9,13 +9,13 @@ flowchart LR
     dbg -->|"open instrument"| bp["Breakpoints bind"]
 ```
 
-Breakpoints in the instrument bind only after you open the instrument, because the host loads it after startup.
+Breakpoints in the instrument bind only after you open the instrument, because Caliper App loads it after startup.
 
 ## Debugger Attachment
 
-Build both the host and your instrument with debug info. The host builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start the host with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
+Build both Caliper App and your instrument with debug info. The app builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start Caliper App with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
 
-Attach to the running process and do not launch the host under the debugger. Then you skip the host's boot.
+Attach to the active process and do not launch Caliper App under the debugger. Then you skip the startup of the app.
 
 **LLDB (command line)**
 
@@ -49,7 +49,7 @@ bool on_init(caliper::Host& host) override {
 }
 ```
 
-Host logging goes to the same sink as the host's own diagnostics, which are the launch console and the dev-mode tail. Each message carries the instrument's identity. Logging keeps working when the dylib's stdio has no terminal, as in a bundled app. Declare `caliper.log.v1` in the `required` list of your manifest, as the Hello World instrument does.
+Host logging goes to the same sink as the diagnostics of Caliper App, which are the launch console and the dev-mode tail. Each message carries the instrument's identity. Logging keeps working when the dylib's stdio has no terminal, as in a bundled app. Declare `caliper.log.v1` in the `required` list of your manifest, as the Hello World instrument does.
 
 When the loader turns an instrument away, the diagnostic is on the **landing screen** and not in the console. The instrument's row in the Instruments pane shows its status: `REFUSED`, `FAILED` or `QUARANTINED`. When you select the row, the Inspector shows the reason under Status and beside the disabled `⏎ Launch` button (see [Refusal Messages](../reference/refusal-messages.md)). The reason is one of these:
 
@@ -58,17 +58,17 @@ When the loader turns an instrument away, the diagnostic is on the **landing scr
 - An unmet required service
 - An Instrument ABI epoch mismatch
 
-The same rows name the fault for instruments that crashed and were quarantined. The Activity pane logs each `launch failed` and `quarantined` event with the instrument's name. If an instrument does not appear at all, run `caliper check` on its folder. It lists every manifest there, with the status and reason the host would give, and opens no window ([Instrument Commands](../reference/instrument-commands.md#caliper-check)).
+The same rows name the fault for instruments that crashed and were quarantined. The Activity pane logs each `launch failed` and `quarantined` event with the instrument's name. If an instrument does not appear at all, run `caliper check` on its folder. It lists every manifest there, with the status and reason that Caliper App gives, and opens no window ([Instrument Commands](../reference/instrument-commands.md#caliper-check)).
 
-A background job that faults or throws prints one line on the host's stderr, for example `[jobs] job #3 "train" failed: SIGSEGV (invalid memory access)`. The jobs tray marks the job `FAILED` with the reason until you press `clear finished`. Activity logs a `job failed` row. If an entry point of the instrument submitted the job, the host also quarantines the instrument, and the status reads `crashed in background job "train": <reason>` (see [`caliper.jobs.v1`](services/caliper-jobs-v1.md)).
+A background job that faults or throws prints one line on the stderr of the app, for example `[jobs] job #3 "train" failed: SIGSEGV (invalid memory access)`. The jobs tray marks the job `FAILED` with the reason until you press `clear finished`. Activity logs a `job failed` row. If an entry point of the instrument submitted the job, the app also quarantines the instrument. The status then reads `crashed in background job "train": <reason>` (see [`caliper.jobs.v1`](services/caliper-jobs-v1.md)).
 
-When a fault interrupts the instrument's UI code, the host unwinds whatever the instrument left open and prints what it closed, for example `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. That line shows how far the frame got before the fault.
+When a fault interrupts the UI code of the instrument, Caliper App unwinds what the instrument left open and prints what it closed. An example is `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. That line shows how far the frame got before the fault.
 
-**Trying again.** If the fault was a C++ exception, select the instrument and press `⌘R Restart` in the Inspector. The host releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers, not to load a fix. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
+**Trying again.** If the fault was a C++ exception, select the instrument and press `⌘R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers, not to load a fix. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
 
 ## Data Location
 
-The host gives you a writable directory through `host.data_dir()`. It is the **only** place an instrument reads or writes files. Never build your own paths or put dotfiles in `$HOME`. The directory is `data/<id>/` under the app-data root, named by the manifest id, so two instruments never collide. The app-data root is:
+Caliper App gives you a writable directory through `host.data_dir()`. It is the **only** place an instrument reads or writes files. Never build your own paths or put dotfiles in `$HOME`. The directory is `data/<id>/` under the app-data root, named by the manifest id, so two instruments never collide. The app-data root is:
 
 - **macOS:** `~/Library/Application Support/Caliper/`
 - **Linux:** `$XDG_DATA_HOME/caliper/`, or `~/.local/share/caliper/` (the folder name is lowercase)
@@ -76,23 +76,23 @@ The host gives you a writable directory through `host.data_dir()`. It is the **o
 
 `CALIPER_DATA_DIR` moves the whole root. With `CALIPER_DATA_DIR=/path/to/caliper-try`, an instrument with the id `com.example.viewer` gets `/path/to/caliper-try/data/com.example.viewer/`. Use this to run an instrument against an empty data folder. `caliper shot` uses a temporary root of its own unless `CALIPER_DATA_DIR` is set (see [Shot and Serve Commands](../reference/shot-and-serve-commands.md#caliper-shot)).
 
-An instrument can build `data_dir() + "/settings.txt"` and keep a value across relaunches. The host also keeps `.caliper-data.toml` there for an instrument that declares a data schema. Leave that file alone.
+An instrument can build `data_dir() + "/settings.txt"` and keep a value across relaunches. The app also keeps `.caliper-data.toml` there for an instrument that declares a data schema. Leave that file alone.
 
 The stored files are plain files and not a database. When one looks wrong, inspect it on disk. To reset to defaults, delete it and relaunch.
 
 ## Frame Stall Diagnosis
 
-A window that runs at 2 fps while the instrument does nothing has a frame-thread stall. Start with what the host tells you. Then narrow the cause with timers, from the outside in.
+A window that runs at 2 fps while the instrument does nothing has a frame-thread stall. Start with what Caliper App tells you. Then narrow the cause with timers, from the outside in.
 
-**The frame watchdog.** The host times the `on_frame` call of the instrument. When it exceeds about 250 ms for three consecutive frames, the menu bar shows `slow: long work belongs in background jobs`. The flag stays until you relaunch the instrument (see [Trust Model](trust-model.md#frame-watchdog)). The watchdog times only `on_frame`. A stall in rendering, in presenting, or in contention with another thread does not raise it. Thus a slow frame with no flag points away from your frame function.
+**The frame watchdog.** Caliper App times the `on_frame` call of the instrument. When it exceeds about 250 ms for three consecutive frames, the menu bar shows `slow: long work belongs in background jobs`. The flag stays until you relaunch the instrument (see [Trust Model](trust-model.md#frame-watchdog)). The watchdog times only `on_frame`. A stall in rendering, in presenting, or in contention with another thread does not raise it. Thus a slow frame with no flag points away from your frame function.
 
 **The probe ladder.** Add temporary timers and log the result through `caliper.log.v1`. Go down one rung at a time, because a timer on a lower rung cannot see time spent on a higher one:
 
-1. **The frame gap around rendering.** Compare the time between two consecutive frames with the time inside your `on_frame`. If the gap is long and `on_frame` is short, the time goes to the render or present step of the host, or to a wait on a lock that a worker shares with your frame thread.
-2. **The loop phases.** Time each phase of the host's frame loop: event polling, the instrument frame, the UI draw, the render and the present. This names the phase that owns the gap.
+1. **The frame gap around rendering.** Compare the time between two consecutive frames with the time inside your `on_frame`. If the gap is long and `on_frame` is short, the time goes to the render or present step of the app. It can also go to a lock wait shared with a worker thread.
+2. **The loop phases.** Time each frame-loop phase of Caliper App: event polling, instrument frame, UI draw, render, and present. This names the phase that owns the gap.
 3. **The instrument's draw phases.** If the instrument frame owns the time, time each window's drawing block, each texture update and each service call inside `on_frame`.
 
-Timers inside the instrument alone mislead. They hide a cost in the host and do not name the call that blocked.
+Timers inside the instrument alone mislead. They hide a cost in the app and do not name the call that blocked.
 
 **The usual cause is I/O on the frame thread.** The frame thread does no I/O: no file access, no network call, no SQL query and no store call ([Frame Loop](../introduction/architecture.md#frame-loop)). The cost of that work differs by platform and by session age, so it can freeze the window on one machine only. These fixes apply to any instrument:
 
@@ -112,5 +112,5 @@ Follow five core rules in every external C++ instrument:
 - **No raw graphics calls:** Never call OpenGL, Metal, or Vulkan directly from an instrument ([Architecture](../introduction/architecture.md#design-decisions)). Draw through ImGui, ImPlot, and ImPlot3D, and upload tensors through `tensor_bridge.v1` so the instrument runs identically on every backend.
 - **Frame thread vs worker thread:** Call `tensor_bridge.v1` only on the frame thread. Run LibTorch operations and `data.v1` queries only on worker threads ([MNIST Example](mnist-example.md#background-training)).
 - **Cancel within 100 ms:** Honor cancellation within 100 ms in every job loop by checking cancel status once per batch and once per download chunk.
-- **Exception boundary:** Do not catch exceptions across the Instrument ABI boundary. The C++ sugar exception walls already stop throws before they reach the host. Handle errors normally inside your instrument code.
+- **Exception boundary:** Do not catch exceptions across the Instrument ABI boundary. The exception walls in C++ sugar already stop throws before they reach Caliper App. Handle errors normally inside your instrument code.
 - **Visible optional service degradation:** Degrade visibly when an optional service is absent. Show a disabled panel such as `metrics: absent (ok)` instead of silent failure.

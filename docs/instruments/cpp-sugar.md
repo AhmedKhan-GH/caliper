@@ -36,7 +36,7 @@ The fields are C++20 designated initializers on `caliper::InstrumentMeta`. **The
 5. `.tag`: a category label.
 6. `.services`: a brace-list of required service-id macros, for example `{CALIPER_LOG_V1}`.
 
-`.services` is a `const char*[15]`. The compiler zero-initializes unused slots, so Caliper App always sees a **NULL-terminated** array. Fifteen slots is the fixed capacity. List only the services that your instrument requires, because negotiation refuses to load an instrument when the host cannot vend a required service.
+`.services` is a `const char*[15]`. The compiler zero-initializes unused slots, so Caliper App always sees a **NULL-terminated** array. Fifteen slots is the fixed capacity. List only the services that your instrument requires. Negotiation refuses to load an instrument when the app cannot vend a required service.
 
 ### Generated Code
 
@@ -57,15 +57,15 @@ The macro defines the `caliper_instrument_gen` namespace and the exported `calip
 
 `caliper::ui::connect(const CaliperHost*)` hands the ImGui context and allocator to the instrument, as [`caliper.ui.v1`](services/caliper-ui-v1.md) describes. It uses the one order that authors get wrong when they do the handoff by hand:
 
-1. It fetches `caliper.ui.v1` with `get_service`. If the host does not vend the service (a headless host), `connect` returns `false` and does nothing. Thus headless drivers work without a GL context.
-2. It installs the host allocator pair with `ImGui::SetAllocatorFunctions`. Every allocation in the instrument copy of ImGui then lands on the **host** heap, which makes context sharing across a library boundary sound.
+1. It fetches `caliper.ui.v1` with `get_service`. If Caliper App does not vend the service (a headless host), `connect` returns `false` and does nothing. Thus headless drivers work without a GL context.
+2. It installs the allocator pair of Caliper App with `ImGui::SetAllocatorFunctions`. Every allocation in the instrument copy of ImGui then lands on the **app** heap, which makes context sharing across a library boundary sound.
 3. It calls `ImGui::SetCurrentContext`, `ImPlot::SetCurrentContext` and `ImPlot3D::SetCurrentContext` with the host-owned contexts.
 
 The macro calls `connect` inside `initialize`, so most instruments never call it directly.
 
 ## Service Wrappers
 
-`caliper::Host` wraps the raw `CaliperHost`. `service(id)` calls `get_service`, `data_dir()` returns the data folder of the instrument, and `log_info` and `log_error` write through `caliper.log.v1`. The header also defines one typed wrapper for each service. Each wrapper is built from a `Host` and is falsy when the host does not vend the service. When you call a wrapper on a host without the service, it does nothing and returns 0, `false`, an empty string or `nullptr`. No wrapper exists for `caliper.feed.v1`, so call that table through `Host::service`.
+`caliper::Host` wraps the raw `CaliperHost`. `service(id)` calls `get_service`, `data_dir()` returns the data folder of the instrument, and `log_info` and `log_error` write through `caliper.log.v1`. The header also defines one typed wrapper for each service. Each wrapper takes a `Host` and evaluates to `false` when Caliper App does not vend the service. When you call a wrapper on a host without the service, it does nothing and returns 0, `false`, an empty string or `nullptr`. No wrapper exists for `caliper.feed.v1`, so call that table through `Host::service`.
 
 | Wrapper | Service | What it gives you |
 |---|---|---|

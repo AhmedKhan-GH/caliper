@@ -978,8 +978,8 @@ inline int run_install(const CommandLine& cl, const CliContext& ctx, std::ostrea
 // (`com.example.my-viewer`, whose last part is the short name).
 struct NewInstrumentNames {
     std::string id;            // com.example.my-viewer
-    std::string short_name;    // my-viewer: the default folder
-    std::string stem;          // my_viewer: target, library, manifest, source
+    std::string short_name;    // my-viewer: last segment of id
+    std::string stem;          // my_viewer: default folder, target, library, manifest, source
     std::string display;       // My Viewer: manifest name and window title
     std::string class_name;    // MyViewerInstrument
     std::string error;

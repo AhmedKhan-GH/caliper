@@ -10,7 +10,7 @@
 // until the producer's CONTROLS shows it pending or applied, so every viewer
 // shows what the producer holds. Attributes: src, height. Methods:
 // setParam(name, value), runAction(name), pause(), resume(), step(n).
-// Events: caliper-controls (the state changed; detail: the CONTROLS message or
+// Events: caliper-controls-change (the state changed; detail: the CONTROLS message or
 // null) and caliper-reply (a reply to this element's request).
 
 import { acquire, release } from './client/socket.js';
@@ -208,7 +208,7 @@ export class CaliperControls extends HTMLElement {
       const listener: StreamListener = {
         onControls: (c) => {
           this.render();
-          this.dispatchEvent(new CustomEvent('caliper-controls', { detail: c, bubbles: true, composed: true }));
+          this.dispatchEvent(new CustomEvent('caliper-controls-change', { detail: c, bubbles: true, composed: true }));
         },
         onStatus: () => this.render(),
         onSession: () => this.render(),

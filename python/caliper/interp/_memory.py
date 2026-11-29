@@ -324,7 +324,7 @@ class MemoryGuard:
             if cuda_reserved > self.device_limit:
                 raise CleanStop("CUDA allocation exceeds the device memory budget")
             if rss > self.host_limit:
-                raise CleanStop("process allocation exceeds the host memory budget")
+                raise CleanStop("process allocation exceeds host memory budget")
         elif self.peak > self.limit:
             raise CleanStop("process or MPS allocation exceeds the memory limit")
 

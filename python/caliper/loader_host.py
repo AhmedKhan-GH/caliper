@@ -4,7 +4,7 @@ Caliper runs a Python loader out of its own process with this file:
 
     python -I loader_host.py --script <script.py> --input <file> --output <empty folder>
 
-and, when Caliper LIB is installed, the same works as
+and, when Caliper Python is installed, the same works as
 ``python -m caliper.loader_host``. The file is self-contained: it needs only
 the standard library and numpy, so it runs by path without Caliper installed.
 
