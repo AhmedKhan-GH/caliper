@@ -329,7 +329,7 @@ ctest --preset release-notorch
 ./cmake-build-notorch/tests/caliper_embed_tests
 ```
 
-The default `cmake --preset release` configures with torch ON, using the vendored libtorch 2.5.1. `libcaliper` still builds with zero torch symbols there.
+The default `cmake --preset release` configures with torch ON and uses the cached LibTorch 2.5.1. `libcaliper` still builds with zero torch symbols there.
 
 ### Verification
 

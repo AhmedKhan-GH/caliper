@@ -28,7 +28,7 @@ On macOS, `scripts/check_macos_min.py` fails unless `caliper`, `caliper_viewer`,
 Both lanes in `.github/workflows/build.yml` run these core steps:
 
 1. Check out the repository and run `./init-submodules.sh`, which clears `third_party/` and build directories before submodule setup.
-2. Restore the LibTorch cache after submodule setup and initialize `sccache`.
+2. Restore the shared LibTorch cache at `~/.cache/caliper/libtorch` and initialize `sccache`.
 3. Configure with `cmake --preset release`, `sccache` launchers, and external probe directories (`CALIPER_SDK_PROBE_DIR`, `CALIPER_EMBED_PROBE_DIR`).
 4. Build with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
 5. Run `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
@@ -93,7 +93,7 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 
 ## Caches
 
-**LibTorch.** `actions/cache` stores the prebuilt archive under a key with `LIBTORCH_VERSION` from `build.yml`. That value must match `PYTORCH_VERSION` in `cmake/Dependencies.cmake` so version updates miss stale archives.
+**LibTorch.** `actions/cache` stores `~/.cache/caliper/libtorch` under a key with `LIBTORCH_VERSION` from `build.yml`. Both `LIBTORCH_VERSION` and `PYTORCH_VERSION` in `cmake/Dependencies.cmake` track the `libtorch` entry in `registry/versions.toml`, and `scripts/registry.py` checks both copies.
 
 **Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
 

@@ -8,7 +8,7 @@ Caliper stores third-party C++ libraries as Git submodules under `third_party/`.
 
 Plain `git submodule update` stops at the first submodule whose pinned commit is absent from its upstream remote. Both setup scripts update each submodule in turn. When a pinned commit is unavailable, each script falls back to the remote default branch.
 
-Run either script once on a fresh clone. Both scripts delete `third_party/` (plus any downloaded LibTorch folder) and local build folders (`cmake-build-debug`, `cmake-build-release`, and `build`). They then restore tracked files under `third_party/`, such as `third_party/stb/`, and initialize every submodule. To fetch one submodule later without a wipe, run `git submodule update --init --recursive <submodule-path>`.
+Run either script once on a fresh clone. Both scripts delete `third_party/` and local build folders (`cmake-build-debug`, `cmake-build-release`, and `build`). They then restore tracked files under `third_party/`, such as `third_party/stb/`, and initialize every submodule. To fetch one submodule later without a wipe, run `git submodule update --init --recursive <submodule-path>`.
 
 ```sh
 # macOS, Linux, or Git Bash
@@ -48,7 +48,7 @@ Python 3.12 or later (`pyproject.toml`) and `uv` run Python tests, build scripts
 | Rust (`cargo`, `rustc`) | Stable toolchain | Runtime WGSL library and Naga shader generator |
 | Node.js and `npm` | Node 26 in CI | Caliper Web bundles and Playwright suites |
 | Emscripten | `6.0.13` (`web/wasm/emscripten-version.txt`) | WebAssembly views for Caliper Web |
-| LibTorch | `2.5.1` (`cmake/Dependencies.cmake`) | Instruments and torch adapter tests |
+| LibTorch | `2.5.1` (`cmake/Dependencies.cmake`, `registry/versions.toml`) | Instruments and torch adapter tests |
 
 ### Python Environments
 
@@ -96,7 +96,9 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, Caliper MCP (`caliper-mcp`), builder UI, and DuckDB `json` extension |
 | `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Python extensions under `python/` |
 | `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist` in the core tree |
-| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Downloads LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
+| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
+| `CALIPER_TORCH_DIR` | Empty (or env var) | Uses a local LibTorch root or CMake prefix and skips the shared-cache download |
+| `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` (or env var) | Sets the shared LibTorch cache folder across checkouts and worktrees |
 | `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper_viewer`) on macOS |
 | `CALIPER_BUILD_EXAMPLES` | `ON` | Builds `examples/embed_host` |
 | `CALIPER_STATIC_CRT` | `OFF` | Uses MSVC `/MT` instead of the default dynamic `/MD` runtime |
@@ -115,17 +117,24 @@ cmake --preset release \
 cmake --build --preset release
 ```
 
-### LibTorch Downloads and FetchContent Pins
+### LibTorch Cache and FetchContent Pins
 
-The `caliper` executable and `libcaliper` never link LibTorch. Only C++ instruments such as `examples/mnist` and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` downloads prebuilt LibTorch 2.5.1 into `third_party/` at configure time.
+The `caliper` executable, `libcaliper`, and `embed_host` never link LibTorch. Only C++ instruments such as `examples/mnist` and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` resolves LibTorch `2.5.1` in a fixed order:
 
-| Platform | Archive Selection | Target Folder |
+1. **`CALIPER_TORCH_DIR`:** Set this CMake cache variable or environment variable to use a local LibTorch prefix and skip all downloads. It accepts a LibTorch root, `torch.utils.cmake_prefix_path` from pip, a conda prefix, or a source build.
+2. **Shared cache:** Otherwise, CMake downloads the archive once into `~/.cache/caliper/libtorch/<version>-<platform>-<flavor>`. Set `CALIPER_LIBTORCH_CACHE_DIR` as a CMake cache variable or environment variable to move the cache root.
+3. **Linux aarch64:** PyTorch publishes no prebuilt LibTorch zip for Linux aarch64. Install `torch==2.5.1` with pip and pass `CALIPER_TORCH_DIR` from `torch.utils.cmake_prefix_path`, or set `CALIPER_WITH_TORCH=OFF`.
+
+CMake checks `share/cmake/Torch/TorchConfig.cmake` before it downloads. A directory lock (`file(LOCK ... DIRECTORY)`) prevents races across parallel configures, and extraction stages into a temporary folder before rename. CMake verifies SHA-256 digests on macOS arm64, Windows Release CPU, and Linux CPU archives.
+
+| Platform | Archive Selection | Cache Entry |
 |---|---|---|
-| macOS (Apple Silicon) | Prebuilt `libtorch-macos-arm64-2.5.1.zip` with MPS support | `third_party/libtorch/` |
-| Windows | Separate Release or Debug zip for the selected CUDA or CPU variant | `third_party/libtorch-release/` or `third_party/libtorch-debug/` |
-| Linux | Prebuilt C++11 runtime CPU or CUDA zip | `third_party/libtorch/` |
+| macOS (Apple Silicon) | Prebuilt `libtorch-macos-arm64-2.5.1.zip` with MPS support | `2.5.1-macos-arm64-cpu/` |
+| Windows | Separate Release or Debug zip for the selected CUDA or CPU variant | `2.5.1-win-x64-<variant>-release/` or `2.5.1-win-x64-<variant>-debug/` |
+| Linux (x86_64) | Prebuilt C++11 runtime CPU or CUDA zip | `2.5.1-linux-x86_64-<variant>/` |
+| Linux (aarch64) | No prebuilt zip. Pass a pip wheel or source build through `CALIPER_TORCH_DIR`. | None |
 
-With `USE_CUDA=ON`, `cmake/Dependencies.cmake` matches the CUDA Toolkit version to a LibTorch archive. CUDA 12.4 or newer selects `cu124`, 12.1 or newer selects `cu121`, and 11.8 or newer selects `cu118`. Any older toolkit falls back to `cpu` and sets `USE_CUDA=OFF`. CMake skips the download when the target folder already exists, thus you delete that folder before a variant switch.
+With `USE_CUDA=ON`, `cmake/Dependencies.cmake` matches the CUDA Toolkit version to a LibTorch archive. CUDA 12.4 or newer selects `cu124`, 12.1 or newer selects `cu121`, and 11.8 or newer selects `cu118`. Any older toolkit falls back to `cpu` and sets `USE_CUDA=OFF`. Each variant and Windows build type uses its own cache entry, thus variant switches reuse or fetch without folder deletion.
 
 CMake fetches extra source packages with `FetchContent` at configure time: `doctest` (`v2.4.11`), `tomlplusplus` (`v3.4.0`), and `nlohmann_json` (`v3.11.3` with the builder). On Windows, `cmake/Dependencies.cmake` also fetches `zlib` (`v1.3.1`), static `curl` (`8.11.1` with Schannel TLS), and `Vulkan-Headers`, `volk`, and `glslang` at `vulkan-sdk-1.3.290.0`.
 
