@@ -28,12 +28,14 @@ import json
 import pathlib
 import re
 import sys
+import tomllib
 
 import yaml
 from markdown.extensions.toc import slugify
 
 HOOK_REL = "docs-theme/hooks/c_reference.py"
 COMMAND_TABLE_REL = "src/builder/commands/command_table.json"
+CODES_REGISTRY_REL = "registry/codes.toml"
 HOST_CLI_REL = "src/host/host_cli.h"
 
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -299,6 +301,15 @@ def load_known_commands_and_codes(root: pathlib.Path) -> tuple[set[str], set[str
                 tok = m.group(1) or m.group(2)
                 if tok.split(".", 1)[0] in groups:
                     known.add(tok)
+    codes_path = root / CODES_REGISTRY_REL
+    if codes_path.is_file():
+        try:
+            codes_data = tomllib.loads(codes_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            codes_data = {}
+        entries = codes_data.get("entries")
+        if isinstance(entries, dict):
+            known.update(key for key in entries if isinstance(key, str))
     return groups, known
 
 
@@ -487,11 +498,15 @@ def check(root: pathlib.Path) -> list[str]:
                         )
                     continue
 
-                # 4. Python `caliper.*` symbols (excluding C service IDs and blueprint/TOML keys).
+                # 4. Python `caliper.*` symbols (excluding C service IDs, registered codes, and blueprint/TOML keys).
                 m_py = py_re.match(code)
                 if m_py:
                     sym = m_py.group(1)
-                    if sym in service_ids or sym.endswith((".toml", ".json", ".h", ".hpp", ".cpp", ".py")):
+                    if (
+                        sym in service_ids
+                        or sym in known_cmds
+                        or sym.endswith((".toml", ".json", ".h", ".hpp", ".cpp", ".py"))
+                    ):
                         continue
                     parts = sym.split(".")
                     if len(parts) == 2:

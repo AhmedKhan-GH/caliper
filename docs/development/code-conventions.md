@@ -58,15 +58,7 @@ Public functions in `src/builder/` and `src/host/draw/` never throw C++ exceptio
 
 General builder interfaces return `caliper_builder::Error` (`src/builder/include/caliper_builder/error.h`) with three fields. `code` is a stable lowercase dotted identifier, `message` is one plain English sentence, and `where` locates the fault (`panel[2].bind.y`, `line:column`, or filename). Piece validation, WGSL compilation, and draw-runtime calls return `caliper_builder::programs::Verdict` (`src/builder/include/caliper_builder/programs/reflection.h`), which adds 1-based `line` and `column` fields (0 when absent). Across Instrument ABI, `sdk/include/caliper/caliper.hpp` catches every C++ exception at the boundary and reports it through `caliper.log.v1`.
 
-Every refusal code uses the lowercase `domain.reason` form with ASCII letters, digits, and underscores.
-
-| Domain | Scope | Verified Examples |
-|---|---|---|
-| `blueprint.*` | Blueprint parse errors, limits, schema, and binding checks | `blueprint.unknown_key`, `blueprint.unknown_primitive`, `blueprint.too_large`, `blueprint.bad_binding` |
-| `piece.*` | Piece names, paths, imports, pins, hashes, and cycles | `piece.bad_name`, `piece.bad_path`, `piece.hash_mismatch`, `piece.missing`, `piece.cycle` |
-| `program.*` | WGSL sandbox checks, pass graphs, and draw budgets | `program.bad_pass`, `program.workgroup_memory`, `program.over_web_limits`, `program.draw_over_time`, `program.draw_timeout`, `program.draw_over_memory` |
-| `command.*` | Command envelopes, argument schemas, permissions, and approvals | `command.invalid_invocation`, `command.invalid_args`, `command.bad_descriptor`, `command.needs_approval`, `command.not_allowed`, `command.failed` |
-| `interpret.*` | Hosted interpretability RPC transport and service checks | `interpret.unsupported`, `interpret.bad_request`, `interpret.busy`, `interpret.unknown_request`, `interpret.missing_dictionary`, `interpret.closed` |
+Every refusal code uses the lowercase `domain.reason` form with ASCII letters, digits, and underscores. The repository defines every domain prefix and refusal code once in `registry/codes.toml`. [Refusal Codes](../reference/refusal-codes.md) is the generated canonical list of active prefixes, codes, sources, and retired entries. `scripts/registry.py` validates every entry, checks code copies and unregistered literals, and generates that reference page.
 
 ## Instrument ABI Epochs and UI Tokens
 
@@ -95,7 +87,7 @@ Never edit generated artifacts by hand. Update the canonical source file, run it
 | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` | Built during `mkdocs build` through `mkdocs-gen-files` (`docs-theme/gen_packages_reference.py` and `scripts/generate_packages_reference.py`) | [Packages and Dependencies](../reference/packages-and-dependencies.md) (generated at build time, not committed) |
 | `web/src/`, `web/wasm/` | `python3 scripts/build_web.py` (`--check`) and `python3 scripts/build_wasm.py` (or `scripts/fetch_wasm.py`) | `python/caliper/_web/` (five committed TypeScript bundles, plus git-ignored `caliper-views-loader.js`, `caliper-views.js`, `caliper-views.wasm`, with `python/caliper/_web/blueprint.html` embedded by CMake) |
 | `tests/fixtures/wire_v3/generate.py` | `python3 tests/fixtures/wire_v3/generate.py` and `--check` | Golden Caliper Wire Protocol frames (`.bin` and `.json`) under `tests/fixtures/wire_v3/` |
-| `registry/versions.toml`, `registry/env.toml`, `registry/names.toml` | `python3 scripts/registry.py --write` and `--check` (also run as CTest `caliper_registry`) | `src/host/env_gen.h`, `python/caliper/_env_gen.py`, `web/src/env.gen.ts`, `src/host/names_gen.h`, `python/caliper/_names_gen.py`, `web/src/names.gen.ts`, [Naming](../reference/naming.md), and generated blocks in [Compatibility and Epochs](compatibility-and-epochs.md), [Folders and Environment](../reference/folders-and-environment.md), and [Glossary](../reference/glossary.md) |
+| `registry/versions.toml`, `registry/env.toml`, `registry/names.toml`, `registry/limits.toml`, `registry/codes.toml` | `python3 scripts/registry.py --write` and `--check` (also run as CTest `caliper_registry`) | `src/host/env_gen.h`, `python/caliper/_env_gen.py`, `web/src/env.gen.ts`, `src/host/names_gen.h`, `python/caliper/_names_gen.py`, `web/src/names.gen.ts`, [Naming](../reference/naming.md), [Product Limits](../reference/limits.md), [Refusal Codes](../reference/refusal-codes.md) (`docs/reference/refusal-codes.md`), [Registries](../reference/registries.md), and generated blocks in [Compatibility and Epochs](compatibility-and-epochs.md), [Folders and Environment](../reference/folders-and-environment.md), and [Glossary](../reference/glossary.md) |
 
 Two cross-language subsystems remain manual mirrors and require synchronized edits plus parity tests whenever their contracts change:
 
