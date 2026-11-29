@@ -18,7 +18,7 @@ This live replay loads `examples/mnist/recording/recording.calrec`, the first ep
 <script type="module" src="../../assets/caliper-replay/caliper-replay.js"></script>
 <caliper-replay
   src="../../assets/caliper-replay/mnist/recording.calrec"
-  views="embedding,conv1.filters,conv1.act,loss,accuracy,fc1.weight.hist"
+  views="conv1.act,embedding,loss,accuracy,conv1.filters,fc1.weight.hist"
   wasm-base="../../assets/caliper-replay/wasm/"
   fallback="../../assets/caliper-replay/mnist/fallback.png"
   height="260"
