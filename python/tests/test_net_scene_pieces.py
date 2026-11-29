@@ -63,6 +63,7 @@ class Viewer:
         self.url = server.stream_url
         self.caps = list(caps)
         self.got: list = []
+        self.raw_parts: list = []
         self.views: dict = {}
         self.parts = w.SplitResources()
 
@@ -83,6 +84,7 @@ class Viewer:
         if isinstance(m, w.Views):
             self.views = {v["name"]: v for v in m.views}
         if isinstance(m, w.Resource) and m.split is not None:
+            self.raw_parts.append(m)
             whole = self.parts.add(m)
             if whole is None:
                 return None
@@ -494,3 +496,72 @@ def test_initial_bundles_stay_atomic_across_subscriptions(monkeypatch, delivery,
     for sub in (1, 2):
         for path, expected in (("points", points), ("lines", points[:4])):
             np.testing.assert_array_equal(updates[(sub, path)].arrays["positions"].array(), expected)
+
+
+def test_scene_batch_over_64_mib_streams_in_resource_parts(server):
+    """A 72 MiB RGBA image (>64 MiB MAX_FRAME_BYTES) is accepted by caliper.scene,
+    travels as 9 RESOURCE parts of 8 MiB each plus its info resource and 1 SCENE_UPDATE,
+    and reconstructs the exact 72 MiB pixel buffer on both Python and native senders."""
+    h, wd = 4608, 4096                                  # 4608 * 4096 * 4 = 72 MiB > 64 MiB
+    rows = np.arange(h, dtype=np.uint16)
+    cols = np.arange(wd, dtype=np.uint8)
+    expected = np.empty((h, wd, 4), dtype=np.uint8)
+    expected[..., 0] = (rows & 0xFF)[:, None]
+    expected[..., 1] = (rows >> 8)[:, None]
+    expected[..., 2] = cols[None, :] ^ (rows & 0xFF)[:, None]
+    expected[..., 3] = 255
+    img = torch.from_numpy(expected)
+
+    sc = caliper.scene("large_image", space="2d")
+
+    async def body():
+        async with Viewer(server) as v:
+            await v.subscribe(1, "large_image")
+            assert sc.image("frame", img) is True
+            u = await v.update("frame", "image")
+            assert u.program is not None and w.scene_program_id(u.program)
+            assert u.piece == {"name": "image", "version": 1}
+            assert u.resources == {"pixels": h * wd, "info": 1}
+            assert u.names == ["pixels"] and u.arrays == {}
+
+            pixel_parts = [p for p in v.raw_parts
+                           if p.program == u.program and p.resource == "pixels"]
+            assert len(pixel_parts) == 9
+            assert [p.split["part"] for p in pixel_parts] == list(range(9))
+            assert all(p.split["parts"] == 9 for p in pixel_parts)
+            assert all(len(p.data) == (8 << 20) for p in pixel_parts)
+
+            i = v.got.index(u)
+            info, pixels = v.got[i - 1], v.got[i - 2]
+            assert (info.resource, info.count, info.stride) == ("info", 1, 80)
+            assert (pixels.resource, pixels.count, pixels.stride) == ("pixels", h * wd, 4)
+            assert (pixels.width, pixels.height, pixels.format) == (wd, h, None)
+            assert len(pixels.data) == 72 << 20
+            got = np.frombuffer(bytes_of(pixels), dtype=np.uint8).reshape(h, wd, 4)
+            assert np.array_equal(got, expected)
+    run(body(), timeout=60.0)
+
+
+def test_all_drawable_parts_respect_protocol_resource_limits(monkeypatch):
+    """Worst-case allowed inputs for every drawable part fit within the protocol's
+    single-resource buffer (128 MiB) and texture (256 MiB) version limits."""
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    assert w.MAX_BATCH_POINTS * 32 == w.RESOURCE_VERSION_MAX_BYTES == 128 << 20
+    assert w.MAX_IMAGE_SIDE * w.MAX_IMAGE_SIDE * 4 == w.RESOURCE_TEXTURE_VERSION_MAX_BYTES == 256 << 20
+    assert w.MAX_BATCH_ITEMS * 64 <= w.RESOURCE_VERSION_MAX_BYTES
+    assert w.MAX_BATCH_POINTS * 12 <= w.RESOURCE_VERSION_MAX_BYTES
+    sc = caliper.scene("bounds", space="3d")
+    sc.camera("cam", width=8192, height=8192, focal=1000.0)
+    # Strided zero-storage views exercise call-time limit checks at max dimensions without allocating RAM.
+    max_pts = torch.zeros(1, 3).expand(w.MAX_BATCH_POINTS, 3)
+    max_tris = torch.zeros(1, 3, dtype=torch.int32).expand(w.MAX_BATCH_POINTS, 3)
+    max_edges = torch.zeros(1, 2, dtype=torch.int32).expand(w.MAX_BATCH_POINTS, 2)
+    max_items = torch.zeros(1, 3).expand(w.MAX_BATCH_ITEMS, 3)
+    max_tex = torch.zeros(1, 1, 4, dtype=torch.uint8).expand(w.MAX_IMAGE_SIDE, w.MAX_IMAGE_SIDE, 4)
+    assert sc.points("pts", max_pts) is False
+    assert sc.lines("edges", max_pts, indices=max_edges) is False
+    assert sc.arrows("arrows", max_items, max_items) is False
+    assert sc.boxes("boxes", max_items, max_items) is False
+    assert sc.mesh("mesh", max_pts, max_tris, uvs=torch.zeros(1, 2).expand(w.MAX_BATCH_POINTS, 2),
+                   texture=max_tex) is False
+    assert sc.image("cam/img", max_tex) is False
