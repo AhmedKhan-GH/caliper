@@ -7,40 +7,70 @@
 <title>UNet Explode Preview</title>
 <style>
 @font-face { font-family: "Plex Condensed"; src: url("assets/fonts/IBMPlexSansCondensed-Regular.ttf") format("truetype"); font-display: block; }
-:root { --deep: #12110f; --parchment: #e8e0d0; --secondary: #c1baaa; --faint: #8f897c; --bronze: #b38b59; color-scheme: dark; }
+/* Caliper instrument palette, as in the app's MODEL 3D panel. */
+:root {
+  --deep: #12110f; --ground: #181715; --head: #201f1b; --viewport: #12110f; --rule-faint: #2c2b28; --rule: #393836;
+  --head-rule: #8d836a; --title: #8f8672; --meta: #b4b1ac; --bar-text: #ccc9c4; --key: #83827e;
+  --label: #a5a4a2; --label-strong: #d5d4d0;
+  --parchment: #e8e0d0; --secondary: #c1baaa; --faint: #8f897c; --bronze: #b38b59;
+  color-scheme: dark;
+}
 * { box-sizing: border-box; }
-/* The same descent gradient as landing.css, shown under the canvas before WebGL draws. */
-html { background: #12110f linear-gradient(180deg, #198a9b 0%, #0e6c80 12.5%, #065469 25%, #034156 37.5%, #013146 50%, #002539 62.5%, #041929 75%, #0e1217 87.5%, #12110f 100%); }
-html, body { margin: 0; height: 100%; overflow: hidden; }
-body { color: var(--parchment); font: 15px/1.5 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
-canvas.scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 2; pointer-events: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--viewport); }
+/* The ocean variant uses the descent gradient of landing.css under the canvas. */
+html.bg-ocean { background: #12110f linear-gradient(180deg, #198a9b 0%, #0e6c80 12.5%, #065469 25%, #034156 37.5%, #013146 50%, #002539 62.5%, #041929 75%, #0e1217 87.5%, #12110f 100%); }
+html.bg-ocean body { background: transparent; }
+body { color: var(--parchment); font: 13px/1.4 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
 iframe.page { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 1; }
-.caption { position: fixed; left: 32px; bottom: 28px; z-index: 3; margin: 0; font-size: 13px; line-height: 1; letter-spacing: .16em; text-transform: uppercase; color: var(--secondary); opacity: .85; }
-.labels { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
-.label { position: absolute; white-space: nowrap; font-size: 11px; line-height: 1.35; letter-spacing: .06em; color: var(--secondary); padding: 3px 6px; background: rgba(6, 20, 26, .62); transform: translate(0, -50%); }
-.label.is-note { left: 32px; top: 32px; transform: none; padding: 0; background: none; font-size: 12px; line-height: 1.6; }
-.label.is-right { transform: translate(-100%, -50%); }
+
+/* Stage: the area the model is drawn in. It fills the window, or the viewport of a panel. */
+.stage { position: fixed; inset: 0; z-index: 2; }
+.stage canvas.scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.labels, .leaders { position: absolute; inset: 0; pointer-events: none; }
+.leaders { width: 100%; height: 100%; overflow: visible; }
+.label { position: absolute; white-space: nowrap; font-size: 12px; line-height: 1; letter-spacing: .02em; color: var(--label); transform: translate(0, -50%); }
+.label.is-left { transform: translate(-100%, -50%); text-align: right; }
+.label.is-attn { color: var(--label-strong); }
+.label .tag { margin-left: .6em; letter-spacing: .06em; }
+.label.is-prompt { color: var(--secondary); transform: translate(-50%, -100%); }
 .label.is-below { transform: translate(-50%, 0); }
-.label b { font-weight: 400; color: var(--parchment); }
+.label.is-selected { color: var(--bronze); }
+canvas.gizmo { position: absolute; top: 14px; right: 18px; width: 112px; height: 112px; }
+
+/* Panel chrome, as in the app: a header with a bronze rule, then a thin toolbar row. */
+.panel { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--ground); border: 1px solid var(--rule); z-index: 2; }
+.panel-head { flex: none; display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; background: var(--head); border-bottom: 1px solid var(--head-rule); font-size: 12px; }
+.panel-title { color: var(--title); letter-spacing: .16em; text-transform: uppercase; }
+.panel-meta { color: var(--meta); }
+.panel-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 24px; height: 30px; padding: 0 12px; font-size: 12px; color: var(--bar-text); background: var(--ground); }
+.panel-bar .key { color: var(--key); }
+.panel-view { position: relative; flex: 1; background: var(--viewport); margin: 0 10px 10px; }
+.panel-view .stage { position: absolute; }
+
+.legend { position: fixed; z-index: 3; bottom: 26px; font-size: 13px; color: var(--secondary); }
+.legend.is-left { left: 32px; }
+.legend.is-right { right: 32px; color: var(--faint); }
 </style>
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 </head>
 <body>
-<canvas class="scene"></canvas>
-<p class="caption">Architecture only, no activations yet</p>
-<div class="labels" hidden></div>
 <script type="module">
-// Stable Diffusion 1.5 UNet, compressed and exploded. Architecture only: every point glows evenly.
+// Stable Diffusion 1.5 UNet, packed and exploded, in Caliper's MODEL 3D style: matte slabs,
+// 1 px edges, a bold frame for cross-attention, labels beside each slab. Architecture only.
+//
 // Source: stable-diffusion-v1-5/unet/config.json (block_out_channels 320, 640, 1280, 1280;
 // layers_per_block 2; three CrossAttnDownBlock2D and one DownBlock2D; one UpBlock2D and three
-// CrossAttnUpBlock2D; cross_attention_dim 768) and diffusers UNet2DConditionModel.
+// CrossAttnUpBlock2D; cross_attention_dim 768) read against diffusers UNet2DConditionModel.
 //
-// Mapping. One plate per block at the resolution its layers run at, as a square grid of points
-// (64x64 = 4096 down to 8x8 = 64). Plate thickness is proportional to the channel width. Each
-// cross-attention transformer is one thin ring around its block (two per down block, three per up
-// block, one in the mid block: 16). Each of the 12 skip tensors is one light line from the plate
-// that produced it to the up-block ResNet that concatenates it. The 77 prompt tokens stand at
-// the side, with one faint thread into every transformer.
+// Mapping. One slab per block, sampler and input or output tensor (18). The footprint side is
+// proportional to the spatial resolution (64, 32, 16, 8) and the thickness to the channel count.
+// A bold frame marks the 7 blocks that hold the 16 cross-attention transformers. Each of the 12
+// skip tensors is one thin line from the slab that produced it to the up block that concatenates
+// it. The 77 prompt tokens are a column of ticks with one thread into each transformer.
+//
+// URL parameters: t=0..1 explode amount (without it the page cycles), bg=panel|ocean,
+// context=1 (the landing page with the packed block under the hero), labels=0, orbit=0,
+// select=<slab id> (bronze), capture=1 (fixed time; sets window.__explodeReady).
 import * as THREE from 'three';
 
 const params = new URLSearchParams(location.search);
@@ -49,33 +79,36 @@ const T_FIXED = params.has('t') ? Math.min(1, Math.max(0, num('t', 1))) : null;
 const ORBIT = params.get('orbit') !== '0';
 const CAPTURE = params.get('capture') === '1';
 const CONTEXT = params.get('context') === '1';
-const LABELS = params.get('labels') === '1';
+const BG = params.get('bg') === 'ocean' ? 'ocean' : 'panel';
+const LABELS = params.get('labels') !== '0' && !CONTEXT;
+const SELECT = params.get('select') || '';
+document.documentElement.classList.add(`bg-${BG}`);
 
 // ---- Architecture ----
 // arm: L down path, M mid block, R up path. d: rank down the arm (0 at the top).
-// attn: cross-attention transformers in the block. slots: tensors the block sends or receives as skips.
+// attn: cross-attention transformers in the block. slots: skip tensors the slab sends or receives.
 const PLATES = [
-  { id: 'latent',  name: 'latent (noisy input)',    res: 64, ch: 4,    arm: 'L', d: 0, attn: 0, slots: 0, plane: true },
-  { id: 'conv_in', name: 'conv_in',                 res: 64, ch: 320,  arm: 'L', d: 1, attn: 0, slots: 1 },
-  { id: 'down0',   name: 'down_blocks.0',           res: 64, ch: 320,  arm: 'L', d: 2, attn: 2, slots: 2 },
-  { id: 'ds0',     name: 'down_blocks.0 downsampler', res: 32, ch: 320,  arm: 'L', d: 3, attn: 0, slots: 1 },
-  { id: 'down1',   name: 'down_blocks.1',           res: 32, ch: 640,  arm: 'L', d: 4, attn: 2, slots: 2 },
-  { id: 'ds1',     name: 'down_blocks.1 downsampler', res: 16, ch: 640,  arm: 'L', d: 5, attn: 0, slots: 1 },
-  { id: 'down2',   name: 'down_blocks.2',           res: 16, ch: 1280, arm: 'L', d: 6, attn: 2, slots: 2 },
-  { id: 'ds2',     name: 'down_blocks.2 downsampler', res: 8,  ch: 1280, arm: 'L', d: 7, attn: 0, slots: 1 },
-  { id: 'down3',   name: 'down_blocks.3',           res: 8,  ch: 1280, arm: 'L', d: 8, attn: 0, slots: 2 },
-  { id: 'mid',     name: 'mid_block',               res: 8,  ch: 1280, arm: 'M', d: 9, attn: 1, slots: 0 },
-  { id: 'up0',     name: 'up_blocks.0',             res: 8,  ch: 1280, arm: 'R', d: 8, attn: 0, slots: 3 },
-  { id: 'us0',     name: 'up_blocks.0 upsampler',   res: 16, ch: 1280, arm: 'R', d: 7, attn: 0, slots: 0 },
-  { id: 'up1',     name: 'up_blocks.1',             res: 16, ch: 1280, arm: 'R', d: 6, attn: 3, slots: 3 },
-  { id: 'us1',     name: 'up_blocks.1 upsampler',   res: 32, ch: 1280, arm: 'R', d: 5, attn: 0, slots: 0 },
-  { id: 'up2',     name: 'up_blocks.2',             res: 32, ch: 640,  arm: 'R', d: 4, attn: 3, slots: 3 },
-  { id: 'us2',     name: 'up_blocks.2 upsampler',   res: 64, ch: 640,  arm: 'R', d: 3, attn: 0, slots: 0 },
-  { id: 'up3',     name: 'up_blocks.3',             res: 64, ch: 320,  arm: 'R', d: 2, attn: 3, slots: 3 },
-  { id: 'out',     name: 'conv_out (noise prediction)', res: 64, ch: 4, arm: 'R', d: 0, attn: 0, slots: 0, plane: true },
+  { id: 'latent',  name: 'latent',           res: 64, ch: 4,    arm: 'L', d: 0, attn: 0, slots: 0, plane: true },
+  { id: 'conv_in', name: 'conv_in',          res: 64, ch: 320,  arm: 'L', d: 1, attn: 0, slots: 1 },
+  { id: 'down0',   name: 'down0',            res: 64, ch: 320,  arm: 'L', d: 2, attn: 2, slots: 2 },
+  { id: 'ds0',     name: 'down0.downsample', res: 32, ch: 320,  arm: 'L', d: 3, attn: 0, slots: 1 },
+  { id: 'down1',   name: 'down1',            res: 32, ch: 640,  arm: 'L', d: 4, attn: 2, slots: 2 },
+  { id: 'ds1',     name: 'down1.downsample', res: 16, ch: 640,  arm: 'L', d: 5, attn: 0, slots: 1 },
+  { id: 'down2',   name: 'down2',            res: 16, ch: 1280, arm: 'L', d: 6, attn: 2, slots: 2 },
+  { id: 'ds2',     name: 'down2.downsample', res: 8,  ch: 1280, arm: 'L', d: 7, attn: 0, slots: 1 },
+  { id: 'down3',   name: 'down3',            res: 8,  ch: 1280, arm: 'L', d: 8, attn: 0, slots: 2 },
+  { id: 'mid',     name: 'mid',              res: 8,  ch: 1280, arm: 'M', d: 9, attn: 1, slots: 0 },
+  { id: 'up0',     name: 'up0',              res: 8,  ch: 1280, arm: 'R', d: 8, attn: 0, slots: 3 },
+  { id: 'us0',     name: 'up0.upsample',     res: 16, ch: 1280, arm: 'R', d: 7, attn: 0, slots: 0 },
+  { id: 'up1',     name: 'up1',              res: 16, ch: 1280, arm: 'R', d: 6, attn: 3, slots: 3 },
+  { id: 'us1',     name: 'up1.upsample',     res: 32, ch: 1280, arm: 'R', d: 5, attn: 0, slots: 0 },
+  { id: 'up2',     name: 'up2',              res: 32, ch: 640,  arm: 'R', d: 4, attn: 3, slots: 3 },
+  { id: 'us2',     name: 'up2.upsample',     res: 64, ch: 640,  arm: 'R', d: 3, attn: 0, slots: 0 },
+  { id: 'up3',     name: 'up3',              res: 64, ch: 320,  arm: 'R', d: 2, attn: 3, slots: 3 },
+  { id: 'out',     name: 'conv_out',         res: 64, ch: 4,    arm: 'R', d: 0, attn: 0, slots: 0, plane: true },
 ];
 // down_block_res_samples in the order diffusers appends them; each up block pops from the end,
-// so up_blocks.0 ResNet 0 takes the last one. [source id, source slot, up block id, ResNet index]
+// so up0 ResNet 0 takes the last one. [source id, source slot, up block id, ResNet index]
 const SKIPS = [
   ['conv_in', 0, 'up3', 2],
   ['down0', 0, 'up3', 1], ['down0', 1, 'up3', 0], ['ds0', 0, 'up2', 2],
@@ -83,148 +116,152 @@ const SKIPS = [
   ['down2', 0, 'up1', 1], ['down2', 1, 'up1', 0], ['ds2', 0, 'up0', 2],
   ['down3', 0, 'up0', 1], ['down3', 1, 'up0', 0],
 ];
-const TOKENS = 77, TEXT_DIM = 768;
+const TOKENS = 77;
 const byId = Object.fromEntries(PLATES.map((p) => [p.id, p]));
-console.assert(SKIPS.length === 12, 'skip count');
-console.assert(PLATES.reduce((s, p) => s + p.attn, 0) === 16, 'transformer count');
+const N_ATTN = PLATES.reduce((s, p) => s + p.attn, 0);
+console.assert(SKIPS.length === 12 && N_ATTN === 16 && PLATES.length === 18, 'architecture counts');
+
+// ---- Look ----
+const LOOK = {
+  // Sampled from the app: slab fill at the viewport tone, faint edges, a near-white bold frame.
+  // The edges are a step brighter than the app's because these slabs carry no data yet.
+  panel: { fillTop: 0x181715, fillSide: 0x12110f, fillA: 1, edge: 0x3d3c39, edgeA: 1, frame: 0xefece7,
+    skip: 0x83827e, skipA: 0.9, thread: 0x5aa69f, threadA: 0.42, tick: 0xa5a4a2 },
+  ocean: { fillTop: 0x15201f, fillSide: 0x0f1617, fillA: 0.94, edge: 0x7f8a85, edgeA: 0.8, frame: 0xefece7,
+    skip: 0xc1baaa, skipA: 0.75, thread: 0x8fc4bb, threadA: 0.45, tick: 0xe8e0d0 },
+}[BG];
+const BRONZE = 0xb38b59;
 
 // ---- Layout (world units) ----
-const W = 2.4;                 // plate side
-const UNIT = 0.055;            // thickness per 320 channels
-const PLANE_H = 0.004;         // the 4-channel planes
-const ARM_X = 3.0;             // arm offset from the centre
-const Y0 = 3.2, STEP = 0.72;   // exploded height of rank d
-const GAP_PACKED = 0.012, GAP_SPREAD = 0.19;
-// Transformer rings: square frames around the plate by default, circles with ?ring=circle.
-const RING_SHAPE = params.get('ring') === 'circle' ? 'circle' : 'square';
-const RING_R = (W / Math.SQRT2) * 1.035, RING_STEP = 0.075;
-const FRAME_OFF = 0.085, FRAME_STEP = 0.065;
-const ringSize = (k) => (RING_SHAPE === 'circle' ? RING_R + k * RING_STEP : W / 2 + FRAME_OFF + k * FRAME_STEP);
-
+const S64 = 2.6;               // footprint side at 64x64; side is proportional to resolution
+const UNIT = 0.06;             // thickness per 320 channels
+const PLANE_H = 0.006;         // the 4-channel tensors
+const ARM_X = 2.95;
+const GAP_PACKED = 0.012, GAP_SPREAD = 0.2;
+const EL_DEG = num('el', 28);
 for (const p of PLATES) {
+  p.s = S64 * (p.res / 64);
   p.h = p.plane ? PLANE_H : (p.ch / 320) * UNIT;
   p.ex = p.arm === 'L' ? -ARM_X : p.arm === 'R' ? ARM_X : 0;
-  p.ey = Y0 - p.d * STEP - (p.arm === 'M' ? 0.3 : 0);
 }
-// Packed and spread columns keep the exploded top-to-bottom order, so no plate passes through another.
+// Exploded heights: each rank sits low enough below the one above that, seen from the camera's
+// elevation, no slab hides another's top face. Both arms share the ranks, so skips stay level.
+{
+  const K = Math.tan(THREE.MathUtils.degToRad(EL_DEG)) * 0.92, C = 0.12;
+  const levelY = [0];
+  for (let d = 0; d < 9; d++) {
+    let need = 0.3;
+    for (const arm of ['L', 'R', 'M']) {
+      const a = PLATES.filter((p) => (p.arm === arm || p.arm === 'M') && p.d <= d).sort((u, v) => v.d - u.d)[0];
+      const b = PLATES.find((p) => (p.arm === arm || (arm !== 'M' && p.arm === 'M')) && p.d === d + 1);
+      if (a && b) need = Math.max(need, K * (a.s + b.s) / 2 + C + (b.h + a.h) / 2);
+    }
+    levelY.push(levelY[d] - need);
+  }
+  const top = 3.0 - levelY[0];
+  for (const p of PLATES) p.ey = levelY[p.d] + top;
+}
+// Packed and spread columns keep the exploded top-to-bottom order, so no slab passes through another.
 const order = [...PLATES].sort((a, b) => a.d - b.d || 'LRM'.indexOf(a.arm) - 'LRM'.indexOf(b.arm));
 function column(gap, centre) {
   const total = order.reduce((s, p) => s + p.h, 0) + gap * (order.length - 1);
   let top = centre + total / 2;
   const ys = new Map();
   for (const p of order) { ys.set(p, top - p.h / 2); top -= p.h + gap; }
-  return { ys, total };
+  return ys;
 }
-const packed = column(GAP_PACKED, 0);
 const uCentreY = (PLATES[0].ey + byId.mid.ey) / 2;
-const spread = column(GAP_SPREAD, uCentreY);
-for (const p of PLATES) { p.cy = packed.ys.get(p); p.sy = spread.ys.get(p); }
-const PACKED_TOP = packed.total / 2;
+const packedY = column(GAP_PACKED, 0), spreadY = column(GAP_SPREAD, uCentreY);
+for (const p of PLATES) { p.cy = packedY.get(p); p.sy = spreadY.get(p); }
 
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 const ease = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
 const lerp = (a, b, k) => a + (b - a) * k;
-
 // Explode in two phases: the stack opens along its axis, then the arms swing out into the U.
 function platePos(p, t, out) {
   const a = ease(t / 0.45);
   const u = clamp01((t - 0.45) / 0.55);
   const bx = ease(u / 0.65), by = ease((u - 0.2) / 0.8);
-  out.set(lerp(0, p.ex, bx), lerp(lerp(p.cy, p.sy, a), p.ey, by), 0);
-  return out;
+  return out.set(lerp(0, p.ex, bx), lerp(lerp(p.cy, p.sy, a), p.ey, by), 0);
 }
-// Prompt column: beside the packed block, then at the far left of the U.
-const PROMPT = {
-  packed: { x: -2.35, z: -0.5, cy: 0, h: 2.3 },
-  open: { x: -5.7, z: -0.7, cy: (byId.down0.ey + byId.mid.ey) / 2, h: 4.6 },
-};
+// Prompt column: beside the packed block, then behind the middle of the U, spanning the
+// heights of the cross-attention blocks.
 function promptAt(t) {
-  const k = ease(t);
-  const a = PROMPT.packed, b = PROMPT.open;
-  return { x: lerp(a.x, b.x, k), z: lerp(a.z, b.z, k), cy: lerp(a.cy, b.cy, k), h: lerp(a.h, b.h, k) };
+  const kx = ease((t - 0.5) / 0.5), kz = ease((t - 0.3) / 0.45);
+  const yTop = byId.conv_in.ey, yBot = byId.ds2.ey;
+  return { x: lerp(-2.3, 0, kx), z: lerp(-0.4, -1.6, kz), cy: lerp(0, (yTop + yBot) / 2, kx), h: lerp(2.2, yTop - yBot, kx) };
 }
-const slotZ = (n, k) => (n <= 1 ? 0 : (k - (n - 1) / 2) * W * 0.28);
+// The left arm swings through the column's path, so the column fades out on the way to the centre.
+const promptVisible = (t) => Math.max(1 - ease((t - 0.42) / 0.1), ease((t - 0.82) / 0.1));
+const slotZ = (p, k, n) => (n <= 1 ? 0 : (k - (n - 1) / 2) * p.s * 0.3);
+
+// ---- DOM ----
+let stage, panelView = null, iframe = null;
+function el(tag, cls, parent, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; parent.append(e); return e; }
+const headMeta = `Stable Diffusion 1.5 U-Net · ${PLATES.length} slabs · ${N_ATTN} cross-attention`;
+const LEGEND = 'Architecture only. Activations arrive as viridis heatmaps.';
+const KEY = 'Bold frame: cross-attention &nbsp;&nbsp; Bronze: selected';
+if (CONTEXT) {
+  iframe = el('iframe', 'page', document.body);
+  iframe.src = 'index.html';
+  iframe.setAttribute('aria-hidden', 'true');
+}
+if (BG === 'panel') {
+  const panel = el('section', 'panel', document.body);
+  const head = el('div', 'panel-head', panel);
+  el('span', 'panel-title', head, 'Model 3D');
+  el('span', 'panel-meta', head, headMeta);
+  if (!CONTEXT) {
+    const bar = el('div', 'panel-bar', panel);
+    el('span', '', bar, LEGEND);
+    el('span', 'key', bar, KEY);
+  }
+  panelView = el('div', 'panel-view', panel);
+  stage = el('div', 'stage', panelView);
+  if (CONTEXT) panel.style.cssText = 'position:fixed;inset:auto;border:1px solid var(--rule-faint);';
+} else {
+  stage = el('div', 'stage', document.body);
+  if (!CONTEXT) {
+    el('p', 'legend is-left', document.body, LEGEND);
+    el('p', 'legend is-right', document.body, KEY);
+  }
+}
+const canvas = el('canvas', 'scene', stage);
+const leadersSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+leadersSvg.setAttribute('class', 'leaders');
+stage.append(leadersSvg);
+const labelsEl = el('div', 'labels', stage);
+const gizmo = el('canvas', 'gizmo', stage);
 
 // ---- Renderer ----
-const canvas = document.querySelector('canvas.scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: CONTEXT, premultipliedAlpha: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setClearColor(0x000000, CONTEXT ? 0 : 1);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(DPR);
+renderer.setClearColor(0x000000, 0);
 const scene = new THREE.Scene();
-const FOV = 30;
+const FOV = 24;
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 200);
-
-const VERDIGRIS = new THREE.Vector3(0x2c / 255, 0x9f / 255, 0x97 / 255);
-const CYAN = new THREE.Vector3(0x60 / 255, 0xf6 / 255, 0xec / 255);
-const U = {
-  uRes: { value: new THREE.Vector2(1, 1) }, uFocal: { value: 1 }, uTime: { value: 0 },
-  uYTop: { value: 1 }, uAbsorb: { value: 0.13 }, uGain: { value: 1 }, uMinPx: { value: 1.4 },
-  uVerdigris: { value: VERDIGRIS }, uCyan: { value: CYAN }, uAspect: { value: 1 },
-  uDpr: { value: Math.min(window.devicePixelRatio || 1, 2) },
-};
-// Points and lines add light; their alpha is their brightest channel, so the transparent
-// canvas of the page-context view stays valid premultiplied colour.
-const ADD = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
-  blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
-  blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+const U = { uRes: { value: new THREE.Vector2(1, 1) }, uDpr: { value: DPR }, uAspect: { value: 1 }, uTime: { value: 0 } };
+// Everything is flat and alpha-blended over: premultiplied colour, no additive light.
 const OVER = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
   blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
   blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor };
+const srgb = (hex) => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
 
-const ABSORB_GLSL = /* glsl */`
-uniform float uYTop, uAbsorb;
-float absorb(float y) { return exp(-uAbsorb * max(0.0, uYTop - y)); }`;
-
-// Points: camera-facing quads with a verdigris halo and a cyan peak.
-const POINT_VERT = /* glsl */`
-in vec3 iPos;
-in vec2 iSize; // core radius in world units, brightness
-uniform float uFocal, uMinPx, uGain;
-out vec2 vUv;
-out float vInt;
-${ABSORB_GLSL}
-void main() {
-  vUv = position.xy;
-  vec4 world = modelMatrix * vec4(iPos, 1.0);
-  vec4 mv = viewMatrix * world;
-  float dist = max(-mv.z, 0.01);
-  float rPx = iSize.x * 2.4 * uFocal / dist;
-  float r = max(rPx, uMinPx);
-  float energy = min(1.0, (rPx * rPx) / (r * r) * 1.0 + 0.35);
-  vInt = iSize.y * uGain * absorb(world.y) * energy;
-  mv.xy += position.xy * r * dist / uFocal;
-  gl_Position = projectionMatrix * mv;
-}`;
-const POINT_FRAG = /* glsl */`
-in vec2 vUv;
-in float vInt;
-uniform vec3 uVerdigris, uCyan;
-layout(location = 0) out highp vec4 fragColor;
-void main() {
-  float r2 = dot(vUv, vUv);
-  if (r2 > 1.0) discard;
-  float peak = exp(-r2 / (2.0 * 0.15 * 0.15));
-  float halo = exp(-r2 / (2.0 * 0.3 * 0.3)) * smoothstep(1.0, 0.5, sqrt(r2));
-  vec3 c = (uVerdigris * halo * 0.75 + uCyan * peak * 0.8) * vInt;
-  fragColor = vec4(c, max(c.r, max(c.g, c.b)));
-}`;
-
-// Lines: screen-space ribbons with a fixed pixel width and an antialiased edge.
+// Lines: screen-space ribbons with a fixed CSS-pixel width and an antialiased edge.
 const LINE_VERT = /* glsl */`
 in vec3 iA;
 in vec3 iB;
-in vec4 iCol; // rgb, alpha
-in float iW;  // width in CSS pixels
+in vec4 iCol;
+in float iW;
 uniform vec2 uRes;
-uniform float uGain, uDpr;
+uniform float uDpr;
 out vec4 vCol;
 out float vSide;
 out float vHalf;
-${ABSORB_GLSL}
 void main() {
-  vec4 wa = modelMatrix * vec4(iA, 1.0), wb = modelMatrix * vec4(iB, 1.0);
-  vec4 ca = projectionMatrix * viewMatrix * wa;
-  vec4 cb = projectionMatrix * viewMatrix * wb;
+  vec4 ca = projectionMatrix * viewMatrix * modelMatrix * vec4(iA, 1.0);
+  vec4 cb = projectionMatrix * viewMatrix * modelMatrix * vec4(iB, 1.0);
   vec2 sa = ca.xy / ca.w * 0.5 * uRes, sb = cb.xy / cb.w * 0.5 * uRes;
   vec2 dir = sb - sa;
   float len = length(dir);
@@ -233,13 +270,12 @@ void main() {
   float w = max(iW * uDpr, 1.0);
   float hw = w * 0.5 + 1.0;
   vec4 c = mix(ca, cb, position.x);
-  vec2 off = n * position.y * hw + dir * (position.x * 2.0 - 1.0) * 0.5;
+  vec2 off = n * position.y * hw + dir * (position.x * 2.0 - 1.0) * w * 0.5;
   c.xy += off / (0.5 * uRes) * c.w;
   gl_Position = c;
   vSide = position.y * hw;
   vHalf = w * 0.5;
-  float y = mix(wa.y, wb.y, position.x);
-  vCol = vec4(iCol.rgb, iCol.a * min(1.0, iW * uDpr) * uGain * absorb(y));
+  vCol = vec4(iCol.rgb, iCol.a * min(1.0, iW * uDpr));
 }`;
 const LINE_FRAG = /* glsl */`
 in vec4 vCol;
@@ -247,62 +283,32 @@ in float vSide;
 in float vHalf;
 layout(location = 0) out highp vec4 fragColor;
 void main() {
-  float cov = clamp(vHalf + 0.5 - abs(vSide), 0.0, 1.0);
-  vec3 c = vCol.rgb * vCol.a * cov;
-  fragColor = vec4(c, max(c.r, max(c.g, c.b)));
+  float a = vCol.a * clamp(vHalf + 0.5 - abs(vSide), 0.0, 1.0);
+  fragColor = vec4(vCol.rgb * a, a);
 }`;
-
-// Plate bodies: dark water-glass slabs drawn back to front, so lower plates sit deeper in the stack.
+// Slab bodies: one flat colour for the top face and one for the sides, like the app.
 const FILL_VERT = /* glsl */`
-out float vSide;
-out float vY;
+out float vTop;
 void main() {
-  vSide = 1.0 - abs(normal.y);
-  vec4 world = modelMatrix * vec4(position, 1.0);
-  vY = world.y;
-  gl_Position = projectionMatrix * viewMatrix * world;
+  vTop = step(0.5, normal.y);
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
 }`;
 const FILL_FRAG = /* glsl */`
-in float vSide;
-in float vY;
-uniform float uFillA;
+in float vTop;
+uniform vec3 uTop, uSide;
+uniform float uA;
 layout(location = 0) out highp vec4 fragColor;
 void main() {
-  vec3 glass = vec3(0.010, 0.050, 0.064);
-  float a = uFillA * mix(0.85, 1.2, vSide);
-  fragColor = vec4(glass * a, a);
+  vec3 c = mix(uSide, uTop, vTop);
+  fragColor = vec4(c * uA, uA);
 }`;
 
-function pointMaterial() {
-  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: U, vertexShader: POINT_VERT, fragmentShader: POINT_FRAG, ...ADD });
-}
-function lineMaterial() {
-  return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: U, vertexShader: LINE_VERT, fragmentShader: LINE_FRAG, ...ADD });
-}
-const QUAD = (() => {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
-  g.setIndex([0, 1, 2, 0, 2, 3]);
-  return g;
-})();
 const SEG = (() => {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
   g.setIndex([0, 1, 2, 0, 2, 3]);
   return g;
 })();
-
-function pointsMesh(positions, sizes, max = positions.length / 3) {
-  const g = new THREE.InstancedBufferGeometry();
-  g.index = QUAD.index; g.setAttribute('position', QUAD.getAttribute('position'));
-  g.setAttribute('iPos', new THREE.InstancedBufferAttribute(positions, 3));
-  g.setAttribute('iSize', new THREE.InstancedBufferAttribute(sizes, 2));
-  g.instanceCount = max;
-  const m = new THREE.Mesh(g, pointMaterial());
-  m.frustumCulled = false;
-  return m;
-}
-// A ribbon batch with a fixed capacity; set(i, a, b, rgba, width) fills one segment.
 function lineBatch(cap) {
   const g = new THREE.InstancedBufferGeometry();
   g.index = SEG.index; g.setAttribute('position', SEG.getAttribute('position'));
@@ -312,36 +318,31 @@ function lineBatch(cap) {
   attrs.forEach((a) => a.setUsage(THREE.DynamicDrawUsage));
   g.setAttribute('iA', attrs[0]); g.setAttribute('iB', attrs[1]); g.setAttribute('iCol', attrs[2]); g.setAttribute('iW', attrs[3]);
   g.instanceCount = 0;
-  const mesh = new THREE.Mesh(g, lineMaterial());
+  const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: U, vertexShader: LINE_VERT, fragmentShader: LINE_FRAG, ...OVER }));
   mesh.frustumCulled = false;
   let n = 0;
   return {
     mesh,
     reset() { n = 0; },
-    add(a, b, col, alpha, w) {
+    add(a, b, hex, alpha, w) {
       if (n >= cap) return;
-      A.set([a.x, a.y, a.z], n * 3); B.set([b.x, b.y, b.z], n * 3);
-      C.set([col[0], col[1], col[2], alpha], n * 4); Wd[n] = w; n++;
+      const c = srgb(hex);
+      A.set([a.x, a.y, a.z], n * 3); B.set([b.x, b.y, b.z], n * 3); C.set([c[0], c[1], c[2], alpha], n * 4); Wd[n] = w; n++;
     },
-    poly(pts, col, alpha, w) { for (let i = 0; i + 1 < pts.length; i++) this.add(pts[i], pts[i + 1], col, alpha, w); },
+    poly(pts, hex, alpha, w) { for (let i = 0; i + 1 < pts.length; i++) this.add(pts[i], pts[i + 1], hex, alpha, w); },
     commit() { g.instanceCount = n; attrs.forEach((a) => { a.needsUpdate = true; }); },
   };
 }
 
-const COL_EDGE = [0x2c / 255, 0x9f / 255, 0x97 / 255];
-const COL_RING = [0x60 / 255, 0xf6 / 255, 0xec / 255];
-const COL_SKIP = [0.86, 0.95, 0.92];
-const COL_THREAD = [0x2c / 255, 0x9f / 255, 0x97 / 255];
-
-// ---- Background: the landing gradient, a slice of its descent, with the slow water variation of ocean.js ----
-if (!CONTEXT) {
+// ---- Ocean background: the landing gradient, a slice of its descent, with its slow water variation ----
+if (BG === 'ocean' && !CONTEXT) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
   const stops = ['#198a9b', '#0e6c80', '#065469', '#034156', '#013146', '#002539', '#041929', '#0e1217', '#12110f']
-    .map((h) => new THREE.Vector3(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255));
+    .map((h) => new THREE.Vector3(...srgb(parseInt(h.slice(1), 16))));
   const bg = new THREE.Mesh(g, new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    uniforms: { ...U, uStops: { value: stops }, uFrom: { value: num('g0', 0.24) }, uTo: { value: num('g1', 0.94) } },
+    uniforms: { ...U, uStops: { value: stops }, uFrom: { value: num('g0', 0.2) }, uTo: { value: num('g1', 0.92) } },
     vertexShader: `out vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
     fragmentShader: /* glsl */`
 in vec2 vUv;
@@ -352,22 +353,12 @@ float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.3
 float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x), mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y); }
 float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = p * 2.03 + 11.7; a *= 0.5; } return v; }
-float noise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash21(vec2(i, 3.1)), hash21(vec2(i + 1.0, 3.1)), f); }
 void main() {
-  // CSS interpolates the gradient stops in sRGB, as here.
+  // CSS interpolates gradient stops in sRGB, as here.
   float g = clamp(mix(uFrom, uTo, 1.0 - vUv.y), 0.0, 1.0) * 8.0;
   int i = int(min(floor(g), 7.0));
   vec3 col = mix(uStops[i], uStops[i + 1], g - float(i));
-  vec2 q = vec2(vUv.x * uAspect, vUv.y) * 1.6 + vec2(uTime * 0.008, 0.0);
-  col *= 1.0 + 0.07 * (fbm(q) - 0.5);
-  // Faint light from the surface, slanting down from the upper left, as in the hero.
-  vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y);
-  vec2 o = vec2(-0.12 * uAspect, 1.35);
-  vec2 v = p - o;
-  float ang = atan(v.x, -v.y);
-  float n = 0.6 * noise1(ang * 9.0 + uTime * 0.02) + 0.4 * noise1(ang * 23.0 - uTime * 0.03 + 20.0);
-  float shaft = smoothstep(0.42, 0.85, n) * smoothstep(0.75, 0.1, abs(ang - 0.2)) * exp(-max(length(v) - 0.5, 0.0) * 1.9);
-  col += vec3(0.70, 1.0, 0.96) * shaft * 0.03;
+  col *= 1.0 + 0.06 * (fbm(vec2(vUv.x * uAspect, vUv.y) * 1.6 + vec2(uTime * 0.008, 0.0)) - 0.5);
   col += (hash21(gl_FragCoord.xy) - 0.5) * (2.0 / 255.0);
   fragColor = vec4(col, 1.0);
 }`,
@@ -378,290 +369,282 @@ void main() {
   scene.add(bg);
 }
 
-// ---- Plankton motes: dim, far behind the model, for the water feel ----
-let motes = null;
-if (!CONTEXT) {
-  let s = 0x5d1e;
-  const rnd = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const N = 900;
-  const pos = new Float32Array(N * 3), size = new Float32Array(N * 2);
-  for (let i = 0; i < N; i++) {
-    const z = -3 - 16 * rnd();
-    pos.set([(rnd() * 2 - 1) * (9 - z * 0.75), (rnd() * 2 - 1) * (6 - z * 0.45), z], i * 3);
-    const b = rnd();
-    size.set([0.012 + 0.02 * rnd(), 0.08 + 0.32 * b * b * b], i * 2);
-  }
-  motes = pointsMesh(pos, size);
-  motes.material = motes.material.clone();
-  motes.material.uniforms = { ...U, uYTop: { value: 40 }, uAbsorb: { value: 0 } };
-  motes.renderOrder = -5;
-  scene.add(motes);
-}
-
-// ---- Plates ----
-const fillUniform = { uFillA: { value: 0.42 } };
+// ---- Slabs ----
+const fillUniforms = { uTop: { value: new THREE.Vector3(...srgb(LOOK.fillTop)) }, uSide: { value: new THREE.Vector3(...srgb(LOOK.fillSide)) }, uA: { value: LOOK.fillA } };
 for (const p of PLATES) {
   const group = new THREE.Group();
-  // Slab body
-  if (!p.plane) {
-    const fill = new THREE.Mesh(new THREE.BoxGeometry(W, p.h, W), new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, uniforms: fillUniform, vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.FrontSide, ...OVER,
-    }));
-    fill.frustumCulled = false;
-    group.add(fill);
-    p.fill = fill;
-  }
-  // Edges and transformer rings, in plate coordinates
-  const lb = lineBatch(16 + p.attn * 160);
-  const hw = W / 2, hh = p.h / 2;
+  const fill = new THREE.Mesh(new THREE.BoxGeometry(p.s, p.h, p.s), new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, uniforms: fillUniforms, vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.FrontSide, ...OVER,
+  }));
+  fill.frustumCulled = false;
+  group.add(fill);
+  const lb = lineBatch(24);
+  const hs = p.s / 2, hh = p.h / 2;
   const v = (x, y, z) => new THREE.Vector3(x, y, z);
-  const top = [v(-hw, hh, -hw), v(hw, hh, -hw), v(hw, hh, hw), v(-hw, hh, hw)];
+  const top = [v(-hs, hh, -hs), v(hs, hh, -hs), v(hs, hh, hs), v(-hs, hh, hs)];
   const bot = top.map((q) => v(q.x, -hh, q.z));
-  const edgeA = p.plane ? 0.42 : 0.5;
+  const selected = p.id === SELECT;
+  const edge = selected ? BRONZE : LOOK.edge;
   for (let i = 0; i < 4; i++) {
-    lb.add(top[i], top[(i + 1) % 4], COL_EDGE, edgeA, 1);
-    if (!p.plane) { lb.add(bot[i], bot[(i + 1) % 4], COL_EDGE, edgeA * 0.7, 1); lb.add(top[i], bot[i], COL_EDGE, edgeA, 1); }
+    if (!p.plane) { lb.add(bot[i], bot[(i + 1) % 4], edge, LOOK.edgeA * 0.7, 1); lb.add(top[i], bot[i], edge, LOOK.edgeA, 1); }
   }
-  for (let k = 0; k < p.attn; k++) {
-    const r = ringSize(k);
-    const pts = [];
-    if (RING_SHAPE === 'circle') for (let j = 0; j <= 160; j++) { const a = (j / 160) * Math.PI * 2; pts.push(v(Math.cos(a) * r, 0, Math.sin(a) * r)); }
-    else pts.push(v(-r, 0, -r), v(r, 0, -r), v(r, 0, r), v(-r, 0, r), v(-r, 0, -r));
-    lb.poly(pts, COL_RING, 0.5, 1);
-  }
+  // Top outline: bold for the blocks with cross-attention, bronze when selected.
+  const frameW = p.attn ? 1.6 : 1;
+  const frameCol = selected ? BRONZE : p.attn ? LOOK.frame : edge;
+  for (let i = 0; i < 4; i++) lb.add(top[i], top[(i + 1) % 4], frameCol, p.attn || selected ? 1 : LOOK.edgeA, frameW);
   lb.commit();
   group.add(lb.mesh);
-  p.lines = lb.mesh;
-  // Point grid on the top face
-  const n = p.res * p.res;
-  const pos = new Float32Array(n * 3), size = new Float32Array(n * 2);
-  const sp = W / p.res;
-  const core = Math.min(sp * 0.15, 0.036);
-  for (let i = 0; i < p.res; i++) for (let j = 0; j < p.res; j++) {
-    const k = i * p.res + j;
-    pos.set([-hw + (j + 0.5) * sp, hh + 0.002, -hw + (i + 0.5) * sp], k * 3);
-    size.set([core, 1], k * 2);
-  }
-  p.points = pointsMesh(pos, size);
-  group.add(p.points);
   scene.add(group);
-  p.group = group;
+  Object.assign(p, { group, fill, lines: lb.mesh });
 }
 
-// ---- Prompt tokens, skip lines and threads ----
-const promptPos = new Float32Array(TOKENS * 3), promptSize = new Float32Array(TOKENS * 2);
-for (let i = 0; i < TOKENS; i++) promptSize.set([0.016, 0.95], i * 2);
-const prompt = pointsMesh(promptPos, promptSize);
-prompt.renderOrder = 900;
-prompt.visible = !CONTEXT;
-scene.add(prompt);
-const promptAttr = prompt.geometry.getAttribute('iPos');
-promptAttr.setUsage(THREE.DynamicDrawUsage);
-
-const threads = lineBatch(16 * 48);
-threads.mesh.renderOrder = -1;
-threads.mesh.visible = !CONTEXT;
-scene.add(threads.mesh);
+// ---- Prompt ticks, threads and skip lines ----
+const ticks = lineBatch(TOKENS);
+const threads = lineBatch(N_ATTN);
 const skips = lineBatch(SKIPS.length);
-skips.mesh.renderOrder = 1000;
-scene.add(skips.mesh);
+ticks.mesh.renderOrder = -3; threads.mesh.renderOrder = -2; skips.mesh.renderOrder = 1000;
+scene.add(ticks.mesh, threads.mesh, skips.mesh);
+ticks.mesh.visible = threads.mesh.visible = !CONTEXT;
 
-const tmp = new THREE.Vector3();
 let lastT = -1;
 function layout(t) {
   if (t === lastT) return;
   lastT = t;
-  let yTop = -Infinity;
-  for (const p of PLATES) {
-    platePos(p, t, p.group.position);
-    yTop = Math.max(yTop, p.group.position.y + p.h / 2);
-  }
-  U.uYTop.value = yTop;
-  // Painter's order: lower plates first, so the glass of the plates above covers them.
+  for (const p of PLATES) platePos(p, t, p.group.position);
+  // Painter's order: lower slabs first, so the slabs above cover them.
   [...PLATES].sort((a, b) => a.group.position.y - b.group.position.y).forEach((p, i) => {
-    if (p.fill) p.fill.renderOrder = i * 4;
-    p.lines.renderOrder = i * 4 + 1;
-    p.points.renderOrder = i * 4 + 2;
+    p.fill.renderOrder = i * 2;
+    p.lines.renderOrder = i * 2 + 1;
   });
-  // Prompt column
   const pr = promptAt(t);
-  for (let i = 0; i < TOKENS; i++) promptPos.set([pr.x, pr.cy + pr.h / 2 - (i / (TOKENS - 1)) * pr.h, pr.z], i * 3);
-  promptAttr.needsUpdate = true;
-  // Threads: from the middle of the token column into each transformer ring, bowing behind the model.
+  const pf = promptVisible(t);
+  ticks.reset();
+  for (let i = 0; i < TOKENS; i++) {
+    const y = pr.cy + pr.h / 2 - (i / (TOKENS - 1)) * pr.h;
+    ticks.add(new THREE.Vector3(pr.x - 0.05, y, pr.z), new THREE.Vector3(pr.x + 0.05, y, pr.z), LOOK.tick, 0.9 * pf, 1);
+  }
+  ticks.commit();
+  // One straight thread per transformer, from the token column to the edge of its block that
+  // faces the column; the threads of one block land side by side on that edge.
   threads.reset();
-  const S = new THREE.Vector3(pr.x + 0.04, pr.cy, pr.z);
-  const tAlpha = 0.16 + 0.06 * ease(t);
+  const yHi = pr.cy + pr.h / 2, yLo = pr.cy - pr.h / 2;
   for (const p of PLATES) {
+    const c = p.group.position;
     for (let k = 0; k < p.attn; k++) {
-      const c = p.group.position;
-      const r = ringSize(k);
-      const ang = Math.atan2(S.z - c.z - 1.0, S.x - c.x);
-      const E = RING_SHAPE === 'circle'
-        ? new THREE.Vector3(c.x + Math.cos(ang) * r, c.y, c.z + Math.sin(ang) * r)
-        : new THREE.Vector3(c.x - r, c.y, c.z);
-      const dx = E.x - S.x;
-      const C1 = new THREE.Vector3(S.x + dx * 0.35, S.y, S.z - 0.3 - 0.05 * Math.abs(dx));
-      const C2 = new THREE.Vector3(E.x - dx * 0.3, E.y, E.z - 0.3 - 0.05 * Math.abs(dx));
-      const pts = [];
-      for (let j = 0; j <= 40; j++) {
-        const s = j / 40, m = 1 - s;
-        pts.push(new THREE.Vector3(
-          m * m * m * S.x + 3 * m * m * s * C1.x + 3 * m * s * s * C2.x + s * s * s * E.x,
-          m * m * m * S.y + 3 * m * m * s * C1.y + 3 * m * s * s * C2.y + s * s * s * E.y,
-          m * m * m * S.z + 3 * m * m * s * C1.z + 3 * m * s * s * C2.z + s * s * s * E.z));
-      }
-      threads.poly(pts, COL_THREAD, tAlpha, 0.8);
+      const off = (k - (p.attn - 1) / 2) * p.s * 0.22;
+      const under = Math.abs(c.x - pr.x) < p.s / 2;
+      const E = under
+        ? new THREE.Vector3(c.x + off, c.y + p.h / 2, c.z - p.s / 2)
+        : new THREE.Vector3(c.x + (c.x < pr.x ? p.s / 2 : -p.s / 2), c.y, c.z + off);
+      const S = new THREE.Vector3(pr.x, Math.min(yHi, Math.max(yLo, E.y)), pr.z);
+      threads.add(S, E, LOOK.thread, LOOK.threadA * pf, 1);
     }
   }
   threads.commit();
-  // Skip lines: inner edge of the source plate to inner edge of the up block, one per tensor.
+  // Skip lines: inner edge of the source slab to inner edge of the up block, one per tensor.
   skips.reset();
-  const sAlpha = 0.5 * ease((t - 0.5) / 0.35);
-  if (sAlpha > 0.001) {
+  const sA = LOOK.skipA * ease((t - 0.55) / 0.3);
+  if (sA > 0.001) {
     for (const [src, si, dst, di] of SKIPS) {
       const a = byId[src], b = byId[dst];
       const pa = a.group.position, pb = b.group.position;
-      skips.add(tmp.set(pa.x + W / 2, pa.y, slotZ(a.slots, si)).clone(), new THREE.Vector3(pb.x - W / 2, pb.y, slotZ(b.slots, di)), COL_SKIP, sAlpha, 1);
+      skips.add(new THREE.Vector3(pa.x + a.s / 2, pa.y, slotZ(a, si, a.slots)), new THREE.Vector3(pb.x - b.s / 2, pb.y, slotZ(b, di, b.slots)), LOOK.skip, sA, 1);
     }
   }
   skips.commit();
 }
 
-// ---- Camera ----
-const BASE_AZ = THREE.MathUtils.degToRad(num('az', -22));
-const EL = THREE.MathUtils.degToRad(num('el', 30));
+// ---- Camera: fit everything at the base azimuth, so each explode amount is centred ----
+const BASE_AZ = THREE.MathUtils.degToRad(num('az', -24));
+const EL = THREE.MathUtils.degToRad(EL_DEG);
 const target = new THREE.Vector3();
-let contextShiftY = 0;
-// Framing: fit the plates, their rings and the prompt column into the view at the base azimuth,
-// so every explode amount is centred; the orbit then turns around that target.
-const fitPts = [];
 const dirTo = (az) => new THREE.Vector3(Math.cos(EL) * Math.sin(az), Math.sin(EL), Math.cos(EL) * Math.cos(az));
+let fit = { left: 0.86, right: 0.86, top: 0.86, bottom: 0.86 };
 function frameFor(t) {
-  fitPts.length = 0;
+  const pts = [];
   for (const p of PLATES) {
-    const c = p.group.position, r = p.attn ? ringSize(p.attn - 1) : W / 2;
-    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) fitPts.push(new THREE.Vector3(c.x + sx * r, c.y + sy * p.h / 2, c.z + sz * r));
+    const c = p.group.position, r = p.s / 2;
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) pts.push(new THREE.Vector3(c.x + sx * r, c.y + sy * p.h / 2, c.z + sz * r));
   }
-  if (!CONTEXT) { const pr = promptAt(t); fitPts.push(new THREE.Vector3(pr.x, pr.cy + pr.h / 2, pr.z), new THREE.Vector3(pr.x, pr.cy - pr.h / 2, pr.z)); }
+  if (!CONTEXT) { const pr = promptAt(t); pts.push(new THREE.Vector3(pr.x, pr.cy + pr.h / 2, pr.z), new THREE.Vector3(pr.x, pr.cy - pr.h / 2, pr.z)); }
   const back = dirTo(BASE_AZ);
   const right = new THREE.Vector3().crossVectors(back.clone().negate(), new THREE.Vector3(0, 1, 0)).normalize();
   const up = new THREE.Vector3().crossVectors(right, back.clone().negate());
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zs = 0;
-  for (const q of fitPts) {
+  for (const q of pts) {
     const x = q.dot(right), y = q.dot(up);
     x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); zs += q.dot(back);
   }
-  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = zs / fitPts.length;
-  const m = lerp(0.6, 0.86, ease(t));
-  const tanV = Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * m, tanH = tanV * camera.aspect;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = zs / pts.length;
+  const tanV = Math.tan(THREE.MathUtils.degToRad(FOV / 2)), tanH = tanV * camera.aspect;
+  // Room for the label columns: the fit leaves a share of the width free on each side.
+  const mw = CONTEXT ? num('fitw', BG === 'panel' ? 0.27 : 0.3) : lerp(0.5, 0.62, ease(t)), mh = CONTEXT ? 10 : 0.86;
   let dist = 0;
-  for (const q of fitPts) {
+  for (const q of pts) {
     const dz = q.dot(back) - cz;
-    dist = Math.max(dist, Math.abs(q.dot(right) - cx) / tanH + dz, Math.abs(q.dot(up) - cy) / tanV + dz);
+    dist = Math.max(dist, Math.abs(q.dot(right) - cx) / (tanH * mw) + dz, Math.abs(q.dot(up) - cy) / (tanV * mh) + dz);
   }
   return { target: right.multiplyScalar(cx).add(up.multiplyScalar(cy)).add(back.multiplyScalar(cz)), dist };
 }
 function placeCamera(t, time) {
-  const az = BASE_AZ + (ORBIT && !CAPTURE ? THREE.MathUtils.degToRad(9) * Math.sin((time / 48) * Math.PI * 2) : 0);
-  let dist;
-  if (CONTEXT) { dist = num('dist', 12.5); target.set(0, 0, 0); }
-  else { const f = frameFor(t); dist = num('dist', f.dist); target.copy(f.target); }
-  camera.position.copy(target).addScaledVector(dirTo(az), dist);
+  const az = BASE_AZ + (ORBIT && !CAPTURE ? THREE.MathUtils.degToRad(8) * Math.sin((time / 48) * Math.PI * 2) : 0);
+  const f = frameFor(t);
+  target.copy(f.target);
+  camera.position.copy(target).addScaledVector(dirTo(az), num('dist', f.dist));
   camera.lookAt(target);
 }
 
+// ---- Labels beside the slabs, in two columns with thin leaders, like the app's layer list ----
+const proj = new THREE.Vector3();
+function toScreen(v) {
+  proj.copy(v).project(camera);
+  return { x: ((proj.x + 1) / 2) * stage.clientWidth, y: ((1 - proj.y) / 2) * stage.clientHeight };
+}
+const labelItems = [];
+let promptLabel = null;
+if (LABELS) {
+  for (const p of PLATES) {
+    const cls = ['label'];
+    if (p.attn) cls.push('is-attn');
+    if (p.id === SELECT) cls.push('is-selected');
+    const tag = p.attn ? `<span class="tag">ATTN ×${p.attn}</span>` : '';
+    const e = el('div', cls.join(' '), labelsEl, `${p.name} · ${p.res}×${p.res} · ${p.ch}${tag}`);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', BG === 'panel' ? '#3a3834' : 'rgba(193,186,170,.35)');
+    line.setAttribute('stroke-width', '1');
+    leadersSvg.append(line);
+    labelItems.push({ p, e, line });
+  }
+  promptLabel = el('div', 'label is-prompt', labelsEl, `prompt · ${TOKENS} tokens`);
+}
+function placeLabels() {
+  if (!LABELS) return;
+  const W = stage.clientWidth, H = stage.clientHeight;
+  const cols = { L: [], R: [] };
+  for (const it of labelItems) {
+    const c = it.p.group.position, hs = it.p.s / 2;
+    const corners = [[-hs, -hs], [hs, -hs], [hs, hs], [-hs, hs]].map(([x, z]) => toScreen(new THREE.Vector3(c.x + x, c.y, c.z + z)));
+    // Slabs left of centre label to the left; the packed stack and the up path label to the right.
+    const side = c.x < -0.4 ? 'L' : 'R';
+    const a = side === 'L' ? corners.reduce((m, q) => (q.x < m.x ? q : m)) : corners.reduce((m, q) => (q.x > m.x ? q : m));
+    cols[side].push({ it, a, side });
+  }
+  // The mid block, once it hangs alone at the bottom, takes its label below it.
+  const midIdx = cols.R.findIndex((u) => u.it.p.arm === 'M');
+  if (midIdx >= 0 && lastT >= 0.6) {
+    const u = cols.R.splice(midIdx, 1)[0];
+    const c = u.it.p.group.position, hs = u.it.p.s / 2;
+    const low = [[-hs, -hs], [hs, -hs], [hs, hs], [-hs, hs]].map(([x, z]) => toScreen(new THREE.Vector3(c.x + x, c.y - u.it.p.h / 2, c.z + z))).reduce((m, q) => (q.y > m.y ? q : m));
+    u.it.e.className = u.it.e.className.replace(/ is-left| is-below/g, '') + ' is-below';
+    u.it.e.style.left = `${low.x}px`;
+    u.it.e.style.top = `${low.y + 14}px`;
+    u.it.line.setAttribute('points', '');
+  } else if (midIdx >= 0) cols.R[midIdx].it.e.className = cols.R[midIdx].it.e.className.replace(/ is-below/g, '');
+  const gap = 15;
+  for (const side of ['L', 'R']) {
+    const list = cols[side].sort((u, v) => u.a.y - v.a.y);
+    if (!list.length) continue;
+    const xs = list.map((u) => u.a.x);
+    const colX = side === 'L' ? Math.min(...xs) - 34 : Math.max(...xs) + 34;
+    let y = -Infinity;
+    for (const u of list) { u.y = Math.max(u.a.y, y + gap); y = u.y; }
+    const over = y - (H - 20);
+    if (over > 0) for (const u of list) u.y -= over;
+    for (const u of list) {
+      u.it.e.className = u.it.e.className.replace(/ is-left/, '') + (side === 'L' ? ' is-left' : '');
+      u.it.e.style.left = `${colX + (side === 'L' ? -6 : 6)}px`;
+      u.it.e.style.top = `${u.y}px`;
+      const knee = side === 'L' ? colX + 14 : colX - 14;
+      u.it.line.setAttribute('points', `${u.a.x + (side === 'L' ? -4 : 4)},${u.a.y} ${knee},${u.y} ${colX},${u.y}`);
+    }
+  }
+  const pr = promptAt(lastT);
+  const q = toScreen(new THREE.Vector3(pr.x, pr.cy + pr.h / 2, pr.z));
+  promptLabel.style.opacity = promptVisible(lastT);
+  promptLabel.style.left = `${q.x}px`;
+  promptLabel.style.top = `${q.y - 8}px`;
+  leadersSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+}
+
+// ---- Orientation gizmo, drawn like the app's: a disc, coloured axis balls, hollow negatives ----
+const GZ = { disc: '#1e1d19', ring: '#393834',
+  x: { ball: '#67434e', letter: '#2d121b', line: '#885a67', neg: '#7b666b' },
+  y: { ball: '#5aa69f', letter: '#002922', line: '#7baaa4', neg: '#4e5857' },
+  z: { ball: '#5f78a2', letter: '#00143d', line: '#586f8f', neg: '#464d53' } };
+function drawGizmo() {
+  const size = 112, r = 52, ball = 8.5;
+  const g = gizmo.getContext('2d');
+  if (gizmo.width !== size * DPR) { gizmo.width = size * DPR; gizmo.height = size * DPR; }
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  g.clearRect(0, 0, size, size);
+  const cx = size / 2, cy = size / 2;
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.fillStyle = BG === 'panel' ? GZ.disc : 'rgba(18,17,15,.55)'; g.fill();
+  g.lineWidth = 1; g.strokeStyle = GZ.ring; g.stroke();
+  const inv = camera.matrixWorldInverse;
+  const axes = [['X', new THREE.Vector3(1, 0, 0), GZ.x], ['Y', new THREE.Vector3(0, 1, 0), GZ.y], ['Z', new THREE.Vector3(0, 0, 1), GZ.z]];
+  const items = [];
+  for (const [n, v, col] of axes) {
+    const d = v.clone().transformDirection(inv);
+    items.push({ n, col, x: d.x, y: d.y, z: d.z, pos: true });
+    items.push({ n, col, x: -d.x, y: -d.y, z: -d.z, pos: false });
+  }
+  items.sort((a, b) => a.z - b.z);
+  const L = r - ball - 4;
+  for (const it of items) {
+    const px = cx + it.x * L, py = cy - it.y * L;
+    if (it.pos) {
+      g.beginPath(); g.moveTo(cx, cy); g.lineTo(px, py); g.strokeStyle = it.col.line; g.lineWidth = 1.2; g.stroke();
+      g.beginPath(); g.arc(px, py, ball, 0, Math.PI * 2); g.fillStyle = it.col.ball; g.fill();
+      g.fillStyle = it.col.letter; g.font = '10px "Plex Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(it.n, px, py + 0.5);
+    } else {
+      g.beginPath(); g.arc(px, py, 5.5, 0, Math.PI * 2); g.fillStyle = GZ.disc; g.fill();
+      g.strokeStyle = it.col.neg; g.lineWidth = 1.2; g.stroke();
+    }
+  }
+}
+
 // ---- Page context: the landing page in a frame, the packed block below the hero buttons ----
-let iframe = null, contextReady = !CONTEXT;
+let contextReady = !CONTEXT;
 if (CONTEXT) {
-  document.querySelector('.caption').hidden = true;
-  iframe = document.createElement('iframe');
-  iframe.className = 'page';
-  iframe.src = 'index.html';
-  iframe.setAttribute('aria-hidden', 'true');
-  document.body.prepend(iframe);
+  gizmo.hidden = BG !== 'panel';
   iframe.addEventListener('load', () => {
-    const doc = iframe.contentDocument;
     const until = performance.now() + 6000;
     const check = () => {
-      const live = doc && doc.querySelector('.ocean.is-live');
-      if (live || performance.now() > until) { contextReady = true; resize(); }
+      const doc = iframe.contentDocument;
+      if ((doc && doc.querySelector('.ocean.is-live')) || performance.now() > until) { contextReady = true; resize(); }
       else setTimeout(check, 100);
     };
     check();
   });
 }
 function heroButtonsBottom() {
-  try {
-    const el = iframe.contentDocument.querySelector('.hero-actions');
-    if (el) return el.getBoundingClientRect().bottom;
-  } catch (e) { /* the frame is same-origin; fall back if it is not */ }
-  return 640;
-}
-
-// ---- Labels (?labels=1) ----
-const labelsEl = document.querySelector('.labels');
-const labelItems = [];
-const proj = new THREE.Vector3();
-function toScreen(v) {
-  proj.copy(v).project(camera);
-  return { x: ((proj.x + 1) / 2) * canvas.clientWidth, y: ((1 - proj.y) / 2) * canvas.clientHeight };
-}
-if (LABELS && !CONTEXT) {
-  labelsEl.hidden = false;
-  const detail = (p) => {
-    const parts = [`${p.res}×${p.res}×${p.ch}`];
-    if (p.id === 'mid') parts.push('ResNet, transformer, ResNet');
-    else if (/^down\d$/.test(p.id)) parts.push('2 ResNets');
-    else if (/^up\d$/.test(p.id)) parts.push('3 ResNets');
-    if (p.attn && p.id !== 'mid') parts.push(`${p.attn} transformers`);
-    return parts.join(' · ');
-  };
-  for (const p of PLATES) {
-    const el = document.createElement('div');
-    el.className = 'label' + (p.arm === 'L' ? ' is-right' : p.arm === 'M' ? ' is-below' : '');
-    el.innerHTML = `<b>${p.name}</b><br>${detail(p)}`;
-    labelsEl.append(el);
-    // Anchor at the plate corner that sits furthest out on screen: left for the down path, right for the up path.
-    labelItems.push({ el, place: () => {
-      const c = p.group.position, hw = W / 2;
-      const pts = [[-hw, -hw], [hw, -hw], [hw, hw], [-hw, hw]].map(([x, z]) => toScreen(new THREE.Vector3(c.x + x, c.y, c.z + z)));
-      if (p.arm === 'L') { const q = pts.reduce((m, q) => (q.x < m.x ? q : m)); return { x: q.x - 12, y: q.y }; }
-      if (p.arm === 'R') { const q = pts.reduce((m, q) => (q.x > m.x ? q : m)); return { x: q.x + 12, y: q.y }; }
-      const q = pts.reduce((m, q) => (q.y > m.y ? q : m)); return { x: q.x, y: q.y + 14 };
-    } });
-  }
-  const el = document.createElement('div');
-  el.className = 'label is-below';
-  el.innerHTML = `<b>CLIP text encoder</b><br>${TOKENS} tokens × ${TEXT_DIM}`;
-  labelsEl.append(el);
-  labelItems.push({ el, place: () => { const pr = promptAt(lastT); const q = toScreen(new THREE.Vector3(pr.x, pr.cy - pr.h / 2, pr.z)); return { x: q.x, y: q.y + 12 }; } });
-  const note = document.createElement('div');
-  note.className = 'label is-note';
-  note.innerHTML = '<b>Stable Diffusion 1.5 UNet</b><br>18 plates · 16 cross-attention transformers (rings) · 12 skip connections (light lines) · 77 prompt tokens';
-  labelsEl.append(note);
-}
-function placeLabels() {
-  for (const it of labelItems) {
-    const q = it.place();
-    it.el.style.left = `${q.x}px`;
-    it.el.style.top = `${q.y}px`;
-  }
+  try { const e = iframe.contentDocument.querySelector('.hero-actions'); if (e) return e.getBoundingClientRect().bottom; } catch (e) { /* same origin */ }
+  return 623;
 }
 
 // ---- Sizing ----
 function resize() {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (CONTEXT && BG === 'panel') {
+    // A panel the width of the page content, starting below the hero buttons and running past the fold.
+    const panel = document.querySelector('.panel');
+    const w = Math.min(1040, window.innerWidth - 32), top = heroButtonsBottom() + 56;
+    panel.style.left = `${(window.innerWidth - w) / 2}px`; panel.style.width = `${w}px`;
+    panel.style.top = `${top}px`; panel.style.height = '560px';
+  }
+  const w = stage.clientWidth, h = stage.clientHeight;
   renderer.setSize(w, h, false);
   const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
   U.uRes.value.copy(buf);
   U.uAspect.value = w / h;
-  U.uFocal.value = (buf.y / 2) / Math.tan(THREE.MathUtils.degToRad(FOV / 2));
   camera.aspect = w / h;
+  camera.clearViewOffset();
   if (CONTEXT) {
-    // Put the block's centre below the hero buttons, so its top face shows and the rest sits below the fold.
-    const want = num('cy', heroButtonsBottom() + 310);
-    contextShiftY = want - h / 2;
-    camera.setViewOffset(w, h, 0, -contextShiftY, w, h);
+    // Put the block's centre low, so its top face shows and the rest sits below the fold.
+    const want = BG === 'panel' ? num('cy', 150) : num('cy', heroButtonsBottom() + 280);
+    camera.setViewOffset(w, h, 0, -(want - h / 2), w, h);
   }
   camera.updateProjectionMatrix();
 }
@@ -670,8 +653,7 @@ window.addEventListener('resize', resize);
 // ---- Loop ----
 function tAt(time) {
   if (T_FIXED !== null) return T_FIXED;
-  // Without ?t, cycle: packed, open, hold, close.
-  const c = time % 26;
+  const c = time % 26;   // packed, open, hold, close
   if (c < 3) return 0;
   if (c < 10) return ease((c - 3) / 7);
   if (c < 19) return 1;
@@ -681,16 +663,16 @@ const t0 = performance.now();
 let frames = 0;
 function frame(now) {
   const time = CAPTURE ? 12 : (now - t0) / 1000;
-  const t = tAt(time);
+  const t = CONTEXT ? (T_FIXED ?? 0) : tAt(time);
   U.uTime.value = time;
   layout(t);
   placeCamera(t, time);
+  camera.updateMatrixWorld();
   renderer.render(scene, camera);
-  if (labelItems.length) placeLabels();
+  placeLabels();
+  if (!gizmo.hidden) drawGizmo();
   frames++;
-  if (CAPTURE && contextReady && frames > 4 && !window.__explodeReady) {
-    document.fonts.ready.then(() => { window.__explodeReady = true; });
-  }
+  if (CAPTURE && contextReady && frames > 4 && !window.__explodeReady) document.fonts.ready.then(() => { window.__explodeReady = true; });
   requestAnimationFrame(frame);
 }
 resize();
