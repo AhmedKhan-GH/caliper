@@ -8,7 +8,7 @@
 #   1. System libraries (find on system)
 #   2. Header-only libraries (include paths only)
 #   3. CMake-based libraries (add_subdirectory)
-#   4. Complex libraries (ExternalProject_Add for PyTorch)
+#   4. Instrument-only LibTorch (CALIPER_TORCH_DIR override or shared cache)
 #
 # Standalone sub-builds (src/builder, python/netio, web/wasm) and
 # cmake/SternbildTokens.cmake include this file with
@@ -489,212 +489,299 @@ if(WIN32)
 endif()
 
 # ============================================================================
-# Category 4: PyTorch (Large dependency)
+# Category 4: PyTorch (LibTorch, instrument-only)
 # ============================================================================
 # INSTRUMENT-ONLY. libcaliper / the caliper exe / embed_host never link libtorch:
 # TORCH_LIBRARIES is consumed by examples/mnist and the
 # torch-labelled tests, never appended to CALIPER_DEPENDENCY_LIBS. With
 # CALIPER_WITH_TORCH=OFF the whole category is skipped (no download, no
 # find_package(Torch)) and TORCH_LIBRARIES stays empty.
+#
+# Single version pin (checked against registry/versions.toml by scripts/registry.py).
+set(PYTORCH_VERSION "2.5.1")
+
+# Cache variables for LibTorch resolution (each also reads its environment
+# variable when the CMake cache entry is empty).
+set(CALIPER_TORCH_DIR "$ENV{CALIPER_TORCH_DIR}" CACHE PATH
+    "Pre-installed LibTorch root or CMake prefix (skips shared-cache download)")
+set(CALIPER_LIBTORCH_CACHE_DIR "$ENV{CALIPER_LIBTORCH_CACHE_DIR}" CACHE PATH
+    "Shared LibTorch cache root (default: ~/.cache/caliper/libtorch)")
+
+function(_caliper_fetch_libtorch_to_cache cache_root cache_key dest_dir url expected_sha256 platform_label)
+    set(_sentinel "${dest_dir}/share/cmake/Torch/TorchConfig.cmake")
+    if(EXISTS "${_sentinel}")
+        message(STATUS "  ✓ LibTorch cached (${platform_label}): ${dest_dir}")
+        return()
+    endif()
+
+    file(MAKE_DIRECTORY "${cache_root}")
+
+    # Lock the cache root so parallel configures across worktrees share one
+    # download instead of colliding.
+    file(LOCK "${cache_root}" DIRECTORY GUARD FUNCTION RESULT_VARIABLE _lock_rc)
+    if(NOT _lock_rc EQUAL 0)
+        message(FATAL_ERROR
+            "Failed to lock LibTorch cache directory ${cache_root}: ${_lock_rc}")
+    endif()
+
+    # Re-check under the lock in case a sibling configure finished first.
+    if(EXISTS "${_sentinel}")
+        message(STATUS "  ✓ LibTorch cached (${platform_label}): ${dest_dir}")
+        return()
+    endif()
+
+    string(RANDOM LENGTH 8 _rand)
+    set(_staging_dir "${cache_root}/.tmp-${cache_key}-${_rand}")
+    set(_archive_path "${_staging_dir}/libtorch.zip")
+    file(MAKE_DIRECTORY "${_staging_dir}")
+
+    message(STATUS "  Downloading LibTorch ${PYTORCH_VERSION} (${platform_label}) into ${cache_root}...")
+    set(_dl_args SHOW_PROGRESS STATUS _dl_status)
+    if(NOT "${expected_sha256}" STREQUAL "")
+        list(APPEND _dl_args EXPECTED_HASH "SHA256=${expected_sha256}")
+    else()
+        message(STATUS "  Note: no SHA-256 pin recorded yet for ${cache_key} (see cmake/Dependencies.cmake)")
+    endif()
+
+    file(DOWNLOAD "${url}" "${_archive_path}" ${_dl_args})
+    list(GET _dl_status 0 _dl_err)
+    if(_dl_err)
+        list(GET _dl_status 1 _dl_msg)
+        file(REMOVE_RECURSE "${_staging_dir}")
+        message(FATAL_ERROR
+            "Failed to download LibTorch from ${url}: ${_dl_msg}\n"
+            "To use a pre-installed LibTorch instead, set CALIPER_TORCH_DIR.")
+    endif()
+
+    message(STATUS "  Extracting LibTorch into temporary staging folder...")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E tar xf "${_archive_path}"
+        WORKING_DIRECTORY "${_staging_dir}"
+        RESULT_VARIABLE _extract_rc
+    )
+    if(NOT _extract_rc EQUAL 0)
+        file(REMOVE_RECURSE "${_staging_dir}")
+        message(FATAL_ERROR
+            "Failed to extract LibTorch archive ${_archive_path} (exit ${_extract_rc})")
+    endif()
+
+    set(_extracted_root "${_staging_dir}/libtorch")
+    if(NOT EXISTS "${_extracted_root}/share/cmake/Torch/TorchConfig.cmake")
+        file(REMOVE_RECURSE "${_staging_dir}")
+        message(FATAL_ERROR
+            "Extracted LibTorch archive does not contain libtorch/share/cmake/Torch/TorchConfig.cmake")
+    endif()
+
+    # Replace any partial directory left by an interrupted earlier extract.
+    if(EXISTS "${dest_dir}")
+        file(REMOVE_RECURSE "${dest_dir}")
+    endif()
+
+    file(RENAME "${_extracted_root}" "${dest_dir}")
+    file(REMOVE_RECURSE "${_staging_dir}")
+    message(STATUS "  ✓ LibTorch cached (${platform_label}): ${dest_dir}")
+endfunction()
+
 if(NOT CALIPER_WITH_TORCH)
     message(STATUS "Skipping PyTorch (libtorch): CALIPER_WITH_TORCH=OFF (torch-free libcaliper)")
     set(TORCH_LIBRARIES "")
 else()
 
-message(STATUS "Configuring PyTorch (libtorch)...")
+message(STATUS "Configuring PyTorch (libtorch ${PYTORCH_VERSION})...")
 
-# Include ExternalProject module
-include(ExternalProject)
+# Resolve order:
+#   1. CALIPER_TORCH_DIR (CMake cache variable or environment variable): use
+#      that prefix directly and never download.
+#   2. Shared cache at ~/.cache/caliper/libtorch/<version>-<platform>-<flavor>
+#      (root overridable via CALIPER_LIBTORCH_CACHE_DIR).
+#   3. Linux aarch64: no prebuilt zip exists; stop with pip-wheel instructions.
 
-# Set PyTorch install directory
-set(PYTORCH_INSTALL_DIR "${CMAKE_CURRENT_BINARY_DIR}/pytorch_install")
-
-# ── Auto-select CUDA variant from detected toolkit version ──
-# PyTorch publishes pre-built binaries for a fixed set of CUDA versions.
-# Pick the highest variant whose CUDA version <= the installed toolkit.
-# CUDA is forward-compatible within a major version, so cu121 works on 12.8.
-if(USE_CUDA)
-    set(_CUDA_VER "${CUDAToolkit_VERSION_MAJOR}.${CUDAToolkit_VERSION_MINOR}")
-
-    # Available variants for PyTorch 2.5.1 (highest first). Plain if/elseif —
-    # the previous pair-list foreach flattened its "ver;tag" entries into
-    # single tokens, so list(GET _entry 1 ...) errored whenever CUDA was found.
-    if(NOT _CUDA_VER VERSION_LESS 12.4)
-        set(PYTORCH_VARIANT "cu124")
-    elseif(NOT _CUDA_VER VERSION_LESS 12.1)
-        set(PYTORCH_VARIANT "cu121")
-    elseif(NOT _CUDA_VER VERSION_LESS 11.8)
-        set(PYTORCH_VARIANT "cu118")
-    else()
-        set(PYTORCH_VARIANT "")
-    endif()
-
-    if(PYTORCH_VARIANT STREQUAL "")
-        message(WARNING "CUDA ${_CUDA_VER} is too old for any PyTorch 2.5.1 CUDA build — falling back to CPU")
-        set(PYTORCH_VARIANT "cpu")
-        set(USE_CUDA OFF)
-    endif()
-else()
-    set(PYTORCH_VARIANT "cpu")
+set(_CALIPER_TORCH_OVERRIDE "${CALIPER_TORCH_DIR}")
+if("${_CALIPER_TORCH_OVERRIDE}" STREQUAL "" AND NOT "$ENV{CALIPER_TORCH_DIR}" STREQUAL "")
+    set(_CALIPER_TORCH_OVERRIDE "$ENV{CALIPER_TORCH_DIR}")
 endif()
 
-# ============================================================================
-# Windows: Download pre-built libtorch (CUDA or CPU)
-# macOS/Linux: Build from source (for MPS support on macOS)
-# ============================================================================
-
-if(WIN32)
-    message(STATUS "  Using pre-built PyTorch 2.5.1 for Windows...")
-
-    set(PYTORCH_VERSION "2.5.1")
-
+if(NOT "${_CALIPER_TORCH_OVERRIDE}" STREQUAL "")
+    file(TO_CMAKE_PATH "${_CALIPER_TORCH_OVERRIDE}" _CALIPER_TORCH_OVERRIDE)
+    get_filename_component(_CALIPER_TORCH_OVERRIDE "${_CALIPER_TORCH_OVERRIDE}" ABSOLUTE)
+    if(EXISTS "${_CALIPER_TORCH_OVERRIDE}/share/cmake/Torch/TorchConfig.cmake"
+       OR EXISTS "${_CALIPER_TORCH_OVERRIDE}/Torch/TorchConfig.cmake"
+       OR EXISTS "${_CALIPER_TORCH_OVERRIDE}/lib/cmake/Torch/TorchConfig.cmake"
+       OR EXISTS "${_CALIPER_TORCH_OVERRIDE}/TorchConfig.cmake")
+        set(_TORCH_FIND_PREFIX "${_CALIPER_TORCH_OVERRIDE}")
+    else()
+        message(FATAL_ERROR
+            "CALIPER_TORCH_DIR is set to \"${_CALIPER_TORCH_OVERRIDE}\", but "
+            "TorchConfig.cmake was not found under it (checked "
+            "share/cmake/Torch/TorchConfig.cmake, Torch/TorchConfig.cmake, "
+            "lib/cmake/Torch/TorchConfig.cmake, and TorchConfig.cmake). "
+            "Caliper never downloads LibTorch when CALIPER_TORCH_DIR is set.")
+    endif()
+    message(STATUS "  Using LibTorch from CALIPER_TORCH_DIR: ${_CALIPER_TORCH_OVERRIDE}")
+else()
+    # ── Auto-select CUDA variant from detected toolkit version ──
+    # PyTorch publishes pre-built binaries for a fixed set of CUDA versions.
+    # Pick the highest variant whose CUDA version <= the installed toolkit.
+    # CUDA is forward-compatible within a major version, so cu121 works on 12.8.
     if(USE_CUDA)
-        set(PYTORCH_VARIANT_NAME "CUDA (${PYTORCH_VARIANT})")
-    else()
-        set(PYTORCH_VARIANT_NAME "CPU-only")
-    endif()
+        set(_CUDA_VER "${CUDAToolkit_VERSION_MAJOR}.${CUDAToolkit_VERSION_MINOR}")
 
-    # Select Debug or Release version based on build type
-    if(CMAKE_BUILD_TYPE MATCHES "Debug")
-        set(PYTORCH_URL "https://download.pytorch.org/libtorch/${PYTORCH_VARIANT}/libtorch-win-shared-with-deps-debug-${PYTORCH_VERSION}%2B${PYTORCH_VARIANT}.zip")
-        set(PYTORCH_BUILD_TYPE "Debug")
-    else()
-        set(PYTORCH_URL "https://download.pytorch.org/libtorch/${PYTORCH_VARIANT}/libtorch-win-shared-with-deps-${PYTORCH_VERSION}%2B${PYTORCH_VARIANT}.zip")
-        set(PYTORCH_BUILD_TYPE "Release")
-    endif()
-
-    # Debug and Release libtorch are DIFFERENT zips (debug torch is 10-50x
-    # slower at runtime and uses the debug CRT). The download is guarded by
-    # directory existence, so the two variants must not share a directory —
-    # a stale variant would silently keep linking into the wrong config.
-    # Variant-specific dirs let cmake-build-debug and cmake-build-release
-    # coexist, each against its matching libtorch.
-    string(TOLOWER "${PYTORCH_BUILD_TYPE}" _TORCH_FLAVOR)
-    set(LIBTORCH_DIR "${THIRD_PARTY_DIR}/libtorch-${_TORCH_FLAVOR}")
-
-    # Download and extract if not already present
-    if(NOT EXISTS "${LIBTORCH_DIR}")
-        message(STATUS "  Downloading PyTorch ${PYTORCH_BUILD_TYPE} (${PYTORCH_VARIANT_NAME})...")
-        message(STATUS "  This is a ~2GB download and may take several minutes...")
-
-        file(DOWNLOAD
-            ${PYTORCH_URL}
-            "${CMAKE_BINARY_DIR}/libtorch.zip"
-            SHOW_PROGRESS
-            STATUS DOWNLOAD_STATUS
-        )
-
-        list(GET DOWNLOAD_STATUS 0 DOWNLOAD_ERROR)
-        if(DOWNLOAD_ERROR)
-            list(GET DOWNLOAD_STATUS 1 DOWNLOAD_ERROR_MSG)
-            message(FATAL_ERROR "Failed to download PyTorch: ${DOWNLOAD_ERROR_MSG}")
+        # Available variants for PyTorch ${PYTORCH_VERSION} (highest first). Plain
+        # if/elseif — the previous pair-list foreach flattened its "ver;tag"
+        # entries into single tokens, so list(GET _entry 1 ...) errored whenever
+        # CUDA was found.
+        if(NOT _CUDA_VER VERSION_LESS 12.4)
+            set(PYTORCH_VARIANT "cu124")
+        elseif(NOT _CUDA_VER VERSION_LESS 12.1)
+            set(PYTORCH_VARIANT "cu121")
+        elseif(NOT _CUDA_VER VERSION_LESS 11.8)
+            set(PYTORCH_VARIANT "cu118")
+        else()
+            set(PYTORCH_VARIANT "")
         endif()
 
-        message(STATUS "  Extracting PyTorch to ${THIRD_PARTY_DIR}...")
-        execute_process(
-            COMMAND ${CMAKE_COMMAND} -E tar xzf "${CMAKE_BINARY_DIR}/libtorch.zip"
-            WORKING_DIRECTORY ${THIRD_PARTY_DIR}
-        )
-        # The zip's root folder is always "libtorch" — move it to the
-        # variant-specific location.
-        file(RENAME "${THIRD_PARTY_DIR}/libtorch" "${LIBTORCH_DIR}")
-
-        # Clean up zip file
-        file(REMOVE "${CMAKE_BINARY_DIR}/libtorch.zip")
-        message(STATUS "  ✓ PyTorch extracted successfully")
+        if(PYTORCH_VARIANT STREQUAL "")
+            message(WARNING "CUDA ${_CUDA_VER} is too old for any PyTorch ${PYTORCH_VERSION} CUDA build — falling back to CPU")
+            set(PYTORCH_VARIANT "cpu")
+            set(USE_CUDA OFF)
+        endif()
     else()
-        message(STATUS "  ✓ PyTorch already downloaded (${PYTORCH_BUILD_TYPE}, ${PYTORCH_VARIANT_NAME})")
+        set(PYTORCH_VARIANT "cpu")
     endif()
 
-    # Add LibTorch to CMAKE_PREFIX_PATH
-    list(APPEND CMAKE_PREFIX_PATH ${LIBTORCH_DIR})
-
-    # Workaround for missing CUDA::nvToolsExt in CUDA 12+
-    if(USE_CUDA AND NOT TARGET CUDA::nvToolsExt)
-        add_library(CUDA::nvToolsExt INTERFACE IMPORTED)
+    # Resolve shared cache root.
+    set(_TORCH_CACHE_ROOT "${CALIPER_LIBTORCH_CACHE_DIR}")
+    if("${_TORCH_CACHE_ROOT}" STREQUAL "" AND NOT "$ENV{CALIPER_LIBTORCH_CACHE_DIR}" STREQUAL "")
+        set(_TORCH_CACHE_ROOT "$ENV{CALIPER_LIBTORCH_CACHE_DIR}")
+    endif()
+    if("${_TORCH_CACHE_ROOT}" STREQUAL "")
+        set(_caliper_home "")
+        if(WIN32)
+            if(NOT "$ENV{USERPROFILE}" STREQUAL "")
+                file(TO_CMAKE_PATH "$ENV{USERPROFILE}" _caliper_home)
+            elseif(NOT "$ENV{HOME}" STREQUAL "")
+                file(TO_CMAKE_PATH "$ENV{HOME}" _caliper_home)
+            endif()
+        else()
+            if(NOT "$ENV{HOME}" STREQUAL "")
+                file(TO_CMAKE_PATH "$ENV{HOME}" _caliper_home)
+            endif()
+        endif()
+        if("${_caliper_home}" STREQUAL "")
+            message(FATAL_ERROR
+                "Cannot resolve home directory for default LibTorch cache (~/.cache/caliper/libtorch). "
+                "Set CALIPER_LIBTORCH_CACHE_DIR or CALIPER_TORCH_DIR.")
+        endif()
+        set(_TORCH_CACHE_ROOT "${_caliper_home}/.cache/caliper/libtorch")
+    else()
+        file(TO_CMAKE_PATH "${_TORCH_CACHE_ROOT}" _TORCH_CACHE_ROOT)
+        get_filename_component(_TORCH_CACHE_ROOT "${_TORCH_CACHE_ROOT}" ABSOLUTE)
     endif()
 
-    # Find Torch package (standard approach)
-    find_package(Torch REQUIRED)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
+    # Select platform archive, cache key, and SHA-256 pin.
+    # PyTorch does not publish official SHA-256 checksum manifests for LibTorch
+    # zips on download.pytorch.org or in the v2.5.1 GitHub release. Pinned hashes
+    # below were computed directly from the official download.pytorch.org URLs.
+    set(_PYTORCH_SHA256 "")
+    if(WIN32)
+        if(USE_CUDA)
+            set(PYTORCH_VARIANT_NAME "CUDA (${PYTORCH_VARIANT})")
+        else()
+            set(PYTORCH_VARIANT_NAME "CPU-only")
+        endif()
 
+        # Debug and Release libtorch are separate zips (debug torch is 10-50x
+        # slower at runtime and uses the debug CRT). Keep distinct cache entries
+        # (...-debug and ...-release) so Debug and Release builds coexist.
+        if(CMAKE_BUILD_TYPE MATCHES "Debug")
+            set(PYTORCH_URL "https://download.pytorch.org/libtorch/${PYTORCH_VARIANT}/libtorch-win-shared-with-deps-debug-${PYTORCH_VERSION}%2B${PYTORCH_VARIANT}.zip")
+            set(PYTORCH_BUILD_TYPE "Debug")
+            # TODO: pin SHA-256 for Windows Debug archives (CPU zip is 865 MB;
+            # CUDA Debug zips are >2.5 GB each and PyTorch publishes no manifest).
+        else()
+            set(PYTORCH_URL "https://download.pytorch.org/libtorch/${PYTORCH_VARIANT}/libtorch-win-shared-with-deps-${PYTORCH_VERSION}%2B${PYTORCH_VARIANT}.zip")
+            set(PYTORCH_BUILD_TYPE "Release")
+            if(PYTORCH_VARIANT STREQUAL "cpu")
+                # Computed 2026-11-29 from
+                # https://download.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-2.5.1%2Bcpu.zip
+                set(_PYTORCH_SHA256 "176f3c501e50694cec2f23ca512ca36c0c268f523e90d91c8fca57bed56a6a65")
+            endif()
+            # TODO: pin SHA-256 for Windows Release CUDA archives (cu118/cu121/cu124
+            # are 2.4-2.6 GB each and PyTorch publishes no manifest).
+        endif()
+
+        string(TOLOWER "${PYTORCH_BUILD_TYPE}" _TORCH_BUILD_FLAVOR)
+        set(_TORCH_CACHE_KEY "${PYTORCH_VERSION}-win-x64-${PYTORCH_VARIANT}-${_TORCH_BUILD_FLAVOR}")
+        set(PYTORCH_PLATFORM "Windows ${PYTORCH_BUILD_TYPE} (${PYTORCH_VARIANT_NAME})")
+    elseif(APPLE)
+        # macOS ARM64 (MPS support included)
+        set(PYTORCH_URL "https://download.pytorch.org/libtorch/cpu/libtorch-macos-arm64-${PYTORCH_VERSION}.zip")
+        # Computed 2026-11-29 from
+        # https://download.pytorch.org/libtorch/cpu/libtorch-macos-arm64-2.5.1.zip
+        set(_PYTORCH_SHA256 "0822824c1df267159a649ad4701518217c60b8f75de056a26ab43958d8ab1622")
+        set(_TORCH_CACHE_KEY "${PYTORCH_VERSION}-macos-arm64-${PYTORCH_VARIANT}")
+        set(PYTORCH_PLATFORM "macOS ARM64")
+    else()
+        string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _caliper_linux_arch)
+        if(_caliper_linux_arch MATCHES "^(aarch64|arm64)$")
+            message(FATAL_ERROR
+                "PyTorch ${PYTORCH_VERSION} publishes no prebuilt LibTorch zip for Linux aarch64.\n"
+                "Install the matching PyTorch wheel in Python and pass its CMake prefix through CALIPER_TORCH_DIR:\n"
+                "  pip install torch==${PYTORCH_VERSION}\n"
+                "  cmake ... -DCALIPER_TORCH_DIR=\"$(python3 -c 'import torch; print(torch.utils.cmake_prefix_path)')\"\n"
+                "You can also set CALIPER_TORCH_DIR in your environment to a conda or source-built LibTorch ${PYTORCH_VERSION} prefix, "
+                "or pass -DCALIPER_WITH_TORCH=OFF to build without LibTorch.")
+        endif()
+
+        if(USE_CUDA)
+            set(PYTORCH_URL "https://download.pytorch.org/libtorch/${PYTORCH_VARIANT}/libtorch-cxx11-abi-shared-with-deps-${PYTORCH_VERSION}%2B${PYTORCH_VARIANT}.zip")
+            set(PYTORCH_PLATFORM "Linux CUDA (${PYTORCH_VARIANT})")
+            # TODO: pin SHA-256 for Linux CUDA archives (cu118/cu121/cu124 are
+            # 2.5-2.6 GB each and PyTorch publishes no manifest).
+        else()
+            set(PYTORCH_URL "https://download.pytorch.org/libtorch/cpu/libtorch-cxx11-abi-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip")
+            set(PYTORCH_PLATFORM "Linux CPU")
+            # Computed 2026-11-29 from
+            # https://download.pytorch.org/libtorch/cpu/libtorch-cxx11-abi-shared-with-deps-2.5.1%2Bcpu.zip
+            set(_PYTORCH_SHA256 "618ca54eef82a1dca46ff1993d5807d9c0deb0bae147da4974166a147cb562fa")
+        endif()
+        set(_TORCH_CACHE_KEY "${PYTORCH_VERSION}-linux-x86_64-${PYTORCH_VARIANT}")
+    endif()
+
+    set(LIBTORCH_DIR "${_TORCH_CACHE_ROOT}/${_TORCH_CACHE_KEY}")
+    _caliper_fetch_libtorch_to_cache(
+        "${_TORCH_CACHE_ROOT}"
+        "${_TORCH_CACHE_KEY}"
+        "${LIBTORCH_DIR}"
+        "${PYTORCH_URL}"
+        "${_PYTORCH_SHA256}"
+        "${PYTORCH_PLATFORM}"
+    )
+    set(_TORCH_FIND_PREFIX "${LIBTORCH_DIR}")
+endif()
+
+list(PREPEND CMAKE_PREFIX_PATH "${_TORCH_FIND_PREFIX}")
+
+# Workaround for missing CUDA::nvToolsExt in CUDA 12+
+if(WIN32 AND USE_CUDA AND NOT TARGET CUDA::nvToolsExt)
+    add_library(CUDA::nvToolsExt INTERFACE IMPORTED)
+endif()
+
+find_package(Torch REQUIRED PATHS "${_TORCH_FIND_PREFIX}" NO_DEFAULT_PATH)
+get_filename_component(LIBTORCH_DIR "${Torch_DIR}/../../.." ABSOLUTE)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
+
+if(WIN32)
     # torch headers pull in windows.h; without NOMINMAX its min/max macros
     # break tensor.max() / std::max in every consumer. Attach to the imported
     # target so all torch-linking instruments inherit it.
     set_property(TARGET torch APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS NOMINMAX)
+endif()
 
-    # TORCH_LIBRARIES is deliberately NOT appended to CALIPER_DEPENDENCY_LIBS:
-    # only instruments / torch tests link it (torch-free libcaliper).
+# TORCH_LIBRARIES is deliberately NOT appended to CALIPER_DEPENDENCY_LIBS:
+# only instruments / torch tests link it (torch-free libcaliper).
 
-    message(STATUS "  ✓ PyTorch configured via find_package(Torch)")
-
-else()
-    # macOS and Linux: Download pre-built libtorch
-    message(STATUS "  Using pre-built PyTorch (libtorch) for macOS/Linux...")
-
-    set(PYTORCH_VERSION "2.5.1")
-    set(LIBTORCH_DIR "${THIRD_PARTY_DIR}/libtorch")
-
-    # Determine platform and architecture
-    if(APPLE)
-        # macOS - CPU only (MPS support included)
-        set(PYTORCH_URL "https://download.pytorch.org/libtorch/cpu/libtorch-macos-arm64-${PYTORCH_VERSION}.zip")
-        set(PYTORCH_PLATFORM "macOS ARM64")
-    else()
-        # Linux
-        if(USE_CUDA)
-            set(PYTORCH_URL "https://download.pytorch.org/libtorch/${PYTORCH_VARIANT}/libtorch-cxx11-abi-shared-with-deps-${PYTORCH_VERSION}%2B${PYTORCH_VARIANT}.zip")
-            set(PYTORCH_PLATFORM "Linux CUDA (${PYTORCH_VARIANT})")
-        else()
-            set(PYTORCH_URL "https://download.pytorch.org/libtorch/cpu/libtorch-cxx11-abi-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip")
-            set(PYTORCH_PLATFORM "Linux CPU")
-        endif()
-    endif()
-
-    # Download and extract if not already present
-    if(NOT EXISTS "${LIBTORCH_DIR}")
-        message(STATUS "  Downloading PyTorch for ${PYTORCH_PLATFORM}...")
-        message(STATUS "  This is a ~200MB download and may take several minutes...")
-
-        file(DOWNLOAD
-            ${PYTORCH_URL}
-            "${CMAKE_BINARY_DIR}/libtorch.zip"
-            SHOW_PROGRESS
-            STATUS DOWNLOAD_STATUS
-        )
-
-        list(GET DOWNLOAD_STATUS 0 DOWNLOAD_ERROR)
-        if(DOWNLOAD_ERROR)
-            list(GET DOWNLOAD_STATUS 1 DOWNLOAD_ERROR_MSG)
-            message(FATAL_ERROR "Failed to download PyTorch: ${DOWNLOAD_ERROR_MSG}")
-        endif()
-
-        message(STATUS "  Extracting PyTorch to ${THIRD_PARTY_DIR}...")
-        execute_process(
-            COMMAND ${CMAKE_COMMAND} -E tar xzf "${CMAKE_BINARY_DIR}/libtorch.zip"
-            WORKING_DIRECTORY ${THIRD_PARTY_DIR}
-        )
-
-        # Clean up zip file
-        file(REMOVE "${CMAKE_BINARY_DIR}/libtorch.zip")
-        message(STATUS "  ✓ PyTorch extracted successfully")
-    else()
-        message(STATUS "  ✓ PyTorch already downloaded (${PYTORCH_PLATFORM})")
-    endif()
-
-    # Add LibTorch to CMAKE_PREFIX_PATH
-    list(APPEND CMAKE_PREFIX_PATH ${LIBTORCH_DIR})
-
-    # Find Torch package (standard approach)
-    find_package(Torch REQUIRED)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
-
-    # TORCH_LIBRARIES is deliberately NOT appended to CALIPER_DEPENDENCY_LIBS:
-    # only instruments / torch tests link it (torch-free libcaliper).
-
-    message(STATUS "  ✓ PyTorch configured via find_package(Torch)")
-
-endif()  # WIN32 vs macOS/Linux
+message(STATUS "  ✓ PyTorch ${Torch_VERSION} configured via find_package(Torch) (${LIBTORCH_DIR})")
 
 endif()  # CALIPER_WITH_TORCH
 
