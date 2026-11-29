@@ -30,10 +30,10 @@ img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 
 .sb-bar { background: var(--deep); border-bottom: 1px solid var(--rule-faint); }
-.sb-bar .wrap { height: 64px; padding: 0 32px; display: flex; align-items: center; }
+.sb-bar .wrap { height: 72px; padding: 0 32px; display: flex; align-items: center; }
 .sb-brand { display: inline-flex; align-items: center; gap: 14px; }
-.sb-brand img { width: 40px; height: 40px; flex: none; }
-.sb-name { font: 15px/1 var(--display); letter-spacing: .3em; text-transform: uppercase; padding-top: 2px; color: var(--parchment); }
+.sb-brand img { width: 44px; height: 44px; flex: none; }
+.sb-name { font: 22px/1 var(--display); letter-spacing: .22em; text-transform: uppercase; padding-top: 2px; color: var(--parchment); }
 
 .cal-head { position: sticky; top: 0; z-index: 10; background: var(--ground); border-bottom: 1px solid var(--rule-faint); }
 .cal-head .wrap { height: 88px; padding: 0 32px; display: flex; align-items: center; gap: 56px; }
@@ -53,8 +53,9 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   .cal-nav { gap: 28px; }
 }
 @media (max-width: 760px) {
-  .sb-bar .wrap { height: 56px; padding: 0 16px; }
-  .sb-name { font-size: 14px; }
+  .sb-bar .wrap { height: 60px; padding: 0 16px; }
+  .sb-brand img { width: 36px; height: 36px; }
+  .sb-name { font-size: 18px; }
   .cal-head .wrap { height: auto; flex-wrap: wrap; gap: 0; padding: 12px 16px 0; }
   .cal-brand img { width: 36px; height: 36px; }
   .cal-name { font-size: 18px; }
@@ -65,11 +66,11 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 </head>
 <body>
-<div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="assets/sternbild-logo.svg" width="40" height="40" alt=""><span class="sb-name">Sternbild</span></a></div></div>
+<div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="assets/sternbild-logo-web.svg" width="44" height="44" alt=""><span class="sb-name">Sternbild</span></a></div></div>
 <header class="cal-head">
   <div class="wrap">
     <a class="cal-brand" href="./">
-      <img src="assets/caliper-icon-minerals-256.png" width="44" height="44" alt="">
+      <img src="assets/caliper-icon-minerals-web.svg" width="44" height="44" alt="">
       <span class="cal-lockup"><span class="cal-name">Caliper</span><span class="cal-by">by Sternbild</span></span>
     </a>
     <nav class="cal-nav" aria-label="Caliper">
