@@ -1136,6 +1136,19 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_set_toggle(const char* name, int on) {
     return n > 0 ? 1 : 0;
 }
 
+// The shown view (or every view when the instance shows them all) as it
+// opened: its fit, its axes following the data, no selection
+// (caliper_live_views::reset_view). 1 when a view took it.
+EMSCRIPTEN_KEEPALIVE int caliper_views_reset_view() {
+    if (!g.core || !g.core->live_views) return 0;
+    int n = 0;
+    for (const auto& v : g.core->live_views->views)
+        if ((g.cfg.view.empty() || v->name == g.cfg.view) && caliper_live_views::reset_view(g.core, v->name.c_str()))
+            ++n;
+    g.publish_soon = true;
+    return n > 0 ? 1 : 0;
+}
+
 // The linked selection of the shown view (or of every view): the axis that
 // carries the selection's item space ("points", "rows", "columns", "steps"),
 // or "" to clear, and the items as a JSON array of integers. 1 when a view took it.

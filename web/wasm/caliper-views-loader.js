@@ -25,6 +25,7 @@
 //   });
 //   handle.setDataView({ index: { layer: 2 } });   // a VIEW_REQUEST
 //   handle.setToggle('follow', false);             // a header toggle of the view
+//   handle.resetView();                            // the view as it opened: its fit, no selection
 //   handle.setLink('points', [3, 9]);              // a linked selection to draw (3.1)
 //   handle.destroy();
 //
@@ -165,6 +166,13 @@ export async function mountCaliperViews(container, options = {}) {
       const ok = module._caliper_views_set_toggle(p, on ? 1 : 0) === 1;
       module._free(p);
       return ok;
+    },
+    // Returns the view to its state as it opened: a points camera fitted to the
+    // data's box, an image fitted to its area, a plot's axes following the data
+    // on a linear scale, no selection. The double clicks and F do it in parts.
+    resetView() {
+      if (destroyed) return false;
+      return module._caliper_views_reset_view() === 1;
     },
     // Draws a linked selection (3.1): the axis of the view that carries the
     // selection's item space ('points', 'rows', 'columns' or 'steps', or '' to

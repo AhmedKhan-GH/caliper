@@ -25,6 +25,8 @@ export interface WasmHandle {
   onSelect?: ((event: WasmSelect | Record<string, unknown>) => void) | null;
   /** Sets a header toggle of the view: 'follow' or 'log' (the real loader has it; a stub may not). */
   setToggle?(name: string, on: boolean): boolean;
+  /** Returns the view to its state as it opened: its fit, its axes following the data, no selection. */
+  resetView?(): boolean;
   /** Draws a linked selection: the axis carrying the space ('' to clear) and the items. */
   setLink?(axis: string, items: readonly number[]): boolean;
   /** feed 'frames': delivers one binary wire v3 frame to the WebAssembly view. */

@@ -5,6 +5,21 @@
 // relative to the page, with no install and no server. When WebGPU or the
 // WebAssembly module is unavailable, renders the static fallback screenshot
 // under a notice that says why, never a blank box.
+//
+// Attributes:
+//   src            the recording, relative to the page
+//   wasm-base      the folder of the WebAssembly views (default: beside this script)
+//   views          the views to show, in this order, as a comma-separated list of
+//                  names. Without it, the embed shows every view that the
+//                  recording declares, in the recording's order. The MNIST docs
+//                  pages give "conv1.act,embedding,loss,accuracy,conv1.filters,
+//                  fc1.weight.hist": two views a row, the activations and the
+//                  3-D embedding first, then the curves, then the filters and
+//                  the weight histogram. The constant lr view stays out.
+//   height         the height of each view in pixels (default 280, at least 160)
+//   step           the step shown on load: first (default), last or a step number
+//   fallback, alt  the static screenshot shown without WebGPU, and its text
+//   fallback-text  text that replaces the notice above the screenshot
 
 import { ReplaySource, resolvePageUrl } from './client/replay.js';
 import { CaliperView, define as defineView } from './element.js';
@@ -171,9 +186,13 @@ export class CaliperReplay extends HTMLElement {
     this.replay?.pause();
   }
 
-  /** Pauses playback and returns every view to its first-step state. */
+  /**
+   * Pauses playback, returns to the first step and returns every view to its state on load:
+   * the data of the first step, and the fit, axes and selection that a drag or the wheel changed.
+   */
   reset(): void {
     this.replay?.reset();
+    for (const plate of this.plates) plate.resetView();
   }
 
   /** Read-only state for automated tests and diagnostics. */
@@ -214,7 +233,7 @@ export class CaliperReplay extends HTMLElement {
     p.play.addEventListener('click', () => this.replay?.togglePlay());
     p.reset.type = 'button';
     p.reset.textContent = 'Reset';
-    p.reset.addEventListener('click', () => this.replay?.reset());
+    p.reset.addEventListener('click', () => this.reset());
     p.range.type = 'range';
     p.range.min = '0';
     p.range.max = '0';

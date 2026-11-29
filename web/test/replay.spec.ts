@@ -24,6 +24,10 @@ const MNIST_FALLBACK = path.join(WEB, 'docs-embed', 'mnist-fallback.png');
 const EMBED_BUNDLE = path.join(WEB, 'docs-embed', 'caliper-replay.js');
 const VIEW_BUNDLE = path.join(WEB, 'dist', 'caliper-view.js');
 const EXTRA_SHOTS = process.env.CALIPER_REPLAY_SHOTS ?? '';
+// The views of the MNIST docs pages, in their order, two a row: the activations and the 3-D
+// embedding, then the curves, then the filters and the weight histogram. No lr, which is
+// constant in the recorded epoch.
+const MNIST_DOCS_VIEWS = ['conv1.act', 'embedding', 'loss', 'accuracy', 'conv1.filters', 'fc1.weight.hist'];
 
 /** Builds a valid non-blank RGBA PNG buffer for fallback image tests when no file is on disk yet. */
 function makeFallbackPng(width = 640, height = 360): Buffer {
@@ -304,7 +308,7 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
   src="../../../assets/caliper-replay/mnist/recording.calrec"
   wasm-base="../../../assets/caliper-replay/wasm/"
   fallback="../../../assets/caliper-replay/mnist/fallback.png"
-  height="260"
+  height="260"${hasMnist ? `\n  views="${MNIST_DOCS_VIEWS.join(',')}"` : ''}
 ></caliper-replay>
 </body>
 </html>`;
@@ -322,7 +326,8 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
     const wsUrls: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('websocket', (ws) => wsUrls.push(ws.url()));
-    await page.setViewportSize({ width: 1200, height: 960 });
+    // Tall enough that every view is on screen for the pointer gestures below.
+    await page.setViewportSize({ width: 1200, height: 1200 });
     await page.goto(`${site.origin}/docs/introduction/first-look/index.html`);
 
     if (info.project.name === 'canvas2d') {
@@ -404,10 +409,13 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
     expect(site.requests.some((r) => r === 'GET /assets/caliper-replay/wasm/caliper-views.wasm')).toBe(true);
     expect(site.requests.some((r) => r === 'GET /assets/caliper-replay/mnist/recording.calrec')).toBe(true);
 
-    type ViewState = { view: string; kind: string; info: string; window?: unknown; drawer: string; renderer: string; wasmStats: { updates: number; frames: number; gfxErrors?: string } };
+    type ViewState = {
+      view: string; kind: string; info: string; window?: unknown; camera?: unknown; follow?: boolean; logY?: boolean;
+      rotate?: boolean; selected?: number; drawer: string; renderer: string; wasmStats: { updates: number; frames: number; gfxErrors?: string };
+    };
     const views = firstState.views as ViewState[];
     if (hasMnist) {
-      expect(views.map((v) => v.view)).toEqual(['loss', 'lr', 'accuracy', 'conv1.filters', 'conv1.act', 'embedding', 'fc1.weight.hist']);
+      expect(views.map((v) => v.view)).toEqual(MNIST_DOCS_VIEWS);
     }
     for (const v of views) {
       expect(v.drawer, v.view).toBe('wasm');
@@ -516,6 +524,56 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
 
     const shotReset = await page.locator('caliper-replay').screenshot();
     saveShot(info, 'replay-mnist-reset', shotReset);
+
+    // Reset also returns what a drag or the wheel changed in each view to its state on load:
+    // the wheel zooms the loss plot and the filter mosaic, a drag orbits the embedding's camera
+    // and pans the histogram, and after Reset every view's camera, window and toggles match load.
+    if (hasMnist) {
+      const looks = (s: Record<string, unknown>) => (s.views as ViewState[]).map((v) => ({
+        view: v.view, window: v.window, camera: v.camera, follow: v.follow, logY: v.logY, rotate: v.rotate, selected: v.selected,
+      }));
+      const lookOf = (s: Record<string, unknown>, name: string) => looks(s).find((v) => v.view === name)!;
+      const loadLooks = looks(firstState);
+      const debugNow = () => page.evaluate(() =>
+        (document.querySelector('caliper-replay') as HTMLElement & { debugState(): Record<string, unknown> }).debugState());
+      const centre = (name: string) => page.evaluate((n) => {
+        const plate = [...document.querySelector('caliper-replay')!.shadowRoot!.querySelectorAll('caliper-view')]
+          .find((p) => p.getAttribute('view') === n)!;
+        const r = (plate.shadowRoot!.querySelector('.body') as HTMLElement).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      }, name);
+      const wheel = async (name: string) => {
+        const c = await centre(name);
+        await page.mouse.move(c.x, c.y);
+        await expect.poll(async () => { await page.mouse.wheel(0, -240); return lookOf(await debugNow(), name).window; },
+          { timeout: 15_000 }).not.toEqual(lookOf(firstState, name).window);
+      };
+      const drag = async (name: string, field: 'camera' | 'window') => {
+        const c = await centre(name);
+        await expect.poll(async () => {
+          await page.mouse.move(c.x, c.y);
+          await page.mouse.down();
+          for (let i = 1; i <= 6; i++) await page.mouse.move(c.x + 12 * i, c.y + 4 * i);
+          await page.mouse.up();
+          return lookOf(await debugNow(), name)[field];
+        }, { timeout: 15_000 }).not.toEqual(lookOf(firstState, name)[field]);
+      };
+      await wheel('loss');
+      await wheel('conv1.filters');
+      await drag('embedding', 'camera');
+      await drag('fc1.weight.hist', 'window');
+      const moved = await debugNow();
+      expect(lookOf(moved, 'loss').follow).toBe(false);
+      expect(lookOf(moved, 'fc1.weight.hist').follow).toBe(false);
+      await page.mouse.move(0, 0);
+      const shotMoved = await page.locator('caliper-replay').screenshot();
+      saveShot(info, 'replay-mnist-moved', shotMoved);
+
+      await page.evaluate(() => (document.querySelector('caliper-replay')!.shadowRoot!.querySelector('.reset') as HTMLButtonElement).click());
+      await expect.poll(async () => looks(await debugNow()), { timeout: 15_000 }).toEqual(loadLooks);
+      const shotViewsReset = await page.locator('caliper-replay').screenshot();
+      saveShot(info, 'replay-mnist-views-reset', shotViewsReset);
+    }
     expect(errors).toEqual([]);
   } finally {
     site.close();

@@ -403,6 +403,12 @@ std::string info_text(const CaliperCore* core, const View& v);
 // The f32 clip-from-world matrix of a points view's camera at its render target's size, as the
 // draws get it from the scene core (hover, lasso and the browser's self-check project with it).
 bool points_mvp(const View& v, float out[16]);
+// View `name` as it opened, through what its gestures do one at a time: a points camera fitted
+// again to the data's box (F or a double click) and not turning, a heatmap or image fitted to its
+// area (a double click), a plot's axes following the data (a double click) on a linear scale, a
+// scene's camera as it opened (Reset view), and no selection. Each change goes to the sink as the
+// gesture reports it. False: no such view.
+bool reset_view(CaliperCore* core, const char* name);
 // The fixed 16-colour categorical palette (r | g<<8 | b<<16 | a<<24), the scene core's.
 using caliper_scene::kPalette;
 // The side in physical pixels of the square a points view draws per point.

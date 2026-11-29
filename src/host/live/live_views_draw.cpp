@@ -2469,6 +2469,61 @@ bool points_mvp(const View& v, float out[16]) {
     return sc && v.tex_w > 0 && v.tex_h > 0 && sc->mvp((uint32_t)v.tex_w, (uint32_t)v.tex_h, out);
 }
 
+bool reset_view(CaliperCore* core, const char* name) {
+    View* vp = core ? find(core, name) : nullptr;
+    if (!vp) return false;
+    CaliperLiveViewsState* S = core->live_views;
+    View& v = *vp;
+    const auto toggle_off = [&](bool& on, const char* toggle) {
+        if (!on) return;
+        on = false;
+        emit(S, v, "toggle", Detail().text("name", toggle).flag("on", false).str());
+    };
+    switch (v.kind) {
+        case CALIPER_LIVE_KIND_POINTS:
+            // F or a double click: the camera fits the data's box again at the default angles, at
+            // the next frame's aspect.
+            v.fit_pending = true;
+            toggle_off(v.auto_rotate, "rotate");
+            if (v.sel_count) emit(S, v, "select", "{}");
+            if (!v.selected.empty()) ++v.sel_version;
+            v.selected.clear();
+            v.sel_count = 0;
+            v.dirty = true;
+            v.hover_dirty = true;
+            break;
+        case CALIPER_LIVE_KIND_SERIES:
+        case CALIPER_LIVE_KIND_HISTOGRAM:
+            // A double click: the axes follow the data again, on a linear scale.
+            set_follow(S, v, true);
+            toggle_off(v.log_y, "log");
+            v.fit_once = true;
+            v.pan_pending = false;
+            v.zoom_limits = false;
+            if (v.sel_s1 != v.sel_s0) emit(S, v, "select", "{}");
+            v.sel_s0 = v.sel_s1 = 0;
+            v.draw_dirty = true;
+            break;
+        case CALIPER_LIVE_KIND_HEATMAP:
+        case CALIPER_LIVE_KIND_IMAGE:
+            // A double click: the image fits its area again.
+            v.zoom_fitted = true;
+            if (v.sel_r1 > v.sel_r0) emit(S, v, "select", "{}");
+            v.sel_r0 = v.sel_r1 = v.sel_c0 = v.sel_c1 = 0;
+            break;
+        case kKindScene:
+            // The display menu's Reset view: the camera as the view opened, which fits the scene again.
+            if (SceneView* sc = scene_view(v)) {
+                sc->reset();
+                if (sc->clear_selection()) emit(S, v, "select", "{}");
+            }
+            break;
+        default:
+            return false;
+    }
+    return true;
+}
+
 void draw_view(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
     switch (v.kind) {
         case CALIPER_LIVE_KIND_HEATMAP:
