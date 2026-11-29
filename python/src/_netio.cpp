@@ -235,6 +235,7 @@ struct Link {
     struct QueuedFrame {
         SharedBytes bytes;
         bool scene = false;
+        std::string coalesce_key;             // non-empty: latest frame lives in Link::coalesced
     };
     std::deque<QueuedFrame> control;          // frames before any data
     bool views_pending = false;
@@ -250,6 +251,7 @@ struct Link {
     bool cap_interventions = false;           // 3.2 draft: both sides announced "interventions"
     bool may_control = false;                 // 3.1: a CONTROL from it is accepted
     std::deque<QueuedFrame> after_views;      // 3.1: frames that follow the next VIEWS
+    std::map<std::string, SharedBytes> coalesced;   // key -> latest producer state frame waiting to send
     size_t control_bytes = 0;                 // the bytes in control and after_views, scene frames aside
     size_t scene_bytes = 0;                   // 3.2 draft: the bytes of the scene frames among them
     bool overflow = false;                    // past kMaxControlFrames/Bytes: closed with 1008
@@ -903,12 +905,60 @@ private:
         return type == CALIPER_NET_MSG_SCENE_UPDATE || type == CALIPER_NET_MSG_SCENE_CLEAR;
     }
 
-    // Queue a control frame (under mu_). Past kMaxControlFrames, max_control_bytes()
-    // or, for scene frames, kMaxSceneBytes the queue is dropped and the connection
-    // marked, and the thread that owns its socket closes it with 1008 at its next pump.
+    // Coalescing key for producer-originated state broadcasts (VIEWS, SESSIONS,
+    // CONTROLS, SELECTION per item space, and unrequested PROGRAM_STATE); empty
+    // for peer-provoked replies, errors, and non-coalescing frames.
+    static std::string coalesce_key(const caliper_net::Bytes& b) {
+        if (b.size() < 24) return {};
+        const uint32_t magic = uint32_t(b[0]) | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) |
+                               (uint32_t(b[3]) << 24);
+        if (magic != CALIPER_NET_MAGIC) return {};
+        const uint16_t type = uint16_t(b[8] | (b[9] << 8));
+        if (type == CALIPER_NET_MSG_CONTROLS) return "C";
+        if (type == CALIPER_NET_MSG_SESSIONS) return "S";
+        if (type == CALIPER_NET_MSG_VIEWS) return "V";
+        if (type != CALIPER_NET_MSG_SELECTION && type != CALIPER_NET_MSG_PROGRAM_STATE) return {};
+        const uint32_t meta_len = uint32_t(b[16]) | (uint32_t(b[17]) << 8) | (uint32_t(b[18]) << 16) |
+                                  (uint32_t(b[19]) << 24);
+        const uint16_t sec_count = uint16_t(b[20] | (b[21] << 8));
+        const size_t meta_off = 24 + 4 * size_t(sec_count);
+        if (meta_off > b.size() || meta_len > b.size() - meta_off) return {};
+        Json meta;
+        std::string err;
+        if (!Json::parse(reinterpret_cast<const char*>(b.data() + meta_off), meta_len, &meta, &err, 16) ||
+            !meta.is_object())
+            return {};
+        if (type == CALIPER_NET_MSG_SELECTION) {
+            const Json* sp = meta.find("space");
+            if (sp && sp->is_string()) return "L:" + sp->as_string();
+            return {};
+        }
+        const Json* req = meta.find("request_id");
+        if (!req || req->is_null()) return "P";
+        return {};
+    }
+
+    // Queue a control frame (under mu_). Producer-originated state broadcasts
+    // coalesce in place so a slow viewer never overflows on rapid producer
+    // updates. Peer-provoked replies and errors stay bounded by
+    // kMaxControlFrames, max_control_bytes(), and kMaxSceneBytes; past those
+    // limits the queue is dropped and the connection closes with 1008.
     bool push_control(Link& l, SharedBytes b, bool after_views = false, bool scene_hint = false) {
         if (l.overflow || l.closing) return false;
         const bool scene = scene_hint || scene_frame(*b);
+        const std::string key = scene ? std::string() : coalesce_key(*b);
+        if (!key.empty()) {
+            auto it = l.coalesced.find(key);
+            if (it != l.coalesced.end()) {
+                l.control_bytes = l.control_bytes - std::min(l.control_bytes, it->second->size()) + b->size();
+                it->second = std::move(b);
+                return true;
+            }
+            l.control_bytes += b->size();
+            l.coalesced.emplace(key, std::move(b));
+            (after_views ? l.after_views : l.control).push_back({nullptr, false, key});
+            return true;
+        }
         size_t& bytes = scene ? l.scene_bytes : l.control_bytes;
         if (l.control.size() + l.after_views.size() >= kMaxControlFrames ||
             bytes + b->size() > (scene ? kMaxSceneBytes : max_control_bytes())) {
@@ -916,13 +966,14 @@ private:
             ++overflow_closed_;
             l.control.clear();
             l.after_views.clear();
+            l.coalesced.clear();
             l.control_bytes = 0;
             l.scene_bytes = 0;
             wake_all();
             return false;
         }
         bytes += b->size();
-        (after_views ? l.after_views : l.control).push_back({std::move(b), scene});
+        (after_views ? l.after_views : l.control).push_back({std::move(b), scene, {}});
         return true;
     }
 
@@ -1330,11 +1381,19 @@ private:
                 l.views_pending = false;
                 l.control.swap(l.after_views);    // the state that follows the VIEWS
             } else if (!l.control.empty()) {
-                const bool scene = l.control.front().scene;
-                f = std::move(l.control.front().bytes);
+                Link::QueuedFrame qf = std::move(l.control.front());
                 l.control.pop_front();
-                size_t& bytes = scene ? l.scene_bytes : l.control_bytes;
-                bytes -= std::min(bytes, f->size());
+                if (!qf.coalesce_key.empty()) {
+                    auto it = l.coalesced.find(qf.coalesce_key);
+                    if (it == l.coalesced.end()) continue;
+                    f = std::move(it->second);
+                    l.coalesced.erase(it);
+                    l.control_bytes -= std::min(l.control_bytes, f->size());
+                } else {
+                    f = std::move(qf.bytes);
+                    size_t& bytes = qf.scene ? l.scene_bytes : l.control_bytes;
+                    bytes -= std::min(bytes, f->size());
+                }
             } else {
                 f = next_data(l, now, final);
             }

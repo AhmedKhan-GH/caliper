@@ -801,7 +801,7 @@ private:
             return {};
         }
         QueryResult q;
-        const std::uint64_t max_rows = std::max<std::uint64_t>(1, std::min<std::uint64_t>(limits_.max_rows, kMaxQueryRows));
+        const std::uint64_t max_rows = std::max<std::uint64_t>(1, limits_.max_rows);
         if (chain.kind == RootKind::served_table) {
             std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind);
             if (!source)

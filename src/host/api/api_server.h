@@ -94,6 +94,7 @@
 // took that has no answer within command_timeout_ms gets 504.
 // Host-internal C++17 on net/; no graphics dependency.
 // ============================================================================
+#include "../../caliper_versions.gen.h"
 #include "api/command_gateway.h"
 #include "net/hub.h"
 #include "net/ws.h"
@@ -112,7 +113,7 @@ namespace caliper_api {
 constexpr uint16_t kDefaultPort = 7341;
 // Where the stream is mounted: the protocol's path, and an alias under /v0/.
 inline constexpr char kStreamPath[] = CALIPER_NET_PATH;
-inline constexpr char kStreamAlias[] = "/v0/stream";
+inline constexpr char kStreamAlias[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/stream";
 // The largest body POST /v0/commands/{name} takes.
 constexpr size_t kMaxCommandBody = size_t(1) << 20;
 
@@ -121,11 +122,11 @@ constexpr size_t kMaxCommandBody = size_t(1) << 20;
 enum class Route { None, Info, Instruments, Launch, Capture, Stream, Commands, Command, Approval, BlueprintPage, BlueprintAsset };
 
 // The blueprint page's path, and the commands a request with the viewer token may run.
-inline constexpr char kBlueprintPagePath[] = "/v0/blueprint";
+inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint";
 // The files of the WebAssembly views that the blueprint page loads to draw the
 // programs of its scene panels, GET /v0/blueprint/<name> (Options::blueprint_assets_dir):
 // these three names only, never a path that the request names.
-inline constexpr char kBlueprintAssetHead[] = "/v0/blueprint/";
+inline constexpr char kBlueprintAssetHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint/";
 inline constexpr const char* kBlueprintAssets[] = {"caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm"};
 bool blueprint_asset(const std::string& name);
 inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data"};

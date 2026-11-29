@@ -90,7 +90,7 @@ of the default data view, which samples more than 100,000 points or segments
 by stride. Each array is then copied into pinned host memory without waiting,
 one `torch.mps.Event` is recorded, and the network thread reads the copies
 once the event has completed. Nothing reads the device on the training
-thread. Each resource above 8 MiB travels in RESOURCE parts. A batch above 512 MiB raises `ValueError`.
+thread. Each resource above 8 MiB travels in RESOURCE parts, up to 128 MiB per buffer resource and 256 MiB per texture resource. A batch above 512 MiB or a single resource above its limit raises `ValueError`.
 
 ### Piece Form
 

@@ -4,8 +4,9 @@ import sys
 
 def test_import_and_views():
     import caliper
+    from caliper._versions_gen import EMBED_API
     assert caliper.HAVE_VIEWS is True, "built without the embed v1.2 views"
-    assert caliper.EMBED_API_VERSION >= 2
+    assert caliper.EMBED_API_VERSION >= EMBED_API
     assert caliper.VIEW_FLAG_WAIT_GPU and caliper.VIEW_FLAG_RAW
 
 

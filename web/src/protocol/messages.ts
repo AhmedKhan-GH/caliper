@@ -3,10 +3,12 @@
 // sections arrive as typed arrays. Everything outside protocol/codec.ts works
 // on these objects only.
 
-export const PROTOCOL_MAJOR = 3;
+import { WIRE_PROTOCOL_3_1_MINOR, WIRE_PROTOCOL_MAJOR, WIRE_PROTOCOL_MINOR } from '../versions.gen.js';
+
+export const PROTOCOL_MAJOR = WIRE_PROTOCOL_MAJOR;
 /** 3.1: controls and linked selection, each used only with a peer that announced its capability. */
-export const PROTOCOL_MINOR = 1;
-export const STREAM_PATH = '/v3/stream';
+export const PROTOCOL_MINOR = WIRE_PROTOCOL_3_1_MINOR;
+export const STREAM_PATH = `/v${PROTOCOL_MAJOR}/stream`;
 export const TOKEN_PARAM = 'token';
 
 export const MSG = {
@@ -393,7 +395,7 @@ export function snapshotRange(s: SnapshotMsg): [number, number] {
 
 // --- protocol 3.2 draft: the scenes subset (proposals: minor 2, capability "scenes", kind 6, 0x0070 to 0x0073, dtype u16; see the 3.2 block of include/caliper/live_net.h) ---
 
-export const PROTOCOL_MINOR_3_2 = 2;
+export const PROTOCOL_MINOR_3_2 = WIRE_PROTOCOL_MINOR;
 export const KIND_SCENE = 6;
 export const CAP_SCENES = 'scenes';
 

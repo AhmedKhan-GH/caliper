@@ -1,6 +1,7 @@
 // Opening a link of the browser viewer in the default browser (open_url.h).
 #include "open_url.h"
 
+#include "../caliper_versions.gen.h"
 #include "names_gen.h"
 
 #include <cctype>
@@ -31,7 +32,7 @@ bool viewer_link_openable(const std::string& url) {
     const size_t digits = i;
     while (i < url.size() && std::isdigit((unsigned char)url[i])) ++i;
     if (i == digits || i - digits > 5) return false;
-    static const char kPage[] = "/v0/blueprint?";
+    static const char kPage[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint?";
     if (url.compare(i, sizeof kPage - 1, kPage) != 0) return false;
     // The query: the token, then at most one instrument, and nothing else.
     std::string query = url.substr(i + sizeof kPage - 1), token, instrument;

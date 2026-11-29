@@ -357,6 +357,58 @@ FetchContent_Declare(mystery
         problems, _ = gen_pkgs.run(self.root, write=False)
         self.assertTrue(any("invalid Emscripten version" in p for p in problems), problems)
 
+    def test_dynamic_version_from_scikit_build_regex(self):
+        self._write(
+            gen_pkgs.PYPROJECT_REL,
+            """\
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2"]
+
+[project]
+name = "caliper"
+dynamic = ["version"]
+requires-python = ">=3.12"
+dependencies = ["numpy", "websockets", "Pillow"]
+
+[project.optional-dependencies]
+torch = ["torch"]
+examples = ["torch", "torchvision"]
+notebook = ["anywidget"]
+interp = ["transformer-lens==3.9.0", "circuit-tracer @ git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2"]
+agent = ["pydantic-ai-slim[anthropic]>=2.68,<3"]
+test = ["pytest>=8"]
+docs = ["mkdocs==1.6.1"]
+
+[project.scripts]
+caliper-agent = "caliper_agent.cli:main"
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "python/caliper/_versions_gen.py"
+regex = '^PYTHON_PACKAGE = "(?P<value>[^"]+)"$'
+""",
+        )
+
+        # Missing input file fails cleanly.
+        problems, _ = gen_pkgs.run(self.root, write=False)
+        self.assertTrue(any("does not exist" in p for p in problems), problems)
+
+        # Input file without a matching line fails cleanly.
+        self._write("python/caliper/_versions_gen.py", "ABI_EPOCH = 4\n")
+        problems, _ = gen_pkgs.run(self.root, write=False)
+        self.assertTrue(any("did not match" in p for p in problems), problems)
+
+        # Valid input file resolves the version for both --write and --check.
+        self._write(
+            "python/caliper/_versions_gen.py",
+            '# Generated\nPYTHON_PACKAGE = "0.2.5"\n',
+        )
+        problems, rendered = gen_pkgs.run(self.root, write=True)
+        self.assertEqual(problems, [])
+        self.assertIn("`caliper` `0.2.5`", rendered)
+        problems, _ = gen_pkgs.run(self.root, write=False)
+        self.assertEqual(problems, [])
+
 
 if __name__ == "__main__":
     unittest.main()

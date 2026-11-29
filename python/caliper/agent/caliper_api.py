@@ -43,8 +43,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
-from caliper._names_gen import PRODUCT_TITLES
-
+from .._names_gen import PRODUCT_TITLES
+from .._versions_gen import HTTP_API_PREFIX
 from .keyguard import SCRUBBER, describe_exception
 
 MAX_API_FILE_BYTES = 64 << 10
@@ -61,6 +61,7 @@ _TOKEN = re.compile(r"^[A-Za-z0-9_\-]{16,256}$")
 _INSTRUMENT_ID = re.compile(r"^(?=.{1,128}\Z)[a-z0-9-]+(?:\.[a-z0-9-]+)*\Z")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_API_PREFIX = f"/{HTTP_API_PREFIX}"
 
 
 class ApiFileError(Exception):
@@ -360,9 +361,9 @@ class CaliperApi:
                                                  "take back a change, send an edit that reverts it, which the person "
                                                  "reviews.", "origin")
         if command == "app.info":
-            return self._plain(await self._send("GET", "/v0/info"))
+            return self._plain(await self._send("GET", f"{_API_PREFIX}/info"))
         if command == "app.instruments":
-            return self._plain(await self._send("GET", "/v0/instruments"))
+            return self._plain(await self._send("GET", f"{_API_PREFIX}/instruments"))
         if command == "app.launch":
             instrument = args.get("id")
             if not isinstance(instrument, str) or not _INSTRUMENT_ID.match(instrument):
@@ -371,11 +372,11 @@ class CaliperApi:
                     "id must be 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments.",
                     "args.id",
                 )
-            response = await self._send("POST", f"/v0/instruments/{quote(instrument, safe='')}/launch")
+            response = await self._send("POST", f"{_API_PREFIX}/instruments/{quote(instrument, safe='')}/launch")
             return self._plain(response, {404: "app.instrument_not_found", 409: "app.launch_refused",
                                           400: "command.invalid_args"})
         if command == "capture.frame":
-            response = await self._send("GET", "/v0/capture.png")
+            response = await self._send("GET", f"{_API_PREFIX}/capture.png")
             if response.status_code == 200:
                 return _with_image({}, response.content)
             return self._plain(response, {501: "capture.unavailable", 504: "capture.timeout",
@@ -390,7 +391,7 @@ class CaliperApi:
             headers["X-Caliper-Group"] = group
         if preview:
             headers["X-Caliper-Preview"] = preview
-        response = await self._send("POST", f"/v0/commands/{quote(command, safe='.')}", body=body, headers=headers)
+        response = await self._send("POST", f"{_API_PREFIX}/commands/{quote(command, safe='.')}", body=body, headers=headers)
         if response.status_code == 404:
             return _error("caliper.no_command_layer",
                           f"{PRODUCT_TITLES['app']} has no command layer yet ({PRODUCT_TITLES['http_api']} answered 404), "

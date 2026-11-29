@@ -222,11 +222,10 @@ Error Db::check_create(const std::string& sql) {
     return check_one(*impl_->con, sql, duckdb::StatementType::CREATE_STATEMENT, "CREATE");
 }
 
-QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms) {
+QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms, uint64_t cursor) {
     QueryResult result;
     const auto start = std::chrono::steady_clock::now();
     if (row_limit < 1) row_limit = 1;
-    if (row_limit > kMaxQueryRows) row_limit = kMaxQueryRows;
     if (timeout_ms == 0) timeout_ms = default_query_silence_ms();
     duckdb::Connection& con = *impl_->con;
     std::vector<duckdb::unique_ptr<duckdb::SQLStatement>> statements;
@@ -312,28 +311,47 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
             for (duckdb::idx_t i = 0; i < r->ColumnCount(); ++i) {
                 result.columns.push_back({r->names[i], r->types[i].ToString()});
             }
-            uint64_t count = 0;
-            bool full = false;
-            while (!full) {
+            uint64_t seen = 0;
+            uint64_t materialized = 0;
+            while (true) {
                 auto chunk = r->Fetch();
                 if (!chunk || chunk->size() == 0) {
                     if (r->HasError()) result.error = error_of(*r);
                     break;
                 }
-                watchdog.touch(static_cast<uint64_t>(chunk->size()));
-                for (duckdb::idx_t row = 0; row < chunk->size(); ++row) {
-                    if (count == row_limit) {
-                        result.truncated = true;
-                        full = true;
-                        break;
-                    }
+                const uint64_t chunk_rows = static_cast<uint64_t>(chunk->size());
+                watchdog.touch(chunk_rows);
+                // Skip materializing cells when the chunk lies strictly before
+                // `cursor` or after the requested page is already full.
+                if (result.rows.size() >= row_limit || (cursor > seen && chunk_rows <= cursor - seen)) {
+                    seen += chunk_rows;
+                    continue;
+                }
+                const uint64_t start_row = cursor > seen ? (cursor - seen) : 0;
+                const uint64_t remaining = row_limit - static_cast<uint64_t>(result.rows.size());
+                const uint64_t take = std::min(chunk_rows - start_row, remaining);
+                const duckdb::idx_t begin_idx = static_cast<duckdb::idx_t>(start_row);
+                const duckdb::idx_t end_idx = static_cast<duckdb::idx_t>(start_row + take);
+                for (duckdb::idx_t row = begin_idx; row < end_idx; ++row) {
                     json values = json::array();
                     for (duckdb::idx_t col = 0; col < chunk->ColumnCount(); ++col) {
                         values.push_back(value_json(chunk->GetValue(col, row)));
                     }
                     result.rows.push_back(std::move(values));
-                    ++count;
-                    if ((count & 1023u) == 0) watchdog.touch(1024);
+                    ++materialized;
+                    if ((materialized & 1023u) == 0) watchdog.touch(1024);
+                }
+                seen += chunk_rows;
+            }
+            if (!result.error) {
+                result.total_rows = seen;
+                const uint64_t returned = static_cast<uint64_t>(result.rows.size());
+                if (seen > cursor && returned < (seen - cursor)) {
+                    result.truncated = true;
+                    result.next_cursor = cursor + returned;
+                } else {
+                    result.truncated = false;
+                    result.next_cursor.reset();
                 }
             }
         }
@@ -357,7 +375,9 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
     if (result.error) {
         result.rows = json::array();
         result.columns.clear();
+        result.total_rows = 0;
         result.truncated = false;
+        result.next_cursor.reset();
     }
     result.elapsed_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
