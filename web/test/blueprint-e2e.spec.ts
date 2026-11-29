@@ -63,9 +63,9 @@ async function startApp(root: string): Promise<App> {
   const fixture = fs.readFileSync(path.join(REPO, 'src', 'builder', 'blueprint', 'tests', 'fixtures', 'dashboard.blueprint.toml'), 'utf8');
   const script = [
     { name: 'data.import', args: { paths: [path.join(data, 'run42_metrics.parquet'), path.join(data, 'attn.safetensors')], run: true } },
-    { name: 'blueprint.new', args: { id: 'run42-dashboard' } },
+    { name: 'blueprint.new', args: {} },
     { name: 'blueprint.set_text', args: { text: fixture } },
-    { name: 'instrument.save', args: { overwrite: true } },
+    { name: 'instrument.save', args: { id: 'run42-dashboard', overwrite: true } },
   ].map((l) => JSON.stringify(l)).join('\n') + '\n';
   fs.writeFileSync(path.join(root, 'build.jsonl'), script);
   const results = path.join(root, 'results.jsonl');

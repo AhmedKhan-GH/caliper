@@ -17,13 +17,15 @@ flowchart LR
     ready -->|"caliper dev"| run["Running instrument"]
 ```
 
-The complete **Hello World** instrument lives in `examples/hello_world/` and builds the same way in a folder outside the repository:
+The complete **Hello World** instrument lives in `examples/hello_world/`, installs under `share/caliper-sdk/examples/hello_world/` in Caliper SDK, and serves as the embedded template for `caliper new`:
 
 ```text
 examples/hello_world/
 ├── hello_world.caliper.toml   # manifest: identity and required host services
 ├── hello_world.cpp            # instrument: one class and one macro
-└── CMakeLists.txt             # build: find_package(caliper-sdk) and caliper_add_instrument()
+├── CMakeLists.txt             # build: find_package(caliper-sdk) and caliper_add_instrument()
+└── tests/
+    └── test_hello_world.cpp   # fixture-host unit test
 ```
 
 ## Library Sources
@@ -115,7 +117,7 @@ The `CMakeLists.txt` file calls `find_package(caliper-sdk)` and `caliper_add_ins
 --8<-- "examples/hello_world/CMakeLists.txt"
 ```
 
-For an ML instrument that links LibTorch, see `examples/mnist/instrument/CMakeLists.txt` in [MNIST Example](mnist-example.md#manifest-and-build), which passes `TORCH` to `caliper_add_instrument()`. Outside the repository, `find_package(caliper-sdk)` provides `caliper_add_instrument()`, links `caliper::sdk` and `caliper::ui_stack`, and validates the manifest at configure time. It also writes a stamped manifest beside the library with the Caliper SDK version and UI-stack hash ([Caliper SDK Package](sdk-package.md)).
+For an ML instrument that links LibTorch, see `examples/mnist/CMakeLists.txt` in [MNIST Example](mnist-example.md#manifest-and-build), which passes `TORCH` to `caliper_add_instrument()`. Outside the repository, `find_package(caliper-sdk)` provides `caliper_add_instrument()`, links `caliper::sdk` and `caliper::ui_stack`, and validates the manifest at configure time. It also writes a stamped manifest beside the library with the Caliper SDK version and UI-stack hash ([Caliper SDK Package](sdk-package.md)).
 
 ## Development Loop
 
@@ -152,7 +154,7 @@ CALIPER_AUTOLAUNCH=dev.example.my-viewer "$CALIPER" dev build/instruments
 
 Set `CALIPER_EXIT_AFTER=<sec>` for timed automated exits. In CLion, open the instrument folder as its own project and add `-DCMAKE_PREFIX_PATH=<sdk prefix>` to CMake options. Put downloads, caches, and scratch files inside `host.data_dir()`, which `CALIPER_DATA_DIR` relocates ([Folders and Environment](../reference/folders-and-environment.md)).
 
-Inside the Caliper repository, the core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON`, except the `examples/hello_world` and `examples/mnist/instrument` test fixtures. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs Caliper SDK and builds repository instruments standalone against it.
+Inside the Caliper repository, the core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON`, except the `examples/hello_world` and `examples/mnist` test fixtures. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs Caliper SDK and builds repository instruments standalone against it.
 
 ## Instrument Loading
 

@@ -63,7 +63,7 @@ TEST_CASE("caliper-widget-shot: the ⌘K scenario on a panel of the dashboard" *
     const std::string ws = root + "/ws";
     {
         auto s = dashboard_workspace(ws, root + "/data");
-        ok(*s, "instrument.save", {{"overwrite", true}});
+        ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
         s->close();
     }
     const std::string out = root + "/shots";

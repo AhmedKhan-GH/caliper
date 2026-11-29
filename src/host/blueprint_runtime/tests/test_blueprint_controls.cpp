@@ -590,7 +590,6 @@ namespace {
 blueprint::Blueprint instrument_blueprint(std::vector<blueprint::Control> controls) {
     blueprint::Blueprint s;
     s.version = blueprint::kFormatVersion;
-    s.instrument.id = "bench";
     blueprint::StateVar measure;
     measure.id = "measure";
     measure.type = blueprint::StateType::text;
@@ -831,7 +830,7 @@ TEST_CASE("blueprint controls: the single keys of the app's views are reserved s
     // The live views use F (fit the camera) and U (turn the up axis) without a
     // modifier (src/host/live/live_views_draw.cpp); the transport takes Space,
     // the arrows, Home and End, which the grammar of a shortcut never reaches.
-    const std::string head = "caliper_blueprint = 3\n[instrument]\nid = \"a\"\n[[state]]\nid = \"m\"\ntype = \"text\"\n"
+    const std::string head = "caliper_blueprint = 4\n[[state]]\nid = \"m\"\ntype = \"text\"\n"
                              "choices = [\"x\", \"y\"]\n[[control]]\nid = \"g\"\nkind = \"segmented\"\n"
                              "bind = \"state:m\"\noptions = { choices = [{ value = \"x\", key = \"";
     for (const char* key : {"f", "u", "shift+f", "shift+u"}) {

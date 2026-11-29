@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The driver of the instrument acceptance test and the instrument check.
 
-It starts examples/mnist/train.py in app mode, starts the hidden app on the script's stream link and caliper-mcp
+It starts python/caliper/examples/mnist.py in app mode, starts the hidden app on the script's stream link and caliper-mcp
 as a child over stdio, and sends tests/instruments/transcript.jsonl through the MCP tools. It waits on the
 script's output, on events and on published state, never for a fixed time. Without a window and
 without the network. Exit code 0 passes, 77 skips (no app, no torch, no Metal), 1 fails.
@@ -161,7 +161,7 @@ def run(a):
     procs = []
     result = {}
     try:
-        train_script = ROOT / "examples" / "mnist" / "train.py"
+        train_script = ROOT / "python" / "caliper" / "examples" / "mnist.py"
         script = subprocess.Popen(
             [a.python, "-u", str(train_script), "--mode", "app", "--print-lr",
              "--pace", "0.01", "--probe-every", "50", "--data-dir", str(mnist_data)],

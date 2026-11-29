@@ -28,7 +28,7 @@ TensorData one(float v) {
 }
 
 const char* kBlueprint =
-    "caliper_blueprint = 3\n[instrument]\nid = \"c\"\n"
+    "caliper_blueprint = 4\n"
     "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n";
 
 struct Fixture {
@@ -124,7 +124,7 @@ TEST_CASE("cursor.set and cursor.step move the cursor and add one cursor event e
 TEST_CASE("the cursor commands pass the table's schemas through the session") {
     const std::string ws = fresh_dir("cursor-commands");
     auto s = open_session(ws);
-    ok(*s, "blueprint.new", {{"id", "c"}});
+    ok(*s, "blueprint.new");
     ok(*s, "blueprint.set_text", {{"text", std::string(kBlueprint)}});
     for (int step : {1, 2, 3, 4}) s->history().append("live:act", step, one(float(step)));
     json got = ok(*s, "cursor.get");

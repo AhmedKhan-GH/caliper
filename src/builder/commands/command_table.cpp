@@ -870,34 +870,30 @@ const Row kRows[] = {
     {"blueprint.new", true, false, true,
      "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and "
      "layout commands edit. A blueprint is the text that describes an instrument built from data: its sources, its panels "
-     "and their layout. The id names the instrument, in lower case with digits, - and _. Undo returns to the blueprint that "
-     "was open before.",
-     R"json({"type": "object", "additionalProperties": false, "required": ["id"],
+     "and their layout. Undo returns to the blueprint that was open before.",
+     R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
-        "id": {"$use": "id", "description": "The instrument's id, such as attention-entropy."},
         "title": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The instrument's title for a person."},
         "description": {"type": "string", "maxLength": 4096, "description": "What the instrument shows, in a sentence or two."},
         "layout_locked": {"type": "boolean", "description": "Whether the whole layout is locked, making every component non-closable and fixing its layout; false when absent."}}})json",
-     R"json({"type": "object", "additionalProperties": false, "required": ["id", "text"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["text"],
       "properties": {
-        "id": {"type": "string", "description": "The instrument's id."},
         "text": {"type": "string", "description": "The new blueprint's TOML text."}}})json",
-     R"json({"id": "attention-entropy", "title": "Attention entropy", "description": "Entropy of each attention head while the model trains."})json"},
+     R"json({"title": "Attention entropy", "description": "Entropy of each attention head while the model trains."})json"},
     {"blueprint.open", true, false, true,
      "Opens a blueprint file of the workspace as the open blueprint. The path is relative to the workspace and ends in "
      ".blueprint.toml, such as instruments/attention-entropy/attention-entropy.blueprint.toml. To open a saved instrument by its id, "
      "use instrument.open. Undo returns to the blueprint that was open before, with its unsaved changes.",
      R"json({"type": "object", "additionalProperties": false, "required": ["path"],
       "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\.blueprint\\.toml$", "description": "The blueprint file, relative to the workspace."}}})json",
-     R"json({"type": "object", "additionalProperties": false, "required": ["id", "path", "warnings"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["path", "warnings"],
       "properties": {
-        "id": {"type": "string", "description": "The instrument id of the blueprint opened."},
         "path": {"type": "string", "description": "The file opened, relative to the workspace."},
         "warnings": {"type": "array", "items": {"$use": "diagnostic"}, "description": "What the validator warns about, such as a source with no wire form."}}})json",
      R"json({"path": "instruments/attention-entropy/attention-entropy.blueprint.toml"})json"},
     {"blueprint.get", false, false, true,
-     "Returns the open blueprint as its TOML text and as its canonical JSON form, with its instrument id, the file it was "
-     "saved to or opened from, and whether it has unsaved changes. With instrument, it returns that saved instrument's "
+     "Returns the open blueprint as its TOML text and as its canonical JSON form, with its saved instrument id (or null when "
+     "unsaved), the file it was saved to or opened from, and whether it has unsaved changes. With instrument, it returns that saved instrument's "
      "blueprint instead, read from its files without opening it. When no blueprint is open and no instrument is named, it answers "
      "open false and nothing else, which is not an error: make one with blueprint.new or open one with blueprint.open or "
      "instrument.open. It changes nothing.",
@@ -906,7 +902,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["open"],
       "properties": {
         "open": {"type": "boolean", "description": "True with a blueprint in the result, the open one or the named instrument's; false when no instrument is named and no blueprint is open, and then no other field is given."},
-        "id": {"type": "string", "description": "The blueprint's instrument id."},
+        "id": {"type": ["string", "null"], "description": "The saved instrument's id in the workspace, or null when the open blueprint has not been saved as an instrument."},
         "path": {"type": ["string", "null"], "description": "Its file, relative to the workspace, or null when it was never saved."},
         "dirty": {"type": "boolean", "description": "Whether it has changes that are not saved."},
         "open_in_app": {"type": "boolean", "description": "With instrument: whether the app has that instrument open, so that its live sources, values and kept steps reach panel.data; a saved instrument that is not open shows no live data."},
@@ -918,15 +914,14 @@ const Row kRows[] = {
      "open blueprint stays as it was. Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
      R"json({"type": "object", "additionalProperties": false, "required": ["text"],
       "properties": {
-        "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "The whole blueprint as TOML text, with caliper_blueprint = 3, an [instrument] table, [[source]] and [[panel]] tables and a [layout] table."},
+        "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "The whole blueprint as TOML text, with caliper_blueprint = 4, an optional [instrument] table, [[source]] and [[panel]] tables and a [layout] table."},
         "dry_run": {"$use": "dry_run"}}})json",
-     R"json({"type": "object", "additionalProperties": false, "required": ["id", "warnings", "diff", "applied"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["warnings", "diff", "applied"],
       "properties": {
-        "id": {"type": "string", "description": "The blueprint's instrument id."},
         "warnings": {"$use": "warnings"},
         "diff": {"$use": "diff"},
         "applied": {"$use": "applied"}}})json",
-     R"json({"text": "caliper_blueprint = 3\n[instrument]\nid = \"loss\"\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"})json"},
+     R"json({"text": "caliper_blueprint = 4\n[instrument]\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"})json"},
     {"blueprint.validate", false, false, true,
      "Checks a blueprint and lists its errors and warnings, each with a code, a message and where it is. It checks the "
      "given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an "
@@ -1230,13 +1225,14 @@ const Row kRows[] = {
     // instrument
     {"instrument.save", true, true, true,
      "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest "
-     "<id>.caliper.toml and the blueprint <id>.blueprint.toml. The id is the blueprint's instrument id unless one is given. The "
+     "<id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's "
+     "id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The "
      "manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a "
      "new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set "
      "to true. It writes files, so an agent's call needs the person's approval, and it cannot be undone.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
-        "id": {"$use": "id", "description": "The instrument's id; the blueprint's own instrument id when absent."},
+        "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled)."},
         "manifest_id": {"type": "string", "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$", "minLength": 1, "maxLength": 128,
                         "description": "The manifest id to write, lowercase reverse-DNS such as ai.caliperapp.circuit-trace; when absent, the saved manifest's id for an overwrite and local.<id> otherwise."},
         "overwrite": {"type": "boolean", "default": false, "description": "Whether to replace a saved instrument of the same id; false when absent."}}})json",

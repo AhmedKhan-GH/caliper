@@ -1,7 +1,6 @@
-caliper_blueprint = 3
+caliper_blueprint = 4
 
 [instrument]
-id = "mnist_parity"
 title = "MNIST Probe Dashboard"
 
 [[source]]

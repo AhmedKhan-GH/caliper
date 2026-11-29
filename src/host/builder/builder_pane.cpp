@@ -300,11 +300,11 @@ void BuilderPane::reread() {
     std::optional<cb::OpenBlueprint> next = port_->open_blueprint();
     const bool changed = !next != !open_ || (next && open_ && next->text != open_->text);
     const std::string before = open_ ? open_->text : std::string();
-    const std::string id_before = open_ ? open_->blueprint.instrument.id : std::string();
+    const std::optional<std::string> id_before = open_ ? open_->id : std::nullopt;
     open_ = std::move(next);
     if (!changed) return;
     // The strip follows a change of the same blueprint to its last changed line.
-    text_follow_ = open_ && !before.empty() && open_->blueprint.instrument.id == id_before
+    text_follow_ = open_ && !before.empty() && open_->id == id_before
                        ? pane_text_follow_line(before, open_->text)
                        : -1;
     invalidate_caches();
@@ -1280,14 +1280,6 @@ bool BuilderPane::remove_transform(size_t index) {
     PanePlan plan = simulate({invocation("source.patch", {{"id", s->id}, {"patch", {{"transform", all.empty() ? json(nullptr) : all}}}})});
     plan.focus_source = "blueprint:" + s->id;
     return run_plan(std::move(plan));
-}
-
-bool BuilderPane::set_blueprint_id(const std::string& id) {
-    if (blocked()) return false;
-    if (id == open_->blueprint.instrument.id) return true;
-    blueprint::Blueprint s = open_->blueprint;
-    s.instrument.id = id;
-    return run_plan(plan_blueprint_text(s));
 }
 
 bool BuilderPane::set_blueprint_title(const std::string& title) {

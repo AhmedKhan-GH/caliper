@@ -10,7 +10,7 @@ The built parts are described in the documentation pages: Caliper SDK and `calip
 
 - First-party instruments move to one `caliper-instruments` repository with their history, rather than one repository each. The history is extracted with `git filter-repo` rather than copied as a fresh start, because it records how each instrument was built.
 - `CALIPER_BUILD_INSTRUMENTS` goes away with them.
-- `examples/hello_world` and `examples/mnist/instrument` stay, because the tutorials embed them and the tests load them.
+- `examples/hello_world` and `examples/mnist` stay, because the tutorials embed them and the tests load them.
 
 ### Caliper SDK Distribution
 

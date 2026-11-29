@@ -66,8 +66,7 @@ test('preparePanel preserves and maps all 16 blueprint colormaps on heatmaps', (
       options: { colormap: name, range: [0, 1] },
     };
     const blueprint: Blueprint = {
-      caliper_blueprint: 3,
-      instrument: { id: 'cmap-test' },
+      caliper_blueprint: 4,
       source: [{ id: 't', catalog: 'tensor:t' }],
       panel: [panel],
     };

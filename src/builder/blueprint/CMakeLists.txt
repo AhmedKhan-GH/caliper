@@ -1,4 +1,4 @@
-# caliper_builder_blueprint: the blueprint format, version 3 (design/blueprint-format.md).
+# caliper_builder_blueprint: the blueprint format, version 4 (design/blueprint-format.md).
 # It parses a blueprint from TOML or its canonical JSON form, validates it, writes
 # it back and applies merge patches to one panel, source or control.
 add_library(caliper_builder_blueprint STATIC
@@ -53,9 +53,9 @@ caliper_builder_add_tests(blueprint
 if(TARGET caliper_builder_blueprint_tests)
     # The tests read their fixtures from tests/fixtures and the schema from a
     # copy in the build folder.
-    configure_file(schema/caliper-blueprint-v3.schema.json
-        "${CMAKE_CURRENT_BINARY_DIR}/caliper-blueprint-v3.schema.json" COPYONLY)
+    configure_file(schema/caliper-blueprint-v4.schema.json
+        "${CMAKE_CURRENT_BINARY_DIR}/caliper-blueprint-v4.schema.json" COPYONLY)
     target_compile_definitions(caliper_builder_blueprint_tests PRIVATE
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-        CALIPER_BLUEPRINT_SCHEMA="${CMAKE_CURRENT_BINARY_DIR}/caliper-blueprint-v3.schema.json")
+        CALIPER_BLUEPRINT_SCHEMA="${CMAKE_CURRENT_BINARY_DIR}/caliper-blueprint-v4.schema.json")
 endif()

@@ -11,7 +11,7 @@ This page lists the options, presets, checks, and context limits that Caliper Ap
 The app starts `caliper-agent` as a child process and speaks ACP version 1 on its standard input and output. The app locates the Python runtime through `CALIPER_AGENT_PYTHON` ([Folders and Environment](../reference/folders-and-environment.md)).
 
 ```sh
-<python> -I -m caliper_agent [--api-file <path>] [--command-table <path>] [--widget-scopes <path>] [options]
+<python> -I -m caliper.agent [--api-file <path>] [--command-table <path>] [--widget-scopes <path>] [options]
 ```
 
 | Option | Meaning |
@@ -76,7 +76,7 @@ When `CALIPER_AGENT_OFFLINE=1` is set, the agent connects to no model server off
 `caliper-agent probe` checks model capabilities and prints one JSON object on standard output. App settings run it when you pick a model:
 
 ```sh
-<python> -I -m caliper_agent probe --preset ollama --model <id> --cache-dir <settings folder>
+<python> -I -m caliper.agent probe --preset ollama --model <id> --cache-dir <settings folder>
 ```
 
 For an OpenAI-compatible server, the probe lists server models and sends two streaming requests. One asks the model to call a tool with fixed arguments, and one asks it to name the color of a small PNG. Each request allows at most 1,024 output tokens and 60 seconds. The probe records the context length when the server reports one.

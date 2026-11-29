@@ -1,6 +1,6 @@
 # The acceptance test of programmable graphics: the hidden app with no script, and caliper-mcp as a child.
 # tests/programmable_graphics/driver.py builds the MNIST probe dashboard from the pieces of
-# tests/programmable_graphics/pieces through the MCP tools alone, on a managed run of examples/mnist/train.py:
+# tests/programmable_graphics/pieces through the MCP tools alone, on a managed run of python/caliper/examples/mnist.py:
 # the 3-D digit accuracy ring and the 10x10 confusion matrix draw in two scene panels with no built-in primitive,
 # a pick returns the digit fields and updates linked state/panel, ablating fc1 drops accuracy and clearing recovers,
 # a fork from an early step with fc1 ablated diverges from the parent, a draw over its time records a warning while
@@ -20,7 +20,7 @@ endif()
 
 # The browser's dashboard viewer end to end (tests/programmable_graphics/viewer_driver.py): the real blueprint page of the
 # hidden app, opened by its viewer link in headless Chromium with WebGPU and with SwiftShader, draws a workspace piece
-# and an inline piece of a live run of examples/mnist/train.py, counted in the page in the same task as the
+# and an inline piece of a live run of python/caliper/examples/mnist.py, counted in the page in the same task as the
 # module's frame, and says so when the app does not have the dashboard open. It exits 77 where the app, Metal, torch,
 # Node with the web package or the WebAssembly views are missing, and prints the reason.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)

@@ -26,7 +26,7 @@ add_library(caliper_widget_surface STATIC
 # Where the app finds caliper-agent's package and the command table until the
 # sidecar is packaged with a Python runtime (widget_app.h); only this file.
 set_source_files_properties(${_widget_dir}/widget_app.cpp PROPERTIES
-    COMPILE_DEFINITIONS "CALIPER_WIDGET_AGENT_SOURCE=\"${CMAKE_SOURCE_DIR}/src/builder\"")
+    COMPILE_DEFINITIONS "CALIPER_WIDGET_AGENT_SOURCE=\"${CMAKE_SOURCE_DIR}\"")
 target_include_directories(caliper_widget_surface PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_widget_surface PUBLIC caliper_blueprint_runtime caliper_builder_session caliper_builder_acp
     caliper_builder_agent)
@@ -63,6 +63,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/widget-test-tmp"
         CALIPER_WIDGET_SHOT_EXE="$<TARGET_FILE:caliper-widget-shot>"
         CALIPER_BUILDER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/builder"
+        CALIPER_PYTHON_SOURCE_DIR="${CMAKE_SOURCE_DIR}/python"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}"
         CALIPER_ACP_STUB_AGENT="$<TARGET_FILE:caliper_acp_stub_agent>")
     set_target_properties(caliper_widget_surface_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

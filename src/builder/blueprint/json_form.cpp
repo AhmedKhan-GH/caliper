@@ -330,16 +330,8 @@ public:
              "a blueprint");
 
         auto inst = root.find("instrument");
-        if (inst == root.end()) {
-            missing("", "instrument", "A blueprint");
-        } else if (table(*inst, "instrument", "instrument")) {
-            keys(*inst, "instrument", {"id", "title", "description", "layout_locked"}, "the instrument table");
-            auto id = string(*inst, "id", "instrument");
-            if (id) {
-                s.instrument.id = *id;
-            } else if (inst->find("id") == inst->end()) {
-                missing("instrument", "id", "The instrument table");
-            }
+        if (inst != root.end() && table(*inst, "instrument", "instrument")) {
+            keys(*inst, "instrument", {"title", "description", "layout_locked"}, "the instrument table");
             s.instrument.title = string(*inst, "title", "instrument");
             s.instrument.description = string(*inst, "description", "instrument");
             s.instrument.layout_locked = boolean(*inst, "layout_locked", "instrument");
@@ -2352,12 +2344,11 @@ json to_json(const Blueprint& blueprint) {
     json j = json::object();
     j["caliper_blueprint"] = blueprint.version;
     json inst = json::object();
-    inst["id"] = blueprint.instrument.id;
     if (blueprint.instrument.title) inst["title"] = *blueprint.instrument.title;
     if (blueprint.instrument.description) inst["description"] = *blueprint.instrument.description;
     if (blueprint.instrument.layout_locked) inst["layout_locked"] = *blueprint.instrument.layout_locked;
     if (!blueprint.instrument.x.is_null()) inst["x"] = blueprint.instrument.x;
-    j["instrument"] = std::move(inst);
+    if (!inst.empty()) j["instrument"] = std::move(inst);
     if (!blueprint.sources.empty()) {
         json list = json::array();
         for (const Source& s : blueprint.sources) list.push_back(to_json(s));

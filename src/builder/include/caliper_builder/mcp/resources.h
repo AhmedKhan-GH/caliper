@@ -5,9 +5,9 @@
 //
 //   caliper://docs/<path>      a Markdown page (.md) under the --docs folder
 //   caliper://sdk/<path>       a header (.h, .hpp) under the --sdk folder
-//   caliper://schema/caliper-blueprint-v3.schema.json
+//   caliper://schema/caliper-blueprint-v4.schema.json
 //                              the JSON Schema of a blueprint's canonical JSON,
-//                              format version 3, compiled into caliper-mcp
+//                              format version 4, compiled into caliper-mcp
 //   caliper://commands/command_table.json
 //                              the command table the tools come from; the
 //                              server adds it, since it depends on the app
@@ -45,7 +45,7 @@ namespace caliper_builder::mcp {
 
 constexpr const char* kDocsUriPrefix = "caliper://docs/";
 constexpr const char* kSdkUriPrefix = "caliper://sdk/";
-constexpr const char* kBlueprintSchemaUri = "caliper://schema/caliper-blueprint-v3.schema.json";
+constexpr const char* kBlueprintSchemaUri = "caliper://schema/caliper-blueprint-v4.schema.json";
 constexpr const char* kCommandTableUri = "caliper://commands/command_table.json";
 constexpr const char* kLibraryUriPrefix = "caliper://library/";
 

@@ -12,22 +12,22 @@ import pytest
 
 from conftest import COMMAND_TABLE, FAKE_KEY, general_tool_count, tiny_png
 
-from caliper_agent import keyguard
-from caliper_agent.caliper_api import (ApiFileError, MAX_IMAGE_BYTES, default_api_file, output_from_envelope,
+from caliper.agent import keyguard
+from caliper.agent.caliper_api import (ApiFileError, MAX_IMAGE_BYTES, default_api_file, output_from_envelope,
                                        parse_api_file, png_size)
 from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError, ToolFailed
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models._anthropic_schema_limits import exceeded_limit
 from anthropic.lib._parse._transform import transform_schema
 
-from caliper_agent.claude import (NO_SERVER_FALLBACK, SERVER_SIDE_FALLBACKS, claude_settings, model_ids)
-from caliper_agent.loop import classify, close_tool_calls
-from caliper_agent.openai_compat import BaseUrlError, check_base_url, refusal_kind
-from caliper_agent.provider import AgentError
-from caliper_agent.schema import MAX_DEPTH, validate
-from caliper_agent.toolset import JsonObjectArgs
-from caliper_agent.udiff import apply_unified_diff
-from caliper_agent.tools import (NOT_FOR_THE_MODEL, STRICT_UNSUPPORTED, TableError, acp_tool_kind, choose_strict,
+from caliper.agent.claude import (NO_SERVER_FALLBACK, SERVER_SIDE_FALLBACKS, claude_settings, model_ids)
+from caliper.agent.loop import classify, close_tool_calls
+from caliper.agent.openai_compat import BaseUrlError, check_base_url, refusal_kind
+from caliper.agent.provider import AgentError
+from caliper.agent.schema import MAX_DEPTH, validate
+from caliper.agent.toolset import JsonObjectArgs
+from caliper.agent.udiff import apply_unified_diff
+from caliper.agent.tools import (NOT_FOR_THE_MODEL, STRICT_UNSUPPORTED, TableError, acp_tool_kind, choose_strict,
                                  command_name, derive_tools, is_strict_compatible, load_command_table, name_filter, not_for_agents, offered_to_the_model,
                                  parse_command_table, split_type_lists, strip_for_strict, tool_name)
 
@@ -49,8 +49,8 @@ def _walk_all(schema):
 def test_commands_not_for_agents_are_offered_in_no_session_and_never_sent(caliper):
     import asyncio
 
-    from caliper_agent.caliper_api import CaliperApi
-    from caliper_agent.widget import ScopeRule, widget_tools
+    from caliper.agent.caliper_api import CaliperApi
+    from caliper.agent.widget import ScopeRule, widget_tools
 
     commands = load_command_table(COMMAND_TABLE)
     by_name = {c.name: c for c in commands}
@@ -505,8 +505,8 @@ def test_unified_diffs_apply_and_mismatches_are_refused():
 
 def test_a_null_on_an_optional_argument_is_dropped_as_the_command_layer_drops_it():
     # The call a local model sent: every optional argument of source.add null.
-    from caliper_agent.schema import drop_null_optionals
-    from caliper_agent.tools import load_command_table
+    from caliper.agent.schema import drop_null_optionals
+    from caliper.agent.tools import load_command_table
     from conftest import COMMAND_TABLE
     table = {c.name: c for c in load_command_table(COMMAND_TABLE)}
     add = table["source.add"].args

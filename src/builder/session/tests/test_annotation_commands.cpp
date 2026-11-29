@@ -13,9 +13,9 @@ namespace blueprint = caliper_builder::blueprint;
 
 namespace {
 
-blueprint::Blueprint base(int version = 3) {
+blueprint::Blueprint base(int version = 4) {
     const std::string text = "caliper_blueprint = " + std::to_string(version) +
-                             "\n[instrument]\nid = \"a\"\n[[source]]\nid = \"w\"\ncatalog = \"tensor:w\"\n"
+                             "\n[[source]]\nid = \"w\"\ncatalog = \"tensor:w\"\n"
                              "[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { y = \"w\" }\n"
                              "[[panel]]\nid = \"note\"\nprimitive = \"text\"\noptions = { text = \"Note\" }\n";
     blueprint::ParseResult r = blueprint::parse_toml(text);
@@ -50,7 +50,7 @@ TEST_CASE("annotation.set adds an annotation, then replaces it in place by id") 
     CHECK(list[1].id == "band");
 }
 
-TEST_CASE("annotation.set keeps the blueprint at format version 3") {
+TEST_CASE("annotation.set keeps the blueprint at format version 4") {
     const blueprint::Blueprint s = base();
     REQUIRE(s.version == blueprint::kFormatVersion);
     BlueprintEdit a = apply_blueprint_edit(s, "annotation.set", {{"panel", "loss"}, {"annotation", threshold("floor", 0.1)}});

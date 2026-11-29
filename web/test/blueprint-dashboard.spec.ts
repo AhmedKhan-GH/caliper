@@ -14,8 +14,8 @@ test.beforeEach(({}, info) => test.skip(info.project.name !== 'swiftshader', 'th
 const LINES = ['digit_0', 'digit_1', 'digit_2', 'digit_3', 'digit_4', 'digit_5', 'digit_6', 'digit_7'];
 
 export const MNIST_DASHBOARD: Json = {
-  caliper_blueprint: 3,
-  instrument: { id: 'mnist_dashboard', title: 'MNIST Probe Dashboard' },
+  caliper_blueprint: 4,
+  instrument: { title: 'MNIST Probe Dashboard' },
   state: [{ id: 'digit', type: 'integer', default: 0, min: 0, max: 9, title: 'Digit' }],
   source: [
     { id: 'loss', catalog: 'live:loss', history: 4096 },

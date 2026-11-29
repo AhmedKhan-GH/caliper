@@ -95,7 +95,9 @@ def default_scope_file(table: Path | None) -> Path | None:
     if table is not None:
         candidates.append(Path(table).resolve().parent / SCOPE_FILE)
     here = Path(__file__).resolve().parent
-    candidates += [here / SCOPE_FILE, here.parent.parent / "commands" / SCOPE_FILE]
+    candidates.append(here / SCOPE_FILE)
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "src" / "builder" / "commands" / SCOPE_FILE)
     return next((c for c in candidates if c.is_file()), None)
 
 

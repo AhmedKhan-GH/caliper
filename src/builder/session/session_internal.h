@@ -119,6 +119,7 @@ inline std::pair<fs::path, bool> fixed_part(const fs::path& pattern) {
 struct Document {
     std::uint64_t id = 0;
     blueprint::Blueprint blueprint;
+    std::optional<std::string> instrument_id;  // workspace folder id under instruments/<id>/, when associated
     std::optional<std::string> path;  // relative to the workspace
     std::string saved_text;           // the canonical text when last opened or saved
 
@@ -128,6 +129,8 @@ struct Document {
 struct LoadedBlueprint {
     Error error;
     blueprint::Blueprint blueprint;
+    std::optional<std::string> instrument_id;
+    std::string manifest_name;
     std::string path;  // relative to the workspace
     std::vector<blueprint::Diagnostic> diagnostics;
 };
@@ -176,6 +179,7 @@ struct Session::Impl {
     DependencyIndex deps;
     std::mutex instrument_mutex;
     std::optional<blueprint::Blueprint> instrumented;  // the blueprint they were last reset for, under instrument_mutex
+    std::uint64_t instrumented_doc_id = 0;
 
     mutable std::mutex doc_mutex;
     std::optional<Document> doc;
@@ -270,6 +274,7 @@ struct Session::Impl {
     UndoRecord replace_document(Document next);
     UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes);
     bool instrument_saved(const std::string& id) const;
+    std::string default_save_id(const Document& d) const;
     CommandOutput panel_render(const CommandContext& ctx);
     CommandOutput run_cmd(const CommandContext& ctx);
     CommandOutput runner_cmd(const CommandContext& ctx);

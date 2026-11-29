@@ -58,7 +58,7 @@ struct Rig {
         REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
         s = std::move(opened.session);
         ok(*s, "data.import", {{"paths", {root + "/data/m.parquet"}}, {"run", true}});
-        ok(*s, "blueprint.new", {{"id", "board"}, {"title", "Board"}});
+        ok(*s, "blueprint.new", {{"title", "Board"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:m"}});
         ok(*s, "panel.create",
            {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss and accuracy"},

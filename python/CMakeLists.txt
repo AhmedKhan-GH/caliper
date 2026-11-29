@@ -106,8 +106,8 @@ if(TARGET caliper_viewer)
 endif()
 
 # The widget agent sidecar (caliper[agent]) ships the command table and widget scope
-# definitions beside caliper_agent/cli.py so installed wheels need no source checkout.
+# definitions beside caliper/agent/cli.py so installed wheels need no source checkout.
 install(FILES
     ${CMAKE_SOURCE_DIR}/src/builder/commands/command_table.json
     ${CMAKE_SOURCE_DIR}/src/builder/commands/widget_scopes.json
-    DESTINATION caliper_agent COMPONENT python)
+    DESTINATION caliper/agent COMPONENT python)

@@ -36,7 +36,7 @@ TEST_CASE("an agent cannot undo or redo, and the person's undo takes back an age
     write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
     auto s = open_session(ws);
     ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(*s, "blueprint.new", {{"id", "dash"}});
+    ok(*s, "blueprint.new");
     ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
     ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"y", "m.loss"}}}});
     // The agent's edit, approved by the person.
@@ -66,7 +66,7 @@ TEST_CASE("an agent cannot undo or redo, and the person's undo takes back an age
 #ifndef _WIN32
 TEST_CASE("over the stand-in's server an agent's token neither sees nor runs history.undo and history.redo") {
     auto s = open_session(fresh_dir("history-refusal-http") + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "web"}});
+    ok(*s, "blueprint.new");
     std::atomic<bool> stop{false};
     std::thread drainer([&] {
         while (!stop.load()) {

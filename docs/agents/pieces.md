@@ -601,7 +601,7 @@ A person drags a piece row onto the middle of a scene panel, or focuses a scene 
 
 ## MNIST Probe Dashboard
 
-The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp` alone. An agent starts `examples/mnist/train.py` as a managed run. The script trains the canonical PyTorch MNIST CNN and publishes `live:loss`, `live:accuracy`, `live:probe.images`, `live:probe.labels`, and `live:probe.logits`. The dashboard puts two custom graphics in two scene panels with no built-in primitives, a multi-line chart with a legend, a two-tab curve strip, and an intervention toggle.
+The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp` alone. An agent starts `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`) as a managed run. The script trains the canonical PyTorch MNIST CNN and publishes `live:loss`, `live:accuracy`, `live:probe.images`, `live:probe.labels`, and `live:probe.logits`. The dashboard puts two custom graphics in two scene panels with no built-in primitives, a multi-line chart with a legend, a two-tab curve strip, and an intervention toggle.
 
 The workspace pieces live in `tests/programmable_graphics/pieces/`. The piece `digit_ring` computes per-digit probe accuracy, error counts, and confidence in its derive half. Its draw half renders ten 3-D columns on a ring with picks and digit labels. The piece `confusion_grid` computes the 10x10 row-normalized confusion matrix and draws it with a fragment-only pass and row labels. Its parameters follow the `digit` state and the last pick in `digits`.
 

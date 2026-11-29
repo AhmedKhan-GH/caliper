@@ -1,4 +1,1 @@
-caliper_blueprint = 3
-
-[instrument]
-id = "empty"
+caliper_blueprint = 4

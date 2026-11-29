@@ -4,6 +4,7 @@
 // session_permissions.cpp.
 #include "session_internal.h"
 
+#include <cctype>
 #include <exception>
 
 namespace caliper_builder {
@@ -61,7 +62,8 @@ fs::path Session::Impl::ws() const { return fs::u8path(workspace); }
 
 std::string Session::Impl::blueprint_label() const {
     if (doc && doc->path) return *doc->path;
-    return (doc ? doc->blueprint.instrument.id : std::string("blueprint")) + ".blueprint.toml";
+    if (doc && doc->instrument_id) return *doc->instrument_id + ".blueprint.toml";
+    return "blueprint.toml";
 }
 
 // Reads, parses and validates a blueprint file given relative to the workspace.
@@ -99,6 +101,28 @@ LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, 
     out.blueprint = std::move(checked.blueprint);
     out.diagnostics = std::move(checked.diagnostics);
     out.path = rel(canonical);
+    // Associate with a workspace instrument when out.path is instruments/<stem>/<file>
+    // and instruments/<stem>/<stem>.caliper.toml is a valid blueprint manifest naming <file>.
+    constexpr std::string_view kInstrumentsPrefix = "instruments/";
+    if (out.path.rfind(kInstrumentsPrefix, 0) == 0) {
+        const std::string_view rest = std::string_view(out.path).substr(kInstrumentsPrefix.size());
+        const std::size_t slash = rest.find('/');
+        if (slash != std::string_view::npos && rest.find('/', slash + 1) == std::string_view::npos) {
+            const std::string stem(rest.substr(0, slash));
+            const std::string file(rest.substr(slash + 1));
+            if (valid_id(stem) && plain_file_name(file)) {
+                const fs::path manifest = ws() / "instruments" / fs::u8path(stem) / fs::u8path(stem + ".caliper.toml");
+                std::error_code mec;
+                if (fs::is_regular_file(manifest, mec)) {
+                    const ManifestInfo m = read_manifest(manifest.u8string());
+                    if (!m.error && m.kind == "blueprint" && m.blueprint == file) {
+                        out.instrument_id = stem;
+                        out.manifest_name = m.name;
+                    }
+                }
+            }
+        }
+    }
     return out;
 }
 
@@ -126,7 +150,12 @@ LoadedBlueprint Session::Impl::load_instrument(const std::string& id, const blue
                   "args.id");
         return out;
     }
-    return load_blueprint_file(rel(folder / fs::u8path(m.blueprint)), res);
+    LoadedBlueprint loaded = load_blueprint_file(rel(folder / fs::u8path(m.blueprint)), res);
+    if (!loaded.error) {
+        loaded.instrument_id = id;
+        loaded.manifest_name = m.name;
+    }
+    return loaded;
 }
 
 // The event `refused` of each program whose pinned piece is missing from
@@ -207,6 +236,36 @@ bool Session::Impl::instrument_saved(const std::string& id) const {
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     return fs::exists(folder / fs::u8path(id + ".caliper.toml"), ec) ||
            fs::exists(folder / fs::u8path(id + ".blueprint.toml"), ec);
+}
+
+std::string Session::Impl::default_save_id(const Document& d) const {
+    if (d.instrument_id) return *d.instrument_id;
+    const std::string title = d.blueprint.instrument.title.value_or("");
+    std::string id;
+    bool dash = false;
+    for (char c : title) {
+        const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) {
+            if (dash && !id.empty()) id += '-';
+            dash = false;
+            id += l;
+        } else {
+            dash = true;
+        }
+    }
+    if (id.empty()) id = "dashboard";
+    if (id[0] < 'a' || id[0] > 'z') id = "d-" + id;
+    if (id.size() > 56) id.resize(56);
+    while (!id.empty() && id.back() == '-') id.pop_back();
+    if (id.empty()) id = "dashboard";
+    if (!instrument_saved(id)) return id;
+    for (int n = 2;; ++n) {
+        const std::string suffix = "-" + std::to_string(n);
+        std::string base = id;
+        if (base.size() + suffix.size() > 64) base.resize(64 - suffix.size());
+        const std::string candidate = base + suffix;
+        if (!instrument_saved(candidate)) return candidate;
+    }
 }
 
 // ---- the app's commands ----------------------------------------------------
@@ -323,14 +382,19 @@ ChainContext Session::Impl::chain_context() const {
 // the one it was last reset for.
 void Session::Impl::reset_instruments() {
     blueprint::Blueprint now;
+    std::uint64_t doc_id = 0;
     {
         std::lock_guard<std::mutex> doc_lock(doc_mutex);
-        if (doc) now = doc->blueprint;
+        if (doc) {
+            now = doc->blueprint;
+            doc_id = doc->id;
+        }
     }
     std::lock_guard<std::mutex> lock(instrument_mutex);
-    if (instrumented && *instrumented == now) return;
+    if (instrumented && *instrumented == now && instrumented_doc_id == doc_id) return;
     instrumented = now;
-    values.reset(now);
+    instrumented_doc_id = doc_id;
+    values.reset(now, doc_id);
     deps.rebuild(now);
     history.configure(now);
 }
@@ -366,7 +430,7 @@ void Session::Impl::approval_event(const PendingApproval& p, std::string_view st
 // The instrument id of the open blueprint, for the blueprint events of the journal.
 std::string Session::Impl::open_instrument_id() const {
     std::lock_guard<std::mutex> lock(doc_mutex);
-    return doc ? doc->blueprint.instrument.id : std::string();
+    return doc && doc->instrument_id ? *doc->instrument_id : std::string();
 }
 
 // Makes the host of GPU programs run what the open blueprint holds
@@ -626,7 +690,7 @@ std::optional<OpenBlueprint> Session::open_blueprint() const {
     std::lock_guard<std::mutex> lock(impl_->doc_mutex);
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
-    return OpenBlueprint{d.blueprint, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+    return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
 }
 
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
@@ -670,7 +734,7 @@ PreviewState Session::preview(std::string_view id) const {
     }
     const Document& d = *impl_->doc;
     const std::string text = blueprint::to_toml(p->shadow);
-    out.blueprint = OpenBlueprint{p->shadow, d.path, !d.path || text != d.saved_text, text};
+    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, !d.path || text != d.saved_text, text};
     out.edits = p->stack.size();
     out.panel = p->panel;
     out.source = p->source;

@@ -304,9 +304,9 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     const json none = call("blueprint_get", json::object());
     CHECK(none["isError"] == false);
     CHECK(none["structuredContent"] == json({{"open", false}}));
-    CHECK(call("blueprint_new", {{"id", "one"}, {"title", "One"}})["isError"] == false);
+    CHECK(call("blueprint_new", {{"title", "One"}})["isError"] == false);
     CHECK(call("instrument_save", json::object())["isError"] == false);
-    CHECK(call("blueprint_new", {{"id", "draft"}, {"title", "Draft"}})["isError"] == false);
+    CHECK(call("blueprint_new", {{"title", "Draft"}})["isError"] == false);
     // The app lists One once it has read its workspace's instruments again.
     bool listed = false;
     for (const auto end = Clock::now() + std::chrono::seconds(30); !listed && Clock::now() < end;) {
@@ -332,8 +332,10 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
         if (!carded) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     REQUIRE_MESSAGE(carded, app_out.text());
-    CHECK(call("blueprint_get", json::object())["structuredContent"]["id"] == "draft");
-    CHECK(call("blueprint_get", json::object())["structuredContent"]["open"] == true);
+    const json still_draft = call("blueprint_get", json::object())["structuredContent"];
+    CHECK(still_draft["id"].is_null());
+    CHECK(still_draft["open"] == true);
+    CHECK(still_draft["text"].get<std::string>().find("title = \"Draft\"") != std::string::npos);
 
     server->close_stdin();
     ExitStatus mcp_exit;

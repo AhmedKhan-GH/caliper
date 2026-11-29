@@ -85,8 +85,9 @@ public:
 
     // Starts over for a newly opened or edited blueprint: each state variable at
     // its initial value, each control at its start value, no picks. A value
-    // of an input that the new blueprint still has with the same type stays.
-    void reset(const blueprint::Blueprint& blueprint);
+    // of an input that the new blueprint still has with the same type stays
+    // when doc_id matches the previous reset.
+    void reset(const blueprint::Blueprint& blueprint, std::uint64_t doc_id = 0);
 
     // The value that `ref` reads now: the input's value or field, else its
     // default, else null.

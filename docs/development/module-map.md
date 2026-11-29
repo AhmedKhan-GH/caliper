@@ -53,7 +53,7 @@ The programmable graphics library in `src/builder/programs/library/` holds four 
 | `src/builder/acp/` | `src/builder/include/caliper_builder/acp/` | `caliper_builder_acp`, `caliper-acp-harness` | ACP v1 `AcpClient`, JSON-RPC, subprocess wrapper |
 | `src/builder/session/` | `src/builder/include/caliper_builder/session/` | `caliper_builder_session`, `caliper_builder_session_host`, `caliper-builder-host` | Workspace `Session`, resolver, event ring, command handlers |
 | `src/builder/mcp/` | `src/builder/include/caliper_builder/mcp/` | `caliper_builder_mcp`, `caliper-mcp` | Caliper MCP stdio bridge to `/v0/commands` |
-| `src/builder/agent/` | `src/builder/include/caliper_builder/agent/` | `caliper_builder_agent`, `caliper-agent-conformance` | OS key store, conformance runner, Caliper Agent (`src/builder/agent/caliper_agent/`) |
+| `src/builder/agent/` | `src/builder/include/caliper_builder/agent/` | `caliper_builder_agent`, `caliper-agent-conformance` | OS key store, conformance runner, Caliper Agent (`python/caliper/agent/`) |
 
 ## Caliper Python, Interpretability, and Tools
 

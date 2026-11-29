@@ -1,6 +1,6 @@
 """The browser's dashboard viewer end to end: the real blueprint page of the hidden app draws the programs of a live MNIST run.
 
-The hidden app and caliper-mcp start as in driver.py, the model runner starts examples/mnist/train.py, and a
+The hidden app and caliper-mcp start as in driver.py, the model runner starts python/caliper/examples/mnist.py, and a
 dashboard gets two scene panels that hold programs alone: digit_ring@1 pinned from the WORKSPACE, and
 confusion_grid@1 written INLINE into the blueprint. The dashboard is saved, the run trains until metrics are
 published, and tests/programmable_graphics/viewer_page.mjs opens the viewer link of the app's API file, which
@@ -50,7 +50,7 @@ def page(url, project, mode):
 
 def build(r, c):
     r.step("start the MNIST run and pause it")
-    r.call("blueprint_new", {"id": "viewer_check", "title": "Viewer Check"})
+    r.call("blueprint_new", {"title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
         "args": ["--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
@@ -87,7 +87,7 @@ def build(r, c):
     froms = {p["id"]: p["piece"]["from"] for p in blueprint.get("program", [])}
     if froms != {"digit_bars": "workspace", "confusion_view": "inline"}:
         raise Fail(f"the programs pin {froms}, not a workspace piece and an inline piece")
-    r.call("instrument_save", {})
+    saved = r.call("instrument_save", {"id": "viewer_check"})
 
     r.step("both programs compile, the run goes on")
     r.call("run_pause", {"op": "resume", "run": c.run})
@@ -95,6 +95,7 @@ def build(r, c):
         for half in ("derive", "draw"):
             c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half}, 120)
     c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)), 90)
+    return saved.get("id", "viewer_check")
 
 
 def run(a):
@@ -125,7 +126,7 @@ def run(a):
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
-    (ws / d.SCRIPT).write_text((ROOT / "examples" / "mnist" / "train.py").read_text())
+    (ws / d.SCRIPT).write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
     env.update({
         "CALIPER_AGENT_OFFLINE": "1", "CALIPER_HIDDEN": "1", "CALIPER_DATA_DIR": str(work / "data"),
         "CALIPER_USER_INSTRUMENTS_DIR": str(work / "user"), "CALIPER_WINDOW_SIZE": "1280x800",
@@ -154,8 +155,8 @@ def run(a):
         c = gp.Check(mcp, ws, work, work / "captures", HERE)
         c.app, c.mcp_path = a.app, a.mcp
         r = d.Run(c, approvals, transcript)
-        build(r, c)
-        url = json.loads(api_file.read_text())["blueprint_url"] + "&instrument=viewer_check"
+        saved_id = build(r, c)
+        url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for project in a.projects.split(","):
             r.step(f"the page draws both programs, {project}")
             got = page(url, project, "programs")
@@ -170,7 +171,7 @@ def run(a):
                 if n < MIN_PIXELS:
                     raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
         r.step("a saved dashboard that the app does not have open says so")
-        r.call("blueprint_new", {"id": "elsewhere", "title": "Elsewhere"})
+        r.call("blueprint_new", {"title": "Elsewhere"})
         got = page(url, a.projects.split(",")[0], "not-open")
         result["not_open"] = got
         if got.get("error") or got.get("banner") != NOT_OPEN:

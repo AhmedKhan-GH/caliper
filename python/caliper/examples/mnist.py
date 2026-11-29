@@ -1,7 +1,7 @@
 """Train the standard PyTorch MNIST CNN and watch it live in Caliper.
 
-    python examples/mnist/train.py [--mode window|app|attach|none]
-                                   [--steps N] [--device auto|mps|cpu]
+    python -m caliper.examples.mnist [--mode window|app|attach|none]
+                                     [--steps N] [--device auto|mps|cpu]
 
 Model, optimizer, learning-rate schedule, and normalization follow the official
 PyTorch MNIST example:
@@ -174,14 +174,14 @@ def train(
     lr_factor=None,
 ) -> dict[str, float | int]:
     """Run the MNIST training loop and publish live Caliper views."""
-    from caliper import interp as caliper_interp
+    from caliper._publish import publish as publish_tensor
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
     probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
     probe_labels = probe_y.to(torch.int32).contiguous()
-    caliper_interp.publish("probe.images", probe_images)
-    caliper_interp.publish("probe.labels", probe_labels)
+    publish_tensor("probe.images", probe_images)
+    publish_tensor("probe.labels", probe_labels)
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -208,7 +208,7 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        caliper_interp.publish("probe.logits", probe_out.detach().contiguous())
+        publish_tensor("probe.logits", probe_out.detach().contiguous())
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -294,7 +294,10 @@ def train(
 
 def build_parser() -> argparse.ArgumentParser:
     default_mode = "none" if os.environ.get("CALIPER_RUN_DIR") else "window"
-    ap = argparse.ArgumentParser(description="Train the PyTorch MNIST CNN with live Caliper views.")
+    ap = argparse.ArgumentParser(
+        prog="python -m caliper.examples.mnist",
+        description="Train the PyTorch MNIST CNN with live Caliper views.",
+    )
     ap.add_argument("--mode", choices=("none", "app", "attach", "window"), default=default_mode)
     ap.add_argument("--steps", type=int, default=None,
                     help="stop after this many optimizer steps (default: full epochs)")
@@ -343,13 +346,13 @@ def main(argv: list[str] | None = None) -> int:
         args.data_dir, args.batch_size, args.test_batch_size
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
-    from caliper import interp as caliper_interp
-    caliper_interp.publish(
+    from caliper._publish import publish as publish_tensor
+    publish_tensor(
         "probe.images",
         (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous(),
     )
-    caliper_interp.publish("probe.labels", probe_y.to(torch.int32).contiguous())
-    caliper_interp.publish(
+    publish_tensor("probe.labels", probe_y.to(torch.int32).contiguous())
+    publish_tensor(
         "probe.logits",
         torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
     )

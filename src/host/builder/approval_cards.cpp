@@ -92,26 +92,30 @@ std::string approval_who(const cb::CommandInvocation& inv) {
     return "Agent";
 }
 
-std::string approval_what(const cb::CommandInvocation& inv, const blueprint::Blueprint* open) {
+std::string approval_what(const cb::CommandInvocation& inv, const cb::OpenBlueprint* open) {
     const std::string& n = inv.name;
     const json& a = inv.args;
+    const blueprint::Blueprint* bp = open ? &open->blueprint : nullptr;
     std::string target;
     if (n == "panel.patch" || n == "panel.remove") {
-        target = panel_title(open, str_arg(a, "id"));
+        target = panel_title(bp, str_arg(a, "id"));
     } else if (n == "panel.create") {
         target = str_arg(a, "title");
         if (target.empty()) target = str_arg(a, "id");
     } else if (n.rfind("source.", 0) == 0 || n.rfind("loader.", 0) == 0) {
         target = str_arg(a, "id");
     } else if (n == "layout.place") {
-        target = panel_title(open, str_arg(a, "panel"));
+        target = panel_title(bp, str_arg(a, "panel"));
     } else if (n == "layout.set") {
         target = "layout";
     } else if (n == "blueprint.set_text") {
-        if (open) target = open->instrument.title && !open->instrument.title->empty() ? *open->instrument.title : open->instrument.id;
+        if (open)
+            target = open->blueprint.instrument.title && !open->blueprint.instrument.title->empty()
+                         ? *open->blueprint.instrument.title
+                         : open->id.value_or("Untitled");
     } else if (n == "instrument.save") {
         target = str_arg(a, "id");
-        if (target.empty() && open) target = open->instrument.id;
+        if (target.empty() && open) target = open->id.value_or("");
     } else if (n == "data.import") {
         const auto it = a.find("paths");
         if (it != a.end() && it->is_array() && !it->empty() && (*it)[0].is_string()) {
@@ -173,11 +177,11 @@ std::string approval_run_text(const cb::CommandInvocation& inv, const std::strin
     return "";
 }
 
-std::string approval_loss(const cb::CommandInvocation& inv, const blueprint::Blueprint* open) {
+std::string approval_loss(const cb::CommandInvocation& inv, const cb::OpenBlueprint* open) {
     const std::string& n = inv.name;
     const json& a = inv.args;
     std::string id = str_arg(a, "id");
-    if (n == "instrument.save" && id.empty() && open) id = open->instrument.id;
+    if (n == "instrument.save" && id.empty() && open) id = open->id.value_or("");
     if (n == "loader.update")
         return "Loader " + id + (bool_arg(a, "run", false) ? " overwritten and run" : " overwritten");
     if (n == "loader.run") return "Tables of loader " + id + " replaced";
@@ -351,8 +355,8 @@ ApprovalCard ApprovalCards::make_card(cb::Session& s, const cb::PendingApproval&
     c.who = approval_who(inv);
     const std::optional<cb::OpenBlueprint> open = s.open_blueprint();
     const blueprint::Blueprint* before = open ? &open->blueprint : nullptr;
-    c.what = approval_what(inv, before);
-    c.loss = approval_loss(inv, before);
+    c.what = approval_what(inv, open ? &*open : nullptr);
+    c.loss = approval_loss(inv, open ? &*open : nullptr);
     if (inv.name.rfind("run.", 0) == 0 || inv.name == "intervene.set" || inv.name == "intervene.clear") {
         // The script of the run that the command names (a managed run), else
         // of the attached script.

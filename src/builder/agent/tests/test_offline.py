@@ -1,4 +1,4 @@
-"""The offline switch (caliper_agent/offline.py): with CALIPER_AGENT_OFFLINE=1 nothing reaches a host off loopback.
+"""The offline switch (caliper/agent/offline.py): with CALIPER_AGENT_OFFLINE=1 nothing reaches a host off loopback.
 
 The bug this guards against: a test started the sidecar with a fake key but
 without its script switch, which the key store strips at spawn, so the
@@ -21,7 +21,7 @@ import threading
 
 import pytest
 
-from conftest import AGENT_DIR, FAKE_KEY, AgentProcess, message_text
+from conftest import FAKE_KEY, PYTHON_DIR, AgentProcess, message_text
 from fake_openai import FakeOpenAI
 
 
@@ -131,11 +131,11 @@ def test_a_loopback_openai_compatible_server_still_works_offline(caliper):
 def test_the_providers_refuse_to_be_built_offline():
     import httpx2
 
-    from caliper_agent.claude import ClaudeProvider
-    from caliper_agent.keyguard import Secret
-    from caliper_agent.offline import OfflineError, check_provider, is_stub_transport, offline
-    from caliper_agent.openai_compat import OpenAICompatProvider
-    from caliper_agent.stub_transport import StubTransport
+    from caliper.agent.claude import ClaudeProvider
+    from caliper.agent.keyguard import Secret
+    from caliper.agent.offline import OfflineError, check_provider, is_stub_transport, offline
+    from caliper.agent.openai_compat import OpenAICompatProvider
+    from caliper.agent.stub_transport import StubTransport
 
     assert offline()  # conftest turns the switch on for this process
     with pytest.raises(OfflineError) as caught:
@@ -166,10 +166,10 @@ def test_the_providers_refuse_to_be_built_offline():
 
 
 def test_the_clients_ignore_the_environment_offline():
-    from caliper_agent.keyguard import Secret
-    from caliper_agent.offline import trust_env
-    from caliper_agent.openai_compat import OpenAICompatProvider
-    from caliper_agent.probe import _openai_client
+    from caliper.agent.keyguard import Secret
+    from caliper.agent.offline import trust_env
+    from caliper.agent.openai_compat import OpenAICompatProvider
+    from caliper.agent.probe import _openai_client
 
     assert trust_env() is False
     provider = OpenAICompatProvider("http://127.0.0.1:9/v1", "m", None)
@@ -198,7 +198,7 @@ def test_a_proxy_on_loopback_is_not_used_offline(caliper, trap):
 
 
 def test_the_pytest_process_is_guarded():
-    import caliper_agent.offline as offline
+    import caliper.agent.offline as offline
 
     assert offline._installed   # conftest installs the guard in this process too
     assert not any(name in os.environ for name in offline.PROXY_ENV)
@@ -208,7 +208,7 @@ def test_the_pytest_process_is_guarded():
 
 
 def test_the_offline_switch_values():
-    from caliper_agent.offline import is_loopback_host, offline
+    from caliper.agent.offline import is_loopback_host, offline
 
     assert not offline({}) and not offline({"CALIPER_AGENT_OFFLINE": ""}) and not offline({"CALIPER_AGENT_OFFLINE": "0"})
     assert offline({"CALIPER_AGENT_OFFLINE": "1"}) and offline({"CALIPER_AGENT_OFFLINE": "yes"})
@@ -225,7 +225,7 @@ def test_the_offline_switch_values():
 # address.
 GUARD_CHILD = r"""
 import json, socket, sys
-from caliper_agent.offline import OfflineError, install_socket_guard
+from caliper.agent.offline import OfflineError, install_socket_guard
 
 reached = []
 
@@ -283,7 +283,7 @@ print(json.dumps({"refused": refused, "reached": reached}))
 
 def test_the_socket_guard_refuses_every_host_off_loopback():
     # In a child process, since the guard patches the socket module for good.
-    run = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(AGENT_DIR)!r})\n" + GUARD_CHILD],
+    run = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(PYTHON_DIR)!r})\n" + GUARD_CHILD],
                          capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
     assert run.returncode == 0, run.stderr
     doc = json.loads(run.stdout.strip().splitlines()[-1])

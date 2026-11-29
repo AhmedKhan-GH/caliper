@@ -45,10 +45,10 @@ struct Fixture {
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n");
         reopen();
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
-        ok(*s, "blueprint.new", {{"id", "dash"}});
+        ok(*s, "blueprint.new", {{"title", "Dash"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
         ok(*s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}});
-        ok(*s, "instrument.save");
+        ok(*s, "instrument.save", {{"id", "dash"}});
     }
     void reopen() {
         s.reset();
@@ -124,7 +124,7 @@ TEST_CASE("Allow all: saved for each principal, loaded at launch, no card but a 
     CHECK(f.last_event().allowed_by == "allow_all");
     // The replacement of an open blueprint with unsaved changes still asks.
     ok(*f.s, "panel.patch", retitle("Unsaved"));
-    CHECK(chat(*f.s, "blueprint.new", {{"id", "other"}}).error.code == "command.needs_approval");
+    CHECK(chat(*f.s, "blueprint.new", {{"title", "Other"}}).error.code == "command.needs_approval");
     CHECK(chat(*f.s, "instrument.open", {{"id", "dash"}}).error.code == "command.needs_approval");
     CHECK(f.title() == "Unsaved");
     // So does an overwrite of a saved instrument, and undo stays the person's.
@@ -345,7 +345,7 @@ TEST_CASE("a workspace in the settings folder, or that is the settings folder, w
         REQUIRE(s.set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
         const std::string before = read_text(o.permissions_file);
         REQUIRE(send(s, "data.import", {{"paths", {"data/metrics.csv"}}}, CommandOrigin::agent, "chat").ok);
-        REQUIRE(send(s, "blueprint.new", {{"id", "dash"}}, CommandOrigin::mcp, "").ok);
+        REQUIRE(send(s, "blueprint.new", {{"title", "Dash"}}, CommandOrigin::mcp, "").ok);
         REQUIRE(send(s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}}, CommandOrigin::mcp, "").ok);
         REQUIRE(send(s, "panel.create", {{"id", "loss"}, {"primitive", "series"}, {"bind", {{"x", "m.step"}, {"y", "m.loss"}}}},
                      CommandOrigin::agent, "chat")
@@ -380,7 +380,7 @@ TEST_CASE("no command writes a protected file, by its name, a relative path, a l
         CHECK(read_text(chat_file) == chat_text);
     };
     ok(s, "data.import", {{"paths", {"data/metrics.csv"}}});
-    ok(s, "blueprint.new", {{"id", "dash"}});
+    ok(s, "blueprint.new");
     // Under the protected names: every write has its own folder and suffix.
     CHECK(chat(s, "instrument.save", {{"id", "agent-permissions"}}).ok);
     CHECK(fs::exists(settings + "/instruments/agent-permissions/agent-permissions.blueprint.toml"));

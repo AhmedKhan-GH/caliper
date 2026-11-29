@@ -4,7 +4,7 @@ Caliper Agent (`caliper-agent`), its context bundle, stacked previews, provider 
 
 ## Bundled Python Runtime
 
-Today Caliper App locates `caliper-agent` through `CALIPER_AGENT_PYTHON` and the source package under `src/builder/agent/`. When `CALIPER_AGENT_PYTHON` is unset, `⌘K` offers only Ask in chat.
+Today Caliper App locates `caliper-agent` through `CALIPER_AGENT_PYTHON` and the source package under `python/caliper/agent/`. When `CALIPER_AGENT_PYTHON` is unset, `⌘K` offers only Ask in chat.
 
 For standalone distribution (`AGT-10`), `caliper-agent` and `caliper-mcp` ship inside the app bundle alongside a locked standalone Python runtime:
 

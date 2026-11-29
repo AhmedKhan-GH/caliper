@@ -60,7 +60,7 @@ public:
 };
 
 blueprint::Blueprint parse(const std::string& body) {
-    auto parsed = blueprint::parse_toml("caliper_blueprint = 3\n[instrument]\nid = \"a\"\n" + body);
+    auto parsed = blueprint::parse_toml("caliper_blueprint = 4\n" + body);
     REQUIRE_MESSAGE(parsed.ok(), body);
     return parsed.blueprint;
 }

@@ -80,7 +80,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         # caliper-agent as the chat's custom agent, from the source; its cases
         # are skipped without an interpreter that has its dependencies.
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}"
-        CALIPER_AGENT_SOURCE="${CMAKE_SOURCE_DIR}/src/builder/agent")
+        CALIPER_AGENT_SOURCE="${CMAKE_SOURCE_DIR}/python")
     set_target_properties(caliper_side_chat_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_dependencies(caliper_side_chat_tests caliper-chat-shot caliper-mcp caliper_acp_stub_agent caliper_chat_stub_agent)
     # Headless: the state machine against the stub agents, the launch, the

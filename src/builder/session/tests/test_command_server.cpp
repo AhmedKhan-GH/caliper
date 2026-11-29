@@ -83,14 +83,15 @@ TEST_CASE("GET /v0/commands gives the descriptor table and POST runs a command")
     CHECK(http(sv.port, "GET", "/v0/commands?token=" + sv.token, "").status == 200);
     CHECK(http(sv.port, "POST", "/v0/commands/blueprint.get?token=" + sv.token, "", "{}").status == 401);
 
-    const HttpReply made = sv.post("blueprint.new", {{"id", "web"}}, {"X-Caliper-Origin: mcp", "X-Caliper-Group: turn-1"});
+    const HttpReply made = sv.post("blueprint.new", {{"title", "Web"}}, {"X-Caliper-Origin: mcp", "X-Caliper-Group: turn-1"});
     CHECK(made.status == 200);
     const json env = made.json_body();
     CHECK(env["ok"] == true);
     CHECK(env["id"].get<std::string>().rfind("http-", 0) == 0);
-    CHECK(env["result"]["id"] == "web");
+    CHECK(env["result"]["text"].get<std::string>().find("title = \"Web\"") != std::string::npos);
     const HttpReply got = sv.post("blueprint.get", json::object());
-    CHECK(got.json_body()["result"]["id"] == "web");
+    CHECK(got.json_body()["result"]["id"].is_null());
+    CHECK(got.json_body()["result"]["json"]["instrument"]["title"] == "Web");
     // A failure is still HTTP 200, with the envelope.
     const HttpReply failed = sv.post("panel.remove", {{"id", "none"}});
     CHECK(failed.status == 200);
@@ -270,7 +271,7 @@ TEST_CASE("the server's origin is fixed when it starts, and X-Caliper-Origin can
         }
     }
     // A call without the header runs under the server's origin, mcp by default.
-    REQUIRE(sv.post("blueprint.new", {{"id", "fixed"}}).json_body()["ok"] == true);
+    REQUIRE(sv.post("blueprint.new", json::object()).json_body()["ok"] == true);
     const JournalRead read = read_journal(sv.s->workspace() + "/journal/commands.jsonl");
     REQUIRE(!read.events.empty());
     CHECK(read.events.back().origin == CommandOrigin::mcp);

@@ -48,7 +48,7 @@ export interface BlueprintPanel {
 
 export interface Blueprint {
   caliper_blueprint: number;
-  instrument: { id: string; title?: string; description?: string; layout_locked?: boolean };
+  instrument?: { title?: string; description?: string; layout_locked?: boolean };
   source?: BlueprintSource[];
   panel?: BlueprintPanel[];
   control?: BlueprintControl[];

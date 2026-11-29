@@ -36,19 +36,18 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
     std::vector<blueprint::Diagnostic> diagnostics;
     if (inv.name == "instrument.save") {
         // The saved file against the open blueprint it would be overwritten with.
-        const std::string id = str_arg(inv.args, "id", doc->blueprint.instrument.id);
+        const std::string id = str_arg(inv.args, "id", default_save_id(*doc));
         if (!valid_id(id)) return out;
-        blueprint::Blueprint saved = doc->blueprint;
-        saved.instrument.id = id;
-        after = blueprint::to_toml(saved);
+        after = blueprint::to_toml(doc->blueprint);
         const fs::path file = ws() / "instruments" / fs::u8path(id) / fs::u8path(id + ".blueprint.toml");
         if (read_file_bounded(file.u8string(), blueprint::limits::kTextBytes, &before, "blueprint.too_large")) before.clear();
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
-        diagnostics = blueprint::validate(saved, resolver()).diagnostics;
+        diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
     } else if (replaces_document(inv.name)) {
         // The open blueprint with unsaved changes against the one that would replace it.
         if (!doc->dirty()) return out;
         blueprint::Blueprint next;
+        std::string next_label = "blueprint.toml";
         if (inv.name == "blueprint.new") {
             next = new_blueprint_from_args(inv.args);
             diagnostics = blueprint::validate(next, resolver()).diagnostics;
@@ -59,11 +58,12 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
             if (loaded.error) return out;
             next = std::move(loaded.blueprint);
             diagnostics = std::move(loaded.diagnostics);
+            next_label = loaded.path;
         }
         before = blueprint::to_toml(doc->blueprint);
         after = blueprint::to_toml(next);
         before_label = blueprint_label();
-        after_label = next.instrument.id + ".blueprint.toml";
+        after_label = next_label;
     } else {
         return out;
     }
@@ -352,7 +352,7 @@ ApprovalDecision Session::Impl::base_policy(const CommandDescriptor& d, const Co
         std::string id = str_arg(inv.args, "id");
         if (id.empty()) {
             std::lock_guard<std::mutex> lock(doc_mutex);
-            if (doc) id = doc->blueprint.instrument.id;
+            if (doc) id = default_save_id(*doc);
         }
         if (!instrument_saved(id)) return ApprovalDecision::allow;
         bind_content(inv);  // the card shows the file as it would be written

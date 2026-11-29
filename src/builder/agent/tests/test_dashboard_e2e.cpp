@@ -97,7 +97,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
                          "tool_use", 0));
     steps.push_back(step({call("loader.run", {{"id", "run42_metrics"}}), call("loader.run", {{"id", "attn"}})},
                          "tool_use", 9000));
-    json instrument{{"id", dashboard.instrument.id}};
+    json instrument = json::object();
     if (dashboard.instrument.title) instrument["title"] = *dashboard.instrument.title;
     if (dashboard.instrument.description) instrument["description"] = *dashboard.instrument.description;
     steps.push_back(step({text_block("Now the blueprint."), call("blueprint.new", instrument)}, "tool_use", 9000));
@@ -110,7 +110,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     REQUIRE(dashboard.layout);
     steps.push_back(step({call("layout.set", {{"layout", layout_to_flat(*dashboard.layout, dashboard)}})},
                          "tool_use", 9000));
-    steps.push_back(step({call("instrument.save", json::object())}, "tool_use", 9000));
+    steps.push_back(step({call("instrument.save", {{"id", "run42-dashboard"}})}, "tool_use", 9000));
     steps.push_back(step({text_block("The dashboard is built and saved as run42-dashboard.")}, "end_turn", 9000));
     const std::string script = root + "/script.json";
     const std::string record = root + "/requests.jsonl";
@@ -140,15 +140,16 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     REQUIRE(fs::exists(api_file));
 
     const std::string builder = CALIPER_BUILDER_SOURCE_DIR;
+    const std::string python_dir = (fs::path(builder) / ".." / ".." / "python").lexically_normal().string();
     acp::SpawnOptions harness;
     harness.argv = {CALIPER_ACP_HARNESS,
                     "--agent",
-                    "'" + python + "' -P -m caliper_agent --command-table '" + builder +
+                    "'" + python + "' -P -m caliper.agent --command-table '" + builder +
                         "/commands/command_table.json' --api-file '" + api_file + "'",
                     "--cwd", ws,
                     "--env", std::string("ANTHROPIC_API_KEY=") + kFakeKey,
                     "--env", "CALIPER_AGENT_TEST_SCRIPT=" + script,
-                    "--env", "PYTHONPATH=" + builder + "/agent",
+                    "--env", "PYTHONPATH=" + python_dir,
                     "--env", "PYTHONDONTWRITEBYTECODE=1",
                     "--env", "CALIPER_AGENT_OFFLINE=1",  // no model server off loopback (offline.py)
                     "--prompt", "Build the run 42 dashboard from the files in data, and save it.",
@@ -264,7 +265,7 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
         REQUIRE(done_at.count(id));
         const json& change = change_of[id];
         REQUIRE_MESSAGE(change.is_object(), "no diff in the completed call");
-        CHECK(change["path"] == ws + "/instruments/run42-dashboard/run42-dashboard.blueprint.toml");
+        CHECK(change["path"] == ws + "/open.blueprint.toml");
         CHECK(change["new_text"] != change["old_text"]);
         if (!previous.empty()) CHECK(change["old_text"] == previous);
         previous = change["new_text"];

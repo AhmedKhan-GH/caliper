@@ -1732,13 +1732,6 @@
             "maxLength": 4096,
             "type": "string"
           },
-          "id": {
-            "description": "The instrument's id, such as attention-entropy.",
-            "maxLength": 64,
-            "minLength": 1,
-            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
-            "type": "string"
-          },
           "layout_locked": {
             "description": "Whether the whole layout is locked, making every component non-closable and fixing its layout; false when absent.",
             "type": "boolean"
@@ -1750,9 +1743,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "id"
-        ],
+        "required": [],
         "type": "object"
       },
       "destructive": false,
@@ -1760,7 +1751,6 @@
       "examples": [
         {
           "description": "Entropy of each attention head while the model trains.",
-          "id": "attention-entropy",
           "title": "Attention entropy"
         }
       ],
@@ -1770,22 +1760,17 @@
       "result": {
         "additionalProperties": false,
         "properties": {
-          "id": {
-            "description": "The instrument's id.",
-            "type": "string"
-          },
           "text": {
             "description": "The new blueprint's TOML text.",
             "type": "string"
           }
         },
         "required": [
-          "id",
           "text"
         ],
         "type": "object"
       },
-      "summary": "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and layout commands edit. A blueprint is the text that describes an instrument built from data: its sources, its panels and their layout. The id names the instrument, in lower case with digits, - and _. Undo returns to the blueprint that was open before."
+      "summary": "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and layout commands edit. A blueprint is the text that describes an instrument built from data: its sources, its panels and their layout. Undo returns to the blueprint that was open before."
     },
     {
       "agents": true,
@@ -1818,10 +1803,6 @@
       "result": {
         "additionalProperties": false,
         "properties": {
-          "id": {
-            "description": "The instrument id of the blueprint opened.",
-            "type": "string"
-          },
           "path": {
             "description": "The file opened, relative to the workspace.",
             "type": "string"
@@ -1855,7 +1836,6 @@
           }
         },
         "required": [
-          "id",
           "path",
           "warnings"
         ],
@@ -1895,8 +1875,11 @@
             "type": "boolean"
           },
           "id": {
-            "description": "The blueprint's instrument id.",
-            "type": "string"
+            "description": "The saved instrument's id in the workspace, or null when the open blueprint has not been saved as an instrument.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "json": {
             "additionalProperties": true,
@@ -1928,7 +1911,7 @@
         ],
         "type": "object"
       },
-      "summary": "Returns the open blueprint as its TOML text and as its canonical JSON form, with its instrument id, the file it was saved to or opened from, and whether it has unsaved changes. With instrument, it returns that saved instrument's blueprint instead, read from its files without opening it. When no blueprint is open and no instrument is named, it answers open false and nothing else, which is not an error: make one with blueprint.new or open one with blueprint.open or instrument.open. It changes nothing."
+      "summary": "Returns the open blueprint as its TOML text and as its canonical JSON form, with its saved instrument id (or null when unsaved), the file it was saved to or opened from, and whether it has unsaved changes. With instrument, it returns that saved instrument's blueprint instead, read from its files without opening it. When no blueprint is open and no instrument is named, it answers open false and nothing else, which is not an error: make one with blueprint.new or open one with blueprint.open or instrument.open. It changes nothing."
     },
     {
       "agents": true,
@@ -1941,7 +1924,7 @@
             "type": "boolean"
           },
           "text": {
-            "description": "The whole blueprint as TOML text, with caliper_blueprint = 3, an [instrument] table, [[source]] and [[panel]] tables and a [layout] table.",
+            "description": "The whole blueprint as TOML text, with caliper_blueprint = 4, an optional [instrument] table, [[source]] and [[panel]] tables and a [layout] table.",
             "maxLength": 262144,
             "minLength": 1,
             "type": "string"
@@ -1956,7 +1939,7 @@
       "effect": "edit",
       "examples": [
         {
-          "text": "caliper_blueprint = 3\n[instrument]\nid = \"loss\"\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"
+          "text": "caliper_blueprint = 4\n[instrument]\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"
         }
       ],
       "frame_thread": true,
@@ -1971,10 +1954,6 @@
           },
           "diff": {
             "description": "The change as a unified diff of the blueprint's canonical TOML text, before and after; empty when the text does not change.",
-            "type": "string"
-          },
-          "id": {
-            "description": "The blueprint's instrument id.",
             "type": "string"
           },
           "warnings": {
@@ -2006,7 +1985,6 @@
           }
         },
         "required": [
-          "id",
           "warnings",
           "diff",
           "applied"
@@ -7708,7 +7686,7 @@
         "additionalProperties": false,
         "properties": {
           "id": {
-            "description": "The instrument's id; the blueprint's own instrument id when absent.",
+            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled).",
             "maxLength": 64,
             "minLength": 1,
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -7763,7 +7741,7 @@
         ],
         "type": "object"
       },
-      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. The id is the blueprint's instrument id unless one is given. The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
+      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
     },
     {
       "agents": true,

@@ -20,7 +20,7 @@ flowchart LR
 
 ## Instruments
 
-An **Instrument** is the single concept for anything Caliper App opens. An instrument written in C++ builds against Caliper SDK (`caliper-sdk`), loads through Instrument ABI, and draws UI with ImGui and ImPlot. An instrument written as a TOML blueprint with `caliper_blueprint = 3` declares sources, panels, controls, and sandboxed WGSL pieces without native code.
+An **Instrument** is the single concept for anything Caliper App opens. An instrument written in C++ builds against Caliper SDK (`caliper-sdk`), loads through Instrument ABI, and draws UI with ImGui and ImPlot. An instrument written as a TOML blueprint with `caliper_blueprint = 4` declares sources, panels, controls, and sandboxed WGSL pieces without native code.
 
 Both forms open in the same workspace and attach to a live model run or inspect saved data. The builder assembles an instrument from live sources and panels by hand. Agents also create and edit instruments through the side chat, Caliper Agent (`caliper-agent`), Caliper MCP (`caliper-mcp`), and Caliper HTTP API.
 

@@ -310,7 +310,7 @@ export class BlueprintPage {
     if (env.result.text !== this.blueprintText) {
       this.blueprintText = env.result.text;
       this.blueprint = env.result.json as Blueprint;
-      this.layoutLocked = Boolean(this.blueprint.instrument.layout_locked);
+      this.layoutLocked = Boolean(this.blueprint.instrument?.layout_locked);
       this.closed.clear();
       this.hoverPanel = '';
       this.hoverClose = '';
@@ -318,7 +318,7 @@ export class BlueprintPage {
       this.key = new ColorKey(this.blueprint);
       this.programs.setBlueprint(this.blueprint);
       for (const id of [...this.panels.keys()]) if (!findPanel(this.blueprint, id) && !findControl(this.blueprint, id)) this.panels.delete(id);
-      const t = this.blueprint.instrument.title ?? this.blueprint.instrument.id;
+      const t = this.blueprint.instrument?.title || this.instrument;
       this.parts.title.textContent = t;
       document.title = `${t} · Caliper`;
     }
@@ -508,7 +508,7 @@ export class BlueprintPage {
         }, { x: 0, y: 0, w, h }, nowMs);
         needsAnim = true;
       } else {
-        const st = this.whole ?? (blueprint ? { label: 'No panels', detail: blueprint.instrument.id } : { label: this.status === 'offline' ? 'Offline' : 'Connecting', detail: this.instrument });
+        const st = this.whole ?? (blueprint ? { label: 'No panels', detail: blueprint.instrument?.title || this.instrument } : { label: this.status === 'offline' ? 'Offline' : 'Connecting', detail: this.instrument });
         drawState(ctx, st, { x: 0, y: 0, w, h });
       }
     } else {
@@ -573,7 +573,7 @@ export class BlueprintPage {
     const nPanels = blueprint ? (blueprint.panel ?? []).filter((p) => !this.closed.has(p.id)).length : 0;
     const nSources = blueprint?.source?.length ?? 0;
     const liveStatus = this.notOpen ? '' : formatProgressStatus(this.runProgress);
-    const items = [this.status, ...(blueprint ? [`instrument ${blueprint.instrument.id}`, `${nPanels} panel${nPanels === 1 ? '' : 's'}`,
+    const items = [this.status, ...(blueprint ? [`instrument ${this.instrument}`, `${nPanels} panel${nPanels === 1 ? '' : 's'}`,
       `${nSources} source${nSources === 1 ? '' : 's'}`, ...(this.layoutLocked ? ['layout locked'] : [])] : []),
       ...(liveStatus ? [liveStatus] : [])];
     const text = items.join('  ·  ');
@@ -669,7 +669,7 @@ export class BlueprintPage {
       notOpen: this.notOpen,
       banner: this.parts.banner && !this.parts.banner.hidden ? this.parts.banner.textContent ?? '' : '',
       instrument: this.instrument,
-      title: blueprint ? blueprint.instrument.title ?? blueprint.instrument.id : '',
+      title: blueprint ? blueprint.instrument?.title || this.instrument : '',
       layoutLocked: this.layoutLocked,
       controls: this.layout.panels.filter((lp) => lp.control).map((lp) => {
         const c = this.panels.get(lp.id)?.control ?? null;

@@ -152,7 +152,7 @@ message(STATUS "Configuring Caliper dependencies...")
 #                             PRIVATE-links this, so an
 #                             embedder that links just libcaliper (embed_host,
 #                             the Python extension) never pulls in the chrome
-#                             widgets or slang. DuckDB reaches
+#                             widgets. DuckDB reaches
 #                             it through caliper_host_lib; imgui/implot/implot3d/
 #                             ImGuiFileDialog through caliper::ui_stack.
 set(CALIPER_CORE_LIBS "")
@@ -374,23 +374,6 @@ endif()
 list(APPEND CALIPER_DEPENDENCY_LIBS ${CALIPER_DUCKDB_LIBS})
 message(STATUS "    ✓ DuckDB configured (target: duckdb_static)")
 
-# --- slang (SystemVerilog compiler library) ---
-# No in-tree target links slang::slang today; its configure is ~half of a fresh
-# configure and FetchContent-clones boost_regex + mimalloc. CALIPER_WITH_SLANG=OFF
-# skips it entirely (torch-free / Python-extension builds).
-if(NOT CALIPER_WITH_SLANG)
-    message(STATUS "  Skipping slang: CALIPER_WITH_SLANG=OFF")
-else()
-message(STATUS "  Configuring slang...")
-set(SLANG_INCLUDE_TOOLS OFF CACHE BOOL "" FORCE)
-set(SLANG_INCLUDE_TESTS OFF CACHE BOOL "" FORCE)
-set(SLANG_INCLUDE_DOCS OFF CACHE BOOL "" FORCE)
-set(SLANG_INCLUDE_PYLIB OFF CACHE BOOL "" FORCE)
-set(SLANG_INCLUDE_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(${THIRD_PARTY_DIR}/slang EXCLUDE_FROM_ALL)
-message(STATUS "    ✓ slang configured (target: slang::slang)")
-endif()  # CALIPER_WITH_SLANG
-
 # --- ImGuiColorTextEdit (Syntax-highlighted text editor widget) ---
 message(STATUS "  Configuring ImGuiColorTextEdit...")
 set(IMGUI_COLOR_TEXT_EDIT_SRC_DIR "${THIRD_PARTY_DIR}/ImGuiColorTextEdit")
@@ -509,7 +492,7 @@ endif()
 # Category 4: PyTorch (Large dependency)
 # ============================================================================
 # INSTRUMENT-ONLY. libcaliper / the caliper exe / embed_host never link libtorch:
-# TORCH_LIBRARIES is consumed by examples/mnist/instrument and the
+# TORCH_LIBRARIES is consumed by examples/mnist and the
 # torch-labelled tests, never appended to CALIPER_DEPENDENCY_LIBS. With
 # CALIPER_WITH_TORCH=OFF the whole category is skipped (no download, no
 # find_package(Torch)) and TORCH_LIBRARIES stays empty.

@@ -97,8 +97,8 @@ test('the page asks with the token and the viewer origin, and sends the version 
 /** A blueprint of every primitive in two tabs, with data in the forms the app sends. */
 function everyPrimitive(): { blueprint: Json; data: Record<string, Json> } {
   const blueprint = {
-    caliper_blueprint: 3,
-    instrument: { id: 'every', title: 'Every primitive' },
+    caliper_blueprint: 4,
+    instrument: { title: 'Every primitive' },
     source: [
       { id: 'acts', catalog: 'tensor:acts' }, { id: 'img', catalog: 'tensor:sample_png' },
       { id: 'cloud', catalog: 'tensor:embedding' }, { id: 'labels', catalog: 'tensor:embedding_labels' },
@@ -198,7 +198,7 @@ test('every primitive draws from the forms the app sends, with tabs', async ({ p
 
 test('states take the place of data: offline, mismatched, empty, a missing instrument and panel', async ({ page }) => {
   const blueprint = {
-    caliper_blueprint: 3, instrument: { id: 'st' },
+    caliper_blueprint: 4,
     source: [{ id: 'live', catalog: 'live:run/attn' }, { id: 'q', sql: 'SELECT step FROM run42_metrics WHERE step > 9' },
       { id: 'w', catalog: 'tensor:attn_weights' }, { id: 'd', from: 'w' }],
     panel: [
@@ -248,8 +248,8 @@ test('a refused token draws nothing of the instrument', async ({ page }) => {
 test('non-closable panels and Lock Layout hide close controls and refuse close commands', async ({ page }) => {
   const errors = await noErrors(page);
   const blueprint = {
-    caliper_blueprint: 3,
-    instrument: { id: 'locked-view', title: 'Locked View', layout_locked: false },
+    caliper_blueprint: 4,
+    instrument: { title: 'Locked View', layout_locked: false },
     panel: [
       { id: 'fixed', primitive: 'text', title: 'Fixed', closable: false, options: { text: 'Cannot close' } },
       { id: 'temp', primitive: 'text', title: 'Temporary', options: { text: 'Can close' } },
@@ -315,8 +315,8 @@ test('non-closable panels and Lock Layout hide close controls and refuse close c
 test('a waiting panel renders its progress overlay, live status and error state', async ({ page }) => {
   const errors = await noErrors(page);
   const blueprint = {
-    caliper_blueprint: 3,
-    instrument: { id: 'prog', title: 'Circuit Trace' },
+    caliper_blueprint: 4,
+    instrument: { title: 'Circuit Trace' },
     panel: [
       { id: 'graph', primitive: 'text', title: 'Attribution Graph', options: { text: 'The trace is not available.' } },
     ],

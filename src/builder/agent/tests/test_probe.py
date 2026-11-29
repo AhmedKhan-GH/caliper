@@ -18,13 +18,13 @@ from pathlib import Path
 
 import pytest
 
-from conftest import AGENT_DIR, FAKE_KEY, AgentProcess, message, text, widget_meta
+from conftest import FAKE_KEY, PYTHON_DIR, AgentProcess, message, text, widget_meta
 from fake_openai import FakeOpenAI
 
-from caliper_agent.capabilities import (CACHE_FILE, MAX_ENTRIES, TTL_S, CacheError, Entry, ProbeCache, resolve)
-from caliper_agent.keyguard import SCRUBBER, Secret
-from caliper_agent.probe import Capability, ProbeResult, probe_claude, probe_openai_compatible, solid_png
-from caliper_agent.stub_transport import StubTransport
+from caliper.agent.capabilities import (CACHE_FILE, MAX_ENTRIES, TTL_S, CacheError, Entry, ProbeCache, resolve)
+from caliper.agent.keyguard import SCRUBBER, Secret
+from caliper.agent.probe import Capability, ProbeResult, probe_claude, probe_openai_compatible, solid_png
+from caliper.agent.stub_transport import StubTransport
 
 MODEL_KEY = "sk-model-TESTONLY-0123456789abcdefghijklmn"
 
@@ -303,10 +303,10 @@ def test_the_cache_refuses_what_could_hold_a_secret(tmp_path):
 def run_probe_cli(*args: str, env_extra: dict | None = None) -> tuple[int, dict | None, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CALIPER_MODEL", "OPENAI_"))}
     env.pop("CALIPER_AGENT_TEST_SCRIPT", None)
-    env["PYTHONPATH"] = str(AGENT_DIR)
+    env["PYTHONPATH"] = str(PYTHON_DIR)
     env["CALIPER_AGENT_OFFLINE"] = "1"
     env.update(env_extra or {})
-    run = subprocess.run([sys.executable, "-P", "-m", "caliper_agent", "probe", *args],
+    run = subprocess.run([sys.executable, "-P", "-m", "caliper.agent", "probe", *args],
                          capture_output=True, text=True, env=env, timeout=120)
     doc = json.loads(run.stdout) if run.stdout.strip() else None
     return run.returncode, doc, run.stderr

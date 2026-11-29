@@ -60,12 +60,12 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
                              "SELECT range AS step, 20 + 3 * sin(range / 20.0) AS temp FROM range(300)");
     const std::vector<json> script = {
         {{"name", "data.import"}, {"args", {{"paths", {root + "/inputs/temps.parquet"}}, {"run", true}}}},
-        {{"name", "blueprint.new"}, {"args", {{"id", "temps-board"}, {"title", "Temperatures"}}}},
+        {{"name", "blueprint.new"}, {"args", {{"title", "Temperatures"}}}},
         {{"name", "source.add"}, {"args", {{"id", "t"}, {"catalog", "table:temps"}}}},
         {{"name", "panel.create"},
          {"args", {{"id", "curve"}, {"primitive", "series"}, {"title", "Temperature"},
                    {"bind", {{"x", "t.step"}, {"y", {"t.temp"}}}}}}},
-        {{"name", "instrument.save"}},
+        {{"name", "instrument.save"}, {"args", {{"id", "temps-board"}}}},
         {{"name", "instrument.open"}, {"args", {{"id", "temps-board"}}}},
     };
     {

@@ -660,9 +660,9 @@ struct BlueprintPage::Impl {
             panels = sources = 0;
             return;
         }
-        show(open->blueprint);
+        show(open->blueprint, open->id);
         dirty = open->dirty;
-        saved_id = saved_instrument(open->path);
+        saved_id = open->id.value_or("");
     }
 
     // The workspace id of a blueprint saved at `path` (relative to the workspace,
@@ -694,12 +694,12 @@ struct BlueprintPage::Impl {
         return dirty && !saved_id.empty() && browser_given == saved_id ? kBrowserNote : std::string();
     }
 
-    void show(const cb::blueprint::Blueprint& blueprint) {
+    void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
         runtime->set_blueprint(blueprint);
         has_blueprint = true;
         const auto& a = blueprint.instrument;
-        title = a.title && !a.title->empty() ? *a.title : a.id;
-        instrument_id = a.id;
+        instrument_id = open_id.value_or("");
+        title = a.title && !a.title->empty() ? *a.title : open_id.value_or("Untitled");
         layout_locked = a.layout_locked.value_or(false);
         panels = blueprint.panels.size();
         sources = blueprint.sources.size();
@@ -966,14 +966,9 @@ bool BlueprintPage::request_open(AppSession& session, const std::string& id, con
 bool BlueprintPage::request_new(AppSession& session, const std::string& title) {
     cb::Session* s = session.session();
     if (!s) return false;
-    const std::filesystem::path instruments = std::filesystem::path(s->workspace()) / "instruments";
-    const std::string id = pane_new_blueprint_id(title, [&](const std::string& x) {
-        std::error_code ec;
-        return std::filesystem::exists(instruments / x, ec);
-    });
     cb::CommandInvocation inv;
     inv.name = "blueprint.new";
-    inv.args = {{"id", id}, {"title", title.empty() ? id : title}};
+    inv.args = title.empty() ? nlohmann::json::object() : nlohmann::json{{"title", title}};
     inv.origin = cb::CommandOrigin::ui;
     impl_->request_new_f = s->queue().submit(std::move(inv));
     impl_->request_error.clear();
@@ -997,7 +992,7 @@ std::string BlueprintPage::open_title(AppSession& session) {
     const std::optional<cb::OpenBlueprint> open = s->open_blueprint();
     if (!open) return {};
     const auto& a = open->blueprint.instrument;
-    return a.title && !a.title->empty() ? *a.title : a.id;
+    return a.title && !a.title->empty() ? *a.title : open->id.value_or("Untitled");
 }
 
 bool BlueprintPage::has_unsaved_blueprint(AppSession& session) {
@@ -1041,7 +1036,7 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     im.bind(session);
     im.from_file = true;
     im.dirty = false;
-    im.show(file.blueprint);
+    im.show(file.blueprint, std::nullopt);
     return true;
 }
 
@@ -1124,6 +1119,7 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         case BlueprintKeyAction::none:
             break;
     }
+    im.refresh(session);
     return r;
 }
 
@@ -1296,7 +1292,10 @@ void BlueprintPage::leave() {
 
 const std::string& BlueprintPage::title() const { return impl_->title; }
 
-const std::string& BlueprintPage::instrument_id() const { return impl_->instrument_id; }
+const std::string& BlueprintPage::instrument_id() const {
+    if (impl_->has_blueprint && impl_->app) impl_->refresh(*impl_->app);
+    return impl_->instrument_id;
+}
 
 bool BlueprintPage::facts(const std::string& blueprint_path, BlueprintInstrumentFacts* out) {
     // One reading per file and change, on the frame thread.

@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
     if (!export_write_png_atomic(out_path.string(), rgba.data(), (uint32_t)width, (uint32_t)height, &why))
         return fail("cannot write " + out_path.string() + (why.empty() ? "" : ": " + why));
     std::printf("wrote %s: %s at %dx%d with the %s renderer\n", out_path.string().c_str(),
-                parsed.blueprint.instrument.id.c_str(), width, height, canvas->renderer_name());
+                parsed.blueprint.instrument.title.value_or("blueprint").c_str(), width, height, canvas->renderer_name());
     for (const auto& b : bounds) std::printf("  %s\n", b.c_str());
     canvas.reset();
     if (session) session->close();

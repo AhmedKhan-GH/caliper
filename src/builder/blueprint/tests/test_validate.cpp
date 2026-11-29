@@ -15,13 +15,13 @@ using nlohmann::json;
 namespace {
 
 // A blueprint around a body of sources and panels, with an instrument table.
-std::string blueprint_text(const std::string& body) { return "caliper_blueprint = 3\n[instrument]\nid = \"t\"\n" + body; }
+std::string blueprint_text(const std::string& body) { return "caliper_blueprint = 4\n[instrument]\n" + body; }
 
 cs::ValidationReport check(const std::string& body) { return cs::check_toml(blueprint_text(body), fixture_resolver()); }
 
 // The same, with root keys (such as `layout = "p"`) before the first table.
 cs::ValidationReport check_root(const std::string& root, const std::string& body) {
-    return cs::check_toml("caliper_blueprint = 3\n" + root + "\n[instrument]\nid = \"t\"\n" + body, fixture_resolver());
+    return cs::check_toml("caliper_blueprint = 4\n" + root + "\n[instrument]\n" + body, fixture_resolver());
 }
 
 // A tabs node nested `levels` times around the panel p.
@@ -289,7 +289,7 @@ TEST_CASE("warnings leave a blueprint valid") {
     const cs::Diagnostic* d = find(r.diagnostics, "blueprint.not_portable");
     REQUIRE(d);
     CHECK(d->severity == cs::Severity::warning);
-    CHECK(d->line == 10);  // located in the text
+    CHECK(d->line == 9);  // located in the text
 
     auto unknown = check(std::string("[[source]]\nid = \"u\"\ncatalog = \"tensor:not_loaded_yet\"\n") +
                          panel("p", "histogram", "values = \"u\""));
@@ -324,7 +324,6 @@ TEST_CASE("a resolver that throws is reported, and one that contradicts the id i
 
 TEST_CASE("validation checks a blueprint built in code") {
     cs::Blueprint s;
-    s.instrument.id = "built";
     s.instrument.title = std::string("bad \xC3 byte");
     cs::Source src;
     src.id = "a";
@@ -358,7 +357,7 @@ TEST_CASE("validation checks a blueprint built in code") {
     CHECK(has(r.diagnostics, "blueprint.wrong_type", "x"));
 
     cs::Blueprint later;
-    later.version = 4;
+    later.version = 5;
     auto v = cs::validate(later);
     REQUIRE(v.diagnostics.size() == 1);
     CHECK(v.diagnostics[0].code == "blueprint.unsupported_version");
@@ -369,12 +368,12 @@ TEST_CASE("validation errors of a TOML text point into the text") {
     const cs::Diagnostic* d = find(r.diagnostics, "blueprint.unknown_source");
     REQUIRE(d);
     CHECK(d->path == "panel[0].bind.values");
-    CHECK(d->line == 12);
+    CHECK(d->line == 11);
     CHECK(cs::to_json(*d) == json{{"severity", "error"},
                                   {"code", "blueprint.unknown_source"},
                                   {"message", d->message},
                                   {"path", "panel[0].bind.values"},
-                                  {"line", 12},
+                                  {"line", 11},
                                   {"column", d->column}});
 }
 
@@ -414,10 +413,13 @@ TEST_CASE("every documented code is reported at least once") {
     for (const std::string& body : bodies) note(check(body).diagnostics);
     note(cs::check_toml("caliper_blueprint = = 2").diagnostics);                       // syntax
     note(cs::check_toml(std::string(cs::limits::kTextBytes + 1, '#')).diagnostics);  // too_large
-    note(cs::check_toml("caliper_blueprint = 4\n").diagnostics);                       // unsupported_version
+    note(cs::check_toml("caliper_blueprint = 5\n").diagnostics);                       // unsupported_version
     {
         cs::Blueprint s;
-        s.instrument.id = "Bad";
+        cs::Source src;
+        src.id = "Bad";
+        src.catalog = "tensor:a";
+        s.sources.push_back(src);
         note(cs::validate(s).diagnostics);  // bad_id
     }
     {
@@ -510,9 +512,9 @@ TEST_CASE("a full report keeps its errors before its warnings") {
 
 namespace {
 
-// A version 3 blueprint around a body of panels, controls and a layout.
+// A version 4 blueprint around a body of panels, controls and a layout.
 cs::ValidationReport check_v2(const std::string& body, const cs::SourceResolver& resolver = fixture_resolver()) {
-    return cs::check_toml("caliper_blueprint = 3\n[instrument]\nid = \"t\"\n" + body, resolver);
+    return cs::check_toml("caliper_blueprint = 4\n" + body, resolver);
 }
 
 std::string control(const std::string& id, const std::string& kind, const std::string& bind,
@@ -642,7 +644,7 @@ TEST_CASE("a layout leaf names a panel or a control") {
 TEST_CASE("a Blueprint with a retired or unsupported version fails validation with blueprint.unsupported_version") {
     auto parsed = cs::parse_toml(fixture("instruments.blueprint.toml"));
     REQUIRE(parsed.ok());
-    for (std::int64_t bad_version : {0, 1, 2, 4}) {
+    for (std::int64_t bad_version : {0, 1, 2, 3, 5}) {
         CAPTURE(bad_version);
         cs::Blueprint s = parsed.blueprint;
         s.version = bad_version;

@@ -17,28 +17,27 @@ namespace {
 // `loss`; `panel_tail` follows the panel's keys, and `tail` follows
 // everything.
 std::string doc(const std::string& panel_tail, const std::string& tail = "") {
-    return "caliper_blueprint = 3\n"                               // 1
+    return "caliper_blueprint = 4\n"                               // 1
            "[instrument]\n"                                   // 2
-           "id = \"a\"\n"                                     // 3
-           "[[source]]\n"                                     // 4
-           "id = \"m\"\n"                                     // 5
-           "catalog = \"table:run42_metrics\"\n"              // 6
-           "[[state]]\n"                                      // 7
-           "id = \"token\"\n"                                 // 8
-           "type = \"integer\"\n"                             // 9
-           "[[state]]\n"                                      // 10
-           "id = \"name\"\n"                                  // 11
-           "type = \"text\"\n"                                // 12
-           "[[control]]\n"                                    // 13
-           "id = \"window\"\n"                                // 14
-           "kind = \"range\"\n"                               // 15
-           "bind = \"value\"\n"                               // 16
-           "options = { min = 0.0, max = 100.0, value = [10, 20] }\n"   // 17
-           "[[panel]]\n"                                      // 18
-           "id = \"loss\"\n"                                  // 19
-           "primitive = \"series\"\n"                         // 20
-           "bind = { x = \"m.step\", y = \"m.loss\" }\n" +    // 21
-           panel_tail + tail;                                 // 22 on
+           "[[source]]\n"                                     // 3
+           "id = \"m\"\n"                                     // 4
+           "catalog = \"table:run42_metrics\"\n"              // 5
+           "[[state]]\n"                                      // 6
+           "id = \"token\"\n"                                 // 7
+           "type = \"integer\"\n"                             // 8
+           "[[state]]\n"                                      // 9
+           "id = \"name\"\n"                                  // 10
+           "type = \"text\"\n"                                // 11
+           "[[control]]\n"                                    // 12
+           "id = \"window\"\n"                                // 13
+           "kind = \"range\"\n"                               // 14
+           "bind = \"value\"\n"                               // 15
+           "options = { min = 0.0, max = 100.0, value = [10, 20] }\n"   // 16
+           "[[panel]]\n"                                      // 17
+           "id = \"loss\"\n"                                  // 18
+           "primitive = \"series\"\n"                         // 19
+           "bind = { x = \"m.step\", y = \"m.loss\" }\n" +    // 20
+           panel_tail + tail;                                 // 21 on
 }
 
 // The diagnostics of `text` that these checks give: every error and warning,
@@ -108,7 +107,7 @@ TEST_CASE("an annotation's keys follow its kind") {
                              "kind = \"band\"\n"           // 30
                              "axis = \"x\"\n"));           // 31
     CHECK(has(ds, "blueprint.unknown_option", "panel[0].annotation[0].at"));
-    CHECK(line_of(ds, "blueprint.unknown_option") == 27);
+    CHECK(line_of(ds, "blueprint.unknown_option") == 26);
     CHECK(has(ds, "blueprint.missing_key", "panel[0].annotation[1].range"));
     CHECK(has(ds, "blueprint.unknown_option") + has(ds, "blueprint.missing_key") == 2);
     const auto label = ours(doc("[[panel.annotation]]\nid = \"l\"\nkind = \"label\"\nat = [1.0, 2.0]\n"
@@ -172,14 +171,14 @@ TEST_CASE("the references of annotations and their refusals") {
 
 TEST_CASE("a bound text in an annotation, a text panel and a readout") {
     // The format's own refusals, at the line of the format.
-    const auto open = ours(doc("[[panel.annotation]]\n"        // 22
-                               "id = \"l\"\n"                  // 23
-                               "kind = \"label\"\n"            // 24
-                               "at = [1.0, 2.0]\n"             // 25
-                               "text = \"Loss {v:.3f\"\n"      // 26
+    const auto open = ours(doc("[[panel.annotation]]\n"        // 21
+                               "id = \"l\"\n"                  // 22
+                               "kind = \"label\"\n"            // 23
+                               "at = [1.0, 2.0]\n"             // 24
+                               "text = \"Loss {v:.3f\"\n"      // 25
                                "fields = { v = \"m.loss\" }\n"));
     CHECK(has(open, "blueprint.bad_format", "panel[0].annotation[0].text"));
-    CHECK(line_of(open, "blueprint.bad_format") == 26);
+    CHECK(line_of(open, "blueprint.bad_format") == 25);
 
     const auto unknown = ours(doc("[[panel.annotation]]\nid = \"l\"\nkind = \"label\"\nat = [1.0, 2.0]\n"
                                   "text = \"{w}\"\nfields = { v = \"m.loss\" }\n"));

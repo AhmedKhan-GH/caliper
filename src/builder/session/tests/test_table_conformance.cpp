@@ -127,12 +127,13 @@ TEST_CASE("every source, panel and layout of every valid fixture passes the tabl
 
 TEST_CASE("blueprint.new and blueprint.set_text take what a blueprint's instrument and text may hold") {
     const blueprint::Blueprint s = parse_fixture("dashboard.blueprint.toml");
-    json a{{"id", s.instrument.id}, {"title", *s.instrument.title}, {"description", *s.instrument.description}};
+    json a{{"title", *s.instrument.title}, {"description", *s.instrument.description}};
     check_passes("blueprint.new", a);
+    check_passes("blueprint.new", json::object());
     check_passes("blueprint.set_text", json{{"text", blueprint::to_toml(s)}, {"dry_run", true}});
-    check_refused("blueprint.new", json{{"id", "Bad"}}, "args.id");
-    check_refused("blueprint.new", json{{"id", "ok"}, {"title", ""}}, "args.title");
-    check_refused("blueprint.new", json{{"id", "ok"}, {"description", std::string(4097, 'a')}}, "args.description");
+    check_refused("blueprint.new", json{{"id", "ok"}}, "args.id");
+    check_refused("blueprint.new", json{{"title", ""}}, "args.title");
+    check_refused("blueprint.new", json{{"description", std::string(4097, 'a')}}, "args.description");
 }
 
 TEST_CASE("the panel schemas take every slot and option of the format") {

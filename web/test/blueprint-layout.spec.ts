@@ -259,9 +259,7 @@ test('a scene panel goes by its scene when it has no title', () => {
   expect(panelTitle(s, p)).toBe('model');
 });
 
-const SHARES = `caliper_blueprint = 3
-[instrument]
-id = "shares"
+const SHARES = `caliper_blueprint = 4
 [[source]]
 id = "w"
 catalog = "tensor:w"
@@ -336,7 +334,7 @@ test('a leaf minimum is in characters and lines of the text scale', () => {
 test('the MNIST dashboard fills the window over its row of controls', () => {
   // The layout that the MNIST dashboard tests build, in canonical JSON.
   const s: Blueprint = {
-    caliper_blueprint: 3, instrument: { id: 'mnist_dashboard', title: 'MNIST Probe Dashboard' },
+    caliper_blueprint: 4, instrument: { title: 'MNIST Probe Dashboard' },
     panel: ['digits', 'samples', 'class_scores', 'acc_curve', 'loss_curve'].map((id) => ({ id, primitive: 'series' as const })),
     control: [{ id: 'ablate', kind: 'toggle', bind: 'intervene:conv1#3' }],
     layout: { split: 'vertical', children: [

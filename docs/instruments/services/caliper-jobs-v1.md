@@ -56,4 +56,4 @@ The host then continues to tear down the instrument. A job that ignores `cancell
 
 **Ids.** `submit` returns a job id. The id `0` is never valid and means the submission failed, for example because a headless host does not provide the service. `is_running` and `progress_of` return `false` and `0` for an unknown or finished id.
 
-[MNIST Example](../mnist-example.md#background-training) submits a background training job, polls `cancelled()`, publishes state under a mutex, and waits in teardown as described above.
+[MNIST Example](../mnist-example.md#background-training) (`examples/mnist/`) submits a background training job, polls `cancelled()`, publishes state under a mutex, and waits in teardown as described above.

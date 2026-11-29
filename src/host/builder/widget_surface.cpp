@@ -271,16 +271,9 @@ bool WidgetSurface::ensure_preview() {
     args["id"] = id;
     CommandResult r = session_.run("preview.begin", args);
     if (!r.ok && r.error.code == "blueprint.no_open_blueprint" && target_.kind == WidgetTarget::Kind::dropped_file) {
-        // A preview needs an open blueprint: a new one named after the loader,
+        // A preview needs an open blueprint: a new one titled after the loader,
         // from the ui origin, which Reject undoes again.
-        std::string sid;
-        for (char c : target_.loader) {
-            const char l = (char)std::tolower((unsigned char)c);
-            sid += (std::isalnum((unsigned char)l) || l == '-' || l == '_') ? l : '-';
-        }
-        if (sid.empty() || !std::isalpha((unsigned char)sid[0])) sid = "blueprint-" + sid;
-        if (sid.size() > 64) sid.resize(64);
-        const CommandResult n = session_.run("blueprint.new", {{"id", sid}, {"title", target_.loader}});
+        const CommandResult n = session_.run("blueprint.new", target_.loader.empty() ? json::object() : json{{"title", target_.loader}});
         if (n.ok) {
             // Its step, by the id history.list gives the top step now.
             std::string label;

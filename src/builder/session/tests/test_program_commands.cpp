@@ -119,7 +119,7 @@ json rows_args() {
 // panel chart.
 std::unique_ptr<Session> scene_session(const std::string& name) {
     auto s = open_session(fresh_dir(name) + "/workspace");
-    ok(*s, "blueprint.new", {{"id", "gpu"}});
+    ok(*s, "blueprint.new");
     ok(*s, "source.add", {{"id", "loss"}, {"catalog", "live:loss"}});
     ok(*s, "panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
     ok(*s, "panel.create", {{"id", "chart"}, {"primitive", "series"}, {"bind", {{"y", "loss"}}}});
@@ -133,7 +133,7 @@ CommandResult call(Session& s, const std::string& name, json args) { return invo
 TEST_CASE("programs: program.create adds a checked program with a diff and an undo step") {
     auto s = scene_session("program_create");
     const blueprint::Blueprint before = s->open_blueprint()->blueprint;
-    CHECK(before.version == 3);
+    CHECK(before.version == 4);
     json dry = rows_args();
     dry["dry_run"] = true;
     const json d = ok(*s, "program.create", dry);
@@ -291,7 +291,7 @@ TEST_CASE("programs: program.status lists the blueprint's items with what the pr
 TEST_CASE("programs: program.status lists the program of an operator that runs in the script, with kind operator") {
     // program.status reads the blueprint it is given, so the test parses it from TOML without a session.
     const blueprint::ParseResult parsed = blueprint::parse_toml(
-        "caliper_blueprint = 3\n[instrument]\nid = \"ops\"\n[[source]]\nid = \"w\"\n"
+        "caliper_blueprint = 4\n[[source]]\nid = \"w\"\n"
         "catalog = \"live:blocks.0.attn.proj.weight\"\ntransform = [{ op = \"surface\", max_cells = 4096 }]\n"
         "[[source]]\nid = \"recent\"\ncatalog = \"live:blocks.0.attn.proj.act\"\n"
         "transform = [{ op = \"window\", steps = 8 }, { op = \"surface\" }]\n");

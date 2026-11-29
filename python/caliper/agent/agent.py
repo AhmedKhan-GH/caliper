@@ -59,7 +59,7 @@ from .tools import Command, ToolSpec
 from .toolset import HandoffToolset
 from .widget import ScopeRule, WidgetError, parse_widget_meta, prompt_content, widget_tools
 
-log = logging.getLogger("caliper_agent.agent")
+log = logging.getLogger("caliper.agent.agent")
 
 PROTOCOL_VERSION = 1
 MAX_SESSIONS = 16

@@ -71,13 +71,13 @@ The root `pyproject.toml` defines `[test]`, `[agent]`, `[interp]`, and `[docs]` 
 
 ## CMake Presets and Options
 
-`CMakePresets.json` defines three presets for optimized, debug, and torch-free builds. Every preset selects Ninja, sets `BUILD_TESTS=ON`, turns `CALIPER_WITH_SLANG=OFF`, and enables `CALIPER_WGSL_FROM_SOURCE=ON`.
+`CMakePresets.json` defines three presets for optimized, debug, and torch-free builds. Every preset selects Ninja, sets `BUILD_TESTS=ON`, and enables `CALIPER_WGSL_FROM_SOURCE=ON`.
 
 | Preset | Build Directory | Build Type | Key Preset Overrides |
 |---|---|---|---|
-| `release` | `cmake-build-release` | `Release` | `BUILD_TESTS=ON`, `CALIPER_WITH_SLANG=OFF`, `CALIPER_WGSL_FROM_SOURCE=ON` |
-| `debug` | `cmake-build-debug` | `Debug` | `BUILD_TESTS=ON`, `CALIPER_WITH_SLANG=OFF`, `CALIPER_WGSL_FROM_SOURCE=ON` |
-| `release-notorch` | `cmake-build-notorch` | `Release` | `CALIPER_WITH_TORCH=OFF`, `USE_CUDA=OFF`, `BUILD_TESTS=ON`, `CALIPER_WITH_SLANG=OFF`, `CALIPER_WGSL_FROM_SOURCE=ON` |
+| `release` | `cmake-build-release` | `Release` | `BUILD_TESTS=ON`, `CALIPER_WGSL_FROM_SOURCE=ON` |
+| `debug` | `cmake-build-debug` | `Debug` | `BUILD_TESTS=ON`, `CALIPER_WGSL_FROM_SOURCE=ON` |
+| `release-notorch` | `cmake-build-notorch` | `Release` | `CALIPER_WITH_TORCH=OFF`, `USE_CUDA=OFF`, `BUILD_TESTS=ON`, `CALIPER_WGSL_FROM_SOURCE=ON` |
 
 Configure and build the release target from the repository root. On macOS the binary lands at `cmake-build-release/caliper`, and on Windows it lands at `cmake-build-release\caliper.exe`.
 
@@ -86,17 +86,16 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-The core build compiles no instruments by default. External C++ instruments build against an installed Caliper SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), as [Hello World](../instruments/hello-world.md) and [Caliper SDK Package](../instruments/sdk-package.md) describe. Set `CALIPER_BUILD_INSTRUMENTS=ON` to compile `examples/hello_world` and (with LibTorch) `examples/mnist/instrument` inside the core build.
+The core build compiles no instruments by default. External C++ instruments build against an installed Caliper SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), as [Hello World](../instruments/hello-world.md) and [Caliper SDK Package](../instruments/sdk-package.md) describe. Set `CALIPER_BUILD_INSTRUMENTS=ON` to compile `examples/hello_world` and (with LibTorch) `examples/mnist` inside the core build.
 
 | Option | Default | Effect |
 |---|---|---|
-| `CALIPER_WITH_SLANG` | `OFF` | Configures the vendored SystemVerilog `slang` submodule (presets keep it `OFF`) |
 | `CALIPER_WGSL_FROM_SOURCE` | `OFF` (`ON` in presets) | Builds `caliper_wgsl` with `cargo` via `tools/shaders/caliper-wgsl/build_library.py` |
 | `CALIPER_WGSL_LIBRARY` | Empty | Uses a prebuilt `libcaliper_wgsl.a` or `caliper_wgsl.lib` directly |
 | `CALIPER_WGSL_DOWNLOAD` | `OFF` | Downloads the SHA-256 pinned `caliper_wgsl` archive from `CALIPER_WGSL_URL` |
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, Caliper MCP (`caliper-mcp`), builder UI, and DuckDB `json` extension |
 | `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Python extensions under `python/` |
-| `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist/instrument` in the core tree |
+| `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist` in the core tree |
 | `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Downloads LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
 | `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper_viewer`) on macOS |
 | `CALIPER_BUILD_EXAMPLES` | `ON` | Builds `examples/embed_host` |
@@ -118,7 +117,7 @@ cmake --build --preset release
 
 ### LibTorch Downloads and FetchContent Pins
 
-The `caliper` executable and `libcaliper` never link LibTorch. Only C++ instruments such as `examples/mnist/instrument` and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` downloads prebuilt LibTorch 2.5.1 into `third_party/` at configure time.
+The `caliper` executable and `libcaliper` never link LibTorch. Only C++ instruments such as `examples/mnist` and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` downloads prebuilt LibTorch 2.5.1 into `third_party/` at configure time.
 
 | Platform | Archive Selection | Target Folder |
 |---|---|---|
@@ -142,7 +141,7 @@ Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on
 .venv/bin/python scripts/build_netio.py
 ```
 
-`pyproject.toml` builds wheels through `scikit-build-core` inside a persistent `build/{wheel_tag}` directory so DuckDB compiles once. The wheel targets `_native`, `_live`, `_netio`, `_producer`, and `caliper_viewer` (installed as `caliper/bin/caliper-viewer`). It configures with `CALIPER_WITH_BUILDER=OFF`, `CALIPER_WITH_TORCH=OFF`, `CALIPER_WITH_SLANG=OFF`, and `BUILD_TESTS=OFF`.
+`pyproject.toml` builds wheels through `scikit-build-core` inside a persistent `build/{wheel_tag}` directory so DuckDB compiles once. The wheel targets `_native`, `_live`, `_netio`, `_producer`, and `caliper_viewer` (installed as `caliper/bin/caliper-viewer`). It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`.
 
 To stage `_native`, `_live`, and `caliper_viewer` from a CMake build directory without a wheel install, run `scripts/py_stage.sh`. That script creates symlinks to `python/caliper/*.py`, the compiled extensions, and `caliper_viewer` inside `<build-dir>/py/caliper`.
 
@@ -204,7 +203,7 @@ Three scripts generate reference pages from repository sources. Run each script 
 | Command | Generated File | Canonical Source |
 |---|---|---|
 | `python3 scripts/generate_mcp_reference.py --write` | `docs/reference/mcp-commands.md` | `src/builder/commands/command_table.json` |
-| `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` |
+| `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` |
 | `python3 scripts/generate_packages_reference.py --write` | `docs/reference/packages-and-dependencies.md` | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` |
 
 Install the `[docs]` extra from `pyproject.toml` into `.docs-venv` and run the same documentation gates that `.github/workflows/docs.yml` executes:

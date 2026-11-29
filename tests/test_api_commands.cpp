@@ -295,7 +295,7 @@ struct SessionApp {
 
 // A blueprint with one instrument id, saved once, so that saving again overwrites.
 void save_one_instrument(uint16_t port) {
-    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp")["ok"] == true);
+    REQUIRE(command(port, "blueprint.new", {{"title", "Dash"}}, "mcp")["ok"] == true);
     const json saved = command(port, "instrument.save", json::object(), "mcp");
     INFO(saved.dump());
     REQUIRE(saved["ok"] == true);
@@ -343,7 +343,7 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
     CHECK(none["result"] == json({{"open", false}}));
 
     // Blueprint edits, which run on the frame thread, with a group from the header.
-    CHECK(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp", "turn-1")["ok"] == true);
+    CHECK(command(port, "blueprint.new", {{"title", "Dash"}}, "mcp", "turn-1")["ok"] == true);
     const json made = command(port, "panel.create",
                               {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}}, "agent");
     INFO(made.dump());
@@ -351,7 +351,8 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
     CHECK(made["result"]["applied"] == true);
     const json got = command(port, "blueprint.get", json::object());
     REQUIRE(got["ok"] == true);
-    CHECK(got["result"]["id"] == "dash");
+    CHECK(got["result"]["id"].is_null());
+    CHECK(got["result"]["json"]["instrument"]["title"] == "Dash");
     REQUIRE(app.session->open_blueprint().has_value());
     CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
     const json history = command(port, "history.list", json::object());
@@ -368,7 +369,7 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
     INFO(undone.dump());
     REQUIRE(undone["ok"] == true);
     CHECK(app.session->open_blueprint()->blueprint.panels.empty());
-    CHECK(app.session->open_blueprint()->blueprint.instrument.id == "dash");
+    CHECK(app.session->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Dash"));
     CHECK(command(port, "history.redo", json::object())["ok"] == true);
     CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
 
@@ -393,13 +394,13 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
 
     // What the command layer refuses comes with 200.
     CHECK(error_code(command(port, "no.such", json::object())) == "command.unknown");
-    const json bad = command(port, "blueprint.new", {{"id", 5}});
+    const json bad = command(port, "blueprint.new", {{"title", 5}});
     CHECK(error_code(bad) == "command.invalid_args");
     CHECK(bad["error"]["where"].get<std::string>().rfind("args", 0) == 0);
-    CHECK(error_code(command(port, "blueprint.new", {{"id", "x"}}, "mcp", "not a group")) == "command.invalid_invocation");
+    CHECK(error_code(command(port, "blueprint.new", {{"title", "X"}}, "mcp", "not a group")) == "command.invalid_invocation");
     CHECK(error_code(command(port, "panel.create", {{"id", "note"}, {"primitive", "text"}}, "mcp")) != "");
     // An invalid group or name ran nothing.
-    CHECK(app.session->open_blueprint()->blueprint.instrument.id == "dash");
+    CHECK(app.session->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Dash"));
 }
 
 TEST_CASE("api commands: the viewer token opens the blueprint page and runs its reads from the viewer origin only") {
@@ -416,7 +417,7 @@ TEST_CASE("api commands: the viewer token opens the blueprint page and runs its 
                                               std::to_string(body.size()) + "\r\n",
                                           body));
     };
-    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}})["ok"] == true);
+    REQUIRE(command(port, "blueprint.new", {{"title", "Dash"}})["ok"] == true);
     REQUIRE(command(port, "panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}})["ok"] ==
             true);
     REQUIRE(command(port, "instrument.save", json::object())["ok"] == true);
@@ -565,7 +566,7 @@ TEST_CASE("api commands: a destructive command from mcp or agent is held while t
 TEST_CASE("api commands: with review on, an agent's blueprint edit is held with its diff until the person approves") {
     SessionApp app;
     const uint16_t port = app.port();
-    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}}, "mcp")["ok"] == true);
+    REQUIRE(command(port, "blueprint.new", {{"title", "Dash"}}, "mcp")["ok"] == true);
     app.session->set_review(caliper_builder::CommandOrigin::mcp, true);
 
     const int held = send_command(port, "panel.create",
@@ -618,7 +619,7 @@ TEST_CASE("api commands: events.wait is a long poll that the server holds until 
         return read_response(send_command(port, "events.wait", {{"kinds", {"pick"}}, {"timeout_s", 30}}, "mcp", "", ""));
     });
     REQUIRE(wait_for([&] { return ring.waiting(caliper_builder::EventKind::pick) > 0; }));
-    CHECK(command(port, "blueprint.new", {{"id", "dash"}}, "mcp")["ok"] == true);
+    CHECK(command(port, "blueprint.new", json::object(), "mcp")["ok"] == true);
     CHECK(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
     caliper_builder::Event pick;
     pick.kind = caliper_builder::EventKind::pick;
@@ -682,11 +683,11 @@ TEST_CASE("api commands: caliper-mcp drives a session through the app's API serv
     const json table = caliper_builder::command_table_to_json();
     for (const auto& c : table["commands"]) agents_may += c["agents"] == true;
     CHECK(tools["result"]["tools"].size() == agents_may);
-    const json result = child.call("new", "blueprint_new", {{"id", "from-mcp"}, {"title", "From MCP"}});
+    const json result = child.call("new", "blueprint_new", {{"title", "From MCP"}});
     INFO(result.dump());
     CHECK(result["isError"] == false);
     REQUIRE(app.session->open_blueprint().has_value());
-    CHECK(app.session->open_blueprint()->blueprint.instrument.id == "from-mcp");
+    CHECK(app.session->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("From MCP"));
     CHECK(child.finish().success());
     CHECK(child.all_err().find("the app's command table") != std::string::npos);
     CHECK(child.all_out().find(kMcpToken) == std::string::npos);
@@ -701,7 +702,7 @@ TEST_CASE("api commands: the origin is the token's, whatever X-Caliper-Origin cl
     const uint16_t port = app.port();
     app.session->set_review(caliper_builder::CommandOrigin::mcp, true);
     app.session->set_review(caliper_builder::CommandOrigin::agent, true);
-    CHECK(command(port, "blueprint.new", {{"id", "dash"}, {"title", "Dash"}})["ok"] == true);
+    CHECK(command(port, "blueprint.new", {{"title", "Dash"}})["ok"] == true);
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}};
     // An mcp or agent token, with no header or with a header that claims api,
     // ui or builder: the edit runs from the token's origin and waits for
@@ -753,7 +754,7 @@ TEST_CASE("api commands: an agent's mode follows its token's client, and no requ
     const std::string widget = app.server->issue_token("agent", "widget");
     REQUIRE_FALSE(chat.empty());
     CHECK(app.server->issue_token("agent", "Chat!").empty());
-    REQUIRE(command(port, "blueprint.new", {{"id", "dash"}})["ok"] == true);   // the person's token
+    REQUIRE(command(port, "blueprint.new", json::object())["ok"] == true);   // the person's token
     auto post = [&](const std::string& token, const std::string& name, const json& args, const std::string& extra = {}) {
         const std::string body = args.dump();
         return send_request(port, "POST", "/v0/commands/" + name,

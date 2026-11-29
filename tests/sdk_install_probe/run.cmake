@@ -2,8 +2,9 @@
 #   1. install the SDK component of the core build to <WORK_DIR>/prefix, check
 #      that it holds none of the embed headers, and with WITH_EMBED=ON install
 #      the embed component into the same prefix;
-#   2. copy this folder and examples/hello_world to <WORK_DIR> and build each copy
-#      with only -DCMAKE_PREFIX_PATH=<WORK_DIR>/prefix;
+#   2. copy this folder to <WORK_DIR>, verify the SDK installed examples under
+#      share/caliper-sdk/examples/, and build probe plus the installed hello_world
+#      example with only -DCMAKE_PREFIX_PATH=<WORK_DIR>/prefix;
 #   3. run the probe's doctest binary, check that hello_world's library and stamped
 #      manifest exist, and check that neither build refers to the source tree;
 #   4. build a copy of no_embed/, an instrument source that includes caliper/embed.h
@@ -103,8 +104,36 @@ build_copy(probe tests/sdk_install_probe)
 check_no_source_refs(probe)
 run("Running the probe" "${WORK_DIR}/probe-build/probe${EXE_SUFFIX}")
 
-build_copy(hello_world examples/hello_world)
+# The SDK installs the hello_world and mnist instrument examples under
+# share/caliper-sdk/examples/, without MNIST recordings or notebooks.
+foreach(rel
+        hello_world/CMakeLists.txt
+        hello_world/hello_world.caliper.toml
+        hello_world/hello_world.cpp
+        hello_world/tests/test_hello_world.cpp
+        mnist/CMakeLists.txt
+        mnist/mnist.caliper.toml
+        mnist/mnist.cpp)
+    if(NOT EXISTS "${prefix}/share/caliper-sdk/examples/${rel}")
+        message(FATAL_ERROR "the SDK did not install share/caliper-sdk/examples/${rel}")
+    endif()
+endforeach()
+foreach(unwanted mnist/recording mnist/train.ipynb)
+    if(EXISTS "${prefix}/share/caliper-sdk/examples/${unwanted}")
+        message(FATAL_ERROR "the SDK must not install share/caliper-sdk/examples/${unwanted}")
+    endif()
+endforeach()
+
+# Build the installed hello_world example directly against the installed SDK prefix
+# and run its fixture test.
+run("Configuring hello_world" "${CMAKE_COMMAND}"
+    -S "${prefix}/share/caliper-sdk/examples/hello_world"
+    -B "${WORK_DIR}/hello_world-build" ${configure_args})
+run("Building hello_world" "${CMAKE_COMMAND}" --build "${WORK_DIR}/hello_world-build"
+    --config "${BUILD_TYPE}")
 check_no_source_refs(hello_world)
+run("Testing hello_world" "${CMAKE_CTEST_COMMAND}"
+    --test-dir "${WORK_DIR}/hello_world-build" -C "${BUILD_TYPE}" --output-on-failure)
 set(instruments "${WORK_DIR}/hello_world-build/instruments")
 set(library "${instruments}/${LIB_PREFIX}hello_world${LIB_SUFFIX}")
 set(manifest "${instruments}/hello_world.caliper.toml")
