@@ -26,6 +26,8 @@ hooks:
   - docs-theme/hooks/c_reference.py
   # Serves <caliper-replay>, the recorded MNIST run, fallback capture, and built WASM views under assets/caliper-replay/.
   - docs-theme/hooks/replay_assets.py
+  # Keeps legacy URLs working after documentation moves.
+  - docs-theme/hooks/redirects.py
 # A local `mkdocs serve` rebuilds when the registry, Caliper Python, C headers, or dependency manifests change.
 watch:
   - roadmap

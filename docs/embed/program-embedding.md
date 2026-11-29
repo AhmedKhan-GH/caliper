@@ -16,8 +16,9 @@ flowchart LR
 
 The embedding program links the package, then creates the core, attaches a canvas, loads an instrument, and pumps frames.
 
-The contract behind each step is in [Caliper Embed](embedding-api.md).
+The contract behind each step is in [Caliper Embed Reference](embedding-api.md).
 `examples/embed_host` is a complete program that follows this guide.
+For deeper task walkthroughs, see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 
 The steps use macOS with Metal. Windows uses the same package with Vulkan
 (`caliper_embed.dll`).
@@ -146,3 +147,10 @@ It prints the version of the library, the log lines of the core and the log
 lines of the instrument. Then it prints one line with the frames it pumped and the
 pixels the instrument drew. It exits with code 0 when the instrument drew.
 `CALIPER_EMBED_EXIT_AFTER` sets how many seconds it runs (1 by default).
+
+## Next Steps
+
+- Read [Package Linking](linking.md) for Windows DLL copies, macOS rpath rules, and torch-free builds.
+- Read [Core Frame Loop](frame-loop.md) for windowed `NSView*` and `HWND` canvases, input events, and built-in tensor views.
+- Read [Windowless Mode](windowless-mode.md) for offscreen RGBA8 readback and `caliper_embed_install` checks.
+- Read [Host Services](host-services.md) to use metrics, background jobs, artifacts, and SQL from native code.
