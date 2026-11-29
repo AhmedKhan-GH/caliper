@@ -44,6 +44,22 @@ Caliper's agent and key store share one preset table:
 | `lmstudio` | LM Studio | `http://localhost:1234/v1`, or another host with `--base-url` | None |
 | `custom` | Custom | `--base-url`, required | Optional, in `CALIPER_MODEL_API_KEY` |
 
+Every base URL was read from the documentation of its service or project on 15 November 2026. The second group are services and servers that the Custom preset reaches. None of them was run for this page.
+
+| Service or server | Base URL | Preset | Source |
+|---|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | OpenAI | [openai-python README](https://github.com/openai/openai-python/blob/main/README.md) |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | Gemini | [OpenAI compatibility](https://aistudio.google.com/docs/openai) of the Gemini API |
+| OpenRouter | `https://openrouter.ai/api/v1` | OpenRouter | [Quickstart](https://openrouter.ai/docs/quickstart) |
+| Ollama | `http://localhost:11434/v1` | Ollama | [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility) |
+| LM Studio | `http://localhost:1234/v1` | LM Studio | [OpenAI compatibility endpoints](https://lmstudio.ai/docs/developer/openai-compat) |
+| Mistral | `https://api.mistral.ai/v1` | Custom | [Migration guides](https://docs.mistral.ai/resources/migration-guides) |
+| DeepSeek | `https://api.deepseek.com` | Custom | [API documentation](https://api-docs.deepseek.com/) |
+| Groq | `https://api.groq.com/openai/v1` | Custom | [OpenAI compatibility](https://console.groq.com/docs/openai) |
+| llama.cpp server | `http://127.0.0.1:9931/v1`, its default host and port | Custom | [Server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) |
+| vLLM | `http://localhost:8000/v1` | Custom | [Quickstart](https://docs.vllm.ai/en/latest/getting_started/quickstart/) |
+| `mlx_lm.server` | `http://localhost:8080/v1` | Custom | [HTTP model server](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md) |
+
 The person always chooses the model. The Claude, OpenAI, Gemini and OpenRouter presets take no other base URL, so a
 preset's key goes only to that preset's host. A base URL must be an http or https address without a user name, password,
 query or fragment. Any other address makes the agent exit with 2. The answer to `initialize` names the choice, with the
