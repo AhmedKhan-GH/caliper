@@ -40,7 +40,9 @@ In the script, the operator is a built-in program with the id `operator.<source>
 
 ## Tensor Output
 
-A program may declare the output kind `tensor`: `output = { kind = "tensor", shape = [16] }`, with 1 to 4 axes and at most 1,000,000 elements. The WGSL declares `var<storage, read_write> out: array<f32>`. After each pass, the script publishes the first elements of `out` as a snapshot of the live view `program.<id>`, with the stamp of the step. An operator uses this output for its result, and an agent can use it to write one row of a statistic at each pass into a source that keeps its steps.
+A program may declare the output kind `tensor`: `output = { kind = "tensor", shape = [16] }`. Its `shape` is a non-empty list of positive integers. `limits.memory_mb` and the storage buffer limit of the GPU bound its size, not a fixed 4-axis or 1,000,000-element cap. Messages on wire protocol 3.2 retain the 4-axis and 1,000,000-element wire check.
+
+The WGSL declares `var<storage, read_write> out: array<f32>`. After each pass, the script publishes the first elements of `out` as a snapshot of the live view `program.<id>`, with the stamp of the step. An operator uses this output for its result, and an agent can use it to write one row of a statistic at each pass into a source that keeps its steps.
 
 ## Program Parameters
 

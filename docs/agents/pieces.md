@@ -85,7 +85,7 @@ A field type is `f32`, `i32`, `u32`, `vec2<f32>`, `vec4<f32>`, `vec2<u32>` or `v
 
 A published buffer holds at most 128 MiB because each viewer binds it whole. This limit matches the default WebGPU storage limit. A published texture holds at most 256 MiB, enough for 8,192 by 8,192 RGBA8 or R32 texels.
 
-The published resources of a piece hold at most 512 MiB together. The history reserves that amount for resources within its 768 MiB total budget. When resources use the full budget, sources share the other 256 MiB. A single source keeps at most 128 MiB.
+The published resources of a piece hold at most 512 MiB together under the protocol cap. The total step-history budget is 2 percent of physical RAM with a 768 MiB floor, and `CALIPER_HISTORY_BUDGET` overrides it. The history reserves up to 512 MiB of that budget for published resources. At the 768 MiB floor, sources share at least the other 256 MiB, and one source keeps at most 128 MiB.
 
 The `lines@1` piece holds 4,194,304 segments in separate 32-byte endpoint rows and 8-byte pick rows. The `mesh@1` piece holds 4,194,304 vertices in separate 32-byte vertex rows and 12-byte attribute rows. Its 4,194,304 triangles, 256 MiB texture, and flag word bring the resource maximum to 480 MiB plus 4 bytes. The split retains scalar values, colors, normals, UVs, and pick indices.
 
@@ -434,7 +434,7 @@ The app keeps only a version that the pinned piece declares. The program must be
 | Resources of one program | 8, as many as a piece declares |
 | Resources of all programs | 128, 8 for each of the 16 programs of a script |
 | Bytes of one resource version | 128 MiB for buffers, 256 MiB for textures |
-| Bytes of all resources | 512 MiB within the history budget of 768 MiB |
+| Bytes of all resources | 512 MiB within the step-history budget (2 percent of physical RAM, 768 MiB floor, or `CALIPER_HISTORY_BUDGET`) |
 
 Over the bytes of all resources, the largest rings drop every second version first. Then the largest rings drop their oldest versions, down to one version each. A version that does not fit beside one version of each other resource is not kept. The history can keep two versions of a texture of 256 MiB alone. Other resources share the same budget. Of a piece that publishes 512 MiB at each pass, it keeps one version of each resource, the newest, and the cursor finds no older pass of that piece.
 
