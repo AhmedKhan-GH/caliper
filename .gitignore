@@ -99,3 +99,7 @@ python/caliper/_web/caliper-views.wasm
 
 # The shader generator's Naga driver, built by tools/shaders/generate.py
 tools/shaders/naga-driver/target/
+
+# Font trial files and the local comparison page. Trial licenses forbid publishing them.
+site/font-trials/
+site/font-trials.html
