@@ -3,6 +3,7 @@
 // the text scale, the upper part giving way, and the pane's rows with what
 // collapses first as it narrows.
 #include "builder/side_chat.h"
+#include "builder/side_chat_internal.h"
 
 #include <doctest/doctest.h>
 
@@ -377,4 +378,13 @@ TEST_CASE("side chat rows: an APPLIED row of a run's command follows its group w
     CHECK(rows[1].kind == ChatRow::Kind::item);
     CHECK(items[rows[1].item].seq == 7);
     CHECK(items[rows[2].item].seq == 8);
+}
+
+TEST_CASE("side chat layout: an answered permission row leaves room for its answer without overlap") {
+    const float open_w = side_chat_detail::permission_label_width(280.0f, 70.0f, 40.0f, 6.0f, true);
+    CHECK(open_w == doctest::Approx(204.0f));
+    const float answered_w = side_chat_detail::permission_label_width(280.0f, 70.0f, 40.0f, 6.0f, false);
+    CHECK(answered_w == doctest::Approx(158.0f));
+    CHECK(70.0f + 6.0f + answered_w + 6.0f + 40.0f <= 280.0f);
+    CHECK(side_chat_detail::permission_label_width(100.0f, 70.0f, 40.0f, 6.0f, false) == 0.0f);
 }

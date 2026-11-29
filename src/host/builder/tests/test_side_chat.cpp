@@ -726,6 +726,22 @@ TEST_CASE("side chat rows: a run of one command folds into one group with its ap
     REQUIRE(chat_rows(approved).size() == 1);
     CHECK(chat_rows(approved)[0].count == 1);
     CHECK(chat_group_summary(chat_rows(approved)[0]) == "approved \xC2\xB7 done");
+
+    // Real agent tool titles fold their decided approvals the same way.
+    for (const char* title : {"caliper: panel_create", "mcp.caliper.panel_create", "Run mcp_caliper_panel_create"}) {
+        ChatItem t;
+        t.kind = ChatItem::Kind::tool;
+        t.tool.id = "t1";
+        t.tool.title = title;
+        t.tool.status = "completed";
+        t.command = caliper_command_of(t.tool);
+        REQUIRE_MESSAGE(t.command == "panel.create", title);
+        const std::vector<ChatRow> folded = chat_rows({t, approval("ap-1", "panel.create", "approved")});
+        REQUIRE_MESSAGE(folded.size() == 1, title);
+        CHECK(folded[0].kind == ChatRow::Kind::group);
+        CHECK(folded[0].command == "panel.create");
+        CHECK(chat_group_summary(folded[0]) == "approved \xC2\xB7 done");
+    }
 }
 
 TEST_CASE("side chat rows: a run is broken by another command, and by the agent's text") {

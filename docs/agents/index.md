@@ -4,7 +4,7 @@ Caliper works with AI agents in three ways. This section covers interactive dash
 
 ## Agent Roles
 
-The side chat is a pane where your own agent works with you. It supports Claude Code, Codex, Gemini CLI, opencode, and any other agent that speaks the Agent Client Protocol (ACP). Caliper Agent is Caliper's built-in ACP agent. In its widget role, it works on one target at a time, such as a panel or a selection. It shows each change in place for you to accept or reject. [Agent Roles](agent-roles.md) explains when to use each role.
+The side chat is a pane where your own agent works with you. It supports Claude Code, Codex, Antigravity, opencode, and any other agent that speaks the Agent Client Protocol (ACP). Caliper Agent is Caliper's built-in ACP agent. In its widget role, it works on one target at a time, such as a panel or a selection. It shows each change in place for you to accept or reject. [Agent Roles](agent-roles.md) explains when to use each role.
 
 The third way is an agent outside the app. It drives the app through Caliper MCP or Caliper HTTP API. An outside agent uses its own token, and the app identifies the sender of each command from that token.
 

@@ -34,5 +34,12 @@ inline std::string upper(std::string s) {
     return s;
 }
 
+// Available width for the label on a permission row: an answered row leaves
+// space for its answer word on the right plus one gap.
+inline float permission_label_width(float row_w, float tag_w, float answer_w, float gap, bool open) {
+    const float reserved = tag_w + gap + (open ? 0.0f : answer_w + gap);
+    return row_w > reserved ? row_w - reserved : 0.0f;
+}
+
 }  // namespace side_chat_detail
 }  // namespace caliper_host

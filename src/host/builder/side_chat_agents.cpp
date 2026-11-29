@@ -157,23 +157,34 @@ std::string caliper_command_of(const acp::ToolCallInfo& call, const std::string&
                                                  at - (start == std::string::npos ? 0 : start + 1));
             if (std::string c = command_of_tool(tool); !c.empty()) return c;
         }
-        // A word with the server's prefix.
-        const std::vector<std::string> prefixes = {"mcp__" + server + "__", server + "__", server + ".",
-                                                   server + "/", server + ":", server + "_"};
+        // A word with the server's prefix, or "<server>: <tool>" (Claude Code's adapter).
+        const std::vector<std::string> prefixes = {"mcp__" + server + "__", "mcp." + server + ".",
+                                                   "mcp_" + server + "_",   server + "__",
+                                                   server + ".",            server + "/",
+                                                   server + ":",            server + "_"};
+        const std::string server_colon = server + ":";
+        auto is_sep = [](char ch) {
+            return std::isspace((unsigned char)ch) || ch == '(' || ch == ')' || ch == '`' || ch == '"' || ch == '\'';
+        };
         size_t i = 0;
         while (i < text.size()) {
-            while (i < text.size() && (std::isspace((unsigned char)text[i]) || text[i] == '(' || text[i] == '`' ||
-                                       text[i] == '"' || text[i] == '\''))
-                ++i;
+            while (i < text.size() && is_sep(text[i])) ++i;
+            if (i >= text.size()) break;
             size_t j = i;
-            while (j < text.size() && !std::isspace((unsigned char)text[j]) && text[j] != '(' && text[j] != ')' &&
-                   text[j] != '`' && text[j] != '"' && text[j] != '\'')
-                ++j;
+            while (j < text.size() && !is_sep(text[j])) ++j;
             const std::string word = text.substr(i, j - i);
             for (const std::string& p : prefixes)
                 if (word.size() > p.size() && word.compare(0, p.size(), p) == 0)
                     if (std::string c = command_of_tool(word.substr(p.size())); !c.empty()) return c;
-            i = j + 1;
+            if (word == server_colon) {
+                size_t k = j;
+                while (k < text.size() && is_sep(text[k])) ++k;
+                size_t m = k;
+                while (m < text.size() && !is_sep(text[m])) ++m;
+                if (m > k)
+                    if (std::string c = command_of_tool(text.substr(k, m - k)); !c.empty()) return c;
+            }
+            i = j;
         }
         return {};
     };
