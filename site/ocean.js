@@ -10,6 +10,9 @@ const MAX_POINTS = 40000;
 const NEAR = 4, FAR = 18;
 const TRAIL_SIZE = 32;
 const TRAIL_LIFE = 1.6;
+// Sea surface seen from below: the camera starts SURF_H0 units under it, looking up PITCH0 radians.
+// The pitch eases to level by sink PITCH_END, and the surface fades out between sink FADE_A and FADE_B.
+const SURF_H0 = 4, PITCH0 = THREE.MathUtils.degToRad(30), PITCH_END = 4, FADE_A = 3, FADE_B = 6;
 
 // Fathom marks of a hand lead line (2, 3, 5, 7 and 10 fathoms are its first five marks), one per section.
 const MARKS = [
@@ -53,6 +56,7 @@ function start() {
     uTanHalf: { value: Math.tan(THREE.MathUtils.degToRad(FOV / 2)) },
     uTrail: { value: Array.from({ length: TRAIL_SIZE }, () => new THREE.Vector4(0, 0, -100, 0)) },
     uTrailCount: { value: 0 },
+    uPitch: { value: 0 }, uSurfH: { value: SURF_H0 }, uSurface: { value: 1 },
   };
 
   const scene = new THREE.Scene();
@@ -179,6 +183,10 @@ function start() {
     easing = Math.abs(sinkT - sink) > 0.005 || Math.abs(frac - water) > 0.0005 || Math.abs(dimTarget - dim) > 0.004;
     const p = presetAt(y);
     U.uSink.value = sink; U.uWater.value = water; U.uDim.value = dim;
+    const lift = smooth(0, PITCH_END, sink);
+    U.uPitch.value = PITCH0 * (1 - lift);
+    U.uSurfH.value = SURF_H0 + sink;
+    U.uSurface.value = 1 - smooth(FADE_A, FADE_B, sink);
     U.uDensity.value = p.density; U.uTwinkle.value = p.twinkle; U.uSwell.value = p.swell;
     U.uLight.value = p.light; U.uPatch.value = p.patch; U.uSens.value = p.sens;
     if (jump) drift.set(p.curX * oceanTime, p.curY * oceanTime);
@@ -426,7 +434,7 @@ void main() {
 const BG_FRAG = /* glsl */`
 in vec2 vUv;
 layout(location = 0) out highp vec4 fragColor;
-uniform float uTime, uSink, uWater, uDim, uLight, uAspect;
+uniform float uTime, uSink, uWater, uDim, uLight, uAspect, uTanHalf, uPitch, uSurfH, uSurface;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -461,6 +469,15 @@ vec3 waterLinear(float z) {
   vec3 charcoal = vec3(0.0060, 0.0056, 0.0048); // #12110f
   return mix(lin, charcoal, smoothstep(0.7, 1.0, z));
 }
+// Height-field slope of the sea surface: four slow sine waves (periods 7 to 14 s), analytic derivative.
+vec2 seaSlope(vec2 p, float t) {
+  vec2 d = vec2(0.0);
+  d += vec2(0.894, 0.447) * 0.040 * cos(dot(vec2(0.894, 0.447), p) * 1.1 + t * 0.90);
+  d += vec2(-0.6, 0.8) * 0.034 * cos(dot(vec2(-0.6, 0.8), p) * 1.7 + t * 0.66 + 1.3);
+  d += vec2(0.316, -0.949) * 0.040 * cos(dot(vec2(0.316, -0.949), p) * 0.8 + t * 0.52 + 2.6);
+  d += vec2(-0.949, -0.316) * 0.022 * cos(dot(vec2(-0.949, -0.316), p) * 2.3 + t * 0.45 + 4.1);
+  return d;
+}
 void main() {
   // The page starts several meters down (0.14 of the curve), below the bright shallows. The span
   // shown on one screen narrows with depth, so the bottom settles fully into the charcoal.
@@ -472,18 +489,39 @@ void main() {
   vec2 q = vec2(vUv.x * uAspect, vUv.y) * 1.6 + vec2(uTime * 0.008, uSink * 0.03);
   col *= 1.0 + 0.07 * (fbm(q) - 0.5);
 
+  // The sea surface seen from below: one plane above the camera, a rippled normal, no reflections.
+  // Inside the critical angle (48.6 degrees) it transmits sky light, Snell's window; beyond it the
+  // surface reflects the dark water, so only a faint tone remains.
+  if (uSurface > 0.0) {
+    vec2 ndc = vUv * 2.0 - 1.0;
+    vec3 r = normalize(vec3(ndc.x * uAspect * uTanHalf, ndc.y * uTanHalf, -1.0));
+    float cp = cos(uPitch), sp = sin(uPitch);
+    vec3 dir = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+    if (dir.y > 0.02) {
+      float t = uSurfH / dir.y;
+      vec2 sl = seaSlope(dir.xz * t, uTime);
+      vec3 n = normalize(vec3(-sl.x, 1.0, -sl.y));
+      float c = dot(dir, n);
+      float inside = smoothstep(0.6614 - 0.025, 0.6614 + 0.025, c);
+      float window = inside * (0.45 + 0.55 * smoothstep(0.6614, 1.0, c));
+      float glow = mix(0.03, 1.0, window) * exp(-t * 0.24);
+      vec3 reef = toSrgb(waterLinear(0.0));
+      col += reef * glow * 0.8 * uSurface;
+    }
+  }
+
   // Light shafts from the surface, slanting down from the upper left, hero only.
   if (uLight > 0.0) {
     vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y);
-    vec2 o = vec2(-0.3 * uAspect + 0.04 * sin(uTime * 0.03), 1.3);
+    vec2 o = vec2(-0.12 * uAspect + 0.04 * sin(uTime * 0.03), 1.3);
     vec2 v = p - o;
     float ang = atan(v.x, -v.y);
     float len = length(v);
     float n = 0.6 * noise1(ang * 9.0 + uTime * 0.02) + 0.4 * noise1(ang * 23.0 - uTime * 0.03 + 20.0);
     float shaft = smoothstep(0.42, 0.85, n);
-    float cone = smoothstep(0.75, 0.1, abs(ang - 0.42));
+    float cone = smoothstep(0.75, 0.1, abs(ang - 0.2));
     float fall = exp(-max(len - 0.5, 0.0) * 1.9);
-    col += vec3(0.70, 1.0, 0.96) * shaft * cone * fall * 0.07 * uLight;
+    col += vec3(0.70, 1.0, 0.96) * shaft * cone * fall * 0.05 * uLight;
     col += vec3(0.45, 0.95, 0.92) * exp(-(1.0 - vUv.y) * 4.5) * 0.05 * uLight;
   }
 
