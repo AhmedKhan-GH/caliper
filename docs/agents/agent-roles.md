@@ -50,7 +50,7 @@ explains why that matters.
 
 ## Side Chat
 
-The side chat is for conversations and for jobs that take more than one step. For example, you might ask "Load the CSV files in runs/, make a loader that joins them on step, and build a dashboard of loss and accuracy for
+The side chat is for conversations and for jobs that take more than one step. For example, you might ask "Load the CSV files in runs/, make a loader that joins them on step, and create an instrument of loss and accuracy for
 each run." The agent looks at the files and writes the loader. It runs the loader after you approve, builds the panels
 and tells you what it did.
 

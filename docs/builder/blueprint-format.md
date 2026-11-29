@@ -89,7 +89,7 @@ The `bind` string has one of these forms:
 - `value` is a value that the blueprint holds.
 - `state:<id>` is a [state variable](state-and-references.md). A `readout` has no target and a `transport` binds `cursor`.
 
-Blueprint format 2 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
+Blueprint format 3 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
 
 | Kind | Targets | Options |
 |---|---|---|
@@ -145,11 +145,11 @@ A panel or a control accepts the optional boolean key `closable`. The default va
 
 ```toml
 [[panel]]
-id = "graph"
+id = "probe"
 primitive = "scene"
-title = "Attribution Graph"
+title = "MNIST Probe"
 closable = false
-bind = { scene = "live:model" }
+bind = { scene = "live:mnist" }
 ```
 
 When `closable` is `false`, the app and the browser viewer hide the close button and ignore the Delete key. The command `panel.remove` fails with `panel.not_closable`, and `control.remove` fails with `control.not_closable`. Set `closable` to `true` or `null` with `panel.patch` or `control.patch` before you remove the component.
@@ -160,8 +160,8 @@ The `[instrument]` table accepts the optional boolean key `layout_locked`. The d
 
 ```toml
 [instrument]
-id = "circuit-trace"
-title = "Circuit Trace"
+id = "mnist-probe"
+title = "MNIST Probe"
 layout_locked = true
 ```
 

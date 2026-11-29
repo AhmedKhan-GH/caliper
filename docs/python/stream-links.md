@@ -2,104 +2,166 @@
 kind: procedure
 ---
 
-# Stream Links
+# Network Streams
 
-A viewer attaches to a script that streams with `caliper.serve()`, either from the stream list of the Caliper app or with the link that the script prints.
+A script streams live views over a loopback WebSocket directly with `caliper.serve()` or routes multiple runs through a persistent `caliper serve` hub with `caliper.connect()`. Package setup lives in [Installation](../introduction/installation.md), and the wire transport design lives in [Network Streaming](network-streaming.md).
 
 ```mermaid
 sequenceDiagram
     participant S as Script
-    participant F as Stream File
+    participant F as Stream or Hub File
     participant V as Viewer
-    S->>F: write file while server listens
-    V->>F: read file or take pasted link
+    S->>F: register stream link
+    V->>F: read file or pasted link
     V->>S: connect with token
     S-->>V: views and snapshots
-    S->>F: remove file at server close
+    S->>F: remove file at close
 ```
 
-The viewer reads the stream file or takes a pasted link, connects to the server with the token, and receives the views.
+Viewers attach to either a single script or a hub using the same protocol links and CLI flags.
 
-## Requirements
+## Single-Script Server
 
-- A script that streams with `caliper.serve()`, or a hub that `caliper serve` starts. Its server listens on 127.0.0.1.
-- The stream link, or the Caliper app on the same computer and for the same user.
-- The Caliper app or `caliper-viewer`.
+Start an embedded loopback server inside any training script or notebook with `caliper.serve()`:
 
-## Steps
+```python
+import caliper
+
+server = caliper.serve()
+```
+
+The server binds to `127.0.0.1` on an available port (or a specific `port=`), generates a random session token, and prints the Browser View link `http://127.0.0.1:<port>/?token=<token>`. Pass `control=False` to serve views read-only. Call `server.close()` or `caliper.close()` at shutdown.
 
 ### Stream Listing
 
-A script that streams sends its views over a WebSocket on 127.0.0.1 ([Wire Protocol](../reference/wire-protocol.md)), not through shared memory. Thus it has no session file. While its server listens, it writes a stream file `streams/<pid>.json` in the data folder, and it removes the file when the server closes ([Live Session Layout](../development/live-session-layout.md) shows the file).
+While `caliper.serve()` listens, it writes a stream file `streams/<pid>.json` with mode `0600` inside a mode `0700` folder under the Caliper data directory ([Folders and Environment](../reference/folders-and-environment.md)). The server removes that file when it closes.
 
-The session list of the Caliper app reads these files and lists each stream with the state `stream`. Thus F4 and Enter attach a stream without its link. The list of `caliper-viewer` does not show streams. The app lists a file only if all of these are true:
+The Caliper app `F4` session list reads `streams/` and displays each active stream with state `stream` so you can attach without pasting a link. `caliper-viewer` does not list stream files. The app accepts a stream file only when all four checks pass:
 
-- The file belongs to the same user and no one else can read it.
-- The script wrote it on this computer.
-- It names a process that still runs.
-- It holds a link to 127.0.0.1 at its port.
+- The file belongs to the same user with no group or world read bits.
+- The file was written on this computer.
+- The listed process ID still runs.
+- The link targets `127.0.0.1` on the recorded port.
 
-The app removes the file of a process that has stopped.
+Stale stream files from exited processes are removed automatically on the next listing.
 
 ### Link Forms
 
-A stream of a different computer, or of a script with a different `CALIPER_DATA_DIR`, is not listed. Attach to it with the link that it prints. The app and the viewer accept two forms, and `localhost` replaces `127.0.0.1` in each:
+Attach to a stream from another data directory or a hub using the printed link. The Caliper app and `caliper-viewer` accept both forms, and `localhost` can replace `127.0.0.1`:
 
-- The page link, `http://127.0.0.1:<port>/?token=<token>`.
-- The stream link, `ws://127.0.0.1:<port>/v3/stream?token=<token>`.
+- **Browser View link:** `http://127.0.0.1:<port>/?token=<token>`
+- **WebSocket stream link:** `ws://127.0.0.1:<port>/v3/stream?token=<token>`
 
-A server with several sessions, such as the `caliper serve` hub, needs the session to show. Add `&session=<session id>` to the link. With one session, the server attaches the viewer to it.
-
-### App Attachment
-
-1. Push F4. Select a listed stream and push Enter.
-2. For a stream that is not listed, paste the link into the field under the session list. Push Enter or click `Attach link`.
-3. To open the app on a stream, give the link on the command line.
-
-```sh
-caliper --url "http://127.0.0.1:8765/?token=$TOKEN"
-```
-
-A refusal stays on the landing screen, and Activity gives the reason.
+When a hub holds multiple sessions, append `&session=<session id>` to select one run. When a hub holds one live session, viewers attach to it automatically.
 
 ### Viewer Attachment
 
-1. Pass the link to `caliper-viewer` with `--url`.
+1. In the Caliper app, press `F4`, select a listed stream row, and press Enter. Or paste a link into the field below the session list and click `Attach link`.
+2. To open the Caliper app directly onto a stream, pass `--url`:
 
 ```sh
-caliper-viewer --url "http://127.0.0.1:8765/?token=$TOKEN"
+caliper --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN"
 ```
 
-### Headless Check
-
-Without a window, the viewer runs for a while and prints what it received. A terminal or a CI job uses this to check a script that streams.
+3. To attach `caliper-viewer` or run a headless CI check, pass `--url`:
 
 ```sh
 caliper-viewer --headless --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN" --exit-after 5 --stats
 ```
 
-```text
-[caliper-viewer] received session=clp-41222-9f03ab script=train.py pid=41222 alive=1 views=3 updates=381
-[caliper-viewer] received view=weights kind=heatmap updates=127 seq=135 series=0
-[caliper-viewer] received view=loss kind=series updates=127 seq=135 series=135
-[caliper-viewer] received view=acts kind=histogram updates=127 seq=135 series=0
+The viewer subscribes to every view with its default data view. If the script stops or the connection drops, views keep their last rendered pixels and display a session-ended status.
+
+## Hub Setup
+
+The `caliper serve` command runs a standalone hub that holds sessions for multiple scripts at one address and outlives individual training runs ([Shot and Serve Commands](../reference/shot-and-serve-commands.md#caliper-serve)). Use a hub when several scripts stream concurrently, when a notebook kernel restarts often, or when you inspect runs after scripts exit.
+
+```mermaid
+flowchart LR
+    s1["Script A"] -->|producer stream| hub["Hub"]
+    s2["Script B"] -->|producer stream| hub
+    hub -->|session list and views| v["Viewer"]
 ```
 
-The value `updates` counts the snapshots that the viewer drew, `seq` is the number of the last snapshot, and `series` is the number of values that a series holds.
+### Hub Startup
 
-## Result
+Start the hub on loopback port `7340` (or pass `--port <n>`, with `--port 0` for any free port):
 
-The viewer subscribes to all views of the session, each with its default data view, and draws them as it draws a shared-memory view. If the connection stops, the views keep their last pixels, the status says that the session ended, and the viewer connects again. A series then continues from the values that the producer kept. When the script ends, the views keep their last pixels.
+```sh
+caliper serve
+```
 
-## Errors
+To keep one viewer URL across hub restarts, store the token in a mode `0600` file. Pass that file with `--token-file` instead of putting the secret in process arguments:
+
+```sh
+python3 -c "import secrets; print(secrets.token_urlsafe(24))" > ~/.caliper-hub-token
+chmod 600 ~/.caliper-hub-token
+caliper serve --token-file ~/.caliper-hub-token
+```
+
+To serve the Browser View page from the hub, pass `--assets` pointing to the `_web` folder inside the installed `caliper` package:
+
+```sh
+caliper serve --assets "$(python3 -c 'import caliper, os; print(os.path.join(os.path.dirname(caliper.__file__), "_web"))')"
+```
+
+At startup, the hub writes a mode `0600` hub file (`hub.json` in the app-data folder, or `$CALIPER_HUB_FILE`) holding its address and token. Press `Ctrl-C` or send `SIGTERM` to shut the hub down cleanly and remove the hub file while connected scripts continue training.
+
+### Producer Connection
+
+In Python, call `caliper.connect()` to stream a script into the running hub:
+
+```python
+import caliper
+
+hub = caliper.connect()
+```
+
+Without an argument, `caliper.connect()` reads `CALIPER_HUB_URL` and then the hub file. You can also pass the hub's viewer or stream URL explicitly. The call returns immediately and connects on a background thread through `caliper._netio` ([Native Modules](native-modules.md)). A script can run both `caliper.serve()` and `caliper.connect()` at once.
+
+If the hub restarts or drops the socket, the native sender reconnects with backoff from 0.5 seconds up to 30 seconds. It resumes its session using the same session ID, PID, and start time. If another script proposes an active ID, the hub appends `-2`, `-3`, and so on. If a new script proposes the ID of an ended session, the hub replaces the ended session and moves attached viewers to the new run.
+
+### Retained Sessions and State
+
+When a producer disconnects, its session stays listed with state `ended` for 24 hours (up to 32 ended sessions). Late viewers receive retained series curves (up to `1,048,576` values per series) and the latest snapshot of each watched data view (up to 64 idle data views). The hub also keeps the latest scene state, controls, and selections. An unwatched data view cannot compute after exit, so the hub returns the last watched data view or `unknown_view`.
+
+Total hub cache memory caps at 1 GiB. Over budget, the hub evicts oldest ended sessions first, then least-recently-used idle data views, then cached scene states. If live sessions fill the budget, series stop growing and keep at least 4,096 newest values per view.
+
+### Controls and Selections
+
+Hub control forwarding is disabled by default. Without `--allow-control`, the hub advertises read-only controls in `WELCOME` and answers every `CONTROL` message with `forbidden`. Start the hub with `--allow-control` to enable pause, step, parameters, actions, and interventions through the hub:
+
+```sh
+caliper serve --allow-control
+```
+
+The hub rewrites request IDs per viewer and routes every `CONTROL_REPLY` back to the caller. It answers locally with `not_attached`, `unsupported` (ended or non-control session), or `timeout` (1 minute for controls, 10 minutes for actions). It returns `limit` past 64 waiting requests per viewer or 1,024 per session.
+
+Linked selections need no extra flag because selecting does not mutate training state. Viewer select events reach the script and broadcast to every `selection`-capable viewer with or without `--allow-control`.
+
+### Resource Limits
+
+| Limit | Value | Beyond Limit |
+|---|---|---|
+| Viewer connections | 256 | `ERROR limit`, close code 4005 |
+| Live producer sessions | 64 | `ERROR limit`, close code 4005 |
+| Total TCP connections | 512 | Immediate close |
+| Subscriptions per viewer or script | 256 | `VIEW_REPLY limit` |
+| Ended sessions | 32 (24 hours each) | Oldest evicted |
+| Idle data views per session | 64 | Least recently used evicted |
+| Retained series values per view | 1,048,576 | Oldest values dropped |
+| Total retained hub memory | 1 GiB | Eviction order above |
+| Item spaces kept per session | 16 | Extra spaces dropped |
+| Waiting controls per viewer / session | 64 / 1,024 | `CONTROL_REPLY limit` |
+| Send queue per connection | 160 MiB | Close code 1008 |
+
+## Troubleshooting and Security
 
 | Symptom | Cause | Remedy |
 |---|---|---|
-| Refusal in Activity, nothing listens | No server uses that port | Check the port in the link |
-| Refusal in Activity, HTTP 403 | The server refused the token | Copy the link again from the script |
-| `caliper-viewer` exits with status 2 | The attach failed | Check the link and the session id again |
-| The link is not accepted | The host is not 127.0.0.1 or `localhost` | Use a link to 127.0.0.1 or `localhost` |
+| Activity refuses, nothing listens | No server binds that port | Verify the port in the printed link |
+| Activity refuses, HTTP 403 | Token mismatch | Copy the current link from the script or hub |
+| `caliper-viewer` exits with status 2 | Connection or session attach failed | Verify URL, token, and `&session=` value |
+| Link rejected | Host is not `127.0.0.1` or `localhost` | Use a loopback address |
+| `caliper.connect()` raises `RuntimeError` | Missing hub file or missing `caliper._netio` | Start `caliper serve` and check [Setup and Build](../development/setup-and-build.md) |
 
-## Security
-
-The token in the link is the only secret of a stream. The viewer does not print it, and messages show the link without its query. Only links to 127.0.0.1 or `localhost` are accepted. The stream file has mode 0600 in a folder of mode 0700. The app attaches with the token of the file as it does with a pasted link, and thus a listing gives no access that the link does not give.
+Every server and hub listens only on `127.0.0.1`, verifies `Host` and `Origin` headers, and requires the session token on WebSocket upgrades. Treat links carrying `--allow-control` tokens as private secrets. Any local client with that token can pause connected scripts, change registered parameters, and trigger registered actions.

@@ -31,4 +31,4 @@ torch::Device dev =
 
 The `torch::hasMPS()` check is necessary. The host reports the memory domain that it detected, but the instrument must confirm that its own framework can use it. If the framework cannot, the instrument falls back to the CPU. The kind is an input to negotiation. It does not promise that every framework supports it.
 
-The `name` string is host-owned and stays valid for the process lifetime. Do not free it, and do not keep it after the host exits. Any function pointer can be null on an older host. The [`caliper::Device`](../first-instrument.md) sugar checks each pointer for null. If the host does not vend the service, it sets the whole snapshot to the CPU.
+The `name` string is host-owned and stays valid for the process lifetime. Do not free it, and do not keep it after the host exits. Any function pointer can be null on an older host. The [`caliper::Device`](../cpp-sugar.md#service-wrappers) sugar checks each pointer for null and sets the whole snapshot to CPU when the service is absent. [MNIST Example](../mnist-example.md#device-selection) queries this service to select MPS or CUDA with CPU fallback.

@@ -1,24 +1,27 @@
 nav:
   - index.md
-  - Tutorials:
-      - notebook-training-runs.md
-  - Guides:
-      - script-attachment.md
-      - stream-links.md
-      - script-control.md
-      - hub-setup.md
-      - interpretability.md
   - Concepts:
-      - live-streaming.md
-      - network-streaming.md
-      - data-views.md
-      - zero-copy-tensors.md
+      - Live Sessions: live-streaming.md
+      - Data Views: data-views.md
+      - Zero-Copy Tensors: zero-copy-tensors.md
+      - Native Modules: native-modules.md
+      - Network Streaming: network-streaming.md
+      - Run Control: run-control.md
+      - Interpretability Layer: interpretability-layer.md
+  - Guides:
+      - Tensor Views: tensor-views.md
+      - Model Watching: model-watching.md
+      - Viewer Attachment: script-attachment.md
+      - Network Streams: stream-links.md
+      - Script Control: script-control.md
+      - Model Interpretability: interpretability.md
   - Reference:
-      - caliper-lib-api.md
-      - view-calls.md
-      - routes-and-inspection.md
-      - network-streaming-calls.md
-      - data-view-calls.md
-      - run-control-calls.md
-      - scene-calls.md
-      - viewer.md
+      - Python API: caliper-lib-api.md
+      - View Calls: view-calls.md
+      - Routes and Inspection: routes-and-inspection.md
+      - Network Streaming Calls: network-streaming-calls.md
+      - Data View Calls: data-view-calls.md
+      - Run Control Calls: run-control-calls.md
+      - Scene Calls: scene-calls.md
+      - Interpretability Calls: interpretability-calls.md
+      - Viewer: viewer.md

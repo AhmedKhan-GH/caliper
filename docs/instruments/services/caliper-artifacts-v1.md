@@ -39,7 +39,7 @@ The artifacts index opens with its own DuckDB thread count and memory limit. Set
 The [`caliper::Artifacts`](../cpp-sugar.md) wrapper does nothing and tests false when the service is absent. It also hides the `out_digest` buffer.
 
 ```cpp
-caliper::Artifacts art(host);           // falsy if the host doesn't vend it
+caliper::Artifacts art(host);           // falsy if the host does not vend it
 std::string digest = art.put("mnist-model", bytes.data(), bytes.size(), run);
 if (art.exists("mnist-model"))          // digest OR name
     const char* path = art.path_of("mnist-model");   // copy before next call

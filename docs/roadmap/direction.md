@@ -26,7 +26,7 @@ Caliper is not an experiment tracker, a plotting library, a game engine or a tra
 |---|---|
 | Debug training | An attention-entropy view over the training steps shows heads that collapse before a loss spike. The engineer lowers the learning rate and watches the run recover. |
 | Interpret a model | One attention head shows its pattern on a sentence and the tokens it promotes. A control turns the head off, and the output changes. |
-| Explore data and outputs | An embedding map of the dataset shows each class in its own colour, and a click on a point opens its example. A world model's predicted frames show beside the real frames, with a control for the next action. |
+| Explore data and outputs | An embedding map of the dataset shows each class in its own color, and a click on a point opens its example. A world model's predicted frames show beside the real frames, with a control for the next action. |
 
 ## Priorities
 

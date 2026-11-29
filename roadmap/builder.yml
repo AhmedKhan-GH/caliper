@@ -11,7 +11,6 @@ features:
     summary: The blueprint format describes a dashboard as text, with sources, panels built from seven primitives, bindings and a layout, in a TOML form and a canonical JSON form.
     depends_on: []
     docs: docs/instruments/manifest.md#blueprint-based-instruments
-    design: design/blueprint-format.md
     issue: null
 
   - id: SPC-02
@@ -21,7 +20,6 @@ features:
     summary: The blueprint validator checks a blueprint against the format and reports each error and warning with a stable code, a line and a column.
     depends_on: [SPC-01]
     docs: docs/reference/instrument-commands.md#caliper-check
-    design: design/blueprint-format.md#validation
     issue: null
 
   - id: SPC-03
@@ -31,7 +29,6 @@ features:
     summary: Loaders turn dropped files into sources, reading CSV, Parquet, JSON, NumPy, safetensors, image and WAV files, refusing pickle, Arrow IPC and HDF5 files, and running a Python loader in its own process for other formats.
     depends_on: []
     docs: docs/builder/builder-pane.md#sources
-    design: design/loaders.md
     issue: null
 
   - id: SPC-04
@@ -41,7 +38,6 @@ features:
     summary: The catalog lists every source a blueprint can use, from loader outputs, live views, feed channels and metrics, and describes and samples each one.
     depends_on: [RUN-01, SPC-03, STR-05]
     docs: docs/builder/builder-pane.md#sources
-    design: design/catalog.md
     issue: null
 
   - id: SPC-05
@@ -51,7 +47,6 @@ features:
     summary: The command layer is a table of typed commands with undo, a journal, approvals and previews, served to programs through Caliper API.
     depends_on: []
     docs: docs/agents/http-api.md#get-v0commands
-    design: design/command-layer.md
     issue: null
 
   - id: SPC-06
@@ -61,7 +56,6 @@ features:
     summary: A builder session binds the blueprint, loaders, catalog and commands for one workspace folder, which the app, caliper dev and caliper shot each hold.
     depends_on: [SPC-01, SPC-04, SPC-05]
     docs: docs/reference/cli.md#workspace
-    design: design/builder-session.md
     issue: null
 
   - id: SPC-07
@@ -71,7 +65,6 @@ features:
     summary: The builder pane lets a person build a blueprint by hand on the app's blueprint page, with source and primitive palettes, a canvas, properties and the blueprint text.
     depends_on: [SPC-06, SPC-08]
     docs: docs/builder/builder-pane.md
-    design: design/builder-pane.md
     issue: null
 
   - id: SPC-08
@@ -81,7 +74,6 @@ features:
     summary: A blueprint-based instrument is a folder with a manifest and a blueprint and no library, which the loader lists, validates and the app draws as a page without running instrument code.
     depends_on: [COR-05, SPC-02]
     docs: docs/instruments/manifest.md#blueprint-based-instruments
-    design: design/blueprint-format.md#the-manifest-of-a-blueprint-based-instrument
     issue: null
 
   - id: SPC-09
@@ -91,7 +83,6 @@ features:
     summary: A panel is removed from a dashboard with the cross on its title strip, a menu entry or the delete key, as one undoable step.
     depends_on: [SPC-07]
     docs: docs/builder/builder-pane.md#canvas
-    design: design/builder-pane.md#gestures-and-commands
     issue: null
 
   - id: SPC-10
@@ -101,7 +92,6 @@ features:
     summary: The Data view is a node graph in build mode of sources, derived sources with their transforms and each panel's slots, where dragging binds a source to a slot as a command.
     depends_on: [SPC-07]
     sprint: "3.2"
-    design: design/builder-overview.md#next
     issue: null
 
   - id: SPC-11
@@ -129,7 +119,6 @@ features:
     summary: The reshape step adds a tensor transform for reshaping and stacking, to be built only if real use needs it, since a stream carries at most three dimensions per heatmap view.
     depends_on: [SPC-10, SPC-28]
     sprint: 5
-    design: design/blueprint-format.md#tensor-transforms
     issue: null
 
   - id: SPC-14
@@ -138,7 +127,6 @@ features:
     scope: core
     summary: A blueprint carries WGSL programs over live tensors, with sandbox checks and limits on GPU time and memory.
     depends_on: [SPC-11]
-    design: design/roadmap.md#open-questions
     docs: docs/agents/gpu-programs.md#programs
     issue: null
 
@@ -149,7 +137,6 @@ features:
     summary: A blueprint carries a WebAssembly module with a fixed host interface that reads its bound sources, draws into a scene or a 2-D canvas and emits selections, without files or the network and under memory and time limits, in the app and in a browser.
     depends_on: [COR-24, SPC-12, SPC-21]
     sprint: 7
-    design: design/streaming-and-embedding.md#instruments-in-the-browser
     issue: null
 
   - id: SPC-16
@@ -203,7 +190,6 @@ features:
     scope: core
     summary: This decision sets how sprint 7's sandboxed custom views relate to the roadmap's Not now list, which names WebAssembly and third-party instruments, and to Phase 2's split of instruments into a native computation and a WebAssembly interface.
     depends_on: []
-    design: design/roadmap.md#not-now
     issue: null
 
   - id: SPC-22

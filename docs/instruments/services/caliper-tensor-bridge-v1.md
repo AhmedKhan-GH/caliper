@@ -53,18 +53,18 @@ the renderer reports says which path ran.
 | Vulkan with CUDA (Windows default) | Tried in order: a CUDA kernel reads the tensor and writes the Vulkan image (`direct-cmap`, `direct-blit`), then a copy into a shared buffer and a Vulkan pass (`compute`, `blit`), then CPU staging | None on the first two rungs, and no in-VRAM copy on the direct rung |
 | Any CPU tensor | The bridge converts on the CPU and uploads | The bridge stages, and the instrument never touches a pixel |
 
-The Windows ladder is described in [Vulkan and CUDA on Windows](../../development/vulkan-and-cuda.md).
+The Windows ladder is described in [Platform and Memory](../../development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability).
 
 !!! note "One tensor cannot be both"
     A single tensor is either zero-copy on the device path or staged from the CPU, not both. A bridge whose renderer
     has no device path for the tensor, such as Vulkan without paired CUDA interop, has CPU as its active device, so it
-    rejects a device tensor as a foreign device. The exemplar hands over the training-device tensor first. If the
+    rejects a device tensor as a foreign device. An ML instrument can hand over the training-device tensor first. If the
     create returns `0`, it relocates the tensor to CPU and the bridge stages it. The instrument does no pixel work on
     either path, because the bridge's accept or reject drives the choice.
 
 ### Texture Lifecycle
 
-Create the texture once on the first snapshot and call `update_texture` after that. Do not recreate a texture per
+Create the texture once on the first snapshot and call `update_texture` after that, as [MNIST Example](../mnist-example.md#live-views) does. Do not recreate a texture per
 frame, because creating a texture costs far more than updating one.
 
 !!! warning "The range is pinned in v1"

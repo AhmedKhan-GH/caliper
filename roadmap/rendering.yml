@@ -19,7 +19,7 @@ features:
     scope: supporting
     summary: The Vulkan renderer with CUDA interop is the default on Windows and writes the Vulkan image directly from a CUDA kernel, with timeline semaphores for synchronization.
     depends_on: []
-    docs: docs/development/vulkan-and-cuda.md
+    docs: docs/development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability
     issue: null
 
   - id: REN-03
@@ -86,7 +86,7 @@ features:
     scope: core
     summary: The graphics layer, an internal C++ layer shaped like WebGPU, holds buffers, textures, pipelines, draw lists and a uniform arena, validates every frame, and has a Metal backend.
     depends_on: [REN-01]
-    docs: docs/instruments/graphics-layer.md#backends
+    docs: docs/development/graphics-and-pieces.md#graphics-layer
     issue: null
 
   - id: REN-10
@@ -95,7 +95,7 @@ features:
     scope: core
     summary: Scene shaders are written once in WGSL, and a generator with a pinned Naga translates them into the programs that each backend of the graphics layer loads.
     depends_on: [REN-09]
-    docs: docs/instruments/shader-authoring.md#translator
+    docs: docs/development/graphics-and-pieces.md#build-time-shader-generation
     issue: null
 
   - id: REN-11
@@ -104,7 +104,7 @@ features:
     scope: core
     summary: "The scene core is the one camera and scene model of the views: an entity tree with cameras, bounds and fitting, which it compiles into a draw list of the graphics layer, with a pick pass."
     depends_on: [REN-10]
-    docs: docs/instruments/scene-rendering.md#scene-core
+    docs: docs/development/graphics-and-pieces.md#scene-core-and-scene-view
     issue: null
 
   - id: REN-12
@@ -113,7 +113,7 @@ features:
     scope: core
     summary: The scene view is a live view of kind scene that draws the points, lines and meshes of a protocol 3.2 scene through the scene core, in the app and in the browser, with an orbit camera.
     depends_on: [REN-11, REN-14, STR-09]
-    docs: docs/instruments/scene-rendering.md#scene-view
+    docs: docs/development/graphics-and-pieces.md#scene-view-and-piece-runtime
     issue: null
 
   - id: REN-13
@@ -131,7 +131,7 @@ features:
     scope: core
     summary: A colormap is decided by integer comparisons against keys derived once from the CPU reference, so every shader and adapter gives the same colours as the reference.
     depends_on: [REN-13]
-    docs: docs/instruments/graphics-layer.md#colormap-by-keys
+    docs: docs/development/graphics-and-pieces.md#colormap-by-keys
     issue: null
 
   - id: REN-15
@@ -140,7 +140,7 @@ features:
     scope: core
     summary: Picking finds the entity, item and row under the pointer through a pick pass of the scene core on the graphics layer, natively and in a browser.
     depends_on: [REN-11]
-    docs: docs/instruments/scene-rendering.md#scene-core
+    docs: docs/development/graphics-and-pieces.md#scene-core-and-scene-view
     issue: null
 
   - id: REN-16
@@ -150,7 +150,7 @@ features:
     summary: Native 3-D instruments draw through the scene service, so that every 3-D instrument uses one scene model.
     depends_on: [REN-35]
     sprint: 4
-    design: design/roadmap.md#renderers
+    design: design/renderer-core.md#instruments-on-the-scene-service
     issue: null
 
   - id: REN-17
@@ -232,7 +232,6 @@ features:
     scope: supporting
     summary: The WebGPU backend also serves as the native fallback through Dawn, chosen only when Metal or Vulkan is unavailable, and draws through Direct3D, OpenGL ES or SwiftShader.
     depends_on: [REN-13]
-    design: design/roadmap.md#renderers
     issue: null
 
   - id: REN-26
@@ -259,7 +258,6 @@ features:
     scope: core
     summary: Volume rendering would ray-march 3-D fields, and it is left out so far because it needs a transfer function and sampling choices on every backend.
     depends_on: [REN-26]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: REN-29
@@ -268,7 +266,6 @@ features:
     scope: supporting
     summary: Multisample anti-aliasing would smooth the edges of the scene view's drawing, and it is not yet decided.
     depends_on: [REN-09]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: REN-30
@@ -277,7 +274,6 @@ features:
     scope: core
     summary: Thick lines and ribbons would draw with a width in pixels, which WebGPU does not offer natively, and they are not yet decided.
     depends_on: [REN-11]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: REN-31
@@ -295,7 +291,7 @@ features:
     scope: core
     summary: The points live view draws as a scene of one entity through the scene core, with its pixels checked against references from the old path, which is deleted.
     depends_on: [REN-11, REN-31]
-    docs: docs/instruments/scene-rendering.md#points-view
+    docs: docs/development/graphics-and-pieces.md#points-view
     issue: null
 
   - id: REN-33

@@ -1,0 +1,63 @@
+---
+kind: concept
+---
+
+# Native Modules
+
+The `caliper` Python package contains four optional C++ and nanobind extensions that handle rendering, shared memory, GIL-free networking, and GPU compute inside the training process. Pure Python modules sit above these extensions, and `import caliper` loads none of them until a script uses the matching feature.
+
+```mermaid
+flowchart TB
+    pkg["caliper Python Package"]
+    pkg -->|window, offscreen| native["caliper._native"]
+    pkg -->|local live session| live["caliper._live"]
+    pkg -->|serve, connect| netio["caliper._netio"]
+    pkg -->|GPU derive passes| prod["caliper._producer"]
+    native --> embed["libcaliper Embed ABI"]
+    live --> shm["POSIX Shared Memory and Metal"]
+    netio --> ws["Loopback WebSocket Wire v3"]
+    prod --> wgsl["caliper-wgsl and Metal Compute"]
+```
+
+Each native extension isolates one runtime subsystem behind a narrow nanobind boundary so importing `caliper` stays fast and never pulls in AppKit, GLFW, Metal, or PyTorch prematurely.
+
+## Extension Overview
+
+| Module | Source File | Primary Role | Load Trigger |
+|---|---|---|---|
+| `caliper._native` | `python/src/_native.mm` | In-process `libcaliper` core, window, offscreen canvas, and Metal rendering | `caliper.window()`, `caliper.offscreen()`, or native constants |
+| `caliper._live` | `python/src/_live.mm` | POSIX shared-memory live session client, DLPack slots, and discovery | First view call (default) or `caliper.session()` |
+| `caliper._netio` | `python/src/_netio.cpp` | GIL-free C++ wire protocol v3 WebSocket server and hub client | `caliper.serve()` or `caliper.connect()` |
+| `caliper._producer` | `python/src/_producer.mm` | Headless Metal WGSL derive runtime for sandboxed pieces and operators | First GPU program or piece sent to a watched run |
+
+## In-Process Core
+
+`caliper._native` binds the Caliper embed C ABI (`caliper/embed.h`) and typed live views (`caliper/live_views.h`). It exposes `Core`, `SharedBuffer`, `colormap_lut`, `is_main_thread`, and `monotonic_ns` to `python/caliper/_inproc.py`. One process owns at most one `Core` instance, following the embed ABI contract.
+
+In `caliper.window()` mode, `_native` creates a GLFW window, hands its `NSView` to `attach_canvas`, and starts a dedicated C++ render thread. All `libcaliper` core calls run on that render thread while GLFW input callbacks collect AppKit events on the main thread. Each snapshot slot is a `SharedBuffer` backed by a Caliper-allocated shared `MTLBuffer` exported through DLPack (`kDLMetal` for MPS, `kDLCPU` for CPU). Thus `live_apply` and `view_tensor` render with zero copies, and ARC retains buffers without needing the GIL.
+
+In `caliper.offscreen()` mode, `_native` runs synchronously on the calling thread over an offscreen canvas. Every view update finishes and renders before returning, which backs `render()`, `read_pixels()`, `view_readback()`, and `live_view_readback()` for tests and benchmarks.
+
+## Shared-Memory Client
+
+`caliper._live` binds the client side of the local live-session protocol (`caliper/live.h`) and backs `python/caliper/live.py`. It exports `Client`, `Segment`, `list_sessions`, `data_root`, `now_ns`, `registry_id_of_buffer`, and `shm_exists`.
+
+`Client` creates the control shared-memory segment and writes `live/<pid>.json` with mode `0600`. Its `attached()` method reads the viewer heartbeat with one atomic load so unattached view calls return immediately. `Segment` maps one view's shared-memory segment (3 slots, or 1 for a series) and returns DLPack capsules over the segment's shared `MTLBuffer` or CPU mapping.
+
+Each capsule retains a reference to its `CaliperLiveSegment` inside its DLPack deleter. As a result, a PyTorch tensor created with `torch.from_dlpack` keeps the shared mapping and `MTLBuffer` valid until PyTorch frees that tensor, even after `remove()` or `close()`. `list_sessions()` scans `live/` and automatically reclaims stale segments from exited scripts.
+
+## Network I/O Engine
+
+`caliper._netio` implements the GIL-free wire protocol v3 sender and receiver behind `caliper.serve()` and `caliper.connect()`. It exports `Server` and `set_watch_capabilities` to `python/caliper/_net_native.py`. One C++ network thread handles TCP listening, HTTP asset serving, WebSocket upgrades, handshakes, and ping timers. The same thread runs latest-wins snapshot queues, coalesced series deltas, binary framing, and outbound hub connections (`connect_upstream()`).
+
+Keeping network framing out of Python avoids GIL contention with the training loop. The Python training thread reduces due snapshots on the device and queues non-blocking pinned host copies. A lightweight Python pump thread waits in `Server.control()` with the GIL released, polls `torch.mps.Event.query()` when copies wait, and passes completed bytes to `publish()` or `series_append()`. Those calls copy payload bytes with the GIL released so pinned host buffers return to the pool right away.
+
+When `caliper._netio` is not built or when `CALIPER_NETIO=0` is set, `caliper.serve()` automatically falls back to the pure-Python `websockets` transport in `python/caliper/_net.py` and prints a one-time notice to standard error. `caliper.connect()` requires `_netio` and raises `RuntimeError` when the native module is absent.
+
+## GPU Derive Runtime
+
+`caliper._producer` binds the producer compute runtime (`src/host/producer/caliper_producer.h`) and loads lazily through `python/caliper/_programs.py` only when a viewer sends a GPU program or piece to a watched script. Scripts that stream ordinary views never load `_producer`.
+
+On first use, `Runtime` opens a headless `caliper_gfx::Backend` on the Metal device of the first bound tensor with its own command queue. It compiles WGSL derive shaders through `caliper-wgsl` and enforces three independent read-only guards on model tensors: Naga WGSL validation, binder reflection checks, and read-only `ExternalBuffer` protections.
+
+`_producer` imports PyTorch tensors in place from DLPack capsules without copying bytes, executes due derive passes on its command queue, and hands outputs back as DLPack capsules over runtime-owned buffers. Any sandbox violation or runtime error raises `ProducerError` with a structured error code, source location, and message so the panel displays the refusal without crashing the training script. Build options for all four native modules live in [Setup and Build](../development/setup-and-build.md).

@@ -46,7 +46,7 @@ GROUP_INFO = {
     "program": ("GPU Program Commands", "Program commands attach, patch, remove, read, and inspect GPU programs and piece instances."),
     "piece": ("Piece Library Commands", "Piece commands validate, list, inspect, save, copy, update, and delete WGSL pieces."),
     "feature": ("Feature Dictionary Commands", "Feature commands inspect attached sparse dictionaries, feature summaries, and ranked corpus examples."),
-    "trace": ("Circuit Trace Commands", "Trace commands run circuit attribution, poll status, page graph records, and validate faithfulness."),
+    "trace": ("Attribution Trace Commands", "Trace commands run circuit attribution, poll status, page graph records, and validate faithfulness."),
     "patch": ("Activation Patch Commands", "Activation patch commands run batched residual-stream patching sweeps across layers and token positions."),
     "intervene": ("Model Intervention Commands", "Intervention commands list model probe points and set, list, or clear live feature and activation edits."),
     "history": ("History Commands", "History commands inspect undo and redo steps in the session journal."),

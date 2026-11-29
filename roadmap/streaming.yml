@@ -55,7 +55,7 @@ features:
     scope: core
     summary: The hub is a separate process that holds the live sessions of several scripts, lets viewers choose one, keeps an ended session's last data and forwards controls when allowed.
     depends_on: [STR-05]
-    docs: docs/python/hub-setup.md
+    docs: docs/python/stream-links.md#hub-setup
     issue: null
 
   - id: STR-07
@@ -64,7 +64,7 @@ features:
     scope: core
     summary: A notebook widget shows a training run's live views inside Jupyter or VS Code, with a controls panel to pause, step and change parameters while the cell runs.
     depends_on: [STR-03, STR-05]
-    docs: docs/python/notebook-training-runs.md
+    docs: docs/python/script-attachment.md#notebook-widgets
     issue: null
 
   - id: STR-08
@@ -140,7 +140,6 @@ features:
     scope: core
     summary: WebTransport becomes a second transport for the stream beside the WebSocket.
     depends_on: [STR-05]
-    design: design/streaming-and-embedding.md#data-streaming
     issue: null
 
   - id: STR-17
@@ -149,7 +148,6 @@ features:
     scope: supporting
     summary: This step is a dedicated review of the stream's security, which must finish before any session leaves the local machine.
     depends_on: [STR-05]
-    design: design/streaming-and-embedding.md#security
     issue: null
 
   - id: STR-18

@@ -2,7 +2,7 @@
 
 An agent that uses only `caliper-mcp` can write the graphics of an instrument. The unit of this work is the piece. A piece is a folder with a manifest and WGSL files, and it has two halves. The derive half runs compute passes in the training script and publishes named, typed resources. The draw half runs in the viewer every frame, reads those resources and draws into a scene panel. A program of the open blueprint is an instance of a piece. It binds the inputs of the piece, sets its parameters and names its panel.
 
-The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses.
+The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses. [Piece Format Reference](../reference/piece-format.md) lists the generated manifest schema, resource limits, and check codes.
 
 ## Piece Folder
 
@@ -218,7 +218,7 @@ A blueprint that came from outside the workspace has a table `provenance` with `
 
 A program names the source of its piece with `from`.
 
-- `library` is the default. It is the built-in library of the build, which is read-only. It holds the four lib modules and the piece `points@1`, and its pieces live in `pieces/<name>/<version>/` in the format of a piece folder.
+- `library` is the default. It is the read-only built-in library under `src/builder/programs/library/`. It holds four lib modules (`camera@1`, `colormap@1`, `easing@1`, `pick@1`) and 15 library pieces in `src/builder/programs/library/pieces/<name>/<version>/`: 11 scene pieces (`arrows@1`, `boxes@1`, `depth@1`, `frustum@1`, `image@1`, `lines@1`, `mesh@1`, `path@1`, `points@1`, `segmentation@1`, `surface@1`) and four interpretability pieces (`attribution_graph@1`, `heat_grid@1`, `logit_bars@1`, `token_strip@1`). See [Piece Format Reference](../reference/piece-format.md) for the generated schema and limits.
 - `workspace` is the folder `<workspace>/pieces/`, which the piece commands write.
 - `inline` is the array `piece` of the open blueprint.
 
@@ -248,6 +248,15 @@ These are fx, fy, cx, cy, image width, image height and image-plane distance.
 It draws four edges from the camera center to the image corners and draws the image outline.
 The params set one color and a width in pixels.
 Each edge returns the camera's pick, element 0.
+
+Four library pieces draw interpretability views over named tensors published by `caliper.interp`:
+
+| Piece | Purpose |
+|---|---|
+| `attribution_graph@1` | Draws a graph of signed direct effects with deterministic feature positions and node picks. |
+| `token_strip@1` | Draws eight rows of 25 tokens with activation colors, example picks, and two pages. |
+| `logit_bars@1` | Draws ten output probabilities with baseline ghost bars and token picks. |
+| `heat_grid@1` | Draws a grid of normalized recovery values with layer and token position picks. |
 
 The scene view draws scene parts and blueprint entities with library pieces.
 Current senders supply resources in the [Piece Form](../reference/wire-protocol-3-2.md#piece-form).
@@ -526,7 +535,7 @@ The host cannot stop a pass that runs on the GPU. A draw that goes over its fram
 | The graphics layer refuses a submitted frame | `program.layer_refused` |
 | A version is larger than its declared resource, or does not match its layout and count | `program.resource_too_large` or `program.bad_resource` |
 
-The `draw` object of the status stays `running` with `warning` set for a frame-budget warning. It shows `stopped` with `error` set for a timeout, refusal or memory breach. Both objects include the code and the `where` of the pass, such as `draw.passes[2]`. For example, a warning message reads "tower_arcs: draw pass 2 (bloom) took 50.0 ms a frame, above its 4 ms". A stopped program frees its buffers and targets. A change of the program installs it again.
+The `draw` object of the status stays `running` with `warning` set for a frame-budget warning. It shows `stopped` with `error` set for a timeout, refusal or memory breach. Both objects include the code and the `where` of the pass, such as `draw.passes[2]`. For example, a warning message reads "digit_ring: draw pass 2 (bloom) took 50.0 ms a frame, above its 4 ms". A stopped program frees its buffers and targets. A change of the program installs it again.
 
 ## Refusals
 

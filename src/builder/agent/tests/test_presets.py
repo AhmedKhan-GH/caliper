@@ -1,4 +1,4 @@
-"""The provider presets (presets.json, presets.py): equal to the design page's table, checked as hostile input.
+"""The provider presets (presets.json, presets.py): equal to the docs page's table, checked as hostile input.
 
 Also the scrubbing of every key shape that a provider's documentation shows,
 and `--preset` on the sidecar's and the probe's command lines.
@@ -21,7 +21,7 @@ from caliper_agent.keyguard import REDACTED, Scrubber
 from caliper_agent.presets import PRESETS, PRESETS_FILE, BaseUrlError, PresetError, check_base_url, choose, \
     custom_key_account
 
-DESIGN_PAGE = AGENT_DIR.parent.parent.parent / "design" / "widget-agent.md"
+DOCS_PAGE = AGENT_DIR.parent.parent.parent / "docs" / "agents" / "widget-agent-startup.md"
 
 
 def _table_after(text: str, heading: str) -> list[list[str]]:
@@ -35,18 +35,21 @@ def _table_after(text: str, heading: str) -> list[list[str]]:
     return rows[2:]  # without the header and the rule
 
 
-@pytest.mark.skipif(not DESIGN_PAGE.is_file(), reason="the design page is not beside the package")
-def test_the_presets_equal_the_design_page():
-    text = DESIGN_PAGE.read_text(encoding="utf-8")
+@pytest.mark.skipif(not DOCS_PAGE.is_file(), reason="the docs page is not beside the package")
+def test_the_presets_equal_the_docs_page():
+    text = DOCS_PAGE.read_text(encoding="utf-8")
     rows = _table_after(text, "### Presets")
     by_name = {p.name: p for p in PRESETS.values()}
-    assert [r[0] for r in rows] == [p.name for p in PRESETS.values()]
-    for name, base, key in rows:
+    assert [r[1] for r in rows] == [p.name for p in PRESETS.values()]
+    assert [r[0].strip("`") for r in rows] == [p.id for p in PRESETS.values()]
+    for _id, name, base, key in rows:
         preset = by_name[name]
-        urls = re.findall(r"`([^`]+)`", base)
+        urls = [u for u in re.findall(r"`([^`]+)`", base) if u.startswith(("http://", "https://"))]
         assert (urls[0] if urls else None) == preset.base_url, name
-        expected = "none" if key == "None" else "optional" if key == "Optional" else "required"
+        expected = "none" if key.startswith("None") else "optional" if key.startswith("Optional") else "required"
         assert preset.key == expected, name
+        if preset.key_env:
+            assert f"`{preset.key_env}`" in key, name
     # The second table: every service that a preset reaches, with its documented base URL.
     sources = _table_after(text, "Every base URL was read from")
     sources = [r for r in sources if r[2] != "Custom"]

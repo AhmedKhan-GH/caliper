@@ -29,7 +29,7 @@ what each step is on macOS and on Windows. Instrument code is the same on both p
 6. **`Bridge::texture_from_tensor_mapped`: what is drawn.** The GPU colormaps the tensor into a Metal texture or a
    Vulkan image. See [caliper.tensor_bridge.v1](services/caliper-tensor-bridge-v1.md).
 
-Most instruments call steps 1, 3 and 6 directly, and the SDK does steps 4 and 5. The MNIST instrument (`examples/mnist/instrument/`) uses these calls.
+Most instruments call steps 1, 3 and 6 directly, and the SDK does steps 4 and 5. [MNIST Example](mnist-example.md) uses these calls.
 
 ## Windows Memory Sharing
 
@@ -39,7 +39,7 @@ An instrument chooses one of two routes from a CUDA tensor to a Vulkan image for
   `Bridge::texture_from_tensor_mapped` and `update_texture`. The host loads a CUDA kernel into the context of torch.
   The kernel reads the tensor in place and writes the Vulkan image, so nothing is copied and the instrument does not change.
   If the kernel path refuses the tensor, the host copies it inside VRAM. If that also fails, the host stages it on the
-  CPU. See [Vulkan and CUDA on Windows](../development/vulkan-and-cuda.md).
+  CPU. See [Platform and Memory](../development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability).
 - **The exportable pool.** Tensors from an `ExportablePool` live in `cuMemCreate` blocks with shareable handles. The
   host imports a block once. Later updates address the tensor as an allocation id and a byte offset.
 

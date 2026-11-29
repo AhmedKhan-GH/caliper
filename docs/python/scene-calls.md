@@ -18,10 +18,10 @@ entity transform. Scenes travel on the network route only, over
 the in-process window open, the first scene call warns once and scene calls
 do nothing there. The Caliper app and `caliper-viewer` attached to the stream
 ([Viewer](viewer.md#scene-windows)),
-the notebook widget and the viewer page draw a scene with the same scene view
-on the GPU; in a browser it needs WebGPU and Caliper's WebAssembly views, and
+the notebook widget and the Browser View draw a scene with the same scene view
+on the GPU. In a browser it needs WebGPU and Caliper's WebAssembly views, and
 without them the scene's plate shows a notice in its place. The scene view
-draws points, lines (segments and strips) and meshes so far; for the other
+draws points, lines (segments and strips), and meshes so far. For the other
 parts and arguments it says what it does not draw yet
 ([Versioning](../reference/wire-protocol-3-2.md#versioning)).
 
@@ -84,8 +84,8 @@ a mesh are not built yet and raise `NotImplementedError`, for example
 With no viewer of the scene attached, a call costs its
 checks and a dictionary update and does no device work, unless the batch is
 static. With a viewer attached and the batch due, the snapshot is built once
-on the arrays' own device: the casts, colours as RGBA, 2-D box corners turned
-into centres, the per-axis bounds and the value range (sent as `stats`; a
+on the arrays' own device: the casts, colors as RGBA, 2-D box corners turned
+into centers, the per-axis bounds, and the value range (sent as `stats`, where a
 depth image's range leaves out zeros and non-finite depths), and the budget
 of the default data view, which samples more than 100,000 points or segments
 by stride. Each array is then copied into pinned host memory without waiting,
@@ -107,7 +107,7 @@ A batch logged with `static=True` is copied once at the call,
 even with nothing attached, and the producer retains it, a newer static batch
 of the same entity part replacing it. The rate limit never drops one. A
 batch logged without `static` is snapshotted only while a viewer watches the
-scene; the producer keeps the newest one it sent of each entity part.
+scene. The producer keeps the newest one it sent of each entity part.
 
 ### Rate Limits
 
@@ -120,13 +120,13 @@ one still waiting.
 
 The arguments of `camera`, `transform`, `classes` and `clear` are in the [`Scene`][caliper.Scene] reference below.
 
-A camera sits at an entity of its own, posed by that entity's transform; the
+A camera sits at an entity of its own, posed by that entity's transform. The
 entity holds no primitive, the root holds no camera, and a camera is never
 under another. Its children live in its pixel space, where images, 2-D points,
-lines, arrows and boxes sit. An entity transform of tensors is composed on
-their device and copied without waiting, as an array is; one of numbers is
-composed on the host. A clear removes the entity's primitives, camera and
-transform, and its subtree's with `recursive`; static parts stay unless the
+lines, arrows, and boxes sit. An entity transform of tensors is composed on
+their device and copied without waiting, as an array is. One of numbers is
+composed on the host. A clear removes the entity's primitives, camera, and
+transform, and its subtree's with `recursive`. Static parts stay unless the
 clear is static too, and `clear("", recursive=True)` empties the scene's live
 data. These four calls are small: the producer keeps them whether or not a
 viewer is attached, the rate limit never drops them, a clear applies at once

@@ -76,6 +76,8 @@ The macro calls `connect` inside `initialize`, so most instruments never call it
 | `Bridge` | [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md) | Texture creation and update, `alloc_shared` and `free_shared`, `caps()` from `v1_1`, and the imported-allocation calls from `v1_2`. `imtex` casts a texture id to an `ImTextureID`. Frame thread only. |
 | `Device` | [`caliper.device.v1`](services/caliper-device-v1.md) | A plain struct that `Device::query(host)` fills with `kind`, `index`, `name` and `free_memory_hint`. It reports the CPU when the service is absent. |
 
+[Hello World](hello-world.md) uses `Host` logging, and [MNIST Example](mnist-example.md) uses `Jobs`, `Device`, `Metrics`, and `Bridge`.
+
 ## Fixture-Host TDD Recipe
 
 `caliper::testing::FixtureHost` (header `<caliper/fixture_host.h>`, target `caliper::sdk_testing`) is a headless fake `CaliperHost` for tests. It vends only `caliper.log.v1`, and `get_service` returns `NULL` for all other services, so `ui::connect` does nothing. It records each logged line, and `log_lines()` and `log_contains()` expose them.

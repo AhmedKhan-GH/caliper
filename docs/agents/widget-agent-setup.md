@@ -15,9 +15,7 @@ flowchart LR
 
 The settings choose the provider, and a ⌘K request on a panel returns a preview that you accept or reject.
 
-Caliper finds the agent through the environment variable `CALIPER_AGENT_PYTHON`. Set it to an interpreter with
-`caliper[agent]` installed, for example a virtual environment where you ran `pip install ".[agent]"` in a checkout of
-Caliper. The agent reaches your workspace through the Caliper API, so start Caliper with `--api`.
+Caliper finds the agent through the environment variable `CALIPER_AGENT_PYTHON`. Set it to a Python interpreter that has `caliper[agent]` installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through the Caliper API, so start Caliper with `--api`.
 
 ## Settings Access
 
@@ -93,7 +91,7 @@ Type the model id under **Model**, or choose it from the choices under the field
   | Model | Use it for |
   |---|---|
   | Claude Haiku 5.5 | The default: quick changes, the fastest and cheapest |
-  | Claude Sonnet 5.5 | Changes that need more judgement, still fast |
+  | Claude Sonnet 5.5 | Changes that need more judgment, still fast |
   | Claude Opus 5.5 | Harder requests, slower and dearer |
   | Claude Fable 5.2 | The hardest requests, at the highest cost |
 
@@ -141,7 +139,7 @@ To undo an accepted change, press ⌘B for build mode and then ⌘Z, or choose U
 mode, ⌘Z does nothing.
 
 A change in the settings takes effect at once. An open ⌘K prompt closes, its preview is discarded, and a running
-request is cancelled. The next ⌘K uses the new settings. If something goes wrong, the prompt shows a short tag, such as
+request is canceled. The next ⌘K uses the new settings. If something goes wrong, the prompt shows a short tag, such as
 DECLINED or NO PROVIDER, and the actions that help:
 
 - **No provider is set up**, or the model cannot call tools. ⌘K offers Setup and Ask in chat. Setup opens the settings.

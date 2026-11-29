@@ -32,7 +32,7 @@ Prompts accept 1 to 4,096 UTF-8 bytes and 1 to 32 model tokens, including specia
 
 ## Run Service
 
-A custom script can register `InterpretationService` before starting its control loop:
+A custom script can register `InterpretationService` before it starts its control loop. Pass `"tiny-lm"` for the built-in test backend, or pass a TransformerLens model name such as `"gpt2-small"` with a dictionary:
 
 ```python
 from caliper.interp import LiveFeatureIndex, Tracer, load_backend

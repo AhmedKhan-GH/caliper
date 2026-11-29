@@ -125,4 +125,4 @@ The minimal manifest below is the one that the **Hello World** fixture instrumen
 --8<-- "examples/hello_world/hello_world.caliper.toml"
 ```
 
-See [First Instrument](first-instrument.md) for a full walk of the instrument that this manifest belongs to.
+See [Hello World](hello-world.md) for a full walk of this instrument, and [MNIST Example](mnist-example.md#manifest-and-build) for a LibTorch manifest with required and optional services.

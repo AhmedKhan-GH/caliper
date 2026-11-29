@@ -9,19 +9,22 @@ This page specifies what is built of wire protocol 3.2. Producers, the hub and v
 
 | Piece | Built |
 |---|---|
-| Capability | `scenes`, and `scene_pieces` for the piece form of points and color images |
+| Capability | `scenes`, `scene_pieces`, `programs`, `interventions`, `resources`, `text_params`, and `interpretation` |
 | Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera` |
-| Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (colour, depth, segmentation and encoded) and `camera`; SCENE_TRANSFORMS; SCENE_CLEAR; SCENE_CLASSES; the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
+| Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (color, depth, segmentation and encoded) and `camera`. Also SCENE_TRANSFORMS, SCENE_CLEAR, SCENE_CLASSES, the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
 | Dtype | `u16` (6) |
 | Data view | The default scene data view, resolved |
-| Codecs | `python/caliper/_wire.py`, `src/host/net/wire.h` and `web/src/protocol/codec.ts`, with the golden frames of `tests/fixtures/wire_v3/v3_2`: every message, key and section of the draft, the assembly of split updates in each, and their division in Python |
-| Producer | `caliper.scene` in Caliper LIB on `caliper.serve()`, the Python and the native sender ([Caliper LIB](../python/scene-calls.md)) |
+| Codecs | Python `python/caliper/_wire.py` (`_wire_frame.py`, `_wire_messages.py`, `_wire_dataview.py`, `_wire_controls.py`, `_wire_scenes.py`, `_wire_programs.py`, `_wire_recordings.py`), C++ `src/host/net/wire.h` and `src/host/net/wire.cpp` (`wire_controls.cpp`, `wire_scene.cpp`, `wire_programs.cpp`, `wire_timelines.cpp`), and TypeScript `web/src/protocol/codec.ts` (`frame.ts`, `messages.ts`, `controls.ts`, `param-text.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`), verified against `tests/fixtures/wire_v3/v3_2` |
+| Producer | `caliper.scene` in the `caliper` Python package on `caliper.serve()`, the Python and the native sender ([Scene Calls](../python/scene-calls.md)) |
 | Hub | Forwards the scene messages to the viewers that announced `scenes` and keeps a scene's state for a late viewer ([Hub Forwarding](#hub-forwarding)) |
-| GPU programs | The capabilities `programs` and `interventions`, PROGRAM and PROGRAM_STATE, the CONTROL op `intervene` and the CONTROLS key `interventions` in the three codecs; Caliper LIB on both senders, the hub and the Caliper app send and forward them ([GPU Programs and Interventions](#gpu-programs-and-interventions)) |
+| GPU programs | The capabilities `programs` and `interventions`, PROGRAM and PROGRAM_STATE, the CONTROL op `intervene` and the CONTROLS key `interventions` in the three codecs; the `caliper` Python package on both senders, the hub, and the Caliper app send and forward them ([GPU Programs and Interventions](#gpu-programs-and-interventions)) |
 | Programmable graphics | The capability `resources`, RESOURCE and the instance form of PROGRAM in the three codecs; the hub forwards them and keeps them for a late viewer, and the Caliper app announces `resources`, sends instances and keeps the versions of each resource ([Programmable Graphics](#programmable-graphics)) |
+| Text parameters | The capability `text_params` and parameter type `text` up to `CALIPER_NET_PARAM_TEXT_MAX` (4,096 UTF-8 bytes without NUL) across all three codecs (`web/src/protocol/param-text.ts`, `src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`) |
+| Interpretation RPC | The capability `interpretation`, `CONTROL` op `interpret`, and `CONTROL_REPLY` with `queued` and deferred `ok` (`result` up to 262,144 bytes) or `error` across all three codecs, `RunConnection`, `Hub`, and `InterpretationService` |
+| Colormaps | All 16 live wire colormaps (`0` to `15`), generated from `scripts/shared_colors.json` |
 | Viewers | The Caliper app, `caliper-viewer` and the WebAssembly views announce `scenes` and draw every part with one scene view, all but encoded images, and apply SCENE_TRANSFORMS and SCENE_CLASSES; the TypeScript client announces it so that the `<caliper-view>` element and the viewer page hand a scene to the WebAssembly views |
 
-Both senders of `caliper.serve()`, the native sender and the Python sender, and the Caliper app build timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)): to a peer that announces `timelines`, the sender declares the timelines `step` and `time` and stamps each SNAPSHOT with the step of the run at the view call that took it, and the app announces `timelines` and keeps the step of the newest snapshot of each live view. Not built beyond the codecs: timelines in the other senders (they declare none and send no stamp, and a receiver reads one and keeps it), timelines of series, text logs and bar charts in Caliper LIB and the viewers, split updates in the senders and viewers, and recordings in a server. Not built at all: scene data views other than the default, and scene events. [Versioning](#versioning) says what a receiver does when one of them arrives, and what a viewer does with a part it does not draw yet.
+Both senders of `caliper.serve()`, the native sender and the Python sender, and the Caliper app build timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)): to a peer that announces `timelines`, the sender declares the timelines `step` and `time` and stamps each SNAPSHOT with the step of the run at the view call that took it, and the app announces `timelines` and keeps the step of the newest snapshot of each live view. Not built beyond the codecs: timelines in the other senders (they declare none and send no stamp, and a receiver reads one and keeps it), timelines of series, text logs, and bar charts in the `caliper` Python package and the viewers, split updates in the senders and viewers, and recordings in a server. Not built at all: scene data views other than the default, and scene events. [Versioning](#versioning) says what a receiver does when one of them arrives, and what a viewer does with a part it does not draw yet.
 
 ## Capability
 
@@ -46,7 +49,7 @@ An **entity path** is 0 to 16 segments of `[A-Za-z0-9_.-]{1,63}` joined by `/`, 
 |---|---|---|---|---|
 | 6 | `u16` | 2 | `<u2` | `Uint16Array` |
 
-`u16` carries depth images in stored units, such as millimetres, and segmentation images with class ids up to 65,535. From 3.2 a decoder checks the length of a `u16` section against its shape as it does for the other dtypes. The SDK's `CaliperDType` in `sdk/include/caliper/tensor.h` has no `u16` yet.
+`u16` carries depth images in stored units, such as millimeters, and segmentation images with class ids up to 65,535. From 3.2 a decoder checks the length of a `u16` section against its shape as it does for the other dtypes. The SDK's `CaliperDType` in `sdk/include/caliper/tensor.h` has no `u16` yet.
 
 ## Scene Data View
 
@@ -119,7 +122,7 @@ The sections and keys of each part, with N items and D = 3 in a 3-D scene or 2 i
 |---|---|---|
 | `mode` | string | Lines, required: `segments`, where vertices 2k and 2k + 1 form segment k and V is even; `strips`, where `strip_lengths` gives the vertices of each strip, each length at least 1 and their sum V; or `edges`, where row k of `indices` is edge k from vertex `indices[k, 0]` to vertex `indices[k, 1]` |
 | `color_per` | string, optional | Lines: `vertex` (default), `strip` (strips only) or `edge` (edges only), what the rows of `colors` and `values` belong to |
-| `color` | `[r, g, b, a]`, optional | One colour for every item, from 0 to 255 |
+| `color` | `[r, g, b, a]`, optional | One color for every item, from 0 to 255 |
 | `radius` | number, optional | Points: one radius for every point, in scene units; above 0. `radii` gives one per point. Without either, points are discs of a few pixels |
 | `width` | number, optional | Lines, arrows and box edges: the width in pixels, above 0. Default 2. A camera's `width` is its image width instead |
 | `labels` | array of strings, optional | Points and boxes: 1 to 4,096 strings of at most 63 bytes, one for all items or one per item |
@@ -137,7 +140,7 @@ The sections and keys of each part, with N items and D = 3 in a 3-D scene or 2 i
 | `convention` | string | Cameras, required: `rdf` (x right, y down, z forward) or `rub` (x right, y up, looking along −z) |
 | `plane_distance` | number, optional | Cameras: how far in front of the camera its image plane is drawn, in scene units, above 0 |
 
-The first array of each part is required, and so are `vectors` of arrows, `half_sizes` of boxes, `strip_lengths` of strips and `indices` of edges; the other sections are optional. An item's colour comes from `colors`, else from `values` through the colormap, else from its class id, else from `color`, else from the viewer's default; `colors` and `values` together are refused, and a mesh takes at most one of `colors`, `values` and `uvs`, with `uvs` and `texture` together or not at all. A mesh without `indices` takes each three vertices as a triangle, so V is a multiple of 3. Index values are never checked by a receiver: an index out of range draws as the last vertex, by the index-clamp contract. An image and a texture are at most 8,192 pixels on a side. A camera part carries no array. N, V, T and E are at most 4,194,304 for points, vertices, triangles and edges, and N and S at most 1,048,576 for arrows, boxes and strips.
+The first array of each part is required, and so are `vectors` of arrows, `half_sizes` of boxes, `strip_lengths` of strips and `indices` of edges; the other sections are optional. An item's color comes from `colors`, else from `values` through the colormap, else from its class id, else from `color`, else from the viewer's default; `colors` and `values` together are refused, and a mesh takes at most one of `colors`, `values` and `uvs`, with `uvs` and `texture` together or not at all. A mesh without `indices` takes each three vertices as a triangle, so V is a multiple of 3. Index values are never checked by a receiver: an index out of range draws as the last vertex, by the index-clamp contract. An image and a texture are at most 8,192 pixels on a side. A camera part carries no array. N, V, T and E are at most 4,194,304 for points, vertices, triangles and edges, and N and S at most 1,048,576 for arrows, boxes and strips.
 
 ### Piece Form
 
@@ -165,7 +168,7 @@ The resources hold the bytes that the piece's derive half writes, and the produc
 | `mesh@1` | `vertices`, `attributes`, `info`, `faces`, `tex` | Position, value, normal, color; source index and UV; alpha flag; clamped indices; RGBA texture | 32, 12, 4, 4, 4 |
 | `depth@1` | `pixels`, `info` | Scaled f32 bits in an `r32uint` texture; size, identity pose, finite range | 4, 96 |
 | `segmentation@1` | `pixels`, `palette`, `info` | Class IDs in an `r32uint` texture; 65,536 class colors; size and identity pose | 4, 4, 80 |
-| `image@1` | `pixels` | The texels of an `rgba8unorm` texture whose `width` and `height` are the image's, one packed RGBA a pixel, row by row; a grey image repeats its value in red, green and blue with alpha 255 | 4 |
+| `image@1` | `pixels` | The texels of an `rgba8unorm` texture whose `width` and `height` are the image's, one packed RGBA a pixel, row by row; a gray image repeats its value in red, green, and blue with alpha 255 | 4 |
 | `image@1` | `info` | The width, the height, the channels (1 or 4) and 0 as u32, then the identity as four columns of four f32 | 80 |
 
 Lines also carry bounded `source_*` buffers for the arrays listed in the update. Expanded segments cannot preserve unused indexed vertices or one-position strips. These buffers preserve bounds, selection, and labels. Each buffer uses its original row stride and count.
@@ -220,7 +223,7 @@ The rules of [Flow control](wire-protocol.md#flow-control) hold, with these addi
 - Per subscription, a sender keeps at most one pending SCENE_UPDATE for each entity path and part, which a newer one replaces. Pending entity transforms merge into one SCENE_TRANSFORMS, the newest per path and the static ones apart, and a newer SCENE_CLASSES replaces a pending one.
 - A scene's state goes before any later message of that scene, and a SCENE_CLEAR is never dropped; it drops the pending updates and entity transforms it clears that were queued before it.
 - `max_rate` applies to each entity part of a scene. Entity transforms, cameras, class tables and clears are not limited.
-- Among pending data, series go first, then scene messages, then snapshots. The native sender of Caliper LIB hands its scene messages to its connection as control frames instead, at most two waiting at once, so that they still coalesce in the producer while a viewer drains slowly.
+- Among pending data, series go first, then scene messages, then snapshots. The native sender of the `caliper` Python package hands its scene messages to its connection as control frames instead, with at most two waiting at once. Thus they still coalesce in the producer while a viewer drains slowly.
 
 ## Hub Forwarding
 
@@ -266,7 +269,7 @@ The hub announces `scenes` to producers and viewers. It removes the views of kin
 | `CALIPER_NET_SCENE_DEFAULT_MAX_EXTENT` | 1,024 | Default `max_extent` |
 | `CALIPER_NET_SCENE_LIMIT_MAX_EXTENT` | 8,192 | Largest `max_extent` |
 
-A batch must also fit in one frame of 64 MiB, since Caliper LIB sends no split update yet; it refuses a larger one at the call.
+A batch must also fit in one frame of 64 MiB because the `caliper` Python package sends no split update yet. It refuses a larger batch at the call.
 
 ## Error Codes and Check Order
 
@@ -304,8 +307,8 @@ Where the draft of 3.2 is silent or ambiguous, this version reads it as follows:
 | `stats` | Accepted on every part but `camera`, since the scene view fits its camera to the bounds; a depth image's are its range in scene units |
 | Image keys | One list for every form; a receiver uses the keys that apply to the form |
 | `format` of an encoded image and `convention` of a camera | Required, as the draft lists them without "optional" |
-| `cx` and `cy` of a camera | Required; Caliper LIB fills the image centre |
-| An entry of the class table | `id`, `label` and `color` are all required; Caliper LIB fills a colour from the categorical palette when the script gives none |
+| `cx` and `cy` of a camera | Required. The `caliper` Python package fills the image center |
+| An entry of the class table | `id`, `label`, and `color` are all required. The `caliper` Python package fills a color from the categorical palette when the script gives none |
 | `normals` of a mesh | (V, 3) in every space |
 | An empty class table, an empty batch | Well formed: they empty the table or remove the part |
 | The keys `first` and `rows` of `split` | Objects from array names to rows, so that a piece names the arrays it holds; the stamp is not cut and travels whole in every piece |
@@ -386,7 +389,7 @@ An agent writes a GPU program in WGSL over a live tensor of a training script, a
 | `programs` | PROGRAM and PROGRAM_STATE, and the SNAPSHOT key `cadence` |
 | `interventions` | The CONTROLS key `interventions` and the CONTROL op `intervene` ([Run control messages](run-control-messages.md#interventions)) |
 
-Caliper LIB announces both only while a `caliper.watch(model, optimizer)` is on, and only beside `controls`. A peer that connected before that call does not get them. A viewer sends PROGRAM only to a server that announced `programs`, and through a hub only to a session whose producer announced it. A PROGRAM needs the same permission as CONTROL: a server that does not allow control answers it with ERROR `forbidden`.
+The `caliper` Python package announces both only while `caliper.watch(model, optimizer)` is active, and only beside `controls`. A peer that connected before that call does not get them. A viewer sends PROGRAM only to a server that announced `programs`, and through a hub only to a session whose producer announced it. A PROGRAM needs the same permission as CONTROL: a server that does not allow control answers it with ERROR `forbidden`.
 
 The wire protocol says that no message carries code. PROGRAM is the one exception. Its WGSL runs only on the GPU, after the sandbox checks of the script, with each tensor bound read-only, and never on the CPU.
 
@@ -466,7 +469,7 @@ A reader that does not know the key ignores it.
 
 ## Programmable Graphics
 
-An agent declares a whole graphic as a piece: a manifest and WGSL files with a derive half, which runs in the training script, and a draw half, which runs in the viewer. A program of an instrument is an instance of a piece. The capability `resources` adds the instance form of PROGRAM and the message RESOURCE, which carries the arrays that the derive half publishes. Caliper LIB announces `resources` only beside `programs`, under `caliper.watch(model, optimizer)`. A viewer that draws pieces announces it in HELLO, and a hub announces it to producers and to viewers.
+An agent declares a whole graphic as a piece: a manifest and WGSL files with a derive half, which runs in the training script, and a draw half, which runs in the viewer. A program of an instrument is an instance of a piece. The capability `resources` adds the instance form of PROGRAM and the message RESOURCE, which carries the arrays that the derive half publishes. The `caliper` Python package announces `resources` only beside `programs`, under `caliper.watch(model, optimizer)`. A viewer that draws pieces announces it in HELLO, and a hub announces it to producers and to viewers.
 
 ### Instance Form of `program`
 
@@ -545,11 +548,28 @@ A producer keeps at most one unsent RESOURCE for each resource of each program a
 | `CALIPER_NET_PIECE_COMMON_MAX` | 589,824 | Bytes of the section `common`: eight lib modules and `common.wgsl` of 64 KiB each |
 | `CALIPER_NET_PIECE_SEGMENTS_MAX` | 16 | Items of `segments` |
 
+## Text Parameters and Interpretation
+
+Two capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without adding new message type IDs (`include/caliper/live_net.h`):
+
+- **`text_params` (`CALIPER_NET_CAP_TEXT_PARAMS`):** Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`). Free-text parameter values hold valid UTF-8 without NUL characters and at most `CALIPER_NET_PARAM_TEXT_MAX` (4,096) bytes. Codecs enforce the same rules on both outbound and inbound `set` frames (`src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`, and `web/src/protocol/param-text.ts`).
+- **`interpretation` (`CALIPER_NET_CAP_INTERPRETATION`):** Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`). Both peers must announce `interpretation`. Requests carry `interpretation = {"version": 1, "method": ..., "params": ...}`. The producer queues work for a step boundary, replies `queued` at once, and later sends one deferred `CONTROL_REPLY` with the original `request_id` and status `ok` (with a structured `result` object) or `error`.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `CALIPER_NET_PARAM_TEXT_MAX` | 4,096 | UTF-8 bytes of a free-text parameter value |
+| `CALIPER_NET_INTERPRET_MAX_BYTES` | 262,144 | Serialized JSON byte limit for an `interpretation` request or `result` object |
+| `CALIPER_NET_INTERPRET_STRING_MAX` | 4,096 | UTF-8 bytes of any string inside an `interpretation` payload |
+
+## Wire Colormaps
+
+Wire v3 supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)): `viridis` (0), `magma` (1), `rdbu` (2), `greys` (3), `cividis` (4), `inferno` (5), `plasma` (6), `turbo` (7), `twilight` (8), `coolwarm` (9), `batlow` (10), `vik` (11), `roma` (12), `oslo` (13), `lajolla` (14), and `berlin` (15).
+
 ## Golden Frames
 
 `tests/fixtures/wire_v3/v3_2` holds the frames of a 3.2 sender, with minor 2 in their header, which `gen_v3_2.py` writes for `generate.py`: HELLO and WELCOME with `scenes`, VIEWS with scenes and a starting camera, VIEWS with a scene whose keys are null (which mean the same as absent keys, so the scene takes the defaults), the resolved default scene data view, SCENE_UPDATE of each part and form, with and without stamps, the five pieces of a split update, SCENE_TRANSFORMS with one stamp, a stamp each and none, SCENE_CLEAR with and without `reset`, SCENE_CLASSES, VIEWS with timelines and recorded data views, SESSIONS with a recording, SNAPSHOT with a stamp, static, empty and of a bar chart, SERIES with a stamp per value (the draft's example frame), one stamp and decimated, CONTROLS with a stamp, TEXT, every recording message and CURSOR op, PROGRAM `set` of each output and `remove`, PROGRAM `set` of an instance of a piece with both halves and as a draw half alone, PROGRAM_STATE as an answer and on its own and of an instance, RESOURCE of a buffer, a struct buffer, a texture and an empty counted buffer, a texture of each other format (`resource_texture_r8`, `resource_texture_r32` and `resource_texture_wide`, an `r8unorm` texture 8,192 texels wide), a buffer of narrow elements (`resource_narrow_u8` and `resource_narrow_u16`), the three parts of a version in parts (`resource_split_0` to `_2`), and three parts that are valid frames but that a receiver drops or refuses in a sequence (`resource_split_orphan`, `resource_split_short` and `resource_split_differs`), a points update in the piece form (`scene_update_points_piece`) with the RESOURCE of its scene program (`resource_scene_points`), CONTROL `intervene` of each form, its CONTROL_REPLY, and CONTROLS with `interventions`. Each implementation decodes every frame to what its `.json` says and encodes it back to the same bytes, except `scene_update_points_future`, which carries a section no part has. `v3_2/invalid` holds frames every implementation refuses; its `expect.json` gives, for each, the reason and close code of a frame that is not well formed or the ERROR code of an invalid message.
 
-This is `v3_2/scene_update_mesh.bin`: the surface of two triangles over four vertices, coloured by their values through viridis on the fixed range −4 to 2.
+This is `v3_2/scene_update_mesh.bin`: the surface of two triangles over four vertices, colored by their values through viridis on the fixed range −4 to 2.
 
 ```text
 0000  43 41 4c 57 03 00 02 00 70 00 00 00 c8 01 00 00

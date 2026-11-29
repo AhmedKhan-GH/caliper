@@ -34,7 +34,7 @@ An instrument's author opens a pull request against the registry repository that
 
 ## Open questions
 
-- Whether signing a release is required, and by whom. This is an [open question](roadmap.md#open-questions) for every third-party instrument, and the registry would be where a signature is checked.
+- Whether signing a release is required, and by whom. This is an open question (`roadmap/core.yml`) for every third-party instrument, and the registry would be where a signature is checked.
 - Where the host stores the downloaded index and how long it trusts the cached copy.
-- How a release that depends on a libtorch version, which the instruments link today, is described in the index. See runtime packs under [Undecided](roadmap.md#undecided) in the roadmap.
+- How a release that depends on a libtorch version, which the instruments link today, is described in the index. See runtime packs in `roadmap/core.yml`.
 - Whether the installed layout stays the flat sidecar folder or changes with the plan in [Instruments outside the core](instruments-outside-the-core.md).

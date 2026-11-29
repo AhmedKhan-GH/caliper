@@ -12,8 +12,8 @@ Compatibility and epochs (`docs/development/compatibility-and-epochs.md`),
 dock hints in caliper.ui.v1_1 (`docs/instruments/services/caliper-ui-v1-1.md`), and the
 folders and variables in Folders and environment variables (`docs/reference/folders-and-environment.md`).
 The `caliper` subcommands, including `dev` and `install <folder>`, are in
-Caliper CLI (`docs/reference/cli.md`). The roadmap lists the `.caliperapp` bundle
-format and the entry points for hot reload under [Undecided](roadmap.md#undecided).
+Caliper CLI (`docs/reference/cli.md`). The roadmap (`roadmap/core.yml`) tracks the `.caliperapp` bundle
+format and the entry points for hot reload.
 
 ## The changes
 
@@ -55,7 +55,7 @@ later, as hot reload.
 | Installed by the user | macOS `~/Library/Application Support/Caliper/instruments/<id>.caliperapp/`; Windows `%APPDATA%\Caliper\instruments\` |
 | Instrument data | `~/Library/Application Support/Caliper/data/<id>/` |
 | Rebuildable caches | `~/Library/Caches/Caliper/<id>/` |
-| Shared runtimes | `~/Library/Application Support/Caliper/runtimes/`, if [runtime packs](roadmap.md#undecided) are adopted |
+| Shared runtimes | `~/Library/Application Support/Caliper/runtimes/`, if runtime packs (`roadmap/core.yml`) are adopted |
 | During development | The instrument's build folder, found through `--instruments`, `CALIPER_INSTRUMENT_PATH` or `caliper dev` |
 
 The host scans `<exe>/instruments/` today, which inside a macOS app is
