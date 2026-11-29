@@ -51,6 +51,27 @@ except ModuleNotFoundError:  # pragma: no cover - package import fallback
         render_versions_ts,
     )
 
+try:
+    from registry_env_binding import (
+        ENV_HEADER_REL,
+        ENV_PYTHON_REL,
+        ENV_TS_REL,
+        env_cpp_const_name,
+        render_env_header,
+        render_env_python,
+        render_env_ts,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_env_binding import (
+        ENV_HEADER_REL,
+        ENV_PYTHON_REL,
+        ENV_TS_REL,
+        env_cpp_const_name,
+        render_env_header,
+        render_env_python,
+        render_env_ts,
+    )
+
 REGISTRY_DIR_REL = "registry"
 KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "codes")
 
@@ -81,7 +102,14 @@ ENV_SCAN_SUFFIXES: frozenset[str] = frozenset(
 ENV_JS_TS_SUFFIXES: frozenset[str] = frozenset({".ts", ".mts", ".js", ".mjs"})
 ENV_SKIP_DIR_PARTS: frozenset[str] = frozenset({"__pycache__", "node_modules"})
 ENV_SKIP_REL_FILES: frozenset[str] = frozenset(
-    {"src/host/names_gen.h", "python/caliper/_names_gen.py", "web/src/names.gen.ts"}
+    {
+        "src/host/names_gen.h",
+        "python/caliper/_names_gen.py",
+        "web/src/names.gen.ts",
+        ENV_HEADER_REL,
+        ENV_PYTHON_REL,
+        ENV_TS_REL,
+    }
 )
 ENV_LITERAL_TOKEN_RE = re.compile(r"\b(CALIPER_[A-Z0-9_]*)\b")
 ENV_JS_PROCESS_ENV_RE = re.compile(r"\bprocess\s*\.\s*env\s*(?:\?\.|\.)\s*(CALIPER_[A-Z0-9_]+)\b")
@@ -676,6 +704,7 @@ def validate_env(data: dict[str, Any]) -> None:
     if not isinstance(entries, dict) or not entries:
         raise ValueError(f"{reg_rel}: [entries] must be a non-empty table")
 
+    seen_cpp_names: dict[str, str] = {}
     for var_name, entry in entries.items():
         if not isinstance(var_name, str) or not ENV_VAR_NAME_RE.fullmatch(var_name):
             raise ValueError(
@@ -715,6 +744,22 @@ def validate_env(data: dict[str, Any]) -> None:
         validate_common_entry("env", var_name, entry)
         if entry["status"] == "active" and not entry["copies"]:
             raise ValueError(f"{ctx}.copies must be non-empty when status is 'active'")
+        if entry["status"] == "active":
+            if var_name == "ENV_VARS":
+                raise ValueError(
+                    f"{ctx}: name {var_name!r} collides with a reserved generated constant"
+                )
+            cpp_name = env_cpp_const_name(var_name)
+            if cpp_name == "k":
+                raise ValueError(
+                    f"{ctx}: cannot derive a C++ constant name from {var_name!r}"
+                )
+            if cpp_name in seen_cpp_names:
+                raise ValueError(
+                    f"{ctx}: C++ constant name {cpp_name!r} collides with "
+                    f"{seen_cpp_names[cpp_name]!r}"
+                )
+            seen_cpp_names[cpp_name] = var_name
         validate_copy_value_parts("env", var_name, entry["copies"], expected_value=var_name)
 
 
@@ -2541,6 +2586,11 @@ HANDLERS: dict[str, RegistryHandler] = {
     "env": RegistryHandler(
         name="env",
         validate=validate_env,
+        full_targets=(
+            FullTarget(rel=ENV_HEADER_REL, render=render_env_header),
+            FullTarget(rel=ENV_PYTHON_REL, render=render_env_python),
+            FullTarget(rel=ENV_TS_REL, render=render_env_ts),
+        ),
         block_targets=_make_env_block_targets(),
         check_copies=check_env,
     ),

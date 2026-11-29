@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 import registry_binding
 
 import registry
+from test_registry_env_binding import EnvBindingTest  # noqa: F401
 
 SAMPLE_VERSIONS_TOML = """\
 schema_version = 1
@@ -1194,6 +1195,13 @@ copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGE
         self.assertIn("[Naming](naming.md), [Glossary](glossary.md)", index)
         self.assertIn("[Product Limits](limits.md)", index)
         self.assertIn("None (verified in place)", index)
+        self.assertIn(
+            f"- From `registry/env.toml`, `scripts/registry.py` generates "
+            f"`{registry.ENV_HEADER_REL}`, `{registry.ENV_PYTHON_REL}`, and `{registry.ENV_TS_REL}`.",
+            index,
+        )
+        for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
+            self.assertTrue((self.root / rel).is_file())
         for name in ("versions", "env", "names", "limits", "codes"):
             self.assertIn(
                 f"[`registry/{name}.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/{name}.toml)",
@@ -1449,16 +1457,21 @@ class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         )
 
     def test_write_and_check_round_trip_all_six_areas(self):
-        # Before --write, stale blocks fail --check with exit 1.
+        # Before --write, missing generated env files and stale blocks fail --check with exit 1.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
         self.assertEqual(code, 1)
         self.assertIn(registry.ENV_DOC_REL, stderr)
+        for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
+            self.assertIn(f"{rel}: generated file is missing", stderr)
 
-        # --write regenerates all 6 blocks and exits 0.
+        # --write regenerates all 3 generated env files and all 6 blocks and exits 0.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
         self.assertIn(registry.ENV_DOC_REL, stdout)
+        for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
+            self.assertIn(rel, stdout)
+            self.assertTrue((self.root / rel).is_file())
 
         # Second --write is idempotent.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
