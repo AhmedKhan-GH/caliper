@@ -184,9 +184,13 @@ export class CaliperReplay extends HTMLElement {
     this.replay?.pause();
   }
 
-  /** Pauses playback and returns every view to its first-step state. */
+  /**
+   * Pauses playback, returns to the first step and returns every view to its state on load:
+   * the data of the first step, and the fit, axes and selection that a drag or the wheel changed.
+   */
   reset(): void {
     this.replay?.reset();
+    for (const plate of this.plates) plate.resetView();
   }
 
   /** Read-only state for automated tests and diagnostics. */
@@ -227,7 +231,7 @@ export class CaliperReplay extends HTMLElement {
     p.play.addEventListener('click', () => this.replay?.togglePlay());
     p.reset.type = 'button';
     p.reset.textContent = 'Reset';
-    p.reset.addEventListener('click', () => this.replay?.reset());
+    p.reset.addEventListener('click', () => this.reset());
     p.range.type = 'range';
     p.range.min = '0';
     p.range.max = '0';

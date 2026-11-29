@@ -249,6 +249,15 @@ export class CaliperView extends HTMLElement {
     return out;
   }
 
+  /**
+   * Returns the view to its state as it opened, when the WebAssembly views draw it: a points
+   * camera fitted to the data's box, an image fitted to its area, a plot's axes following the
+   * data on a linear scale, and no selection. False when the element's own views draw it.
+   */
+  resetView(): boolean {
+    return this.wasm?.resetView?.() ?? false;
+  }
+
   // --- 3.1: run controls ---------------------------------------------------------
 
   /** Pauses the run at its next checkpoint; resolves with the reply, or null when it could not be sent. */
