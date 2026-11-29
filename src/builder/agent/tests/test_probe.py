@@ -16,6 +16,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx2
 import pytest
 
 from conftest import AGENT_DIR, FAKE_KEY, AgentProcess, message, text, widget_meta
@@ -487,3 +488,216 @@ def test_a_claude_session_reports_the_cached_context_length(run_agent, tmp_path)
                      "sources": {"tools": "known", "vision": "probe", "context_length": "server"}}
     general = agent.request("session/new", {"cwd": "/tmp/caliper-test-workspace", "mcpServers": []})[0]
     assert general["result"]["_meta"]["caliper"]["model"]["context_length"] is None
+
+
+# ---- progress watchdog and stderr heartbeats ------------------------------------------------------
+
+
+class _ChunkedSseStream(httpx2.AsyncByteStream):
+    """Single-use async byte stream yielding SSE chunks with configurable delay or stall."""
+
+    def __init__(self, payloads: list[bytes], *, interval_s: float = 0.0, stall_after: int | None = None,
+                 stall_s: float = 2.0) -> None:
+        self._payloads = payloads
+        self._interval_s = interval_s
+        self._stall_after = stall_after
+        self._stall_s = stall_s
+        self._index = 0
+
+    async def __aiter__(self):
+        while self._index < len(self._payloads):
+            index = self._index
+            self._index += 1
+            if self._stall_after is not None and index == self._stall_after:
+                await asyncio.sleep(self._stall_s)
+            elif index > 0 and self._interval_s > 0.0:
+                await asyncio.sleep(self._interval_s)
+            yield self._payloads[index]
+
+    async def aclose(self) -> None:
+        self._index = len(self._payloads)
+
+
+def _sse_tool_chunks(model: str, *, thinking_steps: int = 8) -> list[bytes]:
+    def sse(doc: dict) -> bytes:
+        return b"data: " + json.dumps(doc).encode() + b"\n\n"
+
+    def chunk(delta: dict, finish: str | None = None) -> dict:
+        return {"id": "chatcmpl-slow", "object": "chat.completion.chunk", "created": 0, "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+    out = [sse(chunk({"role": "assistant"}))]
+    for i in range(thinking_steps):
+        out.append(sse(chunk({"content": None, "reasoning": f"step {i} "})))
+    args = json.dumps({"number": 7})
+    out.append(sse(chunk({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                          "function": {"name": "record_number", "arguments": args}}]})))
+    out.append(sse(chunk({}, "tool_calls")))
+    out.append(b"data: [DONE]\n\n")
+    return out
+
+
+class _SlowOrStallingTransport(httpx2.AsyncBaseTransport):
+    """Custom httpx2 AsyncBaseTransport exercising _stream_chat's ProgressWatchdog directly."""
+
+    def __init__(self, *, interval_s: float = 0.0, stall_after: int | None = None, stall_s: float = 2.0) -> None:
+        self._interval_s = interval_s
+        self._stall_after = stall_after
+        self._stall_s = stall_s
+
+    async def handle_async_request(self, request):
+        if request.method == "GET" and request.url.path == "/v1/models":
+            return httpx2.Response(
+                200,
+                json={"object": "list", "data": [{"id": "slow-model", "object": "model", "owned_by": "fake"}]},
+                request=request,
+            )
+        if request.method == "POST" and request.url.path == "/v1/chat/completions":
+            payloads = _sse_tool_chunks("slow-model", thinking_steps=9)
+            stream = _ChunkedSseStream(payloads, interval_s=self._interval_s,
+                                       stall_after=self._stall_after, stall_s=self._stall_s)
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"},
+                                   stream=stream, request=request)
+        return httpx2.Response(404, json={"error": {"message": "not found"}}, request=request)
+
+    async def aclose(self) -> None:
+        pass
+
+
+def test_slow_streaming_model_succeeds_past_silence_window(monkeypatch):
+    monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.1")
+    transport = _SlowOrStallingTransport(interval_s=0.03)
+    started = time.monotonic()
+    r = asyncio.run(probe_openai_compatible("http://127.0.0.1:1/v1", "slow-model", None,
+                                            transport=transport, vision=False))
+    elapsed = time.monotonic() - started
+    assert elapsed >= 0.25
+    assert r.tools.value is True
+    assert r.tools.source == "probe"
+    assert r.quirks["reasoning_field"] == "reasoning"
+    assert r.errors == []
+
+
+def test_stalling_stream_times_out_with_probe_timeout(monkeypatch):
+    monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.1")
+    transport = _SlowOrStallingTransport(interval_s=0.0, stall_after=1, stall_s=2.0)
+    started = time.monotonic()
+    r = asyncio.run(probe_openai_compatible("http://127.0.0.1:1/v1", "slow-model", None,
+                                            transport=transport, vision=False))
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.5
+    assert r.tools.value is None
+    assert any(e["capability"] == "tools" and e["code"] == "probe.timeout" for e in r.errors)
+
+
+def test_slow_and_stalling_loopback_http_server(monkeypatch):
+    import socketserver
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Server(ThreadingHTTPServer):
+        def server_bind(self) -> None:
+            socketserver.TCPServer.server_bind(self)
+            self.server_name = "127.0.0.1"
+            self.server_port = self.server_address[1]
+
+    stop_stall = threading.Event()
+    mode = {"stall": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/v1/models":
+                body = json.dumps({"object": "list", "data": [{"id": "slow-model", "object": "model"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            if self.path != "/v1/chat/completions":
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            payloads = _sse_tool_chunks("slow-model", thinking_steps=9)
+            try:
+                for idx, payload in enumerate(payloads):
+                    if mode["stall"] and idx == 1:
+                        stop_stall.wait(timeout=3.0)
+                        return
+                    if idx > 0:
+                        time.sleep(0.03)
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+            except OSError:
+                pass
+
+    server = _Server(("127.0.0.1", 0), Handler)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.1")
+
+        # Continuous token streaming every 30 ms for > 250 ms succeeds over real loopback TCP.
+        started = time.monotonic()
+        r = asyncio.run(probe_openai_compatible(base_url, "slow-model", None, vision=False))
+        elapsed = time.monotonic() - started
+        assert elapsed >= 0.25
+        assert r.tools.value is True
+        assert r.errors == []
+
+        # Silent stall over real loopback TCP records probe.timeout.
+        mode["stall"] = True
+        started = time.monotonic()
+        r_stall = asyncio.run(probe_openai_compatible(base_url, "slow-model", None, vision=False))
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5
+        assert r_stall.tools.value is None
+        assert any(e["capability"] == "tools" and e["code"] == "probe.timeout" for e in r_stall.errors)
+    finally:
+        stop_stall.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_probe_heartbeat_emits_to_stderr_and_keeps_stdout_pure_json(fake):
+    server = fake(models=[{"id": "fake-model"}], reasoning="reasoning")
+    code, doc, err = run_probe_cli(
+        "--provider", "openai-compatible",
+        "--base-url", server.base_url,
+        "--model", "fake-model",
+        env_extra={"CALIPER_PROBE_HEARTBEAT": "1"},
+    )
+    assert code == 0, err
+    assert isinstance(doc, dict)
+    assert doc["capabilities"]["tools"]["value"] is True
+    assert "[probe] models:start" in err
+    assert "[probe] tools:start" in err
+    assert "[probe] token" in err
+    assert "[probe] tools:done" in err
+    # Token heartbeats are rate-limited (at most once every 0.25 s per stream).
+    token_lines = [line for line in err.splitlines() if line == "[probe] token"]
+    assert 1 <= len(token_lines) <= 2
+
+    # Without CALIPER_PROBE_HEARTBEAT=1, no heartbeat lines are written.
+    code_quiet, doc_quiet, err_quiet = run_probe_cli(
+        "--provider", "openai-compatible",
+        "--base-url", server.base_url,
+        "--model", "fake-model",
+    )
+    assert code_quiet == 0, err_quiet
+    assert isinstance(doc_quiet, dict)
+    assert "[probe]" not in err_quiet
