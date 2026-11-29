@@ -19,7 +19,7 @@ from pathlib import Path
 REPO = "https://github.com/AhmedKhan-GH/caliper"
 PAGE = Path(__file__).resolve().parents[1] / "site/index.html"
 
-MN = "examples/mnist/instrument/mnist_instrument.cpp"
+MN = "examples/mnist/mnist.cpp"
 TORCH = "sdk/include/caliper/adapters/torch.hpp"
 MR = "src/host/renderer/metal_renderer.mm"
 VR = "src/host/renderer/vulkan_renderer.cpp"
@@ -71,7 +71,7 @@ METAL = {
     "label": "Metal, one frame: the frame thread hands torch's tensor to Caliper's command queue, which waits on a "
              "shared event torch's queue signals, colormaps the buffer in place, and draws the frame that the display "
              "shows at the next vsync; the training thread blocks only on its own reads",
-    "lanes": [("TRAINING THREAD", "CPU · mnist_instrument train_job"), ("FRAME THREAD", "CPU · Caliper host"),
+    "lanes": [("TRAINING THREAD", "CPU · mnist train_job"), ("FRAME THREAD", "CPU · Caliper host"),
               ("TORCH'S QUEUE", "GPU · MTLCommandQueue"), ("CALIPER'S QUEUE", "GPU · MTLCommandQueue"),
               ("DISPLAY", "scan-out")],
     "segs": training(2.2, 4.6, 8.9, 9.9, 12.1, 14.3, 16.7) + [
@@ -148,7 +148,7 @@ NVIDIA = {
     "label": "NVIDIA, one frame: the frame thread enqueues a colormap kernel and a timeline signal on torch's CUDA "
              "stream; the kernel reads the tensor in place and writes the back VkImage, which swaps with the front "
              "one; the frame waits for that signal, samples the image and is presented at the next vsync",
-    "lanes": [("TRAINING THREAD", "CPU · mnist_instrument train_job"), ("FRAME THREAD", "CPU · Caliper host"),
+    "lanes": [("TRAINING THREAD", "CPU · mnist train_job"), ("FRAME THREAD", "CPU · Caliper host"),
               ("TORCH'S STREAM", "GPU · CUDA stream"), ("CALIPER'S QUEUE", "GPU · VkQueue"),
               ("DISPLAY", "swapchain")],
     "segs": training(1.8, 3.9, 8.3, 9.0, 10.6, 12.4, 14.5) + [

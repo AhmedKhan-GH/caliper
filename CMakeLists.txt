@@ -87,7 +87,7 @@ option(BUILD_TESTS "Build tests" OFF)
 # DIFFERENT torch (Python's torch 2.14.1 vs the vendored libtorch 2.5.1).
 option(CALIPER_WITH_TORCH   "Download/link the vendored libtorch for torch instruments + adapter tests" ON)
 # The core build compiles no instruments. ON also builds the example instruments
-# (examples/hello_world and, with libtorch, examples/mnist/instrument) here,
+# (examples/hello_world and, with libtorch, examples/mnist) here,
 # through the same caliper_add_instrument() that builds them against the installed SDK.
 option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core build" OFF)
 option(CALIPER_BUILD_VIEWER "Build the caliper_viewer live-viewer process" ON)
@@ -108,7 +108,7 @@ else()
 endif()
 option(CALIPER_WITH_BUILDER "Build the builder libraries, tools and tests (src/builder)" ${_caliper_builder_default})
 if(CALIPER_BUILD_INSTRUMENTS AND NOT CALIPER_WITH_TORCH)
-    message(STATUS "CALIPER_WITH_TORCH=OFF: skipping examples/mnist/instrument; building torch-free example instruments only")
+    message(STATUS "CALIPER_WITH_TORCH=OFF: skipping examples/mnist; building torch-free example instruments only")
 endif()
 
 # ============================================================================
@@ -230,6 +230,19 @@ install(FILES
     "${CMAKE_BINARY_DIR}/caliper-sdk-info.cmake"
     "${CMAKE_BINARY_DIR}/caliper-sdk-config-version.cmake"
     DESTINATION lib/cmake/caliper-sdk COMPONENT sdk)
+install(FILES
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/CMakeLists.txt"
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/hello_world.caliper.toml"
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/hello_world.cpp"
+    DESTINATION share/caliper-sdk/examples/hello_world COMPONENT sdk)
+install(FILES
+    "${CMAKE_SOURCE_DIR}/examples/hello_world/tests/test_hello_world.cpp"
+    DESTINATION share/caliper-sdk/examples/hello_world/tests COMPONENT sdk)
+install(FILES
+    "${CMAKE_SOURCE_DIR}/examples/mnist/CMakeLists.txt"
+    "${CMAKE_SOURCE_DIR}/examples/mnist/mnist.caliper.toml"
+    "${CMAKE_SOURCE_DIR}/examples/mnist/mnist.cpp"
+    DESTINATION share/caliper-sdk/examples/mnist COMPONENT sdk)
 
 # Host library: loader/negotiation logic, unit-testable without a renderer.
 # tomlplusplus::tomlplusplus is declared and fetched in cmake/Dependencies.cmake.
@@ -773,11 +786,11 @@ endif()
 # build standalone the same way (cmake -S <folder> -DCMAKE_PREFIX_PATH=<sdk prefix>).
 # BUILD_TESTS=ON or CALIPER_BUILD_INSTRUMENTS=ON also builds them here:
 # examples/hello_world is the loader-test fixture (torch-free), and
-# examples/mnist/instrument is the canonical ML instrument (requires CALIPER_WITH_TORCH=ON).
+# examples/mnist is the canonical ML instrument (requires CALIPER_WITH_TORCH=ON).
 if(BUILD_TESTS OR CALIPER_BUILD_INSTRUMENTS)
     add_subdirectory(examples/hello_world)
     if(CALIPER_WITH_TORCH)
-        add_subdirectory(examples/mnist/instrument)
+        add_subdirectory(examples/mnist)
     endif()
 endif()
 

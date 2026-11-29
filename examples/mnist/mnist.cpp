@@ -27,7 +27,7 @@
 #include <thread>
 #include <vector>
 
-namespace mnist_instrument {
+namespace mnist {
 
 namespace F = torch::nn::functional;
 
@@ -42,7 +42,7 @@ constexpr double  kMomentum       = 0.5;
 constexpr double  kMnistMean      = 0.1307;
 constexpr double  kMnistStd       = 0.3081;
 
-// Live visualization settings matching examples/mnist/train.py.
+// Live visualization settings matching python -m caliper.examples.mnist.
 constexpr int64_t kProbeSize  = 512;
 constexpr int64_t kProbeEvery = 10;
 
@@ -98,7 +98,7 @@ bool has_mnist_files(const std::filesystem::path& dir) {
     return true;
 }
 
-// Look up the cached MNIST IDX files downloaded by examples/mnist/train.py.
+// Look up the cached MNIST IDX files downloaded by python -m caliper.examples.mnist.
 std::string find_mnist_dir() {
     namespace fs = std::filesystem;
     std::vector<fs::path> candidates;
@@ -813,7 +813,7 @@ public:
             const std::string cache_path = expected_cache_path();
             ImGui::TextWrapped("Expected cache folder:\n%s", cache_path.c_str());
             ImGui::Spacing();
-            ImGui::TextWrapped("Download MNIST with:\npython examples/mnist/train.py");
+            ImGui::TextWrapped("Download MNIST with:\npython -m caliper.examples.mnist");
             ImGui::Spacing();
             if (ImGui::Button("Retry cache lookup")) {
                 st->data_dir = find_mnist_dir();
@@ -1042,9 +1042,9 @@ private:
     std::unique_ptr<MnistState> s_;
 };
 
-} // namespace mnist_instrument
+} // namespace mnist
 
-CALIPER_INSTRUMENT(mnist_instrument::MnistInstrument,
+CALIPER_INSTRUMENT(mnist::MnistInstrument,
     .id       = "ai.caliperapp.mnist",
     .version  = "0.1.0",
     .name     = "MNIST Example",
