@@ -1,5 +1,6 @@
 """Live interpretability publication and attribution bridges for Caliper LIB."""
 
+import importlib.util
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -20,10 +21,35 @@ __all__ = [
     "make_tiny_sae_backend",
 ]
 
+_INTERP_REQUIREMENTS = (
+    "torch",
+    "safetensors",
+    "psutil",
+    "datasets",
+    "transformers",
+    "transformer_lens",
+    "sae_lens",
+    "nnsight",
+    "circuit_tracer",
+)
+
+
+def _require_interp_extra():
+    for mod in _INTERP_REQUIREMENTS:
+        if importlib.util.find_spec(mod) is None:
+            raise ModuleNotFoundError(
+                f"caliper.interp requires the [interp] extra (missing {mod!r}); "
+                'install it with: pip install "caliper[interp]"',
+                name=mod,
+            )
+
+
+_require_interp_extra()
+
 
 def publish(name, tensor):
     """Register a named tensor for read-only use by a derive half."""
-    from ._publish import publish as implementation
+    from .._publish import publish as implementation
     return implementation(name, tensor)
 
 

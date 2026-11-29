@@ -230,7 +230,7 @@ def attach(model, optimizer, handle=None) -> None:
     global _WATCH_EPOCH
     conflict = None
     with _LOCK:
-        from .interp import _publish
+        from . import _publish
         # A watch replacement must not expose tensors from the previous model.
         if _STATE["model"] is not None and _STATE["model"] is not model:
             _detach_locked()
@@ -268,7 +268,7 @@ def _detach_locked():
     for pid in list(_PROGS) + list(_DRAWN):
         _remove(pid, clear_output=True)
     _drop_act_hooks()
-    from .interp import _publish
+    from . import _publish
     _publish._clear()
     _release_unused()
     _STATE["model"] = None
@@ -294,7 +294,7 @@ def _resolve(name: str):
 
     Gradients, module outputs, and fixed interpretation names can await their first value.
     """
-    from .interp._publish import INTERPRETATION_TENSORS, _resolve as published
+    from ._publish import INTERPRETATION_TENSORS, _resolve as published
     tensor = published(name)
     if tensor is not None:
         return tensor
