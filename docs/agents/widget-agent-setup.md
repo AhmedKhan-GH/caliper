@@ -97,7 +97,7 @@ Beside the model, **Capabilities** shows three entries, each with its source:
 
 **Probe** tests the model with two short requests. One asks the model to call a tool, and one asks it to name the color of a small image. For Claude, Probe queries the Anthropic models endpoint and spends no tokens. Context length comes from the server when it reports one. Otherwise, the app assumes 8,192 tokens. For Ollama, the preset sets 16,384 tokens (see [Local Models](#local-models)). The app caches probe results for 30 days.
 
-Each row offers **Yes**, **No**, and **Auto**, and context length provides a text field. A manual override takes precedence over the probe until you choose Auto again. A short tag reports probe errors, such as **Server unreachable**, **Timeout**, or **Key rejected**.
+Each row offers **Yes**, **No**, and **Auto**, and context length provides a text field. A manual override takes precedence over the probe until you choose Auto again. A short tag reports probe errors, such as **Server unreachable**, **Timeout**, or **Key rejected**. Each probe request uses a 30-second silence watchdog (`CALIPER_PROBE_SILENCE_S` or `CALIPER_PROBE_SILENCE_MS`) instead of a fixed total cap. The watchdog resets when tokens arrive, thus slow local models complete while they produce output.
 
 When the model lacks tool support, settings show **`No tool calling`**, and ⌘K offers only Ask in chat. Other tags report missing items: **No provider**, **No key**, **No model**, or **Invalid address**. For a local server, **Context cache about N GB** warns that the context cache allocates that much memory on top of the model.
 

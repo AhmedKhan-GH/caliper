@@ -650,6 +650,26 @@ TEST_CASE("agent settings: the layout at two sizes") {
     }
 }
 
+TEST_CASE("agent settings: probe timeout defaults to the progress watchdog silence limit") {
+    EnvGuard env;
+    env.set("CALIPER_PROBE_SILENCE_MS", nullptr);
+    env.set("CALIPER_WATCHDOG_SILENCE_MS", nullptr);
+    {
+        AgentSettings::Options o;
+        CHECK(o.probe_timeout_ms == static_cast<int>(kDefaultSilenceMs));
+    }
+    env.set("CALIPER_WATCHDOG_SILENCE_MS", "45000");
+    {
+        AgentSettings::Options o;
+        CHECK(o.probe_timeout_ms == 45000);
+    }
+    env.set("CALIPER_PROBE_SILENCE_MS", "12s");
+    {
+        AgentSettings::Options o;
+        CHECK(o.probe_timeout_ms == 12000);
+    }
+}
+
 TEST_SUITE_END();
 
 // ---- the probe through caliper-agent, against a fake model server on loopback ----------
@@ -915,6 +935,68 @@ TEST_CASE("agent settings: a late answer for a model no longer chosen leaves the
     CHECK(s.probe_answer().problems == std::vector<std::string>{"Server unreachable"});
     CHECK(s.capabilities().tools == std::optional<bool>(false));
     CHECK(s.state() == "No tool calling");
+}
+
+TEST_CASE("agent settings: probe child stays alive on stderr heartbeats and times out on silence") {
+    const std::string python = CALIPER_BUILDER_TEST_PYTHON;
+    if (python.empty()) {
+        MESSAGE("caliper_agent_settings_agent skipped: no CALIPER_BUILDER_TEST_PYTHON");
+        return;
+    }
+    const std::string dir = tmp_dir("probe-watchdog");
+    const fs::path caliper_pkg = fs::path(dir) / "src" / "python" / "caliper";
+    const fs::path pkg = caliper_pkg / "agent";
+    fs::create_directories(pkg);
+    std::ofstream(caliper_pkg / "__init__.py") << "";
+    std::ofstream(pkg / "__init__.py") << "";
+    std::ofstream(pkg / "__main__.py") << R"(import os, sys, time
+mode = os.environ.get("FAKE_WATCHDOG_MODE", "heartbeat")
+if mode == "heartbeat":
+    if os.environ.get("CALIPER_PROBE_HEARTBEAT") != "1":
+        sys.exit(2)
+    for i in range(18):
+        sys.stderr.write(f"[probe] tick {i}\n")
+        sys.stderr.flush()
+        time.sleep(0.05)
+    print('{"version": 1, "capabilities": {"tools": {"value": true, "source": "probe"}}}', flush=True)
+else:
+    time.sleep(10.0)
+)";
+
+    agent::MemoryKeyStore keys;
+    // Heartbeats on stderr keep the probe alive well past probe_timeout_ms.
+    {
+        AgentSettings s;
+        AgentSettings::Options o = options_in(tmp_dir("probe-watchdog-live"), &keys);
+        o.python = python;
+        o.source = dir + "/src";
+        o.probe_timeout_ms = 500;
+        o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}, {"FAKE_WATCHDOG_MODE", "heartbeat"}};
+        s.start(o);
+        s.choose_preset("ollama");
+        s.set_model("slow-model");
+        s.probe(true);
+        settle(s);
+        CHECK(s.probe_answer().ran);
+        CHECK(s.probe_answer().failure.empty());
+        CHECK(s.capabilities().tools == std::optional<bool>(true));
+    }
+    // Complete silence past probe_timeout_ms times out cleanly.
+    {
+        AgentSettings s;
+        AgentSettings::Options o = options_in(tmp_dir("probe-watchdog-stall"), &keys);
+        o.python = python;
+        o.source = dir + "/src";
+        o.probe_timeout_ms = 250;
+        o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}, {"FAKE_WATCHDOG_MODE", "stall"}};
+        s.start(o);
+        s.choose_preset("ollama");
+        s.set_model("stalled-model");
+        s.probe(true);
+        settle(s);
+        CHECK_FALSE(s.probe_answer().ran);
+        CHECK(s.probe_answer().failure == "Timeout");
+    }
 }
 
 TEST_SUITE_END();

@@ -1366,7 +1366,7 @@ LoaderStore::Sample LoaderStore::sample(const std::string& source_id, uint64_t l
     if (s.kind == "table") {
         if (limit < 1) limit = 1;
         if (limit > 1000) limit = 1000;
-        QueryResult q = query("SELECT * FROM " + sql_identifier(s.name), limit, 10000);
+        QueryResult q = query("SELECT * FROM " + sql_identifier(s.name), limit, default_query_silence_ms());
         if ((r.error = q.error)) return r;
         json cols = json::array();
         for (const ColumnInfo& c : q.columns) cols.push_back(c.to_json());

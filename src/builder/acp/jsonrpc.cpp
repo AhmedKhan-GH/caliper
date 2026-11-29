@@ -1,6 +1,7 @@
 #include <caliper_builder/acp/jsonrpc.h>
 
 #include "machine_budget.h"
+#include "progress_watchdog.h"
 
 #include <algorithm>
 #include <cstring>
@@ -143,15 +144,15 @@ std::string dump_line(const json& msg) {
     return msg.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-std::int64_t now_ns() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(clock_type::now().time_since_epoch()).count();
-}
+std::int64_t now_ns() { return caliper_host::steady_clock_ns(); }
 
 }  // namespace
 
 JsonRpcPeer::JsonRpcPeer(std::unique_ptr<ByteChannel> channel, JsonRpcOptions options)
     : channel_(std::move(channel)), options_(options) {
-    last_receive_ns_ = now_ns();
+    const std::int64_t t = now_ns();
+    last_receive_ns_ = t;
+    last_progress_ns_ = t;
 }
 
 JsonRpcPeer::~JsonRpcPeer() { close(); }
@@ -170,10 +171,21 @@ void JsonRpcPeer::on_close(CloseHandler handler) { close_handler_ = std::move(ha
 
 void JsonRpcPeer::start() {
     if (started_.exchange(true) || !channel_) return;
-    last_receive_ns_ = now_ns();
+    const std::int64_t t = now_ns();
+    last_receive_ns_ = t;
+    last_progress_ns_ = t;
     writer_ = std::thread([this] { writer_loop(); });
     reader_ = std::thread([this] { reader_loop(); });
     reader_id_ = reader_.get_id();
+}
+
+void JsonRpcPeer::note_progress(std::size_t units) {
+    (void)units;
+    const std::int64_t ts = now_ns();
+    std::int64_t cur = last_progress_ns_.load(std::memory_order_relaxed);
+    while (cur < ts && !last_progress_ns_.compare_exchange_weak(
+                           cur, ts, std::memory_order_release, std::memory_order_relaxed)) {
+    }
 }
 
 std::chrono::steady_clock::time_point JsonRpcPeer::last_receive() const {
@@ -231,8 +243,10 @@ std::int64_t JsonRpcPeer::call_async(const std::string& method, const json& para
             p.method = method;
             p.callback = std::move(callback);
             if (timeout_ms > 0) {
+                p.started_ns = now_ns();
+                p.silence_ms = timeout_ms;
                 p.has_deadline = true;
-                p.deadline = clock_type::now() + std::chrono::milliseconds(timeout_ms);
+                p.hard_deadline = false;
             }
             pending_.emplace(id, std::move(p));
         }
@@ -282,6 +296,8 @@ bool JsonRpcPeer::set_call_timeout(std::int64_t id, int timeout_ms) {
     auto it = pending_.find(id);
     if (it == pending_.end()) return false;
     it->second.has_deadline = timeout_ms > 0;
+    it->second.hard_deadline = timeout_ms > 0;
+    it->second.silence_ms = 0;
     it->second.deadline = clock_type::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 0);
     return true;
 }
@@ -354,11 +370,21 @@ void JsonRpcPeer::finish(const Error& reason) {
 
 void JsonRpcPeer::expire_calls() {
     const auto now = clock_type::now();
+    const std::int64_t cur_ns = now_ns();
+    const std::int64_t peer_progress_ns = last_progress_ns_.load(std::memory_order_acquire);
     std::vector<Pending> expired;
     {
         std::lock_guard<std::mutex> lock(pending_mutex_);
         for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->second.has_deadline && it->second.deadline <= now) {
+            bool is_expired = false;
+            if (it->second.hard_deadline) {
+                is_expired = it->second.has_deadline && it->second.deadline <= now;
+            } else if (it->second.has_deadline && it->second.silence_ms > 0) {
+                const std::int64_t base_ns = std::max(it->second.started_ns, peer_progress_ns);
+                const std::int64_t silence_ns = it->second.silence_ms * 1000000LL;
+                is_expired = cur_ns > base_ns && (cur_ns - base_ns) >= silence_ns;
+            }
+            if (is_expired) {
                 expired.push_back(std::move(it->second));
                 it = pending_.erase(it);
             } else {
@@ -433,12 +459,6 @@ void JsonRpcPeer::reader_loop() {
     while (!stop_) {
         std::size_t got = 0;
         const IoStatus st = channel_->read(buf.data(), buf.size(), &got, options_.poll_ms);
-        const auto now = clock_type::now();
-        if (now - last_expiry >= std::chrono::milliseconds(options_.poll_ms)) {
-            expire_calls();
-            last_expiry = now;
-        }
-        if (st == IoStatus::timeout) continue;
         if (st == IoStatus::eof) {
             reason = {"rpc.closed", "The other side closed its output."};
             break;
@@ -447,33 +467,48 @@ void JsonRpcPeer::reader_loop() {
             reason = {"rpc.closed", "Reading from the other side failed."};
             break;
         }
-        std::size_t start = 0;
-        while (start < got) {
-            const char* nl = static_cast<const char*>(std::memchr(buf.data() + start, '\n', got - start));
-            const std::size_t end = nl ? static_cast<std::size_t>(nl - buf.data()) : got;
-            const std::size_t len = end - start;
-            if (discarding) {
-                discarded += len;
-            } else if (line.size() + len > options_.max_message_bytes) {
-                discarding = true;
-                discarded = line.size() + len;
-                std::string().swap(line);
-            } else {
-                line.append(buf.data() + start, len);
+        if (st == IoStatus::ok && got > 0) {
+            std::size_t valid_bytes = 0;
+            std::size_t start = 0;
+            while (start < got) {
+                const char* nl = static_cast<const char*>(std::memchr(buf.data() + start, '\n', got - start));
+                const std::size_t end = nl ? static_cast<std::size_t>(nl - buf.data()) : got;
+                const std::size_t len = end - start;
+                if (discarding) {
+                    discarded += len;
+                } else if (line.size() + len > options_.max_message_bytes) {
+                    discarding = true;
+                    discarded = line.size() + len;
+                    std::string().swap(line);
+                } else {
+                    line.append(buf.data() + start, len);
+                    valid_bytes += len + (nl ? 1 : 0);
+                }
+                if (!nl) break;
+                if (discarding) {
+                    fault("rpc.message_too_large",
+                          "A message of " + std::to_string(discarded) + " bytes is larger than the limit of " +
+                              std::to_string(options_.max_message_bytes) + " bytes and was dropped.");
+                    discarding = false;
+                    discarded = 0;
+                } else {
+                    if (valid_bytes > 0) {
+                        note_progress(valid_bytes);
+                        valid_bytes = 0;
+                    }
+                    handle_line(line);
+                    line.clear();
+                }
+                start = end + 1;
             }
-            if (!nl) break;
-            if (discarding) {
-                fault("rpc.message_too_large",
-                      "A message of " + std::to_string(discarded) + " bytes is larger than the limit of " +
-                          std::to_string(options_.max_message_bytes) + " bytes and was dropped.");
-                discarding = false;
-                discarded = 0;
-                last_receive_ns_ = now_ns();
-            } else {
-                handle_line(line);
-                line.clear();
+            if (valid_bytes > 0) {
+                note_progress(valid_bytes);
             }
-            start = end + 1;
+        }
+        const auto now = clock_type::now();
+        if (now - last_expiry >= std::chrono::milliseconds(options_.poll_ms)) {
+            expire_calls();
+            last_expiry = now;
         }
     }
     if (!line.empty() && !discarding) handle_line(line);  // a last line without its newline
