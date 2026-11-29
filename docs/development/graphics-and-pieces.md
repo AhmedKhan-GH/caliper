@@ -87,7 +87,11 @@ Two execution budgets protect model runs and viewer frame rates. The derive budg
 
 During training runs, an adaptive cadence loop sets step interval `N` to keep pass overhead within 4 percent (2 percent while viewers attach). The draw budget in the viewer allows up to 16 compute or render passes (`kDrawPasses`). Its frame GPU limit (`draw.frame_ms`) defaults to 4 ms with a 16 ms maximum, and `draw.memory_mb` defaults to 64 MB with a 512 MB maximum. Because a host cannot preempt a GPU pass, `DrawRuntime` never blocks on frame completion. After 30 consecutive frames above `draw.frame_ms`, it measures each pass alone and sets a recoverable `program.draw_over_time` warning that names the costliest pass.
 
-An in-flight frame older than 1 s pauses new submits. A piece stops with `program.draw_timeout` after consecutive 250 ms GPU frames exceed 1 s combined or after a 5 s wall-clock stall. A driver-ended frame or three late frames without timestamps also trigger `program.draw_timeout`. A piece above `draw.memory_mb` stops with `program.draw_over_memory` while other panel pieces keep active draws.
+An in-flight frame older than 1 s is late and pauses new submits of its program. The late frame still draws when it completes, and the scene view keeps its last picture until then. A driver-ended late frame stops any piece with `program.draw_timeout`. A piece above `draw.memory_mb` stops with `program.draw_over_memory` while other panel pieces keep active draws.
+
+The other time rules depend on the origin of the piece, `Instance::from`. `DrawHost` takes it from the pin of the blueprint, and `DrawRuntime::decode` takes it from the `from` of a `PROGRAM` pin. A `PROGRAM` pin without `from` counts as workspace. The scene shapes, the marks and the points view install their pieces as library pieces. Built-in library pieces get no time-based stop of their draw.
+
+For workspace and inline pieces, frames over 250 ms of GPU time in a row that pass 1 s together set a recoverable `program.draw_over_time` warning. Three late frames in a row without timestamps set the same warning. A frame of such a piece still in flight after 30 s stops it with `program.draw_timeout`. This hang guard (`kHangGuardMs`) is the largest base value of the Chromium GPU watchdog, `kGpuWatchdogTimeout`.
 
 [](){#scene-core}
 ## Scene Core and Scene View
