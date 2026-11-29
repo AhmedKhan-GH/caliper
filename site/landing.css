@@ -32,7 +32,7 @@ body { background: transparent; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 36px; }
 
 /* Buttons, square like the header Download. */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 44px; padding: 0 24px; font: 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background-color .15s, border-color .15s; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 18px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background-color .15s, border-color .15s; }
 .btn .gh { flex: none; }
 .btn-solid { background: var(--bronze); color: var(--deep); }
 .btn-solid:hover, .btn-solid:focus-visible { background: var(--bronze-hover); }
@@ -55,7 +55,6 @@ body { background: transparent; }
 
 .start { padding: 96px 0 128px; }
 .start-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
-.start .cal-cta { margin-left: 0; }
 
 .site-foot { border-top: 1px solid var(--rule-faint); background: transparent; padding: 28px 0; }
 .site-foot .inner { display: flex; align-items: center; justify-content: space-between; gap: 24px; }

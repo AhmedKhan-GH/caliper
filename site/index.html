@@ -33,11 +33,11 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 .sb-bar .wrap { height: 72px; padding: 0 48px; display: flex; align-items: center; }
 .sb-brand { display: inline-flex; align-items: center; gap: 12px; }
 .sb-brand img { width: 60px; height: 60px; flex: none; }
-.sb-cta { margin-left: auto; display: inline-flex; align-items: center; height: 40px; padding: 0 20px; background: var(--parchment); color: var(--deep); font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background .15s; }
+.sb-cta { margin-left: auto; display: inline-flex; align-items: center; height: 30px; padding: 0 14px; background: var(--parchment); color: var(--deep); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background .15s; }
 .sb-cta:hover, .sb-cta:focus-visible { background: #f4efe6; }
-.sb-join { margin-left: auto; display: inline-flex; align-items: center; height: 40px; padding: 0 20px; border: 1px solid var(--parchment); color: var(--parchment); font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
+.sb-join { margin-left: auto; display: inline-flex; align-items: center; height: 30px; padding: 0 14px; border: 1px solid var(--parchment); color: var(--parchment); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
 .sb-join.is-disabled { opacity: .45; cursor: not-allowed; user-select: none; }
-.sb-join + .sb-cta { margin-left: 12px; }
+.sb-join + .sb-cta { margin-left: 10px; }
 .sb-name { font: 22px/1 var(--display); letter-spacing: .22em; text-transform: uppercase; padding-top: 2px; color: var(--parchment); }
 
 .cal-head { position: sticky; top: 0; z-index: 10; background: var(--ground); border-bottom: 1px solid var(--rule-faint); }
@@ -51,13 +51,13 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 .cal-source { display: inline-flex; align-items: center; gap: 9px; }
 .cal-source .gh { flex: none; }
 .cal-nav a:hover, .cal-nav a:focus-visible { color: var(--parchment); }
-.cal-cta { margin-left: auto; display: inline-flex; align-items: center; height: 44px; padding: 0 24px; background: var(--bronze); color: var(--deep); font: 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
+.cal-cta { margin-left: auto; display: inline-flex; align-items: center; height: 30px; padding: 0 14px; background: var(--bronze); color: var(--deep); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
 .cal-cta:hover { background: var(--bronze-hover); }
 .cal-cta.is-disabled { background: var(--bronze); color: var(--deep); opacity: .5; cursor: not-allowed; user-select: none; }
 .cal-cta.is-disabled:hover { background: var(--bronze); }
-.cal-actions { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.cal-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .cal-actions .cal-cta { margin-left: 0; }
-.cal-demo { display: inline-flex; align-items: center; height: 44px; padding: 0 24px; border: 1px solid var(--bronze); color: var(--parchment); font: 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
+.cal-demo { display: inline-flex; align-items: center; height: 30px; padding: 0 14px; border: 1px solid var(--bronze); color: var(--parchment); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
 .cal-demo.is-disabled { opacity: .5; cursor: not-allowed; user-select: none; }
 .cal-nav .cal-demo { display: none; }
 
@@ -67,18 +67,18 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 }
 @media (max-width: 760px) {
   .sb-bar .wrap { height: 60px; padding: 0 16px; }
-  .sb-cta { height: 34px; padding: 0 14px; font-size: 12px; letter-spacing: .14em; }
-  .sb-join { height: 34px; padding: 0 12px; font-size: 12px; letter-spacing: .14em; }
+  .sb-cta { height: 30px; padding: 0 12px; }
+  .sb-join { height: 30px; padding: 0 12px; }
   .sb-join + .sb-cta { margin-left: 8px; }
   .sb-brand img { width: 50px; height: 50px; }
   .sb-name { font-size: 18px; }
   .cal-head .wrap { height: auto; flex-wrap: wrap; gap: 0; padding: 12px 16px 0; }
   .cal-brand img { width: 36px; height: 36px; }
   .cal-name { font-size: 18px; }
-    .cal-cta { height: 38px; padding: 0 16px; font-size: 13px; letter-spacing: .14em; }
+  .cal-cta { padding: 0 12px; }
   .cal-nav { order: 3; flex-basis: 100%; margin-top: 12px; height: 44px; align-items: center; gap: 28px; border-top: 1px solid var(--rule-faint); font-size: 16px; }
   .cal-actions .cal-demo { display: none; }
-  .cal-nav .cal-demo { display: inline-flex; margin-left: auto; height: 30px; padding: 0 12px; font-size: 12px; letter-spacing: .14em; }
+  .cal-nav .cal-demo { display: inline-flex; margin-left: auto; padding: 0 12px; }
 }
 @media (max-width: 460px) {
   .sb-bar .wrap { height: auto; flex-wrap: wrap; padding: 6px 16px 12px; }
@@ -177,7 +177,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
       <div class="start-actions">
         <a class="btn btn-outline" href="https://ahmedkhan-gh.github.io/caliper/docs/">Docs</a>
         <a class="btn btn-outline" href="https://github.com/AhmedKhan-GH/caliper"><svg class="gh" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Source</span></a>
-        <span class="cal-cta is-disabled" role="link" aria-disabled="true" title="Download arrives with the packaged install">Download</span>
+        <span class="btn btn-solid is-disabled" role="link" aria-disabled="true" title="Download arrives with the packaged install">Download</span>
       </div>
     </div>
   </section>
