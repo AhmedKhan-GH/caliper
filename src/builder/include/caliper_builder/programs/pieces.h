@@ -74,8 +74,8 @@ inline constexpr const char* kProgramWorkgroupMemory = "program.workgroup_memory
 // The hosts' codes.
 inline constexpr const char* kProgramResourcesUnavailable = "program.resources_unavailable";  // no capability "resources"
 inline constexpr const char* kProgramResourceTooLarge = "program.resource_too_large";        // a version over its bytes
-inline constexpr const char* kProgramDrawOverTime = "program.draw_over_time";      // over frame_ms for 30 frames in a row, or heavy or late frames of a workspace piece
-inline constexpr const char* kProgramDrawTimeout = "program.draw_timeout";         // a late frame the driver ended, or a workspace piece's frame past the hang guard
+inline constexpr const char* kProgramDrawOverTime = "program.draw_over_time";      // over frame_ms for 30 frames in a row, or heavy or late frames of a workspace or inline piece
+inline constexpr const char* kProgramDrawTimeout = "program.draw_timeout";         // a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard
 inline constexpr const char* kProgramDrawOverMemory = "program.draw_over_memory";  // over draw.memory_mb
 inline constexpr const char* kProgramBrowserRefused = "program.browser_refused";   // WebGPU refused a module or a pipeline
 
