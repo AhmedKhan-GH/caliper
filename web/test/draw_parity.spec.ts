@@ -58,6 +58,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { appSideMissing, REPO, serve, shotPath, WEB } from './util.js';
+import { DeltaEStats, deltaELine } from './color.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FILES = ['caliper-views-loader.js', 'caliper-views.js', 'caliper-views.wasm'];
@@ -141,6 +142,8 @@ interface Comparison {
   overBloom: number; maxDiff: number; maxDiffBloom: number; idMismatch: number; first: string; diff: Uint8Array;
   kind: Uint8Array;   // for each pixel: 0 interior, 1 edge, 2 an edge pixel that differs and took neither side
   beneath: number;    // pixels of a translucent program over the levels that took a side
+  /** The CIELAB difference of the interior pixels outside the bloom and in it, measured, not gated. */
+  deltaE: { interior: DeltaEStats; bloom: DeltaEStats };
 }
 
 // The rules of the plan over two pictures and their ID targets; `bloom` marks the pixels that the
@@ -153,7 +156,7 @@ function compare(size: number, app: Uint8Array, appIds: Uint32Array, web: Uint8A
   bloom: Uint8Array, noIdIsEdge = false, translucent: Set<number> = new Set()): Comparison {
   const c: Comparison = { interior: 0, edge: 0, edgeShare: 0, edgeOver: 0, edgeDiffer: 0, differShare: 0, over: 0, overBloom: 0,
     maxDiff: 0, maxDiffBloom: 0, idMismatch: 0, first: '', diff: new Uint8Array(size * size * 4),
-    kind: new Uint8Array(size * size), beneath: 0 };
+    kind: new Uint8Array(size * size), beneath: 0, deltaE: { interior: new DeltaEStats(2), bloom: new DeltaEStats(3) } };
   const sameAround = (ids: Uint32Array, x: number, y: number) => {
     const p = y * size + x;
     for (let dy = -1; dy <= 1; dy++)
@@ -206,6 +209,7 @@ function compare(size: number, app: Uint8Array, appIds: Uint32Array, web: Uint8A
         continue;
       }
       c.interior++;
+      (glow ? c.deltaE.bloom : c.deltaE.interior).add(app, web, o, x, y, d);
       if (glow) c.maxDiffBloom = Math.max(c.maxDiffBloom, d);
       else c.maxDiff = Math.max(c.maxDiff, d);
       const idSame = appIds[2 * p] === webIds[2 * p] && appIds[2 * p + 1] === webIds[2 * p + 1];
@@ -354,6 +358,7 @@ test('the browser module draws the fixture of pieces as the app does, within the
         `${c.maxDiff} levels (${c.over} over 2), in the bloom ${c.maxDiffBloom} (${c.overBloom} over 3, edges of ` +
         `the glow target), differing edge pixels ${(100 * c.differShare).toFixed(3)} % of the image, ` +
         `other IDs ${c.idMismatch}` + (c.first ? `; first over 2 outside the bloom: ${c.first}` : ''));
+      console.log(deltaELine(info.project.name, `pieces/${pp.id}`, c.deltaE));
       expect(c.over, `${pp.id}: interior pixels outside the bloom over 2 levels; first ${c.first}`).toBe(0);
       expect(c.differShare, `${pp.id}: the share of edge pixels that differ`).toBeLessThanOrEqual(0.01);
       expect(c.idMismatch, `${pp.id}: interior pixels with another ID`).toBe(0);
@@ -699,6 +704,7 @@ test('the browser module draws the scene fixtures with the library pieces as the
         (first ? `, first other: ${first}` : '') +
         (gapAt ? `, largest gap of a picked position ${gapHere.toExponential(3)} (${gapAt})` : '') +
         (c.first ? `; first over 2: ${c.first}` : ''));
+      console.log(deltaELine(info.project.name, `scene/${name}`, { interior: c.deltaE.interior }));
       expect.soft(empty, `${name}: the pieces that drew no pixel with their ID (the app's state of each: ${JSON.stringify(a.states)})`).toEqual([]);
       expect.soft(coverGap, `${name}: the largest difference of a piece's ID pixels`).toBeLessThanOrEqual(0.01 * size * size);
       expect.soft(c.over, `${name}: interior pixels over 2 levels; first ${c.first}`).toBe(0);

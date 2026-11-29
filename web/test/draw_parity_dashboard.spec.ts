@@ -48,6 +48,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { appSideMissing, REPO, shotPath } from './util.js';
+import { DeltaEStats, deltaELine } from './color.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FIXTURE = path.join(REPO, 'tests', 'draw_parity', 'dashboard');
@@ -250,13 +251,18 @@ async function composite(page: Page, step: number, programs: number, consoleLine
 }
 
 interface Counts { area: number; interior: number; over: number; maxDiff: number; edge: number; edgeDiffer: number; masked: number; first: string }
-interface Comparison extends Counts { differShare: number; diff: Uint8Array; regions: Counts[] }
+interface Comparison extends Counts {
+  differShare: number; diff: Uint8Array; regions: Counts[];
+  /** The CIELAB difference of the interior pixels, of the whole and of each region, measured, not gated. */
+  deltaE: DeltaEStats; regionDeltaE: DeltaEStats[];
+}
 
 const counts = (): Counts => ({ area: 0, interior: 0, over: 0, maxDiff: 0, edge: 0, edgeDiffer: 0, masked: 0, first: '' });
 
 /** Compares the pictures, counting each pixel in the whole and in its region (region[p], an index into `names`). */
 function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uint8Array, names: string[]): Comparison {
-  const c: Comparison = { ...counts(), differShare: 0, diff: new Uint8Array(W * H * 4), regions: names.map(counts) };
+  const c: Comparison = { ...counts(), differShare: 0, diff: new Uint8Array(W * H * 4), regions: names.map(counts),
+    deltaE: new DeltaEStats(LIMIT), regionDeltaE: names.map(() => new DeltaEStats(LIMIT)) };
   const flat = (a: Uint8Array, x: number, y: number) => {
     const p = 4 * (y * W + x);
     for (let dy = -1; dy <= 1; dy++)
@@ -309,6 +315,8 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
       }
       c.interior++;
       r.interior++;
+      c.deltaE.add(app, web, o, x, y, d);
+      c.regionDeltaE[region[p]].add(app, web, o, x, y, d);
       c.maxDiff = Math.max(c.maxDiff, d);
       r.maxDiff = Math.max(r.maxDiff, d);
       if (d > LIMIT) {
@@ -614,6 +622,12 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
     `(max ${c.maxDiff}); edge ${c.edge} px, of which ${c.edgeDiffer} took neither side ` +
     `(${(100 * c.differShare).toFixed(3)} % of the picture); text masked ${c.masked} px in ${shot.texts.length} strings; ` +
     `frame ${shot.frame}${c.first ? `; first interior difference ${c.first}` : ''}`);
+  const worst = c.deltaE.worst;
+  console.log(deltaELine(info.project.name, 'dashboard', { interior: c.deltaE }, {
+    worstRegion: worst ? names[region[worst.y * W + worst.x]] : null,
+    regions: Object.fromEntries(names.map((n, i) => [n, { pixels: c.regionDeltaE[i].pixels,
+      maxDeltaE: Math.round(c.regionDeltaE[i].maxDeltaE * 1000) / 1000, over: c.regionDeltaE[i].over }])),
+  }));
   // Each region on its own, with its bound.
   const failed: string[] = [];
   c.regions.forEach((r, i) => {

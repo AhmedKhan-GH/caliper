@@ -3,11 +3,13 @@ import path from 'node:path';
 import type { Expect } from '../../web/node_modules/@playwright/test/index';
 import { appSideMissing, REPO, WEB, serve } from '../../web/test/util.js';
 import { mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
+import { DeltaEStats, deltaELine } from '../../web/test/color.js';
 
 // These limits match web/test/draw_parity.spec.ts: two channel levels in interiors,
 // at most one percent edge pixels with no adjacent color match on either side,
-// and identical interior IDs. There is no bloom.
-function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Array, wIds: Uint32Array) {
+// and identical interior IDs. There is no bloom. `deltaE` measures the CIELAB difference of the
+// interior pixels, not gated.
+function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Array, wIds: Uint32Array, deltaE: DeltaEStats) {
   const sameAround = (ids: Uint32Array, x: number, y: number) => {
     const p = y * size + x;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -37,6 +39,7 @@ function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Arr
     let gap = 0;
     for (let k = 0; k < 4; k++) gap = Math.max(gap, Math.abs(app[4 * p + k] - web[4 * p + k]));
     if (sameAround(aIds, x, y) && sameAround(wIds, x, y)) {
+      deltaE.add(app, web, 4 * p, x, y, gap);
       maxInterior = Math.max(maxInterior, gap);
       if (gap > 2) {
         interiorOver++;
@@ -127,8 +130,10 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
         const app = fs.readFileSync(path.join(fixture, 'app', pp.id + '.color'));
         const appIds = fs.readFileSync(path.join(fixture, 'app', pp.id + '.id'));
         const webIds = new Uint32Array(ids.buffer, ids.byteOffset, ids.length / 4);
-        const comparison = compare(plan.size, app, new Uint32Array(appIds.buffer, appIds.byteOffset, appIds.length / 4), color, webIds);
+        const deltaE = new DeltaEStats(2);
+        const comparison = compare(plan.size, app, new Uint32Array(appIds.buffer, appIds.byteOffset, appIds.length / 4), color, webIds, deltaE);
         console.log(`${pp.id}: ${JSON.stringify(comparison)}`);
+        console.log(deltaELine(info.project.name, `interp/${variant || 'base'}/${pp.id}`, { interior: deltaE }));
         expect.soft(comparison.interiorOver, `${pp.id}: ${comparison.first}`).toBe(0);
         expect.soft(comparison.edgeShare, pp.id).toBeLessThanOrEqual(0.01);
         expect.soft(comparison.idMismatch, pp.id).toBe(0);
