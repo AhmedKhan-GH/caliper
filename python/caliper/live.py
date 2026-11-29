@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import _ring
+from ._names_gen import PRODUCT_TITLES, PROGRAM_VIEWER
 
 __all__ = ["SessionTransport", "list_sessions", "data_root", "viewer_executable"]
 
@@ -103,7 +104,8 @@ def viewer_executable(path: str | None = None) -> str:
     exe = path or os.environ.get("CALIPER_VIEWER") or \
         str(Path(__file__).parent / "bin" / "caliper-viewer")   # not resolve(): staged symlinks
     if not os.path.exists(exe):
-        raise FileNotFoundError(f"caliper-viewer not found at {exe} (set CALIPER_VIEWER)")
+        raise FileNotFoundError(
+            f"{PRODUCT_TITLES['viewer']} ({PROGRAM_VIEWER}) not found at {exe} (set CALIPER_VIEWER)")
     return exe
 
 

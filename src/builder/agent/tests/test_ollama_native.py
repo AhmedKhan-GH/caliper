@@ -179,7 +179,7 @@ def test_a_widget_request_that_would_not_fit_names_the_settings(ollama_agent):
     assert server.native_requests == []   # the tools alone take more than 1,024 tokens
     text = message_text(updates)
     assert "context of 1,024 tokens" in text and "Close the prompt and ask again" in text
-    assert "widget agent's settings" in text
+    assert "Caliper Agent settings" in text
 
 
 def test_the_persons_context_length_replaces_the_presets(ollama_agent):

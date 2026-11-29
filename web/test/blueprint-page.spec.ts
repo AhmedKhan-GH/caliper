@@ -37,7 +37,7 @@ test('the dashboard lays out as the native runtime does, with its titles, info s
   const s = await settled(page, 3);
   expect(s.title).toBe('Run 42');
   await expect(page.locator('#title')).toHaveText('Run 42');
-  await expect(page).toHaveTitle('Run 42 · Caliper');
+  await expect(page).toHaveTitle('Run 42 · Caliper Web');
   expect(s.panels.map((p) => [p.id, p.title, p.info])).toEqual([
     ['curves', 'Loss and accuracy', '4,000 steps  2 lines'],
     ['attention', 'Mean attention of layer 0', '48×48  0 … 1'],
