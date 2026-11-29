@@ -423,21 +423,22 @@ float noise1(float x) {
   f = f * f * (3.0 - 2.0 * f);
   return mix(hash21(vec2(i, 3.1)), hash21(vec2(i + 1.0, 3.1)), f);
 }
-vec3 ramp(float d) {
-  vec3 c0 = vec3(0.132, 0.201, 0.195); // #223332 lit surface water
-  vec3 c1 = vec3(0.094, 0.149, 0.149); // #182626
-  vec3 c2 = vec3(0.072, 0.115, 0.117); // #121d1e
-  vec3 c3 = vec3(0.057, 0.082, 0.080); // #0e1514
-  vec3 c4 = vec3(0.071, 0.067, 0.059); // #12110f
-  vec3 c = mix(c0, c1, smoothstep(0.0, 0.3, d));
-  c = mix(c, c2, smoothstep(0.25, 0.6, d));
-  c = mix(c, c3, smoothstep(0.55, 0.9, d));
-  c = mix(c, c4, smoothstep(0.85, 1.15, d));
-  return c;
+// Water color by descent z in [0, 1]: sunlit reef turquoise attenuated per channel by
+// Beer-Lambert absorption (red first, then green, then blue), in linear light, settling into
+// the page charcoal #12110f at the bottom.
+vec3 toSrgb(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 waterLinear(float z) {
+  vec3 top = vec3(0.0356, 0.5647, 0.6240);      // #35c6cf
+  vec3 lin = top * exp(-vec3(8.0, 5.0, 4.0) * z);
+  vec3 charcoal = vec3(0.0060, 0.0056, 0.0048); // #12110f
+  return mix(lin, charcoal, smoothstep(0.7, 1.0, z));
 }
 void main() {
-  float depth = uWater * 0.92 + (1.0 - vUv.y) * mix(0.5, 0.36, smoothstep(0.0, 0.3, uWater));
-  vec3 col = ramp(depth);
+  float depth = uWater * 0.86 + (1.0 - vUv.y) * 0.14;
+  vec3 col = toSrgb(waterLinear(depth));
 
   // Slow water variation, shifted a little with the descent.
   vec2 q = vec2(vUv.x * uAspect, vUv.y) * 1.6 + vec2(uTime * 0.008, uSink * 0.03);
@@ -454,11 +455,11 @@ void main() {
     float shaft = smoothstep(0.42, 0.85, n);
     float cone = smoothstep(0.75, 0.1, abs(ang - 0.42));
     float fall = exp(-max(len - 0.5, 0.0) * 1.9);
-    col += vec3(0.482, 0.681, 0.649) * shaft * cone * fall * 0.075 * uLight; // #7baea6
-    col += vec3(0.206, 0.311, 0.300) * exp(-(1.0 - vUv.y) * 4.5) * 0.16 * uLight; // #354f4c
+    col += vec3(0.70, 1.0, 0.96) * shaft * cone * fall * 0.09 * uLight;
+    col += vec3(0.45, 0.95, 0.92) * exp(-(1.0 - vUv.y) * 4.5) * 0.12 * uLight;
   }
 
-  col *= mix(1.0, 0.8, uDim);
+  col *= mix(1.0, 0.55, uDim);
   col += (hash21(gl_FragCoord.xy) - 0.5) * (2.0 / 255.0);
   fragColor = vec4(col, 1.0);
 }`;
@@ -467,7 +468,7 @@ const PT_VERT = /* glsl */`
 in vec4 aA; // u, v, distance, rank
 in vec4 aB; // wobble phase a, wobble phase b, size jitter, flare sensitivity
 in vec4 aC; // twinkle rate, twinkle phase, brightness random, kind
-uniform float uTime, uSink, uSwell, uTwinkle, uDensity, uPatch, uSens, uDim, uCount, uAspect, uTanHalf;
+uniform float uTime, uSink, uWater, uSwell, uTwinkle, uDensity, uPatch, uSens, uDim, uCount, uAspect, uTanHalf;
 uniform vec2 uRes, uDrift;
 uniform vec4 uTrail[${TRAIL_SIZE}];
 uniform int uTrailCount;
@@ -558,7 +559,8 @@ void main() {
   float fl = flare * mix(0.25, 1.0, sharpW);
   float glow = fl * (0.9 + 1.6 * br) * min(1.0, energy * 2.2) * pow(absorb, 0.35) * 2.0;
   vGlow = fl;
-  float inten = (rest + glow) * mix(1.0, 0.65, uDim);
+  float dark = smoothstep(0.06, 0.4, uWater);
+  float inten = (rest * (0.25 + 0.75 * dark) + glow * (0.55 + 0.45 * dark)) * mix(1.0, 0.65, uDim);
   float h = fract(br * 37.0) - 0.5;
   vec3 col = vec3(0.173, 0.624, 0.592) + h * vec3(-0.04, 0.05, 0.07);
   col = mix(col, vec3(0.376, 0.965, 0.925), clamp(fl + tw * 0.8, 0.0, 1.0));
