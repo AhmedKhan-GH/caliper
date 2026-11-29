@@ -681,7 +681,7 @@ TEST_CASE("agent settings: List and Probe through caliper-agent on a fake local 
     const std::string agent_dir = std::string(CALIPER_BUILDER_SOURCE_DIR) + "/agent";
     std::string why;
     auto server = test::FakeModelServer::start(
-        python, agent_dir, {"--models", "local-a,local-b", "--context", "32768", "--ollama-show"}, &why);
+        python, agent_dir, {"--models", "local-a,local-b", "--context", "65536", "--ollama-show"}, &why);
     REQUIRE_MESSAGE(server, why);
     const std::string dir = tmp_dir("probe");
     agent::MemoryKeyStore keys;
@@ -705,12 +705,12 @@ TEST_CASE("agent settings: List and Probe through caliper-agent on a fake local 
     CHECK(c.tools_source == "probe");
     CHECK(c.vision == std::optional<bool>(true));
     // The Ollama preset loads the model with its own context length, not the
-    // 32,768 the server lists, and the probe read the cache a token takes.
-    CHECK(c.context == std::optional<long long>(16384));
+    // 65,536 the server lists, and the probe read the cache a token takes.
+    CHECK(c.context == std::optional<long long>(32768));
     CHECK(c.context_source == "preset");
     CHECK(c.kv_bytes_per_token == std::optional<long long>(17 * 4 * 512 * 2));
     CHECK(s.state().empty());
-    CHECK(s.cache_note().empty());   // 16,384 tokens: about 1.1 GB
+    CHECK(s.cache_note().empty());   // 32,768 tokens: about 2.3 GB
     // The person raises the context length: the note says what it costs.
     s.set_override("context_length", "262144");
     settle(s);

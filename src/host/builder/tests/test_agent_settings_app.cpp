@@ -224,9 +224,9 @@ TEST_CASE("agent settings app: List and Probe from the input driver, and a wait 
     }
     // The list, then the probe's answer as the settings show it.
     CHECK(run.err.find("[ui] settings list") != std::string::npos);
-    CHECK(run.err.find("[ui] the settings are done: tools unknown (unknown), vision unknown (unknown), context 16384 "
+    CHECK(run.err.find("[ui] the settings are done: tools unknown (unknown), vision unknown (unknown), context 32768 "
                        "(preset), 2 models, state none") != std::string::npos);
-    CHECK(run.err.find("[ui] the settings are done: tools yes (probe), vision yes (probe), context 16384 (preset), "
+    CHECK(run.err.find("[ui] the settings are done: tools yes (probe), vision yes (probe), context 32768 (preset), "
                        "2 models, state none") != std::string::npos);
     // The wait of 600 seconds ended at once, on a state that does not change
     // by itself: the driver says so, where a wait that ran out says only

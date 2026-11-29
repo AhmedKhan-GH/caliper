@@ -30,8 +30,8 @@
 //     on this machine would hold a context cache of 4 GB or more for the
 //     model, from the context length and the bytes of cache a token takes,
 //     which the probe reads from an Ollama server's model metadata. The
-//     Ollama preset loads the model with a context length of its own (16,384
-//     tokens, about 1 GB for a 27B model), so the note covers a person who
+//     Ollama preset loads the model with a context length of its own (32,768
+//     tokens, about 2.3 GB for a 27B model), so the note covers a person who
 //     raises it, and an Ollama server reached as Custom or LM Studio's
 //     address, which loads the model at its full context.
 //

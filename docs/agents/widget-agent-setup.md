@@ -95,7 +95,7 @@ Beside the model, **Capabilities** shows three entries, each with its source:
 | Vision | Whether the model reads images. Without vision, Caliper Agent works without a panel image |
 | Context length | How many tokens the model accepts. The app budgets its context bundle to a quarter of this limit |
 
-**Probe** tests the model with two short requests. One asks the model to call a tool, and one asks it to name the color of a small image. For Claude, Probe queries the Anthropic models endpoint and spends no tokens. Context length comes from the server when it reports one. Otherwise, the app assumes 8,192 tokens. For Ollama, the preset sets 16,384 tokens (see [Local Models](#local-models)). The app caches probe results for 30 days.
+**Probe** tests the model with two short requests. One asks the model to call a tool, and one asks it to name the color of a small image. For Claude, Probe queries the Anthropic models endpoint and spends no tokens. Context length comes from the server when it reports one. Otherwise, the app assumes 8,192 tokens. For Ollama, the preset sets 32,768 tokens (see [Local Models](#local-models)). The app caches probe results for 30 days.
 
 Each row offers **Yes**, **No**, and **Auto**, and context length provides a text field. A manual override takes precedence over the probe until you choose Auto again. A short tag reports probe errors, such as **Server unreachable**, **Timeout**, or **Key rejected**.
 
@@ -133,14 +133,14 @@ When no provider is set up and Ollama answers on `http://localhost:11434`, Calip
 4. Choose **Probe**. If the model lacks tool support, choose another model.
 5. For LM Studio, type the loaded context length into the Context length field. Requests may fail to fit below 8,192 tokens.
 
-Ollama loads a model with room for its full context length unless you ask for less. That context cache takes memory on top of the model. The app thus asks Ollama for 16,384 tokens for ⌘K and 32,768 tokens for Caliper Agent (`caliper-agent`) in the side chat. Ollama unloads the model one minute after its last request.
+Ollama loads a model with room for its full context length unless you ask for less. That context cache takes memory on top of the model. The app thus asks Ollama for 32,768 tokens for ⌘K and 81,920 tokens for Caliper Agent (`caliper-agent`) in the side chat. Ollama unloads the model one minute after its last request.
 
 To change the length, type another value into the Context length field (for ⌘K) or pass `--context-length` to `caliper-agent` (for the side chat). The tag **Context cache about N GB** shows the memory cost of a large context. If a conversation does not fit, the agent refuses to send it and explains why.
 
 If you reach Ollama through the Custom preset, the app cannot set the length, thus you set it yourself. Use one of these methods:
 
-- Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`. This setting applies to every model.
-- Create a copy of the model with a Modelfile that holds `FROM <model>` and `PARAMETER num_ctx 16384`. Then run `ollama create <name> -f Modelfile`.
+- Start Ollama with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`. This setting applies to every model.
+- Create a copy of the model with a Modelfile that holds `FROM <model>` and `PARAMETER num_ctx 32768`. Then run `ollama create <name> -f Modelfile`.
 
 [Caliper Agent Conformance](widget-agent-conformance.md) lists model results on the widget test tasks and explains how to test your own model. A server on another computer works through the Ollama, LM Studio, or Custom address. Your data then leaves your machine, and settings show Remote address.
 

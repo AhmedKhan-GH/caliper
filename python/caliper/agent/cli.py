@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--context-length", type=_context_length,
                         help="the model's context length in tokens, the person's setting (default: the cached probe, "
                              "else 8192 for an OpenAI-compatible model); for the Ollama preset, the context length "
-                             "the model is loaded with in every session (default: 16384 for the widget agent, 32768 "
+                             "the model is loaded with in every session (default: 32768 for the widget agent, 81920 "
                              "for the general role)")
     parser.add_argument("--cache-dir", help="the folder of the capability cache (model-capabilities.json)")
     parser.add_argument("--no-compaction", action="store_true", help="turn server-side compaction off")
