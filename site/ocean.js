@@ -437,7 +437,10 @@ vec3 waterLinear(float z) {
   return mix(lin, charcoal, smoothstep(0.7, 1.0, z));
 }
 void main() {
-  float depth = uWater * 0.86 + (1.0 - vUv.y) * 0.14;
+  // The page starts several meters down (0.14 of the curve), below the bright shallows. The span
+  // shown on one screen narrows with depth, so the bottom settles fully into the charcoal.
+  float span = mix(0.26, 0.12, uWater);
+  float depth = 0.14 + uWater * (0.86 - span) + (1.0 - vUv.y) * span;
   vec3 col = toSrgb(waterLinear(depth));
 
   // Slow water variation, shifted a little with the descent.
@@ -455,8 +458,8 @@ void main() {
     float shaft = smoothstep(0.42, 0.85, n);
     float cone = smoothstep(0.75, 0.1, abs(ang - 0.42));
     float fall = exp(-max(len - 0.5, 0.0) * 1.9);
-    col += vec3(0.70, 1.0, 0.96) * shaft * cone * fall * 0.09 * uLight;
-    col += vec3(0.45, 0.95, 0.92) * exp(-(1.0 - vUv.y) * 4.5) * 0.12 * uLight;
+    col += vec3(0.70, 1.0, 0.96) * shaft * cone * fall * 0.07 * uLight;
+    col += vec3(0.45, 0.95, 0.92) * exp(-(1.0 - vUv.y) * 4.5) * 0.05 * uLight;
   }
 
   col *= mix(1.0, 0.55, uDim);
