@@ -176,7 +176,7 @@ struct WebPrograms::Program {
     std::map<std::string, Version> versions;   // resource id: the newest version
     std::map<std::string, PublishedSize> published;   // the resources it keeps versions of
     std::uint64_t epoch = 0;          // a version at an earlier step than the newest starts a new epoch
-    cd::DrawStatus shown;             // the scene view's last report
+    cd::DrawStatus shown;             // the scene view's last report, which follows each encoded frame
     bool reported = false;
 };
 

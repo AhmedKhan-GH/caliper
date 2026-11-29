@@ -467,6 +467,7 @@ bool PointsScene::render_pieces(float pixel_scale, uint32_t clear_rgba, gfx::Ser
             cd::Instance inst;
             inst.program = pr.id;
             inst.panel = "points";
+            inst.from = caliper_builder::blueprint::PieceFrom::library;   // points@1 of the library
             const cd::Verdict v = pr.runtime->install(*P.piece, inst, (1u << 24) + uint32_t(i));
             if (!v.ok() && why) *why = "points@1: " + v.code + " " + v.message;
         }

@@ -107,6 +107,9 @@ import collections
 import math
 import threading
 import time
+import weakref
+
+from ._memory_pressure import PressureLevel, current_pressure, register_warning_handler
 
 DEFAULT_RATE_HZ = 60.0
 """Default snapshots per second of a view on the session and the window."""
@@ -148,6 +151,7 @@ class _View:
     seq: int = 0                                # publishes so far (SnapshotMeta.seq)
     total: int = 0                              # SERIES: values appended
     queued_total: int = 0                       # SERIES: series_total of the last snapshot
+    warn_skip: bool = False                     # WARNING pressure: alternate-frame shedding toggle
 
 
 class SnapshotRing:
@@ -191,6 +195,47 @@ class SnapshotRing:
         self._retiring: list[_View] = []
         self._wseq = 0
         self.counters = collections.Counter()
+        ring_ref = weakref.ref(self)
+        holder: list = []
+
+        def _on_pressure_warning() -> None:
+            ring = ring_ref()
+            if ring is None:
+                if holder:
+                    holder[0]()
+                return
+            if LOCK.acquire(blocking=False):
+                try:
+                    ring.drop_pending_for_pressure()
+                finally:
+                    LOCK.release()
+
+        unregister = register_warning_handler(_on_pressure_warning)
+        holder.append(unregister)
+        self._pressure_unregister = unregister
+        weakref.finalize(self, unregister)
+
+    def drop_pending_for_pressure(self) -> int:
+        """Drop completed pending snapshots and drain retired slot buffers under pressure."""
+        dropped = 0
+        for name in list(self._pending):
+            v = self._views.get(name)
+            if v is None:
+                self._pending.discard(name)
+                continue
+            pend = v.pending
+            while pend:
+                _idx, _meta, ev = pend[0]
+                if ev is not None and not ev.query():
+                    break
+                pend.popleft()
+                dropped += 1
+                self.counters["pressure_dropped"] += 1
+            if not pend:
+                self._pending.discard(name)
+        if self._retiring:
+            self._retiring = [v for v in self._retiring if self._drain_retired(v)]
+        return dropped
 
     # -- rate --------------------------------------------------------------------
     def interval(self, rate) -> float:
@@ -207,8 +252,27 @@ class SnapshotRing:
     def take(self, name: str, plan, now: float) -> bool:
         """Snapshot ``plan`` into view ``name``. Returns True if a snapshot was
         taken (published now for CPU slots, once its event completed for MPS)."""
-        stamp = time.monotonic_ns()
+        level = current_pressure()
         v = self._views.get(name)
+        if level >= PressureLevel.CRITICAL:
+            self.counters["pressure_dropped"] += 1
+            if self._count_drop is not None:
+                self._count_drop(name)
+            self.drop_pending_for_pressure()
+            return False
+        if level == PressureLevel.WARNING and v is not None and v.key == plan.key \
+                and (v.published >= 0 or bool(v.pending)):
+            self.drop_pending_for_pressure()
+            if not v.warn_skip:
+                v.warn_skip = True
+                self.counters["pressure_dropped"] += 1
+                if self._count_drop is not None:
+                    self._count_drop(name)
+                return False
+            v.warn_skip = False
+        elif v is not None:
+            v.warn_skip = False
+        stamp = time.monotonic_ns()
         if v is None or v.key != plan.key:
             v = self._create(name, plan.kind, plan.key, plan.shape, plan.dtype, plan.device,
                              plan.aux_shape, self.nslots, plan.init)
@@ -241,11 +305,17 @@ class SnapshotRing:
     def append(self, name: str, sp, now: float, interval: float) -> bool:
         """Append ``sp`` (a caliper._convert.SeriesPlan) to series ``name``; take
         a snapshot when due. Returns True if a snapshot was taken."""
-        import torch
+        level = current_pressure()
         v = self._views.get(name)
+        if level >= PressureLevel.CRITICAL and (v is None or v.spec.kind != KIND_SERIES):
+            self.counters["pressure_dropped"] += 1
+            if self._count_drop is not None:
+                self._count_drop(name)
+            self.drop_pending_for_pressure()
+            return False
         if v is None or v.spec.kind != KIND_SERIES:
             v = self._create_series(name, sp.device)
-        elif v.spec.device.type == "cpu" and sp.device.type != "cpu":
+        elif v.spec.device.type == "cpu" and sp.device.type != "cpu" and level < PressureLevel.CRITICAL:
             v = self._upgrade_series(name, v, sp.device)
         slot = v.slots[0]
         cap = v.spec.shape[0]
@@ -254,8 +324,25 @@ class SnapshotRing:
         self.counters["appended"] += sp.count
         if v.pending:
             self._poll_view(name, v)
+        if level >= PressureLevel.CRITICAL:
+            self.counters["pressure_dropped"] += 1
+            if self._count_drop is not None:
+                self._count_drop(name)
+            self.drop_pending_for_pressure()
+            return False
         if v.pending or now - v.last < interval:
             return False
+        if level == PressureLevel.WARNING and v.published >= 0:
+            self.drop_pending_for_pressure()
+            if not v.warn_skip:
+                v.warn_skip = True
+                self.counters["pressure_dropped"] += 1
+                if self._count_drop is not None:
+                    self._count_drop(name)
+                return False
+            v.warn_skip = False
+        else:
+            v.warn_skip = False
         self._snapshot_series(name, v)
         v.last = now
         self._poll_view(name, v)
@@ -351,6 +438,10 @@ class SnapshotRing:
             self._retire(name, v)
 
     def close(self) -> None:
+        unregister = getattr(self, "_pressure_unregister", None)
+        self._pressure_unregister = None
+        if unregister is not None:
+            unregister()
         for name in list(self._views):
             self.forget(name)
 

@@ -106,7 +106,7 @@ class HostedInference(_HostedProgressMixin, _HostedControlsMixin, _HostedPresets
         self.dictionary = self.backend.dictionary
         self.backend.progress_callback = self._on_backend_progress
         mps_display = os.environ.get("CALIPER_FIXTURE_DISPLAY_MPS", "0") == "1" and self.model_name == "tiny-lm"
-        self.fixture_display = _FixtureDisplay(MemoryGuard(12, "mps")) if mps_display else None
+        self.fixture_display = _FixtureDisplay(MemoryGuard(device="mps")) if mps_display else None
         prompt_inputs(self.backend, self.tokenizer, self.initial_prompt)
         self.backend.record_prompt(self.initial_prompt)
 

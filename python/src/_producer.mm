@@ -100,8 +100,8 @@ bool dtype_of(const DLDataType& t, uint32_t* out, uint32_t* item) {
 // its contents in shared storage). The capsule's tensor retains the buffer.
 struct OutputCtx {
     DLManagedTensor managed{};
-    int64_t shape[3] = {0, 0, 0};
-    int64_t strides[3] = {0, 0, 0};
+    std::vector<int64_t> shape;
+    std::vector<int64_t> strides;
     void* retained = nullptr;
 };
 
@@ -122,9 +122,10 @@ nb::object output_capsule(id<MTLBuffer> buffer, uint64_t byte_offset, bool metal
                           const std::vector<int64_t>& shape) {
     auto* ctx = new OutputCtx();
     ctx->retained = (void*)CFBridgingRetain(buffer);
+    ctx->shape = shape;
+    ctx->strides.resize(shape.size());
     int64_t stride = 1;
     for (int i = int(shape.size()) - 1; i >= 0; --i) {
-        ctx->shape[i] = shape[i];
         ctx->strides[i] = stride;
         stride *= shape[i];
     }
@@ -133,8 +134,8 @@ nb::object output_capsule(id<MTLBuffer> buffer, uint64_t byte_offset, bool metal
     t.device = DLDevice{metal ? kDLMetal : kDLCPU, 0};
     t.ndim = int(shape.size());
     t.dtype = dtype;
-    t.shape = ctx->shape;
-    t.strides = ctx->strides;
+    t.shape = ctx->shape.empty() ? nullptr : ctx->shape.data();
+    t.strides = ctx->strides.empty() ? nullptr : ctx->strides.data();
     t.byte_offset = byte_offset;
     ctx->managed.manager_ctx = ctx;
     ctx->managed.deleter = &output_deleter;
@@ -231,8 +232,6 @@ public:
                      const std::vector<int64_t>& tensor_shape,
                      const std::vector<std::pair<std::string, double>>& params) {
         alive();
-        if (tensor_shape.size() > 4)
-            raise(CALIPER_PRODUCER_ARGUMENT, "program.output_mismatch", "A tensor output has at most 4 axes.");
         std::vector<caliper_producer_param> values;
         for (const auto& [name, value] : params) values.push_back({name.c_str(), value});
         std::vector<caliper_producer_input> ins;
@@ -254,7 +253,7 @@ public:
         d.width = width;
         d.height = height;
         d.tensor_ndim = uint32_t(tensor_shape.size());
-        for (size_t i = 0; i < tensor_shape.size(); ++i) d.tensor_shape[i] = tensor_shape[i];
+        d.tensor_shape = tensor_shape.empty() ? nullptr : tensor_shape.data();
         d.params = values.data();
         d.param_count = values.size();
         std::memcpy(d.workgroups, workgroups.data(), sizeof d.workgroups);

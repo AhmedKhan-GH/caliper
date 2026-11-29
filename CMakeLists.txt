@@ -601,8 +601,8 @@ target_include_directories(libcaliper PUBLIC
 # the exe no longer compiles app_paths.cpp by path (below).
 # PRIVATE = CALIPER_CORE_LIBS (frameworks/GLFW/ImGui GLFW backend only), NOT the exe's full
 # CALIPER_DEPENDENCY_LIBS: a static lib's private deps still propagate as
-# link-only, so the full list would drag the chrome widgets (node editor, text
-# editor, ImTerm) into every embedder, including the Python extension.
+# link-only, so the full list would drag the chrome widgets (text editor,
+# ImTerm) into every embedder, including the Python extension.
 # caliper_scene (with caliper_gfx): the scene view of the live views draws scenes through the
 # scene core and the graphics layer (src/host/live/live_scene.h).
 target_link_libraries(libcaliper

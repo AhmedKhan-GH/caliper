@@ -52,6 +52,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs
 
 from . import _wire
+from ._machine_budget import control_queue_bytes
 from ._net_ring import Group, NetRing, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
 
@@ -100,7 +101,7 @@ _NOT_BUILT = (b"<!doctype html><meta charset=utf-8><title>Caliper</title>"
 
 # The control frames waiting to be sent on one connection (as caliper._netio).
 MAX_CONTROL_FRAMES = 65536
-MAX_CONTROL_BYTES = 16 << 20
+MAX_CONTROL_BYTES = control_queue_bytes()
 CLOSE_OVERFLOW = 1008                # as the hub closes an overflowing send queue
 FINAL_S = 0.5                        # close(): what the controls held back goes out within this
 

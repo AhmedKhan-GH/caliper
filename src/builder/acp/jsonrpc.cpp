@@ -1,7 +1,11 @@
 #include <caliper_builder/acp/jsonrpc.h>
 
+#include "machine_budget.h"
+
+#include <algorithm>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <vector>
 
 #ifndef _WIN32
@@ -14,6 +18,12 @@ namespace caliper_builder::acp {
 
 using nlohmann::json;
 using clock_type = std::chrono::steady_clock;
+
+std::size_t default_acp_queue_bytes() {
+    const uint64_t bytes = caliper_host::acp_queue_budget_bytes();
+    return static_cast<std::size_t>(
+        std::min<uint64_t>(bytes, std::numeric_limits<std::size_t>::max()));
+}
 
 const char* io_status_name(IoStatus status) {
     switch (status) {

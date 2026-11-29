@@ -20,6 +20,8 @@
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
 
+#include "machine_budget.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -130,7 +132,8 @@ std::vector<std::int64_t> budget_depths(const std::vector<std::int64_t>& request
 
 // Why a ring keeps `depth` of its `requested` steps: the source, the size of
 // one step, the share of one source and of all, and the step that helps.
-std::string budget_note(const std::string& id, std::int64_t depth, std::int64_t requested, std::uint64_t step_bytes) {
+std::string budget_note(const std::string& id, std::int64_t depth, std::int64_t requested, std::uint64_t step_bytes,
+                        std::uint64_t total_budget) {
     auto mib = [](std::uint64_t b) {
         char text[32];
         std::snprintf(text, sizeof text, "%.1f MiB", double(b) / double(1 << 20));
@@ -138,7 +141,7 @@ std::string budget_note(const std::string& id, std::int64_t depth, std::int64_t 
     };
     return "The source " + id + " keeps " + std::to_string(depth) + " of its " + std::to_string(requested) +
            " steps, because one step holds " + mib(step_bytes) + ", one source keeps at most " +
-           mib(kHistorySourceBytes) + " and all sources share " + mib(kHistoryBudgetBytes) +
+           mib(kHistorySourceBytes) + " and all sources share " + mib(total_budget) +
            ". A reduce step in the source before its kept value, such as a mean over an axis, keeps more steps.";
 }
 
@@ -160,6 +163,14 @@ std::map<const StepHistory*, std::shared_ptr<CatalogIds>>& registry() {
 }
 
 }  // namespace
+
+std::uint64_t history_budget_bytes() {
+    return caliper_host::history_budget_bytes();
+}
+
+std::uint64_t history_budget_bytes(std::uint64_t ram_bytes) {
+    return caliper_host::resolve_ram_budget(caliper_host::kHistoryBudgetRule, ram_bytes);
+}
 
 std::int64_t history_depth(const blueprint::Blueprint& s, const blueprint::Source& source) {
     const std::vector<const blueprint::Source*> path = chain_path(s, source);
@@ -225,6 +236,7 @@ struct StepHistory::Impl {
     };
 
     mutable std::mutex mutex;
+    std::uint64_t budget_bytes = kHistoryBudgetFloorBytes;
     std::map<std::string, Ring> rings;        // by source id
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
     std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
@@ -263,12 +275,15 @@ struct StepHistory::Impl {
             requested.push_back(want);
             step_bytes.push_back(r.step_bytes);
         }
-        const std::uint64_t budget = kHistoryBudgetBytes - std::min(resource_bytes, kHistoryResourceBytes);
+        const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, budget_bytes);
+        const std::uint64_t used_resources = std::min(resource_bytes, resource_limit);
+        const std::uint64_t budget = budget_bytes > used_resources ? budget_bytes - used_resources : 0;
         const std::vector<std::int64_t> depth = budget_depths(requested, step_bytes, budget);
         std::size_t i = 0;
         for (auto& [id, r] : rings) {
             r.depth = depth[i++];
-            r.note = r.depth < r.plan.requested ? budget_note(id, r.depth, r.plan.requested, r.step_bytes) : "";
+            r.note = r.depth < r.plan.requested ? budget_note(id, r.depth, r.plan.requested, r.step_bytes, budget_bytes)
+                                                : "";
             trim(r);
         }
     }
@@ -359,12 +374,14 @@ struct StepHistory::Impl {
         fit_budget(r, step);
     }
 
-    // Holds all resources to kHistoryResourceBytes after `r` kept a version at
-    // `step`: the largest ring with three or more versions thins first, then
-    // the largest ring with two or more drops its oldest, and when every ring
-    // keeps one version, the version at `step` is not kept.
+    // Holds all resources to min(kHistoryResourceBytes, budget_bytes) after
+    // `r` kept a version at `step`: the largest ring with three or more
+    // versions thins first, then the largest ring with two or more drops its
+    // oldest, and when every ring keeps one version, the version at `step` is
+    // not kept.
     void fit_budget(ResourceRing& r, std::int64_t step) {
-        while (resource_bytes > kHistoryResourceBytes) {
+        const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, budget_bytes);
+        while (resource_bytes > resource_limit) {
             ResourceRing* largest = nullptr;
             for (auto& [key, other] : resources)
                 if (other.committed() >= 3 && (!largest || other.bytes > largest->bytes)) largest = &other;
@@ -464,7 +481,8 @@ struct StepHistory::Impl {
     }
 };
 
-StepHistory::StepHistory() : impl_(std::make_unique<Impl>()) {
+StepHistory::StepHistory(std::uint64_t budget_bytes) : impl_(std::make_unique<Impl>()) {
+    impl_->budget_bytes = budget_bytes > 0 ? budget_bytes : kHistoryBudgetFloorBytes;
     std::lock_guard<std::mutex> lock(registry_mutex());
     registry()[this] = impl_->ids;
 }
@@ -472,6 +490,59 @@ StepHistory::StepHistory() : impl_(std::make_unique<Impl>()) {
 StepHistory::~StepHistory() {
     std::lock_guard<std::mutex> lock(registry_mutex());
     registry().erase(this);
+}
+
+std::uint64_t StepHistory::budget_bytes() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->budget_bytes;
+}
+
+void StepHistory::shrink_for_pressure() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const bool held = !impl_->cursor.live;
+    const std::int64_t held_step = impl_->cursor.step;
+
+    for (auto& [id, r] : impl_->rings) {
+        if (r.values.size() <= 1) continue;
+        const std::int64_t latest_step = r.values.rbegin()->first;
+        std::optional<std::int64_t> keep_cursor;
+        if (held) {
+            auto v = r.values.upper_bound(held_step);
+            if (v != r.values.begin()) keep_cursor = std::prev(v)->first;
+        }
+        for (auto it = r.values.begin(); it != r.values.end();) {
+            const bool keep = (it->first == latest_step) || (keep_cursor && it->first == *keep_cursor);
+            if (keep) {
+                ++it;
+            } else {
+                r.bytes -= it->second.nbytes();
+                it = r.values.erase(it);
+            }
+        }
+    }
+
+    for (auto& [key, r] : impl_->resources) {
+        if (r.versions.size() <= 1) continue;
+        const std::int64_t latest_step = r.versions.rbegin()->first;
+        std::optional<std::int64_t> keep_cursor;
+        if (held) {
+            auto v = r.versions.upper_bound(held_step);
+            if (v != r.versions.begin()) keep_cursor = std::prev(v)->first;
+        }
+        for (auto it = r.versions.begin(); it != r.versions.end();) {
+            const bool keep = (it->first == latest_step) || (keep_cursor && it->first == *keep_cursor);
+            if (keep) {
+                ++it;
+            } else {
+                auto next = std::next(it);
+                impl_->drop_version(r, it);
+                it = next;
+            }
+        }
+        if (r.versions.size() <= 1) r.provisional = false;
+    }
+
+    impl_->bounds();
 }
 
 void StepHistory::configure(const blueprint::Blueprint& blueprint) {
@@ -625,7 +696,7 @@ void StepHistory::append_resource(const std::string& program, const std::string&
     impl_->keep_version(r, std::move(version));
     std::uint64_t source_bytes = 0;
     for (const auto& [id, ring] : impl_->rings) source_bytes += ring.bytes;
-    if (source_bytes + impl_->resource_bytes > kHistoryBudgetBytes) impl_->apply_budget();
+    if (source_bytes + impl_->resource_bytes > impl_->budget_bytes) impl_->apply_budget();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     impl_->bounds();
 }

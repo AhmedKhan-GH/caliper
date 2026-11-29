@@ -7,9 +7,10 @@
 //   on_create_buffer          wgpuDeviceCreateBuffer with the usage bits mapped one to one, plus
 //                             CopyDst always (writeBuffer needs it). The GPU buffer's capacity is the
 //                             size rounded up to a power of two, at least 4 KiB, and a released buffer
-//                             of the same capacity and usage is reused from a spare pool of at most
-//                             64 MiB and 16 buffers (web-geometry.md, "Uploads and reuse"); a reused
-//                             buffer is zeroed over its size by a queue write, as a new one is.
+//                             of the same capacity and usage is reused from a spare pool sized to a
+//                             quarter of max_buffer_size (at least 64 MiB, capped at max_buffer_size)
+//                             and at most 16 buffers; a reused buffer is zeroed over its size by a
+//                             queue write, as a new one is.
 //   on_create_texture         wgpuDeviceCreateTexture (2-D, one mip, one sample) and one default view.
 //   on_create_sampler         wgpuDeviceCreateSampler: clamp to edge, linear or nearest, no mipmaps.
 //   on_create_program         wgpuDeviceCreateShaderModule from ProgramDesc::wgsl, an explicit
@@ -201,6 +202,32 @@ template <class T> T& WebGpuBackend::grow(std::vector<T>& v, uint32_t slot) {
 
 // ---- construction --------------------------------------------------------------------------------
 
+bool WebGpuBackend::fill_required_limits(WGPUAdapter adapter, WGPULimits* required_out) {
+    if (!adapter || !required_out) return false;
+    *required_out = WGPU_LIMITS_INIT;
+    WGPULimits al = WGPU_LIMITS_INIT;
+    if (wgpuAdapterGetLimits(adapter, &al) != WGPUStatus_Success) return false;
+    required_out->maxTextureDimension2D = al.maxTextureDimension2D;
+    required_out->maxBindGroups = std::min(kMaxBindGroups, al.maxBindGroups);
+    required_out->maxDynamicUniformBuffersPerPipelineLayout = al.maxDynamicUniformBuffersPerPipelineLayout;
+    required_out->maxStorageBuffersPerShaderStage = al.maxStorageBuffersPerShaderStage;
+    required_out->maxUniformBufferBindingSize = al.maxUniformBufferBindingSize;
+    required_out->maxStorageBufferBindingSize = al.maxStorageBufferBindingSize;
+    required_out->maxBufferSize = al.maxBufferSize;
+    required_out->minUniformBufferOffsetAlignment = al.minUniformBufferOffsetAlignment;
+    required_out->minStorageBufferOffsetAlignment = al.minStorageBufferOffsetAlignment;
+    required_out->maxVertexBuffers = std::min(kMaxVertexBuffers, al.maxVertexBuffers);
+    required_out->maxVertexAttributes = al.maxVertexAttributes;
+    required_out->maxVertexBufferArrayStride = al.maxVertexBufferArrayStride;
+    required_out->maxColorAttachments = std::min<uint32_t>(8u, al.maxColorAttachments);
+    required_out->maxComputeInvocationsPerWorkgroup = al.maxComputeInvocationsPerWorkgroup;
+    required_out->maxComputeWorkgroupSizeX = al.maxComputeWorkgroupSizeX;
+    required_out->maxComputeWorkgroupSizeY = al.maxComputeWorkgroupSizeY;
+    required_out->maxComputeWorkgroupSizeZ = al.maxComputeWorkgroupSizeZ;
+    required_out->maxComputeWorkgroupsPerDimension = al.maxComputeWorkgroupsPerDimension;
+    return true;
+}
+
 std::unique_ptr<WebGpuBackend> WebGpuBackend::create(WGPUDevice device, WGPUQueue queue, const char* adapter) {
     if (!device || !queue) return nullptr;
     WGPULimits L = WGPU_LIMITS_INIT;
@@ -208,32 +235,30 @@ std::unique_ptr<WebGpuBackend> WebGpuBackend::create(WGPUDevice device, WGPUQueu
     L.nextInChain = &cl.chain;
     if (wgpuDeviceGetLimits(device, &L) != WGPUStatus_Success) return nullptr;
 
-    // WebGPU's defaults are the ceiling: the backend asks for nothing more (web-geometry.md,
-    // "Default WebGPU limits only"); a compatibility-mode device reports lower values.
+    // Report the adapter's real limits queried from the device (clamping only the layer's fixed
+    // bind-group and vertex-buffer slot arrays); a compatibility-mode device reports lower values.
+    WebGpuAdapterLimits raw;
+    raw.max_texture_dimension_2d = L.maxTextureDimension2D;
+    raw.max_bind_groups = L.maxBindGroups;
+    raw.max_dynamic_uniform_buffers = L.maxDynamicUniformBuffersPerPipelineLayout;
+    raw.max_storage_buffers_per_stage = L.maxStorageBuffersPerShaderStage;
+    raw.max_storage_buffers_in_vertex_stage = cl.maxStorageBuffersInVertexStage == WGPU_LIMIT_U32_UNDEFINED
+                                                  ? L.maxStorageBuffersPerShaderStage
+                                                  : cl.maxStorageBuffersInVertexStage;
+    raw.max_uniform_buffer_binding_size = L.maxUniformBufferBindingSize;
+    raw.max_storage_buffer_binding_size = L.maxStorageBufferBindingSize;
+    raw.max_buffer_size = L.maxBufferSize;
+    raw.min_uniform_buffer_offset_alignment = L.minUniformBufferOffsetAlignment;
+    raw.min_storage_buffer_offset_alignment = L.minStorageBufferOffsetAlignment;
+    raw.max_vertex_buffers = L.maxVertexBuffers;
+    raw.max_vertex_attributes = L.maxVertexAttributes;
+    raw.max_vertex_stride = L.maxVertexBufferArrayStride;
+    raw.max_color_attachments = L.maxColorAttachments;
+
     Caps caps;
-    Limits& o = caps.limits;
-    const Limits d;
-    auto lo32 = [](uint32_t a, uint32_t b) { return std::min(a, b); };
-    o.max_texture_dimension_2d = lo32(d.max_texture_dimension_2d, L.maxTextureDimension2D);
-    o.max_bind_groups = lo32(d.max_bind_groups, L.maxBindGroups);
-    o.max_dynamic_uniform_buffers = lo32(d.max_dynamic_uniform_buffers, L.maxDynamicUniformBuffersPerPipelineLayout);
-    o.max_storage_buffers_per_stage = lo32(d.max_storage_buffers_per_stage, L.maxStorageBuffersPerShaderStage);
-    const uint32_t vs = cl.maxStorageBuffersInVertexStage == WGPU_LIMIT_U32_UNDEFINED
-                            ? L.maxStorageBuffersPerShaderStage
-                            : cl.maxStorageBuffersInVertexStage;
-    o.max_storage_buffers_in_vertex_stage = lo32(d.max_storage_buffers_in_vertex_stage, vs);
-    o.max_uniform_buffer_binding_size =
-        uint32_t(std::min<uint64_t>(d.max_uniform_buffer_binding_size, L.maxUniformBufferBindingSize));
-    o.max_storage_buffer_binding_size = std::min(d.max_storage_buffer_binding_size, L.maxStorageBufferBindingSize);
-    o.max_buffer_size = std::min(d.max_buffer_size, L.maxBufferSize);
-    o.min_uniform_buffer_offset_alignment = std::max(d.min_uniform_buffer_offset_alignment, L.minUniformBufferOffsetAlignment);
-    o.min_storage_buffer_offset_alignment = std::max(d.min_storage_buffer_offset_alignment, L.minStorageBufferOffsetAlignment);
-    o.max_vertex_buffers = lo32(d.max_vertex_buffers, L.maxVertexBuffers);
-    o.max_vertex_attributes = lo32(d.max_vertex_attributes, L.maxVertexAttributes);
-    o.max_vertex_stride = lo32(d.max_vertex_stride, L.maxVertexBufferArrayStride);
-    o.max_color_attachments = lo32(d.max_color_attachments, L.maxColorAttachments);
-    const bool compat = o.max_storage_buffers_in_vertex_stage == 0;
-    caps.bits = o.max_storage_buffers_in_vertex_stage > 0 ? uint64_t(kCapVertexStorage) : 0;
+    caps.limits = resolve_webgpu_limits(raw);
+    const bool compat = caps.limits.max_storage_buffers_in_vertex_stage == 0;
+    caps.bits = caps.limits.max_storage_buffers_in_vertex_stage > 0 ? uint64_t(kCapVertexStorage) : 0;
     // WebGPU copies a depth texture to a buffer only whole (CopyTextureToBuffer of Depth32Float).
     caps.bits |= uint64_t(kCapDepthWholeCopy);
     caps.backend = "webgpu";
@@ -248,7 +273,12 @@ std::unique_ptr<WebGpuBackend> WebGpuBackend::create(WGPUDevice device, WGPUQueu
 }
 
 WebGpuBackend::WebGpuBackend(WGPUDevice device, WGPUQueue queue, const Caps& caps, bool compat)
-    : Backend(caps), device_(device), queue_(queue), compat_(compat) {
+    : Backend(caps),
+      device_(device),
+      queue_(queue),
+      compat_(compat),
+      spare_pool_limit_(std::min(caps.limits.max_buffer_size,
+                                 std::max<uint64_t>(kSparePoolFloorBytes, caps.limits.max_buffer_size / 4))) {
     wgpuDeviceAddRef(device_);
     wgpuQueueAddRef(queue_);
 }
@@ -338,10 +368,10 @@ WGPUBuffer WebGpuBackend::acquire_buffer(uint64_t size, WGPUBufferUsage usage, u
 // Called once the buffer's last submit completed: its memory may be written again at once.
 void WebGpuBackend::retire_buffer(Buf& b) {
     if (!b.buffer) return;
-    if (b.capacity <= kSparePoolBytes) {
+    if (b.capacity <= spare_pool_limit_) {
         spare_.push_back({b.buffer, b.capacity, b.usage});
         spare_bytes_ += b.capacity;
-        while (!spare_.empty() && (spare_bytes_ > kSparePoolBytes || spare_.size() > kSparePoolCount)) {
+        while (!spare_.empty() && (spare_bytes_ > spare_pool_limit_ || spare_.size() > kSparePoolCount)) {
             spare_bytes_ -= spare_.front().capacity;
             destroy_buffer(spare_.front().buffer);
             spare_.erase(spare_.begin());
@@ -350,6 +380,12 @@ void WebGpuBackend::retire_buffer(Buf& b) {
         destroy_buffer(b.buffer);
     }
     b = Buf{};
+}
+
+void WebGpuBackend::shrink_spare_pool() {
+    for (auto& s : spare_) destroy_buffer(s.buffer);
+    spare_.clear();
+    spare_bytes_ = 0;
 }
 
 size_t WebGpuBackend::live_buffer_count() const {

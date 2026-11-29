@@ -205,7 +205,8 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
         for (const auto& [input, binding] : p.bind) bind[input] = binding;
         json inst = {{"op", "set"},
                      {"id", p.id},
-                     {"piece", {{"name", ref.name}, {"version", ref.version}, {"hash", ref.hash}}},
+                     {"piece", {{"name", ref.name}, {"version", ref.version}, {"hash", ref.hash},
+                                {"from", blueprint::piece_from_name(ref.from)}}},
                      {"manifest", std::move(manifest_json)},
                      {"bind", std::move(bind)},
                      {"params", params},

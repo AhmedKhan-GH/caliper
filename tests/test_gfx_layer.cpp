@@ -10,6 +10,7 @@
 #include "gfx/shaders/generated/programs_metal.h"
 #include "gfx/shaders/generated/uniforms.h"
 #include "gfx/generated_pipelines.h"
+#include "renderer/webgpu_backend.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -1025,4 +1026,74 @@ TEST_CASE("colormaps: derive_block fills level k with the table's entry k for al
     }
     shaders::Cmap unknown{};
     CHECK_FALSE(cmap::derive_block(16, 0.0f, 1.0f, &unknown));
+}
+
+TEST_CASE("webgpu limits: adapter limits pass through without default-limit clamping") {
+    // High-capacity adapter: large buffer, binding, texture and attribute limits pass through,
+    // while only the layer's fixed C-array slot limits clamp to kMaxBindGroups and kMaxVertexBuffers.
+    WebGpuAdapterLimits hi;
+    hi.max_texture_dimension_2d = 16384;
+    hi.max_bind_groups = 16;
+    hi.max_dynamic_uniform_buffers = 16;
+    hi.max_storage_buffers_per_stage = 16;
+    hi.max_storage_buffers_in_vertex_stage = 16;
+    hi.max_uniform_buffer_binding_size = 131072;
+    hi.max_storage_buffer_binding_size = 2ull << 30;
+    hi.max_buffer_size = 4ull << 30;
+    hi.min_uniform_buffer_offset_alignment = 256;
+    hi.min_storage_buffer_offset_alignment = 256;
+    hi.max_vertex_buffers = 16;
+    hi.max_vertex_attributes = 32;
+    hi.max_vertex_stride = 4096;
+    hi.max_color_attachments = 8;
+
+    const Limits got = resolve_webgpu_limits(hi);
+    CHECK(got.max_texture_dimension_2d == 16384u);
+    CHECK(got.max_bind_groups == kMaxBindGroups);
+    CHECK(got.max_dynamic_uniform_buffers == 16u);
+    CHECK(got.max_storage_buffers_per_stage == 16u);
+    CHECK(got.max_storage_buffers_in_vertex_stage == 16u);
+    CHECK(got.max_uniform_buffer_binding_size == 131072u);
+    CHECK(got.max_storage_buffer_binding_size == (2ull << 30));
+    CHECK(got.max_buffer_size == (4ull << 30));
+    CHECK(got.min_uniform_buffer_offset_alignment == 256u);
+    CHECK(got.min_storage_buffer_offset_alignment == 256u);
+    CHECK(got.max_vertex_buffers == kMaxVertexBuffers);
+    CHECK(got.max_vertex_attributes == 32u);
+    CHECK(got.max_vertex_stride == 4096u);
+    CHECK(got.max_color_attachments == 8u);
+
+    // A 64-bit uniform binding size above UINT32_MAX saturates at UINT32_MAX.
+    hi.max_uniform_buffer_binding_size = 1ull << 33;
+    CHECK(resolve_webgpu_limits(hi).max_uniform_buffer_binding_size == UINT32_MAX);
+
+    // Compatibility-mode adapter: zero vertex storage buffers and 64 MiB storage binding pass through,
+    // and minimum alignments never drop below the layer's 256-byte floor.
+    WebGpuAdapterLimits compat;
+    compat.max_texture_dimension_2d = 4096;
+    compat.max_bind_groups = 4;
+    compat.max_dynamic_uniform_buffers = 8;
+    compat.max_storage_buffers_per_stage = 4;
+    compat.max_storage_buffers_in_vertex_stage = 0;
+    compat.max_uniform_buffer_binding_size = 65536;
+    compat.max_storage_buffer_binding_size = 64ull << 20;
+    compat.max_buffer_size = 256ull << 20;
+    compat.min_uniform_buffer_offset_alignment = 512;
+    compat.min_storage_buffer_offset_alignment = 64;
+    compat.max_vertex_buffers = 6;
+    compat.max_vertex_attributes = 16;
+    compat.max_vertex_stride = 2048;
+    compat.max_color_attachments = 4;
+
+    const Limits cgot = resolve_webgpu_limits(compat);
+    CHECK(cgot.max_texture_dimension_2d == 4096u);
+    CHECK(cgot.max_bind_groups == 4u);
+    CHECK(cgot.max_storage_buffers_per_stage == 4u);
+    CHECK(cgot.max_storage_buffers_in_vertex_stage == 0u);
+    CHECK(cgot.max_storage_buffer_binding_size == (64ull << 20));
+    CHECK(cgot.max_buffer_size == (256ull << 20));
+    CHECK(cgot.min_uniform_buffer_offset_alignment == 512u);
+    CHECK(cgot.min_storage_buffer_offset_alignment == 256u);
+    CHECK(cgot.max_vertex_buffers == 6u);
+    CHECK(cgot.max_color_attachments == 4u);
 }

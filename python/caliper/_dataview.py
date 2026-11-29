@@ -653,6 +653,16 @@ _INDEX_CACHE: OrderedDict = OrderedDict()
 _INDEX_CACHE_SIZE = 64
 
 
+def _clear_index_cache() -> None:
+    with _INDEX_LOCK:
+        _INDEX_CACHE.clear()
+
+
+from ._memory_pressure import register_warning_handler as _register_warning_handler
+
+_register_warning_handler(_clear_index_cache)
+
+
 def _cached(key, make):
     with _INDEX_LOCK:
         v = _INDEX_CACHE.get(key)

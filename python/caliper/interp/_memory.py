@@ -1,4 +1,4 @@
-"""Process and MPS limits with clean-stop requests (40 GB process cap, 8 GB host reserve)."""
+"""Machine-derived process and accelerator memory guards with OS pressure handling."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -6,21 +6,25 @@ from functools import lru_cache
 import json
 import math
 import os
-import re
 import signal
-import subprocess
 import sys
 import time
 
 import torch
 
+from .._machine_budget import interp_host_budget_bytes, interp_memory_budget_bytes
+from .. import _memory_pressure
+from .._memory_pressure import (
+    PressureLevel,
+    parse_pressure_level,
+    sample_pressure,
+    shrink_caches_for_pressure,
+)
+
 try:
     import resource
 except ImportError:
     resource = None
-
-MAX_PROCESS_GB = 40
-HOST_RESERVE_BYTES = 8_000_000_000
 
 
 class CleanStop(RuntimeError):
@@ -92,35 +96,6 @@ def mps_batch_pool_scope(device):
             pop(pool)
 
 
-def free_percent():
-    if sys.platform == "darwin":
-        result = subprocess.check_output(["memory_pressure"], text=True)
-        match = re.search(r"free percentage: (\d+)%", result)
-        if match is None:
-            raise RuntimeError("memory_pressure did not report a free percentage")
-        return float(match[1])
-    import psutil
-    return 100.0 * psutil.virtual_memory().available / psutil.virtual_memory().total
-
-
-def host_available_bytes(free_pct: float | None = None):
-    import psutil
-    vm = psutil.virtual_memory()
-    avail = int(vm.available)
-    if sys.platform == "darwin":
-        # macOS psutil.virtual_memory().available excludes purgeable file cache
-        # that memory_pressure counts as system-wide free percentage.
-        pct = free_percent() if free_pct is None else float(free_pct)
-        avail = max(avail, int(round((pct / 100.0) * vm.total)))
-    return avail
-
-
-def _default_host_reserve_bytes() -> int:
-    import psutil
-    total = int(psutil.virtual_memory().total)
-    return min(HOST_RESERVE_BYTES, int(0.20 * total))
-
-
 def resident_bytes():
     import psutil
     return int(psutil.Process().memory_info().rss)
@@ -159,58 +134,174 @@ def peak_resident_bytes():
     return int(getattr(info, "peak_wset", info.rss))
 
 
-class MemoryGuard:
-    """Check total process memory (<= 40 GB) and host reserve (>= 8 GB) at bounded intervals."""
+def _coerce_pressure(value) -> PressureLevel:
+    if isinstance(value, PressureLevel):
+        return value
+    if isinstance(value, str):
+        return parse_pressure_level(value)
+    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1, 2):
+        return PressureLevel(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+        # Backward compatibility for existing unit test stubs passing a positive numeric value.
+        return PressureLevel.NORMAL
+    raise ValueError(f"invalid memory pressure value: {value!r}")
 
-    def __init__(self, limit_gb=MAX_PROCESS_GB, device="cpu", *, interval=15, pressure=free_percent,
-                 available=None, resident=resident_bytes, footprint=physical_footprint,
-                 peak=peak_resident_bytes, driver=None, clock=time.monotonic):
-        if isinstance(limit_gb, bool) or not isinstance(limit_gb, (int, float)) or not math.isfinite(limit_gb) or not 0 < limit_gb <= MAX_PROCESS_GB:
-            raise ValueError(f"memory limit must be positive and at most {MAX_PROCESS_GB} GB")
-        self.limit = int(limit_gb * 1_000_000_000)
+
+class MemoryGuard:
+    """Enforce machine-derived memory budgets and OS memory-pressure reactions."""
+
+    def __init__(self, limit_gb: float | None = None, device="cpu", *, interval=15,
+                 pressure=None, resident=resident_bytes, footprint=physical_footprint,
+                 peak=peak_resident_bytes, driver=None, cuda_memory=None,
+                 ram_bytes: int | None = None, gpu_bytes: int | None = None,
+                 clock=time.monotonic):
+        if limit_gb is not None and (
+            isinstance(limit_gb, bool)
+            or not isinstance(limit_gb, (int, float))
+            or not math.isfinite(limit_gb)
+            or limit_gb <= 0
+        ):
+            raise ValueError("memory limit must be positive and finite")
+
         self.device = torch.device(device)
-        self.interval, self.pressure, self.resident, self.clock = interval, pressure, resident, clock
-        # Default to checking the host reserve whenever using real system sampling.
-        self._uses_default_available = available is None and pressure is free_percent
-        self.available_reader = available if available is not None else (
-            host_available_bytes if pressure is free_percent else None
-        )
-        self.reserve_bytes = _default_host_reserve_bytes() if self._uses_default_available else HOST_RESERVE_BYTES
-        self.footprint, self.peak_reader, self.driver_reader = footprint, peak, driver
+        self.interval = interval
+        self.pressure = sample_pressure if pressure is None else pressure
+        self.resident = resident
+        self.footprint = footprint
+        self.peak_reader = peak
+        self.driver_reader = driver
+        self.clock = clock
+        self.cuda_memory_reader = None
+        self.recommended_working_set_bytes: int | None = None
+        self.mps_memory_fraction: float | None = None
+
+        budget_gpu_bytes = gpu_bytes
+        live_mps = False
+        mps_recommended = 0
+        cuda_total = 0
+
+        if self.device.type == "mps":
+            live_mps = torch.backends.mps.is_available()
+            if not live_mps and (gpu_bytes is None or driver is None):
+                raise ValueError("MPS is unavailable")
+            mps_recommended = (
+                int(gpu_bytes)
+                if gpu_bytes is not None
+                else (int(torch.mps.recommended_max_memory()) if live_mps else 0)
+            )
+            self.recommended_working_set_bytes = mps_recommended
+        elif self.device.type == "cuda":
+            live_cuda = torch.cuda.is_available()
+            if not live_cuda and cuda_memory is None:
+                raise ValueError("CUDA is unavailable")
+            if cuda_memory is None:
+                def _default_cuda_memory():
+                    reserved = max(
+                        int(torch.cuda.memory_reserved(self.device)),
+                        int(torch.cuda.memory_allocated(self.device)),
+                    )
+                    free_dev, total_dev = torch.cuda.mem_get_info(self.device)
+                    return reserved, int(free_dev), int(total_dev)
+
+                self.cuda_memory_reader = _default_cuda_memory
+            else:
+                self.cuda_memory_reader = cuda_memory
+
+            if gpu_bytes is not None:
+                cuda_total = int(gpu_bytes)
+            elif live_cuda:
+                cuda_total = int(torch.cuda.get_device_properties(self.device).total_memory)
+            else:
+                cuda_total = int(self.cuda_memory_reader()[2])
+                budget_gpu_bytes = cuda_total
+
+        if limit_gb is None:
+            self.limit = interp_memory_budget_bytes(
+                self.device,
+                ram_bytes=ram_bytes,
+                gpu_bytes=budget_gpu_bytes,
+            )
+        else:
+            self.limit = int(limit_gb * 1_000_000_000)
+
+        if self.device.type == "mps":
+            if mps_recommended > 0:
+                self.mps_memory_fraction = min(1.0, self.limit / mps_recommended)
+                if live_mps:
+                    torch.mps.set_per_process_memory_fraction(self.mps_memory_fraction)
+            self.host_limit = self.limit
+            self.device_limit = self.limit
+        elif self.device.type == "cuda":
+            self.host_limit = interp_host_budget_bytes(ram_bytes) if limit_gb is None else self.limit
+            self.device_limit = min(self.limit, cuda_total) if cuda_total > 0 else self.limit
+        else:
+            self.host_limit = self.limit
+            self.device_limit = self.limit
+
         self.last = -float("inf")
         self._pressure_time = -float("inf")
-        self._pressure_value = None
-        self.low = 0
+        self._pressure_level: PressureLevel | None = None
+        self.pressure_level: PressureLevel = PressureLevel.NORMAL
+        self.warnings = 0
         self.peak = 0
         self.current = 0
-        if self.device.type == "mps":
-            if not torch.backends.mps.is_available():
-                raise ValueError("MPS is unavailable")
-            recommended = torch.mps.recommended_max_memory()
-            torch.mps.set_per_process_memory_fraction(min(1.0, 0.85 * self.limit / recommended))
 
     def check(self, stage, *, force=True):
         now = self.clock()
         if not force and now - self.last < self.interval:
             return self.current
         self.last = now
-        driver = (self.driver_reader() if self.driver_reader else
-                  torch.mps.driver_allocated_memory() if self.device.type == "mps" else 0)
-        rss = self.resident()
+
+        rss = int(self.resident())
         footprint = self.footprint()
-        process = footprint if footprint is not None else rss + driver
-        self.current = max(process, rss, driver)
-        self.peak = max(self.peak, self.current, self.peak_reader())
-        if (self._pressure_value is None or self._pressure_value < 20
-                or now - self._pressure_time >= self.interval):
-            self._pressure_value = self.pressure()
-            self._pressure_time = now
-            self.low = self.low + 1 if self._pressure_value < 20 else 0
-        free = self._pressure_value
-        if self._uses_default_available:
-            avail = host_available_bytes(free_pct=free)
+        cuda_reserved = None
+        cuda_free = None
+        cuda_total = None
+
+        if self.device.type == "cuda":
+            cuda_reserved, cuda_free, cuda_total = self.cuda_memory_reader()
+            cuda_reserved = int(cuda_reserved)
+            cuda_free = int(cuda_free)
+            cuda_total = int(cuda_total)
+            if cuda_total > 0:
+                self.device_limit = min(self.limit, cuda_total)
+            driver = cuda_reserved
+            process = footprint if footprint is not None else rss
+            self.current = cuda_reserved
+            self.peak = max(self.peak, cuda_reserved)
+            measurement = "cuda_and_host_rss"
         else:
-            avail = self.available_reader() if self.available_reader is not None else None
+            driver = (
+                int(self.driver_reader())
+                if self.driver_reader
+                else (int(torch.mps.driver_allocated_memory()) if self.device.type == "mps" else 0)
+            )
+            process = footprint if footprint is not None else rss + driver
+            self.current = max(process, rss, driver)
+            self.peak = max(self.peak, self.current, int(self.peak_reader()))
+            measurement = "physical_footprint" if footprint is not None else "rss_plus_driver_fallback"
+
+        need_pressure = (
+            self._pressure_level is None
+            or self._pressure_level >= PressureLevel.WARNING
+            or now - self._pressure_time >= self.interval
+        )
+        if need_pressure:
+            before_shrink = _memory_pressure.shrink_count()
+            level = _coerce_pressure(self.pressure())
+            self._pressure_level = level
+            self._pressure_time = now
+            self.pressure_level = level
+            if level == PressureLevel.WARNING:
+                self.warnings += 1
+                if _memory_pressure.shrink_count() == before_shrink:
+                    shrink_caches_for_pressure()
+            elif level >= PressureLevel.CRITICAL:
+                if _memory_pressure.shrink_count() == before_shrink:
+                    shrink_caches_for_pressure()
+        else:
+            level = self._pressure_level
+
         record = {
             "stage": stage,
             "process_bytes": process,
@@ -218,23 +309,33 @@ class MemoryGuard:
             "physical_footprint_bytes": footprint,
             "peak_memory_bytes": self.peak,
             "driver_bytes": driver,
-            "free_percent": free,
-            "measurement": "physical_footprint" if footprint is not None else "rss_plus_driver_fallback",
+            "memory_limit_bytes": self.limit,
+            "pressure_level": level.label,
+            "measurement": measurement,
         }
-        if avail is not None:
-            record["host_available_bytes"] = avail
+        if self.device.type == "cuda":
+            record["host_memory_limit_bytes"] = self.host_limit
+            record["device_memory_limit_bytes"] = self.device_limit
+            record["cuda_reserved_bytes"] = cuda_reserved
+            record["cuda_free_bytes"] = cuda_free
         print(json.dumps(record), file=sys.stderr, flush=True)
-        if self.peak > self.limit:
+
+        if self.device.type == "cuda":
+            if cuda_reserved > self.device_limit:
+                raise CleanStop("CUDA allocation exceeds the device memory budget")
+            if rss > self.host_limit:
+                raise CleanStop("process allocation exceeds the host memory budget")
+        elif self.peak > self.limit:
             raise CleanStop("process or MPS allocation exceeds the memory limit")
-        if avail is not None and avail < self.reserve_bytes:
-            raise CleanStop("host available memory fell below the 8 GB reserve")
-        if free < 15 or self.low >= 2:
-            raise CleanStop("memory pressure requires a clean stop")
+
+        if level >= PressureLevel.CRITICAL:
+            raise CleanStop("critical system memory pressure: stopping job cleanly")
         return self.current
 
     def reserve(self, stage, size):
         self.check(stage)
-        if self.current + int(size) > self.limit:
+        budget = self.device_limit if self.device.type == "cuda" else self.limit
+        if self.current + int(size) > budget:
             raise CleanStop(f"{stage} exceeds the process memory limit")
 
 
@@ -242,8 +343,9 @@ class BudgetMemory:
     """Narrower budget wrapper around an existing ``MemoryGuard``."""
 
     def __init__(self, guard: MemoryGuard, limit_gb: float, *, extra: MemoryGuard | None = None):
-        if not 0 < limit_gb <= MAX_PROCESS_GB:
-            raise ValueError(f"budget limit must be positive and at most {MAX_PROCESS_GB} GB")
+        if (isinstance(limit_gb, bool) or not isinstance(limit_gb, (int, float))
+                or not math.isfinite(limit_gb) or limit_gb <= 0):
+            raise ValueError("budget limit must be positive and finite")
         self._guard = guard
         self.extra = extra
         self.limit = min(int(limit_gb * 1_000_000_000), guard.limit)

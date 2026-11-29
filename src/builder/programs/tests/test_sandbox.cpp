@@ -403,10 +403,37 @@ TEST_CASE("sandbox: a tensor output writes out, and an operator's id holds dots"
     p.output.shape = {4, 4};
     CHECK(caliper_builder::programs::check_declaration(p).ok());
     CHECK(caliper_builder::programs::output_bytes(p) == 64);
+
+    // More than 4 axes and more than 1,000,000 elements pass while within limits.memory_mb.
+    p.output.shape = {2, 2, 2, 2, 2};
+    CHECK(caliper_builder::programs::check_declaration(p).ok());
+    CHECK(caliper_builder::programs::output_bytes(p) == 128);
     p.output.shape = {1001, 1000};
+    p.workgroups = std::array<std::uint32_t, 3>{16000, 1, 1};
+    CHECK(caliper_builder::programs::check_declaration(p).ok());
+    CHECK(caliper_builder::programs::output_bytes(p) == 1001ull * 1000ull * 4ull);
+    p.workgroups.reset();
+
+    // Empty shapes and non-positive axes are refused on output.shape.
+    p.output.shape = {};
     CHECK(caliper_builder::programs::check_declaration(p).code == "program.over_limits");
-    p.output.shape = {1, 1, 1, 1, 1};
+    p.output.shape = {4, 0};
     CHECK(caliper_builder::programs::check_declaration(p).code == "program.over_limits");
+
+    // Shapes exceeding limits.memory_mb (including overflowing products) are refused on limits.memory_mb.
+    p.output.shape = {20000, 1000};
+    auto over = caliper_builder::programs::check_declaration(p);
+    CHECK(over.code == "program.over_limits");
+    CHECK(over.where == "limits.memory_mb");
+    p.output.shape = {std::int64_t{1} << 30, std::int64_t{1} << 30};
+    over = caliper_builder::programs::check_declaration(p);
+    CHECK(over.code == "program.over_limits");
+    CHECK(over.where == "limits.memory_mb");
+    p.output.shape = {std::int64_t{1} << 40, std::int64_t{1} << 40};
+    over = caliper_builder::programs::check_declaration(p);
+    CHECK(over.code == "program.over_limits");
+    CHECK(over.where == "limits.memory_mb");
+
     p.output.shape = {16};
     p.output.max_count = 3;
     CHECK(caliper_builder::programs::check_declaration(p).code == "program.output_mismatch");

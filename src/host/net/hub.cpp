@@ -106,6 +106,24 @@ long this_pid() {
 
 }  // namespace
 
+Hub::Impl::Impl(HubOptions o) : opt(std::move(o)), server(ws_options(opt)) {
+    pressure_monitor = std::make_unique<caliper_host::MemoryPressureMonitor>();
+    last_pressure = pressure_monitor->current_level();
+    pressure_sub_id = pressure_monitor->subscribe([this](caliper_host::MemoryPressureLevel lvl) {
+        if (lvl >= caliper_host::MemoryPressureLevel::kWarning) {
+            pressure_shrink.store(true, std::memory_order_release);
+            server.wake();
+        }
+    });
+}
+
+Hub::Impl::~Impl() {
+    if (pressure_monitor) {
+        if (pressure_sub_id != 0) pressure_monitor->unsubscribe(pressure_sub_id);
+        pressure_monitor.reset();
+    }
+}
+
 Options Hub::Impl::ws_options(const HubOptions& h) {
     Options o;
     o.max_queued_bytes = h.max_queued_bytes;
@@ -413,9 +431,16 @@ void Hub::Impl::tick() {
             broadcast_sessions();
         }
     }
+    const caliper_host::MemoryPressureLevel lvl =
+        pressure_monitor ? pressure_monitor->current_level() : caliper_host::current_memory_pressure_level();
+    if (lvl >= caliper_host::MemoryPressureLevel::kWarning && last_pressure < lvl) {
+        pressure_shrink.store(true, std::memory_order_release);
+    }
+    last_pressure = lvl;
 }
 
 int Hub::Impl::timeout_ms(uint64_t now) {
+    if (pressure_shrink.load(std::memory_order_acquire)) return 0;
     int t = 250;
     for (auto& kv : peers) {
         const Peer& p = kv.second;
@@ -475,8 +500,16 @@ void Hub::Impl::run(const std::atomic<bool>& stop) {
         std::vector<Event> evs = server.poll(wait);
         for (Event& e : evs) handle(e);
         write_replies();
+        if (pressure_shrink.exchange(false, std::memory_order_acq_rel)) {
+            do_shrink_for_pressure();
+            publish(true);
+        }
         if (opt.on_tick) opt.on_tick();
         tick();
+        if (pressure_shrink.exchange(false, std::memory_order_acq_rel)) {
+            do_shrink_for_pressure();
+            publish(true);
+        }
         now = now_us();
         for (auto& kv : peers) {
             Peer& p = kv.second;
@@ -563,6 +596,15 @@ void Hub::run() {
 void Hub::stop() {
     stop_.store(true);
     impl_->server.wake();
+}
+
+void Hub::shrink_for_pressure() {
+    impl_->pressure_shrink.store(true, std::memory_order_release);
+    impl_->server.wake();
+}
+
+caliper_host::MemoryPressureMonitor& Hub::memory_pressure_monitor() {
+    return *impl_->pressure_monitor;
 }
 
 HubStats Hub::stats() const {
