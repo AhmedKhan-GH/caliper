@@ -33,7 +33,7 @@ To run standalone pytest suites without `python/tests/conftest.py`, pass `--noco
 | `CALIPER_TEST_FORCE_NO_GPU` | Value `1` forces device suites to report no GPU so skip paths run locally. |
 | `CALIPER_AGENT_OFFLINE` | Value `1` blocks network model calls in builder, runner, and interpretability suites. |
 | `HF_HUB_OFFLINE` | Value `1` stops Hugging Face Hub downloads during offline interpretability tests. |
-| `CALIPER_REQUIRE_INTERP_PIECES` | Value `1` fails `web/test/interp_pieces.spec.ts` if app interpretability renders are absent. |
+| `CALIPER_REQUIRE_PARITY_APP` | Value `1` fails the comparisons with the app in `web/test/draw_parity.spec.ts`, `web/test/draw_parity_dashboard.spec.ts` and `web/test/interp_pieces.spec.ts` when the app side, a fixture or the WebAssembly views are absent. Without it, Playwright reports these tests as skipped. |
 
 ## Fast Unit Suite
 

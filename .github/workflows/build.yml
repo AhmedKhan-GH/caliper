@@ -426,10 +426,12 @@ jobs:
       # The pixel comparison of programmable graphics: the app's draw runtime on Metal and the browser
       # module's on WebGPU draw the same fixture of pieces (tests/draw_parity/), and
       # web/test/draw_parity.spec.ts compares the color and ID targets within the plan's tolerances.
-      # The app's side writes the fixture and, with a Metal device, its pictures. A skip because the
-      # runner has no Metal device is accepted: the browser then draws the fixture on its own and checks
-      # its refusals, and the comparison reports that it was skipped for that reason. Any other outcome
-      # of the app's side is an error. The browser also draws the fixture over a live connection from
+      # The app's side writes the fixture and, with a Metal device, its pictures. This runner draws on
+      # Metal, so an exit 77 of the app's side (no Metal device) is an error, as is any other failure.
+      # With CALIPER_REQUIRE_PARITY_APP=1 a browser test fails where it would skip its comparison for a
+      # missing app side, fixture or module. The scene comparison of draw_parity.spec.ts skips here,
+      # because this step does not run caliper_scene_parity_app into the fixture's folder. The browser
+      # also draws the fixture over a live connection from
       # tests/draw_parity/serve_fixture.py, with the acceptance Python. The module is built here with
       # the pinned Emscripten into a folder of its own; a failed module build fails the step before any
       # browser runs.
@@ -443,6 +445,7 @@ jobs:
         env:
           EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
           PLAYWRIGHT_HTML_OPEN: never
+          CALIPER_REQUIRE_PARITY_APP: '1'
         run: |
           set -o pipefail
           out="$RUNNER_TEMP/draw-parity"
@@ -452,8 +455,9 @@ jobs:
           set -e
           if [ "$app" -eq 0 ]; then
             echo "Draw parity, app side: drew the fixture on Metal"
-          elif [ "$app" -eq 77 ] && grep -q "skipped: no Metal device" "$RUNNER_TEMP/draw-parity-app.log"; then
-            echo "Draw parity, app side: SKIPPED because the runner has no Metal device; the browser side runs alone"
+          elif [ "$app" -eq 77 ]; then
+            echo "::error::Draw parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
+            exit 1
           else
             echo "::error::Draw parity, app side: exit $app, neither drawn nor skipped for lack of Metal"
             exit 1
@@ -473,21 +477,19 @@ jobs:
           npx playwright install chromium-headless-shell
           log="$RUNNER_TEMP/draw-parity-browser.log"
           # CTest exports the interpretation fixtures before this browser step.
-          if [ "$app" -eq 0 ]; then export CALIPER_REQUIRE_INTERP_PIECES=1; fi
           CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" CALIPER_DRAW_PARITY_DIR="$out" \
           CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
           CALIPER_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python" \
             npx playwright test --project=swiftshader --reporter=list test/draw_parity.spec.ts test/interp_pieces.spec.ts | tee "$log"
           grep -q "draw parity: ok" "$log"
           grep -q "live tower:" "$log"
-          if [ "$app" -eq 0 ]; then
-            grep -q "head_pattern: interior" "$log"
-            grep -q "tower_arcs: interior" "$log"
-            echo "Draw parity: RAN, compared and passed"
-          else
-            grep -q "comparison skipped: no Metal device" "$log"
-            echo "Draw parity: the browser side RAN and passed; the comparison SKIPPED because the runner has no Metal device"
+          grep -q "head_pattern: interior" "$log"
+          grep -q "tower_arcs: interior" "$log"
+          if grep -q "comparison skipped" "$log"; then
+            echo "::error::Draw parity: a comparison was skipped"
+            exit 1
           fi
+          echo "Draw parity: RAN, compared and passed"
           # The whole MNIST probe dashboard, app against the browser's blueprint page, on the recording in
           # tests/draw_parity/dashboard: the app's blueprint runtime on Metal, the page with the module just built.
           cd ..
@@ -499,8 +501,9 @@ jobs:
           set -e
           if [ "$dapp" -eq 0 ]; then
             echo "Dashboard parity, app side: drew the recording on Metal"
-          elif [ "$dapp" -eq 77 ] && grep -q "skipped: no Metal device" "$RUNNER_TEMP/dashboard-parity-app.log"; then
-            echo "Dashboard parity, app side: SKIPPED because the runner has no Metal device; the browser side runs alone"
+          elif [ "$dapp" -eq 77 ]; then
+            echo "::error::Dashboard parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
+            exit 1
           else
             echo "::error::Dashboard parity, app side: exit $dapp, neither drawn nor skipped for lack of Metal"
             exit 1
@@ -511,13 +514,12 @@ jobs:
           CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
             npx playwright test --project=swiftshader --reporter=list test/draw_parity_dashboard.spec.ts | tee "$dlog"
           grep -q "1 passed" "$dlog"
-          if [ "$dapp" -eq 0 ]; then
-            grep -q "dashboard: interior" "$dlog"
-            echo "Dashboard parity: RAN, compared and passed"
-          else
-            grep -q "dashboard: comparison skipped: no Metal device" "$dlog"
-            echo "Dashboard parity: the browser side RAN and passed; the comparison SKIPPED because the runner has no Metal device"
+          grep -q "dashboard: interior" "$dlog"
+          if grep -q "comparison skipped" "$dlog"; then
+            echo "::error::Dashboard parity: the comparison was skipped"
+            exit 1
           fi
+          echo "Dashboard parity: RAN, compared and passed"
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
