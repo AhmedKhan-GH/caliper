@@ -50,8 +50,8 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 .cal-nav a:hover, .cal-nav a:focus-visible { color: var(--parchment); }
 .cal-cta { margin-left: auto; display: inline-flex; align-items: center; height: 44px; padding: 0 24px; background: var(--bronze); color: var(--deep); font: 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
 .cal-cta:hover { background: var(--bronze-hover); }
-.cal-cta.is-disabled { background: #2c2b28; color: var(--faint); cursor: not-allowed; user-select: none; }
-.cal-cta.is-disabled:hover { background: #2c2b28; }
+.cal-cta.is-disabled { background: var(--bronze); color: var(--deep); opacity: .5; cursor: not-allowed; user-select: none; }
+.cal-cta.is-disabled:hover { background: var(--bronze); }
 
 @media (min-width: 761px) and (max-width: 1000px) {
   .cal-head .wrap { gap: 36px; }
