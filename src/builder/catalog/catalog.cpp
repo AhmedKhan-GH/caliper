@@ -1,5 +1,6 @@
 #include <caliper_builder/catalog/catalog.h>
 
+#include "caliper_codes.gen.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -21,7 +22,7 @@ using catalog_detail::valid_utf8;
 constexpr std::size_t kMaxWarnings = 32;
 
 Error bad_request(std::string message, std::string where) {
-    return Error("catalog.bad_request", std::move(message), std::move(where));
+    return Error(caliper_codes::kCatalogBadRequest, std::move(message), std::move(where));
 }
 
 // An id as it may appear in a message: itself when it is safe to show.
@@ -152,14 +153,14 @@ Error check_catalog_sample_request(const CatalogSampleRequest& r, const std::vec
 }
 
 Error Catalog::add_provider(std::string name, std::shared_ptr<CatalogProvider> provider, int priority) {
-    if (!provider) return Error("catalog.bad_provider", "The provider is null.", name);
+    if (!provider) return Error(caliper_codes::kCatalogBadProvider, "The provider is null.", name);
     if (!provider_name_ok(name))
-        return Error("catalog.bad_provider", "A provider's name matches [a-z][a-z0-9_-]{0,31}.", "name");
+        return Error(caliper_codes::kCatalogBadProvider, "A provider's name matches [a-z][a-z0-9_-]{0,31}.", "name");
     std::lock_guard<std::mutex> lock(mutex_);
     if (slots_.size() >= CatalogSampleLimits::max_providers)
-        return Error("catalog.bad_provider", "A catalog holds at most 32 providers.", name);
+        return Error(caliper_codes::kCatalogBadProvider, "A catalog holds at most 32 providers.", name);
     for (const auto& s : slots_)
-        if (s.name == name) return Error("catalog.bad_provider", "A provider of this name is already added.", name);
+        if (s.name == name) return Error(caliper_codes::kCatalogBadProvider, "A provider of this name is already added.", name);
     slots_.push_back(Slot{std::move(name), std::move(provider), priority, next_order_++});
     ++changes_;
     return {};
@@ -215,9 +216,9 @@ CatalogMergedList Catalog::list(const CatalogFilter& filter) const {
         try {
             got = slot.provider->list(ask);
         } catch (const std::exception& e) {
-            got.error = Error("catalog.provider_failed", e.what());
+            got.error = Error(caliper_codes::kCatalogProviderFailed, e.what());
         } catch (...) {
-            got.error = Error("catalog.provider_failed", "The provider threw an exception.");
+            got.error = Error(caliper_codes::kCatalogProviderFailed, "The provider threw an exception.");
         }
         if (got.error) {
             add_warning(out.warnings, dropped, "The provider " + slot.name + " failed: " + error_text(got.error));
@@ -279,12 +280,12 @@ CatalogDescribeResult Catalog::describe(std::string_view id_view) const {
         try {
             got = slot.provider->describe(id);
         } catch (const std::exception& e) {
-            got.error = Error("catalog.provider_failed", e.what());
+            got.error = Error(caliper_codes::kCatalogProviderFailed, e.what());
         } catch (...) {
-            got.error = Error("catalog.provider_failed", "The provider threw an exception.");
+            got.error = Error(caliper_codes::kCatalogProviderFailed, "The provider threw an exception.");
         }
         if (!got.error && got.entry) {
-            if (got.entry->id != id) got.error = Error("catalog.provider_failed", "It gave an entry of another id.");
+            if (got.entry->id != id) got.error = Error(caliper_codes::kCatalogProviderFailed, "It gave an entry of another id.");
             else if (Error err = validate_catalog_entry(*got.entry)) got.error = err;
         }
         if (got.error) {
@@ -297,9 +298,9 @@ CatalogDescribeResult Catalog::describe(std::string_view id_view) const {
         }
     }
     if (!failures.empty())
-        out.error = Error("catalog.provider_failed", failures, "id");
+        out.error = Error(caliper_codes::kCatalogProviderFailed, failures, "id");
     else
-        out.error = Error("catalog.not_found", "No source of the catalog has the id " + id + ".", "id");
+        out.error = Error(caliper_codes::kCatalogNotFound, "No source of the catalog has the id " + id + ".", "id");
     return out;
 }
 
@@ -321,10 +322,10 @@ CatalogSampleResult Catalog::sample(std::string_view id_view, const CatalogSampl
         try {
             found = slot.provider->describe(id);
         } catch (...) {
-            found.error = Error("catalog.provider_failed", "The provider threw an exception.");
+            found.error = Error(caliper_codes::kCatalogProviderFailed, "The provider threw an exception.");
         }
         if (!found.error && found.entry) {
-            if (found.entry->id != id) found.error = Error("catalog.provider_failed", "It gave an entry of another id.");
+            if (found.entry->id != id) found.error = Error(caliper_codes::kCatalogProviderFailed, "It gave an entry of another id.");
             else if (Error err = validate_catalog_entry(*found.entry)) found.error = err;
         }
         if (found.error) {
@@ -336,7 +337,7 @@ CatalogSampleResult Catalog::sample(std::string_view id_view, const CatalogSampl
         const CatalogEntry& entry = *found.entry;
         const bool tabular = catalog_kind_is_tabular(entry.kind);
         if (!tabular && !entry.shape) {
-            out.error = Error("catalog.no_data", "The source " + id + " has published nothing yet.", "id");
+            out.error = Error(caliper_codes::kCatalogNoData, "The source " + id + " has published nothing yet.", "id");
             return out;
         }
         if (Error err = check_catalog_sample_request(request, tabular ? nullptr : &*entry.shape)) {
@@ -347,19 +348,19 @@ CatalogSampleResult Catalog::sample(std::string_view id_view, const CatalogSampl
         try {
             got = slot.provider->sample(id, request);
         } catch (const std::exception& e) {
-            got.error = Error("catalog.provider_failed", e.what());
+            got.error = Error(caliper_codes::kCatalogProviderFailed, e.what());
         } catch (...) {
-            got.error = Error("catalog.provider_failed", "The provider threw an exception.");
+            got.error = Error(caliper_codes::kCatalogProviderFailed, "The provider threw an exception.");
         }
         if (got.error) {
-            if (got.error.code.rfind("catalog.", 0) != 0) got.error.code = "catalog.provider_failed";
+            if (got.error.code.rfind(caliper_codes::kPrefixCatalog, 0) != 0) got.error.code = caliper_codes::kCatalogProviderFailed;
             got.error.message = error_text(got.error);
             out.error = std::move(got.error);
             return out;
         }
         CatalogSample& s = got.sample;
         auto provider_fault = [&](const std::string& what) {
-            out.error = Error("catalog.provider_failed", "The provider " + slot.name + " gave a faulty sample: " + what,
+            out.error = Error(caliper_codes::kCatalogProviderFailed, "The provider " + slot.name + " gave a faulty sample: " + what,
                               "id");
             return out;
         };
@@ -407,9 +408,9 @@ CatalogSampleResult Catalog::sample(std::string_view id_view, const CatalogSampl
         return out;
     }
     if (!failures.empty())
-        out.error = Error("catalog.provider_failed", failures, "id");
+        out.error = Error(caliper_codes::kCatalogProviderFailed, failures, "id");
     else
-        out.error = Error("catalog.not_found", "No source of the catalog has the id " + id + ".", "id");
+        out.error = Error(caliper_codes::kCatalogNotFound, "No source of the catalog has the id " + id + ".", "id");
     return out;
 }
 

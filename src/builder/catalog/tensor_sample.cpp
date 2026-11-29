@@ -1,5 +1,7 @@
 #include <caliper_builder/catalog/tensor_sample.h>
 
+#include "caliper_codes.gen.h"
+
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -108,36 +110,36 @@ TensorSampleResult sample_tensor(CatalogDtype dtype, const std::vector<std::int6
     TensorSampleResult out;
     const std::size_t dsize = catalog_dtype_size(dtype);
     if (dsize == 0) {
-        out.error = Error("catalog.bad_tensor", "The dtype is not a known dtype.", "dtype");
+        out.error = Error(caliper_codes::kCatalogBadTensor, "The dtype is not a known dtype.", "dtype");
         return out;
     }
     if (shape.size() > CatalogLimits::max_rank) {
-        out.error = Error("catalog.bad_tensor", "A tensor has at most 8 dimensions.", "shape");
+        out.error = Error(caliper_codes::kCatalogBadTensor, "A tensor has at most 8 dimensions.", "shape");
         return out;
     }
     // The element count, refusing a negative size and an overflow.
     std::uint64_t elements = 1;
     for (std::size_t i = 0; i < shape.size(); ++i) {
         if (shape[i] < 0) {
-            out.error = Error("catalog.bad_tensor", "A size of the shape is negative.", "shape");
+            out.error = Error(caliper_codes::kCatalogBadTensor, "A size of the shape is negative.", "shape");
             return out;
         }
         const auto d = static_cast<std::uint64_t>(shape[i]);
         if (d != 0 && elements > static_cast<std::uint64_t>(CatalogLimits::max_elements) / d) {
-            out.error = Error("catalog.bad_tensor", "The shape holds more than 2^62 elements.", "shape");
+            out.error = Error(caliper_codes::kCatalogBadTensor, "The shape holds more than 2^62 elements.", "shape");
             return out;
         }
         elements *= d;
     }
     if (elements > std::numeric_limits<std::size_t>::max() / dsize || elements * dsize != size) {
-        out.error = Error("catalog.bad_tensor",
+        out.error = Error(caliper_codes::kCatalogBadTensor,
                           "The buffer holds " + std::to_string(size) + " bytes, and the shape and dtype need " +
                               std::to_string(elements) + " elements of " + std::to_string(dsize) + " bytes.",
                           "bytes");
         return out;
     }
     if (size != 0 && data == nullptr) {
-        out.error = Error("catalog.bad_tensor", "The buffer is null.", "bytes");
+        out.error = Error(caliper_codes::kCatalogBadTensor, "The buffer is null.", "bytes");
         return out;
     }
 

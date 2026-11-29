@@ -75,15 +75,27 @@ except ModuleNotFoundError:  # pragma: no cover - package import fallback
 try:
     from registry_codes import (
         CODES_DOC_REL,
+        CODES_HEADER_REL,
+        CODES_PYTHON_REL,
+        CODES_TS_REL,
         check_codes,
         render_codes_doc,
+        render_codes_header,
+        render_codes_python,
+        render_codes_ts,
         validate_codes,
     )
 except ModuleNotFoundError:  # pragma: no cover - package import fallback
     from scripts.registry_codes import (
         CODES_DOC_REL,
+        CODES_HEADER_REL,
+        CODES_PYTHON_REL,
+        CODES_TS_REL,
         check_codes,
         render_codes_doc,
+        render_codes_header,
+        render_codes_python,
+        render_codes_ts,
         validate_codes,
     )
 
@@ -129,6 +141,9 @@ ENV_SKIP_REL_FILES: frozenset[str] = frozenset(
         ENV_HEADER_REL,
         ENV_PYTHON_REL,
         ENV_TS_REL,
+        CODES_HEADER_REL,
+        CODES_PYTHON_REL,
+        CODES_TS_REL,
     }
 )
 ENV_LITERAL_TOKEN_RE = re.compile(r"\b(CALIPER_[A-Z0-9_]*)\b")
@@ -2715,7 +2730,12 @@ HANDLERS: dict[str, RegistryHandler] = {
     "codes": RegistryHandler(
         name="codes",
         validate=validate_codes,
-        full_targets=(FullTarget(rel=CODES_DOC_REL, render=render_codes_doc),),
+        full_targets=(
+            FullTarget(rel=CODES_HEADER_REL, render=render_codes_header),
+            FullTarget(rel=CODES_PYTHON_REL, render=render_codes_python),
+            FullTarget(rel=CODES_TS_REL, render=render_codes_ts),
+            FullTarget(rel=CODES_DOC_REL, render=render_codes_doc),
+        ),
         check_copies=check_codes,
     ),
 }

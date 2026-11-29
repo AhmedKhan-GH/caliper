@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from .._ablate import suspend
+from .._codes_gen import INTERVENE_BAD_REQUEST, INTERVENE_UNKNOWN_DICTIONARY
 from .._env_gen import CALIPER_AGENT_OFFLINE
 from .._interpret_protocol import MAX_STRING, text as _valid_text
 from .._intervention_protocol import InterventionError, internal_forward
@@ -340,10 +341,10 @@ class DictionaryView:
 
     def check_feature(self, layer: int, feature: int) -> None:
         if type(layer) is not int or layer not in self.covered_layers:
-            raise InterventionError(f"dictionary has no layer {layer}", "intervene.bad_request")
+            raise InterventionError(f"dictionary has no layer {layer}", INTERVENE_BAD_REQUEST)
         latents = self.metadata["latents"]
         if type(feature) is not int or not 0 <= feature < latents:
-            raise InterventionError(f"feature {feature} must be in 0..{latents - 1}", "intervene.bad_request")
+            raise InterventionError(f"feature {feature} must be in 0..{latents - 1}", INTERVENE_BAD_REQUEST)
 
     def encoder_matrix(self, layer: int) -> torch.Tensor:
         if self.kind == "transcoder":
@@ -734,7 +735,7 @@ class Backend:
 
     def resolve_feature_layer(self, point: str) -> int:
         if self.dictionary is None:
-            raise InterventionError("features require a configured dictionary", "intervene.unknown_dictionary")
+            raise InterventionError("features require a configured dictionary", INTERVENE_UNKNOWN_DICTIONARY)
         writes = self.dictionary.metadata["write_points"]
         if point in writes:
             idx = writes.index(point)
@@ -753,7 +754,7 @@ class Backend:
 
     def feature_count(self, layer: int, *, point: str | None = None) -> int:
         if self.dictionary is None or layer not in self.dictionary.covered_layers:
-            raise InterventionError("dictionary has no features at the requested layer", "intervene.unknown_dictionary")
+            raise InterventionError("dictionary has no features at the requested layer", INTERVENE_UNKNOWN_DICTIONARY)
         return int(self.dictionary.metadata["latents"])
 
     def intervene_logits(
@@ -820,7 +821,7 @@ class Backend:
         """Install a live removable ``clamp`` or ``scale`` hook for ``InterventionExecutor``."""
         if self.dictionary is None:
             raise InterventionError("feature interventions require a configured dictionary",
-                                    "intervene.unknown_dictionary")
+                                    INTERVENE_UNKNOWN_DICTIONARY)
         self.dictionary.check_feature(layer, int(spec["feature"]))
         if self.dictionary.metadata["width"] != width:
             raise InterventionError("dictionary width does not match target point width")

@@ -4,6 +4,7 @@
 #include "builder/app_session.h"
 
 #if CALIPER_WITH_BUILDER
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "names_gen.h"
 #include "ui/sternbild_theme.h"
@@ -191,15 +192,15 @@ struct ChatPane::Impl {
             const std::optional<caliper_builder::CommandResult> r = session->queue().approval_outcome(id);
             if (!r) return {};
             if (r->ok) return "approved";
-            if (r->error.code == "command.denied") return "denied";
-            if (r->error.code == "command.approval_timeout") return "timed out";
-            if (r->error.code == "command.needs_approval") return "reissued";
+            if (r->error.code == caliper_codes::kCommandDenied) return "denied";
+            if (r->error.code == caliper_codes::kCommandApprovalTimeout) return "timed out";
+            if (r->error.code == caliper_codes::kCommandNeedsApproval) return "reissued";
             return "failed";
         };
         h.reissued_as = [this](const std::string& id) -> std::string {
             if (!session) return {};
             const std::optional<caliper_builder::CommandResult> r = session->queue().approval_outcome(id);
-            if (r && r->error.code == "command.needs_approval" && r->approval != id) return r->approval;
+            if (r && r->error.code == caliper_codes::kCommandNeedsApproval && r->approval != id) return r->approval;
             return {};
         };
         h.settings_changed = [this](const ChatSettings& s) {
@@ -240,14 +241,14 @@ struct ChatPane::Impl {
         };
         h.before_start = [this](ChatEnvironment* env) -> caliper_builder::Error {
             if (!hooks.start_api)
-                return {"chat.no_api", std::string(caliper_names::kProductHttpApiTitle) + " is not running."};
+                return {caliper_codes::kChatNoApi, std::string(caliper_names::kProductHttpApiTitle) + " is not running."};
             end_agent_file();   // a restart's agent gets a new token; the old one ends
             // The saved rules that apply are this agent's.
             if (session && chat) session->set_chat_agent(chat->settings().agent);
             std::string why, started;
             const std::string file = hooks.start_api(&why, &started);
             if (file.empty())
-                return {"chat.no_api", std::string(caliper_names::kProductHttpApiTitle) + " did not start: " + why};
+                return {caliper_codes::kChatNoApi, std::string(caliper_names::kProductHttpApiTitle) + " did not start: " + why};
             env->api_file = file;
             agent_file = file;
             if (!started.empty() && chat)

@@ -5,6 +5,7 @@
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/loaders/loader.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 
 #include <algorithm>
@@ -95,15 +96,15 @@ std::string last_line(const std::string& text) {
 Error read_small_file(const fs::path& p, uint64_t max, std::string* out, const std::string& where) {
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(p, ec);
-    if (ec || !fs::exists(st)) return Error("loader.malformed", "The Python loader wrote no " + where + ".", where);
+    if (ec || !fs::exists(st)) return Error(caliper_codes::kLoaderMalformed, "The Python loader wrote no " + where + ".", where);
     if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
-        return Error("loader.path_not_allowed", where + " is not a regular file.", where);
+        return Error(caliper_codes::kLoaderPathNotAllowed, where + " is not a regular file.", where);
     }
     const uintmax_t size = fs::file_size(p, ec);
-    if (ec) return Error("loader.io", "The size of " + where + " could not be read.", where);
-    if (size > max) return Error("loader.too_large", where + " is larger than its limit.", where);
+    if (ec) return Error(caliper_codes::kLoaderIo, "The size of " + where + " could not be read.", where);
+    if (size > max) return Error(caliper_codes::kLoaderTooLarge, where + " is larger than its limit.", where);
     std::ifstream in(p, std::ios::binary);
-    if (!in) return Error("loader.io", where + " could not be opened.", where);
+    if (!in) return Error(caliper_codes::kLoaderIo, where + " could not be opened.", where);
     // At most the size checked above, even if the file grows meanwhile.
     out->assign(static_cast<std::size_t>(size), '\0');
     in.read(&(*out)[0], static_cast<std::streamsize>(size));
@@ -113,10 +114,10 @@ Error read_small_file(const fs::path& p, uint64_t max, std::string* out, const s
 
 Error parse_small_json(const std::string& text, int max_depth, json* out, const std::string& where) {
     if (detail::json_depth(reinterpret_cast<const uint8_t*>(text.data()), text.size(), max_depth) > max_depth) {
-        return Error("loader.malformed", where + " is nested too deeply.", where);
+        return Error(caliper_codes::kLoaderMalformed, where + " is nested too deeply.", where);
     }
     *out = json::parse(text, nullptr, false);
-    if (out->is_discarded()) return Error("loader.malformed", where + " is not valid JSON.", where);
+    if (out->is_discarded()) return Error(caliper_codes::kLoaderMalformed, where + " is not valid JSON.", where);
     return {};
 }
 
@@ -138,13 +139,13 @@ struct ManifestContext {
     const PythonOutputLimits& limits;
 
     Error malformed(const std::string& what, const std::string& where) const {
-        return Error("loader.malformed", "The Python loader's manifest.json is malformed: " + what + ".", where);
+        return Error(caliper_codes::kLoaderMalformed, "The Python loader's manifest.json is malformed: " + what + ".", where);
     }
 
     Error text_list(const json& v, const std::string& where, std::vector<std::string>* out) const {
         if (!v.is_array()) return malformed("`" + where + "` is a list of strings", where);
         if (v.size() > limits.max_warnings) {
-            return Error("loader.too_large", "manifest.json has more than " + std::to_string(limits.max_warnings) +
+            return Error(caliper_codes::kLoaderTooLarge, "manifest.json has more than " + std::to_string(limits.max_warnings) +
                                                  " warnings in `" + where + "`.",
                          where);
         }
@@ -187,7 +188,7 @@ struct ManifestContext {
         }
         if (Error e = str("file", &out->file)) return e;
         if (!plain_file_name(out->file)) {
-            return Error("loader.path_not_allowed",
+            return Error(caliper_codes::kLoaderPathNotAllowed,
                          "The Python loader's manifest names the file `" + clean_text(out->file, 200) +
                              "`, which is not a plain file name inside its output folder.",
                          where + ".file");
@@ -204,7 +205,7 @@ struct ManifestContext {
         }
         out->bytes = bytes->get<uint64_t>();
         if (out->bytes > limits.max_file_bytes) {
-            return Error("loader.too_large",
+            return Error(caliper_codes::kLoaderTooLarge,
                          "The Python loader's output " + out->file + " is larger than the limit of " +
                              std::to_string(limits.max_file_bytes) + " bytes.",
                          where + ".bytes");
@@ -241,7 +242,7 @@ struct ManifestContext {
         }
         uint64_t numel = 0, nbytes = 0;
         if (Error e = check_shape(dims, d, &numel, &nbytes)) {
-            return Error(e.code == "tensor.too_large" ? "loader.too_large" : "loader.malformed",
+            return Error(e.code == caliper_codes::kTensorTooLarge ? caliper_codes::kLoaderTooLarge : caliper_codes::kLoaderMalformed,
                          "The Python loader's manifest declares a shape that is too large or invalid.",
                          where + ".shape");
         }
@@ -260,7 +261,7 @@ Error error_from_record(const fs::path& folder, const PythonOutputLimits& limits
     json j;
     if (Error e = parse_small_json(text, limits.max_json_depth, &j, "error.json")) return e;
     if (!j.is_object() || !j.contains("error") || !j["error"].is_object()) {
-        return Error("loader.malformed", "error.json has no error.", "error.json");
+        return Error(caliper_codes::kLoaderMalformed, "error.json has no error.", "error.json");
     }
     const json& err = j["error"];
     if (err.contains("message") && err["message"].is_string()) {
@@ -279,7 +280,7 @@ Error check_python_name(const std::string& name) {
 #endif
         ;
     if (name.empty() || has_control(name) || (separator && !fs::u8path(name).is_absolute())) {
-        return Error("loader.bad_value",
+        return Error(caliper_codes::kLoaderBadValue,
                      "`reader.python` is an absolute path or a command name looked up on PATH; a relative path is "
                      "refused.",
                      "reader.python");
@@ -292,7 +293,7 @@ Error check_python_name(const std::string& name) {
 Error parse_python_options(const json& options, PythonReaderOptions* out) {
     PythonReaderOptions r;
     if (!options.is_object()) {
-        return Error("loader.missing_key", "A Python loader needs `reader.script`, the script that loads the file.",
+        return Error(caliper_codes::kLoaderMissingKey, "A Python loader needs `reader.script`, the script that loads the file.",
                      "reader");
     }
     for (auto it = options.begin(); it != options.end(); ++it) {
@@ -302,21 +303,21 @@ Error parse_python_options(const json& options, PythonReaderOptions* out) {
         if (key == "script" || key == "python") {
             if (!v.is_string() || v.get<std::string>().empty() || v.get<std::string>().size() > 4096 ||
                 has_control(v.get<std::string>())) {
-                return Error("loader.bad_value", "`" + where + "` is a path of at most 4096 characters.", where);
+                return Error(caliper_codes::kLoaderBadValue, "`" + where + "` is a path of at most 4096 characters.", where);
             }
             (key == "script" ? r.script : r.python) = v.get<std::string>();
         } else if (key == "timeout_s") {
             if (!v.is_number_integer() || v.get<int64_t>() < 1 || v.get<int64_t>() > kPythonMaxTimeoutS) {
-                return Error("loader.bad_value", "`reader.timeout_s` is a whole number of seconds from 1 to 3600.",
+                return Error(caliper_codes::kLoaderBadValue, "`reader.timeout_s` is a whole number of seconds from 1 to 3600.",
                              where);
             }
             r.timeout_s = static_cast<int>(v.get<int64_t>());
         } else {
-            return Error("loader.unknown_key", "The python reader has no option `" + key + "`.", where);
+            return Error(caliper_codes::kLoaderUnknownKey, "The python reader has no option `" + key + "`.", where);
         }
     }
     if (r.script.empty()) {
-        return Error("loader.missing_key", "A Python loader needs `reader.script`, the script that loads the file.",
+        return Error(caliper_codes::kLoaderMissingKey, "A Python loader needs `reader.script`, the script that loads the file.",
                      "reader");
     }
     if (!r.python.empty()) {
@@ -333,14 +334,14 @@ PythonInterpreter resolve_python(const std::string& configured) {
     if (fs::u8path(name).is_absolute()) {
         r.path = acp::find_executable(fs::u8path(name).lexically_normal().u8string(), "");
         if (r.path.empty()) {
-            r.error = Error("loader.python_not_available",
+            r.error = Error(caliper_codes::kLoaderPythonNotAvailable,
                             "There is no Python interpreter that can run at " + name + ".", "reader.python");
             return r;
         }
     } else {
         r.path = acp::find_executable(name, absolute_entries(env_or_empty("PATH")));
         if (r.path.empty()) {
-            r.error = Error("loader.python_not_available",
+            r.error = Error(caliper_codes::kLoaderPythonNotAvailable,
                             name + " was not found on PATH; install Python 3 with numpy, or name the interpreter in "
                                    "`reader.python`.",
                             "reader.python");
@@ -395,7 +396,7 @@ PythonManifestRead read_python_manifest(const std::string& folder, const PythonO
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(dir, ec);
     if (ec || fs::is_symlink(st) || !fs::is_directory(st)) {
-        r.error = Error("loader.path_not_allowed", "The Python loader's output folder is not a plain folder.", folder);
+        r.error = Error(caliper_codes::kLoaderPathNotAllowed, "The Python loader's output folder is not a plain folder.", folder);
         return r;
     }
     std::string text;
@@ -415,7 +416,7 @@ PythonManifestRead read_python_manifest(const std::string& folder, const PythonO
     }
     auto version = j.find("caliper_python_loader");
     if (version == j.end() || !version->is_number_integer() || version->get<int64_t>() != 0) {
-        r.error = Error("loader.unsupported", "This Caliper reads Python loader manifests of version 0 only.",
+        r.error = Error(caliper_codes::kLoaderUnsupported, "This Caliper reads Python loader manifests of version 0 only.",
                         "caliper_python_loader");
         return r;
     }
@@ -425,7 +426,7 @@ PythonManifestRead read_python_manifest(const std::string& folder, const PythonO
         return r;
     }
     if (outputs->size() > limits.max_outputs) {
-        r.error = Error("loader.too_large",
+        r.error = Error(caliper_codes::kLoaderTooLarge,
                         "The Python loader wrote more than " + std::to_string(limits.max_outputs) + " outputs.",
                         "outputs");
         return r;
@@ -448,7 +449,7 @@ PythonManifestRead read_python_manifest(const std::string& folder, const PythonO
             return r;
         }
         if (o.bytes > limits.max_total_bytes - total) {
-            r.error = Error("loader.too_large", "The Python loader's outputs are larger than the limit of " +
+            r.error = Error(caliper_codes::kLoaderTooLarge, "The Python loader's outputs are larger than the limit of " +
                                                     std::to_string(limits.max_total_bytes) + " bytes in all.",
                             where + ".bytes");
             return r;
@@ -461,13 +462,13 @@ PythonManifestRead read_python_manifest(const std::string& folder, const PythonO
             return r;
         }
         if (fs::is_symlink(fst) || !fs::is_regular_file(fst)) {
-            r.error = Error("loader.path_not_allowed",
+            r.error = Error(caliper_codes::kLoaderPathNotAllowed,
                             "The Python loader's output " + o.file + " is a symbolic link or not a regular file.",
                             where + ".file");
             return r;
         }
         if (fs::hard_link_count(p, ec) != 1 || ec) {
-            r.error = Error("loader.path_not_allowed",
+            r.error = Error(caliper_codes::kLoaderPathNotAllowed,
                             "The Python loader's output " + o.file + " has more than one hard link.", where + ".file");
             return r;
         }
@@ -490,7 +491,7 @@ TypedCsvHeader read_typed_csv_header(const std::string& path, const PythonOutput
     const uint64_t n = std::min<uint64_t>(f.size(), limits.max_csv_header_bytes);
     if ((r.error = f.read_vec(0, n, &head, limits.max_csv_header_bytes))) return r;
     auto malformed = [&](const std::string& what) {
-        return Error("loader.malformed", "The typed CSV header is malformed: " + what + ".", path);
+        return Error(caliper_codes::kLoaderMalformed, "The typed CSV header is malformed: " + what + ".", path);
     };
     std::vector<std::string> cells;
     std::size_t i = 0;
@@ -519,7 +520,7 @@ TypedCsvHeader read_typed_csv_header(const std::string& path, const PythonOutput
         if (!closed) break;
         cells.push_back(std::move(cell));
         if (cells.size() > limits.max_csv_columns) {
-            r.error = Error("loader.too_large", "The table has more columns than the limit.", path);
+            r.error = Error(caliper_codes::kLoaderTooLarge, "The table has more columns than the limit.", path);
             return r;
         }
         if (i < head.size() && head[i] == ',') {
@@ -586,20 +587,20 @@ PythonScriptResult run_python_script(const PythonScriptRun& run, const PythonPro
     const std::string where = fs::u8path(run.script).filename().u8string();
 
     if (pr.error) {
-        if (pr.error.code == "process.not_found" || pr.error.code == "process.unsupported") {
-            r.error = Error("loader.python_not_available",
-                            pr.error.code == "process.unsupported"
+        if (pr.error.code == caliper_codes::kProcessNotFound || pr.error.code == caliper_codes::kProcessUnsupported) {
+            r.error = Error(caliper_codes::kLoaderPythonNotAvailable,
+                            pr.error.code == caliper_codes::kProcessUnsupported
                                 ? "This platform cannot run a Python loader yet."
                                 : "The Python interpreter " + run.python.path + " could not be started.",
                             "reader.python");
         } else {
-            r.error = Error("loader.python_failed", "The Python loader could not be started: " + pr.error.message,
+            r.error = Error(caliper_codes::kLoaderPythonFailed, "The Python loader could not be started: " + pr.error.message,
                             where);
         }
         return r;
     }
     if (pr.timed_out) {
-        r.error = Error("loader.python_timeout",
+        r.error = Error(caliper_codes::kLoaderPythonTimeout,
                         "The Python loader ran past its time limit of " + std::to_string(timeout_s) +
                             " seconds and was stopped with its child processes.",
                         where);
@@ -610,14 +611,14 @@ PythonScriptResult run_python_script(const PythonScriptRun& run, const PythonPro
         std::string message, type;
         error_from_record(out_dir, limits, &message, &type);
         if (pr.status.exited && pr.status.code == 3 && type == "numpy_missing") {
-            r.error = Error("loader.python_not_available",
+            r.error = Error(caliper_codes::kLoaderPythonNotAvailable,
                             message.empty() ? "numpy is not installed for " + run.python.path + "." : message + ".",
                             "reader.python");
             return r;
         }
         if (message.empty()) message = last_line(pr.err);
         if (message.empty()) message = "its process ended with " + pr.status.describe();
-        r.error = Error("loader.python_failed", "The Python loader's script failed: " + message, where);
+        r.error = Error(caliper_codes::kLoaderPythonFailed, "The Python loader's script failed: " + message, where);
         return r;
     }
     PythonManifestRead m = read_python_manifest(run.output_dir, limits);

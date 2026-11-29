@@ -3,6 +3,7 @@
 // programs for the wire protocol v3 hub.
 #include "net/hub_internal.h"
 
+#include "../../caliper_codes.gen.h"
 #include "caliper/live_net.h"
 #include "net/json.h"
 #include "net/wire.h"
@@ -640,7 +641,7 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         return;
     }
     if (ctl.op == CALIPER_NET_OP_INTERPRET && !(p.cap_interpretation && s->interpretation_cap)) {
-        refuse("interpret.unsupported", "Both peers must announce interpretation.");
+        refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce interpretation.");
         return;
     }
     if (!s->controls_cap) {

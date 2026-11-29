@@ -3,6 +3,7 @@
 // the ImGui side in the house style.
 #include "builder/widget_surface.h"
 
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
@@ -271,7 +272,8 @@ bool WidgetSurface::ensure_preview() {
     json args = target_.preview_scope();
     args["id"] = id;
     CommandResult r = session_.run("preview.begin", args);
-    if (!r.ok && r.error.code == "blueprint.no_open_blueprint" && target_.kind == WidgetTarget::Kind::dropped_file) {
+    if (!r.ok && r.error.code == caliper_codes::kBlueprintNoOpenBlueprint &&
+        target_.kind == WidgetTarget::Kind::dropped_file) {
         // A preview needs an open blueprint: a new one titled after the loader,
         // from the ui origin, which Reject undoes again.
         const CommandResult n = session_.run("blueprint.new", target_.loader.empty() ? json::object() : json{{"title", target_.loader}});
@@ -388,7 +390,7 @@ void WidgetSurface::finish_turn(const WidgetAgentEvent& e) {
         return;
     }
     if (!read_preview()) {
-        enter(error_.code == "history.conflict" ? WidgetState::conflict : WidgetState::failed);
+        enter(error_.code == caliper_codes::kHistoryConflict ? WidgetState::conflict : WidgetState::failed);
         return;
     }
     show_preview();
@@ -414,7 +416,7 @@ bool WidgetSurface::read_preview() {
     const caliper_builder::PreviewState ps = session_.preview(preview_);
     const auto open = session_.open_blueprint();
     if (ps.error || !open) {
-        error_ = ps.error ? ps.error : Error("blueprint.no_open_blueprint", "No blueprint is open.", "");
+        error_ = ps.error ? ps.error : Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", "");
         return false;
     }
     diff_ = widget_compact_diff(open->blueprint, ps.blueprint.blueprint, target_.panel);
@@ -526,7 +528,7 @@ void WidgetSurface::accept() {
     const CommandResult r = session_.run("preview.commit", {{"id", preview_}});
     if (!r.ok) {
         error_ = r.error;
-        if (r.error.code == "history.conflict") {
+        if (r.error.code == caliper_codes::kHistoryConflict) {
             enter(WidgetState::conflict);
         } else {
             drop_preview();
@@ -705,7 +707,7 @@ void WidgetSurface::update() {
         const auto open = session_.open_blueprint();
         if (open && open->text != seen_open_text_) {
             if (read_preview()) show_preview();
-            else enter(error_.code == "history.conflict" ? WidgetState::conflict : WidgetState::failed);
+            else enter(error_.code == caliper_codes::kHistoryConflict ? WidgetState::conflict : WidgetState::failed);
         }
     }
 }
@@ -715,7 +717,7 @@ std::string WidgetSurface::tag() const {
         case WidgetState::declined: return "DECLINED";
         case WidgetState::handoff: return handoff_ ? handoff_tag(handoff_->kind) : "OUTSIDE SCOPE";
         case WidgetState::conflict: return "CONFLICT";
-        case WidgetState::failed: return error_.code == "acp.agent_exited" ? "STOPPED" : "FAILED";
+        case WidgetState::failed: return error_.code == caliper_codes::kAcpAgentExited ? "STOPPED" : "FAILED";
         case WidgetState::preview: return limit_ ? "LIMIT" : (edits_ <= 0 && reply_.empty() ? "NO CHANGE" : "");
         default: return "";
     }

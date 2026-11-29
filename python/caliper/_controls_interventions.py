@@ -6,6 +6,12 @@ from copy import copy, deepcopy
 import numbers
 import warnings
 
+from ._codes_gen import (
+    INTERPRET_STOPPED,
+    INTERVENE_CONFIGURATION_CHANGED,
+    INTERVENE_HOOK_FAILED,
+    INTERVENE_NO_CONTROLLER,
+)
 from ._controls_spec import (
     ERR_BAD_RANGE,
     ERR_NOT_SUPPORTED,
@@ -109,7 +115,7 @@ class Interventions:
                 if iv.state != IV_ENDED:
                     iv.state = IV_ENDED
                     iv.error = "intervention resources changed"
-                    iv.error_code = "intervene.configuration_changed"
+                    iv.error_code = INTERVENE_CONFIGURATION_CHANGED
             self._ctl._iv_revision += 1
             self._ctl._iv_due = True
             self._ctl._update_busy()
@@ -428,7 +434,7 @@ class _InterventionsMixin:
             if self._iv_model is not m:
                 return (ERR_NOT_SUPPORTED, "the intervention service is no longer attached")
             if getattr(self.interpretation_service, "failure", None) is not None:
-                return ("interpret.stopped", "The interpretation run stopped.")
+                return (INTERPRET_STOPPED, "The interpretation run stopped.")
             nxt = self._next_step()
             point, op = spec["point"], spec["op"]
             frm, until = spec.get("from_step"), spec.get("until_step")
@@ -527,7 +533,7 @@ class _InterventionsMixin:
             iv.state = IV_ENDED
             iv.error = self._stop_message(
                 f"ended: no connection that may control the run stayed for {LINGER_S:g} s")
-            iv.error_code = "intervene.no_controller"
+            iv.error_code = INTERVENE_NO_CONTROLLER
             ended.append(iv.point)
         if ended and records is None:
             self._iv_revision += 1
@@ -551,7 +557,7 @@ class _InterventionsMixin:
             removed = copy(iv)
             iv.hook, iv.applied_spec = None, None
             iv.state, iv.error = IV_ENDED, self._stop_message(message)
-            iv.error_code, iv.report = "intervene.hook_failed", True
+            iv.error_code, iv.report = INTERVENE_HOOK_FAILED, True
             self._iv_revision += 1
             self._iv_due = True
             self._update_busy()
@@ -618,7 +624,7 @@ class _InterventionsMixin:
                     failed = iv.hook is not None and getattr(iv.hook, "errors", 0)
                     if failed:
                         iv.error = self._stop_message(getattr(iv.hook, "error", None) or "the hook failed")
-                        iv.error_code = "intervene.hook_failed"
+                        iv.error_code = INTERVENE_HOOK_FAILED
                     ended = failed or (iv.until_step is not None and iv.until_step <= s)
                     if ended and not failed:
                         iv.error, iv.error_code = None, None
@@ -633,7 +639,7 @@ class _InterventionsMixin:
                             if isinstance(e, CleanStop) or self._resource_stop(e):
                                 raise
                             iv.error = self._stop_message(f"{type(e).__name__}: {e}")
-                            iv.error_code = "intervene.hook_failed"
+                            iv.error_code = INTERVENE_HOOK_FAILED
                             ended, on = True, False
                             reports.append(f"caliper: the intervention at {iv.point!r} failed: {iv.error}")
                     if not on:

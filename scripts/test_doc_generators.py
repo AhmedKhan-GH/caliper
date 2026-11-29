@@ -127,6 +127,63 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
         problems, _ = gen_piece.run(self.root, write=True)
         self.assertTrue(any("kPieceMystery" in p for p in problems), problems)
 
+    def test_parse_pieces_h_resolves_caliper_codes_bindings(self):
+        codes_h_text = """\
+// caliper_codes.gen.h: canonical refusal, error, and diagnostic code constants.
+#pragma once
+
+namespace caliper_codes {
+
+inline constexpr char kPrefixPiece[] = "piece.";
+inline constexpr char kPrefixProgram[] = "program.";
+
+inline constexpr char kPieceBadManifest[] = "piece.bad_manifest";
+inline constexpr char kProgramDrawTimeout[] = "program.draw_timeout";
+
+}  // namespace caliper_codes
+"""
+        pieces_h_text = """\
+// Invalid manifest entry.
+inline constexpr const char* kPieceBadManifest = caliper_codes::kPieceBadManifest;
+inline constexpr const char* kProgramDrawTimeout = ::caliper_codes::kProgramDrawTimeout; // frame timed out
+inline constexpr const char* kPieceLiteral = "piece.literal_ok"; // literal fallback
+// ---- bind groups of a composed module
+inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
+"""
+        codes_map = gen_piece.parse_codes_gen_h(codes_h_text)
+        codes, bindings = gen_piece.parse_pieces_h(pieces_h_text, codes_map=codes_map)
+        self.assertEqual(
+            codes,
+            [
+                ("kPieceBadManifest", "piece.bad_manifest", "Invalid manifest entry."),
+                ("kProgramDrawTimeout", "program.draw_timeout", "frame timed out"),
+                ("kPieceLiteral", "piece.literal_ok", "literal fallback"),
+            ],
+        )
+        self.assertEqual(bindings, [("kPreludeVersion", "1", "prelude version")])
+
+        # End-to-end run() resolves caliper_codes::k* from src/caliper_codes.gen.h.
+        self._write(gen_piece.CODES_H_REL, codes_h_text)
+        self._write(gen_piece.PIECES_H_REL, pieces_h_text)
+        problems, rendered = gen_piece.run(self.root, write=True)
+        self.assertEqual(problems, [])
+        self.assertIn("| `piece.bad_manifest` | `kPieceBadManifest` | Manifest check | Invalid manifest entry. |", rendered)
+        self.assertIn("| `program.draw_timeout` | `kProgramDrawTimeout` | Host runtime | frame timed out |", rendered)
+        self.assertIn("| `piece.literal_ok` | `kPieceLiteral` | Composer and reflection | literal fallback |", rendered)
+
+        # Unresolved caliper_codes::k* constant fails cleanly in parse_pieces_h and run().
+        self._write(
+            gen_piece.PIECES_H_REL,
+            "inline constexpr const char* kPieceBadManifest = caliper_codes::kPieceMissing;\n",
+        )
+        with self.assertRaisesRegex(ValueError, "caliper_codes::kPieceMissing"):
+            gen_piece.parse_pieces_h(
+                "inline constexpr const char* kPieceBadManifest = caliper_codes::kPieceMissing;\n",
+                codes_map=codes_map,
+            )
+        problems, _ = gen_piece.run(self.root, write=False)
+        self.assertTrue(any("caliper_codes::kPieceMissing" in p for p in problems), problems)
+
 
 class PackagesGeneratorTest(unittest.TestCase):
     GLFW_SHA = "3d89365fdb7449487993515156cf81011dc6121c"

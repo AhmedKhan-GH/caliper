@@ -1,5 +1,6 @@
 // session_permissions.cpp: content-bound approvals, Python/run approval gates,
 // approval policy, and agent permission persistence (session_internal.h).
+#include "caliper_codes.gen.h"
 #include "session_internal.h"
 
 #include <algorithm>
@@ -40,7 +41,9 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         if (!valid_id(id)) return out;
         after = blueprint::to_toml(doc->blueprint);
         const fs::path file = ws() / "instruments" / fs::u8path(id) / fs::u8path(id + ".blueprint.toml");
-        if (read_file_bounded(file.u8string(), blueprint::limits::kTextBytes, &before, "blueprint.too_large")) before.clear();
+        if (read_file_bounded(file.u8string(), blueprint::limits::kTextBytes, &before,
+                              caliper_codes::kBlueprintTooLarge))
+            before.clear();
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
         diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
     } else if (replaces_document(inv.name)) {
@@ -263,7 +266,7 @@ Error Session::Impl::save_perms() {
     if (lock.error()) return failed_save(lock.error());
     const AgentPermissionsRead now = read_agent_permissions(options.permissions_file);
     if (!now.readable)
-        return failed_save(Error("permissions.read_failed",
+        return failed_save(Error(caliper_codes::kPermissionsReadFailed,
                                  "The agent permissions could not be saved: their file cannot be read.",
                                  options.permissions_file));
     AgentPermissionsFile merged = now.problems.empty() ? now.file : perms;
@@ -393,7 +396,8 @@ Error Session::set_agent_mode(AgentPrincipal who, AgentMode mode) {
     Impl& im = *impl_;
     std::lock_guard<std::mutex> lock(im.perm_mutex);
     if (who == AgentPrincipal::none)
-        return Error("permissions.no_principal", "Only the side chat's agent and mcp clients have a mode.");
+        return Error(caliper_codes::kPermissionsNoPrincipal,
+                     "Only the side chat's agent and mcp clients have a mode.");
     AgentMode& slot = who == AgentPrincipal::chat ? im.perms.chat : im.perms.mcp;
     bool& pending = who == AgentPrincipal::chat ? im.pending_chat : im.pending_mcp;
     const AgentMode before = slot;
@@ -449,8 +453,8 @@ bool Session::approval_offers_rules(const CommandInvocation& parked) const {
 
 Error Session::allow_always(const CommandInvocation& parked, RuleScope scope) {
     if (!approval_offers_rules(parked))
-        return Error("permissions.no_rule", "This approval cannot become a rule; it is decided on its card each time.",
-                     parked.name);
+        return Error(caliper_codes::kPermissionsNoRule,
+                     "This approval cannot become a rule; it is decided on its card each time.", parked.name);
     Impl& im = *impl_;
     const AgentPrincipal who = agent_principal(parked);
     // The key the policy looks rules up by: a run command's carries its

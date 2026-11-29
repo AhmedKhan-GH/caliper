@@ -10,6 +10,8 @@
 //
 // A reference to the cursor reads the history's cursor, which is current on
 // every thread; every other reference reads the session's values.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/chain_hooks.h>
 
 #include <caliper_builder/session/history.h>
@@ -76,18 +78,19 @@ Error substitute_references(const blueprint::Transform& step, const ChainContext
         // literal there (blueprint.h, integer_places()).
         const blueprint::IntegerPlace* place = blueprint::integer_place(step.op, key);
         if (!place)
-            return Error("resolve.reference_not_allowed",
+            return Error(caliper_codes::kResolveReferenceNotAllowed,
                          key + " of a " + std::string(blueprint::to_string(step.op)) + " step takes a literal only.", key);
         const json v = read(ref, ctx);
         if (v.is_null())
-            return Error("resolve.waiting", "Waiting for input: " + key + " reads the " + describe(ref) + ".", key);
+            return Error(caliper_codes::kResolveWaiting,
+                         "Waiting for input: " + key + " reads the " + describe(ref) + ".", key);
         if (!v.is_number() || (v.is_number_float() && !std::isfinite(v.get<double>())))
-            return Error("resolve.waiting",
+            return Error(caliper_codes::kResolveWaiting,
                          "Waiting for input: " + key + " reads the " + describe(ref) + ", which is not a number now.",
                          key);
         const std::optional<std::int64_t> n = whole_number(v);
         if (!n || *n < place->min || *n > place->max)
-            return Error("resolve.out_of_range",
+            return Error(caliper_codes::kResolveOutOfRange,
                          key + " reads the " + describe(ref) + ", which is " + v.dump() + " now; " + key +
                              " is a whole number from " + std::to_string(place->min) + " to " +
                              std::to_string(place->max) + ".",

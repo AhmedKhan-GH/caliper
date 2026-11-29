@@ -2,6 +2,8 @@
 // design/instrument-interface.md, Window Step). It stacks the values that
 // the history keeps for the source that `from` names, oldest first, and
 // never holds a step after the cursor.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/chain_hooks.h>
 
 #include <caliper_builder/session/history.h>
@@ -16,12 +18,12 @@ Error apply_window(const blueprint::Transform& step, const blueprint::Source& so
                    TensorData* steps) {
     const std::string where = "source " + source.id;
     if (!source.from)
-        return Error("resolve.unknown_source", "The step window reads the source that `from` names, and " + source.id +
-                                              " has no `from`.", where);
+        return Error(caliper_codes::kResolveUnknownSource,
+                     "The step window reads the source that `from` names, and " + source.id + " has no `from`.", where);
     const std::string& kept_by = *source.from;
     if (!ctx.history)
-        return Error("resolve.unavailable", "The app keeps no steps here, so the window over " + kept_by +
-                                                " has no values.", where);
+        return Error(caliper_codes::kResolveUnavailable,
+                     "The app keeps no steps here, so the window over " + kept_by + " has no values.", where);
     // The window never holds a step after the cursor; a live cursor stands at
     // the newest step.
     const std::int64_t cursor = ctx.cursor_live ? ctx.history->cursor().latest : ctx.cursor_step;
@@ -31,14 +33,14 @@ Error apply_window(const blueprint::Transform& step, const blueprint::Source& so
     // substitute_references() keeps a reference's value in this range; a
     // step made elsewhere is checked here again, before the erase.
     if (step.steps && (*step.steps < 1 || *step.steps > blueprint::limits::kHistorySteps))
-        return Error("resolve.out_of_range",
+        return Error(caliper_codes::kResolveOutOfRange,
                      "steps is " + std::to_string(*step.steps) + "; it is a whole number from 1 to " +
                          std::to_string(blueprint::limits::kHistorySteps) + ".",
                      where);
     if (step.steps && static_cast<std::int64_t>(values.size()) > *step.steps)
         values.erase(values.begin(), values.end() - static_cast<std::ptrdiff_t>(*step.steps));
     if (values.empty())
-        return Error("resolve.unavailable",
+        return Error(caliper_codes::kResolveUnavailable,
                      "The source " + kept_by + " keeps no step in the window yet (up to step " + std::to_string(hi) +
                          ").",
                      where);
@@ -46,7 +48,7 @@ Error apply_window(const blueprint::Transform& step, const blueprint::Source& so
     const std::uint64_t one = first.nbytes();
     const std::uint64_t limit = ResolveLimits{}.max_tensor_bytes;
     if (one != 0 && values.size() > limit / one)
-        return Error("resolve.too_large",
+        return Error(caliper_codes::kResolveTooLarge,
                      "The window over " + kept_by + " would make a tensor of " + std::to_string(one * values.size()) +
                          " bytes, past the limit of " + std::to_string(limit) + ".",
                      where);
@@ -61,7 +63,8 @@ Error apply_window(const blueprint::Transform& step, const blueprint::Source& so
     for (std::size_t i = 0; i < values.size(); ++i) {
         const TensorData& v = values[i].second;
         if (v.shape() != first.shape() || v.dtype() != first.dtype())
-            return Error("resolve.shape", "The kept steps of " + kept_by + " changed shape inside the window.", where);
+            return Error(caliper_codes::kResolveShape,
+                         "The kept steps of " + kept_by + " changed shape inside the window.", where);
         if (one) std::memcpy(dst + i * one, v.data(), one);
         row_steps[i] = values[i].first;
     }

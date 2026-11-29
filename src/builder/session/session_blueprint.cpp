@@ -1,5 +1,6 @@
 // session_blueprint.cpp: open-blueprint, instrument save/list/open, and panel.data command
 // handlers of Session::Impl (session_internal.h).
+#include "caliper_codes.gen.h"
 #include "session_internal.h"
 
 #include <algorithm>
@@ -19,7 +20,8 @@ using namespace session_internal;
 // ---- the open blueprint ---------------------------------------------------------
 
 CommandOutput Session::Impl::no_open_blueprint() {
-    return fail("blueprint.no_open_blueprint", "No blueprint is open; blueprint.new starts one and instrument.open opens a saved one.");
+    return fail(caliper_codes::kBlueprintNoOpenBlueprint,
+                "No blueprint is open; blueprint.new starts one and instrument.open opens a saved one.");
 }
 
 CommandOutput Session::Impl::blueprint_new(const CommandContext& ctx) {
@@ -29,7 +31,7 @@ CommandOutput Session::Impl::blueprint_new(const CommandContext& ctx) {
     next.blueprint = new_blueprint_from_args(ctx.invocation.args);
     blueprint::ValidationReport report = blueprint::validate(next.blueprint, resolver());
     if (Error e = first_blueprint_error(report.diagnostics)) {
-        if (e.code == "blueprint.bad_id") e.code = "blueprint.invalid_id";
+        if (e.code == caliper_codes::kBlueprintBadId) e.code = caliper_codes::kBlueprintInvalidId;
         return CommandOutput::fail(e);
     }
     const std::string text = blueprint::to_toml(next.blueprint);
@@ -192,7 +194,7 @@ CommandOutput Session::Impl::blueprint_edit(const CommandContext& ctx) {
     json camera_args;
     if (ctx.invocation.name == "camera.save" && !ctx.invocation.args.contains("orbit")) {
         std::shared_ptr<SessionHost> h = current_host();
-        if (!h) return fail("command.not_bound", "camera.save needs the app.");
+        if (!h) return fail(caliper_codes::kCommandNotBound, "camera.save needs the app.");
         CommandOutput got = h->camera_command("camera.get", {{"panel", str_arg(ctx.invocation.args, "panel")}});
         if (got.error) return got;
         camera_args = ctx.invocation.args;
@@ -210,12 +212,12 @@ CommandOutput Session::Impl::blueprint_edit(const CommandContext& ctx) {
     // An edit the person reviewed runs only as it was shown.
     const std::optional<Reviewed> shown = dry ? std::nullopt : take_reviewed(ctx.invocation);
     if (shown && doc->id != shown->doc)
-        return fail("history.conflict",
+        return fail(caliper_codes::kHistoryConflict,
                     "Another blueprint was opened after the person was shown this change, so it was not applied; read "
                     "the open blueprint and send the edit again.");
     BlueprintEdit e = edit_blueprint(doc->blueprint, ctx.invocation.name, args);
     if (e.error && shown)
-        return fail("history.conflict",
+        return fail(caliper_codes::kHistoryConflict,
                     "The open blueprint changed after the person was shown this change, and it no longer applies: " +
                         e.error.message + " (" + e.error.code + ")",
                     e.error.where);
@@ -223,7 +225,7 @@ CommandOutput Session::Impl::blueprint_edit(const CommandContext& ctx) {
     const std::string before_text = blueprint::to_toml(doc->blueprint);
     const std::string after_text = blueprint::to_toml(e.blueprint);
     if (shown && change_lines(before_text, after_text) != shown->change)
-        return fail("history.conflict",
+        return fail(caliper_codes::kHistoryConflict,
                     "The open blueprint changed after the person was shown this change, and the change it would make "
                     "now differs from the one they approved, so it was not applied; read the open blueprint and send "
                     "the edit again.");
@@ -253,14 +255,16 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     const std::string id = str_arg(a, "id", default_save_id(*doc));
     const bool overwrite = bool_arg(a, "overwrite", false);
     if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
-    if (!valid_id(id)) return fail("blueprint.invalid_id", "An instrument id matches [a-z][a-z0-9_-]{0,63}.", "args.id");
+    if (!valid_id(id))
+        return fail(caliper_codes::kBlueprintInvalidId, "An instrument id matches [a-z][a-z0-9_-]{0,63}.", "args.id");
 
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     const fs::path blueprint_file = folder / fs::u8path(id + ".blueprint.toml");
     const bool exists = instrument_saved(id);
     if (exists && !overwrite)
-        return fail("instrument.exists", "An instrument " + id + " is saved already; set overwrite to replace it.", "args.id");
+        return fail(caliper_codes::kInstrumentExists,
+                    "An instrument " + id + " is saved already; set overwrite to replace it.", "args.id");
     // The manifest id is the one the caller names (the schema holds it to the
     // manifest's grammar). Without one, an overwrite keeps the saved manifest's
     // id and version, and a new instrument is local.<id>.
@@ -281,7 +285,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
         std::error_code mec;
         if (!fs::is_regular_file(m, mec)) continue;
         if (read_manifest(m.u8string()).id == manifest_id)
-            return fail("instrument.exists",
+            return fail(caliper_codes::kInstrumentExists,
                         "The instrument " + other + " already has the manifest id " + manifest_id + "; choose another " +
                             (named ? "manifest id." : "id."),
                         named ? "args.manifest_id" : "args.id");
@@ -294,10 +298,12 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
         summary = *doc->blueprint.instrument.description;
     const std::string name = doc->blueprint.instrument.title.value_or(id);
     if (Error e = write_file_atomic(blueprint_file.u8string(), text))
-        return fail("instrument.write_failed", "The blueprint file could not be written: " + e.message, rel(blueprint_file));
+        return fail(caliper_codes::kInstrumentWriteFailed, "The blueprint file could not be written: " + e.message,
+                    rel(blueprint_file));
     if (Error e = write_file_atomic(manifest.u8string(),
                                     manifest_text(manifest_id, name, version, summary, id + ".blueprint.toml")))
-        return fail("instrument.write_failed", "The manifest could not be written: " + e.message, rel(manifest));
+        return fail(caliper_codes::kInstrumentWriteFailed, "The manifest could not be written: " + e.message,
+                    rel(manifest));
     // Saving an unsaved blueprint, or saving under the open instrument's own id,
     // makes these files the open blueprint's home; saving an already-saved
     // instrument under another id writes a copy and leaves the open home intact.
@@ -357,7 +363,9 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     if (!s.find_panel(id)) {
         // A control of the layout: its state, which the page shows.
         const blueprint::Control* c = s.find_control(id);
-        if (!c) return fail("panel.not_found", "The blueprint has no panel " + id + "; blueprint.get lists them.", "args.panel");
+        if (!c)
+            return fail(caliper_codes::kPanelNotFound,
+                        "The blueprint has no panel " + id + "; blueprint.get lists them.", "args.panel");
         json r = control_data_result(s, *c, in, run_control.load(), "");
         const std::string version =
             panel_data_version(s, id, revision, std::hash<std::string>{}(r["data"].dump()));

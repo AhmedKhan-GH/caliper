@@ -2,6 +2,7 @@
 #include <caliper_builder/mcp/app_client.h>
 
 #include "../../caliper_versions.gen.h"
+#include "caliper_codes.gen.h"
 #include "codec.h"
 #include "names_gen.h"
 
@@ -40,19 +41,19 @@ std::string seconds(int ms) {
 Error transport_error(const Error& http, int timeout_ms) {
     const std::string& c = http.code;
     const std::string api_name(caliper_names::kProductHttpApiTitle);
-    if (c == "http.connect_refused")
-        return {"mcp.app_unreachable",
+    if (c == caliper_codes::kHttpConnectRefused)
+        return {caliper_codes::kMcpAppUnreachable,
                 api_name + " does not answer on " + http.where +
                     ": the app named in the API file may have exited. Start the app with --api.",
                 http.where};
-    if (c == "http.connect_timeout" || c == "http.read_timeout" || c == "http.timeout")
-        return {"mcp.timeout", "The app did not answer within " + seconds(timeout_ms) + ".", http.where};
-    if (c == "http.cancelled") return {"mcp.cancelled", "The call was cancelled.", ""};
-    if (c == "http.too_large") return {"mcp.response_too_large", http.message, http.where};
-    if (c == "http.bad_response" || c == "http.redirect")
-        return {"mcp.bad_response", api_name + " gave an answer caliper-mcp does not take: " + http.message,
+    if (c == caliper_codes::kHttpConnectTimeout || c == caliper_codes::kHttpReadTimeout || c == caliper_codes::kHttpTimeout)
+        return {caliper_codes::kMcpTimeout, "The app did not answer within " + seconds(timeout_ms) + ".", http.where};
+    if (c == caliper_codes::kHttpCancelled) return {caliper_codes::kMcpCancelled, "The call was cancelled.", ""};
+    if (c == caliper_codes::kHttpTooLarge) return {caliper_codes::kMcpResponseTooLarge, http.message, http.where};
+    if (c == caliper_codes::kHttpBadResponse || c == caliper_codes::kHttpRedirect)
+        return {caliper_codes::kMcpBadResponse, api_name + " gave an answer caliper-mcp does not take: " + http.message,
                 http.where};
-    return {"mcp.app_unreachable", api_name + " could not be reached: " + http.message, http.where};
+    return {caliper_codes::kMcpAppUnreachable, api_name + " could not be reached: " + http.message, http.where};
 }
 
 // The tool error of an HTTP status that is not success, common to every route.
@@ -61,16 +62,16 @@ Error status_error(const HttpResponse& r, const std::string& what) {
     const std::string api_name(caliper_names::kProductHttpApiTitle);
     switch (r.status) {
         case 401:
-            return {"mcp.unauthorized",
+            return {caliper_codes::kMcpUnauthorized,
                     api_name + " refused the session token from the API file; the app may have restarted. Retry the call.",
                     what};
-        case 403: return {"mcp.forbidden", api_name + " refused the request (403): " + msg, what};
-        case 503: return {"mcp.app_busy", "The app is busy or closing (503): " + msg + ". Retry in a moment.", what};
+        case 403: return {caliper_codes::kMcpForbidden, api_name + " refused the request (403): " + msg, what};
+        case 503: return {caliper_codes::kMcpAppBusy, "The app is busy or closing (503): " + msg + ". Retry in a moment.", what};
         case 504:
-            return {"mcp.app_timeout", "The app did not take the request in time (504): " + msg + ". Retry in a moment.",
+            return {caliper_codes::kMcpAppTimeout, "The app did not take the request in time (504): " + msg + ". Retry in a moment.",
                     what};
         default:
-            return {"mcp.http_error", api_name + " answered " + std::to_string(r.status) + ": " + msg, what};
+            return {caliper_codes::kMcpHttpError, api_name + " answered " + std::to_string(r.status) + ": " + msg, what};
     }
 }
 
@@ -134,7 +135,7 @@ AppClient::Sent AppClient::send(HttpRequest request, const HttpLimits& limits, c
         out.response = loopback_http_request("127.0.0.1", ep.port, request, limits, cancel);
     };
     attempt(f.endpoint);
-    if (out.response.error.code == "http.connect_refused" || (out.response.ok() && out.response.status == 401)) {
+    if (out.response.error.code == caliper_codes::kHttpConnectRefused || (out.response.ok() && out.response.status == 401)) {
         ApiFileRead again = read_endpoint();
         if (again.error.ok() && !again.endpoint.same_as(f.endpoint)) {
             log_("the API file names another port or token now; sending the request again");
@@ -186,7 +187,7 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
                 const std::string& body = s.response.body;
                 const json j = detail::json_depth_ok(body, 128) ? json::parse(body, nullptr, false) : json();
                 ToolTableBuild b = j.is_discarded() || j.is_null()
-                                       ? ToolTableBuild{nullptr, {}, {"mcp.bad_command_table", "it is not JSON", ""}}
+                                       ? ToolTableBuild{nullptr, {}, {caliper_codes::kMcpBadCommandTable, "it is not JSON", ""}}
                                        : parse_app_command_table(j);
                 for (const auto& d : b.dropped) log_("the app's command " + d.where + " is left out: " + d.message);
                 cache = true;
@@ -229,7 +230,7 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
     if (Error err = validate_command_value(d.args, args, "args")) return tool_error_result(err);
     const std::string body = dump(args);
     if (body.size() > (1u << 20))
-        return tool_error_result({"command.invalid_args", "The arguments exceed 1 MiB as JSON text.", "args"});
+        return tool_error_result({caliper_codes::kCommandInvalidArgs, "The arguments exceed 1 MiB as JSON text.", "args"});
 
     HttpRequest req;
     HttpLimits limits;
@@ -248,7 +249,7 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         const auto id = args.find("id");
         if (id == args.end() || !id->is_string() || !instrument_id_ok(id->get<std::string>()))
             return tool_error_result(
-                {"command.invalid_args",
+                {caliper_codes::kCommandInvalidArgs,
                  "An instrument id is 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments.",
                  "args.id"});
         req.method = "POST";
@@ -283,7 +284,7 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
 
     if (route == Route::capture) {
         if (r.status == 501)
-            return tool_error_result({"capture.unavailable",
+            return tool_error_result({caliper_codes::kCaptureUnavailable,
                                       "The app cannot capture its frame on this renderer: it reads its window back "
                                       "only on Metal, and answers 501 on the GL and Vulkan renderers (" +
                                           server_message(r) + ").",
@@ -292,36 +293,36 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
             return tool_error_result(status_error(r, "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png"));
         std::uint32_t w = 0, h = 0;
         if (!detail::png_size(r.body, &w, &h))
-            return tool_error_result({"mcp.bad_response", "The capture is not a PNG.",
+            return tool_error_result({caliper_codes::kMcpBadResponse, "The capture is not a PNG.",
                                       "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png"});
         json result = {{"png_base64", detail::base64_encode(r.body)}, {"width", w}, {"height", h}};
         return tool_result_from_command(d, result);
     }
 
     if (route == Route::command && r.status == 404)
-        return tool_error_result({"mcp.no_command_layer",
+        return tool_error_result({caliper_codes::kMcpNoCommandLayer,
                                   "This version of the app has no command layer yet, so " + d.name +
                                       " cannot run. Only app_info, app_instruments, app_launch and capture_frame work "
                                       "against it.",
                                   "POST /" CALIPER_VERSION_HTTP_API_PREFIX "/commands/" + d.name});
     if (route == Route::launch && r.status != 200) {
         const std::string msg = server_message(r);
-        if (r.status == 404) return tool_error_result({"app.instrument_not_found", msg, "args.id"});
-        if (r.status == 409) return tool_error_result({"app.launch_refused", msg, "args.id"});
-        if (r.status == 400) return tool_error_result({"command.invalid_args", msg, "args.id"});
+        if (r.status == 404) return tool_error_result({caliper_codes::kAppInstrumentNotFound, msg, "args.id"});
+        if (r.status == 409) return tool_error_result({caliper_codes::kAppLaunchRefused, msg, "args.id"});
+        if (r.status == 400) return tool_error_result({caliper_codes::kCommandInvalidArgs, msg, "args.id"});
     }
     if (r.status != 200) return tool_error_result(status_error(r, req.method + " " + req.target));
 
     if (!detail::json_depth_ok(r.body, 128))
-        return tool_error_result({"mcp.bad_response", "The app's answer nests too deeply.", req.target});
+        return tool_error_result({caliper_codes::kMcpBadResponse, "The app's answer nests too deeply.", req.target});
     const json j = json::parse(r.body, nullptr, false);
-    if (j.is_discarded()) return tool_error_result({"mcp.bad_response", "The app's answer is not JSON.", req.target});
+    if (j.is_discarded()) return tool_error_result({caliper_codes::kMcpBadResponse, "The app's answer is not JSON.", req.target});
     if (route != Route::command) return tool_result_from_command(d, j);
 
     CommandResultParse env = command_result_from_json(j);
     if (env.error)
         return tool_error_result(
-            {"mcp.bad_response", "The app's answer is not a command result: " + env.error.message, req.target});
+            {caliper_codes::kMcpBadResponse, "The app's answer is not a command result: " + env.error.message, req.target});
     if (!env.result.ok) return tool_error_result(env.result.error, env.result.approval);
     return tool_result_from_command(d, env.result.result);
 }

@@ -10,6 +10,7 @@
 #include "draw/scene_pieces.h"
 #include "draw/library_pieces.h"
 
+#include "../../caliper_codes.gen.h"
 #include "scene/scene_math.h"
 
 #include <caliper_builder/programs/pieces.h>
@@ -871,7 +872,7 @@ void ScenePieces::sync(const caliper_scene::SceneTree& tree, const SyncState& st
         // The camera looked through draws no frustum, as in the scene core.
         if (const caliper_scene::Pinhole* pin = tree.camera(e); pin && state.three_d && e != state.through) {
             if (frustum_->error != InputError::none) {
-                errors_.push_back({path, "scene.piece_input", input_error_message(frustum_->error)});
+                errors_.push_back({path, caliper_codes::kScenePieceInput, input_error_message(frustum_->error)});
             } else {
                 auto pr = std::make_unique<Program>();
                 pr->id = "scene:" + path + "#camera";
@@ -908,8 +909,9 @@ void ScenePieces::sync(const caliper_scene::SceneTree& tree, const SyncState& st
             // Looking through a camera, the entities of its pixel space lie flat over the picture.
             const bool overlay = through && pcam && pcam == state.through;
             auto reject = [&](InputError kind) {
-                errors_.push_back({path, kind == InputError::stopped ? "scene.piece_stopped" : "scene.piece_input",
-                                   input_error_message(kind)});
+                errors_.push_back(
+                    {path, kind == InputError::stopped ? caliper_codes::kScenePieceStopped : caliper_codes::kScenePieceInput,
+                     input_error_message(kind)});
             };
             std::shared_ptr<Converted> c;
             if (auto o = overrides_.find({path, k}); o != overrides_.end()) c = o->second;

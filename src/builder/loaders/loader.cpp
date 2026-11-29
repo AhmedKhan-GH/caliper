@@ -2,6 +2,8 @@
 // canonical TOML writer.
 #include <caliper_builder/loaders/loader.h>
 
+#include "caliper_codes.gen.h"
+
 #include <toml++/toml.hpp>
 
 #include <algorithm>
@@ -26,7 +28,7 @@ std::string position_of(const toml::source_region& r) {
 }
 
 Error toml_to_json(const toml::node& node, const std::string& path, json* out, Positions* pos, int depth) {
-    if (depth > kMaxDepth) return Error("loader.parse", "The recipe is nested too deeply.", position_of(node.source()));
+    if (depth > kMaxDepth) return Error(caliper_codes::kLoaderParse, "The recipe is nested too deeply.", position_of(node.source()));
     if (const toml::table* t = node.as_table()) {
         *out = json::object();
         for (auto&& [k, v] : *t) {
@@ -60,7 +62,7 @@ Error toml_to_json(const toml::node& node, const std::string& path, json* out, P
     } else if (node.is_boolean()) {
         *out = node.value<bool>().value_or(false);
     } else {
-        return Error("loader.bad_value", "`" + path + "` is a date or time, which a loader does not use.",
+        return Error(caliper_codes::kLoaderBadValue, "`" + path + "` is a date or time, which a loader does not use.",
                      position_of(node.source()));
     }
     return {};
@@ -97,7 +99,7 @@ Error check_keys(const json& obj, const std::vector<std::string>& allowed, const
     for (auto it = obj.begin(); it != obj.end(); ++it) {
         if (std::find(allowed.begin(), allowed.end(), it.key()) == allowed.end()) {
             const std::string key = path.empty() ? it.key() : path + "." + it.key();
-            return ctx.error("loader.unknown_key", "The key `" + key + "` is not part of the loader format.", key);
+            return ctx.error(caliper_codes::kLoaderUnknownKey, "The key `" + key + "` is not part of the loader format.", key);
         }
     }
     return {};
@@ -108,13 +110,13 @@ Error get_string(const json& obj, const std::string& key, const std::string& pat
     const std::string full = path + "." + key;
     auto it = obj.find(key);
     if (it == obj.end()) {
-        if (required) return ctx.error("loader.missing_key", "The loader needs `" + full + "`.", path);
+        if (required) return ctx.error(caliper_codes::kLoaderMissingKey, "The loader needs `" + full + "`.", path);
         return {};
     }
-    if (!it->is_string()) return ctx.error("loader.bad_value", "`" + full + "` is a string.", full);
+    if (!it->is_string()) return ctx.error(caliper_codes::kLoaderBadValue, "`" + full + "` is a string.", full);
     const std::string s = it->get<std::string>();
-    if (s.size() > max) return ctx.error("loader.too_large", "`" + full + "` is too long.", full);
-    if (!text_ok(s, newlines)) return ctx.error("loader.bad_value", "`" + full + "` holds a control character.", full);
+    if (s.size() > max) return ctx.error(caliper_codes::kLoaderTooLarge, "`" + full + "` is too long.", full);
+    if (!text_ok(s, newlines)) return ctx.error(caliper_codes::kLoaderBadValue, "`" + full + "` holds a control character.", full);
     *out = s;
     return {};
 }
@@ -123,31 +125,31 @@ LoaderParse from_json(const json& j, const Context& ctx) {
     LoaderParse r;
     Loader& l = r.loader;
     if (!j.is_object()) {
-        r.error = ctx.error("loader.parse", "A loader is a table of keys.", "");
+        r.error = ctx.error(caliper_codes::kLoaderParse, "A loader is a table of keys.", "");
         return r;
     }
     if ((r.error = check_keys(j, {"caliper_loader", "loader", "input", "reader", "output"}, "", ctx))) return r;
     auto version = j.find("caliper_loader");
     if (version == j.end()) {
-        r.error = ctx.error("loader.missing_key", "The loader needs `caliper_loader = 0`, its format version.", "");
+        r.error = ctx.error(caliper_codes::kLoaderMissingKey, "The loader needs `caliper_loader = 0`, its format version.", "");
         return r;
     }
     if (!version->is_number_integer() || version->get<int64_t>() != 0) {
-        r.error = ctx.error("loader.unsupported", "This Caliper reads loader format version 0 only.", "caliper_loader");
+        r.error = ctx.error(caliper_codes::kLoaderUnsupported, "This Caliper reads loader format version 0 only.", "caliper_loader");
         return r;
     }
     std::optional<std::string> s;
 
     auto loader = j.find("loader");
     if (loader == j.end() || !loader->is_object()) {
-        r.error = ctx.error("loader.missing_key", "The loader needs a [loader] table.", "loader");
+        r.error = ctx.error(caliper_codes::kLoaderMissingKey, "The loader needs a [loader] table.", "loader");
         return r;
     }
     if ((r.error = check_keys(*loader, {"id", "title", "description"}, "loader", ctx))) return r;
     if ((r.error = get_string(*loader, "id", "loader", ctx, true, 64, false, &s))) return r;
     l.id = *s;
     if (!valid_id(l.id)) {
-        r.error = ctx.error("loader.bad_id", "`loader.id` matches [a-z][a-z0-9_-]{0,63}.", "loader.id");
+        r.error = ctx.error(caliper_codes::kLoaderBadId, "`loader.id` matches [a-z][a-z0-9_-]{0,63}.", "loader.id");
         return r;
     }
     s.reset();
@@ -159,7 +161,7 @@ LoaderParse from_json(const json& j, const Context& ctx) {
 
     auto input = j.find("input");
     if (input == j.end() || !input->is_object()) {
-        r.error = ctx.error("loader.missing_key", "The loader needs an [input] table.", "input");
+        r.error = ctx.error(caliper_codes::kLoaderMissingKey, "The loader needs an [input] table.", "input");
         return r;
     }
     if ((r.error = check_keys(*input, {"path", "reader"}, "input", ctx))) return r;
@@ -167,7 +169,7 @@ LoaderParse from_json(const json& j, const Context& ctx) {
     if ((r.error = get_string(*input, "path", "input", ctx, true, 4096, false, &s))) return r;
     l.path = *s;
     if (l.path.empty()) {
-        r.error = ctx.error("loader.bad_value", "`input.path` names a file or a glob.", "input.path");
+        r.error = ctx.error(caliper_codes::kLoaderBadValue, "`input.path` names a file or a glob.", "input.path");
         return r;
     }
     s.reset();
@@ -177,7 +179,7 @@ LoaderParse from_json(const json& j, const Context& ctx) {
         if (!reader_from_name(*s, &k)) {
             std::string names;
             for (const std::string& n : reader_names()) names += (names.empty() ? "" : ", ") + n;
-            r.error = ctx.error("loader.bad_value", "`input.reader` is one of " + names + ".", "input.reader");
+            r.error = ctx.error(caliper_codes::kLoaderBadValue, "`input.reader` is one of " + names + ".", "input.reader");
             return r;
         }
         l.reader = k;
@@ -186,16 +188,16 @@ LoaderParse from_json(const json& j, const Context& ctx) {
     auto reader = j.find("reader");
     if (reader != j.end()) {
         if (!reader->is_object()) {
-            r.error = ctx.error("loader.bad_value", "[reader] is a table of options.", "reader");
+            r.error = ctx.error(caliper_codes::kLoaderBadValue, "[reader] is a table of options.", "reader");
             return r;
         }
         for (auto it = reader->begin(); it != reader->end(); ++it) {
             if (it->is_object() || it->is_array()) {
-                r.error = ctx.error("loader.bad_value", "`reader." + it.key() + "` is a single value.", "reader." + it.key());
+                r.error = ctx.error(caliper_codes::kLoaderBadValue, "`reader." + it.key() + "` is a single value.", "reader." + it.key());
                 return r;
             }
             if (it->is_string() && !text_ok(it->get<std::string>(), false)) {
-                r.error = ctx.error("loader.bad_value", "`reader." + it.key() + "` holds a control character.",
+                r.error = ctx.error(caliper_codes::kLoaderBadValue, "`reader." + it.key() + "` holds a control character.",
                                     "reader." + it.key());
                 // A tab is a valid delimiter.
                 if (it.key() == "delimiter" && it->get<std::string>() == "\t") r.error = {};
@@ -207,11 +209,11 @@ LoaderParse from_json(const json& j, const Context& ctx) {
 
     auto outputs = j.find("output");
     if (outputs == j.end() || !outputs->is_array() || outputs->empty()) {
-        r.error = ctx.error("loader.missing_key", "The loader needs at least one [[output]].", "output");
+        r.error = ctx.error(caliper_codes::kLoaderMissingKey, "The loader needs at least one [[output]].", "output");
         return r;
     }
     if (outputs->size() > kMaxLoaderOutputs) {
-        r.error = ctx.error("loader.too_large", "A loader has at most 256 outputs.", "output");
+        r.error = ctx.error(caliper_codes::kLoaderTooLarge, "A loader has at most 256 outputs.", "output");
         return r;
     }
     std::set<std::string> names;
@@ -219,7 +221,7 @@ LoaderParse from_json(const json& j, const Context& ctx) {
         const json& o = (*outputs)[i];
         const std::string path = "output[" + std::to_string(i) + "]";
         if (!o.is_object()) {
-            r.error = ctx.error("loader.bad_value", "`" + path + "` is a table.", path);
+            r.error = ctx.error(caliper_codes::kLoaderBadValue, "`" + path + "` is a table.", path);
             return r;
         }
         if ((r.error = check_keys(o, {"name", "title", "mode", "sql", "tensor", "table", "transform"}, path, ctx))) {
@@ -230,11 +232,11 @@ LoaderParse from_json(const json& j, const Context& ctx) {
         if ((r.error = get_string(o, "name", path, ctx, true, 64, false, &s))) return r;
         out.name = *s;
         if (!valid_id(out.name)) {
-            r.error = ctx.error("loader.bad_id", "`" + path + ".name` matches [a-z][a-z0-9_-]{0,63}.", path + ".name");
+            r.error = ctx.error(caliper_codes::kLoaderBadId, "`" + path + ".name` matches [a-z][a-z0-9_-]{0,63}.", path + ".name");
             return r;
         }
         if (!names.insert(out.name).second) {
-            r.error = ctx.error("loader.name_collision", "Two outputs are named " + out.name + ".", path + ".name");
+            r.error = ctx.error(caliper_codes::kLoaderNameCollision, "Two outputs are named " + out.name + ".", path + ".name");
             return r;
         }
         s.reset();
@@ -243,7 +245,7 @@ LoaderParse from_json(const json& j, const Context& ctx) {
         s.reset();
         if ((r.error = get_string(o, "mode", path, ctx, false, 16, false, &s))) return r;
         if (s && *s != "view" && *s != "table") {
-            r.error = ctx.error("loader.bad_value", "`" + path + ".mode` is \"view\" or \"table\".", path + ".mode");
+            r.error = ctx.error(caliper_codes::kLoaderBadValue, "`" + path + ".mode` is \"view\" or \"table\".", path + ".mode");
             return r;
         }
         out.mode = s;
@@ -253,25 +255,25 @@ LoaderParse from_json(const json& j, const Context& ctx) {
         s.reset();
         if ((r.error = get_string(o, "tensor", path, ctx, false, 1024, false, &s))) return r;
         if (s && s->empty()) {
-            r.error = ctx.error("loader.bad_value", "`" + path + ".tensor` names a tensor or is \"*\".", path + ".tensor");
+            r.error = ctx.error(caliper_codes::kLoaderBadValue, "`" + path + ".tensor` names a tensor or is \"*\".", path + ".tensor");
             return r;
         }
         out.tensor = s;
         s.reset();
         if ((r.error = get_string(o, "table", path, ctx, false, 1024, false, &s))) return r;
         if (s && s->empty()) {
-            r.error = ctx.error("loader.bad_value", "`" + path + ".table` names a table or is \"*\".", path + ".table");
+            r.error = ctx.error(caliper_codes::kLoaderBadValue, "`" + path + ".table` names a table or is \"*\".", path + ".table");
             return r;
         }
         out.table = s;
         auto transforms = o.find("transform");
         if (transforms != o.end()) {
             if (!transforms->is_array()) {
-                r.error = ctx.error("loader.bad_value", "`" + path + ".transform` is a list of tables.", path + ".transform");
+                r.error = ctx.error(caliper_codes::kLoaderBadValue, "`" + path + ".transform` is a list of tables.", path + ".transform");
                 return r;
             }
             if (transforms->size() > kMaxLoaderTransforms) {
-                r.error = ctx.error("loader.too_large", "An output has at most 64 transforms.", path + ".transform");
+                r.error = ctx.error(caliper_codes::kLoaderTooLarge, "An output has at most 64 transforms.", path + ".transform");
                 return r;
             }
             for (std::size_t k = 0; k < transforms->size(); ++k) {
@@ -391,23 +393,23 @@ Error check_loader_for_reader(const Loader& l, ReaderKind reader) {
         const std::string path = "output[" + std::to_string(i) + "]";
         if (reader == ReaderKind::python) {
             if (o.tensor.has_value() == o.table.has_value()) {
-                return Error(o.tensor ? "loader.bad_value" : "loader.missing_key",
+                return Error(o.tensor ? caliper_codes::kLoaderBadValue : caliper_codes::kLoaderMissingKey,
                              "A Python loader's `" + path +
                                  "` selects exactly one of `tensor` and `table`: a name the script writes, or \"*\" "
                                  "for all of that kind.",
                              path);
             }
             if (o.tensor && (o.mode || o.sql)) {
-                return Error("loader.bad_value", "`" + path + "` selects a tensor, so `mode` and `sql` do not apply.",
+                return Error(caliper_codes::kLoaderBadValue, "`" + path + "` selects a tensor, so `mode` and `sql` do not apply.",
                              path + (o.mode ? ".mode" : ".sql"));
             }
             if (o.table && !o.transforms.empty()) {
-                return Error("loader.bad_value",
+                return Error(caliper_codes::kLoaderBadValue,
                              "`" + path + "` selects a table, so `transform` does not apply; use `sql`.",
                              path + ".transform");
             }
             if (o.table && *o.table == "*" && o.sql) {
-                return Error("loader.bad_value",
+                return Error(caliper_codes::kLoaderBadValue,
                              "`" + path + "` selects every table, so it cannot carry one `sql`; select each table by "
                                           "name instead.",
                              path + ".sql");
@@ -415,40 +417,40 @@ Error check_loader_for_reader(const Loader& l, ReaderKind reader) {
             continue;
         }
         if (o.table) {
-            return Error("loader.bad_value",
+            return Error(caliper_codes::kLoaderBadValue,
                          "Only a Python loader's output selects a table by name, so `" + path +
                              ".table` does not apply to the " + rname + " reader.",
                          path + ".table");
         }
         if (reader_is_tabular(reader)) {
             if (o.tensor) {
-                return Error("loader.bad_value", "The " + rname + " reader makes tables, so `" + path +
+                return Error(caliper_codes::kLoaderBadValue, "The " + rname + " reader makes tables, so `" + path +
                                                      ".tensor` does not apply.",
                              path + ".tensor");
             }
             if (!o.transforms.empty()) {
-                return Error("loader.bad_value", "The " + rname + " reader makes tables, so `" + path +
+                return Error(caliper_codes::kLoaderBadValue, "The " + rname + " reader makes tables, so `" + path +
                                                      ".transform` does not apply; use `sql`.",
                              path + ".transform");
             }
         } else {
             if (o.mode) {
-                return Error("loader.bad_value", "The " + rname + " reader makes tensors, so `" + path +
+                return Error(caliper_codes::kLoaderBadValue, "The " + rname + " reader makes tensors, so `" + path +
                                                      ".mode` does not apply.",
                              path + ".mode");
             }
             if (o.sql) {
-                return Error("loader.bad_value", "The " + rname + " reader makes tensors, so `" + path +
+                return Error(caliper_codes::kLoaderBadValue, "The " + rname + " reader makes tensors, so `" + path +
                                                      ".sql` does not apply; use `transform`.",
                              path + ".sql");
             }
             if (reader_is_single_tensor(reader) && o.tensor) {
-                return Error("loader.bad_value", "A file of the " + rname + " reader holds one tensor, so leave out `" +
+                return Error(caliper_codes::kLoaderBadValue, "A file of the " + rname + " reader holds one tensor, so leave out `" +
                                                      path + ".tensor`.",
                              path + ".tensor");
             }
             if (!reader_is_single_tensor(reader) && !o.tensor) {
-                return Error("loader.missing_key", "The " + rname + " reader needs `" + path +
+                return Error(caliper_codes::kLoaderMissingKey, "The " + rname + " reader needs `" + path +
                                                        ".tensor`: a tensor's name in the file, or \"*\" for all.",
                              path);
             }
@@ -460,7 +462,7 @@ Error check_loader_for_reader(const Loader& l, ReaderKind reader) {
 LoaderParse parse_loader(const std::string& text) {
     LoaderParse r;
     if (text.size() > kMaxLoaderText) {
-        r.error = Error("loader.too_large", "A loader recipe is at most 1 MiB of text.");
+        r.error = Error(caliper_codes::kLoaderTooLarge, "A loader recipe is at most 1 MiB of text.");
         return r;
     }
     toml::table table;
@@ -468,17 +470,17 @@ LoaderParse parse_loader(const std::string& text) {
     try {
         table = toml::parse(text);
     } catch (const toml::parse_error& e) {
-        r.error = Error("loader.parse", "The recipe is not valid TOML: " + std::string(e.description()) + ".",
+        r.error = Error(caliper_codes::kLoaderParse, "The recipe is not valid TOML: " + std::string(e.description()) + ".",
                         position_of(e.source()));
         return r;
     } catch (...) {
-        r.error = Error("loader.parse", "The recipe could not be parsed.");
+        r.error = Error(caliper_codes::kLoaderParse, "The recipe could not be parsed.");
         return r;
     }
 #else
     toml::parse_result parsed = toml::parse(text);
     if (!parsed) {
-        r.error = Error("loader.parse", "The recipe is not valid TOML: " + std::string(parsed.error().description()) + ".",
+        r.error = Error(caliper_codes::kLoaderParse, "The recipe is not valid TOML: " + std::string(parsed.error().description()) + ".",
                         position_of(parsed.error().source()));
         return r;
     }

@@ -5,6 +5,21 @@
 // header's info string, the colours of grids and points, the class-label rule,
 // the table's formats and the states are made with the same rules.
 
+import {
+  BLUEPRINT_NO_OPEN_BLUEPRINT,
+  PANEL_NOT_FOUND,
+  PREFIX_LOADER,
+  PREFIX_TRANSFORM,
+  RESOLVE_CYCLE,
+  RESOLVE_NOT_A_TENSOR,
+  RESOLVE_NOT_TABULAR,
+  RESOLVE_QUERY_FAILED,
+  RESOLVE_TIMEOUT,
+  RESOLVE_TOO_LARGE,
+  RESOLVE_UNAVAILABLE,
+  RESOLVE_UNKNOWN_COLUMN,
+  RESOLVE_UNKNOWN_SOURCE,
+} from '../codes.gen.js';
 import { lutIndex } from '../render/colormap.js';
 import { isBlueprintColormapName, blueprintColormapLut, type BlueprintColormapName } from '../render/colormaps.gen.js';
 import { cellText, columnFormat, fmt4, numericType, withCommas } from './format.js';
@@ -78,16 +93,16 @@ export function sourceOrigin(blueprint: Blueprint, sourceId: string): string {
 /** The state of a resolver error code (panel_state_for_error). */
 export function stateForError(code: string, detail: string): PanelState {
   const d = detail || code;
-  if (code === 'resolve.unavailable') return { label: 'Source offline', detail: d };
-  if (code === 'resolve.too_large') return { label: 'Data too large', detail: d };
-  if (code === 'resolve.query_failed' || code === 'resolve.timeout') return { label: 'Query error', detail: d };
-  if (code === 'resolve.unknown_column') return { label: 'Missing column', detail: d };
-  if (code === 'resolve.unknown_source' || code === 'resolve.cycle') return { label: 'Missing source', detail: d };
-  if (code === 'panel.not_found') return { label: 'Missing panel', detail: d };
-  if (code === 'blueprint.no_open_blueprint') return { label: 'No blueprint', detail: d };
-  if (code === 'resolve.not_tabular' || code === 'resolve.not_a_tensor') return { label: 'Mismatched data', detail: d };
-  if (code.startsWith('transform.')) return { label: 'Transform error', detail: d };
-  if (code.startsWith('loader.')) return { label: 'Missing data', detail: d };
+  if (code === RESOLVE_UNAVAILABLE) return { label: 'Source offline', detail: d };
+  if (code === RESOLVE_TOO_LARGE) return { label: 'Data too large', detail: d };
+  if (code === RESOLVE_QUERY_FAILED || code === RESOLVE_TIMEOUT) return { label: 'Query error', detail: d };
+  if (code === RESOLVE_UNKNOWN_COLUMN) return { label: 'Missing column', detail: d };
+  if (code === RESOLVE_UNKNOWN_SOURCE || code === RESOLVE_CYCLE) return { label: 'Missing source', detail: d };
+  if (code === PANEL_NOT_FOUND) return { label: 'Missing panel', detail: d };
+  if (code === BLUEPRINT_NO_OPEN_BLUEPRINT) return { label: 'No blueprint', detail: d };
+  if (code === RESOLVE_NOT_TABULAR || code === RESOLVE_NOT_A_TENSOR) return { label: 'Mismatched data', detail: d };
+  if (code.startsWith(PREFIX_TRANSFORM)) return { label: 'Transform error', detail: d };
+  if (code.startsWith(PREFIX_LOADER)) return { label: 'Missing data', detail: d };
   return { label: 'Data error', detail: d };
 }
 

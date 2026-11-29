@@ -1,5 +1,7 @@
 #include <caliper_builder/commands/schema.h>
 
+#include "../../caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -21,11 +23,11 @@ constexpr const char* kKeywords[] = {"type",      "properties", "required",  "ad
                                      "pattern",   "description", "title",    "default"};
 
 Error bad_schema(std::string message, std::string where) {
-    return Error("command.bad_schema", std::move(message), std::move(where));
+    return Error(caliper_codes::kCommandBadSchema, std::move(message), std::move(where));
 }
 
 Error bad_value(std::string message, std::string where) {
-    return Error("command.invalid_args", std::move(message), std::move(where));
+    return Error(caliper_codes::kCommandInvalidArgs, std::move(message), std::move(where));
 }
 
 bool is_type_name(const std::string& s) {
@@ -182,7 +184,7 @@ Error check_node(const json& s, const std::string& where, std::size_t depth) {
 
 Error validate_node(const json& s, const json& v, const std::string& where, std::size_t depth) {
     if (depth > CommandSchemaLimits::max_schema_depth)
-        return Error("command.bad_schema", "The schema nests deeper than 32 levels.", where);
+        return Error(caliper_codes::kCommandBadSchema, "The schema nests deeper than 32 levels.", where);
     if (s.is_boolean()) {
         if (s.get<bool>()) return {};
         return bad_value(where + " is not allowed.", where);

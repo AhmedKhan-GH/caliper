@@ -10,6 +10,8 @@
 // state.set, state.get and control.set change or read the session's values:
 // they have no undo step and no journal entry, and they add the same `state`
 // and `control` events that a person's edit adds, with the caller's origin.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/interactive_commands.h>
 
 #include <caliper_builder/blueprint/state.h>
@@ -58,11 +60,13 @@ std::size_t state_index(const blueprint::Blueprint& s, const std::string& id) {
 // Sets one key of a state variable from a JSON value; null clears a key that
 // may be absent. An error for an unknown key or a value of the wrong type.
 Error set_key(blueprint::StateVar& s, const std::string& key, const json& v, const std::string& where) {
-    auto wrong = [&](const char* what) { return Error("blueprint.wrong_type", "The key " + key + " is " + what + ".", where); };
+    auto wrong = [&](const char* what) {
+        return Error(caliper_codes::kBlueprintWrongType, "The key " + key + " is " + what + ".", where);
+    };
     if (key == "type") {
         const auto t = v.is_string() ? blueprint::state_type_from_name(v.get<std::string>()) : std::nullopt;
         if (!t)
-            return Error("blueprint.bad_value",
+            return Error(caliper_codes::kBlueprintBadValue,
                          "A state variable's type is number, integer, boolean, text, range or list.", where);
         s.type = *t;
     } else if (key == "title") {
@@ -84,10 +88,10 @@ Error set_key(blueprint::StateVar& s, const std::string& key, const json& v, con
         if (!v.is_null() && !v.is_object()) return wrong("an extension table");
         s.x = v;
     } else if (key == "id") {
-        return Error("state.id_immutable", "A state variable's id cannot change; remove it and create another.",
-                     where);
+        return Error(caliper_codes::kStateIdImmutable,
+                     "A state variable's id cannot change; remove it and create another.", where);
     } else {
-        return Error("blueprint.unknown_key", "A state variable has no key " + key + ".", where);
+        return Error(caliper_codes::kBlueprintUnknownKey, "A state variable has no key " + key + ".", where);
     }
     return {};
 }
@@ -95,8 +99,8 @@ Error set_key(blueprint::StateVar& s, const std::string& key, const json& v, con
 BlueprintEdit state_create(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const std::string id = str_arg(args, "id");
     if (state_index(s, id) != s.states.size())
-        return refuse(Error("state.exists", "The blueprint already has a state variable " + id + "; choose another id.",
-                            "args.id"));
+        return refuse(Error(caliper_codes::kStateExists,
+                            "The blueprint already has a state variable " + id + "; choose another id.", "args.id"));
     blueprint::StateVar v;
     v.id = id;
     for (const auto& [key, value] : args.items()) {
@@ -113,10 +117,12 @@ BlueprintEdit state_patch(const blueprint::Blueprint& s, const json& args, const
     const std::string id = str_arg(args, "id");
     const std::size_t index = state_index(s, id);
     if (index == s.states.size())
-        return refuse(Error("state.not_found", "The blueprint has no state variable " + id + ".", "args.id"));
+        return refuse(
+            Error(caliper_codes::kStateNotFound, "The blueprint has no state variable " + id + ".", "args.id"));
     const auto set = args.find("set");
     if (set == args.end() || !set->is_object())
-        return refuse(Error("blueprint.wrong_type", "set is a table of the keys to change.", "args.set"));
+        return refuse(
+            Error(caliper_codes::kBlueprintWrongType, "set is a table of the keys to change.", "args.set"));
     blueprint::Blueprint next = s;
     for (const auto& [key, value] : set->items())
         if (Error e = set_key(next.states[index], key, value, "args.set." + key)) return refuse(std::move(e));
@@ -141,16 +147,20 @@ BlueprintEdit state_remove(const blueprint::Blueprint& s, const json& args, cons
     const std::string id = str_arg(args, "id");
     const std::size_t index = state_index(s, id);
     if (index == s.states.size())
-        return refuse(Error("state.not_found", "The blueprint has no state variable " + id + ".", "args.id"));
+        return refuse(
+            Error(caliper_codes::kStateNotFound, "The blueprint has no state variable " + id + ".", "args.id"));
     const std::string user = user_of(s, id);
     if (!user.empty())
-        return refuse(Error("state.in_use", "The state variable " + id + " is in use: " + user + ".", "args.id"));
+        return refuse(Error(caliper_codes::kStateInUse, "The state variable " + id + " is in use: " + user + ".",
+                            "args.id"));
     blueprint::Blueprint next = s;
     next.states.erase(next.states.begin() + static_cast<std::ptrdiff_t>(index));
     return finish(std::move(next), resolver, json{{"id", id}});
 }
 
-CommandOutput no_blueprint() { return CommandOutput::fail(Error("blueprint.no_open_blueprint", "No blueprint is open.")); }
+CommandOutput no_blueprint() {
+    return CommandOutput::fail(Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open."));
+}
 
 CommandOutput state_set(const CommandContext& ctx, InteractiveContext& ic) {
     const json& args = ctx.invocation.args;
@@ -181,8 +191,8 @@ CommandOutput state_get(const CommandContext& ctx, InteractiveContext& ic) {
                 found = true;
             }
         if (!found)
-            return CommandOutput::fail(Error("state.not_found", "The open blueprint has no state variable " + want + ".",
-                                             "args.ids"));
+            return CommandOutput::fail(Error(caliper_codes::kStateNotFound,
+                                             "The open blueprint has no state variable " + want + ".", "args.ids"));
     }
     return CommandOutput::ok(json{{"states", std::move(out)}});
 }
@@ -191,10 +201,12 @@ CommandOutput control_set(const CommandContext& ctx, InteractiveContext& ic) {
     const json& args = ctx.invocation.args;
     const std::string id = str_arg(args, "id");
     const blueprint::Control* c = ic.blueprint.find_control(id);
-    if (!c) return CommandOutput::fail(Error("control.not_found", "The open blueprint has no control " + id + ".", "args.id"));
+    if (!c)
+        return CommandOutput::fail(
+            Error(caliper_codes::kControlNotFound, "The open blueprint has no control " + id + ".", "args.id"));
     const auto t = blueprint::parse_control_target(c->bind);
     if (!t || (t->kind != blueprint::ControlTarget::Kind::value && t->kind != blueprint::ControlTarget::Kind::state))
-        return CommandOutput::fail(Error("control.not_settable",
+        return CommandOutput::fail(Error(caliper_codes::kControlNotSettable,
                                          "The control " + id + " binds " + c->bind +
                                              (t && t->kind == blueprint::ControlTarget::Kind::param
                                                   ? "; run.set_param sets a parameter."

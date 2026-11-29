@@ -2,6 +2,7 @@
 // buffer that the tensors index without holes or overlaps.
 #include <caliper_builder/loaders/tensor_readers.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 
 #include <nlohmann/json.hpp>
@@ -18,7 +19,7 @@ using json = nlohmann::json;
 namespace {
 
 Error malformed(const std::string& where, const std::string& what) {
-    return Error("loader.malformed", "The safetensors header is malformed: " + what + ".", where);
+    return Error(caliper_codes::kLoaderMalformed, "The safetensors header is malformed: " + what + ".", where);
 }
 
 struct Entry {
@@ -78,17 +79,17 @@ TensorReadResult read_safetensors(const std::string& path, const TensorFilter& f
     if ((result.error = f.open(path))) return result;
     uint8_t len_bytes[8];
     if (f.size() < 8) {
-        result.error = Error("loader.truncated", "The file is too short to be a safetensors file.", path);
+        result.error = Error(caliper_codes::kLoaderTruncated, "The file is too short to be a safetensors file.", path);
         return result;
     }
     if ((result.error = f.read(0, 8, len_bytes))) return result;
     const uint64_t header_len = le64(len_bytes);
     if (header_len > limits.max_safetensors_header) {
-        result.error = Error("loader.too_large", "The safetensors header is larger than the reader's limit.", path);
+        result.error = Error(caliper_codes::kLoaderTooLarge, "The safetensors header is larger than the reader's limit.", path);
         return result;
     }
     if (!fits(8, header_len, f.size())) {
-        result.error = Error("loader.truncated", "The safetensors header runs past the end of the file.", path);
+        result.error = Error(caliper_codes::kLoaderTruncated, "The safetensors header runs past the end of the file.", path);
         return result;
     }
     std::vector<uint8_t> header;
@@ -126,7 +127,7 @@ TensorReadResult read_safetensors(const std::string& path, const TensorFilter& f
             continue;
         }
         if (entries.size() >= limits.max_tensors) {
-            result.error = Error("loader.too_large", "The file holds more tensors than the reader's limit.", path);
+            result.error = Error(caliper_codes::kLoaderTooLarge, "The file holds more tensors than the reader's limit.", path);
             return result;
         }
         if (!v.is_object() || v.size() != 3 || !v.contains("dtype") || !v.contains("shape") ||
@@ -145,7 +146,7 @@ TensorReadResult read_safetensors(const std::string& path, const TensorFilter& f
         }
         e.dtype_text = dt.get<std::string>();
         if (shape.size() > static_cast<std::size_t>(kMaxTensorRank)) {
-            result.error = Error("tensor.rank", "The tensor " + key + " has more than 8 dimensions.", path);
+            result.error = Error(caliper_codes::kTensorRank, "The tensor " + key + " has more than 8 dimensions.", path);
             return result;
         }
         for (const json& d : shape) {
@@ -161,7 +162,7 @@ TensorReadResult read_safetensors(const std::string& path, const TensorFilter& f
             return result;
         }
         if (e.end > data_size) {
-            result.error = Error("loader.truncated", "The tensor " + key + " lies past the end of the file.", path);
+            result.error = Error(caliper_codes::kLoaderTruncated, "The tensor " + key + " lies past the end of the file.", path);
             return result;
         }
         map_dtype(e.dtype_text, &e);
@@ -214,7 +215,7 @@ TensorReadResult read_safetensors(const std::string& path, const TensorFilter& f
         } else {
             const uint64_t n = (e.end - e.begin) / 2;
             if (n > limits.max_derived_bytes / 4) {
-                result.error = Error("loader.too_large", "The converted tensor " + e.name + " exceeds the reader's limit.", path);
+                result.error = Error(caliper_codes::kLoaderTooLarge, "The converted tensor " + e.name + " exceeds the reader's limit.", path);
                 return result;
             }
             std::vector<uint8_t> raw;

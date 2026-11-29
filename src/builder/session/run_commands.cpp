@@ -7,6 +7,8 @@
 // takes control, the parameter or the action exists, the value has the
 // parameter's type, and a pause or a step comes after the first step. What
 // the script then does comes back as a run event, never as this result.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/run_control.h>
 
 #include "names_gen.h"
@@ -169,7 +171,8 @@ CommandOutput pause(const json& args, RunControl& control) {
     } else if (op_name == "step") {
         op = RunPauseOp::step;
     } else if (op_name != "pause") {
-        return CommandOutput::fail(fail("command.invalid_args", "op is pause, resume or step.", "args.op"));
+        return CommandOutput::fail(
+            fail(caliper_codes::kCommandInvalidArgs, "op is pause, resume or step.", "args.op"));
     }
     std::int64_t count = 1;
     if (op == RunPauseOp::step && args.contains("count") && args["count"].is_number_integer())
@@ -294,7 +297,7 @@ std::string format_progress_status(const nlohmann::json& progress, double now_ep
 CommandOutput run_command(const CommandContext& context, RunControl* control) {
     const std::string& name = context.invocation.name;
     if (!control)
-        return CommandOutput::fail(fail("command.not_available",
+        return CommandOutput::fail(fail(caliper_codes::kCommandNotAvailable,
                                         "Run commands act on the script that " +
                                             std::string(caliper_names::kProductAppTitle) +
                                             " is attached to, and this session has no app with a script.",
@@ -305,7 +308,7 @@ CommandOutput run_command(const CommandContext& context, RunControl* control) {
         if (name == "run.set_param") return set_param(args, *control);
         if (name == "run.action") return run_action(args, *control);
         if (name == "run.pause") return pause(args, *control);
-        return CommandOutput::fail(fail("command.unknown", "This is not a run command.", name));
+        return CommandOutput::fail(fail(caliper_codes::kCommandUnknown, "This is not a run command.", name));
     } catch (const std::exception& e) {
         return CommandOutput::fail(fail(kRunRefused, std::string("The request could not be sent: ") + e.what(), name));
     }

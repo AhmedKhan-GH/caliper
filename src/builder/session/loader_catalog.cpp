@@ -1,3 +1,5 @@
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/loader_catalog.h>
 
 #include <caliper_builder/catalog/catalog_entry.h>
@@ -78,7 +80,7 @@ CatalogListResult LoaderCatalogProvider::list(const CatalogFilter& filter) {
         return list_impl(store_, filter);
     } catch (const std::exception& ex) {
         CatalogListResult out;
-        out.error = Error("catalog.provider_failed", ex.what());
+        out.error = Error(caliper_codes::kCatalogProviderFailed, ex.what());
         return out;
     }
 }
@@ -88,12 +90,12 @@ CatalogDescribeResult LoaderCatalogProvider::describe(const std::string& id) {
     try {
         LoaderStore::SourceGet got = store_.describe(id);
         if (got.error) {
-            if (got.error.code != "catalog.not_found") out.error = got.error;
+            if (got.error.code != caliper_codes::kCatalogNotFound) out.error = got.error;
             return out;
         }
         out.entry = entry_of(got.source);
     } catch (const std::exception& ex) {
-        out.error = Error("catalog.provider_failed", ex.what());
+        out.error = Error(caliper_codes::kCatalogProviderFailed, ex.what());
     }
     return out;
 }
@@ -113,7 +115,7 @@ CatalogSampleResult LoaderCatalogProvider::sample(const std::string& id, const C
         if (entry.kind == CatalogKind::table) {
             QueryResult q = store_.query("SELECT * FROM " + quote_sql_identifier(got.source.name), request.limit, 10000);
             if (q.error) {
-                out.error = Error("catalog.provider_failed", q.error.message, "id");
+                out.error = Error(caliper_codes::kCatalogProviderFailed, q.error.message, "id");
                 return out;
             }
             session_detail::fix_nonfinite(q);
@@ -127,12 +129,13 @@ CatalogSampleResult LoaderCatalogProvider::sample(const std::string& id, const C
         }
         TensorResult t = store_.load_tensor(id);
         if (t.error) {
-            out.error = Error("catalog.provider_failed", t.error.message, "id");
+            out.error = Error(caliper_codes::kCatalogProviderFailed, t.error.message, "id");
             return out;
         }
         const auto dtype = catalog_dtype_from_name(dtype_name(t.tensor.dtype()));
         if (!dtype) {
-            out.error = Error("catalog.provider_failed", "The tensor has a dtype the catalog does not know.", "id");
+            out.error =
+                Error(caliper_codes::kCatalogProviderFailed, "The tensor has a dtype the catalog does not know.", "id");
             return out;
         }
         TensorSampleResult ts = sample_tensor(*dtype, t.tensor.shape(), t.tensor.data(),
@@ -146,7 +149,7 @@ CatalogSampleResult LoaderCatalogProvider::sample(const std::string& id, const C
         s.stats = std::move(ts.stats);
         s.slice = std::move(ts.slice);
     } catch (const std::exception& ex) {
-        out.error = Error("catalog.provider_failed", ex.what());
+        out.error = Error(caliper_codes::kCatalogProviderFailed, ex.what());
     }
     return out;
 }

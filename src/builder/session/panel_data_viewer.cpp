@@ -3,6 +3,8 @@
 // (panel_data.h). Both are reads: the page draws the programs with its
 // WebAssembly views and shows each control with its state, and nothing here
 // changes the session.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/panel_data.h>
 
 #include <caliper_builder/programs/pieces.h>
@@ -131,7 +133,7 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
         if (out.size() >= kViewerProgramsMax) break;
         const std::string pin = ref.name + "@" + std::to_string(ref.version);
         if (ref.hash.empty()) {
-            refuse("refused", "blueprint.missing_key", pin_without_hash_message(ref));
+            refuse("refused", caliper_codes::kBlueprintMissingKey, pin_without_hash_message(ref));
             continue;
         }
         // The pinned piece from the library, this workspace or the blueprint, by
@@ -156,7 +158,7 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
             const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
             const pg::Verdict v = pg::check_provenance(blueprint.provenance, blueprint::program_target(p), hex);
             if (!v.ok()) {
-                refuse("review", "program.needs_review", v.message);
+                refuse("review", caliper_codes::kProgramNeedsReview, v.message);
                 continue;
             }
         }

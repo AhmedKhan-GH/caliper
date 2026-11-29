@@ -1,6 +1,7 @@
 // MCP tools from the command table (tools.h).
 #include <caliper_builder/mcp/tools.h>
 
+#include "caliper_codes.gen.h"
 #include "codec.h"
 
 #include <caliper_builder/commands/schema.h>
@@ -92,7 +93,7 @@ json ToolTable::to_json() const {
 ToolTableBuild build_tool_table(std::vector<CommandDescriptor> descriptors, std::string source) {
     ToolTableBuild out;
     if (descriptors.size() > ToolTableLimits::max_commands) {
-        out.error = {"mcp.bad_command_table",
+        out.error = {caliper_codes::kMcpBadCommandTable,
                      "The command table has more than " + std::to_string(ToolTableLimits::max_commands) + " commands.",
                      source};
         return out;
@@ -105,16 +106,16 @@ ToolTableBuild build_tool_table(std::vector<CommandDescriptor> descriptors, std:
         // for an agent; the app refuses them to the agent and mcp origins.
         if (!d.agents) continue;
         if (Error err = check_command_descriptor(d)) {
-            out.dropped.push_back({"mcp.bad_descriptor", err.message, d.name.size() <= 64 ? d.name : std::string()});
+            out.dropped.push_back({caliper_codes::kMcpBadDescriptor, err.message, d.name.size() <= 64 ? d.name : std::string()});
             continue;
         }
         const std::string tool = command_tool_name(d.name);
         if (!is_valid_mcp_tool_name(tool)) {
-            out.dropped.push_back({"mcp.bad_descriptor", "The command's tool name breaks MCP's name rule.", d.name});
+            out.dropped.push_back({caliper_codes::kMcpBadDescriptor, "The command's tool name breaks MCP's name rule.", d.name});
             continue;
         }
         if (!names.insert(tool).second) {
-            out.dropped.push_back({"mcp.bad_descriptor", "The command is listed twice.", d.name});
+            out.dropped.push_back({caliper_codes::kMcpBadDescriptor, "The command is listed twice.", d.name});
             continue;
         }
         table->tools.push_back(tool_definition(d));
@@ -129,7 +130,7 @@ ToolTableBuild build_tool_table(std::vector<CommandDescriptor> descriptors, std:
 ToolTableBuild parse_app_command_table(const json& body) {
     ToolTableBuild out;
     auto refuse = [&](const std::string& why) {
-        out.error = {"mcp.bad_command_table", "The app's command table is malformed: " + why + ".", "GET /v0/commands"};
+        out.error = {caliper_codes::kMcpBadCommandTable, "The app's command table is malformed: " + why + ".", "GET /v0/commands"};
         return out;
     };
     if (!body.is_object()) return refuse("it is not a JSON object");
@@ -165,7 +166,7 @@ ToolTableBuild parse_app_command_table(const json& body) {
         const json* destructive = field("destructive", json::value_t::boolean);
         const json* frame_thread = field("frame_thread", json::value_t::boolean);
         if (!name || !summary || !args || !result || !examples || !mutates || !destructive || !frame_thread) {
-            dropped.push_back({"mcp.bad_descriptor", "The command lacks a descriptor field or has one of the wrong type.", where});
+            dropped.push_back({caliper_codes::kMcpBadDescriptor, "The command lacks a descriptor field or has one of the wrong type.", where});
             continue;
         }
         CommandDescriptor d;
@@ -200,7 +201,7 @@ json tool_error_result(const Error& error, const std::string& approval) {
 
 json tool_result_from_command(const CommandDescriptor& d, const json& result) {
     if (!result.is_object()) {
-        return tool_error_result({"mcp.invalid_result", "The app answered with a result that is not a JSON object: " +
+        return tool_error_result({caliper_codes::kMcpInvalidResult, "The app answered with a result that is not a JSON object: " +
                                                             dump(result).substr(0, 4096),
                                   "result"});
     }
@@ -214,7 +215,7 @@ json tool_result_from_command(const CommandDescriptor& d, const json& result) {
             !detail::base64_decode(png->get_ref<const std::string&>().substr(0, 64), &bytes) ||
             !detail::png_size(bytes, &w, &h)) {
             structured.erase("png_base64");
-            return tool_error_result({"mcp.invalid_result",
+            return tool_error_result({caliper_codes::kMcpInvalidResult,
                                       "The app's result has no PNG in png_base64. The rest of the result: " +
                                           dump(structured).substr(0, 4096),
                                       "result.png_base64"});
@@ -225,7 +226,7 @@ json tool_result_from_command(const CommandDescriptor& d, const json& result) {
     const json schema = tool_output_schema(d);
     if (!schema.is_null()) {
         if (Error err = validate_command_value(schema, structured, "result")) {
-            return tool_error_result({"mcp.invalid_result",
+            return tool_error_result({caliper_codes::kMcpInvalidResult,
                                       "The app's result does not match the command's result schema (" + err.message +
                                           "). The result: " + dump(structured).substr(0, 65536),
                                       err.where});

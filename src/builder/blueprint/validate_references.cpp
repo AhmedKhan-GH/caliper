@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -135,7 +136,7 @@ private:
             g.type = VT::number;
             return true;
         }
-        c_.sink.error("blueprint.unknown_field",
+        c_.sink.error(caliper_codes::kBlueprintUnknownField,
                       quote(*r.field) + " is not a field of " + what +
                           (g.type == VT::pair ? "; a range gives the fields lo and hi." : ", which has no fields."),
                       path + ".field");
@@ -145,7 +146,7 @@ private:
     // What `r` gives, or empty after a reported error.
     std::optional<Given> given(const Reference& r, const std::string& path) {
         if (r.entity && r.kind != Reference::Kind::selection) {
-            c_.sink.error("blueprint.bad_reference", "entity belongs to a selection reference only.", path + ".entity");
+            c_.sink.error(caliper_codes::kBlueprintBadReference, "entity belongs to a selection reference only.", path + ".entity");
             return std::nullopt;
         }
         Given g;
@@ -157,7 +158,7 @@ private:
                         {"live", VT::boolean}, {"playing", VT::boolean},  {"speed", VT::number}};
                     const auto it = fields.find(r.field.value_or("step"));
                     if (it == fields.end()) {
-                        c_.sink.error("blueprint.unknown_field",
+                        c_.sink.error(caliper_codes::kBlueprintUnknownField,
                                       quote(*r.field) + " is not a field of the cursor; its fields are step, first, "
                                                         "latest, live, playing and speed.",
                                       path + ".field");
@@ -168,7 +169,7 @@ private:
                 }
                 const StateVar* s = state_of(r.target);
                 if (!s) {
-                    c_.sink.error("blueprint.unknown_state",
+                    c_.sink.error(caliper_codes::kBlueprintUnknownState,
                                   quote(r.target) + " is not a state variable of this blueprint, and not cursor.",
                                   path + ".state");
                     return std::nullopt;
@@ -182,7 +183,7 @@ private:
             case Reference::Kind::control: {
                 const Control* ctl = control_of(r.target);
                 if (!ctl) {
-                    c_.sink.error("blueprint.unknown_control", quote(r.target) + " is not a control of this blueprint.",
+                    c_.sink.error(caliper_codes::kBlueprintUnknownControl, quote(r.target) + " is not a control of this blueprint.",
                                   path + ".control");
                     return std::nullopt;
                 }
@@ -218,12 +219,12 @@ private:
             case Reference::Kind::selection: {
                 const Panel* p = c_.blueprint.find_panel(r.target);
                 if (!p) {
-                    c_.sink.error("blueprint.unknown_panel", quote(r.target) + " is not a panel of this blueprint.",
+                    c_.sink.error(caliper_codes::kBlueprintUnknownPanel, quote(r.target) + " is not a panel of this blueprint.",
                                   path + ".selection");
                     return std::nullopt;
                 }
                 if (p->primitive != Primitive::scene) {
-                    c_.sink.error("blueprint.reference_type",
+                    c_.sink.error(caliper_codes::kBlueprintReferenceType,
                                   "The panel " + quote(r.target) + " is a " + to_string(p->primitive) +
                                       " panel, and only a scene panel has picks.",
                                   path + ".selection");
@@ -246,7 +247,7 @@ private:
                             g.type = VT::number;
                             return g;
                         }
-                    c_.sink.error("blueprint.unknown_field",
+                    c_.sink.error(caliper_codes::kBlueprintUnknownField,
                                   quote(*r.field) + " is not a pick field; the fields are entity, index, row_id, row, "
                                                     "column, x, y, z, value and step, and the item map's fields of a "
                                                     "program that draws in the panel.",
@@ -310,12 +311,12 @@ private:
     void check(const Reference& r, VT place, const std::string& path) {
         const std::optional<Given> g = given(r, path);
         if (!r.fallback.is_null() && !literal_fits(place, r.fallback))
-            c_.sink.error("blueprint.bad_reference",
+            c_.sink.error(caliper_codes::kBlueprintBadReference,
                           path + ".default must be " + vt_name(place) + ", the type of the place.", path + ".default");
         if (!g) return;
         std::string why;
         if (!fits(place, *g, &why))
-            c_.sink.error("blueprint.reference_type",
+            c_.sink.error(caliper_codes::kBlueprintReferenceType,
                           "The reference gives " + std::string(vt_name(g->type)) + ", and " + path + " takes " +
                               (why.empty() ? vt_name(place) : why) + ".",
                           path);
@@ -335,7 +336,7 @@ private:
             ok = known;
         }
         if (!ok) {
-            c_.sink.error("blueprint.bad_reference",
+            c_.sink.error(caliper_codes::kBlueprintBadReference,
                           path + " is not a binding reference; it needs one of control, selection and state with a "
                                  "text value, and may add field, entity and default.",
                           path);
@@ -355,7 +356,7 @@ private:
                     // The places of integer_places() (blueprint.h), whose range the
                     // resolver checks again for each value a reference gives.
                     if (!integer_place(t.op, key))
-                        c_.sink.error("blueprint.reference_not_allowed",
+                        c_.sink.error(caliper_codes::kBlueprintReferenceNotAllowed,
                                       key + " of a " + to_string(t.op) + " step takes a literal only.",
                                       path + "." + key);
                     else
@@ -383,7 +384,7 @@ private:
             const auto place = places.find(it.key());
             if (place == places.end()) {
                 if (looks_like_reference(it.value()))
-                    c_.sink.error("blueprint.reference_not_allowed", it.key() + " of an entity takes a literal only.", op);
+                    c_.sink.error(caliper_codes::kBlueprintReferenceNotAllowed, it.key() + " of an entity takes a literal only.", op);
                 continue;
             }
             check_json(it.value(), place->second, op, it.key() == "highlight" ? "along" : nullptr);
@@ -399,7 +400,7 @@ private:
             if (looks_like_reference(a.at)) {
                 std::optional<Reference> r = parse_reference(a.at);
                 if (r && r->kind != Reference::Kind::selection)
-                    c_.sink.error("blueprint.reference_type",
+                    c_.sink.error(caliper_codes::kBlueprintReferenceType,
                                   path + ".at takes a selection reference, a point or an entity's item.", path + ".at");
                 else
                     check_json(a.at, VT::pick, path + ".at");
@@ -436,7 +437,7 @@ private:
                 if (key == "min" || key == "max")
                     check(ref, VT::number, path + "." + key);
                 else
-                    c_.sink.error("blueprint.reference_not_allowed", key + " of a control takes a literal only.",
+                    c_.sink.error(caliper_codes::kBlueprintReferenceNotAllowed, key + " of a control takes a literal only.",
                                   path + "." + key);
             }
             if (o.bound_text) bound_text(*o.bound_text, path);
@@ -516,7 +517,7 @@ private:
                                        : "the options of " + node_name(b).substr(4) + " read " + node_name(a).substr(4);
                         if (auto it = index_of.find(a); it != index_of.end()) at = std::min(at, it->second);
                     }
-                    c_.sink.error("blueprint.reference_cycle",
+                    c_.sink.error(caliper_codes::kBlueprintReferenceCycle,
                                   "The options of a control read the value that it writes: " + text + ".",
                                   at < c_.blueprint.controls.size() ? index_path("control", at) + ".options" : "control");
                 } else if (mark[next] == 0) {
@@ -542,7 +543,7 @@ private:
             if (!from) continue;
             for (const Transform& t : from->transforms)
                 if (!t.references.empty()) {
-                    c_.sink.error("blueprint.reference_in_history",
+                    c_.sink.error(caliper_codes::kBlueprintReferenceInHistory,
                                   "The window reads the kept steps of " + quote(from->id) +
                                       ", whose own steps read a reference; read the source before those steps.",
                                   index_path(index_path("source", i) + ".transform", 0));

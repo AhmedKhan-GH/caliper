@@ -4,6 +4,8 @@
 // Vulkan runtime exists. On Apple, producer.mm defines them.
 #include "producer/caliper_producer_derive.h"
 
+#include "../../caliper_codes.gen.h"
+
 #include <cstdlib>
 #include <cstring>
 
@@ -12,7 +14,7 @@ namespace {
 caliper_producer_status unavailable(caliper_producer_error* error) {
     if (error) {
         error->status = CALIPER_PRODUCER_UNSUPPORTED;
-        error->code = "program.unavailable";
+        error->code = caliper_codes::kProgramUnavailable;
         error->line = 0;
         error->column = 0;
         static const char kText[] = "The derive half of a piece needs the Metal runtime, which this platform lacks.";

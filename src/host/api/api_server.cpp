@@ -2,6 +2,7 @@
 // and the server around an embedded hub.
 #include "api/api_server.h"
 
+#include "../../caliper_codes.gen.h"
 #include "names_gen.h"
 #include "net/json.h"
 #include "net/wire.h"
@@ -654,12 +655,12 @@ struct Server::Impl {
                         return;
                     case BodyShape::TooDeep:
                         answer(c, 200, "application/json",
-                               command_error_json(id, "command.invalid_args",
+                               command_error_json(id, caliper_codes::kCommandInvalidArgs,
                                                   "The arguments nest more than 64 levels deep.", "args"));
                         return;
                     case BodyShape::NotObject:
                         answer(c, 200, "application/json",
-                               command_error_json(id, "command.invalid_args", "The arguments are a JSON object.",
+                               command_error_json(id, caliper_codes::kCommandInvalidArgs, "The arguments are a JSON object.",
                                                   "args"));
                         return;
                     case BodyShape::Object:

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint {
 // The keys that the app reserves for itself (Keyboard Shortcuts): the
@@ -75,7 +76,7 @@ struct Check {
     }
 
     void mismatch(const char* option, const char* takes, const Control& ctl, const std::string& path) {
-        c.sink.error("blueprint.control_mismatch",
+        c.sink.error(caliper_codes::kBlueprintControlMismatch,
                      quote(option) + " is an option of " + takes + "; a " + control_kind_name(ctl.kind) +
                          " does not take it.",
                      path + "." + option);
@@ -101,12 +102,12 @@ struct Check {
             mismatch(o.references.count("min") ? "min" : "max", "a slider and a range", ctl, op);
         if (o.log && !(slider || button || toggle)) mismatch("log", "a slider", ctl, op);
         if (o.value && !(slider || picker || segmented || button || toggle))
-            c.sink.error("blueprint.bad_value",
+            c.sink.error(caliper_codes::kBlueprintBadValue,
                          "The start value of a " + std::string(control_kind_name(k)) + " is " +
                              (range ? "a pair [lo, hi]." : text ? "a text." : "not a number; a readout has none."),
                          op + ".value");
         if (!o.value_other.is_null() && (slider || button || readout))
-            c.sink.error("blueprint.bad_value",
+            c.sink.error(caliper_codes::kBlueprintBadValue,
                          slider ? std::string("The start value of a slider is a number.")
                                 : "A " + std::string(control_kind_name(k)) + " has no start value.",
                          op + ".value");
@@ -127,29 +128,29 @@ struct Check {
         const bool has_min = o.min || o.references.count("min") || (s && s->min);
         const bool has_max = o.max || o.references.count("max") || (s && s->max);
         if (!has_min || !has_max)
-            c.sink.error("blueprint.missing_key",
+            c.sink.error(caliper_codes::kBlueprintMissingKey,
                          "A range needs min and max: numbers, references or the bounds of its state.",
                          op + (has_min ? ".max" : ".min"));
         if (o.min_span && !(std::isfinite(*o.min_span) && *o.min_span >= 0))
-            c.sink.error("blueprint.out_of_range", op + ".min_span must be a finite number of at least 0.", op + ".min_span");
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".min_span must be a finite number of at least 0.", op + ".min_span");
         else if (o.min_span && o.min && o.max && *o.min_span > *o.max - *o.min)
-            c.sink.error("blueprint.out_of_range", op + ".min_span must fit between min and max.", op + ".min_span");
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".min_span must fit between min and max.", op + ".min_span");
         if (o.value_other.is_null()) return;
         const json& v = o.value_other;
         if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number() ||
             !std::isfinite(v[0].get<double>()) || !std::isfinite(v[1].get<double>()) ||
             v[0].get<double>() > v[1].get<double>()) {
-            c.sink.error("blueprint.bad_value", op + ".value of a range must be a pair [lo, hi] of finite numbers, lo first.",
+            c.sink.error(caliper_codes::kBlueprintBadValue, op + ".value of a range must be a pair [lo, hi] of finite numbers, lo first.",
                          op + ".value");
             return;
         }
         const double lo = v[0].get<double>(), hi = v[1].get<double>();
         if (o.min_span && std::isfinite(*o.min_span) && hi - lo < *o.min_span)
-            c.sink.error("blueprint.out_of_range", op + ".value spans less than min_span.", op + ".value");
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".value spans less than min_span.", op + ".value");
         // A literal bound clamps the value; a bound that a reference gives moves
         // with the run, and the value then clamps when the app reads it.
         if ((o.min && lo < *o.min) || (o.max && hi > *o.max))
-            c.sink.error("blueprint.out_of_range", op + ".value must lie within min and max.", op + ".value");
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".value must lie within min and max.", op + ".value");
     }
 
     // The choices of a picker or a segmented group, and their keys.
@@ -158,16 +159,16 @@ struct Check {
         const bool segmented = ctl.kind == ControlKind::segmented;
         if (ctl.kind == ControlKind::picker) {
             if (o.choices.empty() && !o.choices_from)
-                c.sink.error("blueprint.missing_key", "A picker needs choices or choices_from.", op + ".choices");
+                c.sink.error(caliper_codes::kBlueprintMissingKey, "A picker needs choices or choices_from.", op + ".choices");
             if (!o.choices.empty() && o.choices_from)
-                c.sink.error("blueprint.bad_value", "A picker takes choices or choices_from, not both.", op + ".choices_from");
+                c.sink.error(caliper_codes::kBlueprintBadValue, "A picker takes choices or choices_from, not both.", op + ".choices_from");
             if (o.choices.size() > limits::kStateChoices)
-                c.sink.error("blueprint.too_many",
+                c.sink.error(caliper_codes::kBlueprintTooMany,
                              "The picker has " + std::to_string(o.choices.size()) + " choices; the limit is 1,024.",
                              op + ".choices");
             if (o.choices_from) choices_from(*o.choices_from, op + ".choices_from");
         } else if (o.choices.size() < kSegmentedMin || o.choices.size() > kSegmentedMax) {
-            c.sink.error("blueprint.out_of_range",
+            c.sink.error(caliper_codes::kBlueprintOutOfRange,
                          "A segmented group has 2 to 16 choices, and this one has " + std::to_string(o.choices.size()) +
                              ".",
                          op + ".choices");
@@ -186,21 +187,21 @@ struct Check {
                                                             limits::kStateTextBytes) ||
                                is_integral(ch.value);
             if (!typed) {
-                c.sink.error("blueprint.bad_value", cp + " must be a text of at most 1,024 bytes or an integer.",
+                c.sink.error(caliper_codes::kBlueprintBadValue, cp + " must be a text of at most 1,024 bytes or an integer.",
                              cp + (ch.table ? ".value" : ""));
                 continue;
             }
             if (!distinct.insert(value_key(ch.value)).second)
-                c.sink.error("blueprint.bad_value", cp + " repeats an earlier choice.", cp);
+                c.sink.error(caliper_codes::kBlueprintBadValue, cp + " repeats an earlier choice.", cp);
             if (s) {
                 const std::string why = state_value_problem(item, ch.value);
                 if (!why.empty())
-                    c.sink.error("blueprint.control_mismatch",
+                    c.sink.error(caliper_codes::kBlueprintControlMismatch,
                                  cp + " " + why + " of the state " + quote(s->id) + ", which the control writes.", cp);
             }
             if (ch.label && (ch.label->empty() || code_points(*ch.label) > limits::kTitleChars ||
                              has_control(*ch.label, TextKind::line)))
-                c.sink.error("blueprint.bad_value",
+                c.sink.error(caliper_codes::kBlueprintBadValue,
                              cp + ".label must be one line of 1 to " + std::to_string(limits::kTitleChars) +
                                  " characters.",
                              cp + ".label");
@@ -216,10 +217,10 @@ struct Check {
             if (ok)
                 for (const auto& v : start) ok = ok && known(v) && on.insert(value_key(v)).second;
             if (!ok)
-                c.sink.error("blueprint.out_of_range", op + ".value of a group with multiple must be a list of its choices.",
+                c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".value of a group with multiple must be a list of its choices.",
                              op + ".value");
         } else if (!known(start)) {
-            c.sink.error("blueprint.out_of_range", op + ".value must be one of the choices.", op + ".value");
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".value must be one of the choices.", op + ".value");
         }
     }
 
@@ -227,35 +228,35 @@ struct Check {
         const auto dot = from.find('.');
         const std::string source = dot == std::string::npos ? from : from.substr(0, dot);
         if (dot == std::string::npos || dot + 1 >= from.size() || !valid_id(source)) {
-            c.sink.error("blueprint.bad_value", path + " must be <source>.<column>.", path);
+            c.sink.error(caliper_codes::kBlueprintBadValue, path + " must be <source>.<column>.", path);
             return;
         }
         if (!c.blueprint.find_source(source))
-            c.sink.error("blueprint.unknown_source", quote(source) + " is not a source of this blueprint.", path);
+            c.sink.error(caliper_codes::kBlueprintUnknownSource, quote(source) + " is not a source of this blueprint.", path);
         // The picker does not read the distinct values of a column yet.
         not_built(c.sink, "the option choices_from", path);
     }
 
     void shortcut(const std::string& key, bool segmented, const std::string& path) {
         if (!segmented) {
-            c.sink.error("blueprint.control_mismatch", "A key is a shortcut of a choice of a segmented group.", path);
+            c.sink.error(caliper_codes::kBlueprintControlMismatch, "A key is a shortcut of a choice of a segmented group.", path);
             return;
         }
         if (!valid_key(key)) {
-            c.sink.error("blueprint.bad_value",
+            c.sink.error(caliper_codes::kBlueprintBadValue,
                          quote(key) + " is not a shortcut; a shortcut is one letter or digit with an optional "
                                       "shift+, and the app keeps every chord with Command, Control or Option.",
                          path);
             return;
         }
         if (contains(reserved_shortcut_keys(), bare_key(key))) {
-            c.sink.error("blueprint.reserved_shortcut",
+            c.sink.error(caliper_codes::kBlueprintReservedShortcut,
                          "The app uses the key " + quote(bare_key(key)) + " itself; choose another key.", path);
             return;
         }
         const auto [it, fresh] = keys.emplace(key, path);
         if (!fresh)
-            c.sink.error("blueprint.duplicate_shortcut",
+            c.sink.error(caliper_codes::kBlueprintDuplicateShortcut,
                          "The key " + quote(key) + " is already the shortcut at " + it->second + ".", path);
     }
 
@@ -265,21 +266,21 @@ struct Check {
         const std::size_t text_limit = target && target->kind == ControlTarget::Kind::param
                                            ? limits::kParamTextBytes : limits::kStateTextBytes;
         if (o.max_length && (*o.max_length < 1 || *o.max_length > static_cast<std::int64_t>(text_limit)))
-            c.sink.error("blueprint.out_of_range", op + ".max_length must be from 1 to " + std::to_string(text_limit) + ".",
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".max_length must be from 1 to " + std::to_string(text_limit) + ".",
                          op + ".max_length");
         if (o.placeholder &&
             (code_points(*o.placeholder) > kPlaceholderChars || has_control(*o.placeholder, TextKind::line)))
-            c.sink.error("blueprint.bad_value", op + ".placeholder must be one line of at most 256 characters.",
+            c.sink.error(caliper_codes::kBlueprintBadValue, op + ".placeholder must be one line of at most 256 characters.",
                          op + ".placeholder");
         if (o.value_other.is_null()) return;
         const std::size_t limit = o.max_length ? static_cast<std::size_t>(std::max<std::int64_t>(*o.max_length, 0))
                                                : text_limit;
         if (!o.value_other.is_string())
-            c.sink.error("blueprint.bad_value", op + ".value of a text control must be a text.", op + ".value");
+            c.sink.error(caliper_codes::kBlueprintBadValue, op + ".value of a text control must be a text.", op + ".value");
         else if (o.value_other.get_ref<const std::string&>().find('\0') != std::string::npos)
-            c.sink.error("blueprint.bad_value", op + ".value must not contain NUL bytes.", op + ".value");
+            c.sink.error(caliper_codes::kBlueprintBadValue, op + ".value must not contain NUL bytes.", op + ".value");
         else if (o.value_other.get_ref<const std::string&>().size() > limit)
-            c.sink.error("blueprint.out_of_range", op + ".value is longer than max_length.", op + ".value");
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, op + ".value is longer than max_length.", op + ".value");
     }
 
     void control(std::size_t i) {
@@ -294,7 +295,7 @@ struct Check {
             case ControlKind::text: text_options(ctl, op); break;
             case ControlKind::toggle:
                 if (!ctl.options.value_other.is_null() && !ctl.options.value_other.is_boolean())
-                    c.sink.error("blueprint.bad_value", op + ".value of a toggle must be true or false.", op + ".value");
+                    c.sink.error(caliper_codes::kBlueprintBadValue, op + ".value of a toggle must be true or false.", op + ".value");
                 break;
             default: break;
         }
@@ -302,7 +303,7 @@ struct Check {
             const StateVar* s = bound_state(ctl);
             const bool multiple = ctl.options.multiple && *ctl.options.multiple;
             if (s && (s->type == StateType::list) != multiple)
-                c.sink.error("blueprint.control_mismatch",
+                c.sink.error(caliper_codes::kBlueprintControlMismatch,
                              multiple ? "A group with multiple writes a list, and the state " + quote(s->id) + " is a " +
                                             state_type_name(s->type) + "."
                                       : "A group without multiple writes one value, and the state " + quote(s->id) +

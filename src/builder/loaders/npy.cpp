@@ -1,6 +1,7 @@
 // The .npy reader and writer.
 #include <caliper_builder/loaders/tensor_readers.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 #include "npy_format.h"
 #include "refusals.h"
@@ -17,7 +18,7 @@ namespace {
 const uint8_t kMagic[6] = {0x93, 'N', 'U', 'M', 'P', 'Y'};
 
 Error malformed(const std::string& where, const std::string& what) {
-    return Error("loader.malformed", "The .npy header is malformed: " + what + ".", where);
+    return Error(caliper_codes::kLoaderMalformed, "The .npy header is malformed: " + what + ".", where);
 }
 
 // A reader of the restricted Python literal that numpy writes as the header.
@@ -99,10 +100,10 @@ Error parse_descr(const std::string& d, NpyHeader* h, const std::string& where) 
     const std::string size_text = d.substr(i);
     int size = 0;
     if (size_text.empty() || size_text.size() > 3) {
-        return Error("loader.unsupported", "The .npy dtype '" + d + "' is not supported.", where);
+        return Error(caliper_codes::kLoaderUnsupported, "The .npy dtype '" + d + "' is not supported.", where);
     }
     for (char c : size_text) {
-        if (c < '0' || c > '9') return Error("loader.unsupported", "The .npy dtype '" + d + "' is not supported.", where);
+        if (c < '0' || c > '9') return Error(caliper_codes::kLoaderUnsupported, "The .npy dtype '" + d + "' is not supported.", where);
         size = size * 10 + (c - '0');
     }
     DType dtype;
@@ -123,7 +124,7 @@ Error parse_descr(const std::string& d, NpyHeader* h, const std::string& where) 
             break;
         default: ok = false; dtype = DType::u8; break;
     }
-    if (!ok) return Error("loader.unsupported", "The .npy dtype '" + d + "' is not supported.", where);
+    if (!ok) return Error(caliper_codes::kLoaderUnsupported, "The .npy dtype '" + d + "' is not supported.", where);
     h->dtype = dtype;
     h->big_endian = order == '>';
     return {};
@@ -134,7 +135,7 @@ Error parse_descr(const std::string& d, NpyHeader* h, const std::string& where) 
 Error npy_header_length(const uint8_t* prefix, uint64_t prefix_size, uint64_t available, const ReaderLimits& limits,
                         uint64_t* total, const std::string& where) {
     if (prefix_size < 10 || std::memcmp(prefix, kMagic, 6) != 0) {
-        return Error("loader.malformed", "The data does not start with the .npy magic bytes.", where);
+        return Error(caliper_codes::kLoaderMalformed, "The data does not start with the .npy magic bytes.", where);
     }
     const uint8_t major = prefix[6];
     uint64_t header_len = 0, start = 0;
@@ -142,18 +143,18 @@ Error npy_header_length(const uint8_t* prefix, uint64_t prefix_size, uint64_t av
         header_len = le16(prefix + 8);
         start = 10;
     } else if (major == 2 || major == 3) {
-        if (prefix_size < 12) return Error("loader.truncated", "The .npy header is cut short.", where);
+        if (prefix_size < 12) return Error(caliper_codes::kLoaderTruncated, "The .npy header is cut short.", where);
         header_len = le32(prefix + 8);
         start = 12;
     } else {
-        return Error("loader.unsupported", "The .npy format version " + std::to_string(major) + " is not supported.",
+        return Error(caliper_codes::kLoaderUnsupported, "The .npy format version " + std::to_string(major) + " is not supported.",
                      where);
     }
     if (header_len > limits.max_npy_header) {
-        return Error("loader.too_large", "The .npy header is larger than the reader's limit.", where);
+        return Error(caliper_codes::kLoaderTooLarge, "The .npy header is larger than the reader's limit.", where);
     }
     if (!fits(start, header_len, available)) {
-        return Error("loader.truncated", "The .npy header runs past the end of the data.", where);
+        return Error(caliper_codes::kLoaderTruncated, "The .npy header runs past the end of the data.", where);
     }
     *total = start + header_len;
     return {};
@@ -171,7 +172,7 @@ Error parse_npy_header(const uint8_t* bytes, uint64_t size, NpyHeader* out, cons
         if (!lit.eat(':')) return malformed(where, "a key has no value");
         if (key == "descr") {
             if (have_descr) return malformed(where, "'descr' appears twice");
-            if (lit.peek('[')) return Error("loader.unsupported", "Structured .npy dtypes are not supported.", where);
+            if (lit.peek('[')) return Error(caliper_codes::kLoaderUnsupported, "Structured .npy dtypes are not supported.", where);
             std::string descr;
             if (!lit.string(&descr)) return malformed(where, "'descr' is not a string");
             if (Error e = parse_descr(descr, &h, where)) return e;
@@ -189,7 +190,7 @@ Error parse_npy_header(const uint8_t* bytes, uint64_t size, NpyHeader* out, cons
                 int64_t d = 0;
                 if (!lit.integer(&d)) return malformed(where, "'shape' holds something other than sizes");
                 if (h.shape.size() >= static_cast<std::size_t>(kMaxTensorRank)) {
-                    return Error("tensor.rank", "A tensor has at most 8 dimensions.", where);
+                    return Error(caliper_codes::kTensorRank, "A tensor has at most 8 dimensions.", where);
                 }
                 h.shape.push_back(d);
                 if (!lit.eat(',') && !lit.peek(')')) return malformed(where, "'shape' is not a tuple of sizes");
@@ -215,7 +216,7 @@ Error parse_npy_header(const uint8_t* bytes, uint64_t size, NpyHeader* out, cons
 TensorResult npy_convert(const uint8_t* data, const NpyHeader& h, const ReaderLimits& limits,
                          const std::string& where) {
     if (h.nbytes > limits.max_derived_bytes) {
-        return {Error("loader.too_large", "The converted tensor would exceed the reader's limit.", where), {}};
+        return {Error(caliper_codes::kLoaderTooLarge, "The converted tensor would exceed the reader's limit.", where), {}};
     }
     TensorResult r = TensorData::allocate(h.dtype, h.shape);
     if (r.error) {
@@ -297,7 +298,7 @@ TensorReadResult read_npy(const std::string& path, const ReaderLimits& limits) {
     NpyHeader h;
     if ((result.error = parse_npy_header(header.data(), header.size(), &h, path))) return result;
     if (!fits(h.data_offset, h.nbytes, f.size())) {
-        result.error = Error("loader.truncated", "The .npy file is shorter than the array its header describes.", path);
+        result.error = Error(caliper_codes::kLoaderTruncated, "The .npy file is shorter than the array its header describes.", path);
         return result;
     }
     ReadTensor t;
@@ -325,7 +326,7 @@ TensorReadResult read_npy(const std::string& path, const ReaderLimits& limits) {
 }
 
 Error write_npy(const std::string& path, const TensorData& tensor, uint64_t* data_offset) {
-    if (!tensor.valid()) return Error("loader.io", "There is no tensor to write.", path);
+    if (!tensor.valid()) return Error(caliper_codes::kLoaderIo, "There is no tensor to write.", path);
     std::string dict = "{'descr': '" + npy_descr(tensor.dtype()) + "', 'fortran_order': False, 'shape': (";
     for (std::size_t i = 0; i < tensor.shape().size(); ++i) {
         if (i) dict += ", ";
@@ -345,13 +346,13 @@ Error write_npy(const std::string& path, const TensorData& tensor, uint64_t* dat
     head.push_back(static_cast<uint8_t>(len >> 8));
     head.insert(head.end(), dict.begin(), dict.end());
     std::ofstream out(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
-    if (!out) return Error("loader.io", "The tensor file could not be created.", path);
+    if (!out) return Error(caliper_codes::kLoaderIo, "The tensor file could not be created.", path);
     out.write(reinterpret_cast<const char*>(head.data()), static_cast<std::streamsize>(head.size()));
     if (tensor.nbytes() > 0) {
         out.write(reinterpret_cast<const char*>(tensor.data()), static_cast<std::streamsize>(tensor.nbytes()));
     }
     out.close();
-    if (!out) return Error("loader.io", "The tensor file could not be written.", path);
+    if (!out) return Error(caliper_codes::kLoaderIo, "The tensor file could not be written.", path);
     if (data_offset) *data_offset = head.size();
     return {};
 }

@@ -4,6 +4,8 @@
 // entity.not_scene_panel, entity.not_found or the codec's diagnostic of a
 // malformed entity), and hands the result to the validator, whose first error
 // refuses the edit and whose warnings are kept.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/interactive_commands.h>
 
 #include <caliper_builder/blueprint/format.h>
@@ -47,9 +49,9 @@ BlueprintEdit finish_edit(blueprint::Blueprint next, const blueprint::SourceReso
 // blueprint has no such panel or the panel is of another primitive.
 Error find_scene_panel(const blueprint::Blueprint& s, const std::string& id) {
     const blueprint::Panel* p = s.find_panel(id);
-    if (!p) return Error("panel.not_found", "The blueprint has no panel " + id + ".", "args.panel");
+    if (!p) return Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + id + ".", "args.panel");
     if (p->primitive != blueprint::Primitive::scene)
-        return Error("entity.not_scene_panel",
+        return Error(caliper_codes::kEntityNotScenePanel,
                      "The panel " + id + " is a " + blueprint::to_string(p->primitive) + " panel; name a scene panel.",
                      "args.panel");
     return {};
@@ -67,7 +69,8 @@ BlueprintEdit entity_set(const blueprint::Blueprint& s, const json& args, const 
     if (Error e = find_scene_panel(s, id)) return refuse_with(std::move(e));
     const auto it = args.find("entity");
     if (it == args.end() || !it->is_object())
-        return refuse_with(Error("blueprint.bad_value", "entity.set needs an entity table.", "args.entity"));
+        return refuse_with(
+            Error(caliper_codes::kBlueprintBadValue, "entity.set needs an entity table.", "args.entity"));
     auto decoded = blueprint::entity_from_json(*it, "args.entity");
     if (!decoded.ok()) return refuse_with(first_blueprint_error(decoded.diagnostics));
 
@@ -97,7 +100,8 @@ BlueprintEdit entity_remove(const blueprint::Blueprint& s, const json& args, con
             panel.entities.erase(panel.entities.begin() + static_cast<std::ptrdiff_t>(i));
             return finish_edit(std::move(next), resolver, json{{"panel", id}});
         }
-    return refuse_with(Error("entity.not_found", "The panel " + id + " has no entity " + path + ".", "args.path"));
+    return refuse_with(
+        Error(caliper_codes::kEntityNotFound, "The panel " + id + " has no entity " + path + ".", "args.path"));
 }
 
 }  // namespace

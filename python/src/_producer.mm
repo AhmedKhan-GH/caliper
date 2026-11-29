@@ -20,6 +20,7 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include "../../src/caliper_codes.gen.h"
 #include "dlpack.h"
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
@@ -50,7 +51,7 @@ namespace {
 PyObject* g_error_type = nullptr;   // caliper._producer.ProducerError
 
 [[noreturn]] void raise(caliper_producer_status s, caliper_producer_error& e) {
-    const std::string code = e.code ? e.code : "program.unavailable";
+    const std::string code = e.code ? e.code : caliper_codes::kProgramUnavailable;
     const std::string message = e.message ? e.message : "The producer runtime refused the call.";
     const uint32_t line = e.line, column = e.column;
     caliper_producer_error_free(&e);
@@ -173,18 +174,18 @@ public:
     uint32_t bind(const std::string& name, nb::object capsule) {
         alive();
         const DLTensor* dl = tensor_of_capsule(capsule);
-        if (!dl) raise(CALIPER_PRODUCER_ARGUMENT, "program.import_refused",
+        if (!dl) raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramImportRefused,
                        "The input " + name + " is not an unconsumed DLPack capsule.");
         if (dl->device.device_type != kDLMetal)
-            raise(CALIPER_PRODUCER_IMPORT_REFUSED, "program.import_refused",
+            raise(CALIPER_PRODUCER_IMPORT_REFUSED, caliper_codes::kProgramImportRefused,
                   "The tensor " + name + " is not on the Metal device (DLPack device type " +
                       std::to_string(int(dl->device.device_type)) + ").");
         uint32_t dtype = 0, item = 0;
         if (!dtype_of(dl->dtype, &dtype, &item))
-            raise(CALIPER_PRODUCER_IMPORT_REFUSED, "program.import_refused",
+            raise(CALIPER_PRODUCER_IMPORT_REFUSED, caliper_codes::kProgramImportRefused,
                   "The tensor " + name + " has an element type that a program cannot read.");
         if (dl->ndim < 0 || dl->ndim > int(CALIPER_PRODUCER_MAX_DIMS))
-            raise(CALIPER_PRODUCER_IMPORT_REFUSED, "program.import_refused",
+            raise(CALIPER_PRODUCER_IMPORT_REFUSED, caliper_codes::kProgramImportRefused,
                   "The tensor " + name + " has more than 8 dimensions.");
         int64_t n = 1;
         for (int i = 0; i < dl->ndim; ++i) n *= dl->shape[i];
@@ -192,7 +193,7 @@ public:
             int64_t expect = 1;
             for (int i = dl->ndim - 1; i >= 0; --i) {
                 if (dl->shape[i] != 1 && dl->strides[i] != expect)
-                    raise(CALIPER_PRODUCER_IMPORT_REFUSED, "program.import_refused",
+                    raise(CALIPER_PRODUCER_IMPORT_REFUSED, caliper_codes::kProgramImportRefused,
                           "The tensor " + name + " is not contiguous, and the runtime never copies a tensor.");
                 expect *= dl->shape[i];
             }
@@ -430,7 +431,7 @@ public:
         alive();
         const bool metal = device == "mps" || device == "metal";
         if (!metal && device != "cpu")
-            raise(CALIPER_PRODUCER_ARGUMENT, "program.output_mismatch", "device is 'mps' or 'cpu'.");
+            raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramOutputMismatch, "device is 'mps' or 'cpu'.");
         caliper_producer_output o{};
         caliper_producer_error e{};
         const caliper_producer_status s = caliper_producer_read_output(rt_, program, name.c_str(), &o, &e);
@@ -517,7 +518,7 @@ private:
     struct Shape { uint32_t kind = 0, width = 0, height = 0; };
 
     void alive() const {
-        if (!rt_) raise(CALIPER_PRODUCER_ARGUMENT, "program.unavailable", "The runtime is closed.");
+        if (!rt_) raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramUnavailable, "The runtime is closed.");
     }
 
     caliper_producer* rt_ = nullptr;

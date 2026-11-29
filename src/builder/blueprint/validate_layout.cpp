@@ -8,6 +8,7 @@
 #include "validate_additions.h"
 
 #include <cmath>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -21,11 +22,11 @@ void walk(const AdditionsCheck& c, const LayoutNode& node, const std::string& pa
     if (!node.shares.empty()) {
         const std::string sp = path + ".shares";
         if (node.kind != LayoutNode::Kind::split) {
-            c.sink.error("blueprint.bad_layout", path + " is not a split, so it takes no shares.", sp);
+            c.sink.error(caliper_codes::kBlueprintBadLayout, path + " is not a split, so it takes no shares.", sp);
         } else if (node.ratio) {
-            c.sink.error("blueprint.bad_layout", path + " has both ratio and shares; shares replace the ratio.", sp);
+            c.sink.error(caliper_codes::kBlueprintBadLayout, path + " has both ratio and shares; shares replace the ratio.", sp);
         } else if (node.shares.size() != node.children.size()) {
-            c.sink.error("blueprint.bad_layout",
+            c.sink.error(caliper_codes::kBlueprintBadLayout,
                          sp + " has " + std::to_string(node.shares.size()) + " shares for " +
                              std::to_string(node.children.size()) + " children; a split has one share per child.",
                          sp);
@@ -33,19 +34,19 @@ void walk(const AdditionsCheck& c, const LayoutNode& node, const std::string& pa
         for (std::size_t i = 0; i < node.shares.size(); ++i) {
             const double s = node.shares[i];
             if (!std::isfinite(s) || s <= 0.0 || s > 1e6)
-                c.sink.error("blueprint.out_of_range", index_path(sp, i) + " must be a positive number, at most 1,000,000.",
+                c.sink.error(caliper_codes::kBlueprintOutOfRange, index_path(sp, i) + " must be a positive number, at most 1,000,000.",
                              index_path(sp, i));
         }
     }
     if (node.min) {
         const std::string mp = path + ".min";
         if (node.kind != LayoutNode::Kind::panel) {
-            c.sink.error("blueprint.bad_layout", path + " is not a leaf, so it takes no min.", mp);
+            c.sink.error(caliper_codes::kBlueprintBadLayout, path + " is not a leaf, so it takes no min.", mp);
         } else {
             const auto& m = *node.min;
             for (std::size_t i = 0; i < 2; ++i)
                 if (m[i] < kMinCells || m[i] > kMaxCells)
-                    c.sink.error("blueprint.out_of_range",
+                    c.sink.error(caliper_codes::kBlueprintOutOfRange,
                                  index_path(mp, i) + (i == 0 ? " (columns)" : " (lines)") + " must be from 4 to 400.",
                                  index_path(mp, i));
         }

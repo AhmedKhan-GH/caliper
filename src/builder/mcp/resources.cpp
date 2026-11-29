@@ -2,6 +2,7 @@
 #include <caliper_builder/mcp/resources.h>
 #include <caliper_builder/programs/pieces.h>
 
+#include "caliper_codes.gen.h"
 #include "codec.h"
 #include "names_gen.h"
 
@@ -59,7 +60,7 @@ std::string real_folder(const std::string& dir, Error* error, const char* what) 
     std::error_code ec;
     const fs::path real = fs::canonical(dir, ec);
     if (ec || !fs::is_directory(real, ec)) {
-        *error = {"mcp.bad_resource_dir", std::string("The ") + what + " folder does not exist or is not a folder.", dir};
+        *error = {caliper_codes::kMcpBadResourceDir, std::string("The ") + what + " folder does not exist or is not a folder.", dir};
         return {};
     }
     return real.string();
@@ -223,7 +224,7 @@ ResourceContent ResourceStore::read_file(const std::string& root, const std::str
     ResourceContent out;
     out.uri = uri;
     auto not_found = [&](const std::string& why) {
-        out.error = {"mcp.resource_not_found", "No such resource: " + why + ".", uri};
+        out.error = {caliper_codes::kMcpResourceNotFound, "No such resource: " + why + ".", uri};
         return out;
     };
     const std::string rel = checked_resource_path(encoded);
@@ -238,7 +239,7 @@ ResourceContent ResourceStore::read_file(const std::string& root, const std::str
     if (!has_extension(real.filename().string(), extensions)) return not_found("the file it links to has another extension");
     std::string why;
     if (!detail::read_small_file(real.string(), options_.max_file_bytes, &out.text, &why)) {
-        out.error = {"mcp.resource_unreadable", "The resource cannot be read: " + why + ".", uri};
+        out.error = {caliper_codes::kMcpResourceUnreadable, "The resource cannot be read: " + why + ".", uri};
         return out;
     }
     out.mime_type = mime_for(rel);
@@ -268,7 +269,7 @@ ResourceContent ResourceStore::read(const std::string& uri) const {
         out.text = options_.blueprint_schema_text;
         return out;
     }
-    out.error = {"mcp.resource_not_found", "No such resource: this server does not serve that URI.",
+    out.error = {caliper_codes::kMcpResourceNotFound, "No such resource: this server does not serve that URI.",
                  uri.size() <= 1024 ? uri : uri.substr(0, 1024)};
     return out;
 }

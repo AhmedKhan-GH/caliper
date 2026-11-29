@@ -25,6 +25,7 @@ The generator writes these bound code files:
 - From `registry/versions.toml`, `scripts/registry.py` generates `cmake/caliper_versions.gen.cmake`, `src/caliper_versions.gen.h`, `python/caliper/_versions_gen.py`, and `web/src/versions.gen.ts`.
 - From `registry/env.toml`, `scripts/registry.py` generates `src/host/env_gen.h`, `python/caliper/_env_gen.py`, and `web/src/env.gen.ts`.
 - From `registry/names.toml`, `scripts/registry.py` generates `src/host/names_gen.h`, `python/caliper/_names_gen.py`, and `web/src/names.gen.ts`.
+- From `registry/codes.toml`, `scripts/registry.py` generates `src/caliper_codes.gen.h`, `python/caliper/_codes_gen.py`, and `web/src/codes.gen.ts`.
 
 Drift verification protects both generated files and standalone literal copies during local work and continuous integration.
 In check mode, `scripts/registry.py` renders every full generated file, every marked Markdown block, and this index page in memory.

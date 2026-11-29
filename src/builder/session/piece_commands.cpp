@@ -9,6 +9,8 @@
 // hidden folder beside the version's folder and become the version with one
 // rename, so that a reader never sees half a piece; a mutex orders the
 // writes of this process.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/blueprint/format.h>
@@ -553,7 +555,8 @@ Given given_piece(const json& args) {
         if (!file.empty() && m.value("line", 0) > 0)
             text += " (" + file + ", line " + std::to_string(m.value("line", 0)) + ", column " +
                     std::to_string(m.value("column", 0)) + ")";
-        g.error = fail(m.value("code", "piece.bad_manifest"), text, "args.piece" + (m.contains("where") ? "." + m["where"].get<std::string>() : std::string()));
+        g.error = fail(m.value("code", caliper_codes::kPieceBadManifest), text,
+                       "args.piece" + (m.contains("where") ? "." + m["where"].get<std::string>() : std::string()));
         return g;
     }
     // Each sample's bytes match its shape: 4 bytes an element of a tensor
@@ -874,7 +877,7 @@ FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string&
                             const blueprint::PieceRef& pin) {
     if (pin.hash.empty()) {
         FoundPiece f;
-        f.error = fail("blueprint.missing_key", pin_without_hash_message(pin), "piece.hash");
+        f.error = fail(caliper_codes::kBlueprintMissingKey, pin_without_hash_message(pin), "piece.hash");
         return f;
     }
     return resolve_pin(library, workspace, blueprint, pin);
@@ -943,8 +946,8 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
                         "The piece " + piece.name + " has no parameter " + quote(kv.first) + ".", "params." + kv.first);
     }
     if (piece.draw && !program.panel)
-        return fail("blueprint.missing_key", "The piece " + piece.name + " draws, so its program names a scene panel.",
-                    "panel");
+        return fail(caliper_codes::kBlueprintMissingKey,
+                    "The piece " + piece.name + " draws, so its program names a scene panel.", "panel");
     return {};
 }
 
@@ -1093,7 +1096,7 @@ PieceSave save_inline_piece(const std::string& workspace, const blueprint::Bluep
     const json check = check_piece_json(blueprint::to_json(piece), false, nullptr);
     for (const json& m : check["messages"]) {
         if (m.value("severity", "") != "error") continue;
-        out.error = fail(m.value("code", "piece.bad_manifest"), m.value("message", ""), "args.name");
+        out.error = fail(m.value("code", caliper_codes::kPieceBadManifest), m.value("message", ""), "args.name");
         return out;
     }
     fs::path root;
@@ -1152,9 +1155,10 @@ CommandOutput piece_command(const CommandContext& context, const blueprint::Blue
         if (name == "piece.update") return piece_update(args, workspace);
         if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library);
     } catch (const std::exception& e) {
-        return CommandOutput::fail(fail("piece.internal", std::string("The piece command failed: ") + e.what()));
+        return CommandOutput::fail(
+            fail(caliper_codes::kPieceInternal, std::string("The piece command failed: ") + e.what()));
     }
-    return CommandOutput::fail(fail("command.unknown", name + " is not a piece command."));
+    return CommandOutput::fail(fail(caliper_codes::kCommandUnknown, name + " is not a piece command."));
 }
 
 }  // namespace caliper_builder

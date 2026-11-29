@@ -25,6 +25,7 @@
 // clock_time, age_text). Frame-thread only, like the embed views.
 #pragma once
 
+#include "../../caliper_codes.gen.h"
 #include "live/live_source.h"
 
 #include <cstdint>
@@ -70,7 +71,7 @@ public:
                              uint32_t count) = 0;
     virtual caliper_net::Json interpret(const std::string&, const caliper_net::Json&, uint32_t) {
         auto out = caliper_net::Json::object(), error = caliper_net::Json::object();
-        error.set("code", "interpret.unsupported"); error.set("message", "This link does not support interpretation.");
+        error.set("code", caliper_codes::kInterpretUnsupported); error.set("message", "This link does not support interpretation.");
         out.set("error", error); return out;
     }
     // The last result of the action `name`.

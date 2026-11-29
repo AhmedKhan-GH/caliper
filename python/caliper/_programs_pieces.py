@@ -5,6 +5,16 @@ from collections import deque
 import itertools
 import math
 
+from ._codes_gen import (
+    PIECE_BAD_BINDING,
+    PIECE_BAD_MANIFEST,
+    PROGRAM_BAD_LAYOUT,
+    PROGRAM_BAD_PASS,
+    PROGRAM_BAD_RESOURCE,
+    PROGRAM_OVER_LIMITS,
+    PROGRAM_RESOURCE_TOO_LARGE,
+    PROGRAM_UNKNOWN_RESOURCE,
+)
 from ._programs_types import (
     PIECE_COUNT_MAX,
     PIECE_FIELDS_MAX,
@@ -104,7 +114,7 @@ def _check_piece(p: _Program, values) -> None:
 
     m = p.manifest
 
-    def bad(text, code="piece.bad_manifest"):
+    def bad(text, code=PIECE_BAD_MANIFEST):
         raise _Refused(code, text)
 
     def whole(v, lo, hi, what):
@@ -129,7 +139,7 @@ def _check_piece(p: _Program, values) -> None:
             if src is None and x.get("optional") is True:
                 src = ""                             # an optional input left unbound
             elif not isinstance(src, str) or not src.startswith("live:") or len(src) == len("live:"):
-                raise _Refused("piece.bad_binding",
+                raise _Refused(PIECE_BAD_BINDING,
                                f"The tensor input {x['name']} needs a binding live:<tensor>.")
         p.inputs.append((x["name"], src))
         p.types[x["name"]] = (kind, dtype)
@@ -149,24 +159,24 @@ def _check_piece(p: _Program, values) -> None:
         p.param_types[x["name"]] = x.get("type", "f32")
     resources = m.get("resources") or []
     if not isinstance(resources, list) or len(resources) > PIECE_RESOURCES_MAX:
-        bad(f"A piece has at most {PIECE_RESOURCES_MAX} resources.", "program.bad_resource")
+        bad(f"A piece has at most {PIECE_RESOURCES_MAX} resources.", PROGRAM_BAD_RESOURCE)
     p.resources = []
     for x in resources:
         if not isinstance(x, dict) or not isinstance(x.get("id"), str) or \
                 x.get("kind", "buffer") not in ("buffer", "texture"):
-            bad("A resource needs an id and the kind buffer or texture.", "program.bad_resource")
+            bad("A resource needs an id and the kind buffer or texture.", PROGRAM_BAD_RESOURCE)
         fields = x.get("fields") or []
         if not isinstance(fields, list) or len(fields) > PIECE_FIELDS_MAX or \
                 not all(isinstance(f, str) for f in fields):
             bad(f"The resource {x['id']} has at most {PIECE_FIELDS_MAX} fields name: type.",
-                "program.bad_layout")
+                PROGRAM_BAD_LAYOUT)
         texture = x.get("kind") == "texture"
         element = str(x.get("element") or "")
         per_word = {"u8": 4, "u16": 2}.get(element, 1) if not fields else 1   # narrow elements in a word
         fmt = x.get("format")
         if texture and fmt is not None and fmt not in TEXTURE_FORMATS:
             bad(f"The texture {x['id']} has a format other than rgba8unorm, r8unorm or r32uint.",
-                "program.bad_resource")
+                PROGRAM_BAD_RESOURCE)
         r = {"id": x["id"], "kind": "texture" if texture else "buffer",
              "element": element, "struct": str(x.get("struct") or ""),
              "fields": list(fields),
@@ -188,17 +198,17 @@ def _check_piece(p: _Program, values) -> None:
         return
     passes = d.get("passes") or []
     if not isinstance(passes, list) or not 1 <= len(passes) <= PIECE_PASSES_MAX:
-        bad(f"A derive half has 1 to {PIECE_PASSES_MAX} passes.", "program.bad_pass")
+        bad(f"A derive half has 1 to {PIECE_PASSES_MAX} passes.", PROGRAM_BAD_PASS)
     for i, x in enumerate(passes):
         if not isinstance(x, dict) or not isinstance(x.get("entry"), str):
-            bad(f"derive.passes[{i}] needs an entry point.", "program.bad_pass")
+            bad(f"derive.passes[{i}] needs an entry point.", PROGRAM_BAD_PASS)
         wg = x.get("workgroups", [1, 1, 1])
         if not isinstance(wg, list) or len(wg) != 3:
-            bad(f"derive.passes[{i}].workgroups holds three counts.", "program.bad_pass")
+            bad(f"derive.passes[{i}].workgroups holds three counts.", PROGRAM_BAD_PASS)
         wg = tuple(whole(n, 1, WORKGROUPS_MAX, f"derive.passes[{i}].workgroups") for n in wg)
         writes = x.get("writes") or []
         if not isinstance(writes, list) or not all(isinstance(w, str) and w in ids for w in writes):
-            raise _Refused("program.unknown_resource",
+            raise _Refused(PROGRAM_UNKNOWN_RESOURCE,
                            f"derive.passes[{i}].writes names a resource that the piece lacks.")
         p.passes.append((x["entry"], wg, list(writes)))
         p.written.update(writes)
@@ -207,7 +217,7 @@ def _check_piece(p: _Program, values) -> None:
     p.every_min = whole(d.get("every", 1), 1, _mod.EVERY_MAX, "derive.every")
     t = d.get("time_ms", _mod.TIME_MS_DEFAULT)
     if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= _mod.TIME_MS_MAX:
-        bad(f"derive.time_ms is above 0 and at most {_mod.TIME_MS_MAX:g}.", "program.over_limits")
+        bad(f"derive.time_ms is above 0 and at most {_mod.TIME_MS_MAX:g}.", PROGRAM_OVER_LIMITS)
     p.time_ms = float(t)
     p.memory_mb = whole(d.get("memory_mb", _mod.MEMORY_MB_DEFAULT), 1, _mod.MEMORY_MB_MAX, "derive.memory_mb")
 
@@ -279,7 +289,7 @@ def _resource_frames(rt, p: _Program) -> list:
         total += len(data)
         limit = _mod.PUBLISHED_TEXTURE_MAX if r["kind"] == "texture" else _mod.PUBLISHED_RESOURCE_MAX
         if len(data) > limit or total > _mod.PUBLISHED_BYTES_MAX:
-            raise _Refused("program.resource_too_large",
+            raise _Refused(PROGRAM_RESOURCE_TOO_LARGE,
                            f"The published resources of {p.id} hold more than {limit} bytes "
                            f"in one resource or {_mod.PUBLISHED_BYTES_MAX} bytes together at a pass, more than a "
                            "viewer takes, thus no version could be sent. The program stopped.")

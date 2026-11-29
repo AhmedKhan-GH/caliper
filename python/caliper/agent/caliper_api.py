@@ -43,6 +43,27 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from .._codes_gen import (
+    APP_INSTRUMENT_NOT_FOUND,
+    APP_LAUNCH_REFUSED,
+    CALIPER_BAD_API_FILE,
+    CALIPER_BAD_IMAGE,
+    CALIPER_BAD_RESPONSE,
+    CALIPER_IMAGE_TOO_LARGE,
+    CALIPER_NO_API_FILE,
+    CALIPER_NO_COMMAND_LAYER,
+    CALIPER_NOT_LOOPBACK,
+    CALIPER_RESPONSE_TOO_LARGE,
+    CALIPER_TIMEOUT,
+    CALIPER_TRANSPORT,
+    CALIPER_UNREACHABLE,
+    CAPTURE_TIMEOUT,
+    CAPTURE_UNAVAILABLE,
+    COMMAND_FAILED,
+    COMMAND_INVALID_ARGS,
+    COMMAND_NOT_ALLOWED,
+    PREFIX_CALIPER,
+)
 from .._env_gen import CALIPER_DATA_DIR
 from .._names_gen import PRODUCT_TITLES
 from .._versions_gen import HTTP_API_PREFIX
@@ -122,33 +143,33 @@ def default_api_file(environ: dict | None = None) -> Path:
 
 def parse_api_file(data: bytes) -> Endpoint:
     if len(data) > MAX_API_FILE_BYTES:
-        raise ApiFileError("caliper.bad_api_file", "The API file is too large.")
+        raise ApiFileError(CALIPER_BAD_API_FILE, "The API file is too large.")
     try:
         doc = json.loads(data)
     except ValueError:
-        raise ApiFileError("caliper.bad_api_file", "The API file is not JSON.") from None
+        raise ApiFileError(CALIPER_BAD_API_FILE, "The API file is not JSON.") from None
     if not isinstance(doc, dict):
-        raise ApiFileError("caliper.bad_api_file", "The API file is not a JSON object.")
+        raise ApiFileError(CALIPER_BAD_API_FILE, "The API file is not a JSON object.")
     token = doc.get("token")
     if not isinstance(token, str) or not _TOKEN.match(token):
-        raise ApiFileError("caliper.bad_api_file", "The API file has no usable session token.")
+        raise ApiFileError(CALIPER_BAD_API_FILE, "The API file has no usable session token.")
     port = doc.get("port")
     url = doc.get("url")
     host = "127.0.0.1"
     if isinstance(url, str) and url:
         parts = urlsplit(url)
         if parts.scheme != "http" or parts.hostname is None:
-            raise ApiFileError("caliper.bad_api_file", "The API file's url is not an http address.")
+            raise ApiFileError(CALIPER_BAD_API_FILE, "The API file's url is not an http address.")
         host = parts.hostname
         if parts.port is not None:
             if isinstance(port, int) and port != parts.port:
-                raise ApiFileError("caliper.bad_api_file", "The API file's url and port disagree.")
+                raise ApiFileError(CALIPER_BAD_API_FILE, "The API file's url and port disagree.")
             port = parts.port
     if host not in _LOOPBACK_HOSTS:
-        raise ApiFileError("caliper.not_loopback",
+        raise ApiFileError(CALIPER_NOT_LOOPBACK,
                            "The API file names an address that is not on this machine; the sidecar refuses it.")
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
-        raise ApiFileError("caliper.bad_api_file", "The API file has no usable port.")
+        raise ApiFileError(CALIPER_BAD_API_FILE, "The API file has no usable port.")
     return Endpoint(host=host.strip("[]"), port=port, token=token)
 
 
@@ -157,10 +178,10 @@ def read_api_file(path: Path) -> Endpoint:
         with path.open("rb") as f:
             data = f.read(MAX_API_FILE_BYTES + 1)
     except FileNotFoundError:
-        raise ApiFileError("caliper.no_api_file",
+        raise ApiFileError(CALIPER_NO_API_FILE,
                            f"{PRODUCT_TITLES['http_api']} is not running: there is no API file. Start Caliper with the API on.") from None
     except OSError as exc:
-        raise ApiFileError("caliper.no_api_file", f"The API file cannot be read: {exc.strerror or 'error'}.") from None
+        raise ApiFileError(CALIPER_NO_API_FILE, f"The API file cannot be read: {exc.strerror or 'error'}.") from None
     endpoint = parse_api_file(data)
     SCRUBBER.register(endpoint.token)
     return endpoint
@@ -239,9 +260,9 @@ def _error(code: str, message: str, where: str = "") -> ToolOutput:
 def _with_image(result: dict, png: bytes) -> ToolOutput:
     size = png_size(png)
     if size is None:
-        return _error("caliper.bad_image", "Caliper returned an image that is not a PNG.")
+        return _error(CALIPER_BAD_IMAGE, "Caliper returned an image that is not a PNG.")
     if len(png) > MAX_IMAGE_BYTES:
-        return _error("caliper.image_too_large",
+        return _error(CALIPER_IMAGE_TOO_LARGE,
                       f"The image is {len(png)} bytes, more than the {MAX_IMAGE_BYTES} bytes a model request takes. "
                       "Render a smaller panel instead.")
     rest = {k: v for k, v in result.items() if k != "png_base64"}
@@ -255,11 +276,11 @@ def _with_image(result: dict, png: bytes) -> ToolOutput:
 def output_from_envelope(envelope: Any) -> ToolOutput:
     """A command result envelope (contracts section 7) as a tool output."""
     if not isinstance(envelope, dict) or not isinstance(envelope.get("ok"), bool):
-        return _error("caliper.bad_response",
+        return _error(CALIPER_BAD_RESPONSE,
                       f"{PRODUCT_TITLES['http_api']} answered with something that is not a result envelope.")
     if not envelope["ok"]:
         err = envelope.get("error") if isinstance(envelope.get("error"), dict) else {}
-        code = err.get("code") if isinstance(err.get("code"), str) else "command.failed"
+        code = err.get("code") if isinstance(err.get("code"), str) else COMMAND_FAILED
         message = err.get("message") if isinstance(err.get("message"), str) else "The command failed."
         where = err.get("where") if isinstance(err.get("where"), str) else ""
         out = _error(code, message, where)
@@ -271,7 +292,7 @@ def output_from_envelope(envelope: Any) -> ToolOutput:
         try:
             png = base64.b64decode(result["png_base64"], validate=True)
         except (binascii.Error, ValueError):
-            return _error("caliper.bad_image", "Caliper returned an image that is not valid base64.")
+            return _error(CALIPER_BAD_IMAGE, "Caliper returned an image that is not valid base64.")
         return _with_image(result, png)
     text = json.dumps(result, sort_keys=True, ensure_ascii=False)
     return ToolOutput(ok=True, text=_truncate(text), result=result)
@@ -328,7 +349,7 @@ class CaliperApi:
                 async for chunk in response.aiter_bytes():
                     total += len(chunk)
                     if total > MAX_RESPONSE_BYTES:
-                        raise ApiFileError("caliper.response_too_large",
+                        raise ApiFileError(CALIPER_RESPONSE_TOO_LARGE,
                                            f"{PRODUCT_TITLES['http_api']} sent more than 32 MiB.")
                     chunks.append(chunk)
             finally:
@@ -345,22 +366,22 @@ class CaliperApi:
         except ApiFileError as exc:
             return _error(exc.code, str(exc))
         except httpx2.ConnectError:
-            return _error("caliper.unreachable",
+            return _error(CALIPER_UNREACHABLE,
                           f"{PRODUCT_TITLES['http_api']} is not reachable. Is Caliper running with the API on?")
         except httpx2.TimeoutException:
-            return _error("caliper.timeout",
+            return _error(CALIPER_TIMEOUT,
                           f"{PRODUCT_TITLES['http_api']} did not answer within {int(CALL_TIMEOUT_S)} seconds.")
         except httpx2.HTTPError as exc:
-            return _error("caliper.transport",
+            return _error(CALIPER_TRANSPORT,
                           f"The call to {PRODUCT_TITLES['http_api']} failed: {describe_exception(exc)}")
 
     async def _call(self, command: str, args: dict, group: str, preview: str = "") -> ToolOutput:
         if command in self._not_for_agents:
             # Offered to no model (tools.offered_to_the_model); a call made anyway is
             # not sent, and is refused with the command layer's own code for it.
-            return _error("command.not_allowed", f"{command} is the person's own tool, so an agent cannot run it; to "
-                                                 "take back a change, send an edit that reverts it, which the person "
-                                                 "reviews.", "origin")
+            return _error(COMMAND_NOT_ALLOWED, f"{command} is the person's own tool, so an agent cannot run it; to "
+                                               "take back a change, send an edit that reverts it, which the person "
+                                               "reviews.", "origin")
         if command == "app.info":
             return self._plain(await self._send("GET", f"{_API_PREFIX}/info"))
         if command == "app.instruments":
@@ -369,23 +390,23 @@ class CaliperApi:
             instrument = args.get("id")
             if not isinstance(instrument, str) or not _INSTRUMENT_ID.match(instrument):
                 return _error(
-                    "command.invalid_args",
+                    COMMAND_INVALID_ARGS,
                     "id must be 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments.",
                     "args.id",
                 )
             response = await self._send("POST", f"{_API_PREFIX}/instruments/{quote(instrument, safe='')}/launch")
-            return self._plain(response, {404: "app.instrument_not_found", 409: "app.launch_refused",
-                                          400: "command.invalid_args"})
+            return self._plain(response, {404: APP_INSTRUMENT_NOT_FOUND, 409: APP_LAUNCH_REFUSED,
+                                          400: COMMAND_INVALID_ARGS})
         if command == "capture.frame":
             response = await self._send("GET", f"{_API_PREFIX}/capture.png")
             if response.status_code == 200:
                 return _with_image({}, response.content)
-            return self._plain(response, {501: "capture.unavailable", 504: "capture.timeout",
-                                          503: "capture.unavailable"})
+            return self._plain(response, {501: CAPTURE_UNAVAILABLE, 504: CAPTURE_TIMEOUT,
+                                          503: CAPTURE_UNAVAILABLE})
 
         body = json.dumps(args, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(body) > MAX_ARGS_BYTES:
-            return _error("command.invalid_args",
+            return _error(COMMAND_INVALID_ARGS,
                           f"The arguments are larger than 1 MiB, the most {PRODUCT_TITLES['http_api']} takes.")
         headers = {"X-Caliper-Origin": "agent"}
         if group:
@@ -394,7 +415,7 @@ class CaliperApi:
             headers["X-Caliper-Preview"] = preview
         response = await self._send("POST", f"{_API_PREFIX}/commands/{quote(command, safe='.')}", body=body, headers=headers)
         if response.status_code == 404:
-            return _error("caliper.no_command_layer",
+            return _error(CALIPER_NO_COMMAND_LAYER,
                           f"{PRODUCT_TITLES['app']} has no command layer yet ({PRODUCT_TITLES['http_api']} answered 404), "
                           "so only app_info, app_instruments, app_launch and capture_frame work.")
         if response.status_code != 200:
@@ -402,7 +423,7 @@ class CaliperApi:
         try:
             envelope = json.loads(response.content)
         except ValueError:
-            return _error("caliper.bad_response",
+            return _error(CALIPER_BAD_RESPONSE,
                           f"{PRODUCT_TITLES['http_api']} answered with something that is not JSON.")
         return output_from_envelope(envelope)
 
@@ -414,7 +435,7 @@ class CaliperApi:
                 reason = doc["error"][:2000]
         except ValueError:
             pass
-        code = (codes or {}).get(response.status_code, f"caliper.http_{response.status_code}")
+        code = (codes or {}).get(response.status_code, f"{PREFIX_CALIPER}http_{response.status_code}")
         message = f"{PRODUCT_TITLES['http_api']} answered HTTP {response.status_code}"
         return _error(code, f"{message}: {reason}" if reason else f"{message}.")
 
@@ -424,7 +445,7 @@ class CaliperApi:
         try:
             result = json.loads(response.content)
         except ValueError:
-            return _error("caliper.bad_response",
+            return _error(CALIPER_BAD_RESPONSE,
                           f"{PRODUCT_TITLES['http_api']} answered with something that is not JSON.")
         return ToolOutput(ok=True, text=_truncate(json.dumps(result, sort_keys=True, ensure_ascii=False)), result=result)
 

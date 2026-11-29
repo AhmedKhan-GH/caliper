@@ -1,5 +1,6 @@
 #include <caliper_builder/acp/acp_client.h>
 
+#include "caliper_codes.gen.h"
 #include "progress_watchdog.h"
 
 #include <algorithm>
@@ -353,18 +354,18 @@ struct AcpClient::State {
 
 void AcpClient::State::on_update(const json& params) {
     if (!params.is_object()) {
-        fault("acp.bad_update", "A session/update without params was dropped.");
+        fault(caliper_codes::kAcpBadUpdate, "A session/update without params was dropped.");
         return;
     }
     std::string sid;
     if (!get_string(params, "sessionId", &sid) || sid.size() > kMaxIdBytes) {
-        fault("acp.bad_update", "A session/update without a session id was dropped.");
+        fault(caliper_codes::kAcpBadUpdate, "A session/update without a session id was dropped.");
         return;
     }
     auto upd = params.find("update");
     std::string kind;
     if (upd == params.end() || !upd->is_object() || !get_string(*upd, "sessionUpdate", &kind)) {
-        fault("acp.bad_update", "A session/update without an update kind was dropped.");
+        fault(caliper_codes::kAcpBadUpdate, "A session/update without an update kind was dropped.");
         return;
     }
     {
@@ -375,7 +376,7 @@ void AcpClient::State::on_update(const json& params) {
         }
     }
     if (sid.empty()) {
-        fault("acp.bad_update", "A session/update for another session was dropped.", kind);
+        fault(caliper_codes::kAcpBadUpdate, "A session/update for another session was dropped.", kind);
         return;
     }
 
@@ -389,7 +390,7 @@ void AcpClient::State::on_update(const json& params) {
                                                   : AcpEventKind::agent_thought_chunk;
         auto content = u.find("content");
         if (content == u.end() || !content->is_object()) {
-            fault("acp.bad_update", "A message chunk without content was dropped.", kind);
+            fault(caliper_codes::kAcpBadUpdate, "A message chunk without content was dropped.", kind);
             return;
         }
         parse_content_block(*content, &ev.content_type, &ev.text);
@@ -397,14 +398,14 @@ void AcpClient::State::on_update(const json& params) {
     } else if (kind == "tool_call" || kind == "tool_call_update") {
         ev.kind = kind == "tool_call" ? AcpEventKind::tool_call : AcpEventKind::tool_call_update;
         if (!parse_tool_call(u, kind == "tool_call_update", &ev.tool_call)) {
-            fault("acp.bad_update", "A tool call without an id or a title was dropped.", kind);
+            fault(caliper_codes::kAcpBadUpdate, "A tool call without an id or a title was dropped.", kind);
             return;
         }
     } else if (kind == "plan") {
         ev.kind = AcpEventKind::plan;
         auto entries = u.find("entries");
         if (entries == u.end() || !entries->is_array()) {
-            fault("acp.bad_update", "A plan without entries was dropped.", kind);
+            fault(caliper_codes::kAcpBadUpdate, "A plan without entries was dropped.", kind);
             return;
         }
         for (const auto& e : *entries) {
@@ -419,7 +420,7 @@ void AcpClient::State::on_update(const json& params) {
         ev.kind = AcpEventKind::available_commands;
         auto cmds = u.find("availableCommands");
         if (cmds == u.end() || !cmds->is_array()) {
-            fault("acp.bad_update", "A command list without commands was dropped.", kind);
+            fault(caliper_codes::kAcpBadUpdate, "A command list without commands was dropped.", kind);
             return;
         }
         for (const auto& c : *cmds) {
@@ -434,7 +435,7 @@ void AcpClient::State::on_update(const json& params) {
     } else if (kind == "current_mode_update") {
         ev.kind = AcpEventKind::current_mode;
         if (!get_string(u, "currentModeId", &ev.mode_id)) {
-            fault("acp.bad_update", "A mode change without a mode id was dropped.", kind);
+            fault(caliper_codes::kAcpBadUpdate, "A mode change without a mode id was dropped.", kind);
             return;
         }
     } else {
@@ -448,7 +449,7 @@ void AcpClient::State::on_update(const json& params) {
 void AcpClient::State::on_permission(const json& id, const json& params) {
     auto refuse = [&](const std::string& message) {
         peer->respond_error(id, rpc_code::invalid_params, message);
-        fault("acp.bad_request", message, "session/request_permission");
+        fault(caliper_codes::kAcpBadRequest, message, "session/request_permission");
     };
     if (!params.is_object()) return refuse("The permission request has no params.");
     std::string sid;
@@ -495,7 +496,7 @@ void AcpClient::State::on_permission(const json& id, const json& params) {
         return;
     }
     peer->respond_error(id, rpc_code::resource_not_found, "Unknown session.");
-    fault("acp.bad_request", "A permission request for another session was refused.", "session/request_permission");
+    fault(caliper_codes::kAcpBadRequest, "A permission request for another session was refused.", "session/request_permission");
 }
 
 void AcpClient::State::on_cancel_request(const json& params) {
@@ -552,23 +553,23 @@ void AcpClient::State::on_prompt_done(std::uint64_t seq, RpcResult r) {
             if (!r.result.is_object() || !get_string(r.result, "stopReason", &ev.stop_reason) ||
                 ev.stop_reason.empty() || ev.stop_reason.size() > 64) {
                 ev.stop_reason.clear();
-                ev.error = {"acp.bad_response", "The agent ended the turn without a stop reason.", "session/prompt"};
+                ev.error = {caliper_codes::kAcpBadResponse, "The agent ended the turn without a stop reason.", "session/prompt"};
             }
             ev.raw = r.result;
-        } else if (cancelled && r.error.code == "rpc.timeout") {
+        } else if (cancelled && r.error.code == caliper_codes::kRpcTimeout) {
             ev.stop_reason = "cancelled";
-            ev.error = {"acp.cancel_unanswered",
+            ev.error = {caliper_codes::kAcpCancelUnanswered,
                         "The agent did not end the turn after it was cancelled; stop the agent to end it.",
                         "session/prompt"};
-        } else if (r.error.code == "rpc.closed") {
-            ev.error = {"acp.agent_exited", "The agent stopped during the turn.", "session/prompt"};
-        } else if (cancelled && r.error.code == "rpc.remote_error") {
+        } else if (r.error.code == caliper_codes::kRpcClosed) {
+            ev.error = {caliper_codes::kAcpAgentExited, "The agent stopped during the turn.", "session/prompt"};
+        } else if (cancelled && r.error.code == caliper_codes::kRpcRemoteError) {
             // ACP asks agents to answer a cancelled turn with the cancelled stop
             // reason, not an error; one that errs is treated as cancelled.
             ev.stop_reason = "cancelled";
             ev.raw = {{"error", r.error.message}};
         } else {
-            ev.error = {"acp.prompt_failed", "The agent could not run the turn: " + r.error.message, "session/prompt"};
+            ev.error = {caliper_codes::kAcpPromptFailed, "The agent could not run the turn: " + r.error.message, "session/prompt"};
         }
         push_locked(std::move(ev));
     }
@@ -592,9 +593,9 @@ void AcpClient::State::on_closed(const Error& reason) {
     if (process && process->wait_for(1000, &st)) {
         ev.has_exit_status = true;
         ev.exit_status = st;
-        ev.error = {"acp.agent_exited", "The agent exited with " + st.describe() + "."};
+        ev.error = {caliper_codes::kAcpAgentExited, "The agent exited with " + st.describe() + "."};
     } else {
-        ev.error = {"acp.agent_exited", "The agent closed its output but is still running."};
+        ev.error = {caliper_codes::kAcpAgentExited, "The agent closed its output but is still running."};
     }
     std::lock_guard<std::mutex> lock(mutex);
     agent_gone = true;
@@ -621,7 +622,7 @@ void AcpClient::State::check_watchdogs() {
         const int secs = std::max(1, options.stall_timeout_ms / 1000);
         span = std::to_string(secs) + (secs == 1 ? " second" : " seconds");
     }
-    ev.error = {"acp.stalled", "The agent has sent nothing for " + span + " in this turn."};
+    ev.error = {caliper_codes::kAcpStalled, "The agent has sent nothing for " + span + " in this turn."};
     push_locked(std::move(ev));
 }
 
@@ -653,9 +654,9 @@ void AcpClient::shutdown() { state_->stop_agent(); }
 
 Error AcpClient::start(AgentInfo* info) {
     State& s = *state_;
-    if (s.process) return {"acp.already_started", "The agent has already been started."};
+    if (s.process) return {caliper_codes::kAcpAlreadyStarted, "The agent has already been started."};
     if (s.options.agent_argv.empty() || s.options.agent_argv[0].empty())
-        return {"acp.bad_argument", "No agent command was given."};
+        return {caliper_codes::kAcpBadArgument, "No agent command was given."};
 
     SpawnOptions so;
     so.argv = s.options.agent_argv;
@@ -680,7 +681,7 @@ Error AcpClient::start(AgentInfo* info) {
         s.peer->on_request(method, [sp, method](const json& id, const json&) {
             sp->peer->respond_error(id, rpc_code::method_not_found,
                                     "Method not found: " + method + " (this client declined the capability)");
-            sp->fault("acp.declined_method", "The agent called " + method + ", which this client declined.", method);
+            sp->fault(caliper_codes::kAcpDeclinedMethod, "The agent called " + method + ", which this client declined.", method);
         });
     }
     s.peer->on_fault([sp](const Error& f) { sp->fault(f.code, f.message, f.where); });
@@ -700,19 +701,19 @@ Error AcpClient::start(AgentInfo* info) {
         return err;
     };
     if (!r.ok()) {
-        if (r.error.code == "rpc.closed")
-            return fail({"acp.agent_exited", "The agent exited before it answered initialize.", "initialize"});
-        if (r.error.code == "rpc.timeout")
-            return fail({"rpc.timeout", "The agent did not answer initialize in time.", "initialize"});
-        return fail({"acp.bad_response", "The agent refused initialize: " + r.error.message, "initialize"});
+        if (r.error.code == caliper_codes::kRpcClosed)
+            return fail({caliper_codes::kAcpAgentExited, "The agent exited before it answered initialize.", "initialize"});
+        if (r.error.code == caliper_codes::kRpcTimeout)
+            return fail({caliper_codes::kRpcTimeout, "The agent did not answer initialize in time.", "initialize"});
+        return fail({caliper_codes::kAcpBadResponse, "The agent refused initialize: " + r.error.message, "initialize"});
     }
-    if (!r.result.is_object()) return fail({"acp.bad_response", "The agent's initialize answer is not an object.", "initialize"});
+    if (!r.result.is_object()) return fail({caliper_codes::kAcpBadResponse, "The agent's initialize answer is not an object.", "initialize"});
     auto pv = r.result.find("protocolVersion");
     if (pv == r.result.end() || !pv->is_number_integer())
-        return fail({"acp.bad_response", "The agent's initialize answer has no protocol version.", "initialize"});
+        return fail({caliper_codes::kAcpBadResponse, "The agent's initialize answer has no protocol version.", "initialize"});
     const auto version = pv->get<std::int64_t>();
     if (version != kAcpProtocolVersion)
-        return fail({"acp.version_unsupported",
+        return fail({caliper_codes::kAcpVersionUnsupported,
                      "The agent speaks ACP version " + std::to_string(version) + "; Caliper speaks version " +
                          std::to_string(kAcpProtocolVersion) + ".",
                      "initialize"});
@@ -746,7 +747,7 @@ Error AcpClient::start(AgentInfo* info) {
 
 Error AcpClient::authenticate(const std::string& method_id, int timeout_ms) {
     State& s = *state_;
-    if (!s.peer || !s.started) return {"acp.not_started", "The agent has not been started."};
+    if (!s.peer || !s.started) return {caliper_codes::kAcpNotStarted, "The agent has not been started."};
     bool advertised = false;
     for (const auto& m : s.agent.auth_methods) {
         std::string id;
@@ -757,9 +758,9 @@ Error AcpClient::authenticate(const std::string& method_id, int timeout_ms) {
         }
     }
     if (!advertised)
-        return {"acp.bad_argument", "The agent advertises no login method of type agent with that id.", method_id};
+        return {caliper_codes::kAcpBadArgument, "The agent advertises no login method of type agent with that id.", method_id};
     RpcResult r = s.peer->call_sync("authenticate", json{{"methodId", method_id}}, timeout_ms);
-    if (!r.ok()) return {"acp.auth_required", "The agent's login did not complete: " + r.error.message, method_id};
+    if (!r.ok()) return {caliper_codes::kAcpAuthRequired, "The agent's login did not complete: " + r.error.message, method_id};
     return {};
 }
 
@@ -769,23 +770,23 @@ namespace {
 // is refused before anything walks it recursively, then measures its text.
 Error check_session_meta(const json& meta) {
     if (meta.is_null()) return {};
-    if (!meta.is_object()) return {"acp.bad_argument", "The session's _meta is a JSON object.", "_meta"};
+    if (!meta.is_object()) return {caliper_codes::kAcpBadArgument, "The session's _meta is a JSON object.", "_meta"};
     std::vector<std::pair<const json*, int>> todo{{&meta, 1}};
     std::size_t values = 0;
     while (!todo.empty()) {
         const auto [v, depth] = todo.back();
         todo.pop_back();
         if (++values > kMaxSessionMetaValues)
-            return {"acp.bad_argument",
+            return {caliper_codes::kAcpBadArgument,
                     "The session's _meta holds more than " + std::to_string(kMaxSessionMetaValues) + " values.", "_meta"};
         if (depth > kMaxSessionMetaDepth)
-            return {"acp.bad_argument",
+            return {caliper_codes::kAcpBadArgument,
                     "The session's _meta nests deeper than " + std::to_string(kMaxSessionMetaDepth) + " levels.", "_meta"};
         if (v->is_structured())
             for (const auto& child : *v) todo.emplace_back(&child, depth + 1);
     }
     if (meta.dump(-1, ' ', false, json::error_handler_t::replace).size() > kMaxSessionMetaBytes)
-        return {"acp.bad_argument",
+        return {caliper_codes::kAcpBadArgument,
                 "The session's _meta is larger than " + std::to_string(kMaxSessionMetaBytes >> 10) + " KiB.", "_meta"};
     return {};
 }
@@ -795,14 +796,14 @@ Error check_session_meta(const json& meta) {
 Error AcpClient::new_session(const std::string& cwd, const std::vector<McpServer>& mcp_servers, SessionInfo* session,
                              const json& meta) {
     State& s = *state_;
-    if (!s.peer || !s.started) return {"acp.not_started", "The agent has not been started."};
+    if (!s.peer || !s.started) return {caliper_codes::kAcpNotStarted, "The agent has not been started."};
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        if (s.agent_gone) return {"acp.agent_exited", "The agent is no longer running."};
+        if (s.agent_gone) return {caliper_codes::kAcpAgentExited, "The agent is no longer running."};
     }
     std::error_code ec;
     if (cwd.empty() || !std::filesystem::path(cwd).is_absolute() || !std::filesystem::is_directory(cwd, ec))
-        return {"acp.bad_argument", "The session folder must be an absolute path to a folder.", cwd};
+        return {caliper_codes::kAcpBadArgument, "The session folder must be an absolute path to a folder.", cwd};
 
     std::string path_list;
     for (const auto& v : s.options.agent_env)
@@ -815,13 +816,13 @@ Error AcpClient::new_session(const std::string& cwd, const std::vector<McpServer
     std::set<std::string> names;
     for (const auto& m : mcp_servers) {
         if (m.name.empty() || m.name.size() > 256 || !names.insert(m.name).second)
-            return {"acp.bad_argument", "Each MCP server needs a name of its own.", m.name};
-        if (m.command.empty()) return {"acp.bad_argument", "An MCP server has no command.", m.name};
+            return {caliper_codes::kAcpBadArgument, "Each MCP server needs a name of its own.", m.name};
+        if (m.command.empty()) return {caliper_codes::kAcpBadArgument, "An MCP server has no command.", m.name};
         std::string command = m.command;
         if (command.find('/') == std::string::npos) {
             command = find_executable(command, path_list);
             if (command.empty())
-                return {"acp.bad_argument", "The MCP server command " + m.command + " was not found on PATH.", m.name};
+                return {caliper_codes::kAcpBadArgument, "The MCP server command " + m.command + " was not found on PATH.", m.name};
         } else if (!std::filesystem::path(command).is_absolute()) {
             command = std::filesystem::absolute(command, ec).lexically_normal().string();
         }
@@ -835,25 +836,25 @@ Error AcpClient::new_session(const std::string& cwd, const std::vector<McpServer
     if (!meta.is_null()) params["_meta"] = meta;
     RpcResult r = s.peer->call_sync("session/new", params, s.options.request_timeout_ms);
     if (!r.ok()) {
-        if (r.error.code == "rpc.remote_error" && r.rpc_code == rpc_code::auth_required) {
+        if (r.error.code == caliper_codes::kRpcRemoteError && r.rpc_code == rpc_code::auth_required) {
             std::string methods;
             for (const auto& m : s.agent.auth_methods) {
                 std::string name;
                 if (m.is_object() && get_string(m, "name", &name)) methods += (methods.empty() ? "" : ", ") + name;
             }
-            return {"acp.auth_required",
+            return {caliper_codes::kAcpAuthRequired,
                     "The agent asks for a login. Log in with the agent's own command, then start again" +
                         (methods.empty() ? std::string(".") : " (the agent offers: " + methods + ")."),
                     "session/new"};
         }
-        if (r.error.code == "rpc.closed")
-            return {"acp.agent_exited", "The agent exited before it answered session/new.", "session/new"};
-        if (r.error.code == "rpc.timeout") return r.error;
-        return {"acp.bad_response", "The agent refused session/new: " + r.error.message, "session/new"};
+        if (r.error.code == caliper_codes::kRpcClosed)
+            return {caliper_codes::kAcpAgentExited, "The agent exited before it answered session/new.", "session/new"};
+        if (r.error.code == caliper_codes::kRpcTimeout) return r.error;
+        return {caliper_codes::kAcpBadResponse, "The agent refused session/new: " + r.error.message, "session/new"};
     }
     std::string sid;
     if (!r.result.is_object() || !get_string(r.result, "sessionId", &sid) || sid.empty() || sid.size() > kMaxIdBytes)
-        return {"acp.bad_response", "The agent's session/new answer has no session id.", "session/new"};
+        return {caliper_codes::kAcpBadResponse, "The agent's session/new answer has no session id.", "session/new"};
     {
         std::lock_guard<std::mutex> lock(s.mutex);
         s.session_id = sid;
@@ -875,22 +876,22 @@ Error AcpClient::set_config_option(const std::string& config_id, const std::stri
     std::string sid;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        if (!s.started || !s.peer) return {"acp.not_started", "The agent has not been started."};
-        if (s.agent_gone) return {"acp.agent_exited", "The agent is no longer running."};
-        if (s.session_id.empty()) return {"acp.no_session", "No session has been created."};
+        if (!s.started || !s.peer) return {caliper_codes::kAcpNotStarted, "The agent has not been started."};
+        if (s.agent_gone) return {caliper_codes::kAcpAgentExited, "The agent is no longer running."};
+        if (s.session_id.empty()) return {caliper_codes::kAcpNoSession, "No session has been created."};
         sid = s.session_id;
     }
     if (config_id.empty() || config_id.size() > 256 || value.size() > 4096)
-        return {"acp.bad_argument", "A config option needs an id and a value of bounded size."};
+        return {caliper_codes::kAcpBadArgument, "A config option needs an id and a value of bounded size."};
     RpcResult r = s.peer->call_sync("session/set_config_option",
                                     json{{"sessionId", sid}, {"configId", config_id}, {"value", value}},
                                     s.options.request_timeout_ms);
     if (!r.ok()) {
-        if (r.error.code == "rpc.closed")
-            return {"acp.agent_exited", "The agent exited before it answered session/set_config_option.",
+        if (r.error.code == caliper_codes::kRpcClosed)
+            return {caliper_codes::kAcpAgentExited, "The agent exited before it answered session/set_config_option.",
                     "session/set_config_option"};
-        if (r.error.code == "rpc.timeout") return r.error;
-        return {"acp.bad_response", "The agent refused session/set_config_option: " + r.error.message,
+        if (r.error.code == caliper_codes::kRpcTimeout) return r.error;
+        return {caliper_codes::kAcpBadResponse, "The agent refused session/set_config_option: " + r.error.message,
                 "session/set_config_option"};
     }
     if (config_options) {
@@ -906,23 +907,23 @@ Error AcpClient::close_session() {
     bool offered = false;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        if (!s.started || !s.peer) return {"acp.not_started", "The agent has not been started."};
-        if (s.agent_gone) return {"acp.agent_exited", "The agent is no longer running."};
-        if (s.session_id.empty()) return {"acp.no_session", "No session has been created."};
-        if (s.turn_active) return {"acp.turn_active", "A turn is running; cancel it before closing the session."};
+        if (!s.started || !s.peer) return {caliper_codes::kAcpNotStarted, "The agent has not been started."};
+        if (s.agent_gone) return {caliper_codes::kAcpAgentExited, "The agent is no longer running."};
+        if (s.session_id.empty()) return {caliper_codes::kAcpNoSession, "No session has been created."};
+        if (s.turn_active) return {caliper_codes::kAcpTurnActive, "A turn is running; cancel it before closing the session."};
         sid = s.session_id;
         const json& caps = s.agent.capabilities;
         offered = caps.is_object() && caps.contains("sessionCapabilities") && caps["sessionCapabilities"].is_object() &&
                   caps["sessionCapabilities"].contains("close");
     }
     if (!offered)
-        return {"acp.unsupported", "The agent does not offer session/close.", "session/close"};
+        return {caliper_codes::kAcpUnsupported, "The agent does not offer session/close.", "session/close"};
     RpcResult r = s.peer->call_sync("session/close", json{{"sessionId", sid}}, s.options.request_timeout_ms);
     if (!r.ok()) {
-        if (r.error.code == "rpc.closed")
-            return {"acp.agent_exited", "The agent exited before it answered session/close.", "session/close"};
-        if (r.error.code == "rpc.timeout") return r.error;
-        return {"acp.bad_response", "The agent refused session/close: " + r.error.message, "session/close"};
+        if (r.error.code == caliper_codes::kRpcClosed)
+            return {caliper_codes::kAcpAgentExited, "The agent exited before it answered session/close.", "session/close"};
+        if (r.error.code == caliper_codes::kRpcTimeout) return r.error;
+        return {caliper_codes::kAcpBadResponse, "The agent refused session/close: " + r.error.message, "session/close"};
     }
     std::lock_guard<std::mutex> lock(s.mutex);
     if (s.session_id == sid) s.session_id.clear();
@@ -936,15 +937,15 @@ Error AcpClient::prompt(const std::string& text) {
 Error AcpClient::prompt_blocks(const json& content_blocks) {
     State& s = *state_;
     if (!content_blocks.is_array() || content_blocks.empty())
-        return {"acp.bad_argument", "A prompt needs at least one content block."};
+        return {caliper_codes::kAcpBadArgument, "A prompt needs at least one content block."};
     std::uint64_t seq = 0;
     std::string sid;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        if (!s.started || !s.peer) return {"acp.not_started", "The agent has not been started."};
-        if (s.agent_gone) return {"acp.agent_exited", "The agent is no longer running."};
-        if (s.session_id.empty()) return {"acp.no_session", "No session has been created."};
-        if (s.turn_active) return {"acp.turn_active", "A turn is already running; cancel it or wait for its end."};
+        if (!s.started || !s.peer) return {caliper_codes::kAcpNotStarted, "The agent has not been started."};
+        if (s.agent_gone) return {caliper_codes::kAcpAgentExited, "The agent is no longer running."};
+        if (s.session_id.empty()) return {caliper_codes::kAcpNoSession, "No session has been created."};
+        if (s.turn_active) return {caliper_codes::kAcpTurnActive, "A turn is already running; cancel it or wait for its end."};
         s.turn_active = true;
         s.cancel_requested = false;
         s.stall_reported = false;
@@ -975,7 +976,7 @@ Error AcpClient::cancel() {
     std::string sid;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        if (!s.turn_active) return {"acp.no_turn", "No turn is running."};
+        if (!s.turn_active) return {caliper_codes::kAcpNoTurn, "No turn is running."};
         if (s.cancel_requested) return {};
         s.cancel_requested = true;
         call_id = s.prompt_call_id;
@@ -1007,11 +1008,11 @@ Error AcpClient::respond_permission(std::uint64_t permission_id, const std::stri
         std::lock_guard<std::mutex> lock(s.mutex);
         auto it = s.permissions.find(permission_id);
         if (it == s.permissions.end())
-            return {"acp.unknown_permission", "No open permission request has that id.",
+            return {caliper_codes::kAcpUnknownPermission, "No open permission request has that id.",
                     std::to_string(permission_id)};
         const auto& ids = it->second.option_ids;
         if (std::find(ids.begin(), ids.end(), option_id) == ids.end())
-            return {"acp.unknown_option", "The permission request offers no option with that id.", option_id};
+            return {caliper_codes::kAcpUnknownOption, "The permission request offers no option with that id.", option_id};
         rpc_id = it->second.rpc_id;
         s.permissions.erase(it);
         s.turn_watchdog_.touch();
@@ -1026,7 +1027,7 @@ bool AcpClient::poll(AcpEvent* event) {
     if (s.dropped > 0) {
         event->kind = AcpEventKind::protocol_fault;
         event->session_id = s.session_id;
-        event->error = {"acp.events_dropped",
+        event->error = {caliper_codes::kAcpEventsDropped,
                         std::to_string(s.dropped) + " events were dropped because nobody read the queue."};
         s.dropped = 0;
         return true;

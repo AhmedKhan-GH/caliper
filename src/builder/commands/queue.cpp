@@ -1,5 +1,7 @@
 #include <caliper_builder/commands/queue.h>
 
+#include "../../caliper_codes.gen.h"
+
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -9,7 +11,7 @@ namespace caliper_builder {
 namespace {
 
 CommandResult shutdown_result(const std::string& id) {
-    return CommandResult::failure(id, Error("command.shutdown", "The command queue shut down before this completed.", ""));
+    return CommandResult::failure(id, Error(caliper_codes::kCommandShutdown, "The command queue shut down before this completed.", ""));
 }
 
 std::future<CommandResult> ready(CommandResult result) {
@@ -35,7 +37,7 @@ std::future<CommandResult> CommandQueue::enqueue(Item item) {
     if (shut_) return ready(shutdown_result(id));
     if (items_.size() >= options_.max_waiting)
         return ready(CommandResult::failure(
-            id, Error("command.queue_full", "Too many commands already wait to run; try again later.", "")));
+            id, Error(caliper_codes::kCommandQueueFull, "Too many commands already wait to run; try again later.", "")));
     std::future<CommandResult> f = item.promise.get_future();
     items_.push_back(std::move(item));
     return f;
@@ -88,7 +90,7 @@ void CommandQueue::expire_waits() {
         CommandResult r = registry_.expire_approval(e.first);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (r.error.code != "command.unknown_approval") remember(e.first, r);
+            if (r.error.code != caliper_codes::kCommandUnknownApproval) remember(e.first, r);
         }
         e.second.set_value(std::move(r));
     }
@@ -108,7 +110,7 @@ std::size_t CommandQueue::drain(std::size_t max) {
         ++ran;
         if (item.kind == Kind::invoke) {
             CommandResult r = registry_.invoke(std::move(item.invocation));
-            if (r.error.code == "command.needs_approval" && item.wait) {
+            if (r.error.code == caliper_codes::kCommandNeedsApproval && item.wait) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (shut_) {
                     registry_.cancel_approval(r.approval);
@@ -135,11 +137,11 @@ std::size_t CommandQueue::drain(std::size_t max) {
             item.kind == Kind::approve ? registry_.approve(item.approval, waited) : registry_.deny(item.approval);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (r.error.code != "command.unknown_approval" && r.error.code != "command.wrong_thread") {
+            if (r.error.code != caliper_codes::kCommandUnknownApproval && r.error.code != caliper_codes::kCommandWrongThread) {
                 remember(item.approval, r);
                 const auto it = waiting_approval_.find(item.approval);
                 if (it != waiting_approval_.end()) {
-                    if (r.error.code == "command.needs_approval" && !r.approval.empty() &&
+                    if (r.error.code == caliper_codes::kCommandNeedsApproval && !r.approval.empty() &&
                         r.approval != item.approval) {
                         Waiting w = std::move(it->second);
                         waiting_approval_.erase(it);

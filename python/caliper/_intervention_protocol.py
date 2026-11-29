@@ -5,6 +5,7 @@ import json
 import math
 
 if __package__:
+    from ._codes_gen import INTERVENE_BAD_REQUEST
     from ._interpret_protocol import integer, text
 else:
     # The standalone wire codec loads this sibling without the Caliper package.
@@ -13,9 +14,17 @@ else:
 
     _spec = _import_util.spec_from_file_location(
         f"{__name__}_interpret_protocol", _Path(__file__).with_name("_interpret_protocol.py"))
+    assert _spec is not None and _spec.loader is not None
     _protocol = _import_util.module_from_spec(_spec)
     _spec.loader.exec_module(_protocol)
     integer, text = _protocol.integer, _protocol.text
+
+    _codes_spec = _import_util.spec_from_file_location(
+        f"{__name__}_codes_gen", _Path(__file__).with_name("_codes_gen.py"))
+    assert _codes_spec is not None and _codes_spec.loader is not None
+    _codes_mod = _import_util.module_from_spec(_codes_spec)
+    _codes_spec.loader.exec_module(_codes_mod)
+    INTERVENE_BAD_REQUEST = _codes_mod.INTERVENE_BAD_REQUEST
 
 KINDS = ("ablate", "add", "scale", "clamp", "patch")
 MAX_VECTOR = 16384
@@ -32,7 +41,7 @@ _INTERNAL_FORWARD = ContextVar("caliper_internal_forward", default=False)
 class InterventionError(ValueError):
     """A request refusal with a stable wire error code."""
 
-    def __init__(self, message, code="intervene.bad_request", *, resource=None):
+    def __init__(self, message, code=INTERVENE_BAD_REQUEST, *, resource=None):
         super().__init__(message)
         self.code = code
         self.resource = resource

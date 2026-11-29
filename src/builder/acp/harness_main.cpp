@@ -11,6 +11,8 @@
 #include <caliper_builder/acp/acp_client.h>
 #include <caliper_builder/acp/agents.h>
 
+#include "caliper_codes.gen.h"
+
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -296,7 +298,7 @@ int main(int argc, char** argv) {
     }
 
     // A crash ends the turn first; wait briefly for the exit status too.
-    if (turn_done && !exited && end.error.code == "acp.agent_exited") {
+    if (turn_done && !exited && end.error.code == caliper_codes::kAcpAgentExited) {
         AcpEvent ev;
         const auto until = clock::now() + std::chrono::milliseconds(1500);
         while (clock::now() < until && client.wait(&ev, 100)) {

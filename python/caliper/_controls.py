@@ -30,6 +30,7 @@ import threading
 import time
 import warnings
 
+from ._codes_gen import INTERPRET_STOPPED, INTERPRET_UNSUPPORTED
 from ._controls_interventions import (
     Interventions,
     _Intervention,
@@ -568,7 +569,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                     return error(w.ERR_FORBIDDEN, "This connection may not change the run.")
             service = self.interpretation_service
             if service is None:
-                return error("interpret.unsupported", "The run has no interpretation service.")
+                return error(INTERPRET_UNSUPPORTED, "The run has no interpretation service.")
 
             def completed(status, result, refused):
                 route._reply(conn, w.ControlReply(rid, op, status, result=result, error=refused).to_meta())
@@ -597,7 +598,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         timer = None
         with self.lock:
             if getattr(self.interpretation_service, "failure", None) is not None:
-                return error("interpret.stopped", "The interpretation run stopped.")
+                return error(INTERPRET_STOPPED, "The interpretation run stopped.")
             if op in (w.OP_PAUSE, w.OP_STEP) and self.state == RUN_NONE:
                 return error(w.ERR_UNSUPPORTED, "the script has called no checkpoint "
                                                 "(caliper.step()) yet")

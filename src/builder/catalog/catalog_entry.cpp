@@ -1,5 +1,6 @@
 #include <caliper_builder/catalog/catalog_entry.h>
 
+#include "caliper_codes.gen.h"
 #include "text_util.h"
 
 #include <cmath>
@@ -14,7 +15,7 @@ using catalog_detail::has_control;
 using catalog_detail::valid_utf8;
 
 Error invalid(std::string message, std::string where) {
-    return Error("catalog.invalid_entry", std::move(message), std::move(where));
+    return Error(caliper_codes::kCatalogInvalidEntry, std::move(message), std::move(where));
 }
 
 struct KindName {
@@ -198,19 +199,19 @@ CatalogIdParse parse_catalog_id(std::string_view id) {
     CatalogIdParse out;
     const auto colon = id.find(':');
     if (colon == std::string_view::npos) {
-        out.error = Error("catalog.invalid_id", "A source id is <kind>:<name>, and this one has no colon.", "id");
+        out.error = Error(caliper_codes::kCatalogInvalidId, "A source id is <kind>:<name>, and this one has no colon.", "id");
         return out;
     }
     const auto kind = catalog_kind_from_name(id.substr(0, colon));
     if (!kind) {
-        out.error = Error("catalog.invalid_id",
+        out.error = Error(caliper_codes::kCatalogInvalidId,
                           "The kind of a source id is one of table, tensor, live, feed, metric and run.", "id");
         return out;
     }
     const std::string_view name = id.substr(colon + 1);
     const std::string fault = name_fault(name);
     if (!fault.empty()) {
-        out.error = Error("catalog.invalid_id", "The name of the source id " + fault + ".", "id");
+        out.error = Error(caliper_codes::kCatalogInvalidId, "The name of the source id " + fault + ".", "id");
         return out;
     }
     out.kind = *kind;

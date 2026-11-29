@@ -1,6 +1,8 @@
 // A strict zip reader for npz archives and the torch archive check.
 #include "zip_reader.h"
 
+#include "caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -19,7 +21,7 @@ constexpr uint32_t kCentralSig = 0x02014b50;
 constexpr uint32_t kLocalSig = 0x04034b50;
 
 Error malformed(const std::string& where, const std::string& what) {
-    return Error("loader.malformed", "The zip archive is malformed: " + what + ".", where);
+    return Error(caliper_codes::kLoaderMalformed, "The zip archive is malformed: " + what + ".", where);
 }
 
 uint32_t crc32_of(const uint8_t* data, std::size_t n) {
@@ -43,7 +45,7 @@ uint32_t crc32_of(const uint8_t* data, std::size_t n) {
 // exactly `want` bytes. With `prefix_only` it stops once out is full.
 Error inflate_member(InputFile& file, const ZipEntry& e, std::vector<uint8_t>* out, uint64_t want, bool prefix_only) {
     z_stream zs{};
-    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return Error("loader.io", "zlib could not start.", file.path());
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return Error(caliper_codes::kLoaderIo, "zlib could not start.", file.path());
     std::vector<uint8_t> chunk(1 << 20);
     uint64_t in_left = e.compressed_size;
     uint64_t in_pos = e.data_offset;
@@ -85,7 +87,7 @@ Error inflate_member(InputFile& file, const ZipEntry& e, std::vector<uint8_t>* o
             break;
         }
         if (rc == Z_BUF_ERROR && zs.avail_in == 0 && in_left == 0) {
-            err = Error("loader.truncated", "A deflated member ends before its stream does.", file.path());
+            err = Error(caliper_codes::kLoaderTruncated, "A deflated member ends before its stream does.", file.path());
             break;
         }
         if (rc != Z_OK && rc != Z_BUF_ERROR) {
@@ -143,7 +145,7 @@ Error read_zip_directory(InputFile& f, const ReaderLimits& limits, std::vector<Z
         if (Error e = f.read(end_pos - 20, 20, loc)) return e;
         if (le32(loc) != kLocator64Sig) return malformed(where, "its zip64 locator is missing");
         if (le32(loc + 16) > 1 || le32(loc + 4) != 0) {
-            return Error("loader.unsupported", "Zip archives that span several disks are not supported.", where);
+            return Error(caliper_codes::kLoaderUnsupported, "Zip archives that span several disks are not supported.", where);
         }
         const uint64_t rec = le64(loc + 8);
         if (!fits(rec, 56, end_pos - 20)) return malformed(where, "its zip64 end record lies outside the archive");
@@ -159,13 +161,13 @@ Error read_zip_directory(InputFile& f, const ReaderLimits& limits, std::vector<Z
         cd_limit = rec;
     }
     if (disk != 0 || cd_disk != 0 || n_disk != n_total) {
-        return Error("loader.unsupported", "Zip archives that span several disks are not supported.", where);
+        return Error(caliper_codes::kLoaderUnsupported, "Zip archives that span several disks are not supported.", where);
     }
     if (n_total > limits.max_zip_members) {
-        return Error("loader.too_large", "The archive has more members than the reader's limit.", where);
+        return Error(caliper_codes::kLoaderTooLarge, "The archive has more members than the reader's limit.", where);
     }
     if (cd_size > limits.max_zip_directory) {
-        return Error("loader.too_large", "The archive's directory is larger than the reader's limit.", where);
+        return Error(caliper_codes::kLoaderTooLarge, "The archive's directory is larger than the reader's limit.", where);
     }
     if (!fits(cd_offset, cd_size, cd_limit)) return malformed(where, "its directory lies outside the archive");
     if (n_total > cd_size / 46) return malformed(where, "its directory is too small for its member count");
@@ -225,7 +227,7 @@ Error read_zip_directory(InputFile& f, const ReaderLimits& limits, std::vector<Z
             // A real value of exactly 0xFFFFFFFF needs zip64 too, so an all-ones value without it is malformed.
             return malformed(where, "a member lacks the zip64 field its sizes need");
         }
-        if (disk_start != 0) return Error("loader.unsupported", "Zip archives that span several disks are not supported.", where);
+        if (disk_start != 0) return Error(caliper_codes::kLoaderUnsupported, "Zip archives that span several disks are not supported.", where);
         out.push_back(std::move(e));
         pos += 46 + var_len;
     }
@@ -256,9 +258,9 @@ Error read_zip_directory(InputFile& f, const ReaderLimits& limits, std::vector<Z
 
 Error read_zip_member(InputFile& f, const ZipEntry& e, uint64_t max_bytes, std::vector<uint8_t>* out) {
     const std::string& where = f.path();
-    if (e.flags & 1) return Error("loader.unsupported", "The member " + e.name + " is encrypted.", where);
+    if (e.flags & 1) return Error(caliper_codes::kLoaderUnsupported, "The member " + e.name + " is encrypted.", where);
     if (e.size > max_bytes) {
-        return Error("loader.too_large", "The member " + e.name + " is larger than the reader's limit.", where);
+        return Error(caliper_codes::kLoaderTooLarge, "The member " + e.name + " is larger than the reader's limit.", where);
     }
     if (e.method == 0) {
         if (e.compressed_size != e.size) return malformed(where, "a stored member's two sizes differ");
@@ -268,15 +270,15 @@ Error read_zip_member(InputFile& f, const ZipEntry& e, uint64_t max_bytes, std::
         try {
             out->resize(static_cast<std::size_t>(e.size));
         } catch (...) {
-            return Error("loader.too_large", "Memory for the member could not be allocated.", where);
+            return Error(caliper_codes::kLoaderTooLarge, "Memory for the member could not be allocated.", where);
         }
         if (Error err = inflate_member(f, e, out, e.size, false)) return err;
 #else
-        return Error("loader.unsupported", "This build has no zlib, so it cannot inflate the member " + e.name + ".",
+        return Error(caliper_codes::kLoaderUnsupported, "This build has no zlib, so it cannot inflate the member " + e.name + ".",
                      where);
 #endif
     } else {
-        return Error("loader.unsupported",
+        return Error(caliper_codes::kLoaderUnsupported,
                      "The member " + e.name + " uses compression method " + std::to_string(e.method) +
                          "; only stored and deflate are supported.",
                      where);
@@ -289,7 +291,7 @@ Error read_zip_member(InputFile& f, const ZipEntry& e, uint64_t max_bytes, std::
 
 Error read_zip_member_prefix(InputFile& f, const ZipEntry& e, uint64_t n, std::vector<uint8_t>* out) {
     const std::string& where = f.path();
-    if (e.flags & 1) return Error("loader.unsupported", "The member " + e.name + " is encrypted.", where);
+    if (e.flags & 1) return Error(caliper_codes::kLoaderUnsupported, "The member " + e.name + " is encrypted.", where);
     const uint64_t want = std::min(n, e.size);
     if (e.method == 0) {
         if (e.compressed_size != e.size) return malformed(where, "a stored member's two sizes differ");
@@ -300,11 +302,11 @@ Error read_zip_member_prefix(InputFile& f, const ZipEntry& e, uint64_t n, std::v
         out->resize(static_cast<std::size_t>(want));
         return inflate_member(f, e, out, want, true);
 #else
-        return Error("loader.unsupported", "This build has no zlib, so it cannot inflate the member " + e.name + ".",
+        return Error(caliper_codes::kLoaderUnsupported, "This build has no zlib, so it cannot inflate the member " + e.name + ".",
                      where);
 #endif
     }
-    return Error("loader.unsupported",
+    return Error(caliper_codes::kLoaderUnsupported,
                  "The member " + e.name + " uses compression method " + std::to_string(e.method) +
                      "; only stored and deflate are supported.",
                  where);

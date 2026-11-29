@@ -7,7 +7,31 @@ import threading
 import time
 
 from .. import _interpret_protocol as protocol
+from .._codes_gen import (
+    INTERPRET_BAD_REQUEST,
+    INTERPRET_BASELINE_REQUIRED,
+    INTERPRET_BUSY,
+    INTERPRET_CLOSED,
+    INTERPRET_CONTROLS_MISMATCH,
+    INTERPRET_MISSING_DICTIONARY,
+    INTERPRET_MISSING_INDEX,
+    INTERPRET_MISSING_MODEL,
+    INTERPRET_MISSING_TRACE,
+    INTERPRET_MISSING_TRACER,
+    INTERPRET_NOT_FEATURE,
+    INTERPRET_REFUSED,
+    INTERPRET_RESOURCE_MISMATCH,
+    INTERPRET_RESULT_LIMIT,
+    INTERPRET_STOPPED,
+    INTERPRET_UNSUPPORTED,
+)
 from ._labels import pack_labels
+
+_MISSING_RESOURCE_CODES = {
+    "dictionary": INTERPRET_MISSING_DICTIONARY,
+    "index": INTERPRET_MISSING_INDEX,
+    "tracer": INTERPRET_MISSING_TRACER,
+}
 
 
 def _accepts_kwarg(fn, name: str) -> bool:
@@ -68,20 +92,20 @@ class InterpretationService:
                 current = getattr(self, name)
                 if value is not None:
                     if current is not None and current is not value:
-                        raise Refused("interpret.resource_mismatch", "Interpretation resources must share one " + name + ".")
+                        raise Refused(INTERPRET_RESOURCE_MISMATCH, "Interpretation resources must share one " + name + ".")
                     setattr(self, name, value)
 
     @staticmethod
     def _check_tracer_controls(tracer, controls):
         if controls is not None and getattr(tracer, "controls", controls) is not controls:
-            raise Refused("interpret.controls_mismatch", "The tracer must use the service control owner.")
+            raise Refused(INTERPRET_CONTROLS_MISMATCH, "The tracer must use the service control owner.")
 
     def _bind_controls(self, controls):
         with self.lock:
             if self.closed:
-                raise Refused("interpret.closed", "The interpretation service is closed.")
+                raise Refused(INTERPRET_CLOSED, "The interpretation service is closed.")
             if getattr(self, "controls", controls) is not controls:
-                raise Refused("interpret.controls_mismatch", "An interpretation service cannot change its control owner.")
+                raise Refused(INTERPRET_CONTROLS_MISMATCH, "An interpretation service cannot change its control owner.")
             self._check_tracer_controls(self.tracer, controls)
             self.controls = controls
 
@@ -93,20 +117,20 @@ class InterpretationService:
     def submit(self, metadata, reply, *, acknowledge=None):
         """Return a status and result; send deferred results through ``reply``."""
         if not protocol.request(metadata):
-            raise Refused("interpret.bad_request", "Invalid interpretation request.")
+            raise Refused(INTERPRET_BAD_REQUEST, "Invalid interpretation request.")
         method, params = metadata["method"], deepcopy(metadata["params"])
         with self.lock:
             if self.closed:
-                raise Refused("interpret.closed", "The interpretation service is closed.")
+                raise Refused(INTERPRET_CLOSED, "The interpretation service is closed.")
             if method == "trace.status":
                 return "ok", deepcopy(self.status)
             if self.failure is not None:
-                raise Refused("interpret.stopped", "The interpretation run stopped.")
+                raise Refused(INTERPRET_STOPPED, "The interpretation run stopped.")
             if len(self.queue) >= 32:
-                raise Refused("interpret.busy", "At most 32 requests can wait for a step.")
+                raise Refused(INTERPRET_BUSY, "At most 32 requests can wait for a step.")
             if method == "trace.run":
                 if self.status["state"] in ("pending", "running"):
-                    raise Refused("interpret.busy", "A trace already waits for completion.")
+                    raise Refused(INTERPRET_BUSY, "A trace already waits for completion.")
             if acknowledge is not None:
                 acknowledge()
             if method == "trace.run":
@@ -130,7 +154,7 @@ class InterpretationService:
                             break
             elif name == "tracer":
                 if self.model is None or self.tokenizer is None:
-                    raise Refused("interpret.missing_model", "A model and tokenizer are required.")
+                    raise Refused(INTERPRET_MISSING_MODEL, "A model and tokenizer are required.")
                 from . import Tracer
                 value = Tracer(
                     self.model,
@@ -140,7 +164,7 @@ class InterpretationService:
                     guard=self.memory,
                 )
             if value is None:
-                raise Refused("interpret.missing_" + name, "The run has no " + name + ".")
+                raise Refused(_MISSING_RESOURCE_CODES[name], "The run has no " + name + ".")
             with self.lock:
                 if name == "tracer":
                     self._check_tracer_controls(value, getattr(self, "controls", None))
@@ -152,10 +176,10 @@ class InterpretationService:
         if "node" not in params:
             return params["layer"], params["feature"]
         if self.graph is None:
-            raise Refused("interpret.missing_trace", "No completed trace is available.")
+            raise Refused(INTERPRET_MISSING_TRACE, "No completed trace is available.")
         node = params["node"]
         if node >= len(self.graph.nodes) or self.graph.nodes[node]["kind"] != "feature":
-            raise Refused("interpret.not_feature", "The selected node is not a feature.")
+            raise Refused(INTERPRET_NOT_FEATURE, "The selected node is not a feature.")
         record = self.graph.nodes[node]
         return record["layer"], record["feature"]
 
@@ -167,7 +191,7 @@ class InterpretationService:
             return service.suspend()
         with owner.lock:
             if any(iv.hook is not None for iv in owner._ivs.values()):
-                raise Refused("interpret.baseline_required", "Clear active ablations before a baseline feature query.")
+                raise Refused(INTERPRET_BASELINE_REQUIRED, "Clear active ablations before a baseline feature query.")
         return nullcontext()
 
     def _execute(self, method, params, step, *, complete=None):
@@ -218,7 +242,7 @@ class InterpretationService:
                     },
                 }
                 if not protocol.bounded(result):
-                    raise Refused("interpret.result_limit", "The example result exceeds the metadata limits.")
+                    raise Refused(INTERPRET_RESULT_LIMIT, "The example result exceeds the metadata limits.")
                 self._publish_examples(rows)
                 return result
             finally:
@@ -240,17 +264,17 @@ class InterpretationService:
                 **{k: v for k, v in summary.items() if k not in ("nodes", "edges", "tokens")},
             }
             if not protocol.bounded(result):
-                raise Refused("interpret.result_limit", "The trace result exceeds the metadata limits.")
+                raise Refused(INTERPRET_RESULT_LIMIT, "The trace result exceeds the metadata limits.")
             with self.lock:
                 self.graph = graph
             return result
         if method == "trace.read":
             if self.graph is None:
-                raise Refused("interpret.missing_trace", "No completed trace is available.")
+                raise Refused(INTERPRET_MISSING_TRACE, "No completed trace is available.")
             return self.graph.read(**params)
         handler = self.handlers.get(method)
         if handler is None:
-            raise Refused("interpret.unsupported", "This run does not support the requested operation.")
+            raise Refused(INTERPRET_UNSUPPORTED, "This run does not support the requested operation.")
         return handler(**params)
 
     def _run_request(self, method, params, step):
@@ -261,13 +285,13 @@ class InterpretationService:
         try:
             result = self._execute(method, params, step)
             if not protocol.bounded(result):
-                raise Refused("interpret.result_limit", "The result exceeds the structured metadata limits.")
+                raise Refused(INTERPRET_RESULT_LIMIT, "The result exceeds the structured metadata limits.")
         except CleanStop:
             raise
         except BaseException as exc:
-            code = getattr(exc, "code", "interpret.refused")
+            code = getattr(exc, "code", INTERPRET_REFUSED)
             if not protocol.text(code, 63, False):
-                code = "interpret.refused"
+                code = INTERPRET_REFUSED
             error = {
                 "code": code,
                 "message": str(exc).replace("\0", "").encode("utf-8", errors="replace")[:1024].decode("utf-8", errors="ignore"),
@@ -313,7 +337,7 @@ class InterpretationService:
             if self.failure is None:
                 self.failure = failure
             error = {
-                "code": "interpret.stopped",
+                "code": INTERPRET_STOPPED,
                 "message": str(self.failure).replace("\0", "").encode("utf-8", errors="replace")[:1024].decode("utf-8", errors="ignore"),
             }
             self.status = {"state": "error", "seconds": 0., "step": step, "error": error}
@@ -363,7 +387,7 @@ class InterpretationService:
     def _check_close_thread(self):
         with self.lock:
             if self.running_thread == threading.get_ident():
-                raise Refused("interpret.busy", "An active service request cannot close its own service.")
+                raise Refused(INTERPRET_BUSY, "An active service request cannot close its own service.")
 
     def close(self):
         """Wait for active work before the caller disposes of external resources."""
@@ -375,7 +399,7 @@ class InterpretationService:
                 self.idle.wait()
         for _, _, reply in requests:
             try:
-                reply("error", None, {"code": "interpret.closed", "message": "The interpretation service closed."})
+                reply("error", None, {"code": INTERPRET_CLOSED, "message": "The interpretation service closed."})
             except Exception:
                 pass
 

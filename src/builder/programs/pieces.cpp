@@ -678,7 +678,7 @@ Verdict check_piece_source(std::string_view wgsl, std::size_t max_bytes) {
     if (!toks.empty()) {
         const std::string_view first = toks.front().text;
         if (first == "enable" || first == "requires" || first == "diagnostic")
-            return fail("program.directive_not_allowed",
+            return fail(caliper_codes::kProgramDirectiveNotAllowed,
                         "The file starts with the directive " + std::string(first) +
                             "; a piece may not enable extensions or change diagnostics.",
                         {}, toks.front().line, toks.front().column);

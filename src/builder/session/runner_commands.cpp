@@ -1,3 +1,5 @@
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/intervene_commands.h>
 // The model runner's commands (runner_commands.h, design/hosted-runs.md).
 //
@@ -174,37 +176,38 @@ Error params_arg(const json& args, json* out) {
     const auto it = args.find("params");
     if (it == args.end()) return {};
     if (!it->is_array() || it->size() > kRunMaxParams)
-        return fail("command.invalid_args", "params is a list of at most 64 {name, value} pairs.", "args.params");
+        return fail(caliper_codes::kCommandInvalidArgs, "params is a list of at most 64 {name, value} pairs.",
+                    "args.params");
     std::size_t total = 0;
     for (const auto& p : *it) {
         const std::string name = p.is_object() ? str_arg(p, "name") : std::string();
         if (!valid_param_name(name) || !valid_utf8(name))
-            return fail("command.invalid_args",
+            return fail(caliper_codes::kCommandInvalidArgs,
                         "A parameter name has 1 to 63 bytes of UTF-8 and no control characters, as caliper.param "
                         "takes it.",
                         "args.params");
         const json v = p.value("value", json());
         if (!(v.is_number() || v.is_boolean() || v.is_string()))
-            return fail("command.invalid_args",
+            return fail(caliper_codes::kCommandInvalidArgs,
                         "The parameter " + shown(name, true) + " takes a number, true or false, or a string.",
                         "args.params");
         total += name.size();
         if (v.is_string()) {
             const std::string& text = v.get_ref<const std::string&>();
             if (text.size() > kRunMaxParamValueBytes || !valid_utf8(text))
-                return fail("command.invalid_args",
+                return fail(caliper_codes::kCommandInvalidArgs,
                             "The string value of the parameter " + shown(name, true) + " has at most " +
                                 std::to_string(kRunMaxParamValueBytes) + " bytes of UTF-8.",
                             "args.params");
             total += text.size();
         }
         if (total > kRunMaxParamsBytes)
-            return fail("command.invalid_args",
+            return fail(caliper_codes::kCommandInvalidArgs,
                         "The parameter names and string values have at most " + std::to_string(kRunMaxParamsBytes) +
                             " bytes in all, so that the card shows them in full.",
                         "args.params");
         if (out->contains(name))
-            return fail("command.invalid_args", "The parameter " + shown(name, true) + " is named twice.",
+            return fail(caliper_codes::kCommandInvalidArgs, "The parameter " + shown(name, true) + " is named twice.",
                         "args.params");
         (*out)[name] = v;
     }
@@ -219,17 +222,18 @@ Error args_arg(const json& args, std::vector<std::string>* out) {
     const auto it = args.find("args");
     if (it == args.end()) return {};
     if (!it->is_array() || it->size() > kRunMaxArgs)
-        return fail("command.invalid_args", "args is a list of at most 64 strings.", "args.args");
+        return fail(caliper_codes::kCommandInvalidArgs, "args is a list of at most 64 strings.", "args.args");
     std::size_t total = 0;
     for (const auto& a : *it) {
-        if (!a.is_string()) return fail("command.invalid_args", "Each argument is a string.", "args.args");
+        if (!a.is_string())
+            return fail(caliper_codes::kCommandInvalidArgs, "Each argument is a string.", "args.args");
         const std::string& text = a.get_ref<const std::string&>();
         if (text.size() > kRunMaxArgBytes || !valid_utf8(text))
-            return fail("command.invalid_args",
+            return fail(caliper_codes::kCommandInvalidArgs,
                         "An argument has at most " + std::to_string(kRunMaxArgBytes) + " bytes of UTF-8.", "args.args");
         total += text.size();
         if (total > kRunMaxArgsBytes)
-            return fail("command.invalid_args",
+            return fail(caliper_codes::kCommandInvalidArgs,
                         "The arguments have at most " + std::to_string(kRunMaxArgsBytes) +
                             " bytes in all, so that the card shows them in full.",
                         "args.args");
@@ -247,7 +251,7 @@ Error id_arg(const json& args, std::string* out) {
 }
 
 Error not_approved(const std::string& name) {
-    return fail("command.not_allowed",
+    return fail(caliper_codes::kCommandNotAllowed,
                 name + " runs a Python script, so it runs only after the person approves it on its card.", name);
 }
 
@@ -286,21 +290,22 @@ Error start_source(const json& args, const std::string& workspace, RunStartReque
     if (!args.contains("kind") || str_arg(args, "kind") == "script") {
         for (const char* key : {"model", "dictionary", "prompt"})
             if (args.contains(key))
-                return fail("command.invalid_args", "Script runs do not take inference resource fields.",
+                return fail(caliper_codes::kCommandInvalidArgs, "Script runs do not take inference resource fields.",
                             std::string("args.") + key);
         return script_arg(args, workspace, out);
     }
     if (str_arg(args, "kind") != "inference")
-        return fail("command.invalid_args", "kind must be script or inference when present.", "args.kind");
+        return fail(caliper_codes::kCommandInvalidArgs, "kind must be script or inference when present.", "args.kind");
     for (const char* key : {"script", "args", "params"})
         if (args.contains(key))
-            return fail("command.invalid_args", "Inference takes model, dictionary, and prompt.", std::string("args.") + key);
+            return fail(caliper_codes::kCommandInvalidArgs, "Inference takes model, dictionary, and prompt.",
+                        std::string("args.") + key);
     for (const char* key : {"model", "dictionary", "prompt"}) {
         const std::string value = str_arg(args, key);
         const std::size_t limit = std::string(key) == "prompt" ? 4096 : 1024;
         if (value.empty() || value.size() > limit || value.find('\0') != std::string::npos || !valid_utf8(value))
-            return fail("command.invalid_args", std::string(key) + " must contain bounded nonempty UTF-8 text.",
-                        std::string("args.") + key);
+            return fail(caliper_codes::kCommandInvalidArgs,
+                        std::string(key) + " must contain bounded nonempty UTF-8 text.", std::string("args.") + key);
     }
     auto resource = [&](const char* key, std::string* value) -> Error {
         const fs::path path = fs::u8path(str_arg(args, key));
@@ -350,13 +355,14 @@ std::optional<std::uint64_t> step_value(const json& v) {
 Error fork_args(const json& args, ModelRunner* runner, RunForkRequest* out) {
     if (const auto it = args.find("step"); it != args.end()) {
         out->step = step_value(*it);
-        if (!out->step) return fail("command.invalid_args", "step is a step of the run, 0 or more.", "args.step");
+        if (!out->step)
+            return fail(caliper_codes::kCommandInvalidArgs, "step is a step of the run, 0 or more.", "args.step");
     }
     out->interventions = json::array();
     const auto it = args.find("interventions");
     if (it == args.end()) return {};
     if (!it->is_array() || it->size() > kRunMaxForkInterventions)
-        return fail("command.invalid_args",
+        return fail(caliper_codes::kCommandInvalidArgs,
                     "interventions is an array of at most " + std::to_string(kRunMaxForkInterventions) + " interventions.",
                     "args.interventions");
     const std::vector<InterventionPoint> points =
@@ -365,15 +371,16 @@ Error fork_args(const json& args, ModelRunner* runner, RunForkRequest* out) {
     for (std::size_t i = 0; i < it->size(); ++i) {
         const json& iv = (*it)[i];
         const std::string where = "args.interventions[" + std::to_string(i) + "]";
-        if (!iv.is_object()) return fail("command.invalid_args", "An intervention is an object.", where);
+        if (!iv.is_object())
+            return fail(caliper_codes::kCommandInvalidArgs, "An intervention is an object.", where);
         const std::string point = str_arg(iv, "point");
         const std::string op = str_arg(iv, iv.contains("kind") ? "kind" : "op");
         if (Error e = check_intervention_spec(iv, where)) return e;
         if (point.empty() || !valid_utf8(point))
-            return fail("command.invalid_args", "An intervention names its point.", where + ".point");
+            return fail(caliper_codes::kCommandInvalidArgs, "An intervention names its point.", where + ".point");
         bytes += point.size();
         if (bytes > kRunMaxInterventionsBytes)
-            return fail("command.invalid_args",
+            return fail(caliper_codes::kCommandInvalidArgs,
                         "The points of the interventions hold at most " + std::to_string(kRunMaxInterventionsBytes) +
                             " bytes together.",
                         where + ".point");
@@ -382,7 +389,9 @@ Error fork_args(const json& args, ModelRunner* runner, RunForkRequest* out) {
         for (int k = 0; k < 2; ++k)
             if (const auto s = iv.find(keys[k]); s != iv.end() && !s->is_null()) {
                 steps[k] = step_value(*s);
-                if (!steps[k]) return fail("command.invalid_args", std::string(keys[k]) + " is a step.", where + "." + keys[k]);
+                if (!steps[k])
+                    return fail(caliper_codes::kCommandInvalidArgs, std::string(keys[k]) + " is a step.",
+                                where + "." + keys[k]);
             }
         if (steps[0] && steps[1] && *steps[1] <= *steps[0])
             return fail(kInterveneBadRange,
@@ -399,7 +408,7 @@ Error fork_args(const json& args, ModelRunner* runner, RunForkRequest* out) {
         if (steps[1]) one["until_step"] = *steps[1];
         out->interventions.push_back(std::move(one));
         if (out->interventions.dump().size() > 262144)
-            return fail("command.invalid_args", "Fork specifications exceed 256 KiB.", where);
+            return fail(caliper_codes::kCommandInvalidArgs, "Fork specifications exceed 256 KiB.", where);
     }
     return {};
 }
@@ -431,7 +440,8 @@ CommandOutput stop(const json& args, ModelRunner& runner) {
     double after = 10.0;
     if (const auto it = args.find("kill_after_s"); it != args.end() && it->is_number()) after = it->get<double>();
     if (!(after >= 0.0 && after <= 600.0))
-        return CommandOutput::fail(fail("command.invalid_args", "kill_after_s is 0 to 600 seconds.", "args.kill_after_s"));
+        return CommandOutput::fail(
+            fail(caliper_codes::kCommandInvalidArgs, "kill_after_s is 0 to 600 seconds.", "args.kill_after_s"));
     RunEntry entry;
     if (Error e = runner.stop(run, after, &entry)) return CommandOutput::fail(std::move(e));
     return CommandOutput::ok(json{{"run", run_entry_json(entry)}});
@@ -455,7 +465,7 @@ CommandOutput logs(const json& args, ModelRunner& runner) {
 }  // namespace
 
 Error runner_precheck(const CommandInvocation& inv, ModelRunner* runner, const std::string& workspace) {
-    if (!runner) return fail("command.not_available", "This session has no model runner.", inv.name);
+    if (!runner) return fail(caliper_codes::kCommandNotAvailable, "This session has no model runner.", inv.name);
     try {
         const json& args = inv.args;
         json params;
@@ -586,7 +596,7 @@ CommandOutput runner_command(const CommandContext& context, ModelRunner* runner,
                              bool approved) {
     const std::string& name = context.invocation.name;
     if (!runner)
-        return CommandOutput::fail(fail("command.not_available",
+        return CommandOutput::fail(fail(caliper_codes::kCommandNotAvailable,
                                         "Managed runs need " + std::string(caliper_names::kProductAppTitle) +
                                             ", whose model runner starts them, and this session has no app.",
                                         name));
@@ -605,7 +615,7 @@ CommandOutput runner_command(const CommandContext& context, ModelRunner* runner,
         }
         if (name == "run.stop") return stop(args, *runner);
         if (name == "run.logs") return logs(args, *runner);
-        return CommandOutput::fail(fail("command.unknown", "This is not a runner command.", name));
+        return CommandOutput::fail(fail(caliper_codes::kCommandUnknown, "This is not a runner command.", name));
     } catch (const std::exception& e) {
         return CommandOutput::fail(fail(kRunStartFailed, std::string("The model runner failed: ") + e.what(), name));
     }

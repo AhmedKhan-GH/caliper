@@ -2,6 +2,7 @@
 // splitting, launch construction, caliper-mcp discovery, tool-to-command
 // matching, and compact blueprint diffs (side_chat.h).
 #include "builder/agent_settings.h"
+#include "../../caliper_codes.gen.h"
 #include "builder/side_chat.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
@@ -122,18 +123,18 @@ std::string chat_gpu_note(bool live_attached, bool local_model) {
 
 Error build_chat_launch(const ChatAgent& agent, const ChatEnvironment& env, ChatLaunch* out,
                         const acp::AcpClientOptions& base) {
-    if (agent.argv.empty() || agent.argv[0].empty()) return {"chat.no_agent", "No agent command was given."};
+    if (agent.argv.empty() || agent.argv[0].empty()) return {caliper_codes::kChatNoAgent, "No agent command was given."};
     if (!agent.found)
-        return {"chat.no_agent", "The command " + (agent.needs.empty() ? agent.argv[0] : agent.needs.front()) +
-                                     " of " + agent.title + " is not on PATH."};
+        return {caliper_codes::kChatNoAgent, "The command " + (agent.needs.empty() ? agent.argv[0] : agent.needs.front()) +
+                                                 " of " + agent.title + " is not on PATH."};
     std::error_code ec;
     if (env.workspace.empty() || !fs::path(env.workspace).is_absolute() || !fs::is_directory(env.workspace, ec))
-        return {"chat.no_workspace", "The workspace must be an absolute path to a folder.", env.workspace};
+        return {caliper_codes::kChatNoWorkspace, "The workspace must be an absolute path to a folder.", env.workspace};
     if (env.mcp_command.empty() || !fs::path(env.mcp_command).is_absolute() ||
         acp::find_executable(env.mcp_command, "").empty())
-        return {"chat.no_mcp", "This build's caliper-mcp was not found.", env.mcp_command};
+        return {caliper_codes::kChatNoMcp, "This build's caliper-mcp was not found.", env.mcp_command};
     if (env.api_file.empty() || !fs::is_regular_file(env.api_file, ec))
-        return {"chat.no_api",
+        return {caliper_codes::kChatNoApi,
                 std::string(caliper_names::kProductHttpApiTitle) + " is not running, so caliper-mcp has no API file to read.",
                 env.api_file};
     ChatLaunch l;

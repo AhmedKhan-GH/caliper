@@ -2,6 +2,8 @@
 // The refusal errors that several readers share. Internal to the loaders module.
 #include <caliper_builder/error.h>
 
+#include "caliper_codes.gen.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -14,7 +16,7 @@ namespace detail {
 // out.torch_weights(), which reads torch files weights-only. `what` says what
 // was found ("an object dtype").
 inline Error pickle_refused(const std::string& path, const std::string& what) {
-    return Error("loader.pickle_refused",
+    return Error(caliper_codes::kLoaderPickleRefused,
                  "The file holds pickle data (" + what +
                      "), which Caliper's readers do not load because loading a pickle can run code; convert it to "
                      "safetensors, or load it with a Python loader (reader = \"python\") whose script calls "

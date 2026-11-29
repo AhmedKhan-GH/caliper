@@ -1,5 +1,6 @@
 // session_preview.cpp: blueprint-edit review and stacked preview command handlers
 // of Session::Impl (session_internal.h).
+#include "caliper_codes.gen.h"
 #include "session_internal.h"
 
 #include <algorithm>
@@ -122,12 +123,13 @@ Error Session::Impl::find_preview(const std::string& id, const std::string& wher
     if (it == previews.end()) {
         if (std::find(expired.begin(), expired.end(), id) != expired.end()) {
             const auto minutes = std::chrono::duration_cast<std::chrono::minutes>(options.preview.idle).count();
-            return Error("preview.expired",
+            return Error(caliper_codes::kPreviewExpired,
                          "The preview " + id + " was dropped after " + std::to_string(minutes) +
                              " minutes without use; preview.begin starts a new one.",
                          where);
         }
-        return Error("preview.not_found", "No preview has the id " + id + "; preview.begin starts one.", where);
+        return Error(caliper_codes::kPreviewNotFound,
+                     "No preview has the id " + id + "; preview.begin starts one.", where);
     }
     it->second.used = preview_now();
     *out = &it->second;
@@ -138,16 +140,17 @@ Error Session::Impl::find_preview(const std::string& id, const std::string& wher
 // when the open blueprint changed since the shadow was computed.
 Error Session::Impl::refresh_preview(Preview& p) {
     if (!doc || doc->id != p.doc)
-        return Error("history.conflict", "The preview " + p.id +
-                                             " was made on a blueprint that is no longer open; discard it and begin a "
-                                             "new one on the open blueprint.");
+        return Error(caliper_codes::kHistoryConflict,
+                     "The preview " + p.id +
+                         " was made on a blueprint that is no longer open; discard it and begin a "
+                         "new one on the open blueprint.");
     if (doc->blueprint == p.base) return {};
     blueprint::Blueprint s = doc->blueprint;
     for (const CommandInvocation& inv : p.stack) {
         json args = inv.args;
         BlueprintEdit e = edit_blueprint(s, inv.name, args);
         if (e.error)
-            return Error("history.conflict",
+            return Error(caliper_codes::kHistoryConflict,
                          "The open blueprint changed since the preview's edits were made, and its " + inv.name +
                              " no longer applies: " + e.error.message + " (" + e.error.code + ")",
                          e.error.where);
@@ -170,7 +173,7 @@ Error Session::Impl::check_scope(const Preview& p, const std::string& name, cons
     if (p.panel.empty() && p.source.empty()) return {};
     const std::string target = p.panel.empty() ? "source " + p.source : "panel " + p.panel;
     if (name == "blueprint.set_text" || name == "layout.set" || name == "layout.lock")
-        return Error("preview.out_of_scope",
+        return Error(caliper_codes::kPreviewOutOfScope,
                      "A preview of the " + target + " cannot replace the whole blueprint or the whole layout; change "
                                                     "the target with the other edits.",
                      "name");
@@ -198,7 +201,7 @@ Error Session::Impl::check_scope(const Preview& p, const std::string& name, cons
     const bool panel_edit = name == "panel.patch" || name == "panel.remove" || name == "layout.place";
     const std::string id = str_arg(args, name == "layout.place" ? "panel" : "id");
     if (panel_edit ? panels.count(id) : sources.count(id)) return {};
-    return Error("preview.out_of_scope",
+    return Error(caliper_codes::kPreviewOutOfScope,
                  "This preview is about the " + target + ", so it changes only that target, the sources it "
                  "binds and what the preview added; " + id + " is outside it.",
                  name == "layout.place" ? "args.panel" : "args.id");
@@ -242,12 +245,12 @@ CommandOutput Session::Impl::preview_edit(const CommandContext& ctx, bool dry) {
                                               name.size()
                                         : 0;
     if (!merges && p->stack.size() >= options.preview.max_edits)
-        return quiet(fail("preview.too_many_edits",
+        return quiet(fail(caliper_codes::kPreviewTooManyEdits,
                           "The preview holds " + std::to_string(p->stack.size()) +
                               " edits, the most it takes; it can be committed or discarded, or a new one begun.",
                           "preview"));
     if (p->bytes - replaced + bytes > options.preview.max_bytes)
-        return quiet(fail("preview.too_large",
+        return quiet(fail(caliper_codes::kPreviewTooLarge,
                           "The preview's edits would hold more than " +
                               std::to_string(options.preview.max_bytes >> 10) + " KiB of arguments.",
                           "preview"));
@@ -273,18 +276,21 @@ CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
     const std::string panel = str_arg(a, "panel");
     const std::string source = str_arg(a, "source");
     if (!panel.empty() && !source.empty())
-        return fail("preview.bad_scope", "A preview is about a panel or a source, not both.", "args.source");
+        return fail(caliper_codes::kPreviewBadScope, "A preview is about a panel or a source, not both.", "args.source");
     if (!panel.empty() && !doc->blueprint.find_panel(panel))
-        return fail("panel.not_found", "The open blueprint has no panel " + panel + "; blueprint.get lists them.", "args.panel");
+        return fail(caliper_codes::kPanelNotFound,
+                    "The open blueprint has no panel " + panel + "; blueprint.get lists them.", "args.panel");
     if (!source.empty() && !doc->blueprint.find_source(source))
-        return fail("source.not_found", "The open blueprint has no source " + source + "; blueprint.get lists them.",
-                    "args.source");
+        return fail(caliper_codes::kSourceNotFound,
+                    "The open blueprint has no source " + source + "; blueprint.get lists them.", "args.source");
     if (!id.empty() && previews.count(id))
-        return fail("preview.exists", "A preview " + id + " is open already; preview.discard ends it.", "args.id");
+        return fail(caliper_codes::kPreviewExists,
+                    "A preview " + id + " is open already; preview.discard ends it.", "args.id");
     if (previews.size() >= options.preview.max_previews)
-        return fail("preview.too_many", std::to_string(previews.size()) +
-                                            " previews are open, the most a workspace keeps; commit or discard "
-                                            "one first.");
+        return fail(caliper_codes::kPreviewTooMany,
+                    std::to_string(previews.size()) +
+                        " previews are open, the most a workspace keeps; commit or discard "
+                        "one first.");
     while (id.empty() || previews.count(id)) id = "preview-" + std::to_string(next_preview++);
     expired.erase(std::remove(expired.begin(), expired.end(), id), expired.end());
     Preview p;
@@ -319,7 +325,7 @@ CommandOutput Session::Impl::preview_diff(const CommandContext& ctx) {
 // blueprint here, so a stack that no longer applies changes nothing.
 CommandOutput Session::Impl::preview_commit(const CommandContext& ctx) {
     if (!user_origin(ctx.invocation.origin))
-        return fail("preview.not_allowed",
+        return fail(caliper_codes::kPreviewNotAllowed,
                     "Only the person commits a preview, with Accept in Caliper; it stays open for them to accept "
                     "or reject.");
     std::lock_guard<std::mutex> lock(doc_mutex);

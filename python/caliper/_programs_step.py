@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import _controls
+from ._codes_gen import PROGRAM_OVER_TIME, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
@@ -193,7 +194,7 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
                 p.last_pass_ms = st.get("last_pass_ms")
                 p.every = cad.period(p.every_min)
                 if st.get("state") == "stopped":
-                    code = st.get("stop_code") or "program.over_time"
+                    code = st.get("stop_code") or PROGRAM_OVER_TIME
                     p.state = "stopped"
                     p.error = {"code": code, "message": _STOP_TEXT.get(code, code), "line": None,
                                "column": None}
@@ -294,7 +295,7 @@ def _refresh(p: _Program) -> None:
             continue
         t = _mod._resolve(src[len("live:"):])
         if t is None:
-            raise _Refused("program.unknown_input", f"The script no longer has the tensor {im.name}.")
+            raise _Refused(PROGRAM_UNKNOWN_INPUT, f"The script no longer has the tensor {im.name}.")
         if _mod._storage_key(t) != im.key:
             moved = True
             if not _rebind(p, var, t, im):

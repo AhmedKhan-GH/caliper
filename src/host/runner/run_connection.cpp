@@ -1,6 +1,7 @@
 // The model runner's viewer connection to one managed run (run_connection.h).
 #include "run_connection.h"
 
+#include "../../caliper_codes.gen.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -348,29 +349,30 @@ json RunConnection::interpret(const std::string& method, const json& params, std
         return json{{"error", {{"code",code},{"message",message}}}};
     };
     if (request && (!params.is_object() || !params.empty()))
-        return error("command.invalid_args", "A reply query accepts only request_id.");
-    if (state_ != State::open) return error("run.not_attached", "The run connection is closed.");
-    if (!interpretation_) return error("interpret.unsupported", "The producer did not announce interpretation.");
+        return error(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id.");
+    if (state_ != State::open) return error(caliper_codes::kRunNotAttached, "The run connection is closed.");
+    if (!interpretation_) return error(caliper_codes::kInterpretUnsupported, "The producer did not announce interpretation.");
     const bool read = method.rfind("feature.",0) == 0 || method == "trace.read" || method == "trace.status";
-    if (!read && !control_allowed_) return error("run.control_not_allowed", "The connection cannot change the run.");
+    if (!read && !control_allowed_) return error(caliper_codes::kRunControlNotAllowed, "The connection cannot change the run.");
     if (!request) {
         if (interpretation_replies_.size() >= 64) {
             auto it = std::find_if(interpretation_replies_.begin(), interpretation_replies_.end(), [](const auto& x) {
                 return x.second.second.status != "queued";
             });
-            if (it == interpretation_replies_.end()) return error("interpret.busy", "Too many requests await completion.");
+            if (it == interpretation_replies_.end())
+                return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
             interpretation_replies_.erase(it);
         }
         std::string reason;
         request = send_control(CALIPER_NET_OP_INTERPRET, "", {{"version",1},{"method",method},{"params",params}}, 0, &reason);
-        if (!request) return error("interpret.refused", reason);
+        if (!request) return error(caliper_codes::kInterpretRefused, reason);
         Reply pending;
         pending.request_id = request; pending.status = "queued";
         interpretation_replies_[request] = {method,pending};
     }
     auto it = interpretation_replies_.find(request);
     if (it == interpretation_replies_.end() || it->second.first != method)
-        return error("interpret.unknown_request", "No matching request is retained.");
+        return error(caliper_codes::kInterpretUnknownRequest, "No matching request is retained.");
     const auto& reply = it->second.second;
     if (reply.status == "error") return error(reply.error_code, reply.error_message);
     return {{"request_id",request},{"pending",reply.status == "queued"},{"result",reply.result}};

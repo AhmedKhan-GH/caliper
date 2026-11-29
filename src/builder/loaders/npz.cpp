@@ -1,6 +1,7 @@
 // The .npz reader: a zip archive of .npy members.
 #include <caliper_builder/loaders/tensor_readers.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 #include "npy_format.h"
 #include "refusals.h"
@@ -54,7 +55,7 @@ TensorReadResult read_npz(const std::string& path, const TensorFilter& filter, c
         }
         const std::string name = e.name.substr(0, e.name.size() - 4);
         if (!seen.insert(name).second) {
-            result.error = Error("loader.malformed", "The archive has two members named " + e.name + ".", path);
+            result.error = Error(caliper_codes::kLoaderMalformed, "The archive has two members named " + e.name + ".", path);
             return result;
         }
         // Every member's header is read, so an object dtype anywhere refuses the file.
@@ -66,21 +67,21 @@ TensorReadResult read_npz(const std::string& path, const TensorFilter& filter, c
         }
         if ((result.error = read_zip_member_prefix(f, e, header_total, &prefix))) return result;
         if (prefix.size() != header_total) {
-            result.error = Error("loader.truncated", "The member's .npy header is cut short.", where);
+            result.error = Error(caliper_codes::kLoaderTruncated, "The member's .npy header is cut short.", where);
             return result;
         }
         NpyHeader h;
         if ((result.error = parse_npy_header(prefix.data(), prefix.size(), &h, where))) {
-            if (result.error.code == "loader.pickle_refused") result.error = pickle_refused(path, "the member " + e.name + " has the object dtype");
+            if (result.error.code == caliper_codes::kLoaderPickleRefused) result.error = pickle_refused(path, "the member " + e.name + " has the object dtype");
             return result;
         }
         if (filter && !filter(name)) continue;
         if (result.tensors.size() >= limits.max_tensors) {
-            result.error = Error("loader.too_large", "The archive holds more tensors than the reader's limit.", path);
+            result.error = Error(caliper_codes::kLoaderTooLarge, "The archive holds more tensors than the reader's limit.", path);
             return result;
         }
         if (!fits(h.data_offset, h.nbytes, e.size)) {
-            result.error = Error("loader.truncated", "The member is shorter than the array its header describes.", where);
+            result.error = Error(caliper_codes::kLoaderTruncated, "The member is shorter than the array its header describes.", where);
             return result;
         }
         ReadTensor t;
@@ -95,7 +96,7 @@ TensorReadResult read_npz(const std::string& path, const TensorFilter& filter, c
             if ((result.error = read_zip_member(f, e, max, &bytes))) return result;
             if (h.in_catalog_layout()) {
                 if (h.nbytes > limits.max_derived_bytes) {
-                    result.error = Error("loader.too_large", "The member is larger than the reader's limit.", where);
+                    result.error = Error(caliper_codes::kLoaderTooLarge, "The member is larger than the reader's limit.", where);
                     return result;
                 }
                 std::vector<uint8_t> data(bytes.begin() + static_cast<std::ptrdiff_t>(h.data_offset),

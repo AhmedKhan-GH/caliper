@@ -14,6 +14,7 @@
 #include "ui/ui_recovery.h"
 #include "host/instrument_loader.h"
 #include "host/host_cli.h"
+#include "caliper_codes.gen.h"
 #include "host/env_gen.h"
 #include "host/names_gen.h"
 #include "host/background_process.h"
@@ -1477,7 +1478,7 @@ private:
         const int i = loader_.find(id);
         if (i < 0)
             return {404, "no instrument with the id " + id + " in the search folders (GET /v0/instruments lists them)",
-                    "app.instrument_not_found"};
+                    caliper_codes::kAppInstrumentNotFound};
         if (page_ == AppPage::Instrument && active_instrument_ == i) {
             const auto& a = loader_.at(i);
             return {200, caliper_host::launched_json(a.manifest.id, a.manifest.version, true), ""};
@@ -1490,7 +1491,7 @@ private:
                 return {409,
                         id + " cannot be launched (" + caliper_host::instrument_status_word(a.status) + "): " +
                             a.status_text,
-                        "app.launch_refused"};
+                        caliper_codes::kAppLaunchRefused};
             // The page opens with the instrument.open that this sends, a frame
             // or two later. One of the workspace that would replace unsaved
             // changes from an origin under review waits for the person's
@@ -1501,7 +1502,7 @@ private:
                                                    : caliper_host::BlueprintPage::open_review(session_, origin);
             std::string why;
             if (!launch_blueprint_instrument(i, &why, origin))
-                return {409, id + " failed to launch: " + why, "app.launch_failed"};
+                return {409, id + " failed to launch: " + why, caliper_codes::kAppLaunchFailed};
             const auto& b = loader_.at(loader_.find(id));
             if (review == caliper_host::BlueprintPage::OpenReview::waits)
                 return {200,
@@ -1526,7 +1527,7 @@ private:
             return {409,
                     id + " cannot be launched (" + caliper_host::instrument_status_word(a.status) + "): " +
                         a.status_text,
-                    "app.launch_refused"};
+                    caliper_codes::kAppLaunchRefused};
         }
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         else if (page_ == AppPage::Live) leave_live_page();
@@ -1535,7 +1536,7 @@ private:
         const auto& a = loader_.at(i);
         if (page_ == AppPage::Instrument && active_instrument_ == i)
             return {200, caliper_host::launched_json(a.manifest.id, a.manifest.version, false), ""};
-        return {409, id + " failed to launch: " + a.status_text, "app.launch_failed"};
+        return {409, id + " failed to launch: " + a.status_text, caliper_codes::kAppLaunchFailed};
     }
 
     // A capture that cannot be served: the API's call gets the status, the

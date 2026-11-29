@@ -7,6 +7,13 @@ import math
 import numbers
 import warnings
 
+from ._codes_gen import (
+    INTERVENE_BAD_RANGE,
+    INTERVENE_NOT_SUPPORTED,
+    INTERVENE_OP_RESERVED,
+    INTERVENE_UNKNOWN_POINT,
+)
+
 CAP_CONTROLS, CAP_SELECTION = "controls", "selection"
 CAPABILITIES = (CAP_CONTROLS, CAP_SELECTION)
 RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING = (
@@ -30,10 +37,10 @@ INTERVENE_RESERVED = ("steer",)
 MAX_POINTS_LISTED = 4096               # CALIPER_NET_MAX_POINTS_LISTED
 MAX_INTERVENTIONS = 64                 # CALIPER_NET_MAX_INTERVENTIONS
 POINT_MAX = 255                        # CALIPER_NET_POINT_MAX
-ERR_UNKNOWN_POINT = "intervene.unknown_point"
-ERR_OP_RESERVED = "intervene.op_reserved"
-ERR_BAD_RANGE = "intervene.bad_range"
-ERR_NOT_SUPPORTED = "intervene.not_supported"
+ERR_UNKNOWN_POINT = INTERVENE_UNKNOWN_POINT
+ERR_OP_RESERVED = INTERVENE_OP_RESERVED
+ERR_BAD_RANGE = INTERVENE_BAD_RANGE
+ERR_NOT_SUPPORTED = INTERVENE_NOT_SUPPORTED
 IV_PENDING, IV_ACTIVE, IV_ENDED = "pending", "active", "ended"
 
 _ITEM_KINDS = ("heatmap", "image", "points", "series")

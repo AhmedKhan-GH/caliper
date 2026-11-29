@@ -3,6 +3,8 @@
 // or its slots with their shapes and the generation of its data. The shape
 // check follows the plan's Array Resolution: a wrong shape or length is the
 // entity's error and does not stop the panel.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/panel_data.h>
 
 #include <algorithm>
@@ -43,21 +45,25 @@ Error check_entity_shape(const blueprint::Entity& entity, const EntityData& data
         if (!height) return {};
         const auto h = slot_shape(*height);
         if (h.size() != 2)
-            return Error("entity.shape", "The height of " + where + " is " + shape_text(h) + "; it must be rank 2.");
+            return Error(caliper_codes::kEntityShape,
+                         "The height of " + where + " is " + shape_text(h) + "; it must be rank 2.");
         const std::int64_t R = h[0], C = h[1];
         if (const SlotData* x = find_slot(data, "x"); x && slot_shape(*x) != std::vector<std::int64_t>{R})
-            return Error("entity.length", "The x of " + where + " must have " + std::to_string(R) + " items, one per row.");
+            return Error(caliper_codes::kEntityLength,
+                         "The x of " + where + " must have " + std::to_string(R) + " items, one per row.");
         if (const SlotData* y = find_slot(data, "y"); y && slot_shape(*y) != std::vector<std::int64_t>{C})
-            return Error("entity.length",
+            return Error(caliper_codes::kEntityLength,
                          "The y of " + where + " must have " + std::to_string(C) + " items, one per column.");
         if (const SlotData* v = find_slot(data, "values"); v && slot_shape(*v) != std::vector<std::int64_t>{R, C})
-            return Error("entity.length", "The values of " + where + " must be " + shape_text({R, C}) + ".");
+            return Error(caliper_codes::kEntityLength,
+                         "The values of " + where + " must be " + shape_text({R, C}) + ".");
         return {};
     }
     if (const SlotData* pos = find_slot(data, "positions")) {
         const auto p = slot_shape(*pos);
         if (p.size() != 2 || p[1] != 3)
-            return Error("entity.shape", "The positions of " + where + " are " + shape_text(p) + "; they must be (N, 3).");
+            return Error(caliper_codes::kEntityShape,
+                         "The positions of " + where + " are " + shape_text(p) + "; they must be (N, 3).");
     }
     const SlotData* first = nullptr;
     std::int64_t n = 0;
@@ -68,9 +74,9 @@ Error check_entity_shape(const blueprint::Entity& entity, const EntityData& data
             first = &s;
             n = shape[0];
         } else if (shape[0] != n) {
-            return Error("entity.length", "The slots of " + where + " have different lengths: " + first->slot + " has " +
-                                              std::to_string(n) + " items and " + s.slot + " has " +
-                                              std::to_string(shape[0]) + ".");
+            return Error(caliper_codes::kEntityLength,
+                         "The slots of " + where + " have different lengths: " + first->slot + " has " +
+                             std::to_string(n) + " items and " + s.slot + " has " + std::to_string(shape[0]) + ".");
         }
     }
     return {};
@@ -113,7 +119,8 @@ void encode_scene_entities(const blueprint::Panel& panel, const PanelData& data,
         for (const EntityData& d : data.entities)
             if (d.path == entity.path) found = &d;
         if (!found) {
-            item["error"] = {{"code", "entity.no_data"}, {"message", "The entity " + entity.path + " has no data."}};
+            item["error"] = {{"code", caliper_codes::kEntityNoData},
+                             {"message", "The entity " + entity.path + " has no data."}};
         } else if (found->error) {
             item["error"] = error_json(found->error);
         } else if (Error shape = check_entity_shape(entity, *found)) {

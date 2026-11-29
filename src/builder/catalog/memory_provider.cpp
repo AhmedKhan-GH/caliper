@@ -1,6 +1,8 @@
 #include <caliper_builder/catalog/memory_provider.h>
 #include <caliper_builder/catalog/tensor_sample.h>
 
+#include "caliper_codes.gen.h"
+
 #include <utility>
 
 namespace caliper_builder {
@@ -39,12 +41,12 @@ Error InMemoryCatalogProvider::put(CatalogEntry entry) {
 
 Error InMemoryCatalogProvider::put_table(CatalogEntry entry, nlohmann::json rows) {
     if (!catalog_kind_is_tabular(entry.kind))
-        return Error("catalog.bad_request", "Rows belong to a tabular entry.", "kind");
-    if (!entry.columns) return Error("catalog.invalid_entry", "A tabular entry must list its columns.", "columns");
-    if (!rows.is_array()) return Error("catalog.bad_request", "The rows are a list of rows.", "rows");
+        return Error(caliper_codes::kCatalogBadRequest, "Rows belong to a tabular entry.", "kind");
+    if (!entry.columns) return Error(caliper_codes::kCatalogInvalidEntry, "A tabular entry must list its columns.", "columns");
+    if (!rows.is_array()) return Error(caliper_codes::kCatalogBadRequest, "The rows are a list of rows.", "rows");
     for (std::size_t i = 0; i < rows.size(); ++i)
         if (!rows[i].is_array() || rows[i].size() != entry.columns->size())
-            return Error("catalog.bad_request", "Each row is a list of one cell for each column.",
+            return Error(caliper_codes::kCatalogBadRequest, "Each row is a list of one cell for each column.",
                          "rows[" + std::to_string(i) + "]");
     Item item;
     item.entry = std::move(entry);
@@ -54,15 +56,15 @@ Error InMemoryCatalogProvider::put_table(CatalogEntry entry, nlohmann::json rows
 
 Error InMemoryCatalogProvider::put_tensor(CatalogEntry entry, std::vector<std::uint8_t> bytes) {
     if (catalog_kind_is_tabular(entry.kind))
-        return Error("catalog.bad_request", "Bytes belong to a tensor-shaped entry.", "kind");
+        return Error(caliper_codes::kCatalogBadRequest, "Bytes belong to a tensor-shaped entry.", "kind");
     if (!entry.dtype || !entry.shape)
-        return Error("catalog.invalid_entry", "A tensor with data gives its dtype and shape.", "shape");
+        return Error(caliper_codes::kCatalogInvalidEntry, "A tensor with data gives its dtype and shape.", "shape");
     if (Error err = validate_catalog_entry(entry)) return err;  // bounds the shape's product
     std::uint64_t elements = 1;
     for (const auto d : *entry.shape) elements *= static_cast<std::uint64_t>(d);
     const std::uint64_t dsize = catalog_dtype_size(*entry.dtype);
     if (elements > UINT64_MAX / dsize || elements * dsize != bytes.size())
-        return Error("catalog.bad_tensor", "The bytes do not match the entry's shape and dtype.", "bytes");
+        return Error(caliper_codes::kCatalogBadTensor, "The bytes do not match the entry's shape and dtype.", "bytes");
     Item item;
     item.entry = std::move(entry);
     item.bytes = std::move(bytes);
@@ -127,7 +129,7 @@ CatalogSampleResult InMemoryCatalogProvider::sample(const std::string& id, const
     }
     const auto it = items_.find(id);
     if (it == items_.end()) {
-        out.error = Error("catalog.not_found", "No source has the id " + id + ".", "id");
+        out.error = Error(caliper_codes::kCatalogNotFound, "No source has the id " + id + ".", "id");
         return out;
     }
     const Item& item = it->second;
@@ -136,7 +138,7 @@ CatalogSampleResult InMemoryCatalogProvider::sample(const std::string& id, const
     s.kind = item.entry.kind;
     if (catalog_kind_is_tabular(item.entry.kind)) {
         if (!item.rows) {
-            out.error = Error("catalog.no_data", "The source " + id + " holds no rows here.", "id");
+            out.error = Error(caliper_codes::kCatalogNoData, "The source " + id + " holds no rows here.", "id");
             return out;
         }
         const nlohmann::json& rows = *item.rows;
@@ -153,7 +155,7 @@ CatalogSampleResult InMemoryCatalogProvider::sample(const std::string& id, const
         return out;
     }
     if (!item.bytes || !item.entry.dtype || !item.entry.shape) {
-        out.error = Error("catalog.no_data", "The source " + id + " has published nothing yet.", "id");
+        out.error = Error(caliper_codes::kCatalogNoData, "The source " + id + " has published nothing yet.", "id");
         return out;
     }
     TensorSampleResult t = sample_tensor(*item.entry.dtype, *item.entry.shape,

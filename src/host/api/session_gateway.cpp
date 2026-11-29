@@ -1,6 +1,8 @@
 // The command gateway over the builder session (session_gateway.h).
 #include "api/session_gateway.h"
 
+#include "../../caliper_codes.gen.h"
+
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/session.h>
@@ -38,7 +40,7 @@ std::string envelope_text(const CommandResult& r) {
     try {
         return dump(caliper_builder::command_result_to_json(r));
     } catch (...) {
-        return command_error_json(r.id, "command.handler_failed", "The result could not be written as JSON.", "");
+        return command_error_json(r.id, caliper_codes::kCommandHandlerFailed, "The result could not be written as JSON.", "");
     }
 }
 
@@ -64,7 +66,7 @@ public:
         try {
             return envelope_text(f_.get());
         } catch (...) {
-            return command_error_json("", "command.shutdown", "The command layer went away before this completed.",
+            return command_error_json("", caliper_codes::kCommandShutdown, "The command layer went away before this completed.",
                                       "");
         }
     }
@@ -91,7 +93,7 @@ public:
             if (!r.refused.empty()) return ready_command(std::move(r.refused));
             return session_command(session_, std::move(r.invocation), r.options);
         } catch (...) {
-            return ready_command(refused(request.id, "command.handler_failed",
+            return ready_command(refused(request.id, caliper_codes::kCommandHandlerFailed,
                                          "The command could not be handed to the command layer.", ""));
         }
     }
@@ -139,7 +141,7 @@ std::unique_ptr<PendingCommand> session_command(caliper_builder::Session& sessio
     std::thread([done, hold = std::move(hold), queue = &session.queue(), ring = &session.events(),
                  inv = std::move(invocation)]() mutable {
         const std::string id = inv.id;
-        CommandResult r = CommandResult::failure(id, Error("command.handler_failed", "events.wait failed.", ""));
+        CommandResult r = CommandResult::failure(id, Error(caliper_codes::kCommandHandlerFailed, "events.wait failed.", ""));
         try {
             r = caliper_builder::wait_for_events(*queue, *ring, std::move(inv));
         } catch (...) {
@@ -158,14 +160,14 @@ RequestInvocation request_invocation(CommandRequest request) {
     RequestInvocation r;
     json args = json::parse(request.args, nullptr, false);
     if (args.is_discarded() || !args.is_object()) {
-        r.refused = refused(request.id, "command.invalid_args", "The arguments are a JSON object.", "args");
+        r.refused = refused(request.id, caliper_codes::kCommandInvalidArgs, "The arguments are a JSON object.", "args");
         return r;
     }
     const auto origin = caliper_builder::command_origin_from_name(request.origin);
     if (!origin || (*origin != CommandOrigin::api && *origin != CommandOrigin::mcp && *origin != CommandOrigin::agent &&
                     *origin != CommandOrigin::viewer)) {
         r.refused =
-            refused(request.id, "command.invalid_invocation", "The origin is api, mcp, agent or viewer.", "origin");
+            refused(request.id, caliper_codes::kCommandInvalidInvocation, "The origin is api, mcp, agent or viewer.", "origin");
         return r;
     }
     r.invocation.id = std::move(request.id);
