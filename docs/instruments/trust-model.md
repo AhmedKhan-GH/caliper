@@ -1,6 +1,6 @@
 # Trust Model
 
-Caliper runs library instruments **in-process**. An instrument with a library is a shared library that the host loads with `dlopen` and calls directly. This gives raw performance and an API where instruments program ImGui and ImPlot directly.
+Caliper App runs library instruments **in-process**. An instrument with a library is a shared library that the host loads with `dlopen` and calls directly. This design gives raw performance and an interface where instruments program ImGui and ImPlot directly.
 
 ```mermaid
 flowchart LR
@@ -17,7 +17,7 @@ An instrument with a library runs with the privileges of the host and in its add
 
 ## Pre-Flight Checks
 
-The first line of defense runs before any instrument code does. Each instrument ships a manifest (`<stem>.caliper.toml`) that declares the ABI epoch it was built against, the minimum host version, and the services it requires. The host checks the manifest **before the `dlopen`**. An instrument built for another ABI epoch, or one that needs a service the host cannot supply, never loads. The landing screen lists it as `REFUSED`, and the Inspector gives the reason ("Built for ABI epoch 3; this host speaks 4 — check for an instrument update."). Thus a wrong-build instrument gives a clear message and not a loader crash.
+The first line of defense runs before any instrument code does. Each instrument ships a manifest (`<stem>.caliper.toml`) that declares the Instrument ABI epoch of its build, the minimum host version, and the services it requires. The host checks the manifest **before the `dlopen`**. An instrument built for another Instrument ABI epoch, or one that needs a service the host cannot supply, never loads. The landing screen lists it as `REFUSED`, and the Inspector gives the reason (`Built for ABI epoch 3; this host speaks 4 — check for an instrument update.`). Thus a wrong-build instrument gives a clear message and not a loader crash.
 
 Two more checks back up the manifest. The instrument `id` names its data folder, so the parser and the loader both accept only path-safe ids (`[a-z0-9.-]`, see [Manifest](manifest.md)). An id such as `../../x` cannot reach outside the data root. After the `dlopen`, the loader checks the services in the binary's own list against the host. Thus a manifest that under-declares cannot start an instrument that calls a missing service.
 
@@ -26,10 +26,10 @@ Two more checks back up the manifest. The instrument `id` names its data folder,
 A manifest cannot catch a null dereference in the frame code of an instrument. Thus the host wraps every call into an instrument in a crash guard. The guard covers construction, `frame()` and teardown. The guard has one form for each kind of fault:
 
 - **POSIX (macOS, Linux):** A signal trampoline. The first guarded call installs handlers for `SIGSEGV`, `SIGBUS`, `SIGFPE` and `SIGILL`, once for the whole process. Before each call, the guard records a jump target with `sigsetjmp`. If the instrument faults, the handler uses `siglongjmp` to leave the instrument call, and the guard returns a failure that names the signal (for example `SIGSEGV (invalid memory access)`). The handler runs on a per-thread alternate signal stack, so it also contains a **stack overflow**. The jump state is per thread, so guarded calls on different threads do not interfere.
-- **C++ exceptions:** The guard catches an exception that escapes an instrument entry point and treats it like a signal. It reports `C++ exception: <what()>`, or `C++ exception (non-std type)` for a type not derived from `std::exception`. Instruments built with the `CALIPER_INSTRUMENT` macro already catch at the ABI boundary. The guard catches what a hand-written instrument lets through.
+- **C++ exceptions:** The guard catches an exception that escapes an instrument entry point and treats it like a signal. It reports `C++ exception: <what()>`, or `C++ exception (non-std type)` for a type not derived from `std::exception`. Instruments built with the `CALIPER_INSTRUMENT` macro already catch exceptions at the Instrument ABI boundary. The guard catches what a hand-written instrument lets through.
 - **Windows:** The instrument call sits inside a `__try/__except (EXCEPTION_EXECUTE_HANDLER)` frame. The guard reports a hardware exception by its exception code, and it reports a C++ exception by name from a frame beside it. Under `/EHsc`, MSVC may report a C++ throw by its SEH code `0xE06D7363` and not by name. The host still quarantines it, as a signal, so it offers no restart.
 
-The guard does not contain a fault outside a guarded region or on a thread that never guards. It restores the handler that it replaced and re-raises, so the fault reaches the default action or the crash reporter of an embedder. If another library replaces the handlers later (a test harness, or Python `faulthandler`), the guard re-arms them around each instrument call and passes other faults to that library. It then prints one line on stderr: `[guard] another library replaced the SIGSEGV handler; re-arming the guard around each instrument call`.
+The guard does not contain a fault outside a guarded region or on a thread that never guards. It restores the handler that it replaced and re-raises, so the fault reaches the default action or the crash reporter of a Caliper Embed host. If another library replaces the handlers later (a test harness, or Python `faulthandler`), the guard re-arms them around each instrument call and passes other faults to that library. It then prints one line on stderr: `[guard] another library replaced the SIGSEGV handler; re-arming the guard around each instrument call`.
 
 The host also wraps every job that an instrument submits through `caliper.jobs.v1`. See [Guarded Jobs](#guarded-jobs).
 
@@ -48,7 +48,7 @@ An instrument draws into the ImGui, ImPlot and ImPlot3D contexts of the host. A 
 
 ## Best-Effort Containment
 
-The crash guard is **best-effort containment, not isolation.** When a signal fires, the instrument has already run arbitrary code in the host address space. It may have corrupted the shared heap, left a lock held, or overwritten memory that the host needs. `siglongjmp` runs no C++ destructors, so anything the instrument owned leaks or stays half-torn-down. For this reason the host never resumes a quarantined instance. After a signal, it treats its own memory as suspect and asks for a Caliper restart. A C++ exception runs destructors, so an in-process restart is reasonable after one, but it always makes a fresh instance.
+The crash guard is **best-effort containment, not isolation.** When a signal fires, the instrument has already run arbitrary code in the host address space. It may have corrupted the shared heap, left a lock held, or overwritten memory that the host needs. `siglongjmp` runs no C++ destructors, so anything the instrument owned leaks or stays half-torn-down. For this reason the host never resumes a quarantined instance. After a signal, it treats its own memory as suspect and asks for an app restart. A C++ exception runs destructors, so an in-process restart is reasonable after one, but it always makes a fresh instance.
 
 Real isolation needs an address-space boundary, which means running instruments out of process. Caliper does not do this.
 
@@ -62,13 +62,13 @@ The crash guard catches instruments that fault. The watchdog catches instruments
 
 ## Guarded Jobs
 
-The worker threads get the same protection as the frame thread. The Caliper host runs every job function submitted through `caliper.jobs.v1` inside the crash guard, on its worker thread. A null dereference, a bad tensor operation or an escaping exception inside a job fails that job with the reason of the guard (`failed: SIGSEGV (invalid memory access)` in the jobs tray and on stderr). The host carries on.
+The worker threads get the same protection as the frame thread. The host runs every job function submitted through `caliper.jobs.v1` inside the crash guard, on its worker thread. A null dereference, a bad tensor operation or an escaping exception inside a job fails that job with the reason of the guard (`failed: SIGSEGV (invalid memory access)` in the jobs tray and on stderr). The host carries on.
 
 A failed job also quarantines the instrument that submitted it, when the host can tell which instrument that was. The host tracks the submitter by thread. Around each call into an instrument, the loader marks that instrument as the owner of any job submitted during the call, and a job passes its owner on to the jobs that it submits. When an owned job faults, the loader quarantines the instrument before it calls the instrument again, at the next `frame()` or at teardown. The status reads `crashed in background job "train": SIGSEGV (invalid memory access)`. A job that a thread of the instrument itself submits has no owner. That job fails, and the instrument keeps running.
 
 As with `frame()`, a job that threw leaves its instrument restartable with `⌘R Restart`, and a job that took a signal does not. The jobs tray shows the job as `FAILED` with its reason until you clear finished jobs. Activity logs a `job failed` row before the `quarantined` row of the instrument.
 
-The limits of best-effort containment apply with more force on a worker. A lock that a job held when it took a signal stays held. A bad pointer passed to a host service that reads instrument memory under its own lock leaves that lock held too. These services are `metrics.v1` `histogram` and `image`, `artifacts.v1` `put`, `feed.v1` reads and `log.v1`. The next user of the service blocks, and a crash becomes a hang. Other hosts, such as the fixture host or the host of an embedder, may run jobs with no guard at all. Thus follow these rules:
+The limits of best-effort containment apply with more force on a worker. A lock that a job held when it took a signal stays held. A bad pointer passed to a host service that reads instrument memory under its own lock leaves that lock held too. These services are `metrics.v1` `histogram` and `image`, `artifacts.v1` `put`, `feed.v1` reads and `log.v1`. The next user of the service blocks, and a crash becomes a hang. Other hosts, such as the fixture host or a Caliper Embed host, may run jobs with no guard at all. Thus follow these rules:
 
 - Keep job code as careful as any code that runs without protection.
 - Poll `cancelled()`, so the host can stop the job within the ≤ 100 ms contract. Home and quit wait at most 5 s, then detach the worker.

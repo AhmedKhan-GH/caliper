@@ -18,13 +18,11 @@ backends. Version v1_1 adds stream-ordered handoff, and v1_2 adds imported devic
 
 ## Semantics
 
-On the native backends the tensor's device memory becomes the texture with no CPU round trip. The ABI never names a
-graphics API, so the renderer stays swappable (see [Rendering](../rendering.md)). The cost of each path is in
-[Zero-copy tensor visualization](../../python/zero-copy-tensors.md).
+On the native backends, the device memory of the tensor becomes the texture with no CPU round trip. Instrument ABI never names a graphics backend, so the renderer stays swappable (see [Rendering](../rendering.md)). The cost of each path is in [Zero-Copy Tensors](../../python/zero-copy-tensors.md).
 
 ### Acceptance Rules
 
-The host validates every tensor before it becomes a texture. A violation returns `0` or `false` and emits one
+Caliper App validates every tensor before it becomes a texture. A violation returns `0` or `false` and emits one
 `caliper.log.v1` line. The bridge never misinterprets bytes into a wrong texture. The shipped gate accepts two input forms:
 
 - **2-D `(H,W)` `f32`** goes to `texture_from_tensor_mapped`, colormapped through a built-in table that scales
@@ -100,13 +98,13 @@ On a host that vends `caliper.tensor_bridge.v1_1`, the `caps()` query says what 
 stream-ordered handoff, and Vulkan honors it when the device exports timeline semaphores. Where the host honors it, the
 adapter skips the drain and puts the producer's stream in `CaliperTensor.stream`. Otherwise the v1 drain applies. The
 adapter side and the reasons are in [Adapters](../adapters.md) and
-[Zero-copy tensor visualization](../../python/zero-copy-tensors.md#sync-ladder).
+[Zero-Copy Tensors](../../python/zero-copy-tensors.md#sync-ladder).
 
 ## Additive Revisions
 
 Both revisions extend the bridge under the [growth rules](../../development/compatibility-and-epochs.md#growth-rules).
 Each struct keeps the same members in the same order with the same semantics, and new members go at the end. Each
-revision adds one capability bit. There is no ABI epoch bump, and the earlier headers, tables and ids stay frozen. An
+revision adds one capability bit. There is no Instrument ABI epoch bump, and the earlier headers, tables, and ids stay frozen. An
 instrument asks the host for each id and calls `caps()`. A missing id or an unset bit means the instrument falls back to the
 previous contract, never a crash.
 

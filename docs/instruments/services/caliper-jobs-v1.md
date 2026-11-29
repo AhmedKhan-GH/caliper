@@ -16,9 +16,9 @@ Service id `caliper.jobs.v1` provides background compute with progress and cance
 
 ## Semantics
 
-**Threading.** Job functions do not run on the frame thread. You call `submit(label, fn, user)` from `on_frame` or from any other place, and the host runs `fn` on a **host worker thread**. Your frame stays fluid while the work runs. Job functions are **trusted code**. The Caliper host runs each one under its crash guard, the same best-effort containment it uses for `frame()` (see [the trust model](../trust-model.md)). The guard is not a sandbox, and other hosts, such as the fixture host or an embedder's own host, can run jobs with no guard at all. Keep job code disciplined.
+**Threading.** Job functions do not run on the frame thread. You call `submit(label, fn, user)` from `on_frame` or from any other place, and Caliper App runs `fn` on a **host worker thread**. Your frame stays fluid while the work runs. Job functions are **trusted code**. The host runs each one under its crash guard, the same best-effort containment it uses for `frame()` (see [Trust Model](../trust-model.md)). The guard is not a sandbox, and other hosts, such as the fixture host or a Caliper Embed host, can run jobs with no guard at all. Keep job code disciplined.
 
-**A job that faults or throws fails.** Under the Caliper host, a signal (`SIGSEGV`, `SIGBUS`, `SIGFPE` or `SIGILL`, including a stack overflow) or a C++ exception that escapes `fn` ends that job and nothing else. Then `is_running` returns `false` and `progress_of` keeps the last reported value. The jobs tray marks the job `FAILED` with the reason and keeps it there, across Home, until you clear finished jobs. Activity logs a `job failed` row, and the host prints one line on stderr:
+**A job that faults or throws fails.** Under the host, a signal (`SIGSEGV`, `SIGBUS`, `SIGFPE` or `SIGILL`, including a stack overflow) or a C++ exception that escapes `fn` ends that job and nothing else. Then `is_running` returns `false` and `progress_of` keeps the last reported value. The jobs tray marks the job `FAILED` with the reason and keeps it there, across Home, until you clear finished jobs. Activity logs a `job failed` row, and the host prints one line on stderr:
 
 ```
 [jobs] job #3 "train" failed: SIGSEGV (invalid memory access)
@@ -31,9 +31,9 @@ Service id `caliper.jobs.v1` provides background compute with progress and cance
 
 | Job submitted from | On a fault or exception |
 |---|---|
-| an instrument entry point (`create`, `initialize`, `frame`, `cleanup`, `destroy`), or another job submitted from one | The job fails, and the instrument is quarantined before the host calls it again: at its next `frame()`, or at teardown. Its status reads `crashed in background job "{label}": {fault}` (see [Refusal messages](../../reference/refusal-messages.md#quarantined-messages)). A job that threw leaves the instrument restartable with `⌘R Restart`. A job that took a signal needs a Caliper restart. |
+| an instrument entry point (`create`, `initialize`, `frame`, `cleanup`, `destroy`), or another job submitted from one | The job fails, and the instrument is quarantined before the host calls it again: at its next `frame()`, or at teardown. Its status reads `crashed in background job "{label}": {fault}` (see [Refusal Messages](../../reference/refusal-messages.md#quarantined-messages)). A job that threw leaves the instrument restartable with `⌘R Restart`. A job that took a signal needs an app restart. |
 | a thread the instrument started itself | The job fails. The instrument keeps running. |
-| an embedder, through `caliper_core_get_service` | The job fails. No instrument is quarantined. |
+| a Caliper Embed caller, through `caliper_core_get_service` | The job fails. No instrument is quarantined. |
 
 A `frame()` that already runs when its job faults finishes before the quarantine takes effect. Every shipped instrument submits from `initialize()` or `frame()`, so the host attributes all of their jobs.
 

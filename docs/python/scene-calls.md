@@ -5,7 +5,7 @@ figure: none
 
 # Scene Calls
 
-The scene calls of the `caliper` package log 3-D and 2-D geometry into a scene that every viewer of the network route draws.
+The scene calls of Caliper Python log 3-D and 2-D geometry into a scene that every viewer on the network route draws.
 
 ## Scene Model
 
@@ -13,13 +13,12 @@ A scene is a live view of 3-D or 2-D geometry: a tree of entities, named by
 entity paths such as `"world/cloud"`, each holding batches of points, lines,
 arrows, boxes, a mesh or an image, or a pinhole camera, and each placed by an
 entity transform. Scenes travel on the network route only, over
-`caliper.serve()` and a hub that it connects to, with the
-[Wire Protocol 3.2 draft](../reference/wire-protocol-3-2.md). With only the live session or
+`caliper.serve()` or a hub, through
+[Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md). With only the live session or
 the in-process window open, the first scene call warns once and scene calls
-do nothing there. The Caliper app and `caliper-viewer` attached to the stream
-([Viewer](viewer.md#scene-windows)),
-the notebook widget and the Browser View draw a scene with the same scene view
-on the GPU. In a browser it needs WebGPU and Caliper's WebAssembly views, and
+do nothing there. Caliper App, Caliper Viewer (`caliper-viewer`),
+notebook widgets, and Caliper Web draw a scene on the GPU
+([Caliper Viewer](viewer.md#scene-windows)). In a browser it needs WebGPU and Caliper's WebAssembly views, and
 without them the scene's plate shows a notice in its place. The scene view
 draws points, lines (segments and strips), and meshes so far. For the other
 parts and arguments it says what it does not draw yet
@@ -95,7 +94,7 @@ thread. Each resource above 8 MiB travels in RESOURCE parts. A batch above 512 M
 
 ### Piece Form
 
-The Caliper app, `caliper-viewer`, and WebAssembly views announce `scene_pieces`. Every drawable part uses its library piece. The network thread packs host arrays into RESOURCE messages, then sends the update that names them. It packs each batch once and shares the bytes across subscriptions. A newer batch can replace an unsent batch before this work starts.
+Caliper App, Caliper Viewer, and WebAssembly views announce `scene_pieces`. Every drawable part uses its library piece. The network thread packs host arrays into RESOURCE messages, then sends the update that names them. It packs each batch once and shares the bytes across subscriptions. A newer batch can replace an unsent batch before this work starts.
 
 Points, lines, arrows, boxes, meshes, color images, depth images, and segmentation images use this form. Mesh textures travel as texture resources. The network thread decodes bounded PNG and JPEG images with Pillow, then sends RGBA texture resources. The training thread does not decode images or pack resources.
 

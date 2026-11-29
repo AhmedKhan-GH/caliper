@@ -1,10 +1,10 @@
 # Tensor and Arrow Headers
 
-The SDK has two interchange headers: `caliper/tensor.h` for tensors and `caliper/arrow_c.h` for tables.
+Caliper SDK provides two interchange headers: `caliper/tensor.h` for tensors and `caliper/arrow_c.h` for tables.
 
 ## Tensor Header
 
-`CaliperTensor` is a type, not a service. It is a plain struct that describes a block of memory with a dtype, a shape, strides in elements, a device, and an optional stream. The layout follows DLPack, so a torch, numpy, or mlx tensor is a cast away and not a copy. The layout is frozen, and thus GPU-resident tensors cross the ABI with no CPU staging.
+`CaliperTensor` is a type, not a service. It is a plain struct that describes a block of memory with a dtype, a shape, strides in elements, a device, and an optional stream. The layout follows DLPack, so a torch, numpy, or mlx tensor is a cast away and not a copy. The layout is frozen, and thus GPU-resident tensors cross Instrument ABI with no CPU staging.
 
 An instrument passes a `CaliperTensor` into a service. No service returns one. These services take it:
 
@@ -17,11 +17,11 @@ An instrument passes a `CaliperTensor` into a service. No service returns one. T
 
 ## Arrow Header
 
-[`caliper.data.v1`](services/caliper-data-v1.md) returns tabular results as structures of the [Arrow C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html). The interface is a specification and not a library, so no Arrow library type crosses the ABI.
+[`caliper.data.v1`](services/caliper-data-v1.md) returns tabular results as structures of the [Arrow C data interface](https://arrow.apache.org/docs/format/CDataInterface.html). The interface is a specification and not a library, so no Arrow library type crosses the contract.
 
 ### Overview
 
-The Arrow C Data Interface is a small, stable ABI that passes columnar data between components with no shared library. It has three plain C structs:
+The Arrow C data interface is a small, stable binary contract that passes columnar data between components with no shared library. It has three plain C structs:
 
 - `ArrowSchema`: the column types.
 - `ArrowArray`: one batch of column buffers.
@@ -31,7 +31,7 @@ Each struct carries a `release` callback. The producer fills a struct and sets `
 
 ### Tabular Boundary
 
-The Caliper ABI is a frozen C ABI. No third-party type can appear in a service header, because the instrument and the host would then need to agree on the version and layout of that library. Thus no DuckDB or Arrow C++ type crosses the boundary. Both sides compile their own copy of the same frozen structs and interoperate by layout alone. DuckDB exports its results as these structs, so a SQL result reaches an instrument through `data.v1` with no conversion.
+Instrument ABI is a frozen C contract. No third-party type can appear in a service header, because the instrument and Caliper App would then need to agree on the version and layout of that library. Thus no DuckDB or Arrow C++ type crosses the boundary. Both sides compile their own copy of the same frozen structs and interoperate by layout alone. DuckDB exports its results as these structs, so a SQL result reaches an instrument through `data.v1` with no conversion.
 
 ### Vendored Header
 
