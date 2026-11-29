@@ -1,5 +1,7 @@
 #include <caliper_builder/session/command_server.h>
 
+#include "../../caliper_versions.gen.h"
+
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/commands/command_table.h>
 
@@ -464,11 +466,11 @@ struct CommandServer::Impl {
         if (req.headers.count("transfer-encoding"))
             return error_response(501, "Transfer-Encoding is not accepted; send the body with Content-Length.");
 
-        const std::string prefix = "/v0/commands/";
+        const std::string prefix = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands/";
         std::string name;
-        if (req.path == "/v0/commands") {
+        if (req.path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands") {
             if (req.method != "GET") {
-                Response r = error_response(405, "GET /v0/commands lists the commands.");
+                Response r = error_response(405, "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/commands lists the commands.");
                 r.headers.emplace_back("Allow", "GET");
                 return r;
             }
@@ -476,7 +478,7 @@ struct CommandServer::Impl {
             name = req.path.substr(prefix.size());
             if (name.find('/') != std::string::npos || name.size() > 128) return error_response(404, "No such endpoint.");
             if (req.method != "POST") {
-                Response r = error_response(405, "POST /v0/commands/{name} runs a command.");
+                Response r = error_response(405, "POST /" CALIPER_VERSION_HTTP_API_PREFIX "/commands/{name} runs a command.");
                 r.headers.emplace_back("Allow", "POST");
                 return r;
             }
@@ -698,7 +700,7 @@ Error write_api_file(const std::string& dir, std::uint16_t port, const std::stri
                                   {"pid", static_cast<std::int64_t>(::getpid())},
                                   {"port", port},
                                   {"token", token},
-                                  {"url", "http://127.0.0.1:" + std::to_string(port) + "/v0"}}
+                                  {"url", "http://127.0.0.1:" + std::to_string(port) + "/" CALIPER_VERSION_HTTP_API_PREFIX}}
                                  .dump() +
                              "\n";
     std::size_t written = 0;

@@ -51,6 +51,9 @@ TOKEN_RE = re.compile(r'"([^"]*)"|([^\s()]+)')
 PEP508_URL_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*@\s*(\S.*)$")
 PEP508_SPEC_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*([=<>!~].+)$")
 PEP508_BARE_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)$")
+DEFAULT_DYNAMIC_VERSION_REGEX = (
+    r'(?i)^(__version__|VERSION)(?: ?\: ?str)? *= *([\'"])v?(?P<value>.+?)\2'
+)
 
 EXTRA_ORDER = ("torch", "examples", "notebook", "interp", "agent", "test", "docs")
 
@@ -200,6 +203,86 @@ def split_pep508(req: str) -> tuple[str, str]:
     return "", ""
 
 
+def _resolve_dynamic_version(root: pathlib.Path, data: dict) -> tuple[str, list[str]]:
+    tool = data.get("tool")
+    scikit_build = tool.get("scikit-build") if isinstance(tool, dict) else None
+    metadata = scikit_build.get("metadata") if isinstance(scikit_build, dict) else None
+    settings = metadata.get("version") if isinstance(metadata, dict) else None
+    if not isinstance(settings, dict):
+        return "", [
+            "%s: dynamic project.version requires [tool.scikit-build.metadata.version]" % PYPROJECT_REL
+        ]
+
+    provider = settings.get("provider")
+    if provider != "scikit_build_core.metadata.regex":
+        return "", [
+            "%s: unsupported dynamic version provider %r" % (PYPROJECT_REL, provider)
+        ]
+
+    input_rel = settings.get("input")
+    if not isinstance(input_rel, str) or not input_rel.strip():
+        return "", [
+            "%s: [tool.scikit-build.metadata.version] missing input path" % PYPROJECT_REL
+        ]
+    rel_path = pathlib.Path(input_rel.strip())
+    if rel_path.is_absolute():
+        return "", [
+            "%s: dynamic version input path %r must be relative" % (PYPROJECT_REL, input_rel)
+        ]
+    root_resolved = root.resolve()
+    target = (root / rel_path).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError:
+        return "", [
+            "%s: dynamic version input path %r escapes repository root" % (PYPROJECT_REL, input_rel)
+        ]
+    if not target.is_file():
+        return "", [
+            "%s: dynamic version input file %s does not exist" % (PYPROJECT_REL, input_rel.strip())
+        ]
+
+    try:
+        content = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "", [
+            "%s: cannot read dynamic version input file %s: %s" % (PYPROJECT_REL, input_rel.strip(), exc)
+        ]
+
+    pattern = settings.get("regex", DEFAULT_DYNAMIC_VERSION_REGEX)
+    if not isinstance(pattern, str) or not pattern:
+        return "", [
+            "%s: [tool.scikit-build.metadata.version].regex must be a non-empty string" % PYPROJECT_REL
+        ]
+    try:
+        match = re.search(pattern, content, flags=re.MULTILINE)
+    except re.error as exc:
+        return "", [
+            "%s: invalid dynamic version regex %r: %s" % (PYPROJECT_REL, pattern, exc)
+        ]
+    if match is None:
+        return "", [
+            "%s: dynamic version regex did not match in %s" % (PYPROJECT_REL, input_rel.strip())
+        ]
+
+    result_fmt = settings.get("result", "{value}")
+    if not isinstance(result_fmt, str) or not result_fmt:
+        return "", [
+            "%s: [tool.scikit-build.metadata.version].result must be a non-empty string" % PYPROJECT_REL
+        ]
+    try:
+        resolved = result_fmt.format(*match.groups(), **match.groupdict()).strip()
+    except (KeyError, IndexError, ValueError) as exc:
+        return "", [
+            "%s: dynamic version result template %r failed: %s" % (PYPROJECT_REL, result_fmt, exc)
+        ]
+    if not resolved:
+        return "", [
+            "%s: dynamic version resolved to an empty string from %s" % (PYPROJECT_REL, input_rel.strip())
+        ]
+    return resolved, []
+
+
 def parse_pyproject(root: pathlib.Path) -> tuple[dict, list[str]]:
     path = root / PYPROJECT_REL
     if not path.is_file():
@@ -216,6 +299,7 @@ def parse_pyproject(root: pathlib.Path) -> tuple[dict, list[str]]:
 
     name = project.get("name")
     version = project.get("version")
+    dynamic = project.get("dynamic")
     requires_python = project.get("requires-python")
     dependencies = project.get("dependencies")
     scripts = project.get("scripts") or {}
@@ -223,7 +307,13 @@ def parse_pyproject(root: pathlib.Path) -> tuple[dict, list[str]]:
 
     if not isinstance(name, str) or not name.strip():
         problems.append("%s: missing project.name" % PYPROJECT_REL)
-    if not isinstance(version, str) or not version.strip():
+    if isinstance(version, str) and version.strip():
+        version = version.strip()
+    elif isinstance(dynamic, list) and "version" in dynamic:
+        version, dyn_problems = _resolve_dynamic_version(root, data)
+        problems.extend(dyn_problems)
+    else:
+        version = ""
         problems.append("%s: missing project.version" % PYPROJECT_REL)
     if not isinstance(requires_python, str) or not requires_python.strip():
         problems.append("%s: missing project.requires-python" % PYPROJECT_REL)

@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../../../caliper_versions.gen.h"
 #include "helpers.h"
 
 using namespace caliper_builder;
@@ -52,7 +53,7 @@ public:
     int renders = 0;
     PanelData last;
     CommandOutput app_info() override {
-        return CommandOutput::ok({{"abi_epoch", 4},
+        return CommandOutput::ok({{"abi_epoch", caliper_versions::kAbiEpoch},
                                   {"host", "0.0.0-test"},
                                   {"libtorch", nullptr},
                                   {"sdk", nullptr},

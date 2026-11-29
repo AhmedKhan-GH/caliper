@@ -21,6 +21,7 @@
 // state and selection, and the page sends the programs whose params read them
 // their new values (PROGRAM op params). The app does not see it.
 
+import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { Rect } from './layout.js';
 import type { PanelProgress } from './draw.js';
 import type { Blueprint, BlueprintPanel } from './types.js';
@@ -141,7 +142,7 @@ export class ProgramViews {
 
   private load(): Promise<Loader> {
     if (!this.loader) {
-      const url = new URL(`/v0/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.token)}`, this.base).href;
+      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.token)}`, this.base).href;
       this.loader = import(/* @vite-ignore */ url) as Promise<Loader>;
       this.loader.catch(() => { this.loader = null; });
     }
@@ -183,7 +184,7 @@ export class ProgramViews {
     try {
       if (!('gpu' in navigator)) throw new Error('This browser has no WebGPU.');
       const loader = await this.load();
-      const assetBase = new URL('/v0/blueprint/', this.base).href;
+      const assetBase = new URL(`/${HTTP_API_PREFIX}/blueprint/`, this.base).href;
       const assetQuery = `?token=${encodeURIComponent(this.token)}`;
       m.stage = 'wasm';
       m.stageLabel = 'Loading WebAssembly module';
