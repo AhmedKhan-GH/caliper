@@ -30,8 +30,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKIP = 77
-# The overhead targets that the acceptance tests share: a measured share is printed with its target, a
-# miss is a warning, and only a share above twice the target fails.
+# Shared overhead target helpers. Each call prints the measured share with its target, prints a
+# warning on a miss, and fails only when the share is missing or invalid.
 _targets_spec = importlib.util.spec_from_file_location("overhead_targets",
                                                        ROOT / "python" / "tests" / "overhead_targets.py")
 targets = importlib.util.module_from_spec(_targets_spec)
@@ -504,10 +504,12 @@ class Check:
             if not mem or mem <= 0 or (limit and mem > limit):
                 raise Fail(f"{name}: memory in use {mem!r} against the limit {limit!r}")
             if "share_target" in w:
-                # The measured overhead share comes down to the budget once the cadence settles; a
-                # pass of a stopped program or a slow cycle can lift it for a few cycles before that.
-                # The driver waits up to settle_s for the target, then judges the last share: a miss
-                # is a warning, and only a share above twice the target fails.
+                # The measured overhead share settles once the cadence adapts after earlier stops or
+                # slow cycles. The driver waits through the settle_s window for overhead_share to
+                # reach target (0.04, docs/agents/gpu-programs.md:100), with settle_s + 30 as a hang
+                # guard on self.until. It then reports the share through targets.overhead_share,
+                # which warns on a miss and fails only if overhead_share is missing or invalid, and
+                # records the status fields in self.result[name].
                 last, target = {}, w["share_target"]
                 end = time.monotonic() + w.get("settle_s", 90)
 
@@ -516,7 +518,7 @@ class Check:
                     share = last["st"].get("overhead_share")
                     return (isinstance(share, (int, float)) and 0 <= share <= target) or time.monotonic() > end
                 self.until(f"the overhead share of {w['id']} reaches its target {target}", settled,
-                           w.get("settle_s", 90) + 30)
+                           w.get("settle_s", 90) + 30)  # hang guard
                 st = last["st"]
                 failure = targets.overhead_share(w["id"], st.get("overhead_share"), target)
                 if failure:
