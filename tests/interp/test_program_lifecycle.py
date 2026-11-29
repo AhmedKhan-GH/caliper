@@ -401,7 +401,9 @@ def test_pending_passes_coalesce_and_release_retired_storage(output_sink, monkey
 
 @pytest.mark.parametrize("limit", ["count", "bytes"])
 def test_pending_pass_bounds_evict_oldest_payload(output_sink, monkeypatch, limit):
-    assert P._OUTPUT_PENDING_MAX == 16 and P._OUTPUT_BYTES_MAX == 64 << 20
+    from caliper._machine_budget import program_output_bytes
+    assert P._OUTPUT_PENDING_MAX == 16
+    assert P._OUTPUT_BYTES_MAX == program_output_bytes() and P._OUTPUT_BYTES_MAX >= (64 << 20)
     monkeypatch.setattr(P, "_OUTPUT_PENDING_MAX", 2 if limit == "count" else 16)
     monkeypatch.setattr(P, "_OUTPUT_BYTES_MAX", 8 if limit == "bytes" else 64)
     with stalled_cleanup(monkeypatch):

@@ -11,11 +11,9 @@ import torch
 
 from caliper.interp._backend import load_backend
 from caliper.interp._index import FeatureIndex, MAX_TOKENS, build_index
-from caliper.interp._memory import CleanStop, MAX_PROCESS_GB, MemoryGuard, StopControl
+from caliper.interp._memory import CleanStop, MemoryGuard, StopControl
 from .stop_records import clean_stop_record
 from .text_stream import TextStream, fineweb_documents
-
-DEFAULT_MEMORY_GB = 24
 
 
 def stream_documents(stream, *, batch_tokens: int = 4096, check=None):
@@ -76,8 +74,8 @@ def _bounded_int(maximum: int):
 
 def _memory_gb(value):
     number = float(value)
-    if not math.isfinite(number) or not 0 < number <= MAX_PROCESS_GB:
-        raise argparse.ArgumentTypeError(f"memory limit must be positive and at most {MAX_PROCESS_GB} GB")
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("memory limit must be positive and finite")
     return number
 
 
@@ -89,7 +87,7 @@ def parser():
     result.add_argument("--device", choices=("cpu", "mps", "cuda"), default="mps")
     result.add_argument("--tokens", type=_bounded_int(MAX_TOKENS), default=MAX_TOKENS)
     result.add_argument("--context", type=_bounded_int(256), default=256)
-    result.add_argument("--memory-gb", type=_memory_gb, default=DEFAULT_MEMORY_GB)
+    result.add_argument("--memory-gb", type=_memory_gb, default=None)
     result.add_argument("--partition", choices=("index",), default="index")
     result.add_argument("--dataset-cache", type=Path)
     source = result.add_mutually_exclusive_group()
