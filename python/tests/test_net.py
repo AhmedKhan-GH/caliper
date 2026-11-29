@@ -974,6 +974,7 @@ def test_event_queue_is_bounded(server):
             await c.send(w.Ping(1))
             await c.expect(w.Pong)
     run(go())
+    assert _wait(lambda: server.counters["connections"] == 1 and not server.producer.links)
     evs = server.events()
     assert len(evs) == w.MAX_QUEUED_EVENTS and evs[-1]["detail"] == {"step": w.MAX_QUEUED_EVENTS + 49}
 
