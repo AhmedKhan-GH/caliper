@@ -18,6 +18,7 @@ import registry_binding
 
 import registry
 from test_registry_env_binding import EnvBindingTest  # noqa: F401
+from test_registry_examples import ExamplesRegistryTest  # noqa: F401
 
 SAMPLE_VERSIONS_TOML = """\
 schema_version = 1

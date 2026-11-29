@@ -41,9 +41,24 @@ _REGISTRY_META: dict[str, tuple[str, str]] = {
         "Product Limits",
         "Runtime memory budgets, progress watchdogs, streaming rules, input bounds, and tuning constants.",
     ),
+    "examples": (
+        "Examples",
+        "External example repositories, pinned commits, system requirements, run steps, and media paths.",
+    ),
     "codes": (
         "Diagnostic and Refusal Codes",
         "Stable error, refusal, and diagnostic codes across commands, loaders, and pieces.",
+    ),
+}
+
+_VIRTUAL_DOC_TARGETS: dict[str, tuple[tuple[str, str], ...]] = {
+    "examples": (("docs/examples/index.md", "Examples"),),
+}
+
+_REGISTRY_CHANGE_RULES: dict[str, str] = {
+    "examples": (
+        "Edit `registry/examples.toml`. "
+        "The MkDocs and Pages builds generate the docs and site pages."
     ),
 }
 
@@ -286,7 +301,8 @@ def _extract_markdown_h1(text: str) -> str | None:
 
 
 def _fallback_doc_title(rel: str) -> str:
-    stem = pathlib.PurePosixPath(rel).stem
+    path = pathlib.PurePosixPath(rel)
+    stem = path.parent.name if path.stem == "index" and path.parent.name else path.stem
     words = [word for word in re.split(r"[-_]+", stem) if word]
     formatted: list[str] = []
     for idx, word in enumerate(words):
@@ -374,6 +390,12 @@ def render_registries_index(
                 for rel in doc_rels
             ]
             generated_page_cell = ", ".join(page_links)
+        elif name in _VIRTUAL_DOC_TARGETS:
+            page_links = [
+                f"[{_md_cell(label)}]({posixpath.relpath(rel, index_dir)})"
+                for rel, label in _VIRTUAL_DOC_TARGETS[name]
+            ]
+            generated_page_cell = ", ".join(page_links)
         else:
             generated_page_cell = "None (verified in place)"
 
@@ -382,7 +404,9 @@ def render_registries_index(
                 f"From `{source_rel}`, `scripts/registry.py` generates {_format_code_list(code_rels)}."
             )
 
-        change_rule = f"Edit `{source_rel}`, then run `python scripts/registry.py --write`."
+        change_rule = _REGISTRY_CHANGE_RULES.get(
+            name, f"Edit `{source_rel}`, then run `python scripts/registry.py --write`."
+        )
         toml_rows.append(
             f"| {_md_cell(title)} | {_github_link(source_rel)} | {_md_cell(summary)} | "
             f"{generated_page_cell} | {change_rule} |"

@@ -72,8 +72,13 @@ except ModuleNotFoundError:  # pragma: no cover - package import fallback
         render_env_ts,
     )
 
+try:
+    from registry_examples import validate_examples, validate_examples_paths
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_examples import validate_examples, validate_examples_paths
+
 REGISTRY_DIR_REL = "registry"
-KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "codes")
+KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "examples", "codes")
 
 ALLOWED_CAPTURE_GROUPS: frozenset[str] = frozenset({"value", "major", "minor", "patch"})
 VALID_STATUSES: frozenset[str] = frozenset({"active", "retired"})
@@ -364,6 +369,7 @@ class RegistryHandler:
     full_targets: tuple[FullTarget, ...] = ()
     block_targets: tuple[BlockTarget, ...] = ()
     check_copies: Callable[[pathlib.Path, dict[str, Any]], list[str]] | None = None
+    validate_paths: Callable[[pathlib.Path, dict[str, Any]], None] | None = None
 
 
 def gen_banner(name: str) -> str:
@@ -2686,6 +2692,11 @@ HANDLERS: dict[str, RegistryHandler] = {
         full_targets=(FullTarget(rel=LIMITS_DOC_REL, render=render_limits_page),),
         check_copies=check_limits_copies,
     ),
+    "examples": RegistryHandler(
+        name="examples",
+        validate=validate_examples,
+        validate_paths=validate_examples_paths,
+    ),
     "codes": _make_generic_handler("codes"),
 }
 
@@ -2748,7 +2759,10 @@ def load_registry(root: pathlib.Path, name: str) -> dict[str, Any]:
     except tomllib.TOMLDecodeError as exc:
         exc.add_note(rel)
         raise
-    HANDLERS[name].validate(data)
+    handler = HANDLERS[name]
+    handler.validate(data)
+    if handler.validate_paths is not None:
+        handler.validate_paths(root, data)
     return data
 
 
