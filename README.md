@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="site/assets/caliper-icon-minerals.svg" width="128" height="128" alt="Caliper App icon">
+  <img src="https://ahmedkhan-gh.github.io/organization/assets/caliper-icon-minerals.svg" width="128" height="128" alt="Caliper App icon">
 </p>
 
 <h1 align="center">Caliper</h1>
