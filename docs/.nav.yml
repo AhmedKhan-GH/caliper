@@ -5,12 +5,12 @@ nav:
       - Installation: introduction/installation.md
       - First Look: introduction/first-look.md
       - Architecture: introduction/architecture.md
-  - Python: python
+  - Caliper Python: python
   - Examples: examples
   - Instruments: instruments
   - Builder: builder
   - Agents: agents
-  - Web and Embedding: web
+  - Caliper Web and Caliper Embed: web
   - Reference: reference
   - Development: development
   - Roadmap: roadmap

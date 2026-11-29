@@ -1,8 +1,8 @@
 # Refusal Messages
 
-Before the host loads any instrument code, it runs a pure **negotiation** check on the instrument's manifest and the host's capabilities. See [Manifest](../instruments/manifest.md) and [Instrument Contract (ABI epoch 4)](../instruments/instrument-contract.md). If the instrument is incompatible, the host refuses it, runs no instrument code, and shows one message below as the status text on the landing screen.
+Before Caliper App loads any instrument code, the host runs a pure **negotiation** check on the manifest and host capabilities. See [Manifest](../instruments/manifest.md) and [Instrument ABI](../instruments/instrument-contract.md) (epoch 4). If the instrument is incompatible, the host refuses it, runs no instrument code, and displays one message below on the landing screen.
 
-The checks run in this fixed order: **ABI epoch → minimum host version → UI-stack hash → libtorch version → required services → data schema**. See [Compatibility and Epochs](../development/compatibility-and-epochs.md). The first failing check wins, so the host shows only one message. These strings are contractual, and the loader and the landing screen reuse them verbatim.
+The checks run in this fixed order: **Instrument ABI epoch → minimum host version → UI-stack hash → libtorch version → required services → data schema**. See [Compatibility and Epochs](../development/compatibility-and-epochs.md). The first failing check wins, so the host shows only one message. These strings are contractual, and the loader and the landing screen reuse them verbatim.
 
 ## Negotiation Refusals
 
@@ -10,7 +10,7 @@ The checks run in this fixed order: **ABI epoch → minimum host version → UI-
 |------------------|---------------|------------|
 | `Built for ABI epoch {instrument_epoch}; this host speaks {host_epoch} — check for an instrument update.` | The instrument's `abi_epoch` differs from the host's. | Install an instrument build for this host's epoch, or update the host. |
 | `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `min_host` and the host is older. The comparison is numeric. An empty `min_host` sets no floor. | Update the host to at least `{min_host}`. |
-| `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The manifest's `[build].ui_stack` differs from the host's UI-stack hash. The check runs only when both exist. | Rebuild the instrument against this host's SDK. |
+| `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The manifest's `[build].ui_stack` differs from the host's UI-stack hash. The check runs only when both exist. | Rebuild the instrument against the Caliper SDK of this host. |
 | `Built against libtorch {instrument_torch}; this host provides {host_torch}.` | The manifest's `[compat].torch` differs from the host's libtorch version. | Install an instrument build made against `{host_torch}`, or use a host that provides `{instrument_torch}`. |
 | `Built against libtorch {instrument_torch}; this host provides no libtorch.` | The manifest sets `[compat].torch` and the host has no libtorch. | Use a host built with libtorch `{instrument_torch}`. |
 | `Requires a capability this host doesn't have: {service_id}.` | A service in the manifest's `required` array is not vended by this host. `{service_id}` is the **first** missing service in declaration order. | Use a host that provides `{service_id}`, or an instrument build that does not require it. Optional services never cause a refusal. |
@@ -32,7 +32,7 @@ After an instrument passes negotiation, the **loader** finds the binary, calls `
 What happens next depends on the kind of fault:
 
 - **After a C++ exception**: The process is unharmed. The loader keeps the instance, uncalled, and the Inspector offers `⌘R Restart`. Restart runs the old instance's `cleanup()` (if its `initialize()` succeeded) and `destroy()`, both guarded. Then it launches a fresh instance in the same process. Restart reuses the loaded library, so a rebuilt dylib needs a Caliper restart.
-- **After a signal**: Memory may be corrupt. The loader abandons the instance and calls neither `cleanup()` nor `destroy()`. The instrument stays quarantined until Caliper restarts, and the Inspector says `restart Caliper to reload`. On Windows, every SEH exception counts as a signal, including a C++ throw that MSVC cannot unwind through the C ABI.
+- **After a signal**: Memory may be corrupt. The loader abandons the instance and calls neither `cleanup()` nor `destroy()`. The instrument stays quarantined until the app restarts, and the Inspector says `restart Caliper to reload`. On Windows, every SEH exception counts as a signal, even a C++ throw that MSVC cannot unwind through Instrument ABI.
 
 `scan()` is manifest-first and never calls `dlopen`. Thus the host decides the parse, missing-binary and negotiation results before any instrument code runs. Everything from `load failed` downward happens only inside `launch()`.
 
@@ -61,9 +61,9 @@ A copy can also be **Shadowed**. Of the copies of one instrument id that pass ne
 | `instrument id is not path-safe: {id}` | The loader's own id check, made before it builds the data folder path. The parser refuses the same ids first. | Rename to a valid lowercase reverse-DNS id. |
 | `instrument binary not found next to {manifest_filename}` | `scan()` found the manifest but no sibling library. The loader looks for `<stem>` and `lib<stem>` with the platform extension (`.dylib`, `.so` or `.dll`) beside `<stem>.caliper.toml`. | Put the compiled library next to its manifest, named after the manifest's stem. |
 | `load failed: {dlerror}` | `dlopen` or `LoadLibrary` failed at `launch()`: a corrupt image, a wrong architecture, or an unresolved dependency. `{dlerror}` is the OS loader's text. | Rebuild the instrument for this platform and architecture, and resolve its dependencies. |
-| `missing export caliper_instrument_descriptor` | The library does not export the required symbol. It is usually not an instrument library, or it was built without `CALIPER_INSTRUMENT` or `CALIPER_EXPORT`. | Build with the SDK's `CALIPER_INSTRUMENT` macro, or export the descriptor by hand. |
-| `descriptor missing or truncated` | The descriptor getter returned NULL, or `struct_size` is smaller than this host's `CaliperInstrumentDescriptor`. | Rebuild against the current SDK headers. |
-| `descriptor ABI epoch disagrees with manifest` | The compiled-in `abi_epoch` differs from the manifest's epoch. | Rebuild the binary and manifest together against one SDK epoch. |
+| `missing export caliper_instrument_descriptor` | The library does not export the required symbol. It is usually not an instrument library, or it was built without `CALIPER_INSTRUMENT` or `CALIPER_EXPORT`. | Build with the Caliper SDK `CALIPER_INSTRUMENT` macro, or export the descriptor by hand. |
+| `descriptor missing or truncated` | The descriptor getter returned NULL, or `struct_size` is smaller than this host's `CaliperInstrumentDescriptor`. | Rebuild against the current Caliper SDK headers. |
+| `descriptor ABI epoch disagrees with manifest` | The compiled-in `abi_epoch` differs from the manifest's epoch. | Rebuild the binary and manifest together against one Instrument ABI epoch. |
 | `descriptor id disagrees with manifest` | The descriptor's `id` is NULL or differs from the manifest's `id`. | Make both ids identical. |
 | `descriptor version disagrees with manifest` | The descriptor's `version` is NULL or differs from the manifest's `version`. | Set the same version in both and rebuild. |
 | `descriptor function table incomplete` | One of the required `api` entry points (`create`, `destroy`, `initialize`, `frame`, `cleanup`) is NULL. | Provide all five functions. The `CALIPER_INSTRUMENT` macro wires them. |

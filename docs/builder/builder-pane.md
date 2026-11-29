@@ -1,8 +1,8 @@
 # Builder Pane
 
-The builder pane is where you build a blueprint by hand on the app's blueprint page. You pick a source and a primitive, and you get a panel. Then you arrange the panels, edit their properties and see the blueprint text follow. Every change is a command of the builder session from the `builder` origin, so it is journaled. Each gesture is one undo step.
+The builder pane is where you build a blueprint by hand on the blueprint page of Caliper App. You pick a source and a primitive, and you get a panel. Then you arrange the panels, edit their properties and see the blueprint text follow. Every change is a command of the builder session from the `builder` origin, so it is journaled. Each gesture is one undo step.
 
-The pane is not on the live page, and the browser viewer shows a blueprint without it.
+The pane is not on the live page, and Caliper Web shows a blueprint without it.
 
 ## Pane Access
 
@@ -16,7 +16,7 @@ There are three ways to the pane:
 
 The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before F3 New dashboard, before you open another dashboard from the landing screen, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
 
-While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
+While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper HTTP API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
 
 ## Layout Regions
 
@@ -83,7 +83,7 @@ With a panel focused, Properties shows:
 - **Bindings:** one row for each slot of the primitive, with required slots marked by an asterisk. A series has one row per line and one more to add a line. A click opens the choice of the blueprint's sources and their columns. The ones that do not fit are faint, with the reason in their tooltip. × removes a binding, except from a required slot.
 - **Options:** exactly the options of the primitive. These are labels, ranges, the log flags, the colormap as four swatches, bins, a table's columns as one flag each, and a text panel's text. A range is empty until set, and the data's extent shows dimmed as a placeholder.
 
-With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the widget agent's prompt for that property ([Widget agent](../agents/widget-agent.md)).
+With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the Caliper Agent prompt for that property ([Caliper Agent](../agents/widget-agent.md)).
 
 A slice's or a reduce's axis is a choice of every axis of the step's input, each with its index range, such as `axis 1 · 0–3` for an axis of 4. Where the source carries names, the axis also has its name, as in `axis 0 layer · 0–3`. A tensor from a safetensors file has no names. While the shape is not known, as for a live view before its first snapshot, the axis is a number. A slice takes one axis. A reduce takes a list of axes, and a click on an axis adds it or takes it out. The last axis stays, because a reduce over no axis is not a reduce.
 
@@ -97,11 +97,11 @@ With nothing focused, Properties shows the blueprint's id, title, description, L
 
 ## Browser Preview
 
-⌘O Open in browser opens the saved dashboard that the page shows in your default browser. The browser uses the viewer of [Caliper API](../agents/http-api.md#get-v0blueprint), which draws the dashboard as the app does: its layout, its programs, the names and colors of its series and its controls. The controls are disabled, because the browser only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
+⌘O Open in browser opens the saved dashboard that the page shows in your default browser. Caliper Web loads the page through [Caliper HTTP API](../agents/http-api.md#get-v0blueprint) and draws the dashboard as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
 
 The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved dashboard". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 
-If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The API stays on until the app quits, because the page in the browser keeps reading the dashboard's data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
+If you started the app without `--api`, the button starts Caliper HTTP API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the dashboard data. [Caliper HTTP API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
 
 ## Keys
 
@@ -115,7 +115,7 @@ If you started the app without `--api`, the button starts Caliper API as the sid
 | ⌘O | Open the saved dashboard in a browser |
 | ⏎ | Add the selection, in Sources |
 | ⌫, Delete | Remove the focused panel; on the dashboard page too |
-| ⌘K | The inline prompt in the focused panel ([Widget agent](../agents/widget-agent.md)) |
+| ⌘K | The inline prompt in the focused panel ([Caliper Agent](../agents/widget-agent.md)) |
 | ⌘L | The side chat ([Side chat](../agents/side-chat.md)) |
 | Esc | Cancels a drag, leaves the editor, gives up a source's focus, then a panel's, then goes Home |
 

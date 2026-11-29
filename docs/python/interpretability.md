@@ -4,7 +4,7 @@ kind: procedure
 
 # Model Interpretability
 
-The `caliper.interp` package connects live tensor publication, attribution graphs, feature inspection, logit steering, and activation patching to `transformer-lens`, `circuit-tracer`, and `sae-lens`. Install the `caliper[interp]` extra as [Installation](../introduction/installation.md) describes, and read [Interpretability Layer](interpretability-layer.md) for the underlying architecture and tensor schemas.
+The `caliper.interp` subpackage in Caliper Python connects live tensor publication, attribution graphs, feature inspection, logit steering, and activation patches to `transformer-lens`, `circuit-tracer`, and `sae-lens`. Install the `caliper[interp]` extra as [Installation](../introduction/installation.md) describes, and read [Interpretability Layer](interpretability-layer.md) for the underlying architecture and tensor schemas.
 
 ## Backend and Dictionary Setup
 
@@ -110,4 +110,4 @@ result = patch_sweep(
 )
 ```
 
-The sweep batches up to 32 cells per forward pass and returns clean, corrupted, and per-cell recovery scores alongside the `live:patch.grid` binding. See [Interpretability Calls](interpretability-calls.md) for the generated `caliper.interp` API signatures and [Interpretation Tools](../agents/interpretation.md) for MCP tool schemas and refusal codes.
+The sweep batches up to 32 cells per forward pass and returns clean, corrupted, and per-cell recovery scores alongside the `live:patch.grid` binding. [Interpretability Calls](interpretability-calls.md) lists generated `caliper.interp` call signatures, and [Interpretation Tools](../agents/interpretation.md) lists Caliper MCP tool schemas and refusal codes.

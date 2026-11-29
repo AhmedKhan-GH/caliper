@@ -1,37 +1,37 @@
 # Data and Cloud
 
-This page plans the data that Caliper keeps for the person who runs it: the history of their runs, comparison between runs, and recordings of sessions that can be replayed. It also draws the line between the desktop app, which keeps all of this locally, and Caliper Cloud and Caliper Web, which would later offer the same online. The roadmap (`roadmap/runs.yml` and `docs/roadmap/milestones.md`) gives the order and status.
+This page plans the data that Caliper App keeps on the local machine: run history, run comparison, and replayable session recordings. It also defines the boundary between Caliper App and the planned online products Caliper Cloud and Caliper Web. The roadmap (`roadmap/runs.yml` and `docs/roadmap/milestones.md`) gives the order and status.
 
-## The line
+## Product Boundary
 
-Caliper is a desktop app with a local database. Run history, comparing runs, and recording and replaying a session all belong to the desktop app, and it stores them on the machine it runs on. The desktop app never requires an account or a server, and it stays local-first.
+Caliper App is a desktop app with a local database. Run history, run comparison, and session recording and replay belong to the app, and it stores them on the local machine. The app never requires an account or a server, and it stays local-first.
 
-What moves work to Caliper Cloud and Caliper Web is being online: syncing and sharing the app's history, teams and permissions, hosted storage, and hosted compute. They are separate products that come later:
+What moves work to Caliper Cloud and Caliper Web is online collaboration: history sync and sharing, teams and permissions, hosted storage, and hosted compute. They are separate products that come later:
 
-- **Caliper Cloud** offers the desktop app's history and recordings online and runs hosted compute sessions, for example for models larger than local hardware can hold.
+- **Caliper Cloud** offers the app's history and recordings online and runs hosted compute sessions for models larger than local hardware holds.
 - **Caliper Web** is the browser workspace.
 
-Caliper Platform, the registry and exchange of instruments and widgets, is a third product. Phase 4 of the roadmap plans it as the [Instrument registry](registry.md). The desktop app can install from it but never needs it, because sideloading keeps working.
+Caliper Platform, the registry and exchange of instruments and widgets, is a third product. Phase 4 of the roadmap plans it as [Instrument Registry](registry.md). The app can install from it but never needs it, because sideloading keeps working.
 
-## Local history and recording
+## Local History and Recording
 
-These are planned for the desktop app, after Phase 1 and after the streaming work. They build on what the desktop app already keeps on the machine, under its app-data folder (see `docs/reference/folders-and-environment.md`): the DuckDB-backed data service and the metrics and artifacts stores.
+These features are planned for Caliper App after Phase 1 and after the streaming work. They build on what the app keeps under its app-data folder (see `docs/reference/folders-and-environment.md`): the DuckDB-backed data service and the metrics and artifacts stores.
 
-- **Run history.** The desktop app keeps the runs that the metrics and artifacts stores already record, and shows them as a history that outlives each session.
-- **Comparing runs.** The desktop app shows two or more runs from that history side by side.
-- **Recording and replay.** The desktop app records a session to a file and replays it later, with no server, so that a session can be reopened or shared as a file. The recording format shares its snapshots with the live wire protocol (`docs/reference/wire-protocol.md`), which is why this work comes after the streaming work.
+- **Run history.** The app keeps the runs that the metrics and artifacts stores record and shows them as a history that outlives each session.
+- **Run comparison.** The app shows two or more runs from that history side by side.
+- **Recording and replay.** The app records a session to a file and replays it later with no server, and thus a user can reopen or share a session file. The recording format shares its snapshots with Caliper Wire Protocol (`docs/reference/wire-protocol.md`), which explains why this work follows the streaming work.
 
 ## Caliper Cloud and Caliper Web
 
-Caliper Cloud and Caliper Web offer the same online, and they are planned in outline only:
+Caliper Cloud and Caliper Web offer the same workflows online, and they are planned in outline only:
 
-- the desktop app's history, synced and shared;
-- teams and permissions;
-- hosted storage;
-- hosted compute sessions that reach a browser through network streaming (`docs/python/network-streaming.md`), drawn by its web viewer.
+- Synced and shared app history
+- Teams and permissions
+- Hosted storage
+- Hosted compute sessions that reach a browser through network streaming (`docs/python/network-streaming.md`), drawn by Caliper Web
 
-Both are separate, later products, and they live outside this repository. They use the same database schema, the same recording format and the same live protocol as the desktop app, so the desktop app's data moves to them unchanged and the desktop app changes nothing for them.
+Both are separate, later products, and they live outside this repository. They use the same database schema, the same recording format, and Caliper Wire Protocol as the app. As a result, app data moves to them unchanged and the app needs no changes for them.
 
 ## Security
 
-The network and compute security of Caliper Cloud and Caliper Web get a dedicated review before anything is hosted. The streaming roadmap (`roadmap/streaming.yml`) tracks the matching security review before any session leaves the machine.
+The network and compute security of Caliper Cloud and Caliper Web get a dedicated review before any service hosts user workloads. The streaming roadmap (`roadmap/streaming.yml`) tracks the matching security review before any session leaves the machine.

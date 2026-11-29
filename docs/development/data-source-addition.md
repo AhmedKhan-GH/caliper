@@ -44,12 +44,12 @@ A new provider for an existing `CatalogKind` edits three to five files under `sr
 
 ## Live Transport and Telemetry Feeds
 
-To add a live streaming transport on the native host, subclass `caliper_live::Source` in `src/host/live/live_source.h`. Implementations provide metadata (`label()`, `script()`, `producer_alive()`) and view updates (`sync()`). They also implement wait-free snapshot ownership (`take()`, `release_prev()`, `unclaim()`, `drew()`, `heartbeat()`) and follow the two-claim invariant (`current` and `previous`). Interactive transports override `send_event()`, `request_data_view()`, `controls()`, `control_access()`, `send_control()`, `take_control_replies()`, and `supports_interpretation()`.
+To add a live streaming transport in Caliper App, subclass `caliper_live::Source` in `src/host/live/live_source.h`. Implementations provide metadata (`label()`, `script()`, `producer_alive()`) and view updates (`sync()`). They also implement wait-free snapshot ownership (`take()`, `release_prev()`, `unclaim()`, `drew()`, `heartbeat()`) and follow the two-claim invariant (`current` and `previous`). Interactive transports override `send_event()`, `request_data_view()`, `controls()`, `control_access()`, `send_control()`, `take_control_replies()`, and `supports_interpretation()`.
 
 To add an OS telemetry channel, register it on `FeedStore` inside `src/host/feed_provider_mac.mm` (macOS Mach, IOKit, and AppleSMC) or `src/host/feed_provider_win.cpp` (Windows Win32 and runtime-loaded `nvml.dll`). Both providers sample at 10 Hz (`kPeriodMs = 100`) into 4,096-sample rings (`kRingCapacity = 4096`) on the host steady clock. Providers enforce privilege honesty: probe each sensor at startup and never register or fabricate values for unreadable sensors.
 
 ## Named Tensor Publication
 
-Python scripts publish GPU-resident or CPU tensors into the `live:<name>` namespace through `caliper.interp.publish()` (`python/caliper/interp/_publish.py`). Publication detaches each tensor and updates `_TENSORS` atomically under `_programs._LOCK`.
+Caliper Python scripts publish GPU-resident or CPU tensors into the `live:<name>` namespace through `caliper.interp.publish()` (`python/caliper/interp/_publish.py`). Publication detaches each tensor and updates `_TENSORS` atomically under `_programs._LOCK`.
 
 Names must match `[A-Za-z0-9_][A-Za-z0-9_.-]*` and cannot collide with parameters, buffers, `.grad` tensors, or `.act` outputs of the watched model. `INTERPRETATION_TENSORS` lists internal groups (`trace.*`, `examples.*`, `output.*`, `patch.*`) so pieces can bind them before the first trace finishes. Every group write runs inside `_publication_scope()`, which verifies a `_WatchLease` epoch and raises `interpret.watch_changed` if the watched model changed.

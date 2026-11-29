@@ -13,7 +13,7 @@ ctest --test-dir cmake-build-release --output-on-failure
 
 The GPU suites skip when the machine has no usable device, and ctest reports them as skipped. Set `CALIPER_REQUIRE_GPU=1` to turn those skips into failures. [Testing](docs/development/testing.md) describes the test layers, and [Platform and Memory](docs/development/platform-and-memory.md) describes the checks for the Vulkan and CUDA paths.
 
-Every pull request is built and tested on macOS and Windows. [Continuous integration](docs/development/ci.md) describes what runs, what is cached, and how to handle a failed run.
+Every pull request builds and tests on macOS and Windows. [CI](docs/development/ci.md) describes what runs, what is cached, and how to handle a failed run.
 
 ### Python and Builder Tests
 
@@ -27,7 +27,7 @@ python3 -c 'import subprocess, tomllib; p = tomllib.load(open("pyproject.toml", 
 
 The `[test]` extra includes the pinned agent and interpretability dependencies from `pyproject.toml`. Install those package lists directly instead of an editable package install so `scikit-build-core` does not compile the C++ wheel during test setup.
 
-CMake uses `CALIPER_BUILDER_TEST_PYTHON` for the Python loader, session scope, and `caliper-agent` tests. When `CALIPER_BUILDER_TEST_PYTHON` is empty, CMake selects `src/builder/agent/.venv`, `.venv`, or `CALIPER_ACCEPTANCE_PYTHON` if that interpreter imports the required agent packages. When you pass `-DCALIPER_BUILDER_TEST_PYTHON` explicitly, CMake stops at configure time if that interpreter lacks `numpy`, `pydantic_ai`, `anthropic`, `openai`, `pytest`, or `acp.schema`. Pass both variables to match the macOS CI lane:
+CMake uses `CALIPER_BUILDER_TEST_PYTHON` for the Python loader, session scope, and Caliper Agent (`caliper-agent`) tests. When `CALIPER_BUILDER_TEST_PYTHON` is empty, CMake selects `src/builder/agent/.venv`, `.venv`, or `CALIPER_ACCEPTANCE_PYTHON` if that interpreter imports the required agent packages. When you pass `-DCALIPER_BUILDER_TEST_PYTHON` explicitly, CMake stops at configure time if that interpreter lacks `numpy`, `pydantic_ai`, `anthropic`, `openai`, `pytest`, or `acp.schema`. Pass both variables to match the macOS CI lane:
 
 ```sh
 cmake --preset release \
@@ -37,7 +37,7 @@ cmake --build --preset release
 ctest --test-dir cmake-build-release -R "^(builder_session|builder_agent_py)$" --output-on-failure
 ```
 
-Run the Python tests with `PYTHONPATH=python`. Use the marker filter below to run the CPU subset from `.github/workflows/build.yml`. Omit `-m` to include the local Metal GPU tests:
+Run the Caliper Python tests with `PYTHONPATH=python`. Use the marker filter below to run the CPU subset from `.github/workflows/build.yml`. Omit `-m` to include the local Metal GPU tests:
 
 ```sh
 PYTHONPATH=python CALIPER_TEST_CALIPER_EXE="$PWD/cmake-build-release/caliper" \
@@ -48,7 +48,7 @@ PYTHONPATH=python CALIPER_TEST_CALIPER_EXE="$PWD/cmake-build-release/caliper" \
 
 The shaders of the graphics layer are written once in WGSL under `src/host/gfx/shaders/`, and their MSL and SPIR-V are generated and committed. After changing one, run `python3 tools/shaders/generate.py` (it needs a Rust toolchain) and commit the generated files with it. [Graphics and Pieces](docs/development/graphics-and-pieces.md) describes the generator and its checks.
 
-To check the documentation, create `.docs-venv` from the pinned `[docs]` extra in `pyproject.toml` (`[project.optional-dependencies].docs`). Install those packages directly into the virtual environment so `scikit-build-core` does not compile the C++ extension. The first `mkdocs` command builds the docs site. Its API reference comes from the code: mkdocstrings renders the Python calls from the docstrings of the `caliper` Python package, and the hook `docs-theme/hooks/c_reference.py` renders the C tables from the `/** */` comments of the headers. `python3 scripts/check_api_reference.py` fails when a public symbol has no docstring or comment, or no page. The second `mkdocs` command checks the design pages, which are built apart from the docs site and are not published.
+To check the documentation, create `.docs-venv` from the pinned `[docs]` extra in `pyproject.toml` (`[project.optional-dependencies].docs`). Install those packages directly into the virtual environment so `scikit-build-core` does not compile the C++ extension. The first `mkdocs` command builds the docs site, whose Python reference and C reference come from the code. The `mkdocstrings` plugin renders Python calls from Caliper Python docstrings, and `docs-theme/hooks/c_reference.py` renders C tables from header `/** */` comments. `python3 scripts/check_api_reference.py` fails when a public symbol has no docstring, comment, or page. The second `mkdocs` command checks the design pages, which build apart from the docs site and remain unpublished.
 
 ```sh
 uv venv --python 3.12 .docs-venv
@@ -73,16 +73,16 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 
 | Path | Contents |
 |---|---|
-| `src/`, `include/` | the host, the embeddable core and its C interfaces |
-| `sdk/` | the instrument SDK: the ABI, the service headers, the C++ sugar, the adapters, the test fixture host and the `caliper-sdk` CMake package |
-| `examples/` | the tutorial, embedding and MNIST examples; each example instrument builds against the installed SDK, and the core build compiles none of them |
-| `python/` | the `caliper` Python package |
-| `tests/` | the test suites, including the pixel-exact `tests/gfx` suite |
-| `docs/` | the documentation, published as the docs site (`mkdocs.yml`) |
-| `design/` | proposals for work that is not built yet, built on its own (`design/mkdocs.yml`) and not published |
-| `docs-theme/` | the docs site's C reference hook, API reference templates and docstring extension; the theme and roadmap come from the `sternbild-docs` package (pinned under `docs` in `pyproject.toml`) |
-| `site/` | the landing page, published with the docs |
-| `.github/workflows/` | seven GitHub Actions workflows: Build, Browser views, Shaders, WGSL Library, Interpretability, Docs, and Deploy Pages |
+| `src/`, `include/` | Caliper App, Caliper Embed, and their C interfaces |
+| `sdk/` | Caliper SDK: Instrument ABI, service headers, C++ sugar, adapters, test fixture host, and the `caliper-sdk` CMake package |
+| `examples/` | Tutorial, Caliper Embed, and MNIST examples. Each example instrument builds against the installed Caliper SDK, and the core build compiles none. |
+| `python/` | Caliper Python (`caliper`) |
+| `tests/` | Test suites, including the pixel-exact `tests/gfx` suite |
+| `docs/` | Documentation, published as the docs site (`mkdocs.yml`) |
+| `design/` | Proposals for unbuilt work, built separately (`design/mkdocs.yml`) and not published |
+| `docs-theme/` | C reference hook, Python reference templates, and docstring extension. The theme and roadmap come from `sternbild-docs` (pinned under `docs` in `pyproject.toml`). |
+| `site/` | Landing page, published with the docs |
+| `.github/workflows/` | Seven GitHub Actions workflows: `Build`, `Browser views`, `Shaders`, `WGSL Library`, `Interpretability`, `Docs`, and `Deploy Pages` |
 
 ## Documentation Rules
 

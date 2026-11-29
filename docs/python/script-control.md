@@ -4,7 +4,7 @@ kind: procedure
 
 # Script Control
 
-A training script that streams over `caliper.serve()` or `caliper.connect()` accepts live parameter changes, actions, pauses, and linked selections from viewers. Install the `caliper` Python package through [Installation](../introduction/installation.md), read the architecture in [Run Control](run-control.md), and see [MNIST](../examples/mnist.md) for a complete runnable script.
+A training script that streams over `caliper.serve()` or `caliper.connect()` accepts live parameter changes, actions, pauses, and linked selections from viewers. Install Caliper Python through [Installation](../introduction/installation.md), read [Run Control](run-control.md) for the architecture, and see [MNIST](../examples/mnist.md) for a complete script.
 
 ```mermaid
 flowchart LR
@@ -56,7 +56,7 @@ def request_stop():
     return "stopping after checkpoint"
 ```
 
-Actions run on the training thread inside `caliper.step()` right after pending parameters apply. Check `if stop_requested: break` after `caliper.step()` to exit a custom loop cleanly. In managed runs started by the Caliper app (`CALIPER_RUN_DIR` set), `caliper.watch()` registers `caliper.checkpoint` and `caliper.stop` automatically. Invoking `caliper.stop` exits cleanly with `SystemExit(0)` at the next checkpoint.
+Actions run on the training thread inside `caliper.step()` right after pending parameters apply. Check `if stop_requested: break` after `caliper.step()` to exit a custom loop cleanly. In managed runs started by Caliper App (`CALIPER_RUN_DIR` set), `caliper.watch()` registers `caliper.checkpoint` and `caliper.stop` automatically. Invoking `caliper.stop` exits cleanly with `SystemExit(0)` at the next checkpoint.
 
 ## Checkpoints and Pausing
 

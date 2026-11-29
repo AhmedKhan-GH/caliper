@@ -14,7 +14,7 @@ what each step is on macOS and on Windows. Instrument code is the same on both p
 
 ## Step Details
 
-1. **`torch::Device`: where the tensor is created.** Training must run on the GPU that the app draws with. Otherwise
+1. **`torch::Device`: where the tensor is created.** Training must run on the GPU that Caliper App draws with. Otherwise
    nothing on the GPU is available to share. [`caliper::Device::query`](services/caliper-device-v1.md) reports which GPU
    that is.
 2. **`at::Tensor`: the memory that holds the data.** On macOS this is a Metal buffer in memory that the CPU and GPU
@@ -29,7 +29,7 @@ what each step is on macOS and on Windows. Instrument code is the same on both p
 6. **`Bridge::texture_from_tensor_mapped`: what is drawn.** The GPU colormaps the tensor into a Metal texture or a
    Vulkan image. See [caliper.tensor_bridge.v1](services/caliper-tensor-bridge-v1.md).
 
-Most instruments call steps 1, 3 and 6 directly, and the SDK does steps 4 and 5. [MNIST Example](mnist-example.md) uses these calls.
+Most instruments call steps 1, 3 and 6 directly, and Caliper SDK performs steps 4 and 5. [MNIST Example](mnist-example.md) uses these calls.
 
 ## Windows Memory Sharing
 

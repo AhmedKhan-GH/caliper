@@ -12,7 +12,7 @@ To keep representations comparable across epochs, the script evaluates one fixed
 
 ## Recorded Run
 
-This live replay loads `examples/mnist/recording/recording.calrec`, the first epoch of a training run recorded at every step, and renders inside the browser with WebGPU. Play advances from random weights one step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason.
+This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, the first epoch of a training run recorded at every step, and renders inside the browser with WebGPU. Play advances from random weights one step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason.
 
 <div>
 <script type="module" src="../../assets/caliper-replay/caliper-replay.js"></script>
@@ -27,17 +27,17 @@ This live replay loads `examples/mnist/recording/recording.calrec`, the first ep
 
 ## Execution Modes
 
-Install the Caliper app and `caliper[examples]` (plus `caliper[notebook]` for JupyterLab) on [Installation](../introduction/installation.md) first. The script downloads MNIST into `~/.cache/caliper/mnist` (or `$CALIPER_MNIST_DATA_DIR`) on its first run and selects MPS, CUDA, or CPU automatically.
+Install Caliper App and Caliper Python with `caliper[examples]` (plus `caliper[notebook]` for JupyterLab) on [Installation](../introduction/installation.md) first. The script downloads MNIST into `~/.cache/caliper/mnist` (or `$CALIPER_MNIST_DATA_DIR`) on its first run and selects MPS, CUDA, or CPU automatically.
 
-### Desktop App and Viewer
+### Caliper App and Caliper Viewer
 
-Run `examples/mnist/train.py` in `--mode app` to wait for the Caliper app to attach:
+Run `examples/mnist/train.py` in `--mode app` to wait for Caliper App to attach:
 
 ```sh
 python examples/mnist/train.py --mode app
 ```
 
-Start the `caliper` desktop executable, press `F4` (`Attach to process`), and open the script row. Use `--mode attach` when you want the script to launch `caliper-viewer` automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
+Start the `caliper` desktop executable, press `F4` (`Attach to process`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
 
 ```sh
 python examples/mnist/train.py --mode attach --steps 200
@@ -45,7 +45,7 @@ python examples/mnist/train.py --mode window
 python examples/mnist/train.py --mode none --steps 50
 ```
 
-### Browser View
+### Caliper Web
 
 Start the local hub with the web assets bundled inside the repository to view runs in a browser tab:
 
@@ -53,7 +53,7 @@ Start the local hub with the web assets bundled inside the repository to view ru
 caliper serve --assets python/caliper/_web
 ```
 
-Scripts can connect to the hub through `caliper.connect()`, or serve one run directly through `caliper.serve()`. Both routes print a local stream link (`http://127.0.0.1:<port>/?token=<token>`) that opens in Browser View. `--mode app` also prints the stream link from `caliper.watch` when you prefer a browser tab over the desktop window.
+Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. Both routes print a local stream link (`http://127.0.0.1:<port>/?token=<token>`) that opens in Caliper Web. `--mode app` also prints the stream link from `caliper.watch` when you prefer a browser tab over the desktop window.
 
 ### Notebook
 
@@ -61,13 +61,13 @@ Open `examples/mnist/train.ipynb` in JupyterLab after you install the `caliper[n
 
 ### Agent Instrument
 
-Run `examples/mnist/agent_instrument.py` to build a live analysis instrument and run a filter ablation through `caliper-mcp`:
+Run `examples/mnist/agent_instrument.py` to build a live analysis instrument and run a filter ablation through Caliper MCP (`caliper-mcp`):
 
 ```sh
 python examples/mnist/agent_instrument.py
 ```
 
-The script launches the hidden Caliper app and starts `examples/mnist/train.py` as a managed run. Through `caliper-mcp`, it creates four live components:
+The script launches a hidden Caliper App instance and starts `examples/mnist/train.py` as a managed run. Through Caliper MCP, it creates four live components:
 
 1. A 10x10 row-normalized GPU confusion matrix built from a one-pass WGSL compute program and a `heatmap` panel.
 2. A paginated `image_grid@1` misclassified-digit grid inside a `scene` panel wired to a `page` state slider.
@@ -105,7 +105,7 @@ The complete script lives at `examples/mnist/train.py` and embeds directly below
 
 ## Agent Instrument Source
 
-The complete MCP agent script lives at `examples/mnist/agent_instrument.py` and embeds directly below.
+The complete Caliper MCP agent script lives at `examples/mnist/agent_instrument.py` and embeds directly below.
 
 ```python
 --8<-- "examples/mnist/agent_instrument.py"

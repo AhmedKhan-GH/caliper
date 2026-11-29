@@ -1,6 +1,6 @@
 # Blueprint Format
 
-Blueprint format version 3 (`caliper_blueprint = 3`) is the unified format for instruments written as blueprints. Every blueprint begins with `caliper_blueprint = 3` and an `[instrument]` table (`"instrument"` in JSON). Earlier format versions (`0`, `1` and `2`) are retired, and the reader refuses any version other than `3` with `blueprint.unsupported_version`. The JSON Schema is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` (`$id = "urn:caliper:schema:blueprint:v3"`), and `caliper-mcp` serves it at `caliper://schema/caliper-blueprint-v3.schema.json`.
+Blueprint format version 3 (`caliper_blueprint = 3`) is the unified format for instruments written as blueprints. Every blueprint begins with `caliper_blueprint = 3` and an `[instrument]` table (`"instrument"` in JSON). Earlier format versions (`0`, `1` and `2`) are retired, and the reader refuses any version other than `3` with `blueprint.unsupported_version`. The JSON Schema is `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` (`$id = "urn:caliper:schema:blueprint:v3"`), and Caliper MCP (`caliper-mcp`) serves it at `caliper://schema/caliper-blueprint-v3.schema.json`.
 
 Whether a blueprint reads static workspace tables or connects to live tensors, step history, scenes, controls, state and GPU programs is a property of what the blueprint declares, not a separate blueprint subtype.
 
@@ -35,7 +35,7 @@ A binding reference can stand at some of these keys. [State and References](stat
 
 Every blueprint starts with `caliper_blueprint = 3` before its first table, and the canonical writers always emit `caliper_blueprint = 3` with the `[instrument]` table. The reader accepts version `3` only and refuses any other version (including retired versions `0`, `1` and `2`) with `blueprint.unsupported_version`.
 
-A saved blueprint-based instrument in a workspace loads when its blueprint states `caliper_blueprint = 3`. The host refuses any other format version before opening the instrument ([Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
+A saved blueprint-based instrument in a workspace loads when its blueprint states `caliper_blueprint = 3`. Caliper App refuses any other format version before it opens the instrument ([Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
 
 ## Scene Panel
 
@@ -66,7 +66,7 @@ options = { up = "+z", axes = true }
 
 An orbit table has the keys `target`, `distance`, `azimuth` and `elevation`. In a pattern, `*` matches one path segment and `**` matches any number of segments. A scene that the script does not send shows "Source offline", and the validator warns with `blueprint.unresolved_source`, because a live scene can come later.
 
-In the app, the blueprint page draws the panel from the live scene of the attached script. A drag orbits the view, the wheel zooms, a click picks and a shift-drag selects. The panel sends its picks and selections to the event ring as `pick` and `select` events that carry its panel id. [Run Control and Events](../agents/run-control-and-events.md) lists their keys. The command `panel.data` of a scene panel gives `{"scene": "<name>"}` and, for each entity, the shape, the minimum, the maximum and the values of its arrays. It also gives the programs of the panel ([Caliper API](../agents/http-api.md#get-v0blueprint)).
+In the app, the blueprint page draws the panel from the live scene of the attached script. A drag orbits the view, the wheel zooms, a click picks and a shift-drag selects. The panel sends its picks and selections to the event ring as `pick` and `select` events that carry its panel id. [Run Control and Events](../agents/run-control-and-events.md) lists their keys. The command `panel.data` of a scene panel gives `{"scene": "<name>"}` and, for each entity, the shape, the minimum, the maximum and the values of its arrays. It also gives the programs of the panel ([Caliper HTTP API](../agents/http-api.md#get-v0blueprint)).
 
 ## Controls
 
@@ -83,7 +83,7 @@ The array `control` holds the controls of the blueprint. A control acts on one t
 
 The `bind` string has one of these forms:
 
-- `param:<name>` is a parameter that the script registered with `caliper.param`.
+- `param:<name>` is a parameter that the script registered with `caliper.param` in Caliper Python.
 - `action:<name>` is an action that the script registered with `caliper.action`.
 - `run:pause` is the pause and the resume of the run.
 - `value` is a value that the blueprint holds.
@@ -152,7 +152,7 @@ closable = false
 bind = { scene = "live:mnist" }
 ```
 
-When `closable` is `false`, the app and the browser viewer hide the close button and ignore the Delete key. The command `panel.remove` fails with `panel.not_closable`, and `control.remove` fails with `control.not_closable`. Set `closable` to `true` or `null` with `panel.patch` or `control.patch` before you remove the component.
+When `closable` is `false`, the app and Caliper Web hide the close button and ignore the Delete key. The command `panel.remove` fails with `panel.not_closable`, and `control.remove` fails with `control.not_closable`. Set `closable` to `true` or `null` with `panel.patch` or `control.patch` before you remove the component.
 
 ## Layout Lock
 
@@ -165,7 +165,7 @@ title = "MNIST Probe"
 layout_locked = true
 ```
 
-When `layout_locked` is `true`, every panel and control becomes non-closable and the layout stays fixed. The app hides panel close buttons, disables title strip drags and disables divider drags. The browser viewer hides panel close buttons and shows `layout locked` in the status bar. The commands `panel.create`, `panel.remove`, `control.create`, `control.remove`, `layout.place` and `layout.set` fail with `layout.locked` (with `where` set to `"instrument.layout_locked"`). Use `layout.lock` with `locked = false`, or click Lock Layout in the page bar, to unlock the instrument.
+When `layout_locked` is `true`, every panel and control becomes non-closable and the layout stays fixed. The app hides panel close buttons, disables title strip drags and disables divider drags. The browser page hides panel close buttons and shows `layout locked` in the status bar. The commands `panel.create`, `panel.remove`, `control.create`, `control.remove`, `layout.place` and `layout.set` fail with `layout.locked` (with `where` set to `"instrument.layout_locked"`). Use `layout.lock` with `locked = false`, or click Lock Layout in the page bar, to unlock the instrument.
 
 ## Control Commands
 
@@ -182,7 +182,7 @@ Controls, scenes and programs use these validator codes:
 | Code | Stage | Cause |
 |---|---|---|
 | `blueprint.unknown_control_kind` | Parse | A `kind` that is not one of the nine kinds |
-| `blueprint.unsupported_control` | Validate | A kind of the format that this Caliper does not draw yet |
+| `blueprint.unsupported_control` | Validate | A kind of the format that this app version does not draw yet |
 | `blueprint.control_mismatch` | Validate | A target that the kind cannot take, or an option of another kind |
 | `blueprint.bad_binding` | Validate | A `bind` that does not match the target forms, or a scene slot that is not `live:<name>` |
 | `blueprint.duplicate_id` | Validate | A control id that is also a panel id |

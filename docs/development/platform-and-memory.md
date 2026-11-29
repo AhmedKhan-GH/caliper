@@ -19,7 +19,7 @@ frame p50 0.116 p99 0.472 max 0.924 (364); copies 224 (344024 bytes)
 [](){#vulkan-and-cuda}
 ## Windows Vulkan and CUDA Interoperability
 
-On Windows with an NVIDIA GPU, Caliper renders through Vulkan (`src/host/renderer/vulkan_renderer.cpp`) and shares VRAM with CUDA. The host loads the CUDA driver API from `nvcuda.dll` at run time (`src/host/renderer/cuda_driver.h`) and loads Vulkan through `volk` (`vulkan-1.dll`). Thus a build or run requires neither the CUDA Toolkit nor the Vulkan SDK. A machine without an NVIDIA GPU runs the same binary through CPU-staged Vulkan paths.
+On Windows with an NVIDIA GPU, Caliper App renders through Vulkan (`src/host/renderer/vulkan_renderer.cpp`) and shares VRAM with CUDA. The app loads the CUDA driver interface from `nvcuda.dll` at run time (`src/host/renderer/cuda_driver.h`) and loads the Vulkan loader (`vulkan-1.dll`) through `volk`. Thus a build requires neither the CUDA Toolkit nor a preinstalled `Vulkan-Headers` package. A machine without an NVIDIA GPU runs the same binary through CPU-staged Vulkan paths.
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ flowchart LR
 
 ### Device Pairing
 
-Vulkan and CUDA enumerate devices independently, so Vulkan accesses a CUDA tensor only when both APIs identify the same physical GPU. The backend selects a Vulkan device and prefers a discrete GPU that exports external memory. It then scans CUDA devices and matches `VkPhysicalDeviceIDProperties::deviceUUID` against `cuDeviceGetUuid`.
+Vulkan and CUDA enumerate devices independently, thus Vulkan accesses a CUDA tensor only when both drivers identify the same physical GPU. The backend selects a Vulkan device and prefers a discrete GPU that exports external memory. It then scans CUDA devices and matches `VkPhysicalDeviceIDProperties::deviceUUID` against `cuDeviceGetUuid`.
 
 When both UUIDs match, that pair becomes the interop pair and CUDA retains the device primary context that PyTorch uses. With no match, interop stays off and the backend never falls back to device 0, because the wrong GPU corrupts images. Vulkan still renders through CPU staging on hybrid laptops that pick an integrated GPU, on non-NVIDIA hardware, and on software drivers.
 
@@ -93,7 +93,7 @@ Two environment variables control Vulkan runtime behavior and telemetry:
 - `CALIPER_VULKAN_NO_DIRECT`: Any value disables the direct image path so every update runs on the buffer path.
 - `CALIPER_VULKAN_STATS`: Any value records frame intervals and update stalls and prints `[vulkan] stats: N frames, ms p50 .. p99 .. max ..; updates direct .. buffer ..; kernel waits on a frame ..; retire blocks .. (.. ms total)` at exit.
 
-Caliper has no fallback renderer. When Metal on macOS or Vulkan on Windows cannot start, the application prints the backend failure reason and exits with status 1 (see [Rendering](../instruments/rendering.md#no-fallback-renderer)). On WebGPU in the browser (`src/host/renderer/webgpu_renderer.cpp`), Caliper destroys released textures once their last submit completes. It also releases texture views at frame end after ImGui drops bind groups and pools released point buffers by power-of-two capacity.
+Caliper has no fallback renderer. When Metal on macOS or Vulkan on Windows cannot start, the app prints the backend failure reason and exits with status 1 (see [Rendering](../instruments/rendering.md#no-fallback-renderer)). On WebGPU in Caliper Web (`src/host/renderer/webgpu_renderer.cpp`), Caliper destroys released textures once their last submit completes. It also releases texture views at frame end after ImGui drops bind groups and pools released point buffers by power-of-two capacity.
 
 [](){#windows-verification}
 ## Windows Hardware Verification
@@ -140,14 +140,14 @@ Iterate on device rows with `caliper_gfx_tests -tc="gfx/Vulkan+CUDA*"`. When a G
 
 Launch `.\cmake-build-release\caliper.exe` from a terminal to inspect stderr. Open `MNIST Example` (`ai.caliperapp.mnist`) and start training in the window. Confirm `[renderer] vulkan`, the `sync mode: pipelined` line, and the expected `CUDA interop OK` or `import path OK` lines.
 
-Compare two configurations of the same binary with `CALIPER_VULKAN_STATS=1`: default (direct path) and `CALIPER_VULKAN_NO_DIRECT=1` (buffer path). Alternate runs to isolate laptop thermal limits and compare against [Vulkan and CUDA Costs](#vulkan-and-cuda-costs). After descriptor, pipeline, or parameter-block changes, install the Vulkan SDK separately and run once with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`.
+Compare two configurations of the same binary with `CALIPER_VULKAN_STATS=1`: default (direct path) and `CALIPER_VULKAN_NO_DIRECT=1` (buffer path). Alternate runs to isolate laptop thermal limits and compare against [Vulkan and CUDA Costs](#vulkan-and-cuda-costs). After descriptor, pipeline, or parameter-block changes, install the Khronos Vulkan validation layers separately and run once with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`.
 
 Record the commit SHA, preset, tree cleanliness, GPU model, driver version, Windows version, CUDA toolkit version, and LibTorch variant. Also record CTest counts, skip summaries, `[renderer]` and `[vulkan]` log lines, `CALIPER_VULKAN_STATS` lines, and any unrun configurations.
 
 [](){#live-session-layout}
 ## Live Shared-Memory Session Layout
 
-A local macOS live session connects a Python producer and a viewer through one JSON session file and POSIX shared-memory segments. Every process wraps each mapped segment into one shared-storage `MTLBuffer` with `newBufferWithBytesNoCopy` for zero-copy GPU reads.
+A local macOS live session connects a Caliper Python producer and a viewer through one JSON session file and POSIX shared-memory segments. Every process wraps each mapped segment into one shared-storage `MTLBuffer` with `newBufferWithBytesNoCopy` for zero-copy GPU reads.
 
 ```mermaid
 flowchart TB
@@ -163,7 +163,7 @@ flowchart TB
 
 ### Session File
 
-Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper application data directory (`~/Library/Application Support/Caliper` on macOS, or the embedding core `data_dir`).
+Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper Embed `data_dir`).
 
 The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names.
 
@@ -249,7 +249,7 @@ With no viewer attached, 100,000 calls per benchmark row (`python/bench/bench_ca
 
 Benchmarks in `python/bench/` (M5 Max, 18 cores, 64 GB RAM, `TinyCNN` plus an in-place f32 weight) compare live streaming against a commit-matched control. Because `torch.mps.Event.record()` commits PyTorch's command buffer early, a plain baseline without events understates baseline throughput by 40 to 75 percent. Against the commit-matched control at 60 Hz, Caliper keeps 98.3 to 99.5 percent throughput in own-window mode and 98.1 to 99.4 percent in attach mode. Median step-to-screen latency is 19 to 40 ms (mostly PyTorch queue depth) with 0.000 MB extra `torch.mps.current_allocated_memory()`.
 
-`python/bench/probe_foreign_mtlbuffer.py` verified foreign `MTLBuffer` import via `torch.from_dlpack` (`kDLMetal`). A 1024 × 1024 snapshot costs 0.057 ms on CPU compared with 3.6 ms for a synchronous drain. On the HTTP API (`src/host/api/api_server.h`, `src/host/api/app_api.h`, `src/host/builder/app_session.h`, `src/host/api/session_gateway.h`), one hub thread answers requests without waits on the app. The frame thread drains commands, and a worker thread encodes PNG captures. On persistent `caliper.data.v1` stores, repeated `CREATE OR REPLACE TABLE` calls grow the write-ahead log and slow rebuilds from 80 ms to 500 ms. Use `TEMP` tables for transient updates instead, and see [View Calls](../python/view-calls.md#call-cost) for user call budgets.
+`python/bench/probe_foreign_mtlbuffer.py` verified foreign `MTLBuffer` import via `torch.from_dlpack` (`kDLMetal`). A 1024 × 1024 snapshot costs 0.057 ms on CPU compared with 3.6 ms for a synchronous drain. On Caliper HTTP API (`src/host/api/api_server.h`, `src/host/api/app_api.h`, `src/host/builder/app_session.h`, `src/host/api/session_gateway.h`), one hub thread answers requests without waits on the app. The frame thread drains commands, and a worker thread encodes PNG captures. On persistent `caliper.data.v1` stores, repeated `CREATE OR REPLACE TABLE` calls grow the write-ahead log and slow rebuilds from 80 ms to 500 ms. Use `TEMP` tables for transient updates instead, and see [View Calls](../python/view-calls.md#call-cost) for user call budgets.
 
 ### Vulkan and CUDA Costs
 

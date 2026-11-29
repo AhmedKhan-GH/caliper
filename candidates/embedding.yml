@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=schema.json
 pillar: EMB
-title: Web and Embedding
+title: Caliper Web and Caliper Embed
 proposed: false
 candidates:
   - key: webgl-scene-path
@@ -58,8 +58,8 @@ candidates:
     origin: field
     depends_on: [STR-01]
   - key: language-server-hints
-    title: "Language Server Hints for the Library"
+    title: "Language Server Hints for Caliper Python"
     summary: "Completion and hover help for logging calls, names and view types."
-    serves: "Lowers the cost of learning the library."
+    serves: "Lowers the cost of learning Caliper Python."
     origin: field
     depends_on: [STR-01]

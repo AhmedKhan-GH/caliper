@@ -5,13 +5,13 @@ figure: none
 
 # Routes and Inspection
 
-The `caliper` package sends each view call to the routes that are open, and it offers calls to open and close routes and to inspect the in-process core.
+Caliper Python sends each view call to every open route. It also provides calls to open and close routes and to inspect the in-process Caliper Embed core.
 
 ## Routing
 
 A call is offered to every **route** that is open, in this order:
 
-1. The **live session** (attach to app). The first view call of a script opens it when no route is open yet, unless `CALIPER_SESSION=0`. If the build has no session transport, that first call warns once. Then calls do nothing until `window()` or `offscreen()` opens a route.
+1. The **live session** (attach to Caliper App or Caliper Viewer). The first view call of a script opens it when no route is open yet, unless `CALIPER_SESSION=0`. If the build has no session transport, that first call warns once. Then calls do nothing until `window()` or `offscreen()` opens a route.
 2. The **in-process core**: the window of `caliper.window()` or the canvas of `caliper.offscreen()`.
 
 Each route that is **attached** takes its own snapshot of the call. The session is attached while the heartbeat of a viewer is younger than 1 s, and the in-process core is attached while it is open. The device-side preparation is built once and shared. With a viewer attached and a window open, both receive every snapshot. With nothing attached, the call returns `False` after the check.

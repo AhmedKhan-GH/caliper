@@ -1,6 +1,6 @@
 # MNIST Example
 
-The **MNIST Example** (`ai.caliperapp.mnist`) is the canonical ML instrument written in C++ with LibTorch. It runs on ABI epoch 4 against `caliper-sdk` `0.3` and lives in `examples/mnist/instrument/`. It trains a convolutional network on a background job while the Caliper app draws live curves, textures, histograms, and 3-D embeddings.
+The **MNIST Example** (`ai.caliperapp.mnist`) is the canonical ML instrument written in C++ with LibTorch. It runs on Instrument ABI epoch 4 against Caliper SDK (`caliper-sdk` `0.3`) and lives in `examples/mnist/instrument/`. It trains a convolutional network on a background job while Caliper App draws live curves, textures, histograms, and 3-D embeddings.
 
 ```mermaid
 flowchart LR
@@ -12,7 +12,7 @@ flowchart LR
     plots --> ui
 ```
 
-For the smallest torch-free instrument, see [Hello World](hello-world.md). The Python version of this workload lives in `examples/mnist/train.py`.
+For the smallest torch-free instrument, see [Hello World](hello-world.md). The Caliper Python version of this workload lives in `examples/mnist/train.py`.
 
 ## Model and Data
 
@@ -34,7 +34,7 @@ If the cache is absent when the instrument opens, `on_init` still succeeds. The 
 
 ## Manifest and Build
 
-**MNIST Example** requires a Caliper build with LibTorch enabled (`CALIPER_WITH_TORCH=ON`) and an installed `caliper-sdk` (`0.3`). An SDK installed from `release-notorch` (`CALIPER_WITH_TORCH=OFF`) names no LibTorch and fails configure when an instrument requests `TORCH`. Build the host and install the SDK first, as [Installation](../introduction/installation.md) shows.
+**MNIST Example** requires a Caliper build with LibTorch enabled (`CALIPER_WITH_TORCH=ON`) and an installed `caliper-sdk` (`0.3`). A package installed from `release-notorch` (`CALIPER_WITH_TORCH=OFF`) names no LibTorch and fails configure when an instrument requests `TORCH`. Build the host and install Caliper SDK first, as [Installation](../introduction/installation.md) shows.
 
 The manifest declares four required services and two optional services:
 
@@ -48,10 +48,10 @@ The `CMakeLists.txt` file finds `caliper-sdk` `0.3` and passes `TORCH` to `calip
 --8<-- "examples/mnist/instrument/CMakeLists.txt"
 ```
 
-`caliper_add_instrument(mnist_instrument ... TORCH)` links the LibTorch recorded by the SDK and stamps `[compat].torch` beside `[build].sdk` and `[build].ui_stack` into the built manifest ([SDK Package](sdk-package.md#libtorch-linking)). Copy `examples/mnist/instrument` to a standalone folder and build against `$HOME/caliper-sdk`:
+`caliper_add_instrument(mnist_instrument ... TORCH)` links the LibTorch recorded by the package and stamps `[compat].torch` beside `[build].sdk` and `[build].ui_stack` into the built manifest ([Caliper SDK Package](sdk-package.md#libtorch-linking)). Copy `examples/mnist/instrument` to a standalone folder and build against `$HOME/caliper-sdk`:
 
 ```bash
-# 1. Once, in the Caliper checkout: build with CALIPER_WITH_TORCH=ON and install the SDK
+# 1. Once, in the Caliper checkout: build with CALIPER_WITH_TORCH=ON and install Caliper SDK
 cmake --preset release -DCALIPER_WITH_TORCH=ON
 cmake --build --preset release
 cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
@@ -65,14 +65,14 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/caliper-sdk" -DCMAKE_BUILD_TYPE=R
 cmake --build build
 ```
 
-Validate the built library and stamped manifest with `caliper check`, then launch it with `caliper dev`:
+Validate the built library and stamped manifest with Caliper CLI (`caliper check`), then launch it with `caliper dev`:
 
 ```bash
 "$CALIPER" check build/instruments
 "$CALIPER" dev build/instruments
 ```
 
-`caliper check` prints `READY` when the manifest, ABI epoch, UI-stack hash, and LibTorch version match the host:
+`caliper check` prints `READY` when the manifest, Instrument ABI epoch, UI-stack hash, and LibTorch version match the host:
 
 ```text
 READY  ai.caliperapp.mnist  0.1.0  library  <instrument folder>/build/instruments

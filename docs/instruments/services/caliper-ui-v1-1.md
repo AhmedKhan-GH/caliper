@@ -1,6 +1,6 @@
 # caliper.ui.v1_1
 
-Service id `caliper.ui.v1_1` is an additive revision of [`caliper.ui.v1`](caliper-ui-v1.md). Its table opens with a byte-identical copy of `CaliperUiV1` and adds one entry, `dock_hint`. With `dock_hint`, an instrument tells the host where each of its windows belongs in the docked layout.
+Service id `caliper.ui.v1_1` is an additive revision of [`caliper.ui.v1`](caliper-ui-v1.md). Its table opens with a byte-identical copy of `CaliperUiV1` and adds one entry, `dock_hint`. With `dock_hint`, an instrument tells Caliper App where each of its windows belongs in the docked layout.
 
 ## Calls
 
