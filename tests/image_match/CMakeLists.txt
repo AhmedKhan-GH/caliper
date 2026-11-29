@@ -29,7 +29,8 @@ function(caliper_image_match_target name)
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_${name}_match COMMAND caliper_${name}_match_tests)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_${name}_match PROPERTIES LABELS "gfx;${name}_match" SKIP_RETURN_CODE 77 TIMEOUT 240)
+    set_tests_properties(caliper_${name}_match PROPERTIES LABELS "gfx;${name}_match" SKIP_RETURN_CODE 77 TIMEOUT 240
+        RESOURCE_LOCK gpu)
 endfunction()
 
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL caliper_image_match_target image)

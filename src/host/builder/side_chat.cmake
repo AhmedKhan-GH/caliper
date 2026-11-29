@@ -91,7 +91,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     add_test(NAME caliper_side_chat_gpu COMMAND caliper_side_chat_tests --test-suite=gpu)
     set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES LABELS "builder;chat")
     set_tests_properties(caliper_side_chat PROPERTIES TIMEOUT 240)
-    set_tests_properties(caliper_side_chat_gpu PROPERTIES TIMEOUT 300)
+    set_tests_properties(caliper_side_chat_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
     # No test of the chat may reach a model or an agent off this machine; the
     # agents here are the stubs, and the switch keeps caliper-agent offline.
     set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")

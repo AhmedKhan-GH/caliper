@@ -68,7 +68,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         PROPERTIES LABELS "builder;widget")
     set_tests_properties(caliper_agent_settings_agent PROPERTIES TIMEOUT 300
         SKIP_REGULAR_EXPRESSION "caliper_agent_settings_agent skipped")
-    set_tests_properties(caliper_agent_settings_gpu PROPERTIES TIMEOUT 300
+    set_tests_properties(caliper_agent_settings_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu
         SKIP_REGULAR_EXPRESSION "caliper_agent_settings_gpu skipped")
     # No test of the settings may reach a model off this machine or touch the
     # system's key store: the switch keeps caliper-agent offline.

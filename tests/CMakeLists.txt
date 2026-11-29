@@ -420,7 +420,7 @@ if(TARGET caliper)
             "-DID=ai.caliperapp.hello-world" "-DSIZE=640x400" "-DFRAMES=10"
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shot-work-${mode}" "-DMODE=${mode}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/shot_run.cmake")
-        set_tests_properties(${name} PROPERTIES LABELS "cli;shot" TIMEOUT 180
+        set_tests_properties(${name} PROPERTIES LABELS "cli;shot" TIMEOUT 180 RESOURCE_LOCK gpu
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
     endforeach()
 
@@ -504,7 +504,7 @@ if(TARGET caliper)
         if(TARGET caliper_viewer)
             list(APPEND _api_env "CALIPER_TEST_VIEWER_EXE=$<TARGET_FILE:caliper_viewer>")
         endif()
-        set_tests_properties(caliper_cli_api PROPERTIES LABELS "cli;shot;api" TIMEOUT 180
+        set_tests_properties(caliper_cli_api PROPERTIES LABELS "cli;shot;api" TIMEOUT 180 RESOURCE_LOCK gpu
             ENVIRONMENT "${_api_env}"
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         # The real app with its window never shown (--hidden, the mechanism of
@@ -589,7 +589,7 @@ if(WIN32)
 endif()
 
 add_test(NAME caliper_gfx_tests COMMAND caliper_gfx_tests)
-set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 24
+set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 24 RESOURCE_LOCK gpu
     ENVIRONMENT "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 
 # caliper_shader_tests: the generated shader programs (src/host/gfx/shaders/generated) on
@@ -606,7 +606,7 @@ if(APPLE)
     set_target_properties(caliper_shader_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_shader_tests COMMAND caliper_shader_tests)
-    set_tests_properties(caliper_shader_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77)
+    set_tests_properties(caliper_shader_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 endif()
 
 # caliper_gfx_texture_tests: the texture path's rows of the graphics suite (tests/gfx/
@@ -623,7 +623,7 @@ if(APPLE)
     set_target_properties(caliper_gfx_texture_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     set_source_files_properties(gfx/gfx_texture_path.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     add_test(NAME caliper_gfx_texture_tests COMMAND caliper_gfx_texture_tests)
-    set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 ENVIRONMENT
+    set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_texture_tests")
 endif()
 
@@ -655,7 +655,7 @@ add_test(NAME caliper_export_tests COMMAND caliper_export_tests)
 set_tests_properties(caliper_export_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_export_tests")
 set_tests_properties(caliper_export_tests PROPERTIES LABELS "export"
-    SKIP_RETURN_CODE 77)
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # ---------------------------------------------------------------------------
 # caliper_torch_tests — the instrument-side torch adapter (adapters/torch.hpp).
@@ -686,7 +686,7 @@ if(APPLE)
 endif()
 
 add_test(NAME caliper_torch_tests COMMAND caliper_torch_tests)
-set_tests_properties(caliper_torch_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_torch_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 endif()  # CALIPER_WITH_TORCH (caliper_torch_tests)
 
 # ---------------------------------------------------------------------------
@@ -731,7 +731,7 @@ add_test(NAME caliper_embed_tests COMMAND caliper_embed_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_embed_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_embed_tests")
-set_tests_properties(caliper_embed_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_embed_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # ---------------------------------------------------------------------------
 # caliper_live_tests — the live-streaming attach (src/host/live, include/caliper/
@@ -768,7 +768,7 @@ add_test(NAME caliper_live_tests COMMAND caliper_live_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_live_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_tests")
-set_tests_properties(caliper_live_tests PROPERTIES COST 20 SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_live_tests PROPERTIES COST 20 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # caliper_live_views_tests — the typed live views (caliper/live_views.h): apply
 # heatmap/image/points/series/histogram snapshots to an offscreen core and read
@@ -788,7 +788,7 @@ add_test(NAME caliper_live_views_tests COMMAND caliper_live_views_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_live_views_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_views_tests")
-set_tests_properties(caliper_live_views_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_live_views_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # caliper_gfx_views_tests — the graphics suite's rows of the live views drawn by an offscreen core
 # (tests/gfx/gfx_points_view.mm), with saved PNG references under tests/match_references.
@@ -802,7 +802,7 @@ target_compile_definitions(caliper_gfx_views_tests PRIVATE CALIPER_TEST_SOURCE_R
 set_target_properties(caliper_gfx_views_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 set_source_files_properties(gfx/gfx_points_view.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_test(NAME caliper_gfx_views_tests COMMAND caliper_gfx_views_tests)
-set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 25 ENVIRONMENT
+set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 25 RESOURCE_LOCK gpu ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_views_tests;CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 endif()  # APPLE (live tests)
 

@@ -84,7 +84,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_test(NAME caliper_builder_pane_gpu COMMAND caliper_builder_pane_tests --test-suite=gpu)
     set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES LABELS "builder;builder_pane")
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_builder_pane_gpu PROPERTIES TIMEOUT 300)
+    set_tests_properties(caliper_builder_pane_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
     set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
     # Building by hand in the hidden app, from an empty workspace to the saved
     # dashboard opened again from the landing list (POSIX).

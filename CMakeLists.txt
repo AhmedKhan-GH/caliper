@@ -890,7 +890,7 @@ if(BUILD_TESTS)
             ${_embed_probe_exports}
             -P "${CMAKE_SOURCE_DIR}/tests/embed_install/run.cmake")
         set_tests_properties(caliper_embed_install PROPERTIES LABELS "embed" TIMEOUT 900
-            RESOURCE_LOCK cmake_install
+            RESOURCE_LOCK "cmake_install;gpu"
             SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
     endif()
 
