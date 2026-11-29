@@ -27,6 +27,7 @@
 // ============================================================================
 #include "builder/widget_agent.h"
 
+#include <caliper_builder/acp/acp_client.h>
 #include <caliper_builder/acp/subprocess.h>
 
 #include <condition_variable>
@@ -60,7 +61,7 @@ struct AcpWidgetAgentOptions {
     caliper_builder::agent::KeyStore* keys = nullptr;
     std::string provider = "anthropic";
     bool key_required = true;
-    int request_timeout_ms = 60000;
+    int request_timeout_ms = caliper_builder::acp::default_acp_silence_ms();
     int cancel_timeout_ms = 10000;
     // Shown in the prompt row instead of the session's model and effort:
     // "Scripted" when the sidecar plays a test script, so that no capture
