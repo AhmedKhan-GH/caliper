@@ -1,12 +1,12 @@
-# Embedding API
+# Caliper Embed
 
-Caliper Embed is the framework core. It holds the instrument loader, the service registry, the host-neutral services, `HostRenderer` (Metal or Vulkan) and the tensor bridge. Its code is the static library `libcaliper`. The `caliper-embed` package installs it as one shared library, `libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows. A small C ABI sits in front of the library. Thus a host binary can run the instrument canvas inside a view it owns without linking ImGui, torch or any renderer type.
+Caliper Embed is the framework core. It holds the instrument loader, the service registry, the host-neutral services, `HostRenderer` (Metal or Vulkan), and the tensor bridge. Its code is the static library `libcaliper`. The `caliper-embed` package installs it as one shared library, `libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows. A small C interface sits in front of the library. Thus a host binary runs the instrument canvas inside a view it owns without linking ImGui, torch, or any renderer type.
 
 The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). The guide [Program Embedding](program-embedding.md) shows the steps.
 
-This page describes the embedder-facing contract, not the instrument-facing ABI. Instruments link `caliper::sdk` and use [`caliper/abi.h`](../instruments/instrument-contract.md) and the [C++ sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header is still reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of the SDK. Install the two packages into separate prefixes when the separation must be complete.
+This page describes the Caliper Embed interface, not Instrument ABI. Instruments link Caliper SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper SDK. Install the two packages into separate prefixes for full separation.
 
-The ABI runs with Metal on Apple Silicon and with Vulkan and an `HWND` on Windows. `CALIPER_EMBED_API_VERSION` is 2, and the interface is version `2.0.0` (`CALIPER_EMBED_VERSION_MAJOR = 2`, `MINOR = 0`, `PATCH = 0`; see [Versions](#versions)).
+Caliper Embed runs with Metal on Apple Silicon and with Vulkan and an `HWND` on Windows. `CALIPER_EMBED_API_VERSION` is 2, and the interface version is `2.0.0` (`CALIPER_EMBED_VERSION_MAJOR = 2`, `MINOR = 0`, `PATCH = 0`, as [Versions](#versions) explains).
 
 ## Core Calls
 
@@ -113,7 +113,7 @@ The macros are integer constant expressions, so `#if` can test them. The call ne
 
 <!-- c-api calls include/caliper/embed.h caliper_core_get_service -->
 
-`caliper_core_get_service(core, id)` returns the same service table that an instrument receives from `CaliperHost.get_service` for that id. Examples are `"caliper.metrics.v1"`, `"caliper.jobs.v1"`, `"caliper.artifacts.v1"` and `"caliper.data.v1"`. Cast the result to the matching struct from the `caliper/services` headers and call its function pointers as an instrument would. No renderer, torch or ImGui type crosses the seam. The interchange is the C ABI, `CaliperTensor` and Arrow C streams. A C++ host can use the `caliper.hpp` sugar. The call returns `NULL` for an unknown id or a `NULL` core. The pointer is a process-static table, valid from create until shutdown.
+`caliper_core_get_service(core, id)` returns the same service table that an instrument receives from `CaliperHost.get_service` for that id. Examples are `"caliper.metrics.v1"`, `"caliper.jobs.v1"`, `"caliper.artifacts.v1"`, and `"caliper.data.v1"`. Cast the result to the matching struct from the `caliper/services` headers and call its function pointers as an instrument does. No renderer, torch, or ImGui type crosses the seam. The interchange uses Instrument ABI, `CaliperTensor`, and Arrow C streams. A C++ host can use the `caliper.hpp` sugar. The call returns `NULL` for an unknown id or a `NULL` core. The pointer is a process-static table, valid from create until shutdown.
 
 The header states a thread rule for each service:
 
@@ -132,7 +132,7 @@ A host pushes parameters, and an instrument worker produces device tensors, beca
 
 ## Built-In Tensor Views
 
-The view section of `caliper/embed.h` lets a host hand the core a `CaliperTensor` and have the **core** draw it. The core makes a texture through the process tensor bridge and adds an ImGui window titled with the view name. It composites the window in `caliper_core_frame` after the draw of the loaded instrument. Views work with no instrument loaded and alongside one. No ImGui, renderer or texture type crosses the seam, because the caller only names views and passes tensors. The `caliper.show` call of the Python entry point uses this surface.
+The view section of `caliper/embed.h` lets a host hand the core a `CaliperTensor` and have the **core** draw it. The core makes a texture through the process tensor bridge and adds an ImGui window titled with the view name. It composites the window in `caliper_core_frame` after the draw of the loaded instrument. Views work with no instrument loaded and alongside one. No ImGui, renderer, or texture type crosses the seam, because the caller only names views and passes tensors. The `caliper.show` call of Caliper Python uses this surface.
 
 `CALIPER_EMBED_HAVE_VIEWS` is defined as 1, so a host can test for views at compile time.
 
@@ -142,7 +142,7 @@ The view section of `caliper/embed.h` lets a host hand the core a `CaliperTensor
 
 <!-- c-api ids include/caliper/embed.h CALIPER_VIEW_FLAG_* CALIPER_EMBED_HAVE_VIEWS -->
 
-Windowed views are drawn in creation order and tiled left to right. The views of a live session take the cells of a grid instead (see [Script Attachment](../python/script-attachment.md)). A small tensor is magnified by a whole-number factor and sampled nearest, so cells stay cells. With `CALIPER_VIEWS_DEBUG=1`, or `views_debug` set on the core of a host, each window carries an info line (`WxH dtype device path updates=N last=ms`). `CALIPER_VIEW_FLAG_RAW` draws the texture 1:1 at canvas (0,0) with no window chrome. The byte-exact `read_pixels` tests compare this surface.
+Windowed views are drawn in creation order and tiled left to right. The views of a live session take the cells of a grid instead (see [Caliper Viewer Attachment](../python/script-attachment.md)). A small tensor is magnified by a whole-number factor and sampled nearest, so cells stay cells. With `CALIPER_VIEWS_DEBUG=1`, or `views_debug` set on the core of a host, each window carries an info line (`WxH dtype device path updates=N last=ms`). `CALIPER_VIEW_FLAG_RAW` draws the texture 1:1 at canvas (0,0) with no window chrome. The byte-exact `read_pixels` tests compare this surface.
 
 ### Accepted Layouts
 
@@ -184,7 +184,7 @@ Every view function except `caliper_core_colormap_lut` is **frame-thread only**.
 
 ### Typed Live Views
 
-The header `caliper/live_views.h` builds on this section. `caliper_core_live_apply` takes a `CaliperLiveSnapshot` of one of five kinds (heatmap, image, points, series, histogram) and keeps a typed view of that name. A sixth kind, scene (6), belongs to the wire protocol 3.2 draft and is not applied as a snapshot: `caliper_core_live_apply` refuses it. A stream attached with `caliper_core_live_attach_url` opens and feeds a scene view itself, which `caliper_core_live_view_info` (path `copied-from-host`) and `caliper_core_live_view_readback` then answer for. Heatmap and image live views are drawn through the tensor view of the same name, so `caliper_core_view_info`, `_readback`, `_count` and `_remove` keep working for them. The header documents the payload contract for each kind in `CaliperLiveSnapshot`, the claim rule that `caliper_core_live_view_read_done` reports for each kind, and the pause flag of each core. The header `caliper/live.h` is the shared-memory session protocol, with the client and viewer C API that feed it from another process. Both work on macOS with Metal only. The design is in [Live Streaming](../python/live-streaming.md).
+The header `caliper/live_views.h` builds on this section. `caliper_core_live_apply` takes a `CaliperLiveSnapshot` of one of five kinds (heatmap, image, points, series, histogram) and keeps a typed view of that name. A sixth kind, scene (6), belongs to the Caliper Wire Protocol `version 3.2` draft and is not applied as a snapshot: `caliper_core_live_apply` refuses it. A stream attached with `caliper_core_live_attach_url` opens and feeds a scene view itself, which `caliper_core_live_view_info` (path `copied-from-host`) and `caliper_core_live_view_readback` then answer for. Heatmap and image live views draw through the tensor view of the same name, so `caliper_core_view_info`, `_readback`, `_count`, and `_remove` keep working for them. The header documents the payload contract for each kind in `CaliperLiveSnapshot`, the claim rule that `caliper_core_live_view_read_done` reports for each kind, and the pause flag of each core. The header `caliper/live.h` defines the shared-memory session protocol, with the client and viewer C interface that feeds it from another process. Both work on macOS with Metal only. The design is in [Live Streaming](../python/live-streaming.md).
 
 All typed live-view calls run on the frame thread, between frames and after `attach_canvas`. `caliper_core_shutdown` destroys the views.
 
@@ -196,7 +196,7 @@ All typed live-view calls run on the frame thread, between frames and after `att
 
 ## Live Session Attachment
 
-An embed host attaches to the live session of a training script with the C calls of `caliper/live.h`. The Caliper app uses the same calls for "Attach to process", and `caliper-viewer` uses them too. The app owns its window and renderer, so it attaches through a hosted core that borrows them, and its session list follows the same rules as the viewer's list.
+An embed host attaches to the live session of a training script with the C calls of `caliper/live.h`. Caliper App uses the same calls for "Attach to process", and Caliper Viewer (`caliper-viewer`) uses them too. The app owns its window and renderer, so it attaches through a hosted core that borrows them, and its session list follows the same rules as the viewer list.
 
 Listing sessions works from any thread. The `caliper_core_live_*` calls need an embed core with an attached canvas, and they run on its frame thread:
 
@@ -221,7 +221,7 @@ caliper_core_frame(core);
 caliper_core_live_detach(core);                 /* release claims, clear the heartbeat */
 ```
 
-A host whose window can be hidden must keep its frame timer running. macOS slows the frames of a hidden window, and a slow viewer writes its heartbeat late. A stale heartbeat stops the script's snapshots while the user is still attached. For this reason, `caliper-viewer` holds an `NSProcessInfo` activity with `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`, and the Caliper app holds the same activity while a session is attached.
+A host whose window can be hidden must keep its frame timer running. macOS slows the frames of a hidden window, and a slow viewer writes its heartbeat late. A stale heartbeat stops the script snapshots while the user stays attached. For this reason, Caliper Viewer holds an `NSProcessInfo` activity with `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`, and Caliper App holds the same activity while a session attaches.
 
 ### Live Session Calls
 
@@ -245,12 +245,12 @@ The header defines these feature macros and client flags:
 
 ## `caliper-embed` Package
 
-`cmake --install <build> --prefix <prefix> --component embed` installs the `caliper-embed` CMake package on macOS and Windows. It is separate from the SDK (`--component sdk`) and goes into the prefix of the SDK or a prefix of its own.
+`cmake --install <build> --prefix <prefix> --component embed` installs the `caliper-embed` CMake package on macOS and Windows. It installs separately from Caliper SDK (`--component sdk`) and goes into the Caliper SDK prefix or a prefix of its own.
 
 | Installed path | Contents |
 |---|---|
-| `lib/libcaliper_embed.dylib` (macOS), `bin/caliper_embed.dll` and `lib/caliper_embed.lib` (Windows) | The embedding library. |
-| `include/caliper-embed/caliper/` | `embed.h`, `live.h` and `live_views.h`, with copies of the SDK C headers they include and of the service tables that `caliper_core_get_service` returns: `tensor.h`, `arrow_c.h` and `services/`. |
+| `lib/libcaliper_embed.dylib` (macOS), `bin/caliper_embed.dll` and `lib/caliper_embed.lib` (Windows) | The embed library. |
+| `include/caliper-embed/caliper/` | `embed.h`, `live.h`, and `live_views.h`, with copies of the Caliper SDK C headers they include and of the service tables that `caliper_core_get_service` returns: `tensor.h`, `arrow_c.h`, and `services/`. |
 | `lib/cmake/caliper-embed/` | `caliper-embed-config.cmake`, its version file and the exported target. |
 | `share/caliper-embed/` | `LICENSE` and `NOTICE`. |
 
@@ -273,7 +273,7 @@ cmake -S <work>/embed_host -B <work>/embed_host-build -DCMAKE_PREFIX_PATH=<prefi
 cmake --build <work>/embed_host-build
 ```
 
-The `CMakeLists.txt` of `examples/embed_host` calls `cmake_minimum_required`, `project` and `find_package(caliper-embed 2.0 CONFIG REQUIRED)` only when it is the top-level project, as `examples/hello_world` does with the SDK. It links the same target in both builds. The frameworks serve the window code of the host:
+The `CMakeLists.txt` of `examples/embed_host` calls `cmake_minimum_required`, `project`, and `find_package(caliper-embed 2.0 CONFIG REQUIRED)` only when it is the top-level project, as `examples/hello_world` does with Caliper SDK. It links the same target in both builds. The frameworks serve the window code of the host:
 
 ```cmake
 target_link_libraries(embed_host PRIVATE
@@ -294,7 +294,7 @@ The test `caliper_embed_install` (label `embed`) runs this whole path in a work 
 
 ## Torch-Free Build
 
-`libcaliper` (core, Metal renderer, embed C ABI) includes no torch header. The renderers read `CaliperTensor.data` as a raw `id<MTLBuffer>` (Metal) or a CUDA device pointer (Vulkan). The options below make that boundary buildable, so one process can host Caliper Embed next to a **different** torch, such as the torch that a Python script imported beside the Python extension.
+`libcaliper` (core, Metal renderer, Caliper Embed C interface) includes no torch header. The renderers read `CaliperTensor.data` as a raw `id<MTLBuffer>` (Metal) or a CUDA device pointer (Vulkan). The options below make that boundary buildable, so one process hosts Caliper Embed next to a **different** torch, such as the torch that a Python script imports beside the Caliper Python extension.
 
 In a torch-free build the core carries no libtorch at all. The libtorch row of the [ownership table](#ownership) thus describes torch builds only, and the embedding process is free to load its own torch.
 
@@ -302,12 +302,12 @@ In a torch-free build the core carries no libtorch at all. The libtorch row of t
 
 | Option | Default | Effect |
 |---|---|---|
-| `CALIPER_WITH_TORCH` | ON | OFF skips the PyTorch dependency block (no download, no `find_package(Torch)`) and every target that links torch: `examples/mnist/instrument`, `caliper_torch_tests` and the MSVC torch-DLL copy. No binary carries a libtorch rpath. |
-| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist/instrument`) inside the core build. Each also builds on its own against the installed SDK. |
+| `CALIPER_WITH_TORCH` | ON | OFF skips the PyTorch dependency block (no download, no `find_package(Torch)`) and every target that links torch: `examples/mnist/instrument`, `caliper_torch_tests`, and the MSVC torch-DLL copy. No binary carries a libtorch rpath. |
+| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist/instrument`) inside the core build. Each also builds on its own against the installed Caliper SDK. |
 | `CALIPER_BUILD_PYTHON` | OFF | Adds the nanobind extensions `caliper._native` and `caliper._live`. The wheel build sets it ON. |
 | `CALIPER_WITH_SLANG` | OFF | Configure the vendored slang (SystemVerilog) library. |
-| `CALIPER_BUILD_VIEWER` | ON | Builds `caliper_viewer`, the live-viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
-| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into the host DuckDB, so `libcaliper`, the embedding library and the `caliper` exe carry that extension. The wheel sets it OFF. |
+| `CALIPER_BUILD_VIEWER` | ON | Builds Caliper Viewer (`caliper_viewer`), the live viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
+| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into the host DuckDB, so `libcaliper`, the embed library, and the `caliper` executable carry that extension. The wheel sets it OFF. |
 
 slang is configured `EXCLUDE_FROM_ALL`, and nothing that `libcaliper`, the `caliper` exe or the tests need links it. At configure time slang clones boost_regex and mimalloc over the network, which a pip build should not do. `CALIPER_WITH_SLANG` thus defaults to OFF, and the configure presets and the Python build keep it OFF, so a fresh configure clones neither. Three FetchContent downloads remain in `cmake/Dependencies.cmake`: sternbild_tokens (`sternbild::tokens`), tomlplusplus (`caliper_host_lib`) and doctest (`caliper::sdk_testing` and tests). With `CALIPER_WITH_BUILDER` on, `cmake/Dependencies.cmake` also downloads the nlohmann/json archive.
 
