@@ -430,6 +430,44 @@ TEST_CASE("widget surface: with no provider the prompt offers only Ask in chat, 
     CHECK(r.open_text() == r.before);
 }
 
+TEST_CASE("widget surface: no-provider state offers Use Ollama when local Ollama is available") {
+    WidgetScript none = script_of({});
+    none.available = false;
+    const std::string root = fresh_dir("widget-ollama-offer");
+    auto s = dashboard_workspace(root + "/ws", root + "/data");
+    auto t = std::chrono::steady_clock::now();
+    ScriptedWidgetAgent agent(
+        std::move(none), [&s](caliper_builder::CommandInvocation inv) { return s->invoke(std::move(inv)); },
+        [&t] { return t; });
+    BusySession host(*s);
+    bool ollama_up = false;
+    int ollama_clicks = 0;
+    std::vector<WidgetChatRequest> chats;
+    WidgetSurface::Hooks hooks;
+    hooks.now = [&t] { return t; };
+    hooks.ask_in_chat = [&](const WidgetChatRequest& r) { chats.push_back(r); };
+    hooks.ollama_available = [&] { return ollama_up; };
+    hooks.use_ollama = [&] { ++ollama_clicks; };
+    WidgetSurface surface(host, agent, hooks);
+    REQUIRE(surface.open(WidgetTarget::for_panel("curves")));
+    CHECK(surface.state() == WidgetState::unavailable);
+    CHECK(surface.row_actions() == std::vector<WidgetAction>{WidgetAction::setup, WidgetAction::ask_in_chat});
+    // Once local Ollama answers, Use Ollama appears first without reopening.
+    ollama_up = true;
+    CHECK(surface.row_actions() ==
+          std::vector<WidgetAction>{WidgetAction::use_ollama, WidgetAction::setup, WidgetAction::ask_in_chat});
+    surface.set_text("Use a linear y axis");
+    surface.act(WidgetAction::use_ollama);
+    CHECK(ollama_clicks == 1);
+    CHECK(surface.target().panel == "curves");
+    CHECK(surface.text() == "Use a linear y axis");
+    // Enter in unavailable state still hands off to chat as before.
+    surface.submit();
+    REQUIRE(chats.size() == 1);
+    CHECK(chats[0].request == "Use a linear y axis");
+    s->close();
+}
+
 TEST_CASE("widget surface: an agent that exits fails the turn, and Retry starts a new session") {
     WidgetScriptTurn crash = linear_turn();
     crash.exit = true;

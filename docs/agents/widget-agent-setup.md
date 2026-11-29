@@ -125,6 +125,8 @@ A settings change takes effect at once. An open ⌘K prompt closes, its preview 
 
 A local model costs nothing per request and keeps your data on your machine. It uses local GPU and memory resources, and small models perform less reliably than large ones. Local models also run slower, and the first request takes extra time while Ollama loads the model.
 
+When no provider is set up and Ollama answers on `http://localhost:11434`, Caliper detects it at startup with a short loopback probe. No network request leaves this machine. ⌘K, settings, and the side chat then offer **Use Ollama**. That action selects the Ollama preset and an installed model with no settings-file edit. To configure a local server manually:
+
 1. Install a model server, such as Ollama or LM Studio, and download a model with tool support.
 2. In settings, choose the Ollama or LM Studio preset. Edit the address if your server listens elsewhere.
 3. Choose **List**, then select the model.
@@ -156,7 +158,7 @@ On a computer with a separate graphics card, model weights consume video memory 
 
 ## Side Chat Local Models
 
-The side chat runs your own chat agent, thus it uses any model that your agent supports, local models included. Caliper Agent (`caliper-agent`) can serve as that agent. Give the side chat the custom command in [Side Chat](side-chat.md#agents), with the Ollama preset and your model. The chat then runs on the local model with no account.
+The side chat runs your own chat agent, thus it uses any model that your agent supports, local models included. Caliper Agent (`caliper-agent`) can serve as that agent. When local Ollama answers on first run, or when settings select the Ollama preset with a model, the side chat offers **Use Ollama** directly. You can also enter the custom command in [Side Chat](side-chat.md#agents) manually. The chat then runs on the local model with no account.
 
 The app cannot detect where an external chat agent runs its model. When your chat agent uses a local model, choose **Local model** in the chat agent picker. While a training run attaches, the chat header then shows **Shared GPU**, and the advice above applies ([Side Chat](side-chat.md#local-models)).
 

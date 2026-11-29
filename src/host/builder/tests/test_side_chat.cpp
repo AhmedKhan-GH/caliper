@@ -835,3 +835,56 @@ TEST_CASE("side chat: the agent's text is kept as it was sent, Markdown and all"
     CHECK(reply->text == "You said: **Blueprint** `attention-entropy` and [a link](https://example.org)");
     CHECK(chat_markdown_plain(reply->text) == "You said: Blueprint attention-entropy and a link");
 }
+
+TEST_CASE("side chat: first-run local Ollama offer stays opt-in until accepted, then persists") {
+    Fixture f("chat-ollama-offer");
+    SideChat::Options o = f.options();
+    o.settings = {};
+    o.env.path = (f.root / "empty").string();
+    fs::create_directories(f.root / "empty");
+    ChatAgent offer;
+    offer.id = "ollama";
+    offer.title = "Ollama";
+    offer.argv = {CALIPER_ACP_STUB_AGENT};
+    offer.local = true;
+    offer.found = true;
+    o.ollama_offer = offer;
+    int saved_calls = 0, used_calls = 0;
+    ChatSettings saved;
+    bool live = true;
+    SideChat::Hooks h;
+    h.settings_changed = [&](const ChatSettings& s) {
+        ++saved_calls;
+        saved = s;
+    };
+    h.use_ollama = [&] { ++used_calls; };
+    h.live_attached = [&] { return live; };
+
+    // On first run, the offer does not auto-select; the chat stays in NO AGENT.
+    SideChat chat(o, h);
+    CHECK(chat.state() == ChatState::no_agent);
+    CHECK(chat.has_ollama_offer());
+    CHECK(saved_calls == 0);
+    CHECK(used_calls == 0);
+
+    // Accepting selects Ollama, marks it local (Shared GPU), and notifies hooks.
+    REQUIRE(chat.use_ollama());
+    CHECK(chat.state() == ChatState::idle);
+    CHECK(chat.agent_title() == "Ollama");
+    CHECK_FALSE(chat.has_ollama_offer());
+    CHECK(chat.local_model());
+    CHECK(chat.gpu_note() == "Shared GPU");
+    CHECK(saved_calls == 1);
+    CHECK(saved.agent == "ollama");
+    CHECK(saved.local_model_agents == std::vector<std::string>{"ollama"});
+    CHECK(used_calls == 1);
+
+    // On restart with agent == "ollama" saved, it opens ready in idle.
+    SideChat::Options o2 = o;
+    o2.settings = saved;
+    SideChat restarted(o2, h);
+    CHECK(restarted.state() == ChatState::idle);
+    CHECK(restarted.agent_title() == "Ollama");
+    CHECK(restarted.local_model());
+    CHECK_FALSE(restarted.has_ollama_offer());
+}

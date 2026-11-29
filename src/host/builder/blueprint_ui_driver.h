@@ -34,7 +34,8 @@
 //   chat open|close      the side chat's toggle (chat_pane.h)
 //   chat focus           puts the keyboard into the chat's input
 //   chat until <state>   wait until the chat's state is <state> (ready,
-//                        running, exited, ...)
+//                        running, exited, ...) or "ollama" (Use Ollama offer)
+//   chat use-ollama      accepts the side chat's Use Ollama offer
 //   chat item <kind> [<command> [<status>]]
 //                        wait until the conversation has such an item: a
 //                        tool call of a command in a status ("tool
@@ -131,11 +132,13 @@
 //   settings rules <n>   wait until Permissions lists n saved rules
 //   settings revoke <agent> <command>
 //                        Revoke of that saved rule, as its button does
-//   settings until open | note <text>|none | state <text>|none | done [<seconds>]
-//                        wait until the settings are open, show that GPU note,
+//   settings until open | ollama | note <text>|none | state <text>|none | done [<seconds>]
+//                        wait until the settings are open, detect a local
+//                        Ollama server on first run, show that GPU note,
 //                        or that plain state, or until no list or probe runs
 //                        (for at most that many seconds of wall time when
 //                        given); `done` logs the capabilities the settings show
+//   settings use-ollama  accepts the first-run local Ollama offer in settings
 //   files <folder> <prefix> <count>
 //                        wait until the folder holds that many files whose
 //                        names begin with <prefix> (the API's agent files)
@@ -334,6 +337,13 @@ public:
             } else if (what == "until" && which == "open") {
                 if (!settings_->is_open()) return patience("the settings are closed");
                 next("the settings are open");
+            } else if (what == "until" && which == "ollama") {
+                if (!settings_->has_ollama_offer()) return patience("no local Ollama offer yet");
+                next("the settings detected local Ollama");
+            } else if (what == "use-ollama") {
+                if (!settings_->has_ollama_offer()) return patience("no local Ollama offer yet");
+                settings_->accept_ollama_offer();
+                next("settings use-ollama");
             } else if (what == "until" && which == "note") {
                 if (settings_->gpu_note() != want) return patience("the settings' note is " + shown(settings_->gpu_note()));
                 next("the settings' note is " + shown(want));
@@ -669,8 +679,17 @@ public:
                 chat->focus_input();
                 next("chat focus");
             } else if (what == "until") {
-                if (chat->state() != a) return patience("the chat is " + chat->state() + ", not " + a);
-                next("the chat is " + a);
+                if (a == "ollama") {
+                    if (!chat->has_ollama_offer()) return patience("the chat has no Ollama offer yet");
+                    next("the chat offers Ollama");
+                } else {
+                    if (chat->state() != a) return patience("the chat is " + chat->state() + ", not " + a);
+                    next("the chat is " + a);
+                }
+            } else if (what == "use-ollama") {
+                if (!chat->has_ollama_offer()) return patience("the chat has no Ollama offer yet");
+                if (!chat->use_ollama()) return void(error_ = "chat use-ollama: failed");
+                next("chat use-ollama");
             } else if (what == "draft") {
                 if (chat->draft_chips() == 0) return patience("the chat has no draft");
                 next("chat draft of " + std::to_string(chat->draft_chips()) + " blocks");

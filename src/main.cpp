@@ -762,6 +762,12 @@ public:
         caliper_host::ChatPane::Options co;
         co.settings_path = caliper::app_data_path("side-chat.json");
         co.exe_dir = caliper::executable_dir();
+#if CALIPER_WITH_BUILDER
+        const caliper_host::AppWidgetEnv widget_env = caliper_host::app_widget_env(hidden_, std::string());
+        co.python = widget_env.python;
+        co.source = widget_env.source;
+        co.cache_dir = widget_env.cache_dir;
+#endif
         caliper_host::ChatPane::Hooks chh;
         // One of the two cases where the API starts without --api: the side
         // chat starts it for its agent's caliper-mcp, on 127.0.0.1 at a free
@@ -790,6 +796,23 @@ public:
         chh.show_approval = [this](const std::string& id) { approvals_.point_to(id); };
         // The header's GPU note: a live run is attached.
         chh.live_attached = [this] { return live_.attached(); };
+#if CALIPER_WITH_BUILDER
+        // First-run local Ollama offer (or the chosen Ollama preset) for the side chat.
+        chh.ollama_offer = [this]() -> std::optional<caliper_host::ChatPane::OllamaOffer> {
+            if (agent_settings_.has_ollama_offer()) {
+                const auto& o = agent_settings_.ollama_offer();
+                if (!o.model.empty()) return caliper_host::ChatPane::OllamaOffer{o.base_url, o.model};
+            } else if (agent_settings_.data().preset == "ollama") {
+                const auto c = agent_settings_.choice();
+                if (!c.model.empty() && caliper_host::agent_base_url_valid(c.base_url))
+                    return caliper_host::ChatPane::OllamaOffer{c.base_url, c.model};
+            }
+            return std::nullopt;
+        };
+        chh.use_ollama = [this] {
+            if (agent_settings_.has_ollama_offer()) agent_settings_.accept_ollama_offer();
+        };
+#endif
         chh.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
         chat_.start(std::move(co), std::move(chh));
         // Every page's status bar shows the API's address while it runs.
@@ -820,12 +843,19 @@ public:
             caliper_host::AgentSettings::Options ao;
             ao.settings_path = caliper::app_data_path("widget-agent.json");
             ao.cache_dir = caliper::app_data_dir();
-            const caliper_host::AppWidgetEnv we = caliper_host::app_widget_env(hidden_, std::string());
-            ao.python = we.python;
-            ao.source = we.source;
+            ao.python = widget_env.python;
+            ao.source = widget_env.source;
             ao.keys = caliper_host::app_key_store(hidden_);
             ao.live_attached = [this] { return live_.attached(); };
             ao.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
+            // First-run local-only Ollama detection: on normal runs probe the
+            // default loopback address; in --hidden test mode probe only when
+            // CALIPER_TEST_OLLAMA_URL names a local test server.
+            if (!hidden_) {
+                ao.ollama_detect_url = "http://localhost:11434/v1";
+            } else if (const char* u = std::getenv("CALIPER_TEST_OLLAMA_URL"); u && *u) {
+                ao.ollama_detect_url = u;
+            }
             agent_settings_.start(std::move(ao));
             blueprint_page_.set_agent_settings(&agent_settings_);
             // Its Permissions section: the modes of the side chat's agent and

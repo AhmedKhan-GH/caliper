@@ -89,7 +89,7 @@ class FakeOpenAI:
                  responder: Callable[[dict], dict] | None = None, record: str | None = None,
                  native_ids: bool = True, show: dict | None = None,
                  prompt_tokens: list[int] | None = None, ps_context: int | None = None,
-                 native_error: tuple[int, str] | None = None) -> None:
+                 native_error: tuple[int, str] | None = None, ollama_tags: bool | None = None) -> None:
         self.replies = list(replies or [])
         self.refuse_tools = refuse_tools
         self.refuse_images = refuse_images
@@ -106,6 +106,7 @@ class FakeOpenAI:
         self.record = record  # a file that gets one JSON line per request: method, path, Authorization
         self.native_ids = native_ids
         self.show = show   # Ollama's model_info for POST /api/show; None answers 404
+        self.ollama_tags = (show is not None) if ollama_tags is None else ollama_tags
         self.prompt_tokens = list(prompt_tokens or [])   # prompt_eval_count of each native reply, else 11
         self.ps_context = ps_context   # the context_length GET /api/ps gives for each listed model; None: none listed
         self.native_error = native_error   # (status, message) for every /api/chat request, as Ollama refuses one
@@ -150,6 +151,13 @@ class FakeOpenAI:
                 if self.path == "/v1/models" and fake.models is not None:
                     self._json(200, {"object": "list", "data": [{"object": "model", "owned_by": "fake", **m}
                                                                 for m in fake.models]})
+                elif self.path == "/api/tags" and fake.ollama_tags:
+                    tags = [{"name": m["id"], "model": m["id"],
+                             **({"capabilities": m["capabilities"]} if "capabilities" in m else {})}
+                            for m in (fake.models or [])]
+                    self._json(200, {"models": tags})
+                elif self.path == "/api/version" and fake.ollama_tags:
+                    self._json(200, {"version": "0.40.0-fake"})
                 elif self.path == "/api/ps":
                     loaded = [{"name": m["id"], "model": m["id"], "context_length": fake.ps_context}
                               for m in (fake.models or [])] if fake.ps_context else []

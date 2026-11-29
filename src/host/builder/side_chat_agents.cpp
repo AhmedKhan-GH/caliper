@@ -1,6 +1,7 @@
 // side_chat_agents.cpp: agent detection on PATH, custom agent command
 // splitting, launch construction, caliper-mcp discovery, tool-to-command
 // matching, and compact blueprint diffs (side_chat.h).
+#include "builder/agent_settings.h"
 #include "builder/side_chat.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
@@ -85,6 +86,34 @@ Error custom_chat_agent(const std::string& name, const std::string& line, const 
     return {};
 }
 
+ChatAgent ollama_chat_agent(const std::string& python, const std::string& source, const std::string& cache_dir,
+                            const std::string& base_url, const std::string& model) {
+    ChatAgent a;
+    a.id = "ollama";
+    a.title = "Ollama";
+    a.local = agent_url_is_loopback(base_url);
+    if (python.empty() || model.empty() || !agent_base_url_valid(base_url)) return a;
+    std::error_code ec;
+    const fs::path src(source);
+    if (!source.empty() && !fs::is_directory(src / "python" / "caliper" / "agent", ec)) return a;
+    const std::string resolved = acp::find_executable(python, env_path());
+    if (resolved.empty()) return a;
+    a.needs = {python};
+    a.found = true;
+    a.argv = {resolved, "-P", "-m", "caliper.agent", "--preset", "ollama", "--base-url", base_url, "--model", model};
+    if (!source.empty()) {
+        a.argv.push_back("--command-table");
+        a.argv.push_back((src / "src" / "builder" / "commands" / "command_table.json").string());
+        a.env.push_back({"PYTHONPATH", (src / "python").string()});
+    }
+    a.env.push_back({"PYTHONDONTWRITEBYTECODE", "1"});
+    if (!cache_dir.empty()) {
+        a.argv.push_back("--cache-dir");
+        a.argv.push_back(cache_dir);
+    }
+    return a;
+}
+
 std::string chat_gpu_note(bool live_attached, bool local_model) {
     return live_attached && local_model ? "Shared GPU" : std::string();
 }
@@ -111,6 +140,13 @@ Error build_chat_launch(const ChatAgent& agent, const ChatEnvironment& env, Chat
                                             [](const acp::EnvVar& v) { return v.name == "PATH"; }),
                              l.client.agent_env.end());
     if (!env.path.empty()) l.client.agent_env.push_back({"PATH", env.path});
+    for (const acp::EnvVar& v : agent.env) {
+        l.client.agent_env.erase(std::remove_if(l.client.agent_env.begin(), l.client.agent_env.end(),
+                                                [&](const acp::EnvVar& e) { return e.name == v.name; }),
+                                 l.client.agent_env.end());
+        l.client.agent_env.push_back(v);
+    }
+    if (agent.id == "ollama") l.client.agent_env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
     l.cwd = env.workspace;
     acp::McpServer mcp;
     mcp.name = kChatMcpServerName;

@@ -116,6 +116,26 @@ struct ChatPane::Impl {
     caliper_builder::Session* session = nullptr;   // the app's, as of the last frame
     bool busy = false;        // a long command holds the session's registry this frame
     std::string agent_file;   // the API file of the agent's session, with its own agent token
+    std::string ollama_url, ollama_model;   // last local Ollama offer passed to SideChat
+
+    std::optional<ChatAgent> current_ollama_agent() const {
+        if (!hooks.ollama_offer) return std::nullopt;
+        const std::optional<OllamaOffer> offer = hooks.ollama_offer();
+        if (!offer || offer->base_url.empty() || offer->model.empty()) return std::nullopt;
+        ChatAgent a = ollama_chat_agent(options.python, options.source, options.cache_dir, offer->base_url, offer->model);
+        return a.found ? std::optional<ChatAgent>(std::move(a)) : std::nullopt;
+    }
+
+    void sync_ollama_offer() {
+        if (!chat || !hooks.ollama_offer) return;
+        const std::optional<OllamaOffer> offer = hooks.ollama_offer();
+        const std::string url = offer ? offer->base_url : std::string();
+        const std::string model = offer ? offer->model : std::string();
+        if (url == ollama_url && model == ollama_model) return;
+        ollama_url = url;
+        ollama_model = model;
+        chat->set_ollama_offer(current_ollama_agent());
+    }
 
     // The agent's session ends with its token: the rules of this session go
     // with it (Session::end_chat_session()); the saved mode stays.
@@ -151,6 +171,16 @@ struct ChatPane::Impl {
         o.env.mcp_command = find_caliper_mcp(options.exe_dir);
         o.env.path = options.path;
         o.settings = settings.chat;
+        if (hooks.ollama_offer) {
+            if (const std::optional<OllamaOffer> offer = hooks.ollama_offer()) {
+                ollama_url = offer->base_url;
+                ollama_model = offer->model;
+            } else {
+                ollama_url.clear();
+                ollama_model.clear();
+            }
+            o.ollama_offer = current_ollama_agent();
+        }
         SideChat::Hooks h;
         h.pending_approvals = [this] { return pending; };
         h.show_approval = hooks.show_approval;
@@ -224,6 +254,7 @@ struct ChatPane::Impl {
             if (hooks.agent_ended) hooks.agent_ended();
         };
         h.live_attached = hooks.live_attached;
+        h.use_ollama = hooks.use_ollama;
         chat = std::make_unique<SideChat>(std::move(o), std::move(h));
         if (draft) {
             chat->open_handoff(std::move(*draft));
@@ -262,6 +293,7 @@ void ChatPane::frame(AppSession& app) {
     // The agent's commands that a mode or a rule let run without a card.
     for (const AppSession::Applied& a : app.take_applied())
         if (a.origin == "agent" && !im.agent_file.empty()) im.chat->applied(a.seq, a.name, a.allowed_by);
+    im.sync_ollama_offer();
     im.chat->update();
 }
 
@@ -381,6 +413,10 @@ bool ChatPane::undo_applied(const std::string& command) {
     return false;
 }
 
+bool ChatPane::has_ollama_offer() const { return impl_->chat && impl_->chat->has_ollama_offer(); }
+
+bool ChatPane::use_ollama() { return impl_->chat && impl_->chat->use_ollama(); }
+
 void ChatPane::shutdown() {
     impl_->chat.reset();
     impl_->end_agent_file();
@@ -425,6 +461,8 @@ void ChatPane::open_picker() {}
 std::string ChatPane::permission_mode() const { return {}; }
 void ChatPane::set_allow_all(bool) {}
 bool ChatPane::undo_applied(const std::string&) { return false; }
+bool ChatPane::has_ollama_offer() const { return false; }
+bool ChatPane::use_ollama() { return false; }
 void ChatPane::shutdown() {}
 
 #endif

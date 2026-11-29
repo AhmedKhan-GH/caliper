@@ -34,11 +34,13 @@ def main() -> int:
     parser.add_argument("--blind", action="store_true", help="accept images but never name their colour")
     parser.add_argument("--record", help="a file that gets one JSON line per request")
     parser.add_argument("--ollama-show", action="store_true", help="answer /api/show as Ollama does")
+    parser.add_argument("--ollama-tags", action="store_true", help="answer /api/tags and /api/version as Ollama does")
     args = parser.parse_args()
     models = [{"id": m, **({"context_length": args.context} if args.context else {})}
               for m in args.models.split(",") if m] or None
     server = FakeOpenAI(models=models, refuse_tools=args.refuse_tools, vision_mode="blind" if args.blind else "see",
-                        record=args.record, show=HYBRID_27B_INFO if args.ollama_show else None)
+                        record=args.record, show=HYBRID_27B_INFO if args.ollama_show else None,
+                        ollama_tags=True if (args.ollama_tags or args.ollama_show) else False)
     print(server.base_url, flush=True)
     try:
         sys.stdin.read()

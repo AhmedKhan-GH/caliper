@@ -69,6 +69,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -162,6 +163,23 @@ AgentLaunch agent_launch(const AgentSettingsData& data, caliper_builder::agent::
 // process; the settings and the widget agent share it.
 caliper_builder::agent::KeyStore* app_key_store(bool hidden);
 
+// ---- local Ollama first-run detection ---------------------------------------------------
+
+// What a short loopback probe of Ollama's local server found (GET /api/tags).
+// Detection stays strictly on 127.0.0.1 and makes no network call off loopback.
+struct LocalOllamaOffer {
+    bool detected = false;             // an Ollama server answered on loopback
+    std::string base_url;              // normalized /v1 base URL (e.g. "http://localhost:11434/v1")
+    std::vector<std::string> models;   // installed model ids from /api/tags
+    std::string model;                 // first suitable installed model (preferring tool-capable), or ""
+};
+
+// Probes a local Ollama server at `address` (default http://localhost:11434/v1)
+// strictly over loopback (127.0.0.1) with a short timeout. Any non-loopback or
+// non-http address is refused immediately without opening a socket.
+LocalOllamaOffer probe_local_ollama(const std::string& address = "http://localhost:11434/v1", int timeout_ms = 500,
+                                    const std::atomic<bool>* cancel = nullptr);
+
 // ---- the probe's answer -----------------------------------------------------------------
 
 struct AgentProbeAnswer {
@@ -207,6 +225,7 @@ struct AgentSettingsLayoutInput {
     bool key_field = false;                // the field and Save are shown
     bool key_set = false;                  // Replace and Remove are shown
     bool note = false;                     // the GPU note
+    bool ollama_offer = false;             // local Ollama detected while no provider is set up
     int problems = 0;                      // the probe's tags
     bool state = false;                    // the plain state tag ("No tool calling")
     std::string cache_note;                // "Context cache about 18 GB", or ""
@@ -219,6 +238,7 @@ struct AgentSettingsLayout {
     WidgetRect window, title, close;
     std::vector<WidgetRect> presets;       // in the presets' order
     WidgetRect note;
+    WidgetRect ollama_tag, use_ollama;     // first-run offer when local Ollama answers and no provider is chosen
     WidgetRect base_url, base_url_label;
     std::vector<WidgetRect> warnings;
     WidgetRect model, model_label, list;
@@ -285,6 +305,10 @@ public:
         std::vector<caliper_builder::acp::EnvVar> probe_env;
         std::vector<std::string> probe_env_remove = {"CALIPER_AGENT_TEST_SCRIPT"};
         int probe_timeout_ms = 200000;
+        // Loopback Ollama address to probe once on first run when no provider
+        // is set up; empty disables automatic detection (hermetic unit tests).
+        std::string ollama_detect_url;
+        int ollama_detect_timeout_ms = 500;
     };
 
     AgentSettings();
@@ -331,6 +355,14 @@ public:
     std::vector<std::string> warnings() const { return agent_base_url_warnings(choice()); }
     std::string gpu_note() const;
     std::string cache_note() const;   // agent_cache_note() of the current choice
+
+    // ---- first-run local Ollama offer (when no provider is set up)
+    const LocalOllamaOffer& ollama_offer() const { return ollama_offer_; }
+    bool has_ollama_offer() const { return data_.preset.empty() && ollama_offer_.detected; }
+    bool ollama_detecting() const;
+    // Chooses the Ollama preset (and its detected model when one is installed)
+    // and saves widget-agent.json. False when no local Ollama was detected.
+    bool accept_ollama_offer();
 
     // ---- the key: write only
     enum class KeyStatus { none, set, not_set, unknown };   // none: no key row (a local server, no preset)
@@ -401,6 +433,9 @@ private:
     bool base_url_active_ = false, model_active_ = false;
     mutable int caps_revision_seen_ = -1;
     mutable AgentCapabilities caps_cached_;
+    LocalOllamaOffer ollama_offer_;
+    struct OllamaDetectShared;
+    std::shared_ptr<OllamaDetectShared> ollama_detect_;
     struct Runner;
     std::unique_ptr<Runner> runner_;
 };

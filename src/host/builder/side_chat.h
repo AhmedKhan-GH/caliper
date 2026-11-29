@@ -110,6 +110,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -124,12 +125,14 @@ struct BlueprintLook;
 
 // One agent the person can pick: a detected preset or their custom command.
 struct ChatAgent {
-    std::string id;                    // claude, codex, gemini, opencode; "custom" for the person's command
-    std::string title;                 // "Claude Code", ...; the custom agent's name
+    std::string id;                    // claude, codex, gemini, opencode, ollama; "custom" for the person's command
+    std::string title;                 // "Claude Code", ..., "Ollama"; the custom agent's name
     std::vector<std::string> argv;     // the launch command, argv[0] absolute once found on PATH
+    std::vector<caliper_builder::acp::EnvVar> env;   // extra environment variables for this agent (e.g. PYTHONPATH)
     std::vector<std::string> needs;    // the commands looked for on PATH
     std::string login_hint;            // the preset's, empty for a custom agent
     bool custom = false;
+    bool local = false;                // runs on a local model (e.g. Ollama preset)
     bool found = false;                // every command of `needs` is on PATH
 };
 
@@ -150,6 +153,13 @@ std::vector<ChatAgent> detect_chat_agents(const std::string& path_list);
 // line does not split.
 caliper_builder::Error custom_chat_agent(const std::string& name, const std::string& line, const std::string& path_list,
                                          ChatAgent* out);
+
+// Builds a ChatAgent that runs caliper-agent in its general role against a
+// local Ollama server (docs/agents/widget-agent.md, Side Chat Use). Returns
+// an agent with found == false when python or model is empty, source is
+// invalid, or base_url is not a valid address.
+ChatAgent ollama_chat_agent(const std::string& python, const std::string& source, const std::string& cache_dir,
+                            const std::string& base_url, const std::string& model);
 
 // What the side chat needs of the app to start an agent.
 struct ChatEnvironment {
@@ -272,7 +282,7 @@ std::string chat_permission_label(const ChatItem& item);
 enum class ChatState { no_agent, idle, starting, ready, running, cancelling, needs_login, exited, failed };
 const char* chat_state_name(ChatState state);
 
-enum class ChatAction { send, cancel, restart, custom, clear };
+enum class ChatAction { send, cancel, restart, custom, use_ollama, clear };
 const char* chat_action_label(ChatAction action);   // the noun on the pane
 const char* chat_action_key(ChatAction action);     // its key ("⏎", "esc") or ""
 
@@ -346,6 +356,9 @@ public:
         // The agents to offer: detect_chat_agents() and, when the settings
         // hold one, the custom agent. Empty: made from env.path and settings.
         std::vector<ChatAgent> agents;
+        // Local Ollama preset offer (caliper-agent --preset ollama); offered
+        // without auto-selecting unless settings.agent is already "ollama".
+        std::optional<ChatAgent> ollama_offer;
         caliper_builder::acp::AcpClientOptions client;   // timeouts and limits; the command comes from the agent
         bool opening_prompt = true;                       // chat_opening_block() before a session's first message
     };
@@ -365,6 +378,8 @@ public:
         std::function<std::string(const std::string& approval)> reissued_as;
         // The settings changed (an agent chosen, a custom command): the app saves them.
         std::function<void(const ChatSettings&)> settings_changed;
+        // Called when the person accepts the local Ollama offer in the side chat.
+        std::function<void()> use_ollama;
         // Just before an agent starts, on the frame thread: the app may fill
         // in what it has only now, such as the API file of a Caliper API it
         // starts for the chat. An error fails the start with it.
@@ -404,6 +419,12 @@ public:
     bool choose_agent(const std::string& id);
     // Sets the custom agent's name and command line and picks it.
     caliper_builder::Error set_custom_agent(const std::string& name, const std::string& line);
+    // Updates the offered local Ollama preset (e.g. once loopback detection completes).
+    void set_ollama_offer(std::optional<ChatAgent> offer);
+    // Whether the local Ollama preset is offered to pick.
+    bool has_ollama_offer() const;
+    // Selects the offered local Ollama preset with no settings-file editing.
+    bool use_ollama();
     // Marks the chosen agent as running on a local model, or clears the mark
     // (the picker's Local model row); the settings change. False with no agent.
     bool set_local_model(bool on);
@@ -497,6 +518,7 @@ private:
     Options options_;
     Hooks hooks_;
     std::vector<ChatAgent> agents_;
+    std::optional<ChatAgent> ollama_offer_;
     ChatState state_ = ChatState::no_agent;
     bool stalled_ = false;
     bool offer_restart_ = false;   // a cancel the agent never answered

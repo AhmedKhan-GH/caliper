@@ -105,6 +105,56 @@ TEST_CASE("side chat: a custom command is split like shell words and run without
     CHECK(custom_chat_agent("x", "   ", bin.string(), &a).code == "acp.bad_command");
 }
 
+TEST_CASE("side chat: ollama_chat_agent builds a caliper-agent launch without a shell") {
+    const fs::path root = fresh("chat-ollama-agent");
+    const fs::path bin = root / "bin";
+    const fs::path ws = root / "workspace";
+    const fs::path src = root / "src";
+    fs::create_directories(bin);
+    fs::create_directories(ws);
+    fs::create_directories(src / "python" / "caliper" / "agent");
+    fake_program(bin, "fake-python");
+    const std::string py = (bin / "fake-python").string();
+    const fs::path api = root / "api.json";
+    std::ofstream(api) << "{}\n";
+
+    ChatAgent a = ollama_chat_agent(py, src.string(), (root / "cache").string(), "http://localhost:11434/v1", "qwen3.8:27b");
+    CHECK(a.id == "ollama");
+    CHECK(a.title == "Ollama");
+    CHECK(a.found);
+    CHECK(a.local);
+    CHECK(a.argv == std::vector<std::string>{
+                        py, "-P", "-m", "caliper.agent", "--preset", "ollama", "--base-url", "http://localhost:11434/v1",
+                        "--model", "qwen3.8:27b", "--command-table",
+                        (src / "src" / "builder" / "commands" / "command_table.json").string(), "--cache-dir",
+                        (root / "cache").string()});
+
+    ChatEnvironment env;
+    env.workspace = ws.string();
+    env.mcp_command = CALIPER_MCP_EXE;
+    env.api_file = api.string();
+    ChatLaunch l;
+    REQUIRE(build_chat_launch(a, env, &l).ok());
+    CHECK(l.client.agent_argv == a.argv);
+    CHECK(std::find(l.client.agent_env_remove.begin(), l.client.agent_env_remove.end(), "CALIPER_AGENT_TEST_SCRIPT") !=
+          l.client.agent_env_remove.end());
+    bool has_pythonpath = false;
+    for (const auto& v : l.client.agent_env)
+        if (v.name == "PYTHONPATH" && v.value == (src / "python").string()) has_pythonpath = true;
+    CHECK(has_pythonpath);
+    REQUIRE(l.mcp_servers.size() == 1);
+    CHECK(l.mcp_servers[0].name == "caliper");
+    CHECK(l.mcp_servers[0].args == std::vector<std::string>{"--origin", "agent", "--api-file", api.string()});
+
+    // Remote URL clears local flag; missing model or invalid URL leaves found == false.
+    ChatAgent remote = ollama_chat_agent(py, src.string(), "", "http://192.168.1.10:11434/v1", "qwen3.8:27b");
+    CHECK(remote.found);
+    CHECK_FALSE(remote.local);
+    CHECK_FALSE(ollama_chat_agent(py, src.string(), "", "http://localhost:11434/v1", "").found);
+    CHECK_FALSE(ollama_chat_agent(py, src.string(), "", "not-a-url", "qwen3.8:27b").found);
+    CHECK_FALSE(ollama_chat_agent("", src.string(), "", "http://localhost:11434/v1", "qwen3.8:27b").found);
+}
+
 TEST_CASE("side chat: the launch of each detected agent and of a custom command") {
     const fs::path root = fresh("chat-launch");
     const fs::path bin = root / "bin";
