@@ -317,8 +317,9 @@ def test_actions_reply_twice_and_report_errors(server, ctl):
                 done = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id)
                 assert done.status == "ok" and done.message == "saved ckpt.pt"
                 assert ran == [loop.thread.name]
-                r = await v.control("run", name="boom")
                 with pytest.warns(RuntimeWarning):
+                    r = await v.control("run", name="boom")
+                    assert r.status == "queued"
                     failed = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id)
                 assert failed.error["code"] == w.ERR_ACTION_FAILED
                 assert "ZeroDivisionError" in failed.error["message"]
