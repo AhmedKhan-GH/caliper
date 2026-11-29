@@ -98,8 +98,16 @@ endif()
 if(BUILD_TESTS)
     # CALIPER_BUILDER_TEST_PYTHON is defined and validated in src/builder/CMakeLists.txt.
     if(CALIPER_BUILDER_TEST_PYTHON)
+        set(_agent_pytest_args -q -p no:cacheprovider)
+        execute_process(
+            COMMAND "${CALIPER_BUILDER_TEST_PYTHON}" -I -c "import xdist"
+            RESULT_VARIABLE _xdist_rc
+            OUTPUT_QUIET ERROR_QUIET)
+        if(_xdist_rc EQUAL 0)
+            list(APPEND _agent_pytest_args -n auto --dist worksteal)
+        endif()
         add_test(NAME builder_agent_py
-            COMMAND "${CALIPER_BUILDER_TEST_PYTHON}" -m pytest -q -p no:cacheprovider
+            COMMAND "${CALIPER_BUILDER_TEST_PYTHON}" -m pytest ${_agent_pytest_args}
                     --basetemp=${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -113,6 +121,10 @@ if(BUILD_TESTS)
             list(APPEND _agent_py_env "CALIPER_ACP_HARNESS=$<TARGET_FILE:caliper-acp-harness>")
         endif()
         set_tests_properties(builder_agent_py PROPERTIES ENVIRONMENT "${_agent_py_env}" TIMEOUT 900)
+        if(_xdist_rc EQUAL 0)
+            # pytest-xdist fans out across the machine's CPUs, so reserve all slots when CTest runs in parallel.
+            set_tests_properties(builder_agent_py PROPERTIES RUN_SERIAL TRUE)
+        endif()
     else()
         add_test(NAME builder_agent_py
             COMMAND ${CMAKE_COMMAND} -E echo

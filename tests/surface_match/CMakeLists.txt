@@ -23,7 +23,8 @@ function(caliper_surface_match_targets)
     set_property(TEST caliper_surface_match APPEND PROPERTY ENVIRONMENT
         "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_surface_match PROPERTIES LABELS "gfx;surface_match" SKIP_RETURN_CODE 77 TIMEOUT 180)
+    set_tests_properties(caliper_surface_match PROPERTIES LABELS "gfx;surface_match" SKIP_RETURN_CODE 77 TIMEOUT 180
+        RESOURCE_LOCK gpu)
 endfunction()
 
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL caliper_surface_match_targets)

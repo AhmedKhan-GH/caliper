@@ -79,7 +79,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_test(NAME caliper_widget_surface_agent COMMAND caliper_widget_surface_tests --test-suite=agent)
     set_tests_properties(caliper_widget_surface caliper_widget_surface_gpu caliper_widget_surface_agent
         PROPERTIES LABELS "builder;widget")
-    set_tests_properties(caliper_widget_surface_gpu PROPERTIES TIMEOUT 300)
+    set_tests_properties(caliper_widget_surface_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
     # No test of the surface may reach a model off this machine: with the
     # switch, caliper-agent refuses to build a real provider client.
     set_tests_properties(caliper_widget_surface caliper_widget_surface_gpu caliper_widget_surface_agent
@@ -87,7 +87,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # ⌘K in the hidden app with the real sidecar on a test script (POSIX).
     if(TARGET caliper AND NOT WIN32)
         add_test(NAME caliper_widget_app COMMAND caliper_widget_surface_tests --test-suite=app)
-        set_tests_properties(caliper_widget_app PROPERTIES LABELS "builder;widget;cli" TIMEOUT 300
+        set_tests_properties(caliper_widget_app PROPERTIES LABELS "builder;widget;cli" TIMEOUT 300 COST 36
             ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
             SKIP_REGULAR_EXPRESSION "caliper_widget_app skipped")
     endif()

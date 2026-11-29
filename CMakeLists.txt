@@ -863,7 +863,8 @@ if(BUILD_TESTS)
         "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
         "-DWITH_EMBED=${_sdk_probe_with_embed}"
         -P "${CMAKE_SOURCE_DIR}/tests/sdk_install_probe/run.cmake")
-    set_tests_properties(caliper_sdk_install PROPERTIES LABELS "sdk" TIMEOUT 900)
+    set_tests_properties(caliper_sdk_install PROPERTIES LABELS "sdk" TIMEOUT 900 COST 68
+        RESOURCE_LOCK cmake_install)
 
     # caliper_embed_install: install the embed component alone to its own
     # prefix, check the installed tree and, on macOS, that the library exports
@@ -897,6 +898,7 @@ if(BUILD_TESTS)
             ${_embed_probe_exports}
             -P "${CMAKE_SOURCE_DIR}/tests/embed_install/run.cmake")
         set_tests_properties(caliper_embed_install PROPERTIES LABELS "embed" TIMEOUT 900
+            RESOURCE_LOCK "cmake_install;gpu"
             SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
     endif()
 

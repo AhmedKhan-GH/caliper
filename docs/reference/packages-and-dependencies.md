@@ -88,6 +88,7 @@ The `[test]` and `[docs]` groups are for contributors only.
 | `[agent]` | `anthropic` | `>=2.14.0,<3` |
 | `[agent]` | `openai` | `>=3.59.0,<4` |
 | `[test]` (contributors only) | `pytest` | `>=9.2.0` |
+| `[test]` (contributors only) | `pytest-xdist` | `>=3.8.0` |
 | `[test]` (contributors only) | `jsonschema` | Unpinned |
 | `[test]` (contributors only) | `anywidget` | Unpinned |
 | `[test]` (contributors only) | `pyyaml` | Unpinned |
