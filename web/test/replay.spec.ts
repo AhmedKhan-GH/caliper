@@ -24,6 +24,9 @@ const MNIST_FALLBACK = path.join(WEB, 'docs-embed', 'mnist-fallback.png');
 const EMBED_BUNDLE = path.join(WEB, 'docs-embed', 'caliper-replay.js');
 const VIEW_BUNDLE = path.join(WEB, 'dist', 'caliper-view.js');
 const EXTRA_SHOTS = process.env.CALIPER_REPLAY_SHOTS ?? '';
+// The views of the MNIST docs pages, in their order: the 3-D embedding and the filters first,
+// and no lr, which is constant in the recorded epoch.
+const MNIST_DOCS_VIEWS = ['embedding', 'conv1.filters', 'conv1.act', 'loss', 'accuracy', 'fc1.weight.hist'];
 
 /** Builds a valid non-blank RGBA PNG buffer for fallback image tests when no file is on disk yet. */
 function makeFallbackPng(width = 640, height = 360): Buffer {
@@ -304,7 +307,7 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
   src="../../../assets/caliper-replay/mnist/recording.calrec"
   wasm-base="../../../assets/caliper-replay/wasm/"
   fallback="../../../assets/caliper-replay/mnist/fallback.png"
-  height="260"
+  height="260"${hasMnist ? `\n  views="${MNIST_DOCS_VIEWS.join(',')}"` : ''}
 ></caliper-replay>
 </body>
 </html>`;
@@ -407,7 +410,7 @@ test('docs embed replays the recorded MNIST run via static files and WASM on Web
     type ViewState = { view: string; kind: string; info: string; window?: unknown; drawer: string; renderer: string; wasmStats: { updates: number; frames: number; gfxErrors?: string } };
     const views = firstState.views as ViewState[];
     if (hasMnist) {
-      expect(views.map((v) => v.view)).toEqual(['loss', 'lr', 'accuracy', 'conv1.filters', 'conv1.act', 'embedding', 'fc1.weight.hist']);
+      expect(views.map((v) => v.view)).toEqual(MNIST_DOCS_VIEWS);
     }
     for (const v of views) {
       expect(v.drawer, v.view).toBe('wasm');

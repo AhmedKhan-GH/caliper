@@ -5,6 +5,19 @@
 // relative to the page, with no install and no server. When WebGPU or the
 // WebAssembly module is unavailable, renders the static fallback screenshot
 // under a notice that says why, never a blank box.
+//
+// Attributes:
+//   src            the recording, relative to the page
+//   wasm-base      the folder of the WebAssembly views (default: beside this script)
+//   views          the views to show, in this order, as a comma-separated list of
+//                  names. Without it, the embed shows every view that the
+//                  recording declares, in the recording's order. The MNIST docs
+//                  pages give "embedding,conv1.filters,conv1.act,loss,accuracy,
+//                  fc1.weight.hist": the constant lr view stays out.
+//   height         the height of each view in pixels (default 280, at least 160)
+//   step           the step shown on load: first (default), last or a step number
+//   fallback, alt  the static screenshot shown without WebGPU, and its text
+//   fallback-text  text that replaces the notice above the screenshot
 
 import { ReplaySource, resolvePageUrl } from './client/replay.js';
 import { CaliperView, define as defineView } from './element.js';
