@@ -736,12 +736,12 @@ TEST_CASE("cli: check validates a kind = \"blueprint\" instrument fully and prin
     CHECK(both.out.find("READY   local.warned  0.1.0  blueprint  " + warned) != std::string::npos);
     CHECK(both.out.find("1 of 2 instruments pass the checks\n") != std::string::npos);
 
-    // install takes no kind = "blueprint" instrument.
+    // install accepts a valid kind = "blueprint" instrument (warnings do not block install).
     const Run in = run({"install", warned.c_str()}, ctx);
-    CHECK(in.code == 1);
-    CHECK(in.err == "caliper: nothing installed; local.warned is written as a blueprint, which install "
-                    "does not take\n");
-    CHECK_FALSE(fs::exists(t.path / "user"));
+    CHECK(in.code == 0);
+    CHECK(in.out.find("installed local.warned 0.1.0 in " + t.str("user") + "\n") != std::string::npos);
+    CHECK(fs::exists(t.path / "user" / "warned" / "warned.caliper.toml"));
+    CHECK(fs::exists(t.path / "user" / "warned" / "warned.blueprint.toml"));
 }
 
 TEST_CASE("cli: install copies passing instruments into the user folder, or nothing") {
@@ -996,6 +996,197 @@ TEST_CASE("cli: an install that cannot stage a file installs nothing") {
     CHECK_FALSE(fs::exists(t.path / "user" / "a.caliper.toml"));
     CHECK_FALSE(fs::exists(t.path / "user" / "b.caliper.toml"));
     CHECK(hidden_in(t.path / "user").empty());
+}
+
+namespace {
+constexpr const char* kV4ValidBlueprint =
+    "caliper_blueprint = 4\n"
+    "\n"
+    "[instrument]\n"
+    "title = \"My Blueprint\"\n"
+    "\n"
+    "[[panel]]\n"
+    "id = \"note\"\n"
+    "primitive = \"text\"\n"
+    "options = { text = \"Hello\" }\n"
+    "\n"
+    "[layout]\n"
+    "panel = \"note\"\n";
+
+constexpr const char* kV4InvalidBlueprint =
+    "caliper_blueprint = 4\n"
+    "\n"
+    "[instrument]\n"
+    "title = \"Broken Blueprint\"\n"
+    "\n"
+    "[[panel]]\n"
+    "id = \"curve\"\n"
+    "primitive = \"series\"\n"
+    "bind = { y = \"nope.loss\" }\n";
+} // namespace
+
+TEST_CASE("cli: install accepts a blueprint instrument folder or manifest and replaces on update") {
+    if (!blueprint_runtime_available()) return;
+    TempDir t("install-blueprint");
+    const CliContext ctx = context(t);
+    const fs::path src = t.path / "src" / "my_blueprint";
+    caliper_test::write_blueprint_instrument(src, "my_blueprint", "local.my-blueprint", "0.1.0",
+                                             kV4ValidBlueprint);
+    write(src / "assets" / "my_blueprint" / "old.txt", "v1");
+
+    const std::string src_str = src.string();
+    const Run r = run({"install", src_str.c_str()}, ctx);
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    CHECK(r.out.find("installed local.my-blueprint 0.1.0 in " + t.str("user") + "\n") != std::string::npos);
+    CHECK(slurp(t.path / "user" / "my_blueprint" / "my_blueprint.caliper.toml").find("0.1.0") !=
+          std::string::npos);
+    CHECK(slurp(t.path / "user" / "my_blueprint" / "my_blueprint.blueprint.toml") == kV4ValidBlueprint);
+    CHECK(slurp(t.path / "user" / "my_blueprint" / "assets" / "my_blueprint" / "old.txt") == "v1");
+    CHECK(hidden_in(t.path / "user").empty());
+
+    InstrumentLoader L(ctx.caps, ctx.data_root);
+    L.scan(ctx.user_dir);
+    const int idx = L.find("local.my-blueprint");
+    REQUIRE(idx >= 0);
+    CHECK(L.at(idx).manifest.kind == InstrumentKind::Blueprint);
+    CHECK(L.at(idx).manifest.version == "0.1.0");
+    CHECK(L.at(idx).status == InstrumentStatus::Ready);
+    CHECK(L.check_blueprint(idx));
+
+    // Re-install an updated version (0.2.0) by passing the .caliper.toml file directly.
+    fs::remove(src / "assets" / "my_blueprint" / "old.txt");
+    write(src / "assets" / "my_blueprint" / "new.txt", "v2");
+    caliper_test::write_blueprint_instrument(src, "my_blueprint", "local.my-blueprint", "0.2.0",
+                                             kV4ValidBlueprint);
+    const std::string manifest_arg = (src / "my_blueprint.caliper.toml").string();
+    const Run upd = run({"install", manifest_arg.c_str()}, ctx);
+    REQUIRE_MESSAGE(upd.code == 0, upd.err);
+    CHECK(upd.out.find("installed local.my-blueprint 0.2.0 in " + t.str("user") + "\n") !=
+          std::string::npos);
+    CHECK_FALSE(fs::exists(t.path / "user" / "my_blueprint" / "assets" / "my_blueprint" / "old.txt"));
+    CHECK(slurp(t.path / "user" / "my_blueprint" / "assets" / "my_blueprint" / "new.txt") == "v2");
+    CHECK(hidden_in(t.path / "user").empty());
+
+    InstrumentLoader L2(ctx.caps, ctx.data_root);
+    L2.scan(ctx.user_dir);
+    const int idx2 = L2.find("local.my-blueprint");
+    REQUIRE(idx2 >= 0);
+    CHECK(L2.at(idx2).manifest.version == "0.2.0");
+    CHECK(L2.at(idx2).status == InstrumentStatus::Ready);
+}
+
+TEST_CASE("cli: install installs a library instrument and a blueprint instrument in one command") {
+    if (!blueprint_runtime_available()) return;
+    TempDir t("install-mixed");
+    const CliContext ctx = context(t);
+    const fs::path bundle = t.path / "bundle";
+    fake_instrument(bundle, "lib_one", "x.lib-one", "1.0.0");
+    caliper_test::write_blueprint_instrument(bundle / "bp_one", "bp_one", "local.bp-one", "0.1.0",
+                                             kV4ValidBlueprint);
+
+    const std::string bundle_str = bundle.string();
+    const Run r = run({"install", bundle_str.c_str()}, ctx);
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    CHECK(r.out.find("installed x.lib-one 1.0.0 in " + t.str("user") + "\n") != std::string::npos);
+    CHECK(r.out.find("installed local.bp-one 0.1.0 in " + t.str("user") + "\n") != std::string::npos);
+    CHECK(hidden_in(t.path / "user").empty());
+
+    InstrumentLoader L(ctx.caps, ctx.data_root);
+    L.scan(ctx.user_dir);
+    const int li = L.find("x.lib-one");
+    const int bi = L.find("local.bp-one");
+    REQUIRE(li >= 0);
+    REQUIRE(bi >= 0);
+    CHECK(L.at(li).manifest.kind == InstrumentKind::Library);
+    CHECK(L.at(li).status == InstrumentStatus::Ready);
+    CHECK(L.at(bi).manifest.kind == InstrumentKind::Blueprint);
+    CHECK(L.at(bi).status == InstrumentStatus::Ready);
+
+    // Duplicate stems in one invocation are refused before touching dest.
+    TempDir t_dup("install-dup-stem");
+    const CliContext dup_ctx = context(t_dup);
+    fake_instrument(t_dup.path / "dup", "same", "x.lib-same", "1.0.0");
+    caliper_test::write_blueprint_instrument(t_dup.path / "dup" / "sub", "same", "local.bp-same", "0.1.0",
+                                             kV4ValidBlueprint);
+    const std::string dup_str = t_dup.str("dup");
+    const Run dup = run({"install", dup_str.c_str()}, dup_ctx);
+    CHECK(dup.code == 1);
+    CHECK(dup.err == "caliper: nothing installed; duplicate instrument stem \"same\"\n");
+    CHECK_FALSE(fs::exists(t_dup.path / "user"));
+}
+
+TEST_CASE("cli: install refuses an invalid blueprint and rolls back a mixed batch on failure") {
+    if (!blueprint_runtime_available()) return;
+    TempDir t("install-bp-fail");
+    const CliContext ctx = context(t);
+    const fs::path bad = t.path / "bad_bp";
+    caliper_test::write_blueprint_instrument(bad, "broken", "local.broken", "0.1.0", kV4InvalidBlueprint);
+    const std::string bad_str = bad.string();
+    const Run r = run({"install", bad_str.c_str()}, ctx);
+    CHECK(r.code == 1);
+    CHECK(r.err == "caliper: nothing installed; 1 of 1 instruments do not pass the checks\n");
+    CHECK_FALSE(fs::exists(t.path / "user"));
+
+    // A mixed batch whose blueprint fails installs nothing.
+    const fs::path mixed = t.path / "mixed_bad";
+    fake_instrument(mixed, "good_lib", "x.good-lib", "1.0.0");
+    caliper_test::write_blueprint_instrument(mixed / "broken", "broken", "local.broken", "0.1.0",
+                                             kV4InvalidBlueprint);
+    const std::string mixed_str = mixed.string();
+    const Run m = run({"install", mixed_str.c_str()}, ctx);
+    CHECK(m.code == 1);
+    CHECK(m.err == "caliper: nothing installed; 1 of 2 instruments do not pass the checks\n");
+    CHECK_FALSE(fs::exists(t.path / "user"));
+
+    // Mid-install failure in a mixed batch rolls back both library and blueprint items.
+    const fs::path src = t.path / "rb_src", dst = t.path / "rb_dst";
+    write(src / "liba.dylib", "new lib");
+    write(src / "a.caliper.toml", "new manifest");
+    write(src / "bp1" / "bp1.caliper.toml", "bp1 v2 manifest");
+    write(src / "bp1" / "bp1.blueprint.toml", "bp1 v2 blueprint");
+    write(src / "bp2" / "bp2.caliper.toml", "bp2 manifest");
+    write(src / "bp2" / "bp2.blueprint.toml", "bp2 blueprint");
+    write(dst / "liba.dylib", "old lib");
+    write(dst / "a.caliper.toml", "old manifest");
+    write(dst / "bp1" / "bp1.caliper.toml", "bp1 v1 manifest");
+    write(dst / "bp1" / "bp1.blueprint.toml", "bp1 v1 blueprint");
+
+    cli_detail::InstallCopy bp1_copy;
+    bp1_copy.to = dst / "bp1";
+    bp1_copy.dir_entries = {
+        {src / "bp1" / "bp1.caliper.toml", "bp1.caliper.toml"},
+        {src / "bp1" / "bp1.blueprint.toml", "bp1.blueprint.toml"},
+    };
+    cli_detail::InstallCopy bp2_copy;
+    bp2_copy.to = dst / "bp2";
+    bp2_copy.dir_entries = {
+        {src / "bp2" / "bp2.caliper.toml", "bp2.caliper.toml"},
+        {src / "bp2" / "bp2.blueprint.toml", "bp2.blueprint.toml"},
+    };
+    const std::vector<cli_detail::InstallCopy> copies = {
+        {src / "liba.dylib", dst / "liba.dylib"},
+        {src / "a.caliper.toml", dst / "a.caliper.toml"},
+        bp1_copy,
+        bp2_copy,
+    };
+    for (int fail_at = 0; fail_at < (int)copies.size(); fail_at++) {
+        CAPTURE(fail_at);
+        std::string why;
+        CHECK_FALSE(cli_detail::install_all(copies, why, fail_at));
+        CHECK_FALSE(why.empty());
+        CHECK(slurp(dst / "liba.dylib") == "old lib");
+        CHECK(slurp(dst / "a.caliper.toml") == "old manifest");
+        CHECK(slurp(dst / "bp1" / "bp1.caliper.toml") == "bp1 v1 manifest");
+        CHECK(slurp(dst / "bp1" / "bp1.blueprint.toml") == "bp1 v1 blueprint");
+        CHECK_FALSE(fs::exists(dst / "bp2"));
+        CHECK(hidden_in(dst).empty());
+    }
+    std::string why;
+    REQUIRE(cli_detail::install_all(copies, why));
+    CHECK(slurp(dst / "liba.dylib") == "new lib");
+    CHECK(slurp(dst / "bp1" / "bp1.caliper.toml") == "bp1 v2 manifest");
+    CHECK(slurp(dst / "bp2" / "bp2.blueprint.toml") == "bp2 blueprint");
+    CHECK(hidden_in(dst).empty());
 }
 
 // ---- caliper serve as a process --------------------------------------------

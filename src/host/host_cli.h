@@ -86,6 +86,7 @@
 #include <fstream>
 #include <map>
 #include <ostream>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -571,9 +572,16 @@ inline std::string list_id(const InstrumentEntry& a) {
 // under the id. `notes`, when given, holds lines to print under an entry
 // after its reason, or in its place for a failed entry: check's diagnostics
 // of a kind = "blueprint" instrument, whose first error is the reason of a failed one.
+// `only`, when given, restricts output to those indices of `L` in list order.
 inline void print_entries(const InstrumentLoader& L, std::ostream& out,
-                          const std::map<int, std::vector<std::string>>* notes = nullptr) {
-    const std::vector<int> order = list_order(L);
+                          const std::map<int, std::vector<std::string>>* notes = nullptr,
+                          const std::set<int>* only = nullptr) {
+    std::vector<int> order = list_order(L);
+    if (only) {
+        order.erase(std::remove_if(order.begin(), order.end(),
+                                   [&](int idx) { return only->count(idx) == 0; }),
+                    order.end());
+    }
     auto id_of = [](const InstrumentEntry& a) { return list_id(a); };
     auto version_of = [](const InstrumentEntry& a) {
         return a.manifest.version.empty() ? std::string("-") : a.manifest.version;
@@ -663,10 +671,13 @@ inline bool write_file(const fs::path& path, const std::string& text) {
 }
 
 // One file or folder that install places, from the checked folder into the
-// user instruments folder.
+// user instruments folder. When `dir_entries` is non-empty, `to` is a folder
+// assembled inside the hidden temporary directory from each (source, relative
+// path) pair before the folder is renamed into `to`.
 struct InstallCopy {
     fs::path from;
     fs::path to;
+    std::vector<std::pair<fs::path, fs::path>> dir_entries;
 };
 
 // Places every copy, all or nothing. Each source is first copied to a
@@ -701,20 +712,51 @@ inline bool install_all(const std::vector<InstallCopy>& copies, std::string& err
         st.tmp = c.to.parent_path() / ("." + c.to.filename().string() + suffix);
         st.aside = c.to.parent_path() / ("." + c.to.filename().string() + suffix + ".old");
         steps.push_back(st);
+        ec.clear();
         fs::create_directories(c.to.parent_path(), ec);
-        if (fs::is_directory(c.from, ec))
-            fs::copy(c.from, st.tmp, fs::copy_options::recursive, ec);
-        else
-            fs::copy_file(c.from, st.tmp, ec);
-        if (ec) {
-            error = "could not copy " + c.from.string() + ": " + ec.message();
-            cleanup();
-            return false;
+        if (!c.dir_entries.empty()) {
+            if (!ec) fs::create_directories(st.tmp, ec);
+            for (const auto& [src_item, rel_dst] : c.dir_entries) {
+                if (ec) break;
+                const fs::path dst_item = st.tmp / rel_dst;
+                fs::create_directories(dst_item.parent_path(), ec);
+                if (ec) break;
+                std::error_code dir_ec;
+                if (fs::is_directory(src_item, dir_ec))
+                    fs::copy(src_item, dst_item, fs::copy_options::recursive, ec);
+                else
+                    fs::copy_file(src_item, dst_item, ec);
+                if (ec) {
+                    error = "could not copy " + src_item.string() + ": " + ec.message();
+                    cleanup();
+                    return false;
+                }
+            }
+            if (ec) {
+                error = "could not stage " + c.to.string() + ": " + ec.message();
+                cleanup();
+                return false;
+            }
+        } else {
+            std::error_code dir_ec;
+            if (!ec) {
+                if (fs::is_directory(c.from, dir_ec))
+                    fs::copy(c.from, st.tmp, fs::copy_options::recursive, ec);
+                else
+                    fs::copy_file(c.from, st.tmp, ec);
+            }
+            if (ec) {
+                error = "could not copy " + c.from.string() + ": " + ec.message();
+                cleanup();
+                return false;
+            }
         }
     }
     for (size_t i = 0; i < steps.size(); i++) {
         Step& st = steps[i];
+        ec.clear();
         if (fs::exists(fs::symlink_status(st.to, ec))) {
+            ec.clear();
             fs::rename(st.to, st.aside, ec);
             if (ec) {
                 error = "could not replace " + st.to.string() + ": " + ec.message();
@@ -723,6 +765,7 @@ inline bool install_all(const std::vector<InstallCopy>& copies, std::string& err
             }
             st.moved_aside = true;
         }
+        ec.clear();
         if ((int)i == fail_at)
             ec = std::make_error_code(std::errc::io_error);
         else
@@ -737,6 +780,15 @@ inline bool install_all(const std::vector<InstallCopy>& copies, std::string& err
     for (const Step& st : steps)
         if (st.moved_aside) fs::remove_all(st.aside, ec);
     return true;
+}
+
+inline bool is_manifest_file_arg(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return false;
+    const std::string name = p.filename().string();
+    const std::string suffix = ".caliper.toml";
+    return name.size() > suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 inline std::string replace_all(std::string s, const std::string& from,
@@ -778,9 +830,9 @@ inline int run_check(const CommandLine& cl, const CliContext& ctx, std::ostream&
 inline int run_install(const CommandLine& cl, const CliContext& ctx, std::ostream& out,
                        std::ostream& err) {
     namespace fs = std::filesystem;
-    const std::string& folder = cl.operands[0];
-    if (folder.find("://") != std::string::npos) {
-        err << "caliper: install takes a local folder, not " << folder << "\n";
+    const std::string& target = cl.operands[0];
+    if (target.find("://") != std::string::npos) {
+        err << "caliper: install takes a local folder, not " << target << "\n";
         return 2;
     }
     if (ctx.user_dir.empty()) {
@@ -788,55 +840,127 @@ inline int run_install(const CommandLine& cl, const CliContext& ctx, std::ostrea
         return 1;
     }
     std::error_code ec;
-    if (fs::is_directory(folder, ec) && fs::exists(ctx.user_dir, ec) &&
-        fs::equivalent(folder, ctx.user_dir, ec)) {
-        err << "caliper: " << folder << " is the user instruments folder already\n";
+    if (fs::is_directory(target, ec) && fs::exists(ctx.user_dir, ec) &&
+        fs::equivalent(target, ctx.user_dir, ec)) {
+        err << "caliper: " << target << " is the user instruments folder already\n";
         return 1;
     }
     InstrumentLoader L(ctx.caps, ctx.data_root);
-    const int failing = cli_detail::check_folder(folder, L, out, err);
-    if (failing < 0) return 1;
-    if (failing > 0) {
-        err << "caliper: nothing installed; " << failing << " of " << L.count()
-            << " instruments do not pass the checks\n";
-        return 1;
-    }
-    // An instrument written as a blueprint has no library to place; it lives in a workspace.
-    for (int i = 0; i < L.count(); i++)
-        if (L.at(i).manifest.kind == InstrumentKind::Blueprint) {
-            err << "caliper: nothing installed; " << L.at(i).manifest.id
-                << " is written as a blueprint, which install does not take\n";
+    std::vector<int> selected;
+    if (!fs::is_directory(target, ec) && cli_detail::is_manifest_file_arg(target)) {
+        const fs::path manifest_path = fs::absolute(fs::path(target), ec).lexically_normal();
+        const fs::path parent_dir = manifest_path.parent_path();
+        if (fs::exists(ctx.user_dir, ec) && fs::equivalent(parent_dir, ctx.user_dir, ec)) {
+            err << "caliper: " << parent_dir.string() << " is the user instruments folder already\n";
             return 1;
         }
+        L.scan({parent_dir.string()});
+        int match = -1;
+        for (int i = 0; i < L.count(); i++) {
+            std::error_code eq_ec;
+            if (fs::equivalent(fs::path(L.at(i).manifest_path), manifest_path, eq_ec)) {
+                match = i;
+                break;
+            }
+        }
+        if (match < 0) {
+            err << "caliper: no instruments in " << parent_dir.string() << "\n";
+            return 1;
+        }
+        std::map<int, std::vector<std::string>> notes;
+        if (L.at(match).manifest.kind == InstrumentKind::Blueprint && cli_detail::passes(L.at(match))) {
+            std::vector<BlueprintDiagnostic> found;
+            L.check_blueprint(match, &found);
+            const std::string file = fs::path(L.at(match).blueprint_path).filename().string();
+            for (const BlueprintDiagnostic& d : found)
+                notes[match].push_back(format_blueprint_diagnostic(file, d, true));
+        }
+        const std::set<int> only = {match};
+        cli_detail::print_entries(L, out, &notes, &only);
+        if (!cli_detail::passes(L.at(match))) {
+            err << "caliper: nothing installed; 1 of 1 instruments do not pass the checks\n";
+            return 1;
+        }
+        selected.push_back(match);
+    } else {
+        const int failing = cli_detail::check_folder(target, L, out, err);
+        if (failing < 0) return 1;
+        if (failing > 0) {
+            err << "caliper: nothing installed; " << failing << " of " << L.count()
+                << " instruments do not pass the checks\n";
+            return 1;
+        }
+        for (int i = 0; i < L.count(); i++) selected.push_back(i);
+    }
+
+    const fs::path dest(ctx.user_dir);
+    std::set<std::string> seen_stems;
+    for (int i : selected) {
+        const InstrumentEntry& a = L.at(i);
+        const fs::path manifest(a.manifest_path);
+        std::string stem = manifest.filename().string();
+        stem.resize(stem.size() - std::string(".caliper.toml").size());
+        if (!seen_stems.insert(stem).second) {
+            err << "caliper: nothing installed; duplicate instrument stem \"" << stem << "\"\n";
+            return 1;
+        }
+        if (a.manifest.kind == InstrumentKind::Blueprint) {
+            if (stem.empty() || stem[0] == '.' || stem == "assets") {
+                err << "caliper: nothing installed; unusable blueprint stem \"" << stem << "\"\n";
+                return 1;
+            }
+            if (fs::exists(dest / stem, ec) && fs::equivalent(a.folder, dest / stem, ec)) {
+                err << "caliper: " << a.folder << " is already installed in " << ctx.user_dir << "\n";
+                return 1;
+            }
+        } else if (fs::exists(dest, ec) && fs::equivalent(a.folder, dest, ec)) {
+            err << "caliper: " << a.folder << " is the user instruments folder already\n";
+            return 1;
+        }
+    }
+
     fs::create_directories(ctx.user_dir, ec);
     if (!fs::is_directory(ctx.user_dir, ec)) {
         err << "caliper: cannot create " << ctx.user_dir << "\n";
         return 1;
     }
-    // Per instrument: its library, then its asset folder assets/<stem>/ beside
-    // the library when there is one (where an instrument that reads files from
-    // beside its library keeps them), then its manifest last, so a
-    // manifest never names a library or assets not yet in place. One
-    // transaction for the whole folder: a failure installs nothing.
-    const fs::path dest(ctx.user_dir);
+    // Per library instrument: its library, then its asset folder assets/<stem>/
+    // beside the library when there is one, then its manifest last, so a manifest
+    // never names a library or assets not yet in place. Per blueprint instrument:
+    // a one-level subfolder <dest>/<stem>/ holding its manifest, blueprint file,
+    // and optional assets/<stem>/, staged in a hidden directory and renamed into
+    // place atomically. One transaction for the whole invocation: a failure
+    // installs nothing.
     std::vector<cli_detail::InstallCopy> copies;
-    for (int i = 0; i < L.count(); i++) {
+    for (int i : selected) {
         const InstrumentEntry& a = L.at(i);
-        const fs::path lib(a.dylib_path), manifest(a.manifest_path);
+        const fs::path manifest(a.manifest_path);
         std::string stem = manifest.filename().string();
         stem.resize(stem.size() - std::string(".caliper.toml").size());
-        copies.push_back({lib, dest / lib.filename()});
-        const fs::path assets = lib.parent_path() / "assets" / stem;
-        if (fs::is_directory(assets, ec))
-            copies.push_back({assets, dest / "assets" / stem});
-        copies.push_back({manifest, dest / manifest.filename()});
+        if (a.manifest.kind == InstrumentKind::Blueprint) {
+            cli_detail::InstallCopy copy;
+            copy.to = dest / stem;
+            copy.dir_entries.push_back({manifest, fs::path(stem + ".caliper.toml")});
+            copy.dir_entries.push_back({fs::path(a.blueprint_path), fs::path(a.manifest.blueprint)});
+            const fs::path assets = manifest.parent_path() / "assets" / stem;
+            if (fs::is_directory(assets, ec))
+                copy.dir_entries.push_back({assets, fs::path("assets") / stem});
+            copies.push_back(std::move(copy));
+        } else {
+            const fs::path lib(a.dylib_path);
+            copies.push_back({lib, dest / lib.filename()});
+            const fs::path assets = lib.parent_path() / "assets" / stem;
+            if (fs::is_directory(assets, ec))
+                copies.push_back({assets, dest / "assets" / stem});
+            copies.push_back({manifest, dest / manifest.filename()});
+        }
     }
     std::string why;
     if (!cli_detail::install_all(copies, why)) {
         err << "caliper: nothing installed; " << why << "\n";
         return 1;
     }
-    for (int i = 0; i < L.count(); i++)
+    for (int i : selected)
         out << "installed " << L.at(i).manifest.id << " " << L.at(i).manifest.version
             << " in " << dest.string() << "\n";
     return 0;
