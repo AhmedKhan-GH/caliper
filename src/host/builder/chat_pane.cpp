@@ -381,6 +381,29 @@ bool ChatPane::undo_applied(const std::string& command) {
     return false;
 }
 
+std::string ChatPane::answer_permission(const std::string& policy) {
+    if (!impl_->chat || (policy != "allow" && policy != "deny")) return {};
+    const char* first = policy == "allow" ? "allow_once" : "reject_once";
+    const char* second = policy == "allow" ? "allow_always" : "reject_always";
+    for (const ChatItem& it : impl_->chat->items()) {
+        if (it.kind != ChatItem::Kind::permission || !it.answer.empty()) continue;
+        std::string chosen;
+        for (const char* kind : {first, second}) {
+            for (const auto& o : it.options)
+                if (o.kind == kind) {
+                    chosen = o.id;
+                    break;
+                }
+            if (!chosen.empty()) break;
+        }
+        if (chosen.empty()) return {};
+        const std::string label = chat_permission_label(it);
+        impl_->chat->answer_permission(it.permission, chosen);
+        return label;
+    }
+    return {};
+}
+
 void ChatPane::shutdown() {
     impl_->chat.reset();
     impl_->end_agent_file();
@@ -425,6 +448,7 @@ void ChatPane::open_picker() {}
 std::string ChatPane::permission_mode() const { return {}; }
 void ChatPane::set_allow_all(bool) {}
 bool ChatPane::undo_applied(const std::string&) { return false; }
+std::string ChatPane::answer_permission(const std::string&) { return {}; }
 void ChatPane::shutdown() {}
 
 #endif

@@ -54,6 +54,9 @@
 //                        item and the banner's End do
 //   chat undo <command>  the Undo of the newest APPLIED row of that command,
 //                        as its button does, once it is the newest step
+//   chat permissions allow|deny|manual
+//                        answers each open agent permission card with its
+//                        allow or deny option as it arrives (manual stops)
 //   cards <n>            wait until the approval cards' strip shows at least n
 //                        waiting cards at its full height (approval_cards.h)
 //   click <item> [fx fy] a click on a named rectangle of the blueprint page
@@ -287,6 +290,10 @@ public:
             right_down_ = false;
         }
         if (done()) return;
+        if (chat && !chat_permission_policy_.empty()) {
+            const std::string answered = chat->answer_permission(chat_permission_policy_);
+            if (!answered.empty()) log_.push_back("chat permission " + chat_permission_policy_ + " " + answered);
+        }
         // After a step of input, frames for the page to act on it and draw
         // its new rectangles, so the next step aims at where things are now.
         if (settle_ > 0) {
@@ -703,6 +710,9 @@ public:
             } else if (what == "undo" && !a.empty()) {
                 if (!chat->undo_applied(a)) return patience("no APPLIED " + a + " to undo");
                 next("chat undo " + a);
+            } else if (what == "permissions" && (a == "allow" || a == "deny" || a == "manual")) {
+                chat_permission_policy_ = a == "manual" ? std::string() : a;
+                next("chat permissions " + a);
             } else if (what == "item") {
                 const std::string cmd = b == "-" ? std::string() : b;
                 if (!chat->has_item(a, cmd, c)) return patience("no chat item " + s.arg);
@@ -906,7 +916,7 @@ private:
 #if CALIPER_WITH_BUILDER
     AgentSettings* settings_ = nullptr;
 #endif
-    std::string page_, command_line_, landing_selected_;
+    std::string page_, command_line_, landing_selected_, chat_permission_policy_;
     std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
     std::function<void(int, bool, float, float)> platform_button_;
