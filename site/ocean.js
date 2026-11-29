@@ -25,13 +25,14 @@ const oceanEl = document.querySelector('.ocean');
 function start() {
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({
-      canvas, antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power',
+    const gl = canvas.getContext('webgl2', {
+      antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'low-power',
     });
+    if (!gl) return;
+    renderer = new THREE.WebGLRenderer({ canvas, context: gl });
   } catch (e) {
     return;
   }
-  if (!renderer.capabilities.isWebGL2) { renderer.dispose(); return; }
 
   const FOV = 50;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -91,8 +92,9 @@ function start() {
   let lastInput = performance.now();
   let easing = true, paused = false, stopped = false, lost = false;
   let trailIndex = 0, trailLast = -1e9, lastPx = null, lastPy = null, lastSampleAt = -1e9;
-  let refreshSamples = [], refresh = 0, winSum = 0, winCount = 0, skipFrames = 8;
+  let calib = [], lastCalib = 0, refresh = 0, winSum = 0, winCount = 0, skipFrames = 8, slowWindows = 0;
   const ratios = new Map();
+  let firstRatios = true;
   const drift = U.uDrift.value;
 
   renderer.setPixelRatio(pixelSteps[0]);
@@ -171,21 +173,18 @@ function start() {
   }
 
   // ---- Adaptive point count ----
+  // The refresh interval comes from empty frames before the first render (see tick), so it
+  // reflects the display, not this scene. Two slow windows in a row cut the count; good windows
+  // let the ceiling recover slowly, so a passing hitch does not lower the count for good.
   function adapt(interval) {
     if (skipFrames > 0) { skipFrames--; return; }
-    if (!refresh) {
-      refreshSamples.push(interval);
-      if (refreshSamples.length >= 60) {
-        refreshSamples.sort((a, b) => a - b);
-        refresh = refreshSamples[Math.floor(refreshSamples.length * 0.2)];
-      }
-      return;
-    }
     winSum += interval; winCount++;
     if (winCount < 45) return;
     const mean = winSum / winCount;
     winSum = 0; winCount = 0;
-    if (mean > refresh * 1.35) {
+    if (mean > refresh * 1.35) slowWindows++; else slowWindows = 0;
+    if (slowWindows >= 2) {
+      slowWindows = 0;
       ceiling = Math.max(1000, U.uCount.value * 0.9);
       target = Math.max(1000, target * 0.8);
       if (target <= 1500 && pixelStep < pixelSteps.length - 1) {
@@ -193,8 +192,9 @@ function start() {
         renderer.setPixelRatio(pixelSteps[pixelStep]);
         resize();
       }
-    } else if (mean < refresh * 1.1 && target < Math.min(desired, ceiling)) {
-      target = Math.min(desired, ceiling, target * 1.12);
+    } else if (mean < refresh * 1.1) {
+      ceiling = Math.min(desired, ceiling + (desired - ceiling) * 0.02);
+      if (target < Math.min(desired, ceiling)) target = Math.min(desired, ceiling, target * 1.12);
     }
   }
 
@@ -209,6 +209,16 @@ function start() {
 
   function tick(now) {
     raf = 0;
+    if (!refresh) {
+      if (lastCalib) calib.push(now - lastCalib);
+      lastCalib = now;
+      if (calib.length >= 16) {
+        calib.sort((a, b) => a - b);
+        refresh = calib[Math.floor(calib.length * 0.25)];
+      }
+      schedule();
+      return;
+    }
     const sinceInput = now - lastInput;
     const trailLive = oceanTime - lastSampleAt < TRAIL_LIFE;
     const full = sinceInput < 4000 || easing || trailLive;
@@ -290,6 +300,8 @@ function start() {
   new ResizeObserver(() => { computeAnchors(); if (reduced.matches) still(); else wake(); }).observe(document.body);
   window.addEventListener('resize', onSize, opt);
 
+  // A mounted demo sets data-demo-state="running" on its slot. The ocean pauses while such a
+  // slot is at least half visible, and dims while any slot is on screen.
   const slots = document.querySelectorAll('.slot[data-demo]');
   function updatePause() {
     let pause = false;
@@ -312,8 +324,9 @@ function start() {
       let m = 0;
       ratios.forEach((r) => { if (r > m) m = r; });
       dimTarget = smooth(0.1, 0.8, m);
+      if (firstRatios) { dim = dimTarget; firstRatios = false; }
       updatePause();
-      if (reduced.matches) still(); else wake();
+      if (reduced.matches) onScrollStill(); else wake();
     }, { threshold: thresholds });
     slots.forEach((s) => io.observe(s));
     const mo = new MutationObserver(updatePause);
