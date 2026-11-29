@@ -603,8 +603,18 @@ def _scan_code_literals(root: pathlib.Path) -> list[tuple[str, list[str]]]:
     return results
 
 
+def _copy_captures_value(pattern: str) -> bool:
+    """Return True when a copy pattern captures the full registered code value."""
+    rx = re.compile(pattern, re.MULTILINE)
+    if rx.groupindex:
+        return "value" in rx.groupindex or (
+            "major" in rx.groupindex and "minor" in rx.groupindex
+        )
+    return rx.groups == 1
+
+
 def check_codes(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
-    """Check source files, declared copies, and unregistered code literals."""
+    """Check source files, declared copies, and raw or unregistered code literals."""
     reg = _reg()
     reg_rel = f"{REGISTRY_DIR_REL}/codes.toml"
     issues: list[str] = []
@@ -624,6 +634,7 @@ def check_codes(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
             )
         )
 
+    value_captured_copies: set[tuple[str, str]] = set()
     for code_id, entry in entries.items():
         src_rel = entry["source"]
         if not (root / src_rel).is_file():
@@ -635,6 +646,10 @@ def check_codes(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
                 root, "codes", code_id, entry, expected_value=code_id, section="entries"
             )
         )
+        for copy_spec in entry["copies"]:
+            if _copy_captures_value(copy_spec["pattern"]):
+                copy_file = pathlib.PurePosixPath(copy_spec["file"].replace("\\", "/")).as_posix()
+                value_captured_copies.add((copy_file, code_id))
 
     command_names = _load_command_names(root)
     reported_false_positives: list[tuple[str, str]] = []
@@ -649,6 +664,11 @@ def check_codes(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
             if literal in command_names:
                 continue
             if literal in entries:
+                if (rel_file, literal) not in value_captured_copies:
+                    issues.append(
+                        f"{rel_file}: raw code literal {literal!r} should use generated "
+                        f"constant from {CODES_HEADER_REL}, {CODES_PYTHON_REL}, or {CODES_TS_REL}"
+                    )
                 continue
             if literal in false_positives:
                 reported_false_positives.append((literal, rel_file))

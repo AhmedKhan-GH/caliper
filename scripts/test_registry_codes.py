@@ -616,7 +616,6 @@ const char* unknown_pfx = "other.not_a_prefix";
 const char* three_part = "blueprint.a.b";
 const char* trailing_dot = "blueprint.";
 const char* uppercase = "blueprint.BadCase";
-const char* retired_ok = "blueprint.unsupported_control";
 """,
         )
         self._write(
@@ -676,6 +675,176 @@ export const FILE = 'agent.png';
             "codes: reported 1 allow-listed non-code literal(s): blueprint.title",
             stdout,
         )
+
+    def test_scanner_rejects_unbound_raw_code_literals_and_allows_value_captured_copies(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "codes"])
+        self.assertEqual(code, 0, stderr)
+
+        expected_hint = (
+            f"should use generated constant from {registry_codes.CODES_HEADER_REL}, "
+            f"{registry_codes.CODES_PYTHON_REL}, or {registry_codes.CODES_TS_REL}"
+        )
+
+        # 1. Raw active or retired registered code literals in unlisted production files fail.
+        unlisted_cases = (
+            ("src/unbound_cpp.cpp", 'const char* c = "blueprint.bad_binding";\n', "blueprint.bad_binding"),
+            ("src/unbound_retired.cpp", 'const char* c = "blueprint.unsupported_control";\n', "blueprint.unsupported_control"),
+            ("src/unbound_legacy.cpp", 'const char* c = "legacy.old_format";\n', "legacy.old_format"),
+            ("python/caliper/unbound_py.py", 'CODE = "agent.offline"\n', "agent.offline"),
+            ("web/src/unbound_ts.ts", "export const CODE = 'blueprint.unknown_key';\n", "blueprint.unknown_key"),
+        )
+        for rel_path, content, code_lit in unlisted_cases:
+            with self.subTest(unlisted=rel_path):
+                target = self._write(self.root, rel_path, content)
+                try:
+                    code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+                    self.assertEqual(code, 1)
+                    self.assertIn(
+                        f"{rel_path}: raw code literal {code_lit!r} {expected_hint}",
+                        stderr,
+                    )
+                finally:
+                    target.unlink()
+
+        # Raw registered literals in tests/ directories stay exempted.
+        test_only = self._write(
+            self.root,
+            "src/builder/blueprint/tests/test_codes_usage.cpp",
+            'const char* ok = "blueprint.bad_binding";\n'
+            'const char* retired_ok = "blueprint.unsupported_control";\n',
+        )
+        try:
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+            self.assertEqual(code, 0, stderr)
+        finally:
+            test_only.unlink()
+
+        # 2. Bound presence-only copies pass with constants and reject raw literals in the same file.
+        bound_toml = r"""schema_version = 1
+
+[prefixes.blueprint]
+title = "Blueprint Validation"
+summary = "Blueprint validation codes."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '\bcaliper_codes::kPrefixBlueprint\b' },
+]
+
+[prefixes.agent]
+title = "Widget Agent Runtime"
+summary = "Widget agent codes."
+source = "python/caliper/agent/session.py"
+status = "active"
+copies = []
+
+[entries."blueprint.bad_binding"]
+summary = "Bad binding."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '\bcaliper_codes::kBlueprintBadBinding\b' },
+    { file = "web/src/page.ts", pattern = '\bBLUEPRINT_BAD_BINDING\b' },
+]
+
+[entries."blueprint.unknown_key"]
+summary = "Unknown key verified in place via unnamed capture group."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(blueprint\.unknown_key)"' },
+]
+
+[entries."agent.offline"]
+summary = "Agent offline."
+source = "python/caliper/agent/session.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/session.py", pattern = '\bAGENT_OFFLINE\b' },
+]
+"""
+        self._write(self.root, "registry/codes.toml", bound_toml)
+        self._write(
+            self.root,
+            "src/builder/blueprint/validate.cpp",
+            'const char* pfx = caliper_codes::kPrefixBlueprint;\n'
+            'const char* a = caliper_codes::kBlueprintBadBinding;\n'
+            'const char* b = "blueprint.unknown_key";\n',
+        )
+        self._write(
+            self.root,
+            "python/caliper/agent/session.py",
+            "from caliper._codes_gen import AGENT_OFFLINE\nCODE = AGENT_OFFLINE\n",
+        )
+        self._write(
+            self.root,
+            "web/src/page.ts",
+            "import { BLUEPRINT_BAD_BINDING } from './codes.gen.js';\nexport const C = BLUEPRINT_BAD_BINDING;\n",
+        )
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "codes"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+        self.assertEqual(code, 0, stderr)
+
+        # Reintroducing a raw literal in a presence-only bound file fails check_codes.
+        presence_violations = (
+            (
+                "src/builder/blueprint/validate.cpp",
+                'const char* pfx = caliper_codes::kPrefixBlueprint;\n'
+                'const char* a = caliper_codes::kBlueprintBadBinding;\n'
+                'const char* leaked = "blueprint.bad_binding";\n'
+                'const char* b = "blueprint.unknown_key";\n',
+                "blueprint.bad_binding",
+            ),
+            (
+                "python/caliper/agent/session.py",
+                'from caliper._codes_gen import AGENT_OFFLINE\nCODE = AGENT_OFFLINE\nLEAK = "agent.offline"\n',
+                "agent.offline",
+            ),
+            (
+                "web/src/page.ts",
+                "import { BLUEPRINT_BAD_BINDING } from './codes.gen.js';\n"
+                "export const C = BLUEPRINT_BAD_BINDING;\n"
+                "export const LEAK = 'blueprint.bad_binding';\n",
+                "blueprint.bad_binding",
+            ),
+        )
+        for rel_path, leaky_content, code_lit in presence_violations:
+            with self.subTest(presence_file=rel_path):
+                path = self.root / rel_path
+                original = path.read_text(encoding="utf-8")
+                try:
+                    path.write_text(leaky_content, encoding="utf-8")
+                    code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+                    self.assertEqual(code, 1)
+                    self.assertIn(
+                        f"{rel_path}: raw code literal {code_lit!r} {expected_hint}",
+                        stderr,
+                    )
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+        # Unnamed capture group exempts validate.cpp, but NOT another unlisted file.
+        other_unknown = self._write(
+            self.root,
+            "src/builder/blueprint/other.cpp",
+            'const char* c = "blueprint.unknown_key";\n',
+        )
+        try:
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                f"src/builder/blueprint/other.cpp: raw code literal 'blueprint.unknown_key' {expected_hint}",
+                stderr,
+            )
+        finally:
+            other_unknown.unlink()
+
+        # Partial capture (only major, no minor) does not count as full value capture.
+        self.assertFalse(registry_codes._copy_captures_value(r'(?P<major>blueprint)\.bad_binding'))
+        self.assertTrue(registry_codes._copy_captures_value(r'"(?P<value>blueprint\.bad_binding)"'))
+        self.assertTrue(registry_codes._copy_captures_value(r'"(blueprint\.bad_binding)"'))
+        self.assertFalse(registry_codes._copy_captures_value(r'\bcaliper_codes::kBlueprintBadBinding\b'))
 
     def test_validate_codes_bad_input_exits_two(self):
         def _build_toml(
