@@ -1,0 +1,4526 @@
+# Canonical registry of Caliper refusal, error, warning, and diagnostic codes.
+# scripts/registry.py validates every prefix and entry, verifies listed code
+# copies, scans source files for unregistered dotted literals, and generates
+# docs/reference/refusal-codes.md.
+
+schema_version = 1
+
+# ---------------------------------------------------------------------------
+# Domain Prefixes
+# ---------------------------------------------------------------------------
+
+[prefixes.acp]
+title = "ACP Transport and Sessions"
+summary = "Caliper App emits these codes for ACP subprocess, session, turn, and permission failures."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = []
+
+[prefixes.agent]
+title = "Caliper Agent Runtime"
+summary = "Caliper Agent emits these codes for provider authentication, model API, scope, and offline refusals."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = []
+
+[prefixes.annotation]
+title = "Annotation Commands"
+summary = "The session layer emits this code when an annotation command cannot find the target annotation."
+source = "src/builder/session/annotation_commands.cpp"
+status = "active"
+copies = []
+
+[prefixes.app]
+title = "Application Launch"
+summary = "Caliper App and Caliper HTTP API emit these codes when instrument lookup or launch fails."
+source = "src/main.cpp"
+status = "active"
+copies = []
+
+[prefixes.blueprint]
+title = "Blueprint Format and Validation"
+summary = "The blueprint validator and session layer emit these codes for parse, schema, reference, and layout diagnostics."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = []
+
+[prefixes.builder]
+title = "Builder Pane Gestures"
+summary = "The builder pane emits these codes when drafts, active jobs, or absent selections block gestures."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = []
+
+[prefixes.bundle]
+title = "Widget Context Bundles"
+summary = "The session layer emits these codes when scope rules or targets fail during context bundle assembly."
+source = "src/builder/session/context_bundle.cpp"
+status = "active"
+copies = []
+
+[prefixes.caliper]
+title = "Caliper HTTP Client"
+summary = "The Caliper Agent client emits these codes for API file, transport, response, and capture failures."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = []
+
+[prefixes.camera]
+title = "Scene Camera Commands"
+summary = "Caliper App emits these codes when camera commands target non-scene panels or absent presets."
+source = "src/builder/session/camera_commands.cpp"
+status = "active"
+copies = []
+
+[prefixes.capture]
+title = "Frame Capture"
+summary = "Caliper App, Caliper MCP, and Caliper Agent emit these codes when frame capture fails or times out."
+source = "src/host/builder/app_session.cpp"
+status = "active"
+copies = []
+
+[prefixes.catalog]
+title = "Data Catalog Providers"
+summary = "The data catalog emits these codes for provider registration, identifier syntax, lookup, and sample errors."
+source = "src/builder/catalog/catalog.cpp"
+status = "active"
+copies = []
+
+[prefixes.chat]
+title = "Side Chat Startup"
+summary = "Caliper App emits these codes when side chat lacks a workspace, agent, MCP binary, or HTTP API."
+source = "src/host/builder/side_chat_agents.cpp"
+status = "active"
+copies = []
+
+[prefixes.command]
+title = "Command Layer Dispatch"
+summary = "The command registry emits these codes for envelope, schema, permission, approval, queue, and handler failures."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = []
+
+[prefixes.conformance]
+title = "Agent Conformance Harness"
+summary = "The conformance harness emits these codes when a tested agent exits early or misses a deadline."
+source = "src/builder/agent/conformance/conformance_main.cpp"
+status = "active"
+copies = []
+
+[prefixes.control]
+title = "Interactive Controls"
+summary = "The session layer and Caliper Web emit these codes for control edits, removal, lookup, and value refusals."
+source = "src/builder/session/control_edit.cpp"
+status = "active"
+copies = []
+
+[prefixes.cursor]
+title = "Time Cursor Navigation"
+summary = "The session layer emits this code when no source keeps step history for time cursor motion."
+source = "src/builder/session/cursor_commands.cpp"
+status = "active"
+copies = []
+
+[prefixes.data]
+title = "Workspace Data Queries"
+summary = "The session layer emits these codes for workspace DuckDB SQL validation, timeout, and query failures."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = []
+
+[prefixes.entity]
+title = "Scene Entities"
+summary = "The session layer and blueprint runtime emit these codes for scene entity lookup, shape, and limit errors."
+source = "src/builder/session/entity_commands.cpp"
+status = "active"
+copies = []
+
+[prefixes.events]
+title = "Event Ring Concurrency"
+summary = "The session event ring emits this code when too many wait calls block at once."
+source = "src/builder/include/caliper_builder/session/events.h"
+status = "active"
+copies = []
+
+[prefixes.history]
+title = "Undo and Redo History"
+summary = "The command layer emits these codes for history conflicts, empty stacks, inconsistency, and rollback failures."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = []
+
+[prefixes.http]
+title = "Loopback HTTP Transport"
+summary = "The loopback HTTP client emits these codes for socket, timeout, redirect, size, and response errors."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = []
+
+[prefixes.instrument]
+title = "Workspace Instruments"
+summary = "The session layer emits these codes for saved blueprint instrument lookup, overwrite, format, and write errors."
+source = "src/builder/session/session_blueprint.cpp"
+status = "active"
+copies = []
+
+[prefixes.interpret]
+title = "Interpretability Service"
+summary = "Caliper Python and Caliper App emit these codes for interpretability transport, capability, resource, and trace refusals."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = []
+
+[prefixes.intervene]
+title = "Model Interventions"
+summary = "Caliper App and Caliper Python emit these codes for intervention capability, hook point, range, and dictionary refusals."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = []
+
+[prefixes.journal]
+title = "Command Journal Persistence"
+summary = "The command journal emits these codes for file I/O, rotation, event syntax, and replay failures."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = []
+
+[prefixes.keystore]
+title = "Agent Key Storage"
+summary = "The key store emits these codes for provider validation, API key format, lookup, and keychain failures."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = []
+
+[prefixes.layout]
+title = "Blueprint Layout Editing"
+summary = "The session layer and Caliper Web emit these codes for invalid layouts, locked layouts, and self-placement."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = []
+
+[prefixes.loader]
+title = "Data Loaders"
+summary = "Workspace data loaders emit these codes for recipes, readers, path safety, pickle refusal, and Python scripts."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = []
+
+[prefixes.mcp]
+title = "Caliper MCP Server"
+summary = "Caliper MCP emits these codes for CLI options, API files, resource lookup, and app bridge failures."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = []
+
+[prefixes.panel]
+title = "Blueprint Panels"
+summary = "The session layer, blueprint runtime, and Caliper Web emit these codes for panel edits, lookup, and render failures."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = []
+
+[prefixes.parity]
+title = "WebAssembly Draw Parity"
+summary = "The WebAssembly parity harness emits these codes for render target, frame submission, and pixel readback errors."
+source = "web/wasm/src/draw_parity.cpp"
+status = "active"
+copies = []
+
+[prefixes.permissions]
+title = "Agent Permissions Storage"
+summary = "The permissions layer emits these codes for principal checks, rule eligibility, file locks, and persistence errors."
+source = "src/builder/commands/permissions.cpp"
+status = "active"
+copies = []
+
+[prefixes.piece]
+title = "Programmable Pieces"
+summary = "Piece validators and commands emit these codes for manifest rules, paths, imports, hashes, and workspace storage."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = []
+
+[prefixes.preview]
+title = "Blueprint Edit Previews"
+summary = "The session layer emits these codes for edit preview lifecycle, scope limits, origin rules, and memory caps."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = []
+
+[prefixes.probe]
+title = "Provider Probes"
+summary = "Caliper Agent emits these codes when provider connectivity, authentication, truncation, or HTTP status probes fail."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = []
+
+[prefixes.process]
+title = "Subprocess Execution"
+summary = "The subprocess runner emits these codes for argument validation, executable lookup, OS spawn, and platform limits."
+source = "src/builder/acp/subprocess.cpp"
+status = "active"
+copies = []
+
+[prefixes.program]
+title = "GPU Programs"
+summary = "The WGSL sandbox, producer runtime, and draw runtime emit these codes for shader, limit, and budget refusals."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = []
+
+[prefixes.query]
+title = "DuckDB Query Watchdog"
+summary = "The DuckDB loader layer emits this internal timeout code before callers map it to public query errors."
+source = "src/builder/loaders/db.cpp"
+status = "active"
+copies = []
+
+[prefixes.resolve]
+title = "Blueprint Source Resolution"
+summary = "The blueprint resolver emits these codes for SQL, tensor type, reference, limit, and data availability failures."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = []
+
+[prefixes.rpc]
+title = "JSON-RPC Peer Transport"
+summary = "The JSON-RPC peer emits these codes for serialization, framing, size limits, depth caps, timeouts, and remote errors."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = []
+
+[prefixes.run]
+title = "Managed and Live Runs"
+summary = "The run control layer emits these codes for script attachment, parameters, actions, and managed run lifecycle refusals."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = []
+
+[prefixes.scene]
+title = "Scene Piece Rendering"
+summary = "The scene draw layer emits these codes when built-in library pieces reject entity inputs or stop on errors."
+source = "src/host/draw/scene_pieces.cpp"
+status = "active"
+copies = []
+
+[prefixes.selection]
+title = "Selection Commands"
+summary = "The session layer emits this code when a selection command receives malformed or out-of-bounds item entries."
+source = "src/builder/session/selection_commands.cpp"
+status = "active"
+copies = []
+
+[prefixes.server]
+title = "Standalone Command Server"
+summary = "The standalone command server emits these codes for startup options, sockets, port conflicts, and platform limits."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = []
+
+[prefixes.session]
+title = "Builder Sessions"
+summary = "The builder session emits these codes for workspace setup, file I/O, size caps, and protected settings refusals."
+source = "src/builder/session/session.cpp"
+status = "active"
+copies = []
+
+[prefixes.source]
+title = "Blueprint Sources"
+summary = "The session layer emits these codes for blueprint source creation, updates, dependency checks, and lookup refusals."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = []
+
+[prefixes.state]
+title = "Blueprint State Variables"
+summary = "The session layer emits these codes for state variable creation, updates, removal, lookup, and value checks."
+source = "src/builder/session/state_commands.cpp"
+status = "active"
+copies = []
+
+[prefixes.tensor]
+title = "Tensor Storage Validation"
+summary = "Tensor loaders emit these codes for invalid rank, negative dimensions, byte length mismatch, and size caps."
+source = "src/builder/loaders/tensor.cpp"
+status = "active"
+copies = []
+
+[prefixes.transform]
+title = "Tensor Transforms"
+summary = "The tensor transform evaluator emits these codes for invalid slice, reduce, and normalise arguments or bounds."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = []
+
+# ---------------------------------------------------------------------------
+# False Positives
+# ---------------------------------------------------------------------------
+
+[false_positives]
+"blueprint.description" = "UI gesture identifier for blueprint description edits in src/host/builder/builder_pane.cpp."
+"blueprint.title" = "UI gesture identifier for blueprint title edits in src/host/builder/builder_pane.cpp."
+"caliper.agent" = "Python module name passed to the interpreter when Caliper App launches Caliper Agent."
+"caliper.checkpoint" = "Built-in run action name for managed run checkpoints in model_runner.cpp and _managed.py."
+"caliper.cmap" = "WebGPU bind group label for colormap rendering in src/host/renderer/webgpu_renderer.cpp."
+"caliper.cmap_f32" = "WebGPU shader pipeline label for float32 colormaps in src/host/renderer/webgpu_programs.h."
+"caliper.controls" = "Python logger and thread name for run controls in python/caliper/_controls.py."
+"caliper.details" = "Python worker thread name for selection detail callbacks in python/caliper/_controls_selection.py."
+"caliper.events" = "Python worker thread name for live event callbacks in python/caliper/_net.py."
+"caliper.http_" = "Dynamic f-string prefix for unmapped HTTP status fallback codes in python/caliper/agent/caliper_api.py."
+"caliper.inference" = "Hosted inference checkpoint format identifier in python/caliper/interp/_hosted_resources.py."
+"caliper.net" = "Python logger and pump thread name for Caliper Wire Protocol in python/caliper/_net.py."
+"caliper.programs" = "Python worker thread name for GPU program execution in python/caliper/_net_programs.py."
+"caliper.publish" = "Python worker thread name for shared-memory publication in python/caliper/_ring.py."
+"caliper.render" = "Render thread and heartbeat view name in python/src/_native.mm."
+"caliper.stop" = "Built-in run action name for managed run stop requests in model_runner.cpp and _managed.py."
+"caliper.texture" = "WebGPU bind group layout label for texture views in src/host/renderer/webgpu_renderer.cpp."
+"caliper.train" = "Python worker thread name for in-process training loops in python/caliper/_inproc.py."
+"chat.completion" = "OpenAI-compatible response object type identifier in python/caliper/agent/ollama_native.py."
+"data.duckdb" = "Workspace DuckDB database filename in src/host/host_services.cpp."
+"data.pkl" = "PyTorch archive pickle member filename checked by pickle refusal rules in src/builder/loaders/pickle.cpp."
+"http.401" = "Synthetic browser HTTP 401 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."
+"http.403" = "Synthetic browser HTTP 403 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."
+"http.404" = "Synthetic browser HTTP 404 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."
+"instrument.description" = "Blueprint diagnostic field path for the instrument description string in src/builder/blueprint/validate.cpp."
+"instrument.layout_locked" = "Blueprint diagnostic field path for the layout lock flag in blueprint_edit.cpp and web/src/blueprint/page.ts."
+"instrument.title" = "Blueprint diagnostic field path for the instrument title string in src/builder/blueprint/validate.cpp."
+"instrument.x" = "Blueprint diagnostic field path for the instrument extension map in src/builder/blueprint/validate.cpp."
+"interpret.missing_" = "Dynamic string prefix assembled with resource names in python/caliper/interp/_service.py."
+"loader.id" = "Loader diagnostic field path for the recipe identifier in src/builder/loaders/loader.cpp."
+"piece.hash" = "Diagnostic field path for an absent piece hash pin in src/builder/session/piece_commands.cpp."
+"probe.digit_" = "Dynamic series name prefix for per-digit probe accuracy in python/caliper/examples/mnist.py."
+"probe.images" = "Published probe image tensor name in python/caliper/examples/mnist.py."
+"probe.labels" = "Published probe label tensor name in python/caliper/examples/mnist.py."
+"probe.logits" = "Published probe logit tensor name in python/caliper/examples/mnist.py."
+
+# ---------------------------------------------------------------------------
+# Codes
+# ---------------------------------------------------------------------------
+
+# --- acp.* ---
+
+[entries."acp.agent_exited"]
+summary = "The ACP agent subprocess exits unexpectedly before the active request or turn completes."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.agent_exited)"' },
+    { file = "src/host/builder/side_chat.cpp", pattern = '"(?P<value>acp\.agent_exited)"' },
+]
+
+[entries."acp.already_started"]
+summary = "The caller tries to start an ACP client whose subprocess already runs."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.already_started)"' },
+]
+
+[entries."acp.auth_required"]
+summary = "The ACP agent requires user login or authentication before it creates a session."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.auth_required)"' },
+    { file = "src/host/builder/side_chat.cpp", pattern = '"(?P<value>acp\.auth_required)"' },
+]
+
+[entries."acp.bad_argument"]
+summary = "The caller passes an empty command, invalid session option, or malformed argument to `AcpClient`."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.bad_argument)"' },
+]
+
+[entries."acp.bad_command"]
+summary = "The custom ACP agent command line is empty, exceeds 64 KiB, or contains invalid quotes."
+source = "src/builder/acp/agents.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/agents.cpp", pattern = '"(?P<value>acp\.bad_command)"' },
+]
+
+[entries."acp.bad_request"]
+summary = "The ACP agent sends a malformed request such as an invalid permission prompt."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.bad_request)"' },
+]
+
+[entries."acp.bad_response"]
+summary = "The ACP agent returns a response without required protocol fields or a stop reason."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.bad_response)"' },
+]
+
+[entries."acp.bad_update"]
+summary = "The ACP client drops a malformed `session/update` notification from the ACP agent."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.bad_update)"' },
+]
+
+[entries."acp.cancel_unanswered"]
+summary = "The ACP agent does not finish the active turn after it receives a cancel request."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.cancel_unanswered)"' },
+    { file = "src/host/builder/side_chat.cpp", pattern = '"(?P<value>acp\.cancel_unanswered)"' },
+]
+
+[entries."acp.declined_method"]
+summary = "The ACP agent invokes a client method that `AcpClient` refuses to serve."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.declined_method)"' },
+]
+
+[entries."acp.events_dropped"]
+summary = "The ACP client drops queued events when no consumer drains the queue in time."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.events_dropped)"' },
+]
+
+[entries."acp.no_session"]
+summary = "A turn or session call runs when no ACP session is open."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.no_session)"' },
+    { file = "src/host/builder/widget_agent.cpp", pattern = '"(?P<value>acp\.no_session)"' },
+]
+
+[entries."acp.no_turn"]
+summary = "The caller tries to cancel a turn when no ACP turn is active."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.no_turn)"' },
+]
+
+[entries."acp.not_started"]
+summary = "An ACP client call runs before the agent subprocess starts."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.not_started)"' },
+]
+
+[entries."acp.prompt_failed"]
+summary = "The ACP agent returns an error response for a `session/prompt` turn."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.prompt_failed)"' },
+]
+
+[entries."acp.stalled"]
+summary = "The ACP agent produces no output within the turn stall timeout."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.stalled)"' },
+]
+
+[entries."acp.turn_active"]
+summary = "The caller requests a new turn or session close while a turn remains active."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.turn_active)"' },
+]
+
+[entries."acp.unknown_option"]
+summary = "The chosen permission option ID matches no option that the ACP agent offers."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.unknown_option)"' },
+]
+
+[entries."acp.unknown_permission"]
+summary = "The permission reply names an unknown or closed permission request ID."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.unknown_permission)"' },
+]
+
+[entries."acp.unsupported"]
+summary = "The ACP agent advertises no support for the requested capability or method."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.unsupported)"' },
+]
+
+[entries."acp.version_unsupported"]
+summary = "The ACP agent negotiates an unsupported ACP protocol version."
+source = "src/builder/acp/acp_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/acp_client.cpp", pattern = '"(?P<value>acp\.version_unsupported)"' },
+]
+
+# --- agent.* ---
+
+[entries."agent.api_error"]
+summary = "The upstream model provider returns an API error to Caliper Agent."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.api_error)"' },
+]
+
+[entries."agent.bad_key"]
+summary = "The configured provider API key fails Caliper Agent key format validation."
+source = "python/caliper/agent/agent.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/agent.py", pattern = '"(?P<value>agent\.bad_key)"' },
+]
+
+[entries."agent.bad_request"]
+summary = "The upstream model provider rejects the request from Caliper Agent with HTTP 400."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.bad_request)"' },
+]
+
+[entries."agent.bad_widget"]
+summary = "Caliper Agent rejects an invalid or incomplete widget session descriptor."
+source = "python/caliper/agent/agent.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/agent.py", pattern = '"(?P<value>agent\.bad_widget)"' },
+]
+
+[entries."agent.billing"]
+summary = "The model provider refuses the Caliper Agent request because of billing or quota limits."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.billing)"' },
+]
+
+[entries."agent.denied"]
+summary = "The user or active permission mode denies a Caliper Agent tool call."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.denied)"' },
+]
+
+[entries."agent.forbidden"]
+summary = "The model provider refuses the Caliper Agent request with HTTP 403."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.forbidden)"' },
+]
+
+[entries."agent.internal"]
+summary = "Caliper Agent encounters an unexpected internal error during turn execution."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.internal)"' },
+]
+
+[entries."agent.key_rejected"]
+summary = "The model provider rejects the Caliper Agent API key with HTTP 401."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.key_rejected)"' },
+]
+
+[entries."agent.model_error"]
+summary = "The upstream model provider emits a stream error event during a Caliper Agent turn."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.model_error)"' },
+]
+
+[entries."agent.model_unavailable"]
+summary = "The model provider reports with HTTP 404 that the selected model is unavailable."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.model_unavailable)"' },
+]
+
+[entries."agent.no_key"]
+summary = "Caliper Agent finds no API key for a provider that requires one."
+source = "python/caliper/agent/agent.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/agent.py", pattern = '"(?P<value>agent\.no_key)"' },
+]
+
+[entries."agent.no_session_api_file"]
+summary = "Caliper Agent finds no session API file for the widget session."
+source = "python/caliper/agent/agent.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/agent.py", pattern = '"(?P<value>agent\.no_session_api_file)"' },
+]
+
+[entries."agent.no_tools"]
+summary = "The selected model lacks tool support required by Caliper Agent."
+source = "python/caliper/agent/agent.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/agent.py", pattern = '"(?P<value>agent\.no_tools)"' },
+]
+
+[entries."agent.offline"]
+summary = "Caliper Agent runs in offline mode and refuses network model or probe calls."
+source = "python/caliper/agent/offline.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/offline.py", pattern = '"(?P<value>agent\.offline)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>agent\.offline)"' },
+    { file = "python/caliper/agent/agent.py", pattern = '"(?P<value>agent\.offline)"' },
+]
+
+[entries."agent.out_of_scope"]
+summary = "Caliper Agent refuses a command outside the active widget session tool scope."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.out_of_scope)"' },
+]
+
+[entries."agent.request_too_large"]
+summary = "The model provider rejects the Caliper Agent request payload with HTTP 413."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.request_too_large)"' },
+]
+
+[entries."agent.retries_exhausted"]
+summary = "Caliper Agent exhausts the retry budget after repeated transient provider failures."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.retries_exhausted)"' },
+]
+
+[entries."agent.stream_interrupted"]
+summary = "The upstream model response stream closes before Caliper Agent receives a complete reply."
+source = "python/caliper/agent/loop.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/loop.py", pattern = '"(?P<value>agent\.stream_interrupted)"' },
+]
+
+# --- annotation.* ---
+
+[entries."annotation.not_found"]
+summary = "The target panel holds no annotation with the requested annotation ID."
+source = "src/builder/session/annotation_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/annotation_commands.cpp", pattern = '"(?P<value>annotation\.not_found)"' },
+]
+
+# --- app.* ---
+
+[entries."app.instrument_not_found"]
+summary = "No instrument in the search folders of Caliper App matches the requested manifest ID."
+source = "src/main.cpp"
+status = "active"
+copies = [
+    { file = "src/main.cpp", pattern = '"(?P<value>app\.instrument_not_found)"' },
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>app\.instrument_not_found)"' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>app\.instrument_not_found)"' },
+]
+
+[entries."app.launch_failed"]
+summary = "Caliper App fails to validate or start the requested instrument at launch."
+source = "src/main.cpp"
+status = "active"
+copies = [
+    { file = "src/main.cpp", pattern = '"(?P<value>app\.launch_failed)"' },
+]
+
+[entries."app.launch_refused"]
+summary = "Caliper App refuses to launch the instrument because the loader status is not `READY`."
+source = "src/main.cpp"
+status = "active"
+copies = [
+    { file = "src/main.cpp", pattern = '"(?P<value>app\.launch_refused)"' },
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>app\.launch_refused)"' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>app\.launch_refused)"' },
+]
+
+# --- blueprint.* ---
+
+[entries."blueprint.bad_binding"]
+summary = "A panel, entity, or control bind string breaks required syntax or target rules."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.bad_binding)"' },
+]
+
+[entries."blueprint.bad_format"]
+summary = "A bound text template has invalid format syntax, invalid format codes, or over 16 fields."
+source = "src/builder/text/bound_text.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/text/bound_text.cpp", pattern = '"(?P<value>blueprint\.bad_format)"' },
+]
+
+[entries."blueprint.bad_id"]
+summary = "A blueprint identifier breaks `[a-z][a-z0-9_-]{0,63}` or naming rules."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.bad_id)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>blueprint\.bad_id)"' },
+]
+
+[entries."blueprint.bad_layout"]
+summary = "A layout tree mixes exclusive keys or declares an invalid split, tab, or share structure."
+source = "src/builder/blueprint/validate_layout.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_layout.cpp", pattern = '"(?P<value>blueprint\.bad_layout)"' },
+]
+
+[entries."blueprint.bad_patch"]
+summary = "A JSON merge patch for a blueprint item is not an object or breaks patch rules."
+source = "src/builder/blueprint/patch.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/patch.cpp", pattern = '"(?P<value>blueprint\.bad_patch)"' },
+]
+
+[entries."blueprint.bad_reference"]
+summary = "A `$ref` expression uses invalid syntax or points to an invalid target form."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.bad_reference)"' },
+]
+
+[entries."blueprint.bad_transform"]
+summary = "A source transform step declares contradictory, incomplete, or invalid transform parameters."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.bad_transform)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>blueprint\.bad_transform)"' },
+]
+
+[entries."blueprint.bad_value"]
+summary = "A blueprint field holds an invalid keyword, malformed string, non-UTF-8 text, or disallowed value."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.bad_value)"' },
+]
+
+[entries."blueprint.control_mismatch"]
+summary = "A control kind cannot bind the declared target or incompatible option set."
+source = "src/builder/blueprint/validate_controls.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_controls.cpp", pattern = '"(?P<value>blueprint\.control_mismatch)"' },
+]
+
+[entries."blueprint.cycle"]
+summary = "Derived blueprint sources form a circular `from` dependency graph."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.cycle)"' },
+]
+
+[entries."blueprint.duplicate_id"]
+summary = "Two blueprint items share an ID in a namespace that requires unique identifiers."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.duplicate_id)"' },
+]
+
+[entries."blueprint.duplicate_placement"]
+summary = "The blueprint layout places the same panel or control more than once."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.duplicate_placement)"' },
+]
+
+[entries."blueprint.duplicate_shortcut"]
+summary = "Two controls in the blueprint declare the same keyboard shortcut."
+source = "src/builder/blueprint/validate_controls.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_controls.cpp", pattern = '"(?P<value>blueprint\.duplicate_shortcut)"' },
+]
+
+[entries."blueprint.history_not_allowed"]
+summary = "A blueprint source declares `history` even though the root source is not a live tensor."
+source = "src/builder/blueprint/validate_history.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_history.cpp", pattern = '"(?P<value>blueprint\.history_not_allowed)"' },
+]
+
+[entries."blueprint.internal"]
+summary = "The blueprint parser, patcher, or validator catches an unexpected internal exception."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.internal)"' },
+]
+
+[entries."blueprint.invalid_id"]
+summary = "The target workspace instrument ID fails blueprint identifier validation rules."
+source = "src/builder/session/session_blueprint.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_blueprint.cpp", pattern = '"(?P<value>blueprint\.invalid_id)"' },
+]
+
+[entries."blueprint.missing_key"]
+summary = "A blueprint table, transform, annotation, or piece pin omits a required key."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.missing_key)"' },
+    { file = "src/host/live/live_programs.h", pattern = '"(?P<value>blueprint\.missing_key)"' },
+]
+
+[entries."blueprint.missing_slot"]
+summary = "A panel or scene entity omits a required data slot."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.missing_slot)"' },
+]
+
+[entries."blueprint.no_history"]
+summary = "A `window` transform reads a source that keeps no step history."
+source = "src/builder/blueprint/validate_history.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_history.cpp", pattern = '"(?P<value>blueprint\.no_history)"' },
+]
+
+[entries."blueprint.no_open_blueprint"]
+summary = "A command that operates on the active blueprint runs when no blueprint is open."
+source = "src/builder/session/session.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session.cpp", pattern = '"(?P<value>blueprint\.no_open_blueprint)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>blueprint\.no_open_blueprint)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>blueprint\\.no_open_blueprint)'" },
+]
+
+[entries."blueprint.not_built"]
+summary = "The blueprint uses a recognized version 4 feature that this build omits."
+source = "src/builder/blueprint/validate_additions.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_additions.cpp", pattern = '"(?P<value>blueprint\.not_built)"' },
+]
+
+[entries."blueprint.not_found"]
+summary = "The requested blueprint file or patch target item does not exist."
+source = "src/builder/blueprint/patch.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/patch.cpp", pattern = '"(?P<value>blueprint\.not_found)"' },
+]
+
+[entries."blueprint.not_portable"]
+summary = "A catalog source lacks a wire form and runs in Caliper App, not in Caliper Web."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.not_portable)"' },
+]
+
+[entries."blueprint.operator_shape"]
+summary = "A built-in operator transform receives an input tensor with an incompatible rank or shape."
+source = "src/builder/blueprint/validate_operators.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_operators.cpp", pattern = '"(?P<value>blueprint\.operator_shape)"' },
+    { file = "src/host/live/live_programs.h", pattern = '"(?P<value>blueprint\.operator_shape)"' },
+]
+
+[entries."blueprint.out_of_range"]
+summary = "A numeric value in the blueprint falls outside minimum, maximum, or safe-integer bounds."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.out_of_range)"' },
+]
+
+[entries."blueprint.path_refused"]
+summary = "A blueprint path leaves the workspace, uses `..`, follows a symlink, or lacks `.blueprint.toml`."
+source = "src/builder/session/session.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session.cpp", pattern = '"(?P<value>blueprint\.path_refused)"' },
+]
+
+[entries."blueprint.provenance_locked"]
+summary = "A command tries to write the `[provenance]` table, which only Caliper App manages."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>blueprint\.provenance_locked)"' },
+]
+
+[entries."blueprint.reference_cycle"]
+summary = "Dynamic blueprint references form a dependency cycle across controls or state variables."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.reference_cycle)"' },
+]
+
+[entries."blueprint.reference_in_history"]
+summary = "A `window` transform reads kept steps from a source whose transforms use dynamic references."
+source = "src/builder/blueprint/validate_history.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_history.cpp", pattern = '"(?P<value>blueprint\.reference_in_history)"' },
+]
+
+[entries."blueprint.reference_not_allowed"]
+summary = "A `$ref` expression appears in a blueprint field that accepts only static literals."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.reference_not_allowed)"' },
+]
+
+[entries."blueprint.reference_type"]
+summary = "A `$ref` expression resolves to a type that disagrees with the target option or field."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.reference_type)"' },
+]
+
+[entries."blueprint.reserved_shortcut"]
+summary = "A blueprint control declares a keyboard shortcut that Caliper App reserves."
+source = "src/builder/blueprint/validate_controls.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_controls.cpp", pattern = '"(?P<value>blueprint\.reserved_shortcut)"' },
+]
+
+[entries."blueprint.slot_mismatch"]
+summary = "A source in a panel or entity slot has an incompatible data kind or tensor shape."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.slot_mismatch)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>blueprint\.slot_mismatch)"' },
+]
+
+[entries."blueprint.source_form"]
+summary = "A blueprint source declares none or more than one of `catalog`, `sql`, and `from`."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.source_form)"' },
+]
+
+[entries."blueprint.stage_replaced"]
+summary = "The blueprint declares deprecated render stages that pieces replace and Caliper App skips."
+source = "src/builder/blueprint/json_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>blueprint\.stage_replaced)"' },
+]
+
+[entries."blueprint.state_writers"]
+summary = "Multiple controls in the blueprint write to the same state variable."
+source = "src/builder/blueprint/validate_states.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_states.cpp", pattern = '"(?P<value>blueprint\.state_writers)"' },
+]
+
+[entries."blueprint.string_too_long"]
+summary = "A string value exceeds the character or byte limit for that blueprint field."
+source = "src/builder/blueprint/common.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/common.cpp", pattern = '"(?P<value>blueprint\.string_too_long)"' },
+]
+
+[entries."blueprint.syntax"]
+summary = "The blueprint TOML or JSON text contains a syntax error or unparseable structure."
+source = "src/builder/blueprint/toml_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/toml_form.cpp", pattern = '"(?P<value>blueprint\.syntax)"' },
+]
+
+[entries."blueprint.too_deep"]
+summary = "The blueprint document or layout tree exceeds the maximum depth limit."
+source = "src/builder/blueprint/common.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/common.cpp", pattern = '"(?P<value>blueprint\.too_deep)"' },
+]
+
+[entries."blueprint.too_large"]
+summary = "The blueprint text or file exceeds the 512 KiB size limit."
+source = "src/builder/blueprint/toml_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/toml_form.cpp", pattern = '"(?P<value>blueprint\.too_large)"' },
+]
+
+[entries."blueprint.too_many"]
+summary = "The blueprint exceeds a count limit for values, panels, sources, controls, programs, or items."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.too_many)"' },
+]
+
+[entries."blueprint.unknown_column"]
+summary = "A panel slot names a column absent from the bound tabular source."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unknown_column)"' },
+]
+
+[entries."blueprint.unknown_control"]
+summary = "A reference or bound text names a control ID absent from the blueprint."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.unknown_control)"' },
+]
+
+[entries."blueprint.unknown_control_kind"]
+summary = "A control declares a `kind` outside the supported control kinds."
+source = "src/builder/blueprint/json_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>blueprint\.unknown_control_kind)"' },
+]
+
+[entries."blueprint.unknown_field"]
+summary = "A reference or bound text reads a field name that the target does not expose."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.unknown_field)"' },
+]
+
+[entries."blueprint.unknown_key"]
+summary = "A blueprint table or transform contains an unrecognized key."
+source = "src/builder/blueprint/json_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>blueprint\.unknown_key)"' },
+]
+
+[entries."blueprint.unknown_option"]
+summary = "A panel, control, entity, or annotation declares an option key unsupported by that kind."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unknown_option)"' },
+]
+
+[entries."blueprint.unknown_panel"]
+summary = "A layout leaf, reference, or target names a panel ID absent from the blueprint."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unknown_panel)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>blueprint\.unknown_panel)"' },
+]
+
+[entries."blueprint.unknown_primitive"]
+summary = "A panel declares a `primitive` outside the supported primitive set."
+source = "src/builder/blueprint/json_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>blueprint\.unknown_primitive)"' },
+]
+
+[entries."blueprint.unknown_slot"]
+summary = "A panel or entity declares a slot absent from that primitive or entity kind."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unknown_slot)"' },
+]
+
+[entries."blueprint.unknown_source"]
+summary = "A derived source, panel, entity, or control names a source ID absent from the blueprint."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unknown_source)"' },
+]
+
+[entries."blueprint.unknown_state"]
+summary = "A reference, control, or bound text names a state variable absent from the blueprint."
+source = "src/builder/blueprint/validate_references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate_references.cpp", pattern = '"(?P<value>blueprint\.unknown_state)"' },
+]
+
+[entries."blueprint.unknown_transform"]
+summary = "A source transform step names an unknown `op`."
+source = "src/builder/blueprint/json_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>blueprint\.unknown_transform)"' },
+]
+
+[entries."blueprint.unplaced_panel"]
+summary = "The explicit layout tree omits a declared panel or control, so Caliper App does not draw it."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unplaced_panel)"' },
+]
+
+[entries."blueprint.unresolved_source"]
+summary = "The catalog or live stream lacks metadata for the source, so the validator skips shape checks."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unresolved_source)"' },
+]
+
+[entries."blueprint.unsupported_control"]
+summary = "The control kind matches the schema, but this build of Caliper App does not draw it."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unsupported_control)"' },
+]
+
+[entries."blueprint.unsupported_version"]
+summary = "The blueprint declares a `caliper_blueprint` format version that this reader does not support."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unsupported_version)"' },
+]
+
+[entries."blueprint.unused_source"]
+summary = "No panel or derived source references the declared blueprint source."
+source = "src/builder/blueprint/validate.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/validate.cpp", pattern = '"(?P<value>blueprint\.unused_source)"' },
+]
+
+[entries."blueprint.wrong_type"]
+summary = "A blueprint key holds the wrong JSON or TOML value type or an unexpected null."
+source = "src/builder/blueprint/json_form.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>blueprint\.wrong_type)"' },
+]
+
+# --- builder.* ---
+
+[entries."builder.busy"]
+summary = "The builder pane refuses an action while an asynchronous loader job remains active."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>builder\.busy)"' },
+]
+
+[entries."builder.draft"]
+summary = "The builder pane blocks a gesture because the text editor holds unvalidated draft edits."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>builder\.draft)"' },
+]
+
+[entries."builder.no_source"]
+summary = "A builder pane action requires a selected source, but no source is active."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>builder\.no_source)"' },
+]
+
+[entries."builder.no_target"]
+summary = "A drag-and-drop gesture in the builder pane ends without a valid drop target."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>builder\.no_target)"' },
+]
+
+[entries."builder.nothing"]
+summary = "A builder pane gesture or inspector edit produces no blueprint changes."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>builder\.nothing)"' },
+]
+
+# --- bundle.* ---
+
+[entries."bundle.bad_rule"]
+summary = "The widget scope rules JSON is malformed or uses an unsupported version."
+source = "src/builder/session/context_bundle.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/context_bundle.cpp", pattern = '"(?P<value>bundle\.bad_rule)"' },
+]
+
+[entries."bundle.bad_target"]
+summary = "A widget context bundle request names an unknown scope target or absent panel or source ID."
+source = "src/builder/session/context_bundle.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/context_bundle.cpp", pattern = '"(?P<value>bundle\.bad_target)"' },
+]
+
+[entries."bundle.failed"]
+summary = "Caliper App encounters an unexpected error during widget context bundle assembly."
+source = "src/builder/session/context_bundle.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/context_bundle.cpp", pattern = '"(?P<value>bundle\.failed)"' },
+]
+
+# --- caliper.* ---
+
+[entries."caliper.bad_api_file"]
+summary = "The Caliper Agent client cannot read `api.json` or rejects the connection schema."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.bad_api_file)"' },
+]
+
+[entries."caliper.bad_image"]
+summary = "The Caliper Agent client receives an invalid PNG payload from frame capture."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.bad_image)"' },
+]
+
+[entries."caliper.bad_response"]
+summary = "The Caliper Agent client receives malformed JSON or a non-object command reply."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.bad_response)"' },
+]
+
+[entries."caliper.image_too_large"]
+summary = "The captured PNG image exceeds the Caliper Agent client size cap."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.image_too_large)"' },
+]
+
+[entries."caliper.no_api_file"]
+summary = "The Caliper Agent client finds no `api.json` file on disk."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.no_api_file)"' },
+]
+
+[entries."caliper.no_command_layer"]
+summary = "Caliper HTTP API returns HTTP 404 on the command endpoint."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.no_command_layer)"' },
+]
+
+[entries."caliper.not_loopback"]
+summary = "The server address inside `api.json` is not a loopback address."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.not_loopback)"' },
+]
+
+[entries."caliper.response_too_large"]
+summary = "The HTTP response body exceeds the Caliper Agent client byte cap."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.response_too_large)"' },
+]
+
+[entries."caliper.timeout"]
+summary = "The HTTP request from the Caliper Agent client exceeds the response deadline."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.timeout)"' },
+]
+
+[entries."caliper.transport"]
+summary = "The Caliper Agent client encounters a low-level HTTP transport failure."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.transport)"' },
+]
+
+[entries."caliper.unreachable"]
+summary = "The Caliper Agent client cannot connect to Caliper HTTP API on the loopback address."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>caliper\.unreachable)"' },
+]
+
+# --- camera.* ---
+
+[entries."camera.no_orbit"]
+summary = "The `camera.save` command requires an orbit pose from Caliper App, but none arrives."
+source = "src/builder/session/camera_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/camera_commands.cpp", pattern = '"(?P<value>camera\.no_orbit)"' },
+]
+
+[entries."camera.not_scene_panel"]
+summary = "A camera command targets a panel whose primitive is not `scene`."
+source = "src/builder/session/camera_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/camera_commands.cpp", pattern = '"(?P<value>camera\.not_scene_panel)"' },
+    { file = "src/host/builder/blueprint_page.cpp", pattern = '"(?P<value>camera\.not_scene_panel)"' },
+]
+
+[entries."camera.unknown_view"]
+summary = "The target scene panel holds no saved camera preset with the requested view name."
+source = "src/host/builder/blueprint_page.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/blueprint_page.cpp", pattern = '"(?P<value>camera\.unknown_view)"' },
+]
+
+# --- capture.* ---
+
+[entries."capture.timeout"]
+summary = "The Caliper Agent client maps HTTP 504 when frame capture times out in Caliper App."
+source = "python/caliper/agent/caliper_api.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>capture\.timeout)"' },
+]
+
+[entries."capture.unavailable"]
+summary = "Frame capture is unavailable on the current renderer or because no frame is ready."
+source = "src/host/builder/app_session.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/app_session.cpp", pattern = '"(?P<value>capture\.unavailable)"' },
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>capture\.unavailable)"' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>capture\.unavailable)"' },
+]
+
+# --- catalog.* ---
+
+[entries."catalog.bad_provider"]
+summary = "Catalog provider registration fails because the provider pointer or name is invalid or duplicate."
+source = "src/builder/catalog/catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog.cpp", pattern = '"(?P<value>catalog\.bad_provider)"' },
+]
+
+[entries."catalog.bad_request"]
+summary = "A catalog list, describe, or sample request passes invalid bounds, cursors, or arguments."
+source = "src/builder/catalog/catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog.cpp", pattern = '"(?P<value>catalog\.bad_request)"' },
+]
+
+[entries."catalog.bad_tensor"]
+summary = "A tensor that a provider supplies to the catalog has invalid bytes, dtype, or shape metadata."
+source = "src/builder/catalog/tensor_sample.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/tensor_sample.cpp", pattern = '"(?P<value>catalog\.bad_tensor)"' },
+]
+
+[entries."catalog.invalid_entry"]
+summary = "A catalog entry declares invalid fields, schema columns, or shape metadata."
+source = "src/builder/catalog/catalog_entry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog_entry.cpp", pattern = '"(?P<value>catalog\.invalid_entry)"' },
+]
+
+[entries."catalog.invalid_id"]
+summary = "A catalog source ID breaks the required `<kind>:<name>` syntax."
+source = "src/builder/catalog/catalog_entry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog_entry.cpp", pattern = '"(?P<value>catalog\.invalid_id)"' },
+]
+
+[entries."catalog.no_data"]
+summary = "The catalog source exists, but the provider publishes no rows or tensor samples yet."
+source = "src/builder/catalog/catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog.cpp", pattern = '"(?P<value>catalog\.no_data)"' },
+    { file = "src/host/catalog_providers/live_catalog.cpp", pattern = '"(?P<value>catalog\.no_data)"' },
+]
+
+[entries."catalog.not_a_tensor"]
+summary = "A tensor read targets a catalog source that stores tabular rows instead of a tensor."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>catalog\.not_a_tensor)"' },
+]
+
+[entries."catalog.not_found"]
+summary = "No registered catalog provider owns the requested source ID."
+source = "src/builder/catalog/catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog.cpp", pattern = '"(?P<value>catalog\.not_found)"' },
+    { file = "src/host/catalog_providers/feed_catalog.cpp", pattern = '"(?P<value>catalog\.not_found)"' },
+]
+
+[entries."catalog.provider_failed"]
+summary = "A catalog provider throws an exception or returns a malformed result."
+source = "src/builder/catalog/catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/catalog/catalog.cpp", pattern = '"(?P<value>catalog\.provider_failed)"' },
+    { file = "src/host/catalog_providers/metrics_catalog.cpp", pattern = '"(?P<value>catalog\.provider_failed)"' },
+]
+
+# --- chat.* ---
+
+[entries."chat.no_agent"]
+summary = "Caliper App finds no configured or `PATH` ACP agent executable for side chat."
+source = "src/host/builder/side_chat_agents.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/side_chat_agents.cpp", pattern = '"(?P<value>chat\.no_agent)"' },
+]
+
+[entries."chat.no_api"]
+summary = "Side chat cannot start because Caliper HTTP API does not run or fails to start."
+source = "src/host/builder/side_chat_agents.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/side_chat_agents.cpp", pattern = '"(?P<value>chat\.no_api)"' },
+]
+
+[entries."chat.no_mcp"]
+summary = "This build of Caliper App lacks the `caliper-mcp` executable needed for side chat."
+source = "src/host/builder/side_chat_agents.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/side_chat_agents.cpp", pattern = '"(?P<value>chat\.no_mcp)"' },
+]
+
+[entries."chat.no_workspace"]
+summary = "Side chat requires an open workspace with an absolute directory path."
+source = "src/host/builder/side_chat_agents.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/side_chat_agents.cpp", pattern = '"(?P<value>chat\.no_workspace)"' },
+]
+
+# --- command.* ---
+
+[entries."command.approval_timeout"]
+summary = "A user approval card expires after 120 seconds without a user decision."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.approval_timeout)"' },
+    { file = "src/host/builder/approval_cards.cpp", pattern = '"(?P<value>command\.approval_timeout)"' },
+]
+
+[entries."command.bad_descriptor"]
+summary = "A command descriptor declares an invalid name, bad schema, or duplicate registration."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.bad_descriptor)"' },
+]
+
+[entries."command.bad_schema"]
+summary = "A command JSON Schema definition is malformed or uses unsupported schema keywords."
+source = "src/builder/commands/schema.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/schema.cpp", pattern = '"(?P<value>command\.bad_schema)"' },
+]
+
+[entries."command.denied"]
+summary = "The user or active permission mode denies command execution."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.denied)"' },
+    { file = "src/host/builder/approval_cards.cpp", pattern = '"(?P<value>command\.denied)"' },
+]
+
+[entries."command.failed"]
+summary = "A command fails without a more specific structured error code."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.failed)"' },
+    { file = "src/host/builder/app_session.cpp", pattern = '"(?P<value>command\.failed)"' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>command\.failed)"' },
+]
+
+[entries."command.handler_failed"]
+summary = "A command handler throws an exception or returns unserializable JSON output."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.handler_failed)"' },
+    { file = "src/host/api/session_gateway.cpp", pattern = '"(?P<value>command\.handler_failed)"' },
+]
+
+[entries."command.invalid_args"]
+summary = "Command arguments fail JSON syntax, depth limits, schema validation, or handler checks."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.invalid_args)"' },
+    { file = "src/host/api/api_server.cpp", pattern = '"(?P<value>command\.invalid_args)"' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>command\.invalid_args)"' },
+]
+
+[entries."command.invalid_invocation"]
+summary = "The command envelope carries an invalid origin, group ID, preview ID, or ID string."
+source = "src/builder/commands/command.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/command.cpp", pattern = '"(?P<value>command\.invalid_invocation)"' },
+    { file = "src/host/api/session_gateway.cpp", pattern = '"(?P<value>command\.invalid_invocation)"' },
+]
+
+[entries."command.invalid_result"]
+summary = "A command handler returns a result object that breaks the declared result JSON Schema."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.invalid_result)"' },
+]
+
+[entries."command.needs_approval"]
+summary = "The command requires user approval and returns an approval ID for `GET /v0/approvals/{id}`."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.needs_approval)"' },
+    { file = "src/host/builder/app_session.cpp", pattern = '"(?P<value>command\.needs_approval)"' },
+]
+
+[entries."command.not_allowed"]
+summary = "The command origin lacks permission to run this command."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.not_allowed)"' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = '"(?P<value>command\.not_allowed)"' },
+]
+
+[entries."command.not_available"]
+summary = "The command requires a workspace, run control, model runner, or subsystem absent in this session."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>command\.not_available)"' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = '"(?P<value>command\.not_available)"' },
+    { file = "src/host/builder/app_session.cpp", pattern = '"(?P<value>command\.not_available)"' },
+]
+
+[entries."command.not_bound"]
+summary = "The command exists in the command table, but this build binds no handler for it."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.not_bound)"' },
+]
+
+[entries."command.not_implemented"]
+summary = "The command exists in the command table, but Caliper App does not implement it yet."
+source = "src/builder/session/interactive_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/interactive_commands.cpp", pattern = '"(?P<value>command\.not_implemented)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>command\.not_implemented)"' },
+]
+
+[entries."command.queue_full"]
+summary = "The frame-thread command queue reaches capacity and refuses the new invocation."
+source = "src/builder/commands/queue.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/queue.cpp", pattern = '"(?P<value>command\.queue_full)"' },
+]
+
+[entries."command.reentrant"]
+summary = "A command handler tries to invoke another command reentrantly through the registry."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.reentrant)"' },
+]
+
+[entries."command.shutdown"]
+summary = "The command queue or session shuts down before the command completes."
+source = "src/builder/commands/queue.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/queue.cpp", pattern = '"(?P<value>command\.shutdown)"' },
+    { file = "src/host/api/session_gateway.cpp", pattern = '"(?P<value>command\.shutdown)"' },
+]
+
+[entries."command.too_many_pending"]
+summary = "The command registry already holds the maximum number of invocations for approval."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.too_many_pending)"' },
+]
+
+[entries."command.unknown"]
+summary = "No command with the requested name exists in the command registry."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.unknown)"' },
+    { file = "src/host/builder/blueprint_page.cpp", pattern = '"(?P<value>command\.unknown)"' },
+]
+
+[entries."command.unknown_approval"]
+summary = "No queued invocation matches the supplied approval ID."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.unknown_approval)"' },
+    { file = "src/host/builder/approval_cards.cpp", pattern = '"(?P<value>command\.unknown_approval)"' },
+]
+
+[entries."command.wrong_thread"]
+summary = "A caller invokes a `frame_thread` command synchronously from a non-frame thread."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>command\.wrong_thread)"' },
+]
+
+# --- conformance.* ---
+
+[entries."conformance.agent_ended"]
+summary = "The tested agent exits or stops before the conformance task completes."
+source = "src/builder/agent/conformance/conformance_main.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/conformance/conformance_main.cpp", pattern = '"(?P<value>conformance\.agent_ended)"' },
+]
+
+[entries."conformance.timeout"]
+summary = "The tested agent does not complete the conformance task within the configured timeout."
+source = "src/builder/agent/conformance/conformance_main.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/conformance/conformance_main.cpp", pattern = '"(?P<value>conformance\.timeout)"' },
+]
+
+# --- control.* ---
+
+[entries."control.exists"]
+summary = "The open blueprint already defines a control with the requested ID."
+source = "src/builder/session/control_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/control_edit.cpp", pattern = '"(?P<value>control\.exists)"' },
+]
+
+[entries."control.id_immutable"]
+summary = "A `control.patch` request tries to change the immutable `id` of a control."
+source = "src/builder/session/control_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/control_edit.cpp", pattern = '"(?P<value>control\.id_immutable)"' },
+]
+
+[entries."control.not_closable"]
+summary = "Caliper App or Caliper Web refuses control removal because `closable` is `false`."
+source = "src/builder/session/control_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/control_edit.cpp", pattern = '"(?P<value>control\.not_closable)"' },
+    { file = "web/src/blueprint/page.ts", pattern = "'(?P<value>control\\.not_closable)'" },
+]
+
+[entries."control.not_found"]
+summary = "No control with the requested ID exists in the open blueprint."
+source = "src/builder/session/control_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/control_edit.cpp", pattern = '"(?P<value>control\.not_found)"' },
+    { file = "web/src/blueprint/page.ts", pattern = "'(?P<value>control\\.not_found)'" },
+]
+
+[entries."control.not_settable"]
+summary = "The target control cannot accept values through `control.set`, such as a readout."
+source = "src/builder/session/values.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/values.cpp", pattern = '"(?P<value>control\.not_settable)"' },
+]
+
+# --- cursor.* ---
+
+[entries."cursor.no_history"]
+summary = "No source keeps step history yet, so the time cursor has no recorded steps."
+source = "src/builder/session/cursor_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/cursor_commands.cpp", pattern = '"(?P<value>cursor\.no_history)"' },
+]
+
+# --- data.* ---
+
+[entries."data.not_select"]
+summary = "A `data.query` SQL statement is not a single read-only `SELECT` query."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>data\.not_select)"' },
+]
+
+[entries."data.sql_error"]
+summary = "DuckDB rejects or fails to execute the SQL statement in `data.query`."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>data\.sql_error)"' },
+]
+
+[entries."data.timeout"]
+summary = "DuckDB interrupts the `data.query` SQL statement after the silence timeout elapses."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>data\.timeout)"' },
+]
+
+[entries."data.unavailable"]
+summary = "The workspace DuckDB store is unavailable for `data.query` execution."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>data\.unavailable)"' },
+]
+
+# --- entity.* ---
+
+[entries."entity.length"]
+summary = "The coordinate or attribute arrays of a scene entity have unequal element counts."
+source = "src/builder/session/panel_data_scene.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/panel_data_scene.cpp", pattern = '"(?P<value>entity\.length)"' },
+    { file = "src/host/blueprint_runtime/blueprint_entities.cpp", pattern = '"(?P<value>entity\.length)"' },
+]
+
+[entries."entity.limit"]
+summary = "A scene entity exceeds the maximum vertex, point, or grid limit."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>entity\.limit)"' },
+    { file = "src/host/blueprint_runtime/blueprint_entities.cpp", pattern = '"(?P<value>entity\.limit)"' },
+]
+
+[entries."entity.no_data"]
+summary = "A scene entity has no resolved data rows or arrays to draw."
+source = "src/builder/session/panel_data_scene.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/panel_data_scene.cpp", pattern = '"(?P<value>entity\.no_data)"' },
+    { file = "src/host/blueprint_runtime/blueprint_entities.cpp", pattern = '"(?P<value>entity\.no_data)"' },
+]
+
+[entries."entity.not_found"]
+summary = "The scene panel holds no declared entity at the requested slash-separated path."
+source = "src/builder/session/entity_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/entity_commands.cpp", pattern = '"(?P<value>entity\.not_found)"' },
+]
+
+[entries."entity.not_scene_panel"]
+summary = "An entity command targets a panel whose primitive is not `scene`."
+source = "src/builder/session/entity_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/entity_commands.cpp", pattern = '"(?P<value>entity\.not_scene_panel)"' },
+]
+
+[entries."entity.shape"]
+summary = "A tensor in a scene entity slot has an invalid rank or dimension shape."
+source = "src/builder/session/panel_data_scene.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/panel_data_scene.cpp", pattern = '"(?P<value>entity\.shape)"' },
+    { file = "src/host/blueprint_runtime/blueprint_entities.cpp", pattern = '"(?P<value>entity\.shape)"' },
+]
+
+# --- events.* ---
+
+[entries."events.too_many_waits"]
+summary = "Too many concurrent `events.wait` calls already wait on the session event ring."
+source = "src/builder/include/caliper_builder/session/events.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/events.h", pattern = '"(?P<value>events\.too_many_waits)"' },
+]
+
+# --- history.* ---
+
+[entries."history.changed"]
+summary = "Undo and redo history changes during approval and invalidates the queued history request."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.changed)"' },
+]
+
+[entries."history.conflict"]
+summary = "The workspace or blueprint state changes after command preparation or approval."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.conflict)"' },
+    { file = "src/host/builder/approval_cards.cpp", pattern = '"(?P<value>history\.conflict)"' },
+]
+
+[entries."history.inconsistent"]
+summary = "A composite edit or history rollback fails halfway and leaves history state inconsistent."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.inconsistent)"' },
+]
+
+[entries."history.nothing_to_redo"]
+summary = "The user requests `history.redo` when the redo stack is empty."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.nothing_to_redo)"' },
+]
+
+[entries."history.nothing_to_undo"]
+summary = "The user requests `history.undo` when the undo stack is empty."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.nothing_to_undo)"' },
+]
+
+[entries."history.redo_failed"]
+summary = "The command registry fails to reapply a history entry or finds no redo callback."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.redo_failed)"' },
+]
+
+[entries."history.undo_failed"]
+summary = "The command registry fails to revert a history entry or finds no undo callback."
+source = "src/builder/commands/registry.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/registry.cpp", pattern = '"(?P<value>history\.undo_failed)"' },
+]
+
+# --- http.* ---
+
+[entries."http.bad_request"]
+summary = "The loopback HTTP client receives an invalid port, path, method, or header argument."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.bad_request)"' },
+]
+
+[entries."http.bad_response"]
+summary = "The loopback HTTP server returns a malformed status line, transfer coding, or truncated body."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.bad_response)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>http\.bad_response)"' },
+]
+
+[entries."http.cancelled"]
+summary = "The caller cancels the active loopback HTTP request before completion."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.cancelled)"' },
+]
+
+[entries."http.connect_failed"]
+summary = "The loopback HTTP client fails to create or connect a TCP socket."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.connect_failed)"' },
+]
+
+[entries."http.connect_refused"]
+summary = "No server accepts TCP connections on the loopback HTTP port."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.connect_refused)"' },
+]
+
+[entries."http.connect_timeout"]
+summary = "The TCP connection attempt to the loopback HTTP server exceeds the timeout."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.connect_timeout)"' },
+]
+
+[entries."http.io_error"]
+summary = "The loopback HTTP socket encounters a poll, read, write, or peer reset error."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.io_error)"' },
+]
+
+[entries."http.read_timeout"]
+summary = "The loopback HTTP response stalls past the read watchdog timeout."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.read_timeout)"' },
+]
+
+[entries."http.redirect"]
+summary = "The loopback HTTP server returns a 3xx redirect that the client refuses to follow."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.redirect)"' },
+]
+
+[entries."http.refused_host"]
+summary = "The caller asks the loopback HTTP client to connect to a host outside `127.0.0.1`."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.refused_host)"' },
+]
+
+[entries."http.timeout"]
+summary = "The total loopback HTTP request deadline elapses before the response finishes."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.timeout)"' },
+]
+
+[entries."http.too_large"]
+summary = "The loopback HTTP response headers or body exceed configured size limits."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.too_large)"' },
+]
+
+[entries."http.unsupported"]
+summary = "This platform build omits the loopback HTTP client implementation."
+source = "src/builder/mcp/loopback_http.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/loopback_http.cpp", pattern = '"(?P<value>http\.unsupported)"' },
+]
+
+# --- instrument.* ---
+
+[entries."instrument.exists"]
+summary = "A workspace instrument with that ID already exists and `overwrite` is false."
+source = "src/builder/session/session_blueprint.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_blueprint.cpp", pattern = '"(?P<value>instrument\.exists)"' },
+]
+
+[entries."instrument.not_blueprint"]
+summary = "The workspace instrument is malformed or does not declare `kind = \"blueprint\"`."
+source = "src/builder/session/instrument_files.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/instrument_files.cpp", pattern = '"(?P<value>instrument\.not_blueprint)"' },
+]
+
+[entries."instrument.not_found"]
+summary = "No saved blueprint instrument with the requested ID exists in the workspace."
+source = "src/builder/session/instrument_files.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/instrument_files.cpp", pattern = '"(?P<value>instrument\.not_found)"' },
+    { file = "web/src/blueprint/page.ts", pattern = "'(?P<value>instrument\\.not_found)'" },
+]
+
+[entries."instrument.write_failed"]
+summary = "The session layer fails to write the instrument manifest or blueprint file to disk."
+source = "src/builder/session/session_blueprint.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_blueprint.cpp", pattern = '"(?P<value>instrument\.write_failed)"' },
+]
+
+# --- interpret.* ---
+
+[entries."interpret.bad_request"]
+summary = "The interpretability service rejects an unknown or malformed RPC request."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.bad_request)"' },
+]
+
+[entries."interpret.baseline_required"]
+summary = "A patch sweep request runs without a prior baseline run."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.baseline_required)"' },
+]
+
+[entries."interpret.busy"]
+summary = "Too many interpretability requests or a trace already wait on the run connection."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.busy)"' },
+    { file = "src/host/live/live_controls.cpp", pattern = '"(?P<value>interpret\.busy)"' },
+]
+
+[entries."interpret.closed"]
+summary = "The interpretability service already closed and accepts no more requests."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.closed)"' },
+]
+
+[entries."interpret.controls_mismatch"]
+summary = "The interpretability service binds to a different controls instance than expected."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.controls_mismatch)"' },
+]
+
+[entries."interpret.missing_dictionary"]
+summary = "The hosted run attaches no feature dictionary to the interpretability service."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = 'raise Refused\("interpret\.missing_" \+ name' },
+    { file = "python/caliper/interp/_service.py", pattern = 'self\._resource\("dictionary"\)' },
+]
+
+[entries."interpret.missing_index"]
+summary = "The hosted run attaches no feature example index to the interpretability service."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = 'raise Refused\("interpret\.missing_" \+ name' },
+    { file = "python/caliper/interp/_service.py", pattern = 'self\._resource\("index"\)' },
+]
+
+[entries."interpret.missing_model"]
+summary = "The hosted run attaches no model or tokenizer to the interpretability service."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.missing_model)"' },
+]
+
+[entries."interpret.missing_trace"]
+summary = "No completed attribution trace is available for the requested lookup."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.missing_trace)"' },
+]
+
+[entries."interpret.missing_tracer"]
+summary = "The hosted run attaches no attribution tracer to the interpretability service."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = 'raise Refused\("interpret\.missing_" \+ name' },
+    { file = "python/caliper/interp/_service.py", pattern = 'self\._resource\("tracer"\)' },
+]
+
+[entries."interpret.not_feature"]
+summary = "The selected trace graph node is not a feature node."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.not_feature)"' },
+]
+
+[entries."interpret.refused"]
+summary = "The attached run or hub refuses the interpretability request or closes before it answers."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.refused)"' },
+    { file = "src/host/builder/app_session.cpp", pattern = '"(?P<value>interpret\.refused)"' },
+]
+
+[entries."interpret.resource_mismatch"]
+summary = "The interpretability service binds to a different resource registry than expected."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.resource_mismatch)"' },
+]
+
+[entries."interpret.result_limit"]
+summary = "The interpretability reply exceeds the maximum result size limit."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.result_limit)"' },
+]
+
+[entries."interpret.stopped"]
+summary = "The run or interpretability service stops before the request completes."
+source = "python/caliper/interp/_service.py"
+status = "active"
+copies = [
+    { file = "python/caliper/interp/_service.py", pattern = '"(?P<value>interpret\.stopped)"' },
+]
+
+[entries."interpret.unknown_request"]
+summary = "No retained interpretability request matches the polled request ID."
+source = "src/host/live/live_controls.cpp"
+status = "active"
+copies = [
+    { file = "src/host/live/live_controls.cpp", pattern = '"(?P<value>interpret\.unknown_request)"' },
+]
+
+[entries."interpret.unsupported"]
+summary = "The attached run, connection, or hub does not support the `interpretation` wire capability."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>interpret\.unsupported)"' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = '"(?P<value>interpret\.unsupported)"' },
+    { file = "src/host/live/live_attach.h", pattern = '"(?P<value>interpret\.unsupported)"' },
+    { file = "python/caliper/_controls.py", pattern = '"(?P<value>interpret\.unsupported)"' },
+]
+
+[entries."interpret.watch_changed"]
+summary = "The watched model or layer layout changes after publication setup."
+source = "python/caliper/_publish.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_publish.py", pattern = '"(?P<value>interpret\.watch_changed)"' },
+]
+
+# --- intervene.* ---
+
+[entries."intervene.bad_range"]
+summary = "An intervention sets `until_step` at or below `from_step` or the fork checkpoint step."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>intervene\.bad_range)"' },
+    { file = "python/caliper/_ablate.py", pattern = '"(?P<value>intervene\.bad_range)"' },
+]
+
+[entries."intervene.bad_request"]
+summary = "An intervention request carries invalid fields, parameters, or syntax."
+source = "python/caliper/_intervention_protocol.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_intervention_protocol.py", pattern = '"(?P<value>intervene\.bad_request)"' },
+]
+
+[entries."intervene.configuration_changed"]
+summary = "The intervention configuration changes while Caliper Python processes the request."
+source = "python/caliper/_controls_interventions.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_controls_interventions.py", pattern = '"(?P<value>intervene\.configuration_changed)"' },
+]
+
+[entries."intervene.hook_failed"]
+summary = "A model forward hook raises an exception during intervention execution."
+source = "python/caliper/_controls_interventions.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_controls_interventions.py", pattern = '"(?P<value>intervene\.hook_failed)"' },
+]
+
+[entries."intervene.no_controller"]
+summary = "No intervention controller attaches to the active model run."
+source = "python/caliper/_controls_interventions.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_controls_interventions.py", pattern = '"(?P<value>intervene\.no_controller)"' },
+]
+
+[entries."intervene.not_supported"]
+summary = "The attached script or backend does not support the `interventions` capability."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>intervene\.not_supported)"' },
+    { file = "python/caliper/_ablate.py", pattern = '"(?P<value>intervene\.not_supported)"' },
+]
+
+[entries."intervene.op_reserved"]
+summary = "The requested `steer` intervention operation stays reserved and unimplemented."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>intervene\.op_reserved)"' },
+    { file = "python/caliper/_ablate.py", pattern = '"(?P<value>intervene\.op_reserved)"' },
+]
+
+[entries."intervene.unknown_dictionary"]
+summary = "The intervention names a feature dictionary ID absent from the attached backend."
+source = "python/caliper/_ablate.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_ablate.py", pattern = '"(?P<value>intervene\.unknown_dictionary)"' },
+]
+
+[entries."intervene.unknown_feature"]
+summary = "The intervention names a feature index outside the target dictionary."
+source = "python/caliper/_ablate.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_ablate.py", pattern = '"(?P<value>intervene\.unknown_feature)"' },
+]
+
+[entries."intervene.unknown_point"]
+summary = "The attached model exposes no intervention point with the requested name."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>intervene\.unknown_point)"' },
+    { file = "python/caliper/_ablate.py", pattern = '"(?P<value>intervene\.unknown_point)"' },
+]
+
+# --- journal.* ---
+
+[entries."journal.apply_failed"]
+summary = "The session layer fails to replay a recorded command from the journal."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.apply_failed)"' },
+]
+
+[entries."journal.bad_event"]
+summary = "A command journal JSONL line is malformed or omits required event fields."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.bad_event)"' },
+]
+
+[entries."journal.closed"]
+summary = "The caller tries to append an event to a closed command journal."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.closed)"' },
+]
+
+[entries."journal.incomplete"]
+summary = "The command journal starts after sequence 1, so replay lacks earlier events."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.incomplete)"' },
+]
+
+[entries."journal.not_found"]
+summary = "No command journal file exists at the requested workspace path."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.not_found)"' },
+]
+
+[entries."journal.open_failed"]
+summary = "The command journal path is empty or the OS fails to open the file."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.open_failed)"' },
+]
+
+[entries."journal.redacted"]
+summary = "The command journal entry has redacted arguments that replay refuses to execute."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.redacted)"' },
+]
+
+[entries."journal.rotate_failed"]
+summary = "The command journal fails to rotate the log file on disk."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.rotate_failed)"' },
+]
+
+[entries."journal.unreplayable"]
+summary = "Journal replay reaches a marker where earlier history became inconsistent."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.unreplayable)"' },
+]
+
+[entries."journal.write_failed"]
+summary = "The command journal fails to write an event or reopen the file after rotation."
+source = "src/builder/commands/journal.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/journal.cpp", pattern = '"(?P<value>journal\.write_failed)"' },
+]
+
+# --- keystore.* ---
+
+[entries."keystore.bad_key"]
+summary = "The supplied API key is empty, too long, or contains disallowed control characters."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/key_store.cpp", pattern = '"(?P<value>keystore\.bad_key)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>keystore\.bad_key)"' },
+]
+
+[entries."keystore.bad_provider"]
+summary = "The provider ID breaks the `[a-z][a-z0-9_-]{0,31}` identifier rule."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/key_store.cpp", pattern = '"(?P<value>keystore\.bad_provider)"' },
+]
+
+[entries."keystore.failed"]
+summary = "The OS keychain or key helper fails to store, read, or delete a secret."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/key_store.cpp", pattern = '"(?P<value>keystore\.failed)"' },
+]
+
+[entries."keystore.no_key_needed"]
+summary = "The selected local provider preset requires no API key."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/key_store.cpp", pattern = '"(?P<value>keystore\.no_key_needed)"' },
+]
+
+[entries."keystore.not_found"]
+summary = "The key store holds no API key for the requested model provider."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/key_store.cpp", pattern = '"(?P<value>keystore\.not_found)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>keystore\.not_found)"' },
+]
+
+[entries."keystore.unsupported"]
+summary = "This platform build omits system key storage support."
+source = "src/builder/agent/key_store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/agent/key_store.cpp", pattern = '"(?P<value>keystore\.unsupported)"' },
+]
+
+# --- layout.* ---
+
+[entries."layout.invalid"]
+summary = "A layout edit leaves the layout empty, names an invalid node, or sets bad split shares."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>layout\.invalid)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>layout\.invalid)"' },
+]
+
+[entries."layout.locked"]
+summary = "The blueprint sets `instrument.layout_locked` to true and blocks layout structure edits."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>layout\.locked)"' },
+    { file = "web/src/blueprint/page.ts", pattern = "'(?P<value>layout\\.locked)'" },
+]
+
+[entries."layout.same_panel"]
+summary = "A `layout.place` request tries to place a panel relative to that same panel."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>layout\.same_panel)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>layout\.same_panel)"' },
+]
+
+# --- loader.* ---
+
+[entries."loader.arrow_not_available"]
+summary = "This build of Caliper App lacks a native reader for Arrow IPC files."
+source = "src/builder/loaders/tabular.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tabular.cpp", pattern = '"(?P<value>loader\.arrow_not_available)"' },
+]
+
+[entries."loader.bad_id"]
+summary = "A loader or output ID breaks the `[a-z][a-z0-9_-]{0,63}` identifier rule."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.bad_id)"' },
+]
+
+[entries."loader.bad_value"]
+summary = "A loader recipe field or reader option holds an invalid type or value."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.bad_value)"' },
+]
+
+[entries."loader.database"]
+summary = "The loader store fails to open or initialize the workspace DuckDB database."
+source = "src/builder/loaders/db.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/db.cpp", pattern = '"(?P<value>loader\.database)"' },
+]
+
+[entries."loader.exists"]
+summary = "A workspace loader with the requested ID already exists."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>loader\.exists)"' },
+]
+
+[entries."loader.hdf5_not_available"]
+summary = "This build of Caliper App lacks HDF5 support and cannot read HDF5 files."
+source = "src/builder/loaders/hdf5.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/hdf5.cpp", pattern = '"(?P<value>loader\.hdf5_not_available)"' },
+]
+
+[entries."loader.id_mismatch"]
+summary = "The `[loader]` ID inside the updated recipe disagrees with the target loader ID."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>loader\.id_mismatch)"' },
+]
+
+[entries."loader.invalid"]
+summary = "The supplied loader TOML recipe fails parser or schema validation."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>loader\.invalid)"' },
+]
+
+[entries."loader.io"]
+summary = "The loader fails to open, read, write, map, or inspect an input, script, or output file."
+source = "src/builder/loaders/file_io.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/file_io.cpp", pattern = '"(?P<value>loader\.io)"' },
+]
+
+[entries."loader.json_not_available"]
+summary = "The embedded DuckDB build lacks the JSON extension needed to read JSON files."
+source = "src/builder/loaders/tabular.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tabular.cpp", pattern = '"(?P<value>loader\.json_not_available)"' },
+]
+
+[entries."loader.malformed"]
+summary = "An image, NPY, NPZ, safetensors, WAV, ZIP, or Python loader result file is corrupt."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.malformed)"' },
+]
+
+[entries."loader.missing_key"]
+summary = "A loader recipe or reader block omits a required key."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.missing_key)"' },
+]
+
+[entries."loader.name_collision"]
+summary = "Two loader outputs declare the same name or collide with another output."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.name_collision)"' },
+]
+
+[entries."loader.no_match"]
+summary = "The loader input path or glob pattern matches no regular files."
+source = "src/builder/loaders/paths.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/paths.cpp", pattern = '"(?P<value>loader\.no_match)"' },
+]
+
+[entries."loader.no_reader"]
+summary = "No native Caliper file reader recognizes the input file format."
+source = "src/builder/loaders/inference.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/inference.cpp", pattern = '"(?P<value>loader\.no_reader)"' },
+]
+
+[entries."loader.not_found"]
+summary = "No workspace loader with the requested ID exists."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.not_found)"' },
+]
+
+[entries."loader.parse"]
+summary = "The loader parser rejects invalid TOML syntax or depth in a recipe or `inputs.toml`."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.parse)"' },
+]
+
+[entries."loader.path_not_allowed"]
+summary = "An input, script, or database path falls outside granted workspace and allowlist folders."
+source = "src/builder/loaders/paths.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/paths.cpp", pattern = '"(?P<value>loader\.path_not_allowed)"' },
+]
+
+[entries."loader.path_refused"]
+summary = "Workspace path safety checks refuse the requested import path."
+source = "src/builder/session/session_catalog.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_catalog.cpp", pattern = '"(?P<value>loader\.path_refused)"' },
+]
+
+[entries."loader.pickle_refused"]
+summary = "Caliper App refuses pickle files (`.pkl`, `.pt`, object `.npy` or `.npz`) for safety."
+source = "src/builder/loaders/refusals.h"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/refusals.h", pattern = '"(?P<value>loader\.pickle_refused)"' },
+]
+
+[entries."loader.protected_file"]
+summary = "A loader write targets or resolves to a protected workspace settings file."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.protected_file)"' },
+]
+
+[entries."loader.python_failed"]
+summary = "The Python loader subprocess fails to start or exits with a non-zero status."
+source = "src/builder/loaders/python_loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/python_loader.cpp", pattern = '"(?P<value>loader\.python_failed)"' },
+]
+
+[entries."loader.python_needs_approval"]
+summary = "Execution of a Python loader requires explicit user approval first."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.python_needs_approval)"' },
+]
+
+[entries."loader.python_not_available"]
+summary = "Caliper App finds no runnable Python interpreter for the Python loader."
+source = "src/builder/loaders/python_loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/python_loader.cpp", pattern = '"(?P<value>loader\.python_not_available)"' },
+]
+
+[entries."loader.python_timeout"]
+summary = "Caliper App terminates the Python loader after the execution timeout elapses."
+source = "src/builder/loaders/python_loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/python_loader.cpp", pattern = '"(?P<value>loader\.python_timeout)"' },
+]
+
+[entries."loader.reader_mismatch"]
+summary = "The file magic bytes disagree with the filename extension or configured reader."
+source = "src/builder/loaders/inference.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/inference.cpp", pattern = '"(?P<value>loader\.reader_mismatch)"' },
+]
+
+[entries."loader.refused"]
+summary = "The builder pane uses this fallback code when a refused `data.import` item omits `code`."
+source = "src/host/builder/builder_pane.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>loader\.refused)"' },
+]
+
+[entries."loader.source_exists"]
+summary = "A DuckDB table or view with that output name already belongs to another loader."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.source_exists)"' },
+]
+
+[entries."loader.sql"]
+summary = "DuckDB fails to execute an internal SQL statement in the loader store."
+source = "src/builder/loaders/db.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/db.cpp", pattern = '"(?P<value>loader\.sql)"' },
+]
+
+[entries."loader.sql_not_select"]
+summary = "A read-only query in the DuckDB loader store is not a single `SELECT` statement."
+source = "src/builder/loaders/db.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/db.cpp", pattern = '"(?P<value>loader\.sql_not_select)"' },
+]
+
+[entries."loader.table_not_found"]
+summary = "The loader input or Python output produces no table with the declared name."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.table_not_found)"' },
+]
+
+[entries."loader.tensor_not_found"]
+summary = "The input archive or Python output holds no tensor with the requested name."
+source = "src/builder/loaders/store.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/store.cpp", pattern = '"(?P<value>loader\.tensor_not_found)"' },
+]
+
+[entries."loader.too_large"]
+summary = "An input file, image, tensor, archive member, or recipe exceeds loader byte or row limits."
+source = "src/builder/loaders/file_io.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/file_io.cpp", pattern = '"(?P<value>loader\.too_large)"' },
+]
+
+[entries."loader.too_many_files"]
+summary = "A loader glob pattern matches more files than the loader file limit permits."
+source = "src/builder/loaders/paths.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/paths.cpp", pattern = '"(?P<value>loader\.too_many_files)"' },
+]
+
+[entries."loader.truncated"]
+summary = "A binary input file ends before the byte count declared in the file header."
+source = "src/builder/loaders/file_io.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/file_io.cpp", pattern = '"(?P<value>loader\.truncated)"' },
+]
+
+[entries."loader.unknown_key"]
+summary = "A loader recipe, reader block, or `inputs.toml` contains an unrecognized key."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.unknown_key)"' },
+]
+
+[entries."loader.unsupported"]
+summary = "The loader format version, dtype, compression method, or file variant lacks support."
+source = "src/builder/loaders/loader.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/loader.cpp", pattern = '"(?P<value>loader\.unsupported)"' },
+]
+
+# --- mcp.* ---
+
+[entries."mcp.app_busy"]
+summary = "Caliper HTTP API returns HTTP 503 because Caliper App is busy or shuts down."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.app_busy)"' },
+]
+
+[entries."mcp.app_timeout"]
+summary = "Caliper HTTP API returns HTTP 504 because the frame thread of Caliper App times out."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.app_timeout)"' },
+]
+
+[entries."mcp.app_unreachable"]
+summary = "Caliper MCP cannot reach Caliper HTTP API at the address in `api.json`."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.app_unreachable)"' },
+]
+
+[entries."mcp.bad_api_file"]
+summary = "Caliper MCP cannot read `api.json` or rejects the file schema."
+source = "src/builder/mcp/api_file.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/api_file.cpp", pattern = '"(?P<value>mcp\.bad_api_file)"' },
+]
+
+[entries."mcp.bad_command_table"]
+summary = "The payload from `GET /v0/commands` is malformed or is not a valid command table."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.bad_command_table)"' },
+]
+
+[entries."mcp.bad_descriptor"]
+summary = "Caliper MCP drops a command descriptor from `tools/list` after validation fails."
+source = "src/builder/mcp/tools.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/tools.cpp", pattern = '"(?P<value>mcp\.bad_descriptor)"' },
+]
+
+[entries."mcp.bad_option"]
+summary = "A command-line flag passed to `caliper-mcp` holds an invalid value."
+source = "src/builder/mcp/server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/server.cpp", pattern = '"(?P<value>mcp\.bad_option)"' },
+]
+
+[entries."mcp.bad_resource_dir"]
+summary = "A configured Caliper MCP documentation or SDK folder does not exist or is not a directory."
+source = "src/builder/mcp/resources.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/resources.cpp", pattern = '"(?P<value>mcp\.bad_resource_dir)"' },
+]
+
+[entries."mcp.bad_response"]
+summary = "Caliper HTTP API returns an unexpected HTTP status or malformed JSON envelope to Caliper MCP."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.bad_response)"' },
+]
+
+[entries."mcp.cancelled"]
+summary = "The caller cancels the MCP tool call before Caliper HTTP API answers."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.cancelled)"' },
+]
+
+[entries."mcp.forbidden"]
+summary = "Caliper HTTP API refuses the Caliper MCP request with HTTP 403."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.forbidden)"' },
+]
+
+[entries."mcp.http_error"]
+summary = "Caliper HTTP API returns an unhandled non-200 HTTP status to Caliper MCP."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.http_error)"' },
+]
+
+[entries."mcp.invalid_result"]
+summary = "Caliper App returns a command result that is neither a JSON object nor an image payload."
+source = "src/builder/mcp/tools.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/tools.cpp", pattern = '"(?P<value>mcp\.invalid_result)"' },
+]
+
+[entries."mcp.no_api_file"]
+summary = "Caliper MCP finds no `api.json` file because Caliper App does not run with `--api`."
+source = "src/builder/mcp/api_file.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/api_file.cpp", pattern = '"(?P<value>mcp\.no_api_file)"' },
+]
+
+[entries."mcp.no_command_layer"]
+summary = "The active Caliper App lacks builder support and returns HTTP 404 on command routes."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.no_command_layer)"' },
+]
+
+[entries."mcp.resource_not_found"]
+summary = "The requested MCP resource URI does not exist and maps to JSON-RPC `-32002`."
+source = "src/builder/mcp/resources.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/resources.cpp", pattern = '"(?P<value>mcp\.resource_not_found)"' },
+]
+
+[entries."mcp.resource_unreadable"]
+summary = "The requested MCP resource file exists on disk, but Caliper MCP cannot read it."
+source = "src/builder/mcp/resources.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/resources.cpp", pattern = '"(?P<value>mcp\.resource_unreadable)"' },
+]
+
+[entries."mcp.response_too_large"]
+summary = "The HTTP response from Caliper App exceeds the Caliper MCP client size cap."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.response_too_large)"' },
+]
+
+[entries."mcp.timeout"]
+summary = "Caliper App does not answer the Caliper MCP request before the client timeout elapses."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.timeout)"' },
+]
+
+[entries."mcp.unauthorized"]
+summary = "Caliper HTTP API rejects the bearer token in `api.json` with HTTP 401."
+source = "src/builder/mcp/app_client.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/app_client.cpp", pattern = '"(?P<value>mcp\.unauthorized)"' },
+]
+
+# --- panel.* ---
+
+[entries."panel.data_failed"]
+summary = "The session layer fails to encode the resolved panel data payload into JSON."
+source = "src/builder/session/panel_data.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/panel_data.cpp", pattern = '"(?P<value>panel\.data_failed)"' },
+]
+
+[entries."panel.exists"]
+summary = "The open blueprint already contains a panel with the requested ID."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>panel\.exists)"' },
+]
+
+[entries."panel.id_immutable"]
+summary = "A `panel.patch` request tries to change the immutable `id` of a panel."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = 'fail\(n \+ "\.id_immutable"' },
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = 'patch_refusal\(r\.diagnostics, "panel"\)' },
+]
+
+[entries."panel.not_closable"]
+summary = "Caliper App or Caliper Web refuses panel removal because `closable` is `false`."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>panel\.not_closable)"' },
+    { file = "web/src/blueprint/page.ts", pattern = "'(?P<value>panel\\.not_closable)'" },
+]
+
+[entries."panel.not_found"]
+summary = "No panel with the requested ID exists in the open blueprint."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>panel\.not_found)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>panel\.not_found)"' },
+    { file = "web/src/blueprint/page.ts", pattern = "'(?P<value>panel\\.not_found)'" },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>panel\\.not_found)'" },
+]
+
+[entries."panel.render_failed"]
+summary = "Caliper App fails to render the target panel offscreen or encode the PNG output."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '"(?P<value>panel\.render_failed)"' },
+]
+
+# --- parity.* ---
+
+[entries."parity.frame"]
+summary = "The draw parity harness fails to submit a WebGPU frame."
+source = "web/wasm/src/draw_parity.cpp"
+status = "active"
+copies = [
+    { file = "web/wasm/src/draw_parity.cpp", pattern = '"(?P<value>parity\.frame)"' },
+]
+
+[entries."parity.readback"]
+summary = "The draw parity harness fails to read pixels back from a render target."
+source = "web/wasm/src/draw_parity.cpp"
+status = "active"
+copies = [
+    { file = "web/wasm/src/draw_parity.cpp", pattern = '"(?P<value>parity\.readback)"' },
+]
+
+[entries."parity.target"]
+summary = "The draw parity harness fails to create an offscreen color, ID, or depth render target."
+source = "web/wasm/src/draw_parity.cpp"
+status = "active"
+copies = [
+    { file = "web/wasm/src/draw_parity.cpp", pattern = '"(?P<value>parity\.target)"' },
+]
+
+# --- permissions.* ---
+
+[entries."permissions.lock_failed"]
+summary = "The permissions store fails to acquire the lock on the agent permissions file."
+source = "src/builder/commands/permissions.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/permissions.cpp", pattern = '"(?P<value>permissions\.lock_failed)"' },
+]
+
+[entries."permissions.no_principal"]
+summary = "A permission mode change names a principal outside side chat and Caliper MCP."
+source = "src/builder/session/session_permissions.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_permissions.cpp", pattern = '"(?P<value>permissions\.no_principal)"' },
+]
+
+[entries."permissions.no_rule"]
+summary = "The approval request cannot form a reusable permission rule and requires a per-card decision."
+source = "src/builder/session/session_permissions.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_permissions.cpp", pattern = '"(?P<value>permissions\.no_rule)"' },
+]
+
+[entries."permissions.read_failed"]
+summary = "The session layer fails to read the persisted agent permissions file before an update."
+source = "src/builder/session/session_permissions.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_permissions.cpp", pattern = '"(?P<value>permissions\.read_failed)"' },
+]
+
+[entries."permissions.write_failed"]
+summary = "The permissions store fails to write the updated agent permissions file to disk."
+source = "src/builder/commands/permissions.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/commands/permissions.cpp", pattern = '"(?P<value>permissions\.write_failed)"' },
+]
+
+# --- piece.* ---
+
+[entries."piece.bad_binding"]
+summary = "A piece input is unbound, unknown, or incompatible with the tensor dtype, rank, or layout."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.bad_binding)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>piece\.bad_binding)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>piece\.bad_binding)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>piece\.bad_binding)"' },
+]
+
+[entries."piece.bad_manifest"]
+summary = "A `piece.toml` manifest breaks key, range, count, half-presence, or identifier rules."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.bad_manifest)"' },
+    { file = "src/builder/session/piece_commands.cpp", pattern = '"(?P<value>piece\.bad_manifest)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>piece\.bad_manifest)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>piece\.bad_manifest)"' },
+]
+
+[entries."piece.bad_name"]
+summary = "A piece name breaks `[a-z][a-z0-9_]{0,31}` or sets a version outside `1..1000000`."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.bad_name)"' },
+]
+
+[entries."piece.bad_path"]
+summary = "A piece file path leaves the piece folder, follows a symlink, exceeds size caps, or uses bad characters."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.bad_path)"' },
+]
+
+[entries."piece.cycle"]
+summary = "Piece dependencies or program buffer-input links form a cycle."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.cycle)"' },
+]
+
+[entries."piece.exists"]
+summary = "The workspace already stores a piece with that name and version."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.exists)"' },
+]
+
+[entries."piece.hash_mismatch"]
+summary = "The pinned SHA-256 hash disagrees with the resolved piece manifest and WGSL files."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.hash_mismatch)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>piece\.hash_mismatch)"' },
+]
+
+[entries."piece.in_use"]
+summary = "Caliper App refuses piece removal because a program in the open blueprint pins that piece."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.in_use)"' },
+]
+
+[entries."piece.internal"]
+summary = "The piece command dispatcher catches an unexpected C++ exception."
+source = "src/builder/session/piece_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/piece_commands.cpp", pattern = '"(?P<value>piece\.internal)"' },
+]
+
+[entries."piece.missing"]
+summary = "A blueprint program pins a piece name and version absent from the library and workspace."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.missing)"' },
+]
+
+[entries."piece.not_found"]
+summary = "No library, workspace, or inline piece matches the requested name, version, or file."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.not_found)"' },
+]
+
+[entries."piece.read_only"]
+summary = "Caliper App refuses deletion of a read-only built-in library piece."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.read_only)"' },
+]
+
+[entries."piece.unknown_import"]
+summary = "A piece imports an unknown library module or calls an item absent from that module."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>piece\.unknown_import)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>piece\.unknown_import)"' },
+]
+
+# --- preview.* ---
+
+[entries."preview.bad_scope"]
+summary = "A `preview.begin` call sets both a panel scope and a source scope."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.bad_scope)"' },
+]
+
+[entries."preview.exists"]
+summary = "A preview with the requested ID already exists in the active session."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.exists)"' },
+]
+
+[entries."preview.expired"]
+summary = "The session drops the preview after the inactivity deadline elapses."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.expired)"' },
+]
+
+[entries."preview.not_allowed"]
+summary = "An agent or MCP origin tries to commit a preview that only the user accepts."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.not_allowed)"' },
+]
+
+[entries."preview.not_found"]
+summary = "No open preview matches the requested preview ID."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.not_found)"' },
+]
+
+[entries."preview.not_previewable"]
+summary = "A command that changes state outside the open blueprint cannot run inside a preview."
+source = "src/builder/session/session.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session.cpp", pattern = '"(?P<value>preview\.not_previewable)"' },
+]
+
+[entries."preview.out_of_scope"]
+summary = "An edit inside a scoped preview tries to change a target outside that scope."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.out_of_scope)"' },
+]
+
+[entries."preview.too_large"]
+summary = "Stored argument bytes in the preview edit stack exceed the preview memory limit."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.too_large)"' },
+]
+
+[entries."preview.too_many"]
+summary = "The session already holds the maximum number of open previews."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.too_many)"' },
+]
+
+[entries."preview.too_many_edits"]
+summary = "The preview reaches the maximum number of stacked edits."
+source = "src/builder/session/session_preview.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_preview.cpp", pattern = '"(?P<value>preview\.too_many_edits)"' },
+]
+
+# --- probe.* ---
+
+[entries."probe.cut_off"]
+summary = "The model provider closes the probe response stream before completion."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.cut_off)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.cut_off)"' },
+]
+
+[entries."probe.failed"]
+summary = "The provider probe receives an unexpected HTTP failure status."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.failed)"' },
+]
+
+[entries."probe.forbidden"]
+summary = "The model provider refuses the probe request with HTTP 403."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.forbidden)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.forbidden)"' },
+]
+
+[entries."probe.key_rejected"]
+summary = "The model provider rejects the configured API key during the probe."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.key_rejected)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.key_rejected)"' },
+]
+
+[entries."probe.model_unavailable"]
+summary = "The configured model provider reports that the selected model is unavailable."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.model_unavailable)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.model_unavailable)"' },
+]
+
+[entries."probe.no_key"]
+summary = "No API key exists for the provider that Caliper Agent probes."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.no_key)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.no_key)"' },
+]
+
+[entries."probe.server_error"]
+summary = "The model provider returns an HTTP 5xx server error during the probe."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.server_error)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.server_error)"' },
+]
+
+[entries."probe.timeout"]
+summary = "The model provider probe times out without an answer."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.timeout)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.timeout)"' },
+]
+
+[entries."probe.unreachable"]
+summary = "Caliper Agent cannot reach the model provider endpoint over the network."
+source = "python/caliper/agent/probe.py"
+status = "active"
+copies = [
+    { file = "python/caliper/agent/probe.py", pattern = '"(?P<value>probe\.unreachable)"' },
+    { file = "src/host/builder/agent_settings.cpp", pattern = '"(?P<value>probe\.unreachable)"' },
+]
+
+# --- process.* ---
+
+[entries."process.bad_argument"]
+summary = "Subprocess launch receives an empty argument list, invalid environment entry, or bad option."
+source = "src/builder/acp/subprocess.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/subprocess.cpp", pattern = '"(?P<value>process\.bad_argument)"' },
+]
+
+[entries."process.not_found"]
+summary = "The subprocess runner finds no requested executable on disk or on `PATH`."
+source = "src/builder/acp/subprocess.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/subprocess.cpp", pattern = '"(?P<value>process\.not_found)"' },
+]
+
+[entries."process.spawn_failed"]
+summary = "The OS fails to create pipes or spawn the child process."
+source = "src/builder/acp/subprocess.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/subprocess.cpp", pattern = '"(?P<value>process\.spawn_failed)"' },
+]
+
+[entries."process.unsupported"]
+summary = "This platform build omits subprocess launch or pipe support."
+source = "src/builder/acp/subprocess.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/subprocess.cpp", pattern = '"(?P<value>process\.unsupported)"' },
+]
+
+# --- program.* ---
+
+[entries."program.bad_layout"]
+summary = "A piece buffer declares an invalid element type, struct name, field list, or storage stride."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.bad_layout)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.bad_layout)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>program\.bad_layout)"' },
+]
+
+[entries."program.bad_pass"]
+summary = "A derive or draw pass declares an invalid kind, entry name, vertex source, target, or state."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.bad_pass)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.bad_pass)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>program\.bad_pass)"' },
+]
+
+[entries."program.bad_pick"]
+summary = "The `draw.pick` map declares invalid fields or lacks a pick pass or required resource."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.bad_pick)"' },
+]
+
+[entries."program.bad_resource"]
+summary = "A piece resource declares an invalid kind, dimension, format, count, byte size, or duplicate ID."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.bad_resource)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.bad_resource)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>program\.bad_resource)"' },
+]
+
+[entries."program.bad_target"]
+summary = "A GPU program or piece targets an absent panel, non-scene panel, or invalid output target."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.bad_target)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>program\.bad_target)"' },
+    { file = "python/caliper/_programs.py", pattern = '"(?P<value>program\.bad_target)"' },
+]
+
+[entries."program.bad_text"]
+summary = "The `draw.text` anchor or string table breaks limits, layout rules, or label parameter rules."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.bad_text)"' },
+]
+
+[entries."program.binding_not_allowed"]
+summary = "Piece WGSL declares `@group` or `@binding` directly or writes to a read-only resource."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.binding_not_allowed)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.binding_not_allowed)"' },
+]
+
+[entries."program.binding_undeclared"]
+summary = "A one-pass WGSL module binds a variable absent from the program header."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.binding_undeclared)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.binding_undeclared)"' },
+]
+
+[entries."program.browser_refused"]
+summary = "WebGPU refuses to compile the WGSL shader or build a pipeline in Caliper Web."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.browser_refused)"' },
+    { file = "web/wasm/src/scene_selftest.cpp", pattern = '"(?P<value>program\.browser_refused)"' },
+]
+
+[entries."program.camera_conflict"]
+summary = "Two programs in the same scene panel require incompatible camera modes."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.camera_conflict)"' },
+]
+
+[entries."program.compile_failed"]
+summary = "The `caliper-wgsl` compiler fails to parse, validate, or translate the WGSL shader."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.compile_failed)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.compile_failed)"' },
+]
+
+[entries."program.compiler_unavailable"]
+summary = "This build omits `caliper-wgsl`, so local WGSL compilation cannot run."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.compiler_unavailable)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.compiler_unavailable)"' },
+]
+
+[entries."program.device_lost"]
+summary = "The GPU device resets during a producer compute pass and halts all programs."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.device_lost)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.device_lost)"' },
+]
+
+[entries."program.directive_not_allowed"]
+summary = "A WGSL source contains a forbidden `enable`, `requires`, or `diagnostic` directive."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.directive_not_allowed)"' },
+    { file = "src/builder/programs/pieces.cpp", pattern = '"(?P<value>program\.directive_not_allowed)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.directive_not_allowed)"' },
+]
+
+[entries."program.draw_over_memory"]
+summary = "The draw half of a piece exceeds the declared `draw.memory_mb` GPU memory limit."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.draw_over_memory)"' },
+]
+
+[entries."program.draw_over_time"]
+summary = "The draw half exceeds `draw.frame_ms` for 30 consecutive frames or stays late."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.draw_over_time)"' },
+]
+
+[entries."program.draw_timeout"]
+summary = "A piece draw frame times out or hits the GPU driver hang guard."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.draw_timeout)"' },
+]
+
+[entries."program.entry_stage"]
+summary = "A piece entry point is absent, uses the reserved name `main`, or mismatches the shader stage."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.entry_stage)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.entry_stage)"' },
+]
+
+[entries."program.exists"]
+summary = "The open blueprint already declares a program with the requested ID."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.exists)"' },
+]
+
+[entries."program.form_mixed"]
+summary = "A blueprint `[[program]]` mixes piece-pin keys with legacy one-pass WGSL keys."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.form_mixed)"' },
+    { file = "src/builder/blueprint/json_form.cpp", pattern = '"(?P<value>program\.form_mixed)"' },
+]
+
+[entries."program.import_refused"]
+summary = "The producer refuses zero-copy read-only tensor import because of device, layout, or buffer checks."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.import_refused)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.import_refused)"' },
+    { file = "python/caliper/_programs.py", pattern = '"(?P<value>program\.import_refused)"' },
+    { file = "python/src/_producer.mm", pattern = '"(?P<value>program\.import_refused)"' },
+]
+
+[entries."program.interface_mismatch"]
+summary = "Vertex shader outputs disagree with fragment inputs, or fragment outputs disagree with targets."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.interface_mismatch)"' },
+]
+
+[entries."program.layer_refused"]
+summary = "The Metal or Vulkan backend rejects a shader, pipeline, or compute or draw submission."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.layer_refused)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.layer_refused)"' },
+    { file = "python/caliper/_programs_types.py", pattern = '"(?P<value>program\.layer_refused)"' },
+]
+
+[entries."program.needs_review"]
+summary = "A GPU program in a foreign blueprint has an unreviewed hash and awaits user review."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.needs_review)"' },
+    { file = "src/builder/session/panel_data_viewer.cpp", pattern = '"(?P<value>program\.needs_review)"' },
+    { file = "src/host/live/live_programs.h", pattern = '"(?P<value>program\.needs_review)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.needs_review)"' },
+]
+
+[entries."program.no_entry"]
+summary = "A one-pass GPU program WGSL source lacks a compute entry point."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.no_entry)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.no_entry)"' },
+]
+
+[entries."program.not_built"]
+summary = "This build omits programmable-graphics composer, hash, or reflection checks."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.not_built)"' },
+]
+
+[entries."program.not_checked"]
+summary = "The editor saves a program without local WGSL compilation because `caliper-wgsl` is absent."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.not_checked)"' },
+]
+
+[entries."program.not_found"]
+summary = "No program with the requested ID exists in the open blueprint."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.not_found)"' },
+]
+
+[entries."program.output_mismatch"]
+summary = "A one-pass program output declaration disagrees with WGSL storage slots or output kind."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.output_mismatch)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.output_mismatch)"' },
+    { file = "python/caliper/_programs.py", pattern = '"(?P<value>program\.output_mismatch)"' },
+    { file = "python/src/_producer.mm", pattern = '"(?P<value>program\.output_mismatch)"' },
+]
+
+[entries."program.over_budget"]
+summary = "Program compute passes exceed the training-time overhead budget at the cadence cap."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.over_budget)"' },
+    { file = "python/caliper/_programs_cadence.py", pattern = '"(?P<value>program\.over_budget)"' },
+]
+
+[entries."program.over_limits"]
+summary = "A GPU program exceeds count, workgroup, parameter, time, or memory declaration limits."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.over_limits)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.over_limits)"' },
+    { file = "python/caliper/_programs.py", pattern = '"(?P<value>program\.over_limits)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>program\.over_limits)"' },
+]
+
+[entries."program.over_memory"]
+summary = "Producer program outputs and tensors exceed `memory_mb` or the runtime memory budget."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.over_memory)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.over_memory)"' },
+]
+
+[entries."program.over_time"]
+summary = "A producer compute pass exceeds the `time_ms` budget and stops."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.over_time)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.over_time)"' },
+    { file = "python/caliper/_programs_step.py", pattern = '"(?P<value>program\.over_time)"' },
+]
+
+[entries."program.over_web_limits"]
+summary = "A piece pass exceeds WebGPU default limits for slots, textures, stage variables, or workgroups."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.over_web_limits)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.over_web_limits)"' },
+]
+
+[entries."program.params_mismatch"]
+summary = "The declared `params` names or types disagree with `struct Params` in WGSL."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.params_mismatch)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.params_mismatch)"' },
+]
+
+[entries."program.reserved_name"]
+summary = "Piece WGSL declares an identifier that starts with `caliper_`, `Caliper`, `CALIPER_`, or contains `__`."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.reserved_name)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.reserved_name)"' },
+]
+
+[entries."program.resource_too_large"]
+summary = "A published resource version exceeds the declared byte or dimension cap of the piece resource."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.resource_too_large)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>program\.resource_too_large)"' },
+]
+
+[entries."program.resources_unavailable"]
+summary = "The attached producer does not announce the wire `resources` capability required by pieces."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.resources_unavailable)"' },
+    { file = "src/host/live/live_programs.h", pattern = '"(?P<value>program\.resources_unavailable)"' },
+]
+
+[entries."program.target_cycle"]
+summary = "A draw pass reads the render target it writes, or reads an unwritten offscreen target."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.target_cycle)"' },
+]
+
+[entries."program.timeout"]
+summary = "A producer GPU compute pass times out and halts all programs on the runtime."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.timeout)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.timeout)"' },
+]
+
+[entries."program.too_large"]
+summary = "The program WGSL source exceeds the 64 KiB maximum byte limit."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.too_large)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.too_large)"' },
+]
+
+[entries."program.unavailable"]
+summary = "The producer GPU program runtime is closed, unsupported on this platform, or not announced."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.unavailable)"' },
+    { file = "src/host/live/live_programs.h", pattern = '"(?P<value>program\.unavailable)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.unavailable)"' },
+    { file = "python/caliper/_net_programs.py", pattern = '"(?P<value>program\.unavailable)"' },
+    { file = "python/src/_producer.mm", pattern = '"(?P<value>program\.unavailable)"' },
+]
+
+[entries."program.unknown_input"]
+summary = "A program names an input tensor handle or live name absent from the producer runtime."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.unknown_input)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.unknown_input)"' },
+    { file = "python/caliper/_programs.py", pattern = '"(?P<value>program\.unknown_input)"' },
+]
+
+[entries."program.unknown_resource"]
+summary = "A pass, pick map, or text table names a resource or target ID absent from the piece."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.unknown_resource)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.unknown_resource)"' },
+    { file = "python/caliper/_programs_pieces.py", pattern = '"(?P<value>program\.unknown_resource)"' },
+]
+
+[entries."program.workgroup_memory"]
+summary = "A compute entry point declares `var<workgroup>` shared memory, which the piece sandbox forbids."
+source = "src/builder/include/caliper_builder/programs/pieces.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '"(?P<value>program\.workgroup_memory)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.workgroup_memory)"' },
+]
+
+[entries."program.writes_input"]
+summary = "A program declares a training input tensor with write access instead of `var<storage, read>`."
+source = "src/builder/include/caliper_builder/programs/sandbox.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '"(?P<value>program\.writes_input)"' },
+    { file = "src/host/producer/producer.mm", pattern = '"(?P<value>program\.writes_input)"' },
+]
+
+# --- query.* ---
+
+[entries."query.timeout"]
+summary = "DuckDB interrupts an internal SQL query after the silence timeout elapses."
+source = "src/builder/loaders/db.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/db.cpp", pattern = '"(?P<value>query\.timeout)"' },
+]
+
+# --- resolve.* ---
+
+[entries."resolve.bad_transform"]
+summary = "A transform step in an operator chain is not a runnable operator."
+source = "src/builder/session/operator_steps.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/operator_steps.cpp", pattern = '"(?P<value>resolve\.bad_transform)"' },
+]
+
+[entries."resolve.busy"]
+summary = "Panel data resolution waits because a background loader mutates the workspace store."
+source = "src/host/builder/blueprint_page.cpp"
+status = "active"
+copies = [
+    { file = "src/host/builder/blueprint_page.cpp", pattern = '"(?P<value>resolve\.busy)"' },
+]
+
+[entries."resolve.cycle"]
+summary = "Derived source resolution finds a cycle in `from` links."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.cycle)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.cycle)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.cycle)'" },
+]
+
+[entries."resolve.failed"]
+summary = "The blueprint resolver catches an unexpected exception during panel source resolution."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.failed)"' },
+]
+
+[entries."resolve.not_a_tensor"]
+summary = "A tensor transform or tensor slot receives a tabular source instead of a tensor."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.not_a_tensor)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.not_a_tensor)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.not_a_tensor)'" },
+]
+
+[entries."resolve.not_tabular"]
+summary = "A column lookup or SQL operation receives a tensor source instead of a table."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.not_tabular)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.not_tabular)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.not_tabular)'" },
+]
+
+[entries."resolve.operator_shape"]
+summary = "A runtime operator transform receives a tensor with an invalid rank or shape."
+source = "src/builder/session/operator_steps.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/operator_steps.cpp", pattern = '"(?P<value>resolve\.operator_shape)"' },
+]
+
+[entries."resolve.out_of_range"]
+summary = "A dynamic reference or history window index evaluates outside valid bounds."
+source = "src/builder/session/references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/references.cpp", pattern = '"(?P<value>resolve\.out_of_range)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.out_of_range)"' },
+]
+
+[entries."resolve.query_failed"]
+summary = "DuckDB fails to execute a blueprint SQL source query."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.query_failed)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.query_failed)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.query_failed)'" },
+]
+
+[entries."resolve.reference_not_allowed"]
+summary = "A literal-only transform parameter holds a dynamic reference at resolution time."
+source = "src/builder/session/references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/references.cpp", pattern = '"(?P<value>resolve\.reference_not_allowed)"' },
+]
+
+[entries."resolve.shape"]
+summary = "Kept step tensors inside a `window` transform change shape across the window."
+source = "src/builder/session/steps_window.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/steps_window.cpp", pattern = '"(?P<value>resolve\.shape)"' },
+]
+
+[entries."resolve.timeout"]
+summary = "A blueprint SQL source query exceeds the DuckDB silence timeout."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.timeout)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.timeout)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.timeout)'" },
+]
+
+[entries."resolve.too_large"]
+summary = "A resolved tensor, table, or history window exceeds resolver byte or element limits."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.too_large)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.too_large)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.too_large)'" },
+]
+
+[entries."resolve.unavailable"]
+summary = "A live, feed, metrics, or stored data source is offline or publishes no data yet."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.unavailable)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.unavailable)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.unavailable)'" },
+]
+
+[entries."resolve.unknown_column"]
+summary = "A panel slot requests a column absent from the resolved tabular source."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.unknown_column)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.unknown_column)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.unknown_column)'" },
+]
+
+[entries."resolve.unknown_source"]
+summary = "The blueprint resolver finds no blueprint source with the requested ID."
+source = "src/builder/session/resolve.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/resolve.cpp", pattern = '"(?P<value>resolve\.unknown_source)"' },
+    { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '"(?P<value>resolve\.unknown_source)"' },
+    { file = "web/src/blueprint/prepare.ts", pattern = "'(?P<value>resolve\\.unknown_source)'" },
+]
+
+[entries."resolve.waiting"]
+summary = "A transform depends on a control or state reference that holds no value yet."
+source = "src/builder/session/references.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/references.cpp", pattern = '"(?P<value>resolve\.waiting)"' },
+]
+
+# --- rpc.* ---
+
+[entries."rpc.bad_argument"]
+summary = "The JSON-RPC peer cannot serialize a message into UTF-8 JSON."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.bad_argument)"' },
+]
+
+[entries."rpc.closed"]
+summary = "The JSON-RPC transport closes before the peer sends or answers the request."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.closed)"' },
+]
+
+[entries."rpc.invalid_message"]
+summary = "An incoming JSON-RPC frame breaks JSON-RPC 2.0 object or field rules."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.invalid_message)"' },
+]
+
+[entries."rpc.message_too_large"]
+summary = "An incoming JSON-RPC line exceeds the maximum configured byte limit."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.message_too_large)"' },
+]
+
+[entries."rpc.parse_error"]
+summary = "The JSON-RPC peer fails to parse an incoming line as valid JSON."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.parse_error)"' },
+]
+
+[entries."rpc.queue_full"]
+summary = "The outgoing JSON-RPC write queue fills because the remote peer stops reads."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.queue_full)"' },
+]
+
+[entries."rpc.remote_error"]
+summary = "The remote JSON-RPC peer returns a JSON-RPC error object for the request."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.remote_error)"' },
+]
+
+[entries."rpc.timeout"]
+summary = "The remote JSON-RPC peer does not answer the request before the deadline."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.timeout)"' },
+]
+
+[entries."rpc.too_deep"]
+summary = "An incoming JSON-RPC message exceeds the maximum JSON depth limit."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.too_deep)"' },
+]
+
+[entries."rpc.unknown_response"]
+summary = "The remote peer sends a JSON-RPC response whose ID matches no active request."
+source = "src/builder/acp/jsonrpc.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/acp/jsonrpc.cpp", pattern = '"(?P<value>rpc\.unknown_response)"' },
+]
+
+# --- run.* ---
+
+[entries."run.bad_id"]
+summary = "The requested managed run ID breaks the `[a-z0-9-]{1,40}` identifier rule."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.bad_id)"' },
+]
+
+[entries."run.bad_value"]
+summary = "The value for `run.set_param` has the wrong type, is non-finite, or is not an allowed choice."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.bad_value)"' },
+]
+
+[entries."run.control_not_allowed"]
+summary = "The live viewer connection does not permit run control commands."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.control_not_allowed)"' },
+    { file = "src/host/runner/run_connection.cpp", pattern = '"(?P<value>run\.control_not_allowed)"' },
+]
+
+[entries."run.exists"]
+summary = "A managed run with the requested ID already exists under `runs/` in the workspace."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.exists)"' },
+]
+
+[entries."run.no_step"]
+summary = "The attached script does not reach step 1 yet and cannot pause or step."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.no_step)"' },
+]
+
+[entries."run.not_attached"]
+summary = "No live training or inference script attaches to Caliper App."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.not_attached)"' },
+    { file = "src/host/live/live_controls.cpp", pattern = '"(?P<value>run\.not_attached)"' },
+]
+
+[entries."run.not_found"]
+summary = "No managed or user run exists with the requested run ID."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.not_found)"' },
+]
+
+[entries."run.not_managed"]
+summary = "A managed-run command targets the external `user` run instead of a managed run."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.not_managed)"' },
+]
+
+[entries."run.not_ready"]
+summary = "The managed run is not connected, already ended, or lacks a checkpoint at that step."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.not_ready)"' },
+]
+
+[entries."run.refused"]
+summary = "The attached script or hub refuses the run control request."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.refused)"' },
+]
+
+[entries."run.script_refused"]
+summary = "The script path for `run.start` leaves the workspace, follows a symlink, or is not a file."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.script_refused)"' },
+]
+
+[entries."run.start_failed"]
+summary = "Caliper App fails to start or fork the managed run subprocess or hub listener."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '"(?P<value>run\.start_failed)"' },
+]
+
+[entries."run.unknown_action"]
+summary = "The attached script registers no action with the requested name."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.unknown_action)"' },
+]
+
+[entries."run.unknown_param"]
+summary = "The attached script registers no parameter with the requested name."
+source = "src/builder/include/caliper_builder/session/run_control.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '"(?P<value>run\.unknown_param)"' },
+]
+
+# --- scene.* ---
+
+[entries."scene.piece_input"]
+summary = "The scene draw layer rejects an entity batch for a built-in piece because of bad arrays or limits."
+source = "src/host/draw/scene_pieces.cpp"
+status = "active"
+copies = [
+    { file = "src/host/draw/scene_pieces.cpp", pattern = '"(?P<value>scene\.piece_input)"' },
+]
+
+[entries."scene.piece_stopped"]
+summary = "A built-in library piece behind a scene entity stops after a draw error or timeout."
+source = "src/host/draw/scene_pieces.cpp"
+status = "active"
+copies = [
+    { file = "src/host/draw/scene_pieces.cpp", pattern = '"(?P<value>scene\.piece_stopped)"' },
+]
+
+# --- selection.* ---
+
+[entries."selection.bad_item"]
+summary = "A `selection.set` item entry is malformed, omits required fields, or falls outside valid bounds."
+source = "src/builder/session/selection_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/selection_commands.cpp", pattern = '"(?P<value>selection\.bad_item)"' },
+]
+
+# --- server.* ---
+
+[entries."server.bad_origin"]
+summary = "The standalone command server receives an invalid default origin at setup."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = '"(?P<value>server\.bad_origin)"' },
+]
+
+[entries."server.io"]
+summary = "The standalone command server fails to create the wake pipe, socket, or `api.json` file."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = '"(?P<value>server\.io)"' },
+]
+
+[entries."server.no_token"]
+summary = "The standalone command server refuses to start without an authentication token."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = '"(?P<value>server\.no_token)"' },
+]
+
+[entries."server.port_taken"]
+summary = "The standalone command server fails to bind because another process uses the loopback port."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = '"(?P<value>server\.port_taken)"' },
+]
+
+[entries."server.started"]
+summary = "The caller tries to start a standalone command server that already runs."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = '"(?P<value>server\.started)"' },
+]
+
+[entries."server.unsupported"]
+summary = "This platform build omits the standalone command server implementation."
+source = "src/builder/session/command_server.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = '"(?P<value>server\.unsupported)"' },
+]
+
+# --- session.* ---
+
+[entries."session.io"]
+summary = "The builder session fails to open, read, create, or replace a workspace file."
+source = "src/builder/session/util.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/util.cpp", pattern = '"(?P<value>session\.io)"' },
+]
+
+[entries."session.open_failed"]
+summary = "The builder session fails to open the workspace path, data store, or command journal."
+source = "src/builder/session/session.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session.cpp", pattern = '"(?P<value>session\.open_failed)"' },
+]
+
+[entries."session.protected_file"]
+summary = "A session file write targets or resolves to a protected workspace settings file."
+source = "src/builder/session/util.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/util.cpp", pattern = '"(?P<value>session\.protected_file)"' },
+]
+
+[entries."session.too_large"]
+summary = "A workspace file read exceeds the bounded byte limit of the session."
+source = "src/builder/session/util.h"
+status = "active"
+copies = [
+    { file = "src/builder/session/util.h", pattern = '"(?P<value>session\.too_large)"' },
+]
+
+# --- source.* ---
+
+[entries."source.exists"]
+summary = "The open blueprint already declares a source with the requested ID."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>source\.exists)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>source\.exists)"' },
+]
+
+[entries."source.id_immutable"]
+summary = "A `source.patch` request tries to change the immutable `id` of a source."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = 'fail\(n \+ "\.id_immutable"' },
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = 'patch_refusal\(r\.diagnostics, "source"\)' },
+]
+
+[entries."source.in_use"]
+summary = "Caliper App refuses source removal because a panel or derived source uses that source."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>source\.in_use)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>source\.in_use)"' },
+]
+
+[entries."source.not_found"]
+summary = "No source with the requested ID exists in the open blueprint."
+source = "src/builder/session/blueprint_edit.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/blueprint_edit.cpp", pattern = '"(?P<value>source\.not_found)"' },
+    { file = "src/host/builder/builder_pane.cpp", pattern = '"(?P<value>source\.not_found)"' },
+]
+
+# --- state.* ---
+
+[entries."state.bad_value"]
+summary = "The supplied state or control value has the wrong type or falls outside declared bounds."
+source = "src/builder/session/values.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/values.cpp", pattern = '"(?P<value>state\.bad_value)"' },
+]
+
+[entries."state.exists"]
+summary = "The open blueprint already defines a state variable with the requested ID."
+source = "src/builder/session/state_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/state_commands.cpp", pattern = '"(?P<value>state\.exists)"' },
+]
+
+[entries."state.id_immutable"]
+summary = "A `state.patch` request tries to change the immutable `id` of a state variable."
+source = "src/builder/session/state_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/state_commands.cpp", pattern = '"(?P<value>state\.id_immutable)"' },
+]
+
+[entries."state.in_use"]
+summary = "Caliper App refuses state removal because a control, reference, or bound text uses that state."
+source = "src/builder/session/state_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/state_commands.cpp", pattern = '"(?P<value>state\.in_use)"' },
+]
+
+[entries."state.not_found"]
+summary = "No state variable with the requested ID exists in the open blueprint."
+source = "src/builder/session/state_commands.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/state_commands.cpp", pattern = '"(?P<value>state\.not_found)"' },
+]
+
+[entries."state.read_only"]
+summary = "The built-in `cursor` state variable is read-only and moves only through `cursor.set` or `cursor.step`."
+source = "src/builder/session/values.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/values.cpp", pattern = '"(?P<value>state\.read_only)"' },
+]
+
+# --- tensor.* ---
+
+[entries."tensor.rank"]
+summary = "A loaded tensor exceeds the maximum rank of 8 dimensions."
+source = "src/builder/loaders/tensor.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor.cpp", pattern = '"(?P<value>tensor\.rank)"' },
+]
+
+[entries."tensor.shape"]
+summary = "A loaded tensor declares a negative dimension size."
+source = "src/builder/loaders/tensor.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor.cpp", pattern = '"(?P<value>tensor\.shape)"' },
+]
+
+[entries."tensor.size"]
+summary = "The raw byte length of a tensor buffer disagrees with the declared dtype and shape."
+source = "src/builder/loaders/tensor.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor.cpp", pattern = '"(?P<value>tensor\.size)"' },
+]
+
+[entries."tensor.too_large"]
+summary = "The element count of a tensor overflows or the byte size exceeds the maximum tensor limit."
+source = "src/builder/loaders/tensor.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor.cpp", pattern = '"(?P<value>tensor\.too_large)"' },
+]
+
+# --- transform.* ---
+
+[entries."transform.axis_out_of_range"]
+summary = "A tensor transform axis index falls outside the rank of the input tensor."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("axis_out_of_range"' },
+]
+
+[entries."transform.bad_record"]
+summary = "A tensor transform entry is not a JSON object with an `op` key."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("bad_record"' },
+]
+
+[entries."transform.bad_value"]
+summary = "A tensor transform field holds an invalid operation, axis, step, function, mode, or slice bound."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("bad_value"' },
+]
+
+[entries."transform.duplicate_axis"]
+summary = "A tensor transform lists the same axis index more than once."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("duplicate_axis"' },
+]
+
+[entries."transform.empty_reduce"]
+summary = "A reduction such as `min`, `max`, `argmax`, or `argmin` runs on a zero-length axis."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("empty_reduce"' },
+]
+
+[entries."transform.index_out_of_range"]
+summary = "A scalar `index` in a `slice` transform falls outside the target axis length."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("index_out_of_range"' },
+]
+
+[entries."transform.missing_key"]
+summary = "A tensor transform object omits a required `op`, `axis`, `fn`, or `mode` key."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("missing_key"' },
+]
+
+[entries."transform.no_input"]
+summary = "A tensor transform fails because the input tensor is empty or invalid."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("no_input"' },
+]
+
+[entries."transform.unknown_key"]
+summary = "A tensor transform object contains a key invalid for that `op`."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("unknown_key"' },
+]
+
+[entries."transform.unknown_op"]
+summary = "A tensor transform declares an `op` outside `slice`, `reduce`, and `normalise`."
+source = "src/builder/loaders/tensor_ops.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/loaders/tensor_ops.cpp", pattern = 'bad\("unknown_op"' },
+]
