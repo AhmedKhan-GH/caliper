@@ -68,7 +68,6 @@ otherwise it compiles the program again.
 from __future__ import annotations
 
 from collections import deque
-import math
 import sys
 import threading
 import time
@@ -187,7 +186,6 @@ TIME_MS_DEFAULT, TIME_MS_MAX = 4.0, 50.0
 MEMORY_MB_DEFAULT, MEMORY_MB_MAX = 64, 512
 INPUTS_MAX = 8
 PARAMS_MAX = 16
-TENSOR_AXES_MAX, TENSOR_ELEMENTS_MAX = 4, 1000000
 
 # Published piece resource limits and chunking budgets (see _programs_pieces.py).
 PUBLISHED_BYTES_MAX = 512 << 20
@@ -202,7 +200,11 @@ _OUTPUT_EVENTS = deque()  # callbacks in program state order, protected by _LOCK
 _OUTPUT_DRAINING = False
 _OUTPUT_PENDING_MAX = 16  # the wire's MAX_PROGRAMS
 _OUTPUT_CONTROL_MAX = 16  # installed programs plus pending removals reserve control slots
-_OUTPUT_BYTES_MAX = 64 << 20  # the default program memory budget
+try:
+    from ._machine_budget import program_output_bytes
+    _OUTPUT_BYTES_MAX = program_output_bytes()
+except ImportError:
+    _OUTPUT_BYTES_MAX = 64 << 20  # the default program memory budget
 _PROGS: dict = {}       # id -> _Program, in the order of installation
 _DRAWN: dict = {}       # id -> _Program of a piece without a derive half, only relayed
 _IMPORTS: dict = {}     # input name -> its newest _Import
@@ -423,12 +425,11 @@ def _check(p: _Program) -> None:
         raise _Refused("program.over_limits", f"A program has at most {PARAMS_MAX} params.")
     if p.kind == "tensor":
         shape = p.shape
-        ok = (isinstance(shape, (list, tuple)) and 1 <= len(shape) <= TENSOR_AXES_MAX
+        ok = (isinstance(shape, (list, tuple)) and len(shape) >= 1
               and all(isinstance(n, int) and not isinstance(n, bool) and n >= 1 for n in shape))
-        if not ok or math.prod(shape) > TENSOR_ELEMENTS_MAX:
+        if not ok:
             raise _Refused("program.output_mismatch",
-                           f"A tensor output has a shape of 1 to {TENSOR_AXES_MAX} axes from 1 "
-                           f"with at most {TENSOR_ELEMENTS_MAX} elements.")
+                           "A tensor output has a non-empty shape of integers of at least 1.")
     if len(p.inputs) > INPUTS_MAX:
         raise _Refused("program.over_limits", f"A program has at most {INPUTS_MAX} inputs.")
     if not (1 <= p.every_min <= EVERY_MAX):
