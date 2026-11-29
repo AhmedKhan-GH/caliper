@@ -8,9 +8,11 @@
 //   response until the server closes. It speaks no TLS, follows no redirect (a
 //   3xx answer is the error http.redirect) and refuses a chunked or otherwise
 //   transfer-encoded response.
-// - Three time limits: the connect, the wait for each read (the server may be
-//   silent while a command waits for approval) and the whole exchange. A
-//   cancel flag, when given, is checked at least every 100 ms.
+// - Three time limits: the connect, the silence limit while waiting for socket
+//   progress (bytes sent or received), and an optional total wall-clock cap
+//   when `total_timeout_ms > 0` (`<= 0` disables the total cap so streamed
+//   responses run while bytes flow). A cancel flag, when given, is checked at
+//   least every 100 ms.
 // - The response head is at most 16 KiB with at most 100 header fields, and the
 //   body at most `max_body_bytes`. A Content-Length must be one decimal number
 //   and must match the body exactly; without one the body runs to the close.
@@ -48,10 +50,15 @@ struct HttpRequest {
     std::string body;                  // sent with a Content-Length; POST always gets one
 };
 
+// Default silence limit (in milliseconds) for MCP loopback HTTP exchanges:
+// 30,000 ms (3 x 10 s protocol heartbeat), overridable via CALIPER_MCP_SILENCE_MS
+// or CALIPER_WATCHDOG_SILENCE_MS.
+int default_mcp_silence_ms();
+
 struct HttpLimits {
     int connect_timeout_ms = 2000;
-    int read_timeout_ms = 15000;     // the longest silence while waiting for bytes
-    int total_timeout_ms = 15000;    // the whole exchange, connect included
+    int read_timeout_ms = default_mcp_silence_ms();  // longest silence while waiting for bytes
+    int total_timeout_ms = 0;                        // <= 0: no fixed total wall-clock cap; > 0: explicit whole-exchange cap
     std::size_t max_head_bytes = 16u << 10;
     std::size_t max_header_count = 100;
     std::size_t max_body_bytes = 64u << 20;

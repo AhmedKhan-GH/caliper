@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <filesystem>
 
 #include "../db.h"
@@ -528,4 +529,82 @@ TEST_CASE("a protected file is found by its path resolved, by a link, a case var
         MESSAGE("No second spelling of the folder on this system.");
     }
 #endif
+}
+
+TEST_CASE("query silence watchdog: default override, stalled timeout, and multi-chunk progress") {
+    struct ScopedEnv {
+        std::string name;
+        bool had_value = false;
+        std::string old_value;
+
+        explicit ScopedEnv(const char* key) : name(key) {
+            if (const char* v = std::getenv(key)) {
+                had_value = true;
+                old_value = v;
+            }
+        }
+        ~ScopedEnv() { restore(); }
+
+        void set(const char* value) const {
+#ifdef _WIN32
+            _putenv_s(name.c_str(), value);
+#else
+            ::setenv(name.c_str(), value, 1);
+#endif
+        }
+        void unset() const {
+#ifdef _WIN32
+            _putenv_s(name.c_str(), "");
+#else
+            ::unsetenv(name.c_str());
+#endif
+        }
+        void restore() const {
+            if (had_value) set(old_value.c_str());
+            else unset();
+        }
+    };
+
+    {
+        ScopedEnv query_env("CALIPER_QUERY_SILENCE_MS");
+        ScopedEnv global_env("CALIPER_WATCHDOG_SILENCE_MS");
+        query_env.unset();
+        global_env.unset();
+        CHECK(default_query_silence_ms() == 30000);
+
+        global_env.set("42000");
+        CHECK(default_query_silence_ms() == 42000);
+
+        query_env.set("15500");
+        CHECK(default_query_silence_ms() == 15500);
+    }
+
+    const std::string ws = fresh_dir("query_watchdog");
+    std::unique_ptr<LoaderStore> store = open_store(ws);
+
+    // A heavy query that produces no observable progress within a short silence
+    // window is interrupted with query.timeout.
+    QueryResult stalled = store->query("SELECT count(*) FROM range(10000000000) a", 10, 80);
+    CHECK(stalled.error.code == "query.timeout");
+    CHECK(stalled.error.message.find("silence limit") != std::string::npos);
+    CHECK(stalled.elapsed_ms < 5000);
+    CHECK(store->query("SELECT 1").rows == json::parse("[[1]]"));
+
+    // A multi-chunk query making steady forward progress completes past a short
+    // silence window without timing out.
+    QueryResult steady = store->query(
+        "SELECT i, md5(CAST(i AS VARCHAR)), md5(CAST(i + 1 AS VARCHAR)) FROM range(100000) t(i)",
+        kMaxQueryRows, 500);
+    REQUIRE_MESSAGE(steady.error.ok(), steady.error.code << ": " << steady.error.message);
+    CHECK(steady.rows.size() == kMaxQueryRows);
+    CHECK_FALSE(steady.truncated);
+
+    // Zero uses default_query_silence_ms(), and values above legacy kMaxQueryTimeoutMs are accepted.
+    QueryResult zero_default = store->query("SELECT 42", 10, 0);
+    REQUIRE_MESSAGE(zero_default.error.ok(), zero_default.error.message);
+    CHECK(zero_default.rows == json::parse("[[42]]"));
+
+    QueryResult long_silence = store->query("SELECT 43", 10, kMaxQueryTimeoutMs + 60000);
+    REQUIRE_MESSAGE(long_silence.error.ok(), long_silence.error.message);
+    CHECK(long_silence.rows == json::parse("[[43]]"));
 }

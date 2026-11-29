@@ -42,6 +42,7 @@ add_executable(caliper_tests
     test_negotiation.cpp
     test_crash_guard.cpp
     test_watchdog.cpp
+    test_progress_watchdog.cpp
     test_sugar.cpp
     test_jobs.cpp
     test_device.cpp

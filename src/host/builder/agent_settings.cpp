@@ -681,7 +681,6 @@ void end_child(std::int64_t pid) {
 // before this thread reaps it.
 void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::SpawnOptions& spawn,
                      int timeout_ms) {
-    using clock = std::chrono::steady_clock;
     constexpr std::size_t kMaxOutput = 4u << 20;
     acp::RunResult r;
     std::unique_ptr<acp::Process> p = acp::Process::spawn(spawn, &r.error);
@@ -693,11 +692,12 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
             cancelled = shared->cancel;
         }
         p->close_stdin();
-        const auto deadline = clock::now() + std::chrono::milliseconds(timeout_ms);
+        caliper_host::ProgressWatchdog watchdog(timeout_ms);
         bool out_open = true, err_open = true;
         std::vector<char> buf(16 * 1024);
         auto take = [&](acp::IoStatus st, std::size_t got, std::string* sink, bool* truncated, bool* open) {
             if (st == acp::IoStatus::ok) {
+                if (got > 0) watchdog.touch(static_cast<std::uint64_t>(got));
                 const std::size_t room = kMaxOutput > sink->size() ? kMaxOutput - sink->size() : 0;
                 sink->append(buf.data(), std::min(got, room));
                 if (got > room) *truncated = true;
@@ -706,7 +706,7 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
             }
         };
         while (!cancelled && (out_open || err_open)) {
-            if (clock::now() >= deadline) {
+            if (watchdog.expired()) {
                 r.timed_out = true;
                 break;
             }
@@ -731,15 +731,17 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
         if (cancelled || r.timed_out) {
             r.status = p->terminate(2000);
         } else {
-            // Both streams closed: the child is ending. Wait for it within the
-            // deadline, and end it if the settings go meanwhile.
+            // Both streams closed: the child is ending. Wait for it within a
+            // bounded reaping window, and end it if the settings go meanwhile.
+            const std::int64_t reap_ms = timeout_ms > 0 ? std::min<std::int64_t>(timeout_ms, 5000) : 5000;
+            watchdog.reset(reap_ms);
             while (!p->wait_for(50, &r.status)) {
                 bool c = false;
                 {
                     std::lock_guard<std::mutex> lock(shared->m);
                     c = shared->cancel;
                 }
-                if (c || clock::now() >= deadline) {
+                if (c || watchdog.expired()) {
                     r.timed_out = !c;
                     r.status = p->terminate(2000);
                     break;
@@ -939,9 +941,11 @@ void AgentSettings::run_probe(std::vector<std::string> extra, bool list_only) {
     for (auto& a : extra) spawn.argv.push_back(std::move(a));
     if (!options_.source.empty()) {
         const fs::path source(options_.source);
-        spawn.env = {{"PYTHONPATH", (source / "python").string()}, {"PYTHONDONTWRITEBYTECODE", "1"}};
+        spawn.env = {{"PYTHONPATH", (source / "python").string()},
+                     {"PYTHONDONTWRITEBYTECODE", "1"},
+                     {"CALIPER_PROBE_HEARTBEAT", "1"}};
     } else {
-        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}};
+        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}, {"CALIPER_PROBE_HEARTBEAT", "1"}};
     }
     for (const auto& v : options_.probe_env) spawn.env.push_back(v);
     spawn.env_remove = options_.probe_env_remove;
