@@ -25,7 +25,7 @@ body { background: transparent; }
 .inner { width: 100%; max-width: 1104px; margin: 0 auto; padding: 0 32px; }
 
 /* Hero: one centered block, slightly above the middle of the first screen. */
-.hero { display: flex; align-items: center; min-height: calc(100svh - 160px); padding: 48px 0 12svh; text-align: center; }
+.hero { display: flex; align-items: center; min-height: calc(100svh - 114px); padding: 48px 0 12svh; text-align: center; }
 .hero .inner { display: flex; flex-direction: column; align-items: center; }
 .hero-heading { margin: 0; max-width: 15em; font: 400 64px/1.08 var(--text); letter-spacing: -.015em; color: var(--parchment); text-wrap: balance; }
 .hero-subtitle { margin: 24px 0 0; max-width: 28em; font: 20px/1.55 var(--text); color: var(--parchment); text-wrap: pretty; }
@@ -46,7 +46,7 @@ body { background: transparent; }
 .hero-source { margin-top: 22px; font: 15px/1.4 var(--text); color: rgba(232, 224, 208, .85); text-decoration: underline; text-decoration-color: rgba(232, 224, 208, .35); text-underline-offset: 4px; transition: color .15s, text-decoration-color .15s; }
 .hero-source:hover, .hero-source:focus-visible { color: var(--parchment); text-decoration-color: var(--bronze); }
 
-.demo { display: flex; align-items: center; min-height: calc(100svh - 88px); padding: 22svh 0; }
+.demo { display: flex; align-items: center; min-height: calc(100svh - 61px); padding: 22svh 0; }
 .demo-index { margin: 0 0 14px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
 .demo-title, .start-title { margin: 0 0 32px; font: 400 36px/1.15 var(--text); color: var(--parchment); }
 .demo-figure { margin: 0; }
@@ -67,16 +67,16 @@ body { background: transparent; }
 
 @media (max-width: 760px) {
   .inner { padding: 0 16px; }
-  .hero { min-height: calc(100svh - 168px); padding: 32px 0 10svh; }
+  .hero { min-height: calc(100svh - 146px); padding: 32px 0 10svh; }
   .hero-heading { font-size: 40px; }
   .hero-subtitle { font-size: 18px; }
-  .demo { min-height: calc(100svh - 88px); padding: 16svh 0; }
+  .demo { min-height: calc(100svh - 93px); padding: 16svh 0; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
   .start { padding: 64px 0 96px; }
   .site-foot .inner { flex-direction: column; align-items: flex-start; gap: 20px; }
 }
 @media (max-width: 460px) {
-  .hero { min-height: calc(100svh - 214px); }
+  .hero { min-height: calc(100svh - 190px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .btn, .foot-nav a, .hero-source { transition: none; }
