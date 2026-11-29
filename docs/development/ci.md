@@ -85,11 +85,11 @@ python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-marke
 
 The web package Playwright tests run in two steps on a hosted macOS runner with three cores and no GPU.
 
-The first step runs the `swiftshader` project on the SwiftShader WebGPU software adapter, one test at a time. It runs only WebGPU drawing specs, including WebAssembly views, renderer selection, fallback, 3-D points, colormap shaders, linked selection, and pixel readback.
+The first step runs the `swiftshader` project on the SwiftShader WebGPU software adapter, one test at a time. It runs only WebGPU drawing blueprints, including WebAssembly views, renderer selection, fallback, 3-D points, colormap shaders, linked selection, and pixel readback.
 
-The second step runs the `canvas2d` project with WebGPU off on two workers across all specs. Protocol specs (`codec`, `controls`, and `e2e`) and frame-rate checks run here so software rasterization does not stall protocol checks.
+The second step runs the `canvas2d` project with WebGPU off on two workers across all blueprints. Protocol blueprints (`codec`, `controls`, and `e2e`) and frame-rate checks run here so software rasterization does not stall protocol checks.
 
-`web/playwright.config.ts` applies this split when `CI` is set. Locally, every project runs every spec, and `webgpu` runs on the local GPU. Failed runs upload Playwright HTML reports, screenshots, and traces in `browser-views-report`.
+`web/playwright.config.ts` applies this split when `CI` is set. Locally, every project runs every blueprint, and `webgpu` runs on the local GPU. Failed runs upload Playwright HTML reports, screenshots, and traces in `browser-views-report`.
 
 ## Caches
 

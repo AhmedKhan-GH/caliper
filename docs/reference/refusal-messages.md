@@ -118,9 +118,9 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 | `manifest has a dotted key of more than 32 parts` | Such a manifest has a dotted key of more than 32 parts. The loader refuses it before it parses the file. | Shorten the key. |
 | `{blueprint}:{line}:{column}: {code}: {message}` | The blueprint fails the full validation. The text is the blueprint library's first error, with its place, its stable code (such as `blueprint.unknown_source`) and its sentence. Without a known place it reads `{blueprint}: {code}: {message} (at {path})`. | Fix the blueprint as the message says. `caliper check <folder>` prints every error and warning. |
 
-`{spec}` is the spec file name. `{spec_version}` and `{host_version}` are spec format versions, and the host reads version `2`. `{line}` and `{column}` count from 1.
+`{blueprint}` is the blueprint file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `2`. `{line}` and `{column}` count from 1.
 
-An instrument written as a spec that passes every check opens on the app spec page at launch ([Spec Page](../builder/workspace.md#spec-page)) and stays `ACTIVE` while the page shows it. `InstrumentLoader::launch()` loads C++ shared-library instruments only. A direct call to `InstrumentLoader::launch()` on a spec-based instrument refuses the launch and leaves the instrument `READY`.
+An instrument written as a blueprint that passes every check opens on the app blueprint page at launch ([Blueprint Page](../builder/workspace.md#blueprint-page)) and stays `ACTIVE` while the page shows it. `InstrumentLoader::launch()` loads C++ shared-library instruments only. A direct call to `InstrumentLoader::launch()` on a blueprint-based instrument refuses the launch and leaves the instrument `READY`.
 
 ## Renderer Refusals
 

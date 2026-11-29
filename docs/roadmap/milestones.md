@@ -15,7 +15,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M6, Graphics Consolidation | Library scene pieces, typed resources, dashboard parity, and removal of the built-in draw route | Done | [#42](https://github.com/AhmedKhan-GH/caliper/pull/42) |
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/AhmedKhan-GH/caliper/pull/45), [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
-| M9, Saved and Editable Instruments | Bundling workspace pieces into saved spec-based instruments, and the node editor | Planned | |
+| M9, Saved and Editable Instruments | Bundling workspace pieces into saved blueprint-based instruments, and the node editor | Planned | |
 | M10, Browser Parity | The rest of an instrument in the browser | Planned | |
 | M11, Training Debugger | First acceptance demo | Planned | |
 | M12, Image Sequences and Training Data | Image grids, sequences, augmentation preview | Planned | |

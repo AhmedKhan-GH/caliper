@@ -146,7 +146,7 @@ The WebAssembly views of the browser draw through the WebGPU backend of the grap
 
 - A frame of compute dispatches, a buffer-to-texture copy, an indexed quad and instanced draws with an ID target, depth and blending goes through the layer with its draw program already released. Every target read back through its asynchronous readback equals the CPU's expectation byte for byte.
 - Two more frames check the refusals. The core refuses a draw that samples its own target, and a dispatch that WebGPU refuses is reported through the error scope of its submit.
-- The same spec compares the fixed heatmaps and points, byte for byte, with a set of pictures saved from an earlier build, and the module itself compares every heatmap texture with `map_f32_to_rgba8`.
+- The same blueprint compares the fixed heatmaps and points, byte for byte, with a set of pictures saved from an earlier build, and the module itself compares every heatmap texture with `map_f32_to_rgba8`.
 
 `web/wasm/README.md` describes these checks.
 
@@ -404,7 +404,7 @@ End every GPU test binary with `CALIPER_GPU_TEST_MAIN()` instead of `DOCTEST_CON
 
 Several test-only environment variables control scripted UI input, approval decisions, Python checks, and frame logging. The user page [Folders and Environment](../reference/folders-and-environment.md) omits these hooks:
 
-- `CALIPER_TEST_UI` and `CALIPER_TEST_SPEC_UI` accept scripted interaction grammars defined in `src/host/live/live_ui_driver.h` and `src/host/builder/spec_ui_driver.h`. `CALIPER_TEST_SPEC_UI_SHOTS` saves captures from scripted spec UI steps (`src/host/builder/spec_ui_driver.h`).
+- `CALIPER_TEST_UI` and `CALIPER_TEST_BLUEPRINT_UI` accept scripted interaction grammars defined in `src/host/live/live_ui_driver.h` and `src/host/builder/blueprint_ui_driver.h`. `CALIPER_TEST_BLUEPRINT_UI_SHOTS` saves captures from scripted blueprint UI steps (`src/host/builder/blueprint_ui_driver.h`).
 - `CALIPER_TEST_APPROVALS` reads decision lines (`approve`, `deny`, `session`, and `always`) defined in `src/host/builder/approval_cards.h`.
 - `CALIPER_TEST_OPEN_URL` intercepts browser opens in app tests (`src/main.cpp`), and `CALIPER_AGENT_TEST_SCRIPT` supplies scripted agent turns (`src/host/builder/agent_settings.h`).
 - Python suites read `CALIPER_TEST_NO_WINDOW`, `CALIPER_REQUIRE_WEB_VIEWS`, `CALIPER_PY_LIVE_APPLY`, and `CALIPER_THROWING_WHERE`.

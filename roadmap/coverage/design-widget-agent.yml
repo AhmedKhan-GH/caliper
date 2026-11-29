@@ -30,5 +30,5 @@ entries:
   item: Include the owning panel or source id in property prompt anchors.
   reason: maintenance
 - heading: Open Items
-  item: Clear SpecSelection and drag state in SpecRuntime::set_spec() when the spec or panel changes.
+  item: Clear BlueprintSelection and drag state in BlueprintRuntime::set_blueprint() when the blueprint or panel changes.
   reason: maintenance

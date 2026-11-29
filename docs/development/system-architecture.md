@@ -34,16 +34,16 @@ flowchart TB
     acp -->|"Loopback HTTP /v0"| host
     runner -->|"Child Process Contract"| py
     py -->|"Wire 3.2 or Shared Memory"| host
-    host -->|"Wire 3.2 and /v0/spec"| web
+    host -->|"Wire 3.2 and /v0/blueprint"| web
 ```
 
 ## Execution Surfaces
 
-Five execution surfaces divide window control, embedding, declarative spec creation, model execution, and browser rendering into separate components. Each surface owns a narrow responsibility and communicates through versioned C ABIs, JSON schemas, or wire protocol frames.
+Five execution surfaces divide window control, embedding, declarative blueprint creation, model execution, and browser rendering into separate components. Each surface owns a narrow responsibility and communicates through versioned C ABIs, JSON schemas, or wire protocol frames.
 
 ### Desktop Host
 
-The desktop host lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs the loopback HTTP API (`src/host/api/`) and the wire protocol v3 hub (`src/host/net/`). The host displays instruments written in C++, live streams, and instruments written as specs on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
+The desktop host lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs the loopback HTTP API (`src/host/api/`) and the wire protocol v3 hub (`src/host/net/`). The host displays instruments written in C++, live streams, and instruments written as blueprints on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
 
 ### Embed Library
 
@@ -51,7 +51,7 @@ The C embed library lives in `include/caliper/` and `src/host/embed/` and builds
 
 ### Headless Builder
 
-The headless builder lives in `src/builder/` and implements declarative specs, data loaders, source catalogs, commands, undo history, journals, approvals, and stacked previews. It also ships the ACP client (`src/builder/acp/`), the MCP server (`caliper-mcp`), and the widget agent sidecar (`caliper-agent`). Every interactive surface drives one shared command table of 97 typed commands through `caliper_builder::Session`. The WYSIWYG builder pane, side chat, inline widget agent, and external MCP clients share one journal, one undo stack, and one review gate. `src/builder/` configures either inside the root build (`CALIPER_WITH_BUILDER=ON`) or standalone against DuckDB without any window or graphics backend.
+The headless builder lives in `src/builder/` and implements declarative blueprints, data loaders, source catalogs, commands, undo history, journals, approvals, and stacked previews. It also ships the ACP client (`src/builder/acp/`), the MCP server (`caliper-mcp`), and the widget agent sidecar (`caliper-agent`). Every interactive surface drives one shared command table of 97 typed commands through `caliper_builder::Session`. The WYSIWYG builder pane, side chat, inline widget agent, and external MCP clients share one journal, one undo stack, and one review gate. `src/builder/` configures either inside the root build (`CALIPER_WITH_BUILDER=ON`) or standalone against DuckDB without any window or graphics backend.
 
 ### Python Producer Runtime
 
@@ -61,15 +61,15 @@ The interpretability runtime in `python/caliper/interp/` connects live instrumen
 
 ### Browser Viewer and WebAssembly Views
 
-The browser surface spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone viewer page, and the `/v0/spec` dashboard page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
+The browser surface spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone viewer page, and the `/v0/blueprint` dashboard page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
 
 ## Library Boundaries
 
 Strict build-time dependency rules keep headless components portable and prevent circular includes across the C++ tree. CMake target structure, header placement, and automated repository checks enforce every boundary.
 
-The first rule separates the headless builder from the desktop host. Code under `src/builder/` never includes or links anything under `src/host/`. Bridge directories under `src/host/` adapt the headless session to desktop windows and host services. `src/host/builder/` drives `Session` and approval cards in ImGui, and `src/host/spec_runtime/` draws specs natively. `src/host/catalog_providers/` exposes live streams and stores, `src/host/api/session_gateway.cpp` serves HTTP commands, and `src/host/runner/` implements `ModelRunner`.
+The first rule separates the headless builder from the desktop host. Code under `src/builder/` never includes or links anything under `src/host/`. Bridge directories under `src/host/` adapt the headless session to desktop windows and host services. `src/host/builder/` drives `Session` and approval cards in ImGui, and `src/host/blueprint_runtime/` draws blueprints natively. `src/host/catalog_providers/` exposes live streams and stores, `src/host/api/session_gateway.cpp` serves HTTP commands, and `src/host/runner/` implements `ModelRunner`.
 
-The second rule orders internal headers inside `src/host/` into a strict directed acyclic graph with zero directory cycles. Foundation layers (`gfx`, `scene`, `renderer`, `net`, `api`) never include application layers (`pages`, `builder`, `live`, `spec_runtime`, `embed`). Within the core library graph, `caliper_host_lib` stays free of any renderer so headless unit tests link it without a GPU. The graphics layer `caliper_gfx` and scene core `caliper_scene` compile under both native C++17 and Emscripten WebAssembly.
+The second rule orders internal headers inside `src/host/` into a strict directed acyclic graph with zero directory cycles. Foundation layers (`gfx`, `scene`, `renderer`, `net`, `api`) never include application layers (`pages`, `builder`, `live`, `blueprint_runtime`, `embed`). Within the core library graph, `caliper_host_lib` stays free of any renderer so headless unit tests link it without a GPU. The graphics layer `caliper_gfx` and scene core `caliper_scene` compile under both native C++17 and Emscripten WebAssembly.
 
 The third rule isolates instruments written in C++ and platform headers. External C++ instruments link only `sdk/include/` and the UI stack, while `include/caliper/embed.h` stays off the instrument include path. `scripts/check_host_names_no_instrument.py` fails when any host source in `src/` or `include/` contains an instrument identifier, name, or window title literal. `scripts/check_windows_includes.py` verifies on macOS that every Windows-compiled translation unit excludes POSIX and macOS headers.
 
@@ -77,8 +77,8 @@ The third rule isolates instruments written in C++ and platform headers. Externa
 |---|---|---|
 | `sdk/include/` | C standard headers, C ABI interchange types | `src/`, `include/`, Torch, DuckDB, graphics APIs |
 | `src/builder/` | `src/builder/include/`, DuckDB, `toml++`, `nlohmann/json`, `include/caliper/live_net.h` | `src/host/`, GLFW, ImGui, Metal, Vulkan |
-| `src/host/` foundations (`gfx`, `scene`, `renderer`, `net`, `api`) | `sdk/include/`, `include/`, other foundations without cycles | `pages`, `builder`, `live`, `spec_runtime`, `embed` |
-| `src/host/` bridges (`builder`, `spec_runtime`, `catalog_providers`, `runner`) | `src/builder/include/`, `src/host/` foundations, ImGui | Direct model weights, embedded Python |
+| `src/host/` foundations (`gfx`, `scene`, `renderer`, `net`, `api`) | `sdk/include/`, `include/`, other foundations without cycles | `pages`, `builder`, `live`, `blueprint_runtime`, `embed` |
+| `src/host/` bridges (`builder`, `blueprint_runtime`, `catalog_providers`, `runner`) | `src/builder/include/`, `src/host/` foundations, ImGui | Direct model weights, embedded Python |
 | `src/host/producer/` | `src/host/gfx/`, `src/builder/programs/`, `caliper::wgsl` | GLFW windows, ImGui, `libcaliper`, Torch C++ ABI |
 
 ## Process Boundaries
@@ -93,10 +93,10 @@ Caliper separates host UI rendering, agent work, model computation, and untruste
 | Managed training run | `ModelRunner` (`src/host/runner/`) | Wire v3.2 WebSocket on `127.0.0.1`, `CALIPER_RUN_*` env | PyTorch model, optimizer, checkpoints, `caliper_producer` GPU state |
 | Managed inference run | `ModelRunner` (`caliper.interp._entry`) | Wire v3.2 WebSocket with `interpretation` and `text_params` | TransformerLens model, tokenizer, sparse dictionary, index, tracer |
 | Python loader worker | `src/builder/loaders/python_loader.cpp` | Subprocess arguments and temporary Arrow or tensor files | Workspace loader script execution (`python/caliper/loader_host.py`) |
-| Browser viewer | Default browser or Jupyter | HTTP `/v0/spec`, WebSocket `/v3/stream`, `panel.data` | WebGPU or Canvas 2D surfaces, decoded snapshots, piece resources |
+| Browser viewer | Default browser or Jupyter | HTTP `/v0/blueprint`, WebSocket `/v3/stream`, `panel.data` | WebGPU or Canvas 2D surfaces, decoded snapshots, piece resources |
 
 `ModelRunner` in `src/host/runner/` manages child run lifetimes for both training scripts (`kind = "script"`) and hosted inference runs (`kind = "inference"`). For a training run, `ModelRunner` launches the workspace Python interpreter on the verified workspace script path. For an inference run, `ModelRunner` launches `python/caliper/interp/_entry.py` with `-E -P -u` flags. That entry point calls `python/caliper/interp/_hosted.py` and loads the requested model and sparse dictionary inside the child process. Every managed child receives `CALIPER_RUN_ID`, `CALIPER_RUN_DIR`, `CALIPER_RUN_LINK_FILE`, `CALIPER_RUN_APP_PID`, and optional parameter, prompt, resume, or intervention variables. Output writes to `<run dir>/output.log` and rotates to `output.log.1` at 8 MiB.
 
 No managed child outlives the desktop app. On POSIX, `child_process_posix.cpp` spawns each child in its own process group, and `python/caliper/_managed.py` runs a parent-watch thread that exits when `CALIPER_RUN_APP_PID` disappears. On Windows, `child_process_win.cpp` assigns each child to a job object that terminates the tree when the app closes. Both training and inference runs support `run.fork`. Training forks restore `.pt` model and optimizer states. Inference forks restore `.json` metadata checkpoints with equal resource bindings, prompt text, feature selection, and active interventions.
 
-Agent processes stay isolated from both the host UI and the Python model. `caliper-mcp` runs as a thin stdio server that forwards tool calls to loopback `ApiServer` under the `mcp` token. External side-chat agents and the `caliper-agent` widget sidecar speak ACP v1 over stdio to `AcpClient`. Side-chat agents use their own logins so Caliper handles no keys for them. `caliper-agent` reads provider API keys from the OS credential store through child environment variables only. Destructive commands, managed run launches, and reviewed spec edits require user approval in the desktop app regardless of which agent process sent them.
+Agent processes stay isolated from both the host UI and the Python model. `caliper-mcp` runs as a thin stdio server that forwards tool calls to loopback `ApiServer` under the `mcp` token. External side-chat agents and the `caliper-agent` widget sidecar speak ACP v1 over stdio to `AcpClient`. Side-chat agents use their own logins so Caliper handles no keys for them. `caliper-agent` reads provider API keys from the OS credential store through child environment variables only. Destructive commands, managed run launches, and reviewed blueprint edits require user approval in the desktop app regardless of which agent process sent them.

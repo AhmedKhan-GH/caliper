@@ -40,7 +40,7 @@ Three host providers live in `src/host/catalog_providers/` and register through 
 | `src/host/catalog_providers/feed_catalog.cpp` | `FeedCatalog` | Reads `FeedStore` rings under short per-channel mutexes from any thread |
 | `src/host/catalog_providers/metrics_catalog.cpp` | `MetricsCatalog` | Refreshes `MetricsStore` series summaries on a background thread at most every 250 ms |
 
-A new provider for an existing `CatalogKind` edits three to five files under `src/host/catalog_providers/`. A new `CatalogKind` edits `src/builder/include/caliper_builder/catalog/catalog_entry.h`, `src/builder/catalog/catalog_entry.cpp`, `src/builder/spec/common.cpp`, `src/builder/commands/command_table.cpp` (plus `src/builder/commands/command_table.json`), `src/builder/session/resolve.cpp`, and catalog tests.
+A new provider for an existing `CatalogKind` edits three to five files under `src/host/catalog_providers/`. A new `CatalogKind` edits `src/builder/include/caliper_builder/catalog/catalog_entry.h`, `src/builder/catalog/catalog_entry.cpp`, `src/builder/blueprint/common.cpp`, `src/builder/commands/command_table.cpp` (plus `src/builder/commands/command_table.json`), `src/builder/session/resolve.cpp`, and catalog tests.
 
 ## Live Transport and Telemetry Feeds
 

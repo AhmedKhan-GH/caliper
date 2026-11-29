@@ -4,11 +4,11 @@ kind: concept
 
 # Architecture
 
-Caliper separates instruments from the host application through one downward dependency rule. An instrument written in C++ loads as a shared library through a frozen C ABI. An instrument written as a spec runs from validated TOML text and sandboxed WGSL pieces. Contributors who need the full multi-process engine layout continue to [System Architecture](../development/system-architecture.md).
+Caliper separates instruments from the host application through one downward dependency rule. An instrument written in C++ loads as a shared library through a frozen C ABI. An instrument written as a blueprint runs from validated TOML text and sandboxed WGSL pieces. Contributors who need the full multi-process engine layout continue to [System Architecture](../development/system-architecture.md).
 
 ```mermaid
 flowchart TB
-    spec["Instruments Written as Specs"] -->|Declarative specs| host
+    blueprint["Instruments Written as Blueprints"] -->|Declarative blueprints| host
     cpp["Instruments Written in C++"] -->|C ABI calls| sdk["Caliper SDK"]
     cpp -->|ImGui and ImPlot calls| ui["UI Stack"]
     sdk -->|Implemented by| host
@@ -22,13 +22,13 @@ Arrows point down only, from each layer to the layer that it depends on or imple
 
 ## Components
 
-The top layer holds instruments, and an instrument is anything the Caliper app opens. An instrument written in C++ is a shared library beside a `<stem>.caliper.toml` manifest (`kind = "library"`). The host loads it at run time through the [Instrument Contract](../instruments/instrument-contract.md). An instrument written as a spec (`caliper_spec = 2`) declares sources, panels, controls, and WGSL [Pieces](../agents/pieces.md) in TOML without native code. The repository includes two canonical examples written in C++: [Hello World](../instruments/hello-world.md) (`examples/hello_world/`) and [MNIST Example](../instruments/mnist-example.md) (`examples/mnist/instrument/`).
+The top layer holds instruments, and an instrument is anything the Caliper app opens. An instrument written in C++ is a shared library beside a `<stem>.caliper.toml` manifest (`kind = "library"`). The host loads it at run time through the [Instrument Contract](../instruments/instrument-contract.md). An instrument written as a blueprint (`caliper_blueprint = 3`) declares sources, panels, controls, and WGSL [Pieces](../agents/pieces.md) in TOML without native code. The repository includes two canonical examples written in C++: [Hello World](../instruments/hello-world.md) (`examples/hello_world/`) and [MNIST Example](../instruments/mnist-example.md) (`examples/mnist/instrument/`).
 
 Caliper SDK is the `caliper-sdk` package for instruments written in C++. It holds the frozen C ABI in `abi.h`, which an epoch versions, and the `CaliperTensor` type in `tensor.h`. It also provides the Arrow C interface in `arrow_c.h`, named C service tables in `services/*.h`, and C++ sugar headers in `caliper.hpp`. Adapter headers, the fixture host, and the CMake package with `caliper_add_instrument()` complete it. [Instrument Contract](../instruments/instrument-contract.md), [Tensor and Arrow Headers](../instruments/tensor-and-arrow-headers.md), and [SDK Package](../instruments/sdk-package.md) describe these parts.
 
 The UI stack is a set of pinned libraries: ImGui, ImPlot, ImPlot3D, and ImGuiFileDialog. Caliper SDK ships them as sources, and instruments match the host binary layout.
 
-The host consists of the `caliper` executable and Caliper Embed, which builds as static `libcaliper` and shared `caliper_embed`. It owns the window, frame loop, `HostRenderer`, instrument loader, spec runtime, and WGSL draw runtime. It also provides the host service implementations, crash guard, and frame watchdog.
+The host consists of the `caliper` executable and Caliper Embed, which builds as static `libcaliper` and shared `caliper_embed`. It owns the window, frame loop, `HostRenderer`, instrument loader, blueprint runtime, and WGSL draw runtime. It also provides the host service implementations, crash guard, and frame watchdog.
 
 ## Dependency Rule
 
@@ -36,7 +36,7 @@ Instruments written in C++ depend on Caliper SDK and the UI stack, while the hos
 
 Only `caliper.ui.v1` knows the UI toolkit or the renderer. Every other service describes data, such as tensors, tables, and files, and never an ImGui, Metal, or Vulkan type. A host with a different toolkit can thus reuse these services. The ABI never names a graphics API, and instruments written in C++ render only through ImGui and ImPlot. Textures cross the boundary as an opaque `CaliperTextureId`, and thus a renderer change causes no epoch bump ([Rendering](../instruments/rendering.md)). [`caliper.ui.v1`](../instruments/services/caliper-ui-v1.md) supplies the ImGui, ImPlot, and ImPlot3D contexts.
 
-Instruments written as specs and WGSL [Pieces](../agents/pieces.md) depend on neither the C ABI nor native host headers. The builder validates each spec and checks every WGSL piece in the sandbox before pipeline compilation.
+Instruments written as blueprints and WGSL [Pieces](../agents/pieces.md) depend on neither the C ABI nor native host headers. The builder validates each blueprint and checks every WGSL piece in the sandbox before pipeline compilation.
 
 The repository holds all layers, but the core build compiles no instrument, and the `caliper` target depends on none. Each instrument written in C++ builds against the installed Caliper SDK with `find_package(caliper-sdk)` and `caliper_add_instrument()`, just as an external instrument does. [SDK Package](../instruments/sdk-package.md) lists the build options for in-tree instruments.
 
@@ -62,7 +62,7 @@ Four rules hold across the host, Caliper SDK, and every instrument.
 
 ### C ABI in Process
 
-Instruments written in C++ operate in the host process and call it through a C ABI. They invoke plain C functions with optional [C++ Sugar](../instruments/cpp-sugar.md) and pass no C++ types across the boundary. An in-process instrument can hand over a tensor without a copy, while the C ABI stays stable across compilers and standard libraries. The cost is that a native crash can stop the host, and [Trust Model](../instruments/trust-model.md) shows how far the host contains faults. Users who want custom visuals without native binaries author instruments as TOML specs and WGSL [Pieces](../agents/pieces.md).
+Instruments written in C++ operate in the host process and call it through a C ABI. They invoke plain C functions with optional [C++ Sugar](../instruments/cpp-sugar.md) and pass no C++ types across the boundary. An in-process instrument can hand over a tensor without a copy, while the C ABI stays stable across compilers and standard libraries. The cost is that a native crash can stop the host, and [Trust Model](../instruments/trust-model.md) shows how far the host contains faults. Users who want custom visuals without native binaries author instruments as TOML blueprints and WGSL [Pieces](../agents/pieces.md).
 
 ### No ML Framework in the Host
 

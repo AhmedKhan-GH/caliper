@@ -161,7 +161,7 @@ Browser assets and graphics-layer shaders use dedicated generator scripts so sta
 
 ### Browser Bundles
 
-`scripts/build_web.py` runs `npm ci` and `npm run build` (`node build.mjs` with `esbuild`) inside `web/`. It then copies `caliper-view.js`, `caliper-widget.js`, `caliper-controls-widget.js`, `index.html`, and `spec.html` into `python/caliper/_web/`. Those five bundles stay committed so Python users need no Node.js, and CMake embeds `python/caliper/_web/spec.html` into `caliper_spec_page`.
+`scripts/build_web.py` runs `npm ci` and `npm run build` (`node build.mjs` with `esbuild`) inside `web/`. It then copies `caliper-view.js`, `caliper-widget.js`, `caliper-controls-widget.js`, `index.html`, and `blueprint.html` into `python/caliper/_web/`. Those five bundles stay committed so Python users need no Node.js, and CMake embeds `python/caliper/_web/blueprint.html` into `caliper_blueprint_page`.
 
 ```sh
 python3 scripts/build_web.py
@@ -204,7 +204,7 @@ Three scripts generate reference pages from repository sources. Run each script 
 | Command | Generated File | Canonical Source |
 |---|---|---|
 | `python3 scripts/generate_mcp_reference.py --write` | `docs/reference/mcp-commands.md` | `src/builder/commands/command_table.json` |
-| `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/spec/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/spec/schema/caliper-spec-v2.schema.json` |
+| `python3 scripts/generate_piece_reference.py --write` | `docs/reference/piece-format.md` | `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/blueprint/schema/caliper-blueprint-v3.schema.json` |
 | `python3 scripts/generate_packages_reference.py --write` | `docs/reference/packages-and-dependencies.md` | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` |
 
 Install the `[docs]` extra from `pyproject.toml` into `.docs-venv` and run the same documentation gates that `.github/workflows/docs.yml` executes:

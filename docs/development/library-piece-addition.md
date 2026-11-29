@@ -20,7 +20,7 @@ Follow these steps to add a standalone library piece:
 
 ## Entity Overrides and Scene Routes
 
-Standalone pieces run through `[[program]]` bindings in a spec, while built-in scene entities use two deeper paths. Spec-entity overrides convert declarative `[[panel.entity]]` arrays inside a `scene` panel into scene batches and pick fields. To add a spec-entity override, add one array builder in `src/host/spec_runtime/spec_entities.cpp`.
+Standalone pieces run through `[[program]]` bindings in a blueprint, while built-in scene entities use two deeper paths. Blueprint-entity overrides convert declarative `[[panel.entity]]` arrays inside a `scene` panel into scene batches and pick fields. To add a blueprint-entity override, add one array builder in `src/host/blueprint_runtime/blueprint_entities.cpp`.
 
 Scene-wired pieces carry live batches from Python over wire protocol 3.2 under capability `scene_pieces`. A new scene-wired piece requires coordinated edits across codecs, packers, inbox assembly, and draw writers:
 

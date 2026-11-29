@@ -11,7 +11,7 @@ Follow these steps to add a minimal read or session command:
 1. Add schema fragments in `kFragments[]`, append the row in `kRows[]`, and add `kEffects[]` in `src/builder/commands/command_table.cpp`.
 2. Run `caliper_builder_command_table --write src/builder/commands/command_table.json` to regenerate the JSON table.
 3. Run `python3 scripts/generate_mcp_reference.py --write` to update [MCP Command Reference](../reference/mcp-commands.md).
-4. Implement the handler in a domain file under `src/builder/session/` such as `session_catalog.cpp` or `session_spec.cpp`.
+4. Implement the handler in a domain file under `src/builder/session/` such as `session_catalog.cpp` or `session_blueprint.cpp`.
 5. Bind the command inside `Session::Impl::bind_all()` in `src/builder/session/session.cpp`.
 6. Update `kV0[]` and flag checks in `src/builder/commands/tests/test_command_table.cpp` and `src/builder/commands/tests/test_permissions.cpp`.
 
@@ -21,17 +21,17 @@ After table registration and session binding, every surface exposes the command 
 
 ## Specialized Command Categories
 
-Specialized commands require hooks beyond the minimal workflow. This applies to spec edits, widget previews, host window calls, worker I/O, and deferred interpretability RPC.
+Specialized commands require hooks beyond the minimal workflow. This applies to blueprint edits, widget previews, host window calls, worker I/O, and deferred interpretability RPC.
 
 | Command Category | Primary Files | Behavioral Rule |
 |---|---|---|
-| Spec edits | `src/builder/session/spec_edit.cpp`, `src/builder/session/session.cpp` | Set `CommandEffect::edit` and bind via `Impl::spec_edit` for dry runs, previews, and undo steps |
+| Blueprint edits | `src/builder/session/blueprint_edit.cpp`, `src/builder/session/session.cpp` | Set `CommandEffect::edit` and bind via `Impl::blueprint_edit` for dry runs, previews, and undo steps |
 | Widget-scoped commands | `src/builder/commands/widget_scopes.json`, `src/builder/session/session_preview.cpp`, `src/builder/session/session_permissions.cpp` | List under `targets`, require boolean `dry_run` for edits, and check scope in `Session::Impl::check_scope()` |
 | Host-bound commands | `src/builder/include/caliper_builder/session/session.h`, `src/builder/session/session.cpp`, `src/host/builder/app_session.cpp`, `src/host/builder/approval_cards.cpp` | Add a `SessionHost` method, bind in `Session::set_host()`, and format card text in `approval_what()` |
 | Worker commands | `src/host/builder/app_session.cpp` | Add slow I/O commands such as `loader.run` to `runs_on_worker()` to protect the 4 ms frame budget |
 | Deferred interpretation RPC | `src/builder/session/intervene_commands.cpp`, `src/builder/include/caliper_builder/session/run_control.h` | Submit via `interpretation_command()` and `RunControl::interpret()`, then poll with `request_id` only |
 
-Spec-edit commands apply pure transforms to a copy of `spec::Spec`, validate the copy, and return a unified diff. Widget-scoped edits must stay outside `never` and `never_groups` in `src/builder/commands/widget_scopes.json`. `Session::Impl::check_scope()` in `src/builder/session/session_preview.cpp` confines preview edits to the target panel or source. Commands that overwrite saved files or execute Python code register content-bound or Python approval checks in `src/builder/session/session_permissions.cpp`.
+Blueprint-edit commands apply pure transforms to a copy of `blueprint::Blueprint`, validate the copy, and return a unified diff. Widget-scoped edits must stay outside `never` and `never_groups` in `src/builder/commands/widget_scopes.json`. `Session::Impl::check_scope()` in `src/builder/session/session_preview.cpp` confines preview edits to the target panel or source. Commands that overwrite saved files or execute Python code register content-bound or Python approval checks in `src/builder/session/session_permissions.cpp`.
 
 Deferred interpretation commands cover `feature.dictionary`, `feature.show`, `feature.examples`, `trace.run`, `trace.status`, `trace.read`, `patch.sweep`, and `trace.validate`. They route through `interpretation_command()` in `src/builder/session/intervene_commands.cpp`. The handler checks prompt length (4,096 UTF-8 bytes) and payload size (256 KiB), then calls `RunControl::interpret()`. A follow-up poll sends only `request_id` and sets `output.no_effect = true`, and the registry skips journal records and undo steps.
 

@@ -20,9 +20,9 @@ Four architecture pages explain how Caliper divides work across processes, libra
 
 ## Extensions
 
-Six standalone guides document contributor workflows for the main extension points in the codebase. [Library Piece Addition](library-piece-addition.md) explains standalone library pieces, entity overrides, scene routes, and WGSL sandbox caps. [Command Addition](command-addition.md) describes command table rows, schema limits, approvals, and reference generation. [Control Kind Addition](control-kind-addition.md) covers declarative spec controls and wire protocol controls.
+Six standalone guides document contributor workflows for the main extension points in the codebase. [Library Piece Addition](library-piece-addition.md) explains standalone library pieces, entity overrides, scene routes, and WGSL sandbox caps. [Command Addition](command-addition.md) describes command table rows, schema limits, approvals, and reference generation. [Control Kind Addition](control-kind-addition.md) covers declarative blueprint controls and wire protocol controls.
 
-The remaining three guides cover panel primitives, data ingestion, and interpretability backends. [Panel Primitive Addition](panel-primitive-addition.md) maps a new `spec::Primitive` across C++, JSON Schema, Python, and TypeScript. [Data Source Addition](data-source-addition.md) covers workspace Python loaders, native C++ readers, catalog providers, live transports, telemetry feeds, and named tensor publication. [Model Family Addition](model-family-addition.md) explains how model families, sparse dictionary adapters, memory guards, probes, feature indexes, attribution graphs, and wire RPC plug into `python/caliper/interp/`.
+The remaining three guides cover panel primitives, data ingestion, and interpretability backends. [Panel Primitive Addition](panel-primitive-addition.md) maps a new `blueprint::Primitive` across C++, JSON Schema, Python, and TypeScript. [Data Source Addition](data-source-addition.md) covers workspace Python loaders, native C++ readers, catalog providers, live transports, telemetry feeds, and named tensor publication. [Model Family Addition](model-family-addition.md) explains how model families, sparse dictionary adapters, memory guards, probes, feature indexes, attribution graphs, and wire RPC plug into `python/caliper/interp/`.
 
 ## Testing, CI, and Platforms
 

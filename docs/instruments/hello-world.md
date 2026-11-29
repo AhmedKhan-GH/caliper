@@ -187,7 +187,7 @@ Start `./cmake-build-release/caliper` to open the landing screen. It holds a com
 
 | Pane | Contents |
 |---|---|
-| **Projects** | Workspace instruments written as specs, one per row, plus `F2 Open folder` (disabled), `F3 New dashboard` ([Builder Pane](../builder/builder-pane.md)), and `F4 Attach to process` ([Training Script Attachment](#training-script-attachment)). |
+| **Projects** | Workspace instruments written as blueprints, one per row, plus `F2 Open folder` (disabled), `F3 New dashboard` ([Builder Pane](../builder/builder-pane.md)), and `F4 Attach to process` ([Training Script Attachment](#training-script-attachment)). |
 | **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. |
 | **Inspector** | Selected instrument manifest and `⏎ Launch` button, or the refusal reason beside a disabled button. |
 | **Activity** | Active jobs followed by the host log, newest first. |
@@ -204,7 +204,7 @@ The command bar filters Projects and Instruments as you type. Every space-separa
 | `⌘R` | Unload and relaunch an instrument quarantined by a C++ exception. After a signal, restart the Caliper app. |
 | `F4` | List live sessions and streams. Press Enter to attach or Esc to return. |
 | `F5` | Open the live page of the attached session. |
-| `F6` | Open the spec page of the instrument open in the builder. |
+| `F6` | Open the blueprint page of the instrument open in the builder. |
 
 On Windows and Linux, use `Ctrl` in place of `⌘`.
 

@@ -258,7 +258,7 @@ Four library pieces draw interpretability views over named tensors published by 
 | `logit_bars@1` | Draws ten output probabilities with baseline ghost bars and token picks. |
 | `heat_grid@1` | Draws a grid of normalized recovery values with layer and token position picks. |
 
-The scene view draws scene parts and spec entities with library pieces.
+The scene view draws scene parts and blueprint entities with library pieces.
 Current senders supply resources in the [Piece Form](../reference/wire-protocol-3-2.md#piece-form).
 A read-only decoder preserves per-shape parts in saved recordings.
 The view binds entity poses, depth offsets, class colors, camera intrinsics and panel data boxes to the pieces.

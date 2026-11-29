@@ -42,7 +42,7 @@ entries:
   ids:
   - COR-39
 - page: docs/reference/instrument-commands.md#caliper-check
-  item: caliper check runs the pre-load checks on every instrument of one folder and validates each spec-based
+  item: caliper check runs the pre-load checks on every instrument of one folder and validates each blueprint-based
     instrument in full.
   ids:
   - COR-07
@@ -739,8 +739,8 @@ entries:
   item: The manifest schema.
   ids:
   - COR-05
-- page: docs/instruments/manifest.md#spec-based-instruments
-  item: A spec-based instrument is a folder with a manifest of kind spec and a spec, found in the search
+- page: docs/instruments/manifest.md#blueprint-based-instruments
+  item: A blueprint-based instrument is a folder with a manifest of kind blueprint and a blueprint, found in the search
     folders one folder down.
   ids:
   - SPC-08
@@ -1199,7 +1199,7 @@ entries:
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#program-instances
-  item: A program of a spec is an instance of a piece with bindings, params and a panel.
+  item: A program of a blueprint is an instance of a piece with bindings, params and a panel.
   ids:
   - SPC-50
 - page: docs/agents/pieces.md#program-instances
@@ -1348,12 +1348,12 @@ entries:
 - page: docs/development/testing.md#programmable-graphics-acceptance
   item: A test through caliper-mcp builds the tower on a managed run.
   reason: test
-- page: docs/agents/pieces.md#foreign-specs
-  item: A program, stage or piece instance of a foreign spec stays in the state review until its hash
+- page: docs/agents/pieces.md#foreign-blueprints
+  item: A program, stage or piece instance of a foreign blueprint stays in the state review until its hash
     is in the reviewed list.
   ids:
   - SPC-52
-- page: docs/agents/pieces.md#foreign-specs
+- page: docs/agents/pieces.md#foreign-blueprints
   item: No command writes provenance and the app has no review card for pieces yet.
   ids:
   - SPC-53
@@ -1366,7 +1366,7 @@ entries:
   item: A program declares its WGSL source, its read-only inputs, one output and its limits.
   ids:
   - SPC-14
-- page: docs/builder/spec-format.md#old-stage-tables
+- page: docs/builder/blueprint-format.md#old-stage-tables
   item: Old stage tables require a replacement piece.
   ids:
   - SPC-14
@@ -1420,8 +1420,8 @@ entries:
   item: The tools of entities, cameras, state, selections, controls, the cursor and annotations.
   ids:
   - AGT-33
-- page: docs/builder/spec-format.md#scene-panel
-  item: The scene panel and the other keys that version 1 adds to a spec.
+- page: docs/builder/blueprint-format.md#scene-panel
+  item: The scene panel and the other keys that version 1 adds to a blueprint.
   ids:
   - SPC-11
 - page: docs/builder/controls.md#control-kinds
@@ -1449,10 +1449,10 @@ entries:
   ids:
   - SPC-44
 - page: docs/builder/state-and-references.md#reference-forms
-  item: A binding reference stands where the spec takes a literal.
+  item: A binding reference stands where the blueprint takes a literal.
   ids:
   - SPC-44
-- page: docs/builder/spec-format.md#layout-shares
+- page: docs/builder/blueprint-format.md#layout-shares
   item: A split takes shares for its children and a leaf takes a minimum size.
   ids:
   - SPC-45
@@ -1634,7 +1634,7 @@ entries:
   - REN-79
   - REN-80
 - page: docs/development/library-piece-addition.md
-  item: Contributor extension guide for standalone, spec-entity, and scene-wired library pieces.
+  item: Contributor extension guide for standalone, blueprint-entity, and scene-wired library pieces.
   ids:
   - SPC-50
 - page: docs/development/command-addition.md
@@ -1642,11 +1642,11 @@ entries:
   ids:
   - SPC-05
 - page: docs/development/control-kind-addition.md
-  item: Contributor extension guide for spec layout controls and wire protocol 3.1 and 3.2 controls.
+  item: Contributor extension guide for blueprint layout controls and wire protocol 3.1 and 3.2 controls.
   ids:
   - SPC-12
 - page: docs/development/panel-primitive-addition.md
-  item: Contributor extension guide for spec panel primitives across native and browser renderers.
+  item: Contributor extension guide for blueprint panel primitives across native and browser renderers.
   ids:
   - SPC-01
   - SPC-02
@@ -1683,7 +1683,7 @@ entries:
   - SPC-05
   - AGT-02
 - page: docs/reference/piece-format.md
-  item: Generated reference of piece.toml fields, refusal codes, and spec program keys.
+  item: Generated reference of piece.toml fields, refusal codes, and blueprint program keys.
   ids:
   - SPC-50
   - REN-76
