@@ -9,7 +9,7 @@ This section introduces Caliper to a reader for the first time. Caliper has two 
 1. **Caliper App** is the native desktop application, paired with **Caliper Web** through `caliper serve`, that displays live model runs and opens instruments.
 2. **Caliper Python** (`caliper`) is the package that user scripts import to send GPU and CPU tensors to the app without a training stall.
 
-An **Instrument** is the unified concept for anything Caliper App opens. An instrument builds in C++ against Caliper SDK (`caliper-sdk`), or it is a TOML blueprint with `caliper_blueprint = 4`. Either form connects to a live run or inspects saved files. [What Caliper Is](../index.md) summarizes the product, backends, and entry points.
+An **Instrument** is the unified concept for anything Caliper App opens. An instrument builds in C++ against Caliper SDK (`caliper-sdk`), or it is a TOML blueprint with `caliper_blueprint = 4`. Either form connects to a live run or inspects saved files. [Overview](../index.md) summarizes the product, backends, and entry points.
 
 ## First Steps
 
