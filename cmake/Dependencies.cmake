@@ -291,13 +291,6 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrappers/implot3d EXCLUDE_FRO
 list(APPEND CALIPER_DEPENDENCY_LIBS implot3d)
 message(STATUS "    ✓ ImPlot3D configured")
 
-# --- imgui-node-editor (a node graph editor in the style of Unreal Engine Blueprints) ---
-message(STATUS "  Configuring imgui-node-editor...")
-set(IMGUI_NODE_EDITOR_SRC_DIR "${THIRD_PARTY_DIR}/imgui-node-editor")
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/cmake/wrappers/imgui-node-editor EXCLUDE_FROM_ALL)
-list(APPEND CALIPER_DEPENDENCY_LIBS imgui-node-editor)
-message(STATUS "    ✓ imgui-node-editor configured")
-
 # --- DuckDB (Embedded analytical database) ---
 # Heavy dep. We disable the shell, unit tests, benchmarks, and python module so
 # only the core static library gets built. First configure takes a few minutes;

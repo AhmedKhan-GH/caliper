@@ -11,7 +11,7 @@ import torch
 
 from ._backend import load_backend
 from ._index import FeatureIndex, LiveFeatureIndex, build_index
-from ._memory import MAX_PROCESS_GB, MemoryGuard, autorelease_scope
+from ._memory import MemoryGuard, autorelease_scope
 
 CHECKPOINT_FORMAT = "caliper.inference"
 CHECKPOINT_BYTES = 4 * 1024 * 1024
@@ -130,7 +130,7 @@ def fixture_resources(directory: str | Path) -> Path:
     return root
 
 
-def load_resources(model_name: str, dictionary_path: str | Path, *, device=None, memory_limit_gb: float = MAX_PROCESS_GB, progress=None):
+def load_resources(model_name: str, dictionary_path: str | Path, *, device=None, memory_limit_gb: float | None = None, progress=None):
     """Load ``(backend, index, guard)`` for hosted inference."""
     is_tiny = str(model_name) == "tiny-lm"
     if device is None:

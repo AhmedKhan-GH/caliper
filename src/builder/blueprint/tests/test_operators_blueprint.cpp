@@ -100,9 +100,22 @@ TEST_CASE("operators: params and the tensor output of a program") {
     r = check(std::string(kSurfaceProgram));
     CHECK(has(r.diagnostics, "program.params_mismatch"));
 
-    // A tensor output past 1,000,000 elements, and with keys of another kind.
-    std::string big = kSurfaceProgram;
-    big.replace(big.find("shape = [16]"), 12, "shape = [1001, 1000]");
-    r = check(big + "params = { level = 0.5, count = 16 }\n");
-    CHECK(has(r.diagnostics, "program.over_limits", "program[0].output.shape"));
+    // Shapes past 1,000,000 elements (with explicit workgroups) and past 4 axes are accepted within limits.memory_mb.
+    std::string large = kSurfaceProgram;
+    large.replace(large.find("shape = [16]"), 12, "shape = [1001, 1000]");
+    r = check(large + "workgroups = [16000, 1, 1]\nparams = { level = 0.5, count = 16 }\n");
+    INFO(dump(r.diagnostics));
+    CHECK(r.ok());
+
+    std::string rank5 = kSurfaceProgram;
+    rank5.replace(rank5.find("shape = [16]"), 12, "shape = [2, 2, 2, 2, 2]");
+    r = check(rank5 + "params = { level = 0.5, count = 16 }\n");
+    INFO(dump(r.diagnostics));
+    CHECK(r.ok());
+
+    // A tensor output above the default 64 MiB memory budget is refused at program[0].limits.memory_mb.
+    std::string over = kSurfaceProgram;
+    over.replace(over.find("shape = [16]"), 12, "shape = [20000, 1000]");
+    r = check(over + "workgroups = [16000, 1, 1]\nparams = { level = 0.5, count = 16 }\n");
+    CHECK(has(r.diagnostics, "program.over_limits", "program[0].limits.memory_mb"));
 }

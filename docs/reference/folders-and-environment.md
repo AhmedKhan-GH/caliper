@@ -134,6 +134,23 @@ ctest runs every test binary that opens the stores, and every command-line test,
 
 See [Caliper Python Reference](../python/caliper-lib-api.md) for the calls themselves.
 
+## Memory Budget Variables
+
+These expert variables override the default memory budgets and pressure level across the host, the hub, and Caliper Python.
+
+| Variable | What it does |
+|---|---|
+| `CALIPER_HISTORY_BUDGET` | Byte budget for step history. The default is 2 percent of physical RAM with a 768 MiB floor. |
+| `CALIPER_WS_QUEUE_BYTES` | Byte limit for a WebSocket send queue. The default is 1 percent of physical RAM with a 512 MiB floor. |
+| `CALIPER_HUB_QUEUE_BYTES` | Send-queue byte limit per hub connection. The default is 0.5 percent of physical RAM with a 160 MiB floor. |
+| `CALIPER_HUB_RETAINED_BYTES` | Byte budget for retained hub data. The default is 2 percent of physical RAM with a 1 GiB floor. |
+| `CALIPER_ACP_QUEUE_BYTES` | Outbound byte limit for ACP JSON-RPC messages. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
+| `CALIPER_CONTROL_QUEUE_BYTES` | Byte limit for the producer control queue. The default is 0.1 percent of physical RAM with a 16 MiB floor. |
+| `CALIPER_KEEP_BYTES` | Byte limit for kept checkpoints of a managed run. The default is 2 percent of physical RAM with a 1 GiB floor. |
+| `CALIPER_PROGRAM_OUTPUT_BYTES` | Byte limit for deferred program outputs. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
+| `CALIPER_INTERP_MEMORY_BUDGET` | Overrides the byte budget of `MemoryGuard` in `caliper.interp`. See [Interpretability Memory Budgets](../development/platform-and-memory.md#interpretability-memory-budgets). |
+| `CALIPER_MEMORY_PRESSURE_OVERRIDE` | Forces the memory-pressure level to `normal`, `warning`, or `critical` for tests and diagnosis. |
+
 ## Startup Log Lines
 
 The `caliper` executable writes these to stderr and, for the renderer, to the Activity pane.

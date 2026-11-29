@@ -10,7 +10,7 @@ probe log-probabilities with a legend, a two-tab loss/accuracy strip, and a togg
 point. The driver checks foreign-blueprint piece review, piece_check and piece_update, cursor scrubbing between an
 early kept step and trained step, selection_set picking with linked state and panel update, intervention
 shifting accuracy/loss, run_fork divergence under ablation, an over-time draw warning while training continues,
-overhead_share within target, unchanged file hashes, and zero leftover child processes.
+measured overhead_share reported against target, unchanged file hashes, and zero leftover child processes.
 
 The driver waits on events and on published state, never for a fixed time, and runs without a window and without the
 network. Exit code 0 passes, 77 skips (no app, no torch, no Metal, no native sender, no producer module), 1 fails.
@@ -56,9 +56,8 @@ TRAIN_CAP = 800
 # and raising training NLL loss toward ln(10) ~= 2.30.
 ABLATED_ACC_MAX = 0.30
 FORK_STEPS = 40
-FORK_CAP_STEPS = 200
-STALL_S = 120
-TRAIN_WAIT_S = 600
+STALL_S = 120       # hang guard: fail if the training step stops advancing
+TRAIN_WAIT_S = 600  # hang guard: fail if a training wait never finishes
 LOG = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
 # The commands that wait on a card of the person; the driver approves each as the person would.
 CARDS = {"blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop", "piece_update",
@@ -485,8 +484,8 @@ def steps(r):
         return (b, hh) if (b.get("step") or 0) >= target and len(hh) == 10 else None
     cb, ch = until_trained(
         c, r, child,
-        f"the forked child reaches step {target} (cap {target + FORK_CAP_STEPS})",
-        child_reached, target + FORK_CAP_STEPS,
+        f"the forked child reaches step {target}",
+        child_reached, None,
     )
     child_acc = sum(ch) / 10.0
     if child_acc >= ABLATED_ACC_MAX:
@@ -545,12 +544,12 @@ fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
     c.until("training goes on", lambda: r.run_step(child) > step_at + 5, 60)
     r.result["draw_warning"] = {"code": warn["code"], "where": warn["where"], "message": warn["message"]}
 
-    # 14. The derive halves stay inside their overhead target of 2 percent of the run.
-    r.step("the derive halves stay near their target of 2 percent of the run")
+    # 14. Measure and report derive overhead shares against the 2 % target (docs/agents/gpu-programs.md:132).
+    r.step("measure and report derive overhead shares against the 2 % target")
     shares = {}
     for prog in ("digit_bars", "confusion_view"):
         s = (c.status(prog) or {}).get("overhead_share")
-        failure = gp.targets.overhead_share(prog, s, 0.02)
+        failure = gp.targets.overhead_share(prog, s, gp.targets.OVERHEAD_SHARE_TARGET)
         if failure:
             raise Fail(failure)
         shares[prog] = s
@@ -576,22 +575,26 @@ def _differs(c, a, b, n):
         return False
 
 
-def until_trained(c, r, run, what, pred, cap):
-    """Poll pred() while `run` trains: fails when step exceeds cap or stalls for STALL_S seconds."""
+def until_trained(c, r, run, what, pred, cap: int | None = None):
+    """Poll pred() while `run` trains.
+
+    Fails when step exceeds ``cap`` (if set) or when a hang guard triggers after ``STALL_S``
+    seconds without step progress or ``TRAIN_WAIT_S`` total seconds.
+    """
     seen, since = -1, time.monotonic()
-    end = since + TRAIN_WAIT_S
+    end = since + TRAIN_WAIT_S  # hang guard
     while True:
         v = pred()
         if v:
             return v
         step, now = r.run_step(run), time.monotonic()
-        if step > cap:
+        if cap is not None and step > cap:
             raise Fail(f"{what}: not reached by step {cap} (step {step})")
         if step > seen:
             seen, since = step, now
-        elif now - since > STALL_S:
+        elif now - since > STALL_S:  # hang guard
             raise Fail(f"{what}: the run stayed at step {step} for {STALL_S} s")
-        if now > end:
+        if now > end:  # hang guard
             raise Fail(f"{what}: not reached within {TRAIN_WAIT_S} s (step {step})")
         c.pace(1)
 

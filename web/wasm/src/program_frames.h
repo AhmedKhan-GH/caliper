@@ -25,7 +25,8 @@
 namespace caliper_web {
 
 // The declaration of an instance for DrawRuntime::decode(): its id, panel,
-// pin, manifest and bindings, from the metadata of PROGRAM set.
+// pin, manifest and bindings, from the metadata of PROGRAM set. The pin goes
+// whole, thus its origin `from` reaches Instance::from (workspace when absent).
 inline std::string program_declaration(const caliper_net::wire::Program& m) {
     caliper_net::Json d = caliper_net::Json::object();
     d.set("id", m.id);

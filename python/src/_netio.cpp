@@ -70,6 +70,7 @@
 #include <nanobind/stl/vector.h>
 
 #include "caliper/live_net.h"
+#include "machine_budget.h"
 #include "net/json.h"
 #include "net/wire.h"
 #include "net/ws.h"
@@ -87,6 +88,7 @@
 #include <deque>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -121,7 +123,14 @@ constexpr size_t kMaxControlPerConn = 256;   // messages for Python waiting per 
 // it reads nothing fills them; past either limit the connection is closed with
 // 1008, as the hub closes a connection whose send queue overflows.
 constexpr size_t kMaxControlFrames = 65536;
-constexpr size_t kMaxControlBytes = 16u << 20;
+// Control-frame queue budget per connection: 0.1% of physical RAM with a
+// 16 MiB floor (2 chunked 8 MiB resource parts); override with
+// CALIPER_CONTROL_QUEUE_BYTES. Evaluated once at startup.
+size_t max_control_bytes() {
+    static const size_t limit = static_cast<size_t>(std::min<uint64_t>(
+        caliper_host::control_queue_budget_bytes(), std::numeric_limits<size_t>::max()));
+    return limit;
+}
 // 3.2 draft: scene frames travel in the same queue, in order with the control
 // frames, but they are the producer's data and not answers a peer provoked: Python
 // hands a connection at most NATIVE_BACKLOG (2) of them waiting, each at most a
@@ -894,7 +903,7 @@ private:
         return type == CALIPER_NET_MSG_SCENE_UPDATE || type == CALIPER_NET_MSG_SCENE_CLEAR;
     }
 
-    // Queue a control frame (under mu_). Past kMaxControlFrames, kMaxControlBytes
+    // Queue a control frame (under mu_). Past kMaxControlFrames, max_control_bytes()
     // or, for scene frames, kMaxSceneBytes the queue is dropped and the connection
     // marked, and the thread that owns its socket closes it with 1008 at its next pump.
     bool push_control(Link& l, SharedBytes b, bool after_views = false, bool scene_hint = false) {
@@ -902,7 +911,7 @@ private:
         const bool scene = scene_hint || scene_frame(*b);
         size_t& bytes = scene ? l.scene_bytes : l.control_bytes;
         if (l.control.size() + l.after_views.size() >= kMaxControlFrames ||
-            bytes + b->size() > (scene ? kMaxSceneBytes : kMaxControlBytes)) {
+            bytes + b->size() > (scene ? kMaxSceneBytes : max_control_bytes())) {
             l.overflow = true;
             ++overflow_closed_;
             l.control.clear();
@@ -1590,7 +1599,7 @@ NB_MODULE(_netio, m) {
     m.doc() = "The native sender of caliper.serve() (wire protocol v3); internal.";
     m.attr("MAX_CONTROL_PER_CONNECTION") = kMaxControlPerConn;
     m.attr("MAX_CONTROL_FRAMES") = kMaxControlFrames;
-    m.attr("MAX_CONTROL_BYTES") = kMaxControlBytes;
+    m.attr("MAX_CONTROL_BYTES") = max_control_bytes();
     m.attr("MAX_SCENE_BYTES") = kMaxSceneBytes;
     m.def("set_watch_capabilities", [](bool on) { g_watch_caps.store(on); }, nb::arg("on"),
           "Whether a caliper.watch(model, optimizer) is on, so that a server with controls announces "

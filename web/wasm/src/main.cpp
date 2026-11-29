@@ -58,6 +58,7 @@
 #include "live/live_points.h"        // the points check reads the view's scene, camera and payload
 #include "live/live_views_state.h"
 #include "host_services.h"
+#include "renderer/webgpu_backend.h"
 #include "renderer/webgpu_renderer.h"
 #include "tensor_bridge.h"   // colormap_lut, map_f32_to_rgba8 (the CPU reference)
 #include "ui/sternbild_fonts.h"
@@ -1088,6 +1089,9 @@ void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUString
         return fail(std::string("requestAdapter failed: ") + (msg.data ? msg.data : ""));
     g.adapter = adapter;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+    WGPULimits required = WGPU_LIMITS_INIT;
+    if (caliper_gfx::WebGpuBackend::fill_required_limits(adapter, &required))
+        dd.requiredLimits = &required;
     dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type,
                                                  WGPUStringView m, void*, void*) {
         std::fprintf(stderr, "[webgpu] uncaptured error %d: %.*s\n", (int)type,

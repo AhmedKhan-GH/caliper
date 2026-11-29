@@ -3,8 +3,9 @@
 // by the draw runtime (draw/draw_runtime.h) from their recorded resources, with no training run
 // and no window. The field matches a CPU reference of its fragment; the arcs draw instanced with
 // additive blending, write an ID for each arc, and add the bloom of their half-size glow target;
-// a pass over its time stops its program after 30 frames with the pass named, while the other
-// program of the panel goes on. With CALIPER_GFX_CAPTURE_DIR set, each row writes its pictures
+// a pass over its time warns on its program after 30 frames with the pass named, while the other
+// program of the panel goes on; and a late frame is drawn late, never dropped, when another cause
+// redraws the view (on the recording backend, in an order that the test forces). With CALIPER_GFX_CAPTURE_DIR set, each row writes its pictures
 // there, and each prints the median GPU time of its program's frame.
 #include <doctest/doctest.h>
 #include "../gpu_skip.h"
@@ -721,6 +722,169 @@ TEST_CASE("gfx/Recording pieces: queued submits without timestamps measure each 
         CHECK(s.error.ok());
     }
     view.set_draw_feed(nullptr);
+}
+
+// ---- late frames draw late, and are never dropped ----------------------------------------------
+
+namespace {
+
+// What the colour target of a view shows after the submits so far, from the frames that the
+// recording backend kept: the clears of that target, the colour of the last one, and whether a
+// draw followed it. The recording backend applies clears but does not rasterise, thus the draws
+// come from the recorded draw lists.
+struct Picture {
+    int clears = 0;
+    std::uint32_t clear_rgba = 0;
+    bool drawn = false;   // a draw into the target followed its last clear
+};
+
+Picture picture_of(const gfx::RecordingBackend& b, gfx::Texture color) {
+    Picture p;
+    for (const gfx::RecordingBackend::Submitted& s : b.submitted())
+        for (std::size_t i = 0; i < s.frame.passes().size; ++i) {
+            const auto* rp = std::get_if<gfx::RenderPass>(&s.frame.passes()[i]);
+            if (rp == nullptr || rp->list.target().color != color) continue;
+            if (rp->list.target().clear) {
+                ++p.clears;
+                p.clear_rgba = rp->list.target().clear_rgba;
+                p.drawn = false;
+            } else if (rp->list.records().size > 0) {
+                p.drawn = true;
+            }
+        }
+    return p;
+}
+
+gfx::Caps webgpu_caps() {
+    gfx::Caps caps = gfx::RecordingBackend::default_caps();
+    caps.backend = "webgpu";
+    return caps;
+}
+
+// A scene view on the recording backend as on a browser's WebGPU without timestamps: no GPU, and
+// each submit completes only when the test completes it, so the order of events is the test's.
+struct RecordingRig {
+    gfx::RecordingBackend backend{webgpu_caps()};
+    caliper_live_views::SceneView view{backend, nullptr};
+    std::uint32_t w = 64, h = 64, clear = kBackground;
+    RecordingRig() {
+        backend.set_auto_complete(false);
+        std::string why;
+        REQUIRE_MESSAGE(view.init(&why), why);
+        view.describe(caliper_net::wire::SceneView{CALIPER_NET_SPACE_3D, "+y", ""});
+    }
+    void render() {
+        std::string why;
+        REQUIRE_MESSAGE(view.render(w, h, 1.0f, clear, &why), why);
+    }
+    // Completes every submit so far, then the poll that the next frame makes.
+    void complete() {
+        if (!backend.submitted().empty()) backend.finish(backend.submitted().back().serial);
+        view.poll();
+    }
+    Picture picture() const { return picture_of(backend, view.color()); }
+};
+
+}  // namespace
+
+TEST_CASE("gfx/Recording pieces: a late program's frame draws late, and another cause of a redraw never drops it") {
+    FixedFeed feed;   // outlives the view
+    feed.add(ex::ring_arcs(), "tower_arcs", 1u << 24);
+    RecordingRig rig;
+    rig.view.set_draw_feed(&feed);
+    rig.render();
+    REQUIRE(rig.view.draw_runtimes().size() == 1);
+    auto* rt = const_cast<cd::DrawRuntime*>(rig.view.draw_runtimes()[0]);
+    REQUIRE_MESSAGE(rt->status().state == cd::DrawState::running, rt->status().error.message);
+    REQUIRE(rig.picture().drawn);
+    // The program's frame is still pending after 1.5 s by the wall clock: the frame is late, and the
+    // program submits nothing until it is done.
+    rt->frame_pending(1500.0);
+    REQUIRE(rt->late());
+    const std::uint64_t frames = rt->status().frames;
+    const std::size_t submits = rig.backend.submitted().size();
+    SUBCASE("a new clear colour") {
+        rig.clear = 0xff302010u;
+        rig.render();
+        // The view keeps the picture with the program's draw: no clear without that draw.
+        CHECK(rig.picture().drawn);
+        CHECK(rig.backend.submitted().size() == submits);
+        rig.render();
+        CHECK(rig.picture().drawn);
+    }
+    SUBCASE("a revision of the scene tree") {
+        const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        caliper_net::wire::SceneTransforms t;
+        t.paths = {"probe"};
+        t.matrices =
+            caliper_net::wire::Section::make("matrices", CALIPER_NET_DTYPE_F32, {1, 16}, identity, sizeof identity);
+        std::string why;
+        REQUIRE_MESSAGE(rig.view.apply(t, &why), why);
+        rig.render();
+        CHECK(rig.picture().drawn);
+        CHECK(rig.backend.submitted().size() == submits);
+    }
+    SUBCASE("a resize") {
+        // A new target has no picture to keep: the view clears it once and draws what it can, and
+        // it clears it no more while the program is late.
+        rig.w = 96;
+        rig.render();
+        CHECK(rig.picture().clears == 1);
+        CHECK_FALSE(rig.picture().drawn);
+        rig.render();
+        CHECK(rig.picture().clears == 1);
+    }
+    CHECK(rt->status().frames == frames);   // the back-pressure stays: nothing submitted while late
+    // The late frame is done: the next render draws the whole frame, the program's draw included.
+    rig.complete();
+    CHECK_FALSE(rt->late());
+    CHECK_MESSAGE(rt->status().state == cd::DrawState::running, rt->status().error.message);
+    rig.render();
+    const Picture after = rig.picture();
+    CHECK(after.drawn);
+    CHECK(after.clear_rgba == rig.clear);
+    CHECK(rt->status().frames == frames + 1);
+}
+
+TEST_CASE("gfx/Recording pieces: a late shape's piece draws once its frame is done, also into a new target") {
+    RecordingRig rig;
+    static const float points[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    caliper_net::wire::SceneUpdate u;
+    u.path = "cloud";
+    u.part = CALIPER_NET_PART_POINTS;
+    u.arrays.push_back(
+        caliper_net::wire::Section::make("positions", CALIPER_NET_DTYPE_F32, {3, 3}, points, sizeof points));
+    std::string why;
+    REQUIRE_MESSAGE(rig.view.apply(u, &why), why);
+    rig.render();
+    REQUIRE(rig.view.shape_runtimes().size() == 1);
+    auto* rt = const_cast<cd::DrawRuntime*>(rig.view.shape_runtimes()[0]);
+    REQUIRE_MESSAGE(rt->status().state == cd::DrawState::running, rt->status().error.message);
+    CHECK(rt->instance().from == cs::PieceFrom::library);   // a shape's piece has no time-based stop
+    REQUIRE(rig.picture().drawn);
+    rt->frame_pending(1500.0);
+    REQUIRE(rt->late());
+    const std::uint64_t frames = rt->status().frames;
+    SUBCASE("a new clear colour") {
+        rig.clear = 0xff302010u;
+        rig.render();
+        CHECK(rig.picture().drawn);   // the picture with the shape is kept
+    }
+    SUBCASE("a resize") {
+        rig.w = 96;
+        rig.render();
+        CHECK_FALSE(rig.picture().drawn);   // a new target: cleared, and the shape follows
+    }
+    CHECK(rt->status().frames == frames);
+    rig.complete();
+    CHECK_FALSE(rt->late());
+    rig.render();
+    // Never a cleared picture that stays: a shape draws only when the scene changes, thus the end of
+    // its late frame must itself bring the redraw.
+    const Picture after = rig.picture();
+    CHECK(after.drawn);
+    CHECK(after.clear_rgba == rig.clear);
+    CHECK(rt->status().frames == frames + 1);
 }
 
 #endif  // CALIPER_HAVE_METAL

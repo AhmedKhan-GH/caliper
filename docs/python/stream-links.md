@@ -124,7 +124,7 @@ If the hub restarts or drops the socket, the native sender reconnects with backo
 
 When a producer disconnects, its session stays listed with state `ended` for 24 hours (up to 32 ended sessions). Late viewers receive retained series curves (up to `1,048,576` values per series) and the latest snapshot of each watched data view (up to 64 idle data views). The hub also keeps the latest scene state, controls, and selections. An unwatched data view cannot compute after exit, so the hub returns the last watched data view or `unknown_view`.
 
-Total hub cache memory caps at 1 GiB. Over budget, the hub evicts oldest ended sessions first, then least-recently-used idle data views, then cached scene states. If live sessions fill the budget, series stop growing and keep at least 4,096 newest values per view.
+All retained hub state shares a default budget of 2 percent of physical RAM with a 1 GiB floor (`CALIPER_HUB_RETAINED_BYTES` overrides it). Over budget, the hub evicts oldest ended sessions first, then least-recently-used idle data views, then cached scene states. If live sessions fill the budget, series stop growth and keep at least 4,096 newest values per view. Memory-pressure warnings from the OS also evict ended sessions and unwatched idle snapshots.
 
 ### Controls and Selections
 
@@ -149,10 +149,10 @@ Linked selections need no extra flag because selecting does not mutate training 
 | Ended sessions | 32 (24 hours each) | Oldest evicted |
 | Idle data views per session | 64 | Least recently used evicted |
 | Retained series values per view | 1,048,576 | Oldest values dropped |
-| Total retained hub memory | 1 GiB | Eviction order above |
+| Total retained hub memory | 2 percent of physical RAM, 1 GiB floor (`CALIPER_HUB_RETAINED_BYTES`) | Eviction order above |
 | Item spaces kept per session | 16 | Extra spaces dropped |
 | Waiting controls per viewer / session | 64 / 1,024 | `CONTROL_REPLY limit` |
-| Send queue per connection | 160 MiB | Close code 1008 |
+| Send queue per connection | 0.5 percent of physical RAM, 160 MiB floor (`CALIPER_HUB_QUEUE_BYTES`) | Close code 1008 |
 
 ## Troubleshooting and Security
 

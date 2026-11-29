@@ -195,7 +195,6 @@ caliper/
 - [ImGui](https://github.com/ocornut/imgui) - UI framework
 - [ImPlot](https://github.com/epezent/implot) - Plotting
 - [ImPlot3D](https://github.com/brenocq/implot3d) - 3D plotting
-- [imgui-node-editor](https://github.com/thedmd/imgui-node-editor) - Node editor widget
 - [ImGuiColorTextEdit](https://github.com/BalazsJako/ImGuiColorTextEdit) - Text editor widget
 - [ImTerm](https://github.com/Organic-Code/ImTerm) - Terminal widget
 - [ImGuiFileDialog](https://github.com/aiekick/ImGuiFileDialog) - File dialog
@@ -276,7 +275,6 @@ Caliper uses the following open-source libraries. Their license texts can be fou
 | [ImGui](https://github.com/ocornut/imgui) | MIT | 2014-2026 Omar Cornut | Use, modify, and distribute freely provided the license notice is included. |
 | [ImPlot](https://github.com/epezent/implot) | MIT | 2020 Evan Pezent | Use, modify, and distribute freely provided the license notice is included. |
 | [ImPlot3D](https://github.com/brenocq/implot3d) | MIT | 2024-2026 Breno Cunha Queiroz | Use, modify, and distribute freely provided the license notice is included. |
-| [imgui-node-editor](https://github.com/thedmd/imgui-node-editor) | MIT | 2019 Michał Cichoń | Use, modify, and distribute freely provided the license notice is included. |
 | [ImGuiColorTextEdit](https://github.com/BalazsJako/ImGuiColorTextEdit) | MIT | 2017 BalazsJako | Use, modify, and distribute freely provided the license notice is included. |
 | [ImTerm](https://github.com/Organic-Code/ImTerm) | MIT | 2018 Lucas Lazare | Use, modify, and distribute freely provided the license notice is included. |
 | [ImGuiFileDialog](https://github.com/aiekick/ImGuiFileDialog) | MIT | 2018-2025 Stephane Cuillerdier (Aiekick) | Use, modify, and distribute freely provided the license notice is included. |
