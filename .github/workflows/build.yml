@@ -425,7 +425,8 @@ jobs:
           "$RUNNER_TEMP/acceptance-py/bin/python" -m pytest -q -p no:cacheprovider tests/interp/test_command_sidecar.py
       # The pixel comparison of programmable graphics: the app's draw runtime on Metal and the browser
       # module's on WebGPU draw the same fixture of pieces (tests/draw_parity/), and
-      # web/test/draw_parity.spec.ts compares the color and ID targets within the plan's tolerances.
+      # web/test/draw_parity.spec.ts compares the color and ID targets under the color rule of
+      # web/test/color.ts.
       # The app's side writes the fixture and, with a Metal device, its pictures. Then
       # caliper_scene_parity_app draws the scene fixtures with the library pieces into the scene folder
       # of the same fixture, for the scene comparison of draw_parity.spec.ts. This runner draws on
@@ -442,6 +443,7 @@ jobs:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
       - name: Pixel comparison of the app and the browser module
+        id: pixel-parity
         env:
           EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
           PLAYWRIGHT_HTML_OPEN: never
@@ -535,6 +537,27 @@ jobs:
             exit 1
           fi
           echo "Dashboard parity: RAN, compared and passed"
+      # The figures of the pixel comparison that are reported, not gated (the shares of differing edge pixels, the
+      # largest ΔE*ab, the gap of a picked position), also when a test failed: the `metrics` lines of both browser
+      # logs in the job summary, and the parity-metrics-*.json files as an artifact.
+      - name: Parity metrics
+        if: always() && steps.pixel-parity.outcome != 'skipped'
+        run: |
+          {
+            echo "### Parity Metrics"
+            echo
+            echo '```text'
+            for log in "$RUNNER_TEMP/draw-parity-browser.log" "$RUNNER_TEMP/dashboard-parity-browser.log"; do
+              if [ -f "$log" ]; then grep '^metrics ' "$log" || echo "no metrics line in $(basename "$log")"; fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always() && steps.pixel-parity.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-parity-metrics
+          path: ${{ runner.temp }}/draw-parity-captures/parity-metrics-*.json
+          if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
