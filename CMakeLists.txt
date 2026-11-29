@@ -83,9 +83,9 @@ option(BUILD_TESTS "Build tests" OFF)
 # its renderers consume raw MTLBuffer / CUDA pointers through CaliperTensor, and
 # only INSTRUMENTS (and the instrument-side adapter tests) link libtorch. These
 # options make that boundary buildable: OFF skips the libtorch download/find_package
-# and every torch-linking target, so one process can host libcaliper next to a
-# DIFFERENT torch (Python's torch 2.14.1 vs the vendored libtorch 2.5.1).
-option(CALIPER_WITH_TORCH   "Download/link the vendored libtorch for torch instruments + adapter tests" ON)
+# and every torch-linking target, so one process can host libcaliper next to
+# Python's own PyTorch installation.
+option(CALIPER_WITH_TORCH   "Resolve and link LibTorch for torch instruments and adapter tests" ON)
 # The core build compiles no instruments. ON also builds the example instruments
 # (examples/hello_world and, with libtorch, examples/mnist) here,
 # through the same caliper_add_instrument() that builds them against the installed SDK.
@@ -748,8 +748,8 @@ if(MSVC)
     target_compile_options(caliper PRIVATE /W3 /MP /wd4251 /wd4275)
 endif()
 if(MSVC AND CALIPER_WITH_TORCH)
-    # LIBTORCH_DIR is the variant-specific dir set by Dependencies.cmake
-    # (libtorch-debug / libtorch-release on Windows).
+    # LIBTORCH_DIR is resolved by Dependencies.cmake (CALIPER_TORCH_DIR or the
+    # shared cache entry, with separate Debug and Release entries on Windows).
     add_custom_command(TARGET caliper POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             "-DSRC_DIR=${LIBTORCH_DIR}/lib"
@@ -760,17 +760,29 @@ if(MSVC AND CALIPER_WITH_TORCH)
 endif()
 
 if(APPLE)
-    set_target_properties(caliper PROPERTIES
-        INSTALL_RPATH "@executable_path;@executable_path/../third_party/libtorch/lib"
-        BUILD_WITH_INSTALL_RPATH TRUE
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib"
-    )
+    if(CALIPER_WITH_TORCH)
+        set_target_properties(caliper PROPERTIES
+            INSTALL_RPATH "@executable_path"
+            BUILD_RPATH "@executable_path;${LIBTORCH_DIR}/lib"
+        )
+    else()
+        set_target_properties(caliper PROPERTIES
+            INSTALL_RPATH "@executable_path"
+            BUILD_RPATH "@executable_path"
+        )
+    endif()
 elseif(UNIX)
-    set_target_properties(caliper PROPERTIES
-        INSTALL_RPATH "$ORIGIN:$ORIGIN/../third_party/libtorch/lib"
-        BUILD_WITH_INSTALL_RPATH TRUE
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib"
-    )
+    if(CALIPER_WITH_TORCH)
+        set_target_properties(caliper PROPERTIES
+            INSTALL_RPATH "$ORIGIN"
+            BUILD_RPATH "$ORIGIN;${LIBTORCH_DIR}/lib"
+        )
+    else()
+        set_target_properties(caliper PROPERTIES
+            INSTALL_RPATH "$ORIGIN"
+            BUILD_RPATH "$ORIGIN"
+        )
+    endif()
 endif()
 
 # ============================================================================

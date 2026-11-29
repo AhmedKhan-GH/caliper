@@ -174,9 +174,9 @@ add_dependencies(caliper_tests hello_world throwing_instrument)
 if(CALIPER_WITH_TORCH)
     add_dependencies(caliper_tests mnist)
     caliper_test_needs_torch_dlls(caliper_tests)
-    if(APPLE)
+    if(APPLE OR UNIX)
         set_target_properties(caliper_tests PROPERTIES
-            BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+            BUILD_RPATH "${LIBTORCH_DIR}/lib")
     endif()
 else()
     target_compile_definitions(caliper_tests PRIVATE CALIPER_TESTS_NO_TORCH_INSTRUMENTS=1)
@@ -644,8 +644,10 @@ if(APPLE)
     # ObjC++ + ARC for the Metal device query of the live cases.
     set_source_files_properties(test_export.cpp PROPERTIES
         COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
-    set_target_properties(caliper_export_tests PROPERTIES
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+    if(CALIPER_WITH_TORCH)
+        set_target_properties(caliper_export_tests PROPERTIES
+            BUILD_RPATH "${LIBTORCH_DIR}/lib")
+    endif()
 endif()
 add_test(NAME caliper_export_tests COMMAND caliper_export_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
@@ -673,9 +675,11 @@ set_target_properties(caliper_torch_tests PROPERTIES
 # needs their include dirs (caliper::ui_stack — the same interface caliper_tests
 # links). ImTextureID etc. are header-only typedefs; the libs come along harmlessly.
 target_link_libraries(caliper_torch_tests PRIVATE caliper::ui_stack)
-if(APPLE)
+if(APPLE OR UNIX)
     set_target_properties(caliper_torch_tests PROPERTIES
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+        BUILD_RPATH "${LIBTORCH_DIR}/lib")
+endif()
+if(APPLE)
     # adapters/torch.hpp reaches the producer MTLCommandQueue through the C
     # ObjC runtime (objc_msgSend/sel_registerName), so any macOS TU
     # including it must link libobjc.
@@ -717,9 +721,9 @@ add_dependencies(caliper_embed_tests hello_world)
 if(CALIPER_WITH_TORCH)
     add_dependencies(caliper_embed_tests mnist)
     caliper_test_needs_torch_dlls(caliper_embed_tests)
-    if(APPLE)
+    if(APPLE OR UNIX)
         set_target_properties(caliper_embed_tests PROPERTIES
-            BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+            BUILD_RPATH "${LIBTORCH_DIR}/lib")
     endif()
 else()
     target_compile_definitions(caliper_embed_tests PRIVATE CALIPER_TESTS_NO_TORCH_INSTRUMENTS=1)

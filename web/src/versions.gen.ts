@@ -18,3 +18,7 @@ export const PYTHON_PACKAGE_MAJOR = 0;
 export const PYTHON_PACKAGE_MINOR = 1;
 export const PYTHON_PACKAGE_PATCH = 0;
 export const HTTP_API_PREFIX = 'v0';
+export const LIBTORCH = '2.5.1';
+export const LIBTORCH_MAJOR = 2;
+export const LIBTORCH_MINOR = 5;
+export const LIBTORCH_PATCH = 1;

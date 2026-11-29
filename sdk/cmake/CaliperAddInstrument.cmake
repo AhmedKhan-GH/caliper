@@ -113,7 +113,10 @@ function(_caliper_find_torch target)
     # The core build has already found libtorch; an SDK consumer finds it here.
     # Finding it again in the same directory is harmless.
     if(NOT TARGET torch OR NOT DEFINED TORCH_LIBRARIES)
-        if(NOT EXISTS "${CALIPER_TORCH_DIR}/share/cmake/Torch/TorchConfig.cmake")
+        if(NOT EXISTS "${CALIPER_TORCH_DIR}/share/cmake/Torch/TorchConfig.cmake"
+           AND NOT EXISTS "${CALIPER_TORCH_DIR}/Torch/TorchConfig.cmake"
+           AND NOT EXISTS "${CALIPER_TORCH_DIR}/lib/cmake/Torch/TorchConfig.cmake"
+           AND NOT EXISTS "${CALIPER_TORCH_DIR}/TorchConfig.cmake")
             message(FATAL_ERROR
                 "caliper_add_instrument(${target} ... TORCH): no libtorch at "
                 "CALIPER_TORCH_DIR=\"${CALIPER_TORCH_DIR}\". Pass "

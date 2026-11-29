@@ -24,6 +24,10 @@
 #define CALIPER_VERSION_PYTHON_PACKAGE_MINOR 1
 #define CALIPER_VERSION_PYTHON_PACKAGE_PATCH 0
 #define CALIPER_VERSION_HTTP_API_PREFIX "v0"
+#define CALIPER_VERSION_LIBTORCH "2.5.1"
+#define CALIPER_VERSION_LIBTORCH_MAJOR 2
+#define CALIPER_VERSION_LIBTORCH_MINOR 5
+#define CALIPER_VERSION_LIBTORCH_PATCH 1
 
 namespace caliper_versions {
 
@@ -45,5 +49,9 @@ inline constexpr int kPythonPackageMajor = 0;
 inline constexpr int kPythonPackageMinor = 1;
 inline constexpr int kPythonPackagePatch = 0;
 inline constexpr char kHttpApiPrefix[] = "v0";
+inline constexpr char kLibtorch[] = "2.5.1";
+inline constexpr int kLibtorchMajor = 2;
+inline constexpr int kLibtorchMinor = 5;
+inline constexpr int kLibtorchPatch = 1;
 
 }  // namespace caliper_versions

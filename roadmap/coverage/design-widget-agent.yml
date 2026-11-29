@@ -10,12 +10,16 @@ entries:
   item: The shipped Caliper Agent lives in docs/, and this page holds the remaining packaging and preview items.
   ids:
   - AGT-05
-- heading: Bundled Python Runtime
-  item: Package caliper-agent and caliper-mcp with a standalone Python runtime built from uv.lock inside
-    the signed app bundle, keeping CALIPER_AGENT_PYTHON as an override.
+- heading: Agent Runtime
+  item: Ship caliper-mcp inside the app bundle and run caliper-agent from a private environment built
+    with uv from uv.lock, keeping CALIPER_AGENT_PYTHON as an override.
   ids:
   - AGT-10
-- heading: Bundled Python Runtime
+- heading: Agent Runtime
+  item: The install script, the app bundle and the feature setup belong to Packaged Install.
+  ids:
+  - PLT-20
+- heading: Agent Runtime
   item: The Windows Credential Manager store, one entry per provider, belongs to Windows parity.
   ids:
   - PLT-13

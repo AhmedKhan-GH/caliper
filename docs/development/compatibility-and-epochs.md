@@ -90,6 +90,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Blueprint Format | `4` | Active | Integer version that governs the TOML and JSON schema of blueprints. |
 | Caliper Python | `0.1.0` | Active | Semantic version that tracks the caliper Python package and Caliper Agent. |
 | Caliper HTTP API Prefix | `v0` | Active | Path prefix that routes loopback HTTP endpoints on Caliper HTTP API. |
+| LibTorch | `2.5.1` | Active | Pinned prebuilt LibTorch version that C++ instruments and torch adapter tests link. |
 <!-- END generated versions -->
 
 ### Instrument ABI Epoch and Service Revisions
