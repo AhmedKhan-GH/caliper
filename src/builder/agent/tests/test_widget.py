@@ -23,8 +23,8 @@ from pydantic_ai.models._anthropic_schema_limits import exceeded_limit
 from conftest import (COMMAND_TABLE, message, message_text, parts, prompts, read_requests, statuses, text, tiny_png,
                       tool_results, tool_use, widget_meta)
 
-from caliper_agent.tools import NOT_FOR_THE_MODEL, load_command_table, parse_command_table, tool_name
-from caliper_agent.widget import (HANDOFF_TOOL, MAX_META_BYTES, WIDGET_MAX_REQUESTS, WIDGET_MAX_TOKENS,
+from caliper.agent.tools import NOT_FOR_THE_MODEL, load_command_table, parse_command_table, tool_name
+from caliper.agent.widget import (HANDOFF_TOOL, MAX_META_BYTES, WIDGET_MAX_REQUESTS, WIDGET_MAX_TOKENS,
                                   WIDGET_MAX_TOOL_CALLS, ScopeRule, WidgetError, default_scope_file,
                                   parse_widget_meta, prompt_content, widget_tools)
 
@@ -531,11 +531,11 @@ def _collect(agent, ids: set, timeout: float = 30.0, earlier: list | None = None
 
 
 def test_an_out_of_scope_command_is_refused_on_the_call_path_itself(caliper):
-    from caliper_agent.caliper_api import CaliperApi
-    from caliper_agent.loop import SessionState, TurnRunner, build_agent
-    from caliper_agent.prompt import WIDGET_SYSTEM_PROMPT
-    from caliper_agent.provider import Settings
-    from caliper_agent.tools import derive_tools
+    from caliper.agent.caliper_api import CaliperApi
+    from caliper.agent.loop import SessionState, TurnRunner, build_agent
+    from caliper.agent.prompt import WIDGET_SYSTEM_PROMPT
+    from caliper.agent.provider import Settings
+    from caliper.agent.tools import derive_tools
     from pydantic_ai.exceptions import ToolFailed
     from test_inprocess import FakeConn, OneModel
     from pydantic_ai.models.test import TestModel

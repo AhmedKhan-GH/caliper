@@ -29,16 +29,17 @@ from collections import Counter
 from pathlib import Path
 
 AGENT_DIR = Path(__file__).resolve().parent.parent
+PYTHON_DIR = AGENT_DIR.parents[2] / "python"
 COMMAND_TABLE = AGENT_DIR.parent / "commands" / "command_table.json"
 
 PROMPT = (
     "Import the files data/run42_metrics.parquet and data/attn.safetensors and run their loaders. "
-    "Then make a new blueprint with the id run42-dashboard and the title Run 42. Give it a source metrics from the "
+    "Then make a new blueprint with the title Run 42. Give it a source metrics from the "
     "table that the parquet loader made, and a source attn from the attention tensor, with three transforms: "
     "a slice of axis 0 at index 0, a mean over axis 0, and a minmax normalise. Add three panels: a series panel "
     "curves with x metrics.step and y metrics.loss and metrics.accuracy; a heatmap panel attention bound to attn "
     "with the magma colormap; and a table panel rows bound to metrics that shows the columns step and loss. Lay "
-    "them out with curves and attention side by side above rows. Then save the instrument."
+    "them out with curves and attention side by side above rows. Then save the instrument with the id run42-dashboard."
 )
 
 
@@ -100,11 +101,11 @@ def main() -> int:
                 break
             time.sleep(0.05)
         agent = " ".join(shlex.quote(a) for a in [
-            sys.executable, "-P", "-m", "caliper_agent", "--provider", "openai-compatible",
+            sys.executable, "-P", "-m", "caliper.agent", "--provider", "openai-compatible",
             "--base-url", args.base_url, "--model", args.model, "--command-table", str(COMMAND_TABLE),
             "--api-file", str(api_dir / "api.json")])
         env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "OPENAI_", "CALIPER_"))}
-        env["PYTHONPATH"] = str(AGENT_DIR)
+        env["PYTHONPATH"] = str(PYTHON_DIR)
         # The local server is on loopback; the switch keeps every other host out (offline.py).
         env["CALIPER_AGENT_OFFLINE"] = "1"
         started = time.monotonic()

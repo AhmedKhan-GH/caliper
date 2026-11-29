@@ -14,11 +14,11 @@ import sys
 
 import pytest
 
-from conftest import AGENT_DIR, COMMAND_TABLE, AgentProcess
+from conftest import AGENT_DIR, COMMAND_TABLE, PYTHON_DIR, AgentProcess
 from fake_openai import FakeOpenAI
 
-from caliper_agent.keyguard import REDACTED, Scrubber
-from caliper_agent.presets import PRESETS, PRESETS_FILE, BaseUrlError, PresetError, check_base_url, choose, \
+from caliper.agent.keyguard import REDACTED, Scrubber
+from caliper.agent.presets import PRESETS, PRESETS_FILE, BaseUrlError, PresetError, check_base_url, choose, \
     custom_key_account
 
 DESIGN_PAGE = AGENT_DIR.parent.parent.parent / "design" / "widget-agent.md"
@@ -61,7 +61,7 @@ def test_the_presets_equal_the_design_page():
 
 
 def test_the_claude_preset_lists_the_sidecars_models_and_efforts():
-    from caliper_agent.claude import EFFORTS, MODELS
+    from caliper.agent.claude import EFFORTS, MODELS
     doc = json.loads(PRESETS_FILE.read_text())
     claude = next(p for p in doc["presets"] if p["id"] == "anthropic")
     assert [(m["id"], m["name"]) for m in claude["models"]] == [(m.id, m.name) for m in MODELS]
@@ -127,8 +127,8 @@ def test_every_documented_key_shape_is_scrubbed():
 
 def _exit_code(*args: str) -> tuple[int, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
-    env["PYTHONPATH"] = str(AGENT_DIR)
-    run = subprocess.run([sys.executable, "-P", "-m", "caliper_agent", "--command-table", str(COMMAND_TABLE), *args],
+    env["PYTHONPATH"] = str(PYTHON_DIR)
+    run = subprocess.run([sys.executable, "-P", "-m", "caliper.agent", "--command-table", str(COMMAND_TABLE), *args],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=60)
     return run.returncode, run.stderr
 
@@ -175,9 +175,9 @@ def test_a_preset_reaches_initialize_with_its_warnings(caliper):
 def test_the_probe_takes_a_preset():
     server = FakeOpenAI(models=[{"id": "local-model"}], lmstudio=8192)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CALIPER_MODEL"))}
-    env["PYTHONPATH"] = str(AGENT_DIR)
+    env["PYTHONPATH"] = str(PYTHON_DIR)
     try:
-        run = subprocess.run([sys.executable, "-P", "-m", "caliper_agent", "probe", "--preset", "lmstudio",
+        run = subprocess.run([sys.executable, "-P", "-m", "caliper.agent", "probe", "--preset", "lmstudio",
                               "--base-url", server.base_url, "--model", "local-model", "--no-vision-probe"],
                              capture_output=True, text=True, env=env, timeout=60)
         doc = json.loads(run.stdout)

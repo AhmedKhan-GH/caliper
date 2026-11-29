@@ -55,7 +55,10 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 def _default_command_table() -> Path | None:
     here = Path(__file__).resolve().parent
-    for candidate in (here / "command_table.json", here.parent.parent / "commands" / "command_table.json"):
+    candidates = [here / "command_table.json"]
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "src" / "builder" / "commands" / "command_table.json")
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None

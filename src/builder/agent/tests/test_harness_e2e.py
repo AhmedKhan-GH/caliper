@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import (AGENT_DIR, COMMAND_TABLE, FAKE_KEY, FAKE_TOKEN, FakeCaliper, message, read_requests, text,
+from conftest import (COMMAND_TABLE, FAKE_KEY, FAKE_TOKEN, PYTHON_DIR, FakeCaliper, message, read_requests, text,
                       thinking, tool_use, write_script)
 
 HARNESS = os.environ.get("CALIPER_ACP_HARNESS", "")
@@ -44,10 +44,10 @@ def test_a_turn_through_the_cpp_client(tmp_path):
     ]
     # The anthropic route: the real Anthropic model behind the stubbed transport.
     script, record = write_script(tmp_path, steps, route="anthropic")
-    agent = " ".join(shlex.quote(a) for a in [sys.executable, "-P", "-m", "caliper_agent",
+    agent = " ".join(shlex.quote(a) for a in [sys.executable, "-P", "-m", "caliper.agent",
                                                "--command-table", str(COMMAND_TABLE), "--api-file", str(fake.api_file)])
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
-    env["PYTHONPATH"] = str(AGENT_DIR)
+    env["PYTHONPATH"] = str(PYTHON_DIR)
     env["CALIPER_AGENT_OFFLINE"] = "1"
     try:
         proc = subprocess.run(

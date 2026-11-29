@@ -99,7 +99,7 @@ TEST_CASE("the presets are the table of presets.json") {
 }
 
 TEST_CASE("a Custom entry's key is named by its base URL as the sidecar names it") {
-    // The same value as caliper_agent.presets.custom_key_account() (tests/test_presets.py).
+    // The same value as caliper.agent.presets.custom_key_account() (tests/test_presets.py).
     CHECK(custom_key_account("https://api.mistral.ai/v1") == "custom-7c6535712768");
     CHECK(custom_key_account("https://api.mistral.ai/v1/") == "custom-7c6535712768");
     const std::string id = custom_key_account("https://api.groq.com/openai/v1");

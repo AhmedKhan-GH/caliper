@@ -144,17 +144,18 @@ struct WidgetWorkspace {
 
     std::vector<std::string> agent_argv(const std::string& python) const {
         const std::string builder = CALIPER_BUILDER_SOURCE_DIR;
-        return {python, "-P", "-m", "caliper_agent", "--command-table", builder + "/commands/command_table.json",
+        return {python, "-P", "-m", "caliper.agent", "--command-table", builder + "/commands/command_table.json",
                 "--api-file", api_file};
     }
 
     std::vector<acp::EnvVar> agent_env() const {
-        const std::string builder = CALIPER_BUILDER_SOURCE_DIR;
+        const std::string python_dir =
+            (fs::path(CALIPER_BUILDER_SOURCE_DIR) / ".." / ".." / "python").lexically_normal().string();
         return {{"ANTHROPIC_API_KEY", kFakeKey},
                 {"CALIPER_AGENT_TEST_SCRIPT", script},
-                {"PYTHONPATH", builder + "/agent"},
+                {"PYTHONPATH", python_dir},
                 {"PYTHONDONTWRITEBYTECODE", "1"},
-                // No test reaches a model server off loopback (caliper_agent/offline.py).
+                // No test reaches a model server off loopback (python/caliper/agent/offline.py).
                 {"CALIPER_AGENT_OFFLINE", "1"}};
     }
 
