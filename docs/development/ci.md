@@ -76,10 +76,10 @@ python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-marke
 - `python scripts/check_api_reference.py`: Checks that every public Python and C interface symbol has documentation and a reference page.
 - `python scripts/generate_mcp_reference.py --check`: Fails if `docs/reference/mcp-commands.md` drifts from `src/builder/commands/command_table.json`.
 - `python scripts/generate_piece_reference.py --check`: Fails if `docs/reference/piece-format.md` drifts from piece headers, validator checks, or JSON Schema.
-- `python scripts/generate_packages_reference.py --check`: Fails if `docs/reference/packages-and-dependencies.md` drifts from dependency manifests.
+- `python scripts/registry.py --check`: Fails if generated registry files or listed literal copies drift from `registry/`.
 - `python scripts/check_doc_references.py`: Fails on broken links or anchors, stale paths, unknown commands or Caliper CLI subcommands, or unknown Python symbols in `docs/`, `CONTRIBUTING.md`, and `README.md`.
-- `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py -v`: Runs generator and checker unit tests.
-- `mkdocs build --strict` and `mkdocs build --strict -f design/mkdocs.yml`: Checks strict builds of the docs site and design site.
+- `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v`: Runs generator, registry, and checker unit tests.
+- `mkdocs build --strict` and `mkdocs build --strict -f design/mkdocs.yml`: Checks strict builds of both sites, and generates [Packages and Dependencies](../reference/packages-and-dependencies.md) through `mkdocs-gen-files`.
 
 ## Caliper Web Tests
 
