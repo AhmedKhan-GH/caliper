@@ -11,7 +11,7 @@ using namespace blueprint_test;
 
 namespace {
 
-const char* kHead = "caliper_blueprint = 3\n[instrument]\nid = \"h\"\n";
+const char* kHead = "caliper_blueprint = 4\n";
 
 cs::ValidationReport check(const std::string& body) { return cs::check_toml(std::string(kHead) + body, fixture_resolver()); }
 
@@ -29,7 +29,7 @@ TEST_CASE("history is read on a live tensor source and refused elsewhere") {
     CHECK(has(r.diagnostics, "blueprint.out_of_range", "source[0].history"));
     const cs::Diagnostic* d = find(r.diagnostics, "blueprint.out_of_range");
     REQUIRE(d);
-    CHECK(d->line == 7);
+    CHECK(d->line == 5);
 
     r = check("[[source]]\nid = \"w\"\ncatalog = \"tensor:acts\"\nhistory = 10\n");
     CHECK(has(r.diagnostics, "blueprint.history_not_allowed", "source[0].history"));

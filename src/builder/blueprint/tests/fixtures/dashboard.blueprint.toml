@@ -1,8 +1,7 @@
 # A dashboard of three panels over one table source and one tensor source.
-caliper_blueprint = 3
+caliper_blueprint = 4
 
 [instrument]
-id = "run42-dashboard"
 title = "Run 42"
 description = """
 Loss and accuracy of run 42, the attention of its first layer,

@@ -247,8 +247,10 @@ public:
         if (layout != j.end() && layout->is_string()) line("layout", *layout, false);
         if (auto x = j.find("x"); x != j.end()) line("x", *x, false);
 
-        out_ += "\n[instrument]\n";
-        table(j.at("instrument"), {"id", "title", "description", "layout_locked", "x"}, false, "");
+        if (auto inst = j.find("instrument"); inst != j.end() && !inst->empty()) {
+            out_ += "\n[instrument]\n";
+            table(*inst, {"title", "description", "layout_locked", "x"}, false, "");
+        }
 
         if (auto sources = j.find("source"); sources != j.end()) {
             for (const json& s : *sources) {

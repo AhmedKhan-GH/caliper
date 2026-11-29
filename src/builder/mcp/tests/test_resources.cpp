@@ -148,7 +148,7 @@ TEST_CASE("the store without folders serves the schema only, and a bad folder is
     ResourceOptions o;
     o.blueprint_schema_text = "{}";
     REQUIRE(store.open(o).ok());
-    CHECK(store.list().size() == 1);   // the blueprint format v2 schema
+    CHECK(store.list().size() == 1);   // the blueprint format v4 schema
     CHECK(store.templates().empty());
     CHECK(store.read("caliper://docs/index.md").error.code == "mcp.resource_not_found");
 
@@ -185,15 +185,15 @@ TEST_CASE("listing stops at its bounds") {
     CHECK(all.size() == 30);   // deep.md is below the depth bound
 }
 
-TEST_CASE("the blueprint format v2 schema resource serves its text and disappears when empty") {
+TEST_CASE("the blueprint format v4 schema resource serves its text and disappears when empty") {
     ResourceStore store;
     ResourceOptions o;
-    o.blueprint_schema_text = "{\"$id\": \"urn:caliper:schema:blueprint:v3\"}";
+    o.blueprint_schema_text = "{\"$id\": \"urn:caliper:schema:blueprint:v4\"}";
     REQUIRE(store.open(o).ok());
     const auto entries = store.list();
     REQUIRE(entries.size() == 1);
     CHECK(entries[0].uri == kBlueprintSchemaUri);
-    CHECK(entries[0].name == "caliper-blueprint-v3.schema.json");
+    CHECK(entries[0].name == "caliper-blueprint-v4.schema.json");
     CHECK(entries[0].mime_type == "application/schema+json");
     const ResourceContent v2 = store.read(kBlueprintSchemaUri);
     REQUIRE(v2.error.ok());

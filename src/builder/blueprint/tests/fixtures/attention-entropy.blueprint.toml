@@ -1,7 +1,6 @@
-caliper_blueprint = 3                       # the format version
+caliper_blueprint = 4                       # the format version
 
 [instrument]
-id = "attention-entropy"
 title = "Attention entropy"
 description = "Entropy of each attention head while the model trains."
 

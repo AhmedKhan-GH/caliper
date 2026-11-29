@@ -232,7 +232,7 @@ bool operator==(const LayoutNode& a, const LayoutNode& b) {
 }
 
 bool operator==(const Instrument& a, const Instrument& b) {
-    return a.id == b.id && a.title == b.title && a.description == b.description &&
+    return a.title == b.title && a.description == b.description &&
            a.layout_locked == b.layout_locked && a.x == b.x;
 }
 

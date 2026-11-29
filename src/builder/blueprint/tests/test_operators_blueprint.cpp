@@ -11,7 +11,7 @@ using namespace blueprint_test;
 
 namespace {
 
-const char* kHead = "caliper_blueprint = 3\n[instrument]\nid = \"o\"\n";
+const char* kHead = "caliper_blueprint = 4\n";
 
 cs::ValidationReport check(const std::string& body) { return cs::check_toml(std::string(kHead) + body, fixture_resolver()); }
 

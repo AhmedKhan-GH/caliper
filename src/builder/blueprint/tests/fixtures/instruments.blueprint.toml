@@ -1,9 +1,8 @@
-# Blueprint version 3: a scene panel bound to a live scene and two controls, as
+# Blueprint version 4: a scene panel bound to a live scene and two controls, as
 # design/instruments.md describes them.
-caliper_blueprint = 3
+caliper_blueprint = 4
 
 [instrument]
-id = "playground"
 title = "Playground"
 
 [[panel]]
