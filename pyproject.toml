@@ -17,9 +17,9 @@ classifiers = [
 torch = ["torch"]
 examples = ["torch", "torchvision"]
 agent = [
-    "pydantic-ai-slim[anthropic]>=2.74.0,<3",
+    "pydantic-ai-slim[anthropic]>=2.75.0,<3",
     "anthropic>=2.14.0,<3",
-    "openai>=3.59.0,<4",
+    "openai>=3.60.0,<4",
 ]
 docs = [
     "mkdocs==1.6.1",
@@ -39,10 +39,10 @@ test = [
     "anywidget",
     "pyyaml",
     "pyarrow",
-    "pydantic-ai-slim[anthropic]>=2.74.0,<3",
+    "pydantic-ai-slim[anthropic]>=2.75.0,<3",
     "anthropic>=2.14.0,<3",
-    "openai>=3.59.0,<4",
-    "agent-client-protocol>=1.0,<2",
+    "openai>=3.60.0,<4",
+    "agent-client-protocol>=1.1.0,<2",
     "torch>=2.15.0",
     "safetensors",
     "psutil",
