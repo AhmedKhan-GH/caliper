@@ -10,8 +10,8 @@ const std::vector<AgentPreset>& known_agents() {
          "Log in once with `claude` and its /login command."},
         {"codex", "Codex", {"npx", "-y", "@agentclientprotocol/codex-acp"},
          "Log in once with `codex login`."},
-        {"gemini", "Gemini CLI", {"gemini", "--acp"},
-         "Log in once by running `gemini` and choosing a sign-in method."},
+        {"antigravity", "Antigravity", {"agy", "acp"},
+         "Log in once with `agy acp --login`."},
         {"opencode", "opencode", {"opencode", "acp"},
          "Log in once with `opencode auth login`; a local model needs none."},
     };

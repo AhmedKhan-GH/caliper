@@ -2,7 +2,7 @@
 // caliper_builder::acp::AcpClient: the client side of the Agent Client
 // Protocol (https://agentclientprotocol.com), protocol version 1, over the
 // stdio of an agent that it starts as a child process. It knows nothing about
-// which agent it runs: Claude Code through its adapter, Codex, Gemini CLI, a
+// which agent it runs: Claude Code through its adapter, Codex, Antigravity, a
 // Caliper-built agent or the stub of the tests all look the same to it.
 //
 // The life of a client:
