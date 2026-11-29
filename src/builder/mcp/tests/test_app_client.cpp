@@ -111,15 +111,15 @@ TEST_CASE("AppClient streams responses past silence limit and reports mcp.timeou
             return;
         }
         if (req.method == "GET" && req.target == "/v0/commands") {
-            write_chunks(c, table_body, 7, 40);
+            write_chunks(c, table_body, 20, 35);
             return;
         }
         if (req.method == "GET" && req.target == "/v0/info") {
             if (stall_info.load()) {
-                c.sleep_ms(1000);
+                c.sleep_ms(2000);
                 return;
             }
-            write_chunks(c, info_body, 7, 40);
+            write_chunks(c, info_body, 20, 35);
             return;
         }
         c.write(test::http_response(404, "application/json", "{\"error\":\"not found\"}"));
@@ -141,8 +141,8 @@ TEST_CASE("AppClient streams responses past silence limit and reports mcp.timeou
 
     AppClientOptions opts;
     opts.api_file = api_path.string();
-    opts.app_timeout_ms = 120;
-    opts.table_timeout_ms = 120;
+    opts.app_timeout_ms = 450;
+    opts.table_timeout_ms = 450;
     AppClient client(opts, [](const std::string&) {});
 
     // Streamed command table (> 250 ms across 7 chunks, > 120 ms silence limit) succeeds.

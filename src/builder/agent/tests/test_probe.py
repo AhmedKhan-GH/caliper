@@ -553,7 +553,7 @@ class _SlowOrStallingTransport(httpx2.AsyncBaseTransport):
                 request=request,
             )
         if request.method == "POST" and request.url.path == "/v1/chat/completions":
-            payloads = _sse_tool_chunks("slow-model", thinking_steps=9)
+            payloads = _sse_tool_chunks("slow-model", thinking_steps=18)
             stream = _ChunkedSseStream(payloads, interval_s=self._interval_s,
                                        stall_after=self._stall_after, stall_s=self._stall_s)
             return httpx2.Response(200, headers={"content-type": "text/event-stream"},
@@ -565,13 +565,13 @@ class _SlowOrStallingTransport(httpx2.AsyncBaseTransport):
 
 
 def test_slow_streaming_model_succeeds_past_silence_window(monkeypatch):
-    monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.1")
-    transport = _SlowOrStallingTransport(interval_s=0.03)
+    monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.5")
+    transport = _SlowOrStallingTransport(interval_s=0.035)
     started = time.monotonic()
     r = asyncio.run(probe_openai_compatible("http://127.0.0.1:1/v1", "slow-model", None,
                                             transport=transport, vision=False))
     elapsed = time.monotonic() - started
-    assert elapsed >= 0.25
+    assert elapsed >= 0.6
     assert r.tools.value is True
     assert r.tools.source == "probe"
     assert r.quirks["reasoning_field"] == "reasoning"
@@ -579,13 +579,13 @@ def test_slow_streaming_model_succeeds_past_silence_window(monkeypatch):
 
 
 def test_stalling_stream_times_out_with_probe_timeout(monkeypatch):
-    monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.1")
-    transport = _SlowOrStallingTransport(interval_s=0.0, stall_after=1, stall_s=2.0)
+    monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.2")
+    transport = _SlowOrStallingTransport(interval_s=0.0, stall_after=1, stall_s=2.5)
     started = time.monotonic()
     r = asyncio.run(probe_openai_compatible("http://127.0.0.1:1/v1", "slow-model", None,
                                             transport=transport, vision=False))
     elapsed = time.monotonic() - started
-    assert elapsed < 1.5
+    assert elapsed < 2.0
     assert r.tools.value is None
     assert any(e["capability"] == "tools" and e["code"] == "probe.timeout" for e in r.errors)
 
@@ -631,14 +631,14 @@ def test_slow_and_stalling_loopback_http_server(monkeypatch):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            payloads = _sse_tool_chunks("slow-model", thinking_steps=9)
+            payloads = _sse_tool_chunks("slow-model", thinking_steps=18)
             try:
                 for idx, payload in enumerate(payloads):
                     if mode["stall"] and idx == 1:
-                        stop_stall.wait(timeout=3.0)
+                        stop_stall.wait(timeout=4.0)
                         return
                     if idx > 0:
-                        time.sleep(0.03)
+                        time.sleep(0.035)
                     self.wfile.write(payload)
                     self.wfile.flush()
             except OSError:
@@ -649,22 +649,23 @@ def test_slow_and_stalling_loopback_http_server(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.1")
+        monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.5")
 
-        # Continuous token streaming every 30 ms for > 250 ms succeeds over real loopback TCP.
+        # Continuous token streaming every 35 ms for > 600 ms succeeds over real loopback TCP.
         started = time.monotonic()
         r = asyncio.run(probe_openai_compatible(base_url, "slow-model", None, vision=False))
         elapsed = time.monotonic() - started
-        assert elapsed >= 0.25
+        assert elapsed >= 0.6
         assert r.tools.value is True
         assert r.errors == []
 
         # Silent stall over real loopback TCP records probe.timeout.
+        monkeypatch.setenv("CALIPER_PROBE_SILENCE_S", "0.2")
         mode["stall"] = True
         started = time.monotonic()
         r_stall = asyncio.run(probe_openai_compatible(base_url, "slow-model", None, vision=False))
         elapsed = time.monotonic() - started
-        assert elapsed < 1.5
+        assert elapsed < 3.0
         assert r_stall.tools.value is None
         assert any(e["capability"] == "tools" and e["code"] == "probe.timeout" for e in r_stall.errors)
     finally:

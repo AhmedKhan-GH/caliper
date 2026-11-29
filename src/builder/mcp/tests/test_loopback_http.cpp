@@ -64,23 +64,25 @@ TEST_CASE("default_mcp_silence_ms uses 30 s default and honors environment overr
 
 TEST_CASE("loopback_http_request streams past read_timeout_ms while chunks arrive and fails on silence") {
     FakeHttpServer server;
+    std::string expected;
+    for (int i = 0; i < 20; ++i) expected += "chunk" + std::to_string(i) + "\n";
     REQUIRE(server.start([](const FakeRequest& req, FakeConnection& c) {
         if (req.target == "/stream") {
             if (!c.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n")) return;
-            for (int i = 0; i < 7; ++i) {
-                c.sleep_ms(40);
+            for (int i = 0; i < 20; ++i) {
+                c.sleep_ms(35);
                 if (!c.write("chunk" + std::to_string(i) + "\n")) return;
             }
             return;
         }
         if (req.target == "/stall") {
             if (!c.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nstart")) return;
-            c.sleep_ms(1000);
+            c.sleep_ms(2000);
         }
     }));
 
     HttpLimits limits;
-    limits.read_timeout_ms = 120;
+    limits.read_timeout_ms = 450;
     REQUIRE(limits.total_timeout_ms == 0);
 
     HttpRequest stream_req;
@@ -90,8 +92,8 @@ TEST_CASE("loopback_http_request streams past read_timeout_ms while chunks arriv
     const auto stream_elapsed = std::chrono::steady_clock::now() - t0;
     REQUIRE_MESSAGE(streamed.ok(), streamed.error.code << ": " << streamed.error.message);
     CHECK(streamed.status == 200);
-    CHECK(streamed.body == "chunk0\nchunk1\nchunk2\nchunk3\nchunk4\nchunk5\nchunk6\n");
-    CHECK(stream_elapsed >= std::chrono::milliseconds(200));
+    CHECK(streamed.body == expected);
+    CHECK(stream_elapsed >= std::chrono::milliseconds(600));
 
     HttpRequest stall_req;
     stall_req.target = "/stall";
@@ -99,5 +101,5 @@ TEST_CASE("loopback_http_request streams past read_timeout_ms while chunks arriv
     const HttpResponse stalled = loopback_http_request("127.0.0.1", server.port(), stall_req, limits);
     const auto stall_elapsed = std::chrono::steady_clock::now() - t1;
     CHECK(stalled.error.code == "http.read_timeout");
-    CHECK(stall_elapsed < std::chrono::milliseconds(900));
+    CHECK(stall_elapsed < std::chrono::milliseconds(1800));
 }

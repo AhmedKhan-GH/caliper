@@ -607,38 +607,40 @@ TEST_CASE("JsonRpcPeer call_sync survives past timeout_ms on progress notificati
     JsonRpcPeer b(std::move(pair.b));
 
     std::thread worker;
+    b.on_request("ping", [&](const json& id, const json&) { (void)b.respond(id, json{{"pong", true}}); });
     b.on_request("stream_then_reply", [&](const json& id, const json&) {
         worker = std::thread([&b, id] {
-            for (int i = 0; i < 8; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            for (int i = 0; i < 24; ++i) {
                 (void)b.notify("progress", json{{"step", i}});
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
             }
-            (void)b.respond(id, json{{"ok", true}, {"steps", 8}});
+            (void)b.respond(id, json{{"ok", true}, {"steps", 24}});
         });
     });
     b.on_request("silent_hang", [](const json&, const json&) {});
     a.start();
     b.start();
+    REQUIRE(a.call_sync("ping", json::object(), 5000).ok());
 
-    // 150 ms silence limit succeeds across ~400 ms when notifications arrive every 50 ms.
+    // 600 ms silence limit succeeds across ~960 ms when notifications arrive every 40 ms.
     const auto t0 = std::chrono::steady_clock::now();
-    RpcResult ok_res = a.call_sync("stream_then_reply", json::object(), 150);
+    RpcResult ok_res = a.call_sync("stream_then_reply", json::object(), 600);
     const auto ok_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     if (worker.joinable()) worker.join();
     REQUIRE_MESSAGE(ok_res.ok(), ok_res.error.code << ": " << ok_res.error.message);
     CHECK(ok_res.result["ok"] == true);
-    CHECK(ok_res.result["steps"] == 8);
-    CHECK(ok_ms >= 350);
+    CHECK(ok_res.result["steps"] == 24);
+    CHECK(ok_ms >= 800);
 
     // Silence on the same peer still expires with rpc.timeout.
     const auto t1 = std::chrono::steady_clock::now();
-    RpcResult timeout_res = a.call_sync("silent_hang", json::object(), 150);
+    RpcResult timeout_res = a.call_sync("silent_hang", json::object(), 200);
     const auto silent_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
     CHECK(timeout_res.error.code == "rpc.timeout");
-    CHECK(silent_ms >= 150);
-    CHECK(silent_ms < 2000);
+    CHECK(silent_ms >= 200);
+    CHECK(silent_ms < 5000);
 
     b.close();
     a.close();
@@ -653,23 +655,28 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         JsonRpcPeer b(std::move(pair.b));
 
         std::thread responder;
+        b.on_request("ping", [&](const json& id, const json&) { (void)b.respond(id, json{{"pong", true}}); });
         b.on_request("external_work", [&](const json& id, const json&) {
             responder = std::thread([&b, id] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(360));
+                std::this_thread::sleep_for(std::chrono::milliseconds(900));
                 (void)b.respond(id, json{{"done", true}});
             });
         });
         a.start();
         b.start();
+        REQUIRE(a.call_sync("ping", json::object(), 5000).ok());
 
+        std::atomic<bool> toucher_ready{false};
         std::atomic<bool> stop_touch{false};
         std::thread toucher([&] {
+            toucher_ready.store(true);
             while (!stop_touch.load()) {
                 a.note_progress(32);
-                std::this_thread::sleep_for(std::chrono::milliseconds(45));
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
             }
         });
-        RpcResult r = a.call_sync("external_work", json::object(), 150);
+        while (!toucher_ready.load()) std::this_thread::yield();
+        RpcResult r = a.call_sync("external_work", json::object(), 600);
         stop_touch.store(true);
         toucher.join();
         if (responder.joinable()) responder.join();

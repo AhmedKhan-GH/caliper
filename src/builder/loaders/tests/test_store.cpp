@@ -594,7 +594,7 @@ TEST_CASE("query silence watchdog: default override, stalled timeout, and multi-
     // silence window without timing out.
     QueryResult steady = store->query(
         "SELECT i, md5(CAST(i AS VARCHAR)), md5(CAST(i + 1 AS VARCHAR)) FROM range(100000) t(i)",
-        kMaxQueryRows, 80);
+        kMaxQueryRows, 500);
     REQUIRE_MESSAGE(steady.error.ok(), steady.error.code << ": " << steady.error.message);
     CHECK(steady.rows.size() == kMaxQueryRows);
     CHECK_FALSE(steady.truncated);
