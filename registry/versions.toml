@@ -1,0 +1,133 @@
+# Canonical registry of Caliper version numbers and protocol epochs.
+# scripts/registry.py checks every listed copy and generates the table in
+# docs/development/compatibility-and-epochs.md.
+
+schema_version = 1
+
+[entries.abi_epoch]
+title = "Instrument ABI Epoch"
+value = 4
+summary = "Integer epoch that versions the Instrument ABI between Caliper App and library instruments."
+source = "sdk/include/caliper/abi.h defines CALIPER_ABI_EPOCH. Epoch 4 renamed the C ABI structs, descriptor export, and host data field for the unified instrument contract."
+status = "active"
+copies = [
+    { file = "sdk/include/caliper/abi.h", pattern = '^#define CALIPER_ABI_EPOCH (?P<value>\d+)$' },
+    { file = "sdk/include/caliper/abi.h", pattern = '^/\* Caliper ABI, epoch (?P<value>\d+)\.' },
+    { file = "sdk/include/caliper/abi.h", pattern = '^/\* Every epoch-(?P<value>\d+) instrument exports' },
+    { file = "CMakeLists.txt", pattern = '^file\(STRINGS sdk/include/caliper/abi\.h _caliper_epoch_line$' },
+    { file = "sdk/cmake/caliper-sdk-info.cmake.in", pattern = '^set\(CALIPER_SDK_ABI_EPOCH "@CALIPER_SDK_ABI_EPOCH@"\)$' },
+    { file = "examples/hello_world/hello_world.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
+    { file = "examples/mnist/mnist.caliper.toml", pattern = '^abi_epoch = (?P<value>\d+)$' },
+    { file = "src/builder/agent/tests/conftest.py", pattern = '"abi_epoch": (?P<value>\d+), "host":' },
+    { file = "src/builder/session/tests/test_session.cpp", pattern = '\{\{"abi_epoch", (?P<value>\d+)\},' },
+    { file = "tests/test_app_session.cpp", pattern = '"abi_epoch":(?P<value>\d+),"host":' },
+]
+
+[entries.sdk_version]
+title = "Caliper SDK"
+value = "0.3.0"
+summary = "Semantic version that tracks the caliper-sdk CMake package."
+source = "CMakeLists.txt sets CALIPER_SDK_VERSION for the caliper-sdk package. Version 0.3.0 aligns the SDK with ABI epoch 4 under SameMajorVersion compatibility."
+status = "active"
+copies = [
+    { file = "CMakeLists.txt", pattern = '^set\(CALIPER_SDK_VERSION (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\)$' },
+    { file = "sdk/cmake/caliper-sdk-info.cmake.in", pattern = '^set\(CALIPER_SDK_VERSION "@CALIPER_SDK_VERSION@"\)$' },
+    { file = "examples/hello_world/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED\)' },
+    { file = "examples/mnist/CMakeLists.txt", pattern = 'find_package\(caliper-sdk (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED\)' },
+    { file = "src/host/host_cli.cpp", pattern = 'find_package\(\) floor; "(?P<value>[0-9]+\.[0-9]+\.[0-9]+) " keeps' },
+    { file = "src/builder/agent/tests/conftest.py", pattern = '"sdk": "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
+    { file = "tests/test_app_session.cpp", pattern = '"sdk":"(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
+]
+
+[entries.embed_api]
+title = "Caliper Embed API"
+value = 2
+summary = "Major ABI version that governs the caliper-embed C library."
+source = "include/caliper/embed.h defines CALIPER_EMBED_API_VERSION. Version 2 started the v2 ABI line with instrument lifecycle functions and struct fields."
+status = "active"
+copies = [
+    { file = "include/caliper/embed.h", pattern = '^#define CALIPER_EMBED_API_VERSION (?P<value>\d+)$' },
+    { file = "cmake/CaliperEmbed.cmake", pattern = '^_caliper_embed_define\("\$\{_embed_include\}/embed\.h" CALIPER_EMBED_API_VERSION _embed_major\)$' },
+    { file = "examples/embed_host/CMakeLists.txt", pattern = 'find_package\(caliper-embed (?P<value>\d+)\.\d+ CONFIG REQUIRED\)' },
+    { file = "python/tests/test_import.py", pattern = 'assert caliper\.EMBED_API_VERSION >= (?P<value>\d+)$' },
+]
+
+[entries.wire_protocol]
+title = "Wire Protocol"
+value = "3.2"
+summary = "Latest version of the WebSocket protocol that carries live views, scenes, and programs."
+source = "include/caliper/live_net.h defines CALIPER_NET_PROTOCOL_MAJOR and CALIPER_NET_MINOR_3_2. Version 3.2 adds optional scenes, text, time cursors, programs, and resources over /v3/stream."
+status = "active"
+copies = [
+    { file = "include/caliper/live_net.h", pattern = '^#define CALIPER_NET_PROTOCOL_MAJOR (?P<major>\d+)u$' },
+    { file = "include/caliper/live_net.h", pattern = '^#define CALIPER_NET_MINOR_3_2\s+(?P<minor>\d+)u$' },
+    { file = "include/caliper/live_net.h", pattern = '^#define CALIPER_NET_PATH\s+"/v(?P<major>\d+)/stream"$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^MAJOR = (?P<major>\d+)$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^MINOR_3_2 = (?P<minor>\d+)$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^PATH = "/v(?P<major>\d+)/stream"$' },
+    { file = "web/src/protocol/messages.ts", pattern = '^export const PROTOCOL_MAJOR = (?P<major>\d+);$' },
+    { file = "web/src/protocol/messages.ts", pattern = '^export const PROTOCOL_MINOR_3_2 = (?P<minor>\d+);$' },
+    { file = "web/src/protocol/messages.ts", pattern = "^export const STREAM_PATH = '/v(?P<major>\\d+)/stream';$" },
+]
+
+[entries.wire_protocol_3_1]
+title = "Wire Protocol (3.1 Baseline)"
+value = "3.1"
+summary = "Baseline version of the wire protocol that senders announce for controls and selection."
+source = "include/caliper/live_net.h defines CALIPER_NET_PROTOCOL_MAJOR and CALIPER_NET_PROTOCOL_MINOR. Senders write minor 1 in frame headers for the controls and selection baseline."
+status = "active"
+copies = [
+    { file = "include/caliper/live_net.h", pattern = '^#define CALIPER_NET_PROTOCOL_MAJOR (?P<major>\d+)u$' },
+    { file = "include/caliper/live_net.h", pattern = '^#define CALIPER_NET_PROTOCOL_MINOR (?P<minor>\d+)u$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^MAJOR = (?P<major>\d+)$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^MINOR = (?P<minor>\d+)$' },
+    { file = "web/src/protocol/messages.ts", pattern = '^export const PROTOCOL_MAJOR = (?P<major>\d+);$' },
+    { file = "web/src/protocol/messages.ts", pattern = '^export const PROTOCOL_MINOR = (?P<minor>\d+);$' },
+]
+
+[entries.blueprint_format]
+title = "Blueprint Format"
+value = 4
+summary = "Integer version that governs the TOML and JSON schema of blueprints."
+source = "src/builder/include/caliper_builder/blueprint/blueprint.h defines kFormatVersion and kLatestFormatVersion. Version 4 sets the canonical schema in caliper-blueprint-v4.schema.json for blueprint instruments."
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/blueprint/blueprint.h", pattern = '^inline constexpr std::int64_t kFormatVersion = (?P<value>\d+);$' },
+    { file = "src/builder/include/caliper_builder/blueprint/blueprint.h", pattern = '^inline constexpr std::int64_t kLatestFormatVersion = (?P<value>\d+);$' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"\$id": "urn:caliper:schema:blueprint:v(?P<value>\d+)"' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"caliper_blueprint": \{ "const": (?P<value>\d+) \}' },
+    { file = "src/builder/commands/command_table.cpp", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
+    { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
+]
+
+[entries.python_package]
+title = "Caliper Python"
+value = "0.1.0"
+summary = "Semantic version that tracks the caliper Python package and Caliper Agent."
+source = "pyproject.toml sets the package version for caliper. Both python/caliper and python/caliper/agent expose the same 0.1.0 version constant at run time."
+status = "active"
+copies = [
+    { file = "pyproject.toml", pattern = '^version = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
+    { file = "python/caliper/__init__.py", pattern = '^__version__ = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
+    { file = "python/caliper/agent/__init__.py", pattern = '^__version__ = "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"$' },
+]
+
+[entries.http_api_prefix]
+title = "Caliper HTTP API Prefix"
+value = "v0"
+summary = "Path prefix that routes loopback HTTP endpoints on Caliper HTTP API."
+source = "src/host/api/api_server.cpp defines kPrefix for the loopback HTTP server. Every host, MCP, agent, and browser client routes API calls under v0."
+status = "active"
+copies = [
+    { file = "src/host/api/api_server.h", pattern = '^inline constexpr char kStreamAlias\[\] = "/(?P<value>v\d+)/stream";$' },
+    { file = "src/host/api/api_server.h", pattern = '^inline constexpr char kBlueprintPagePath\[\] = "/(?P<value>v\d+)/blueprint";$' },
+    { file = "src/host/api/api_server.cpp", pattern = '^const char kPrefix\[\] = "/(?P<value>v\d+)/";$' },
+    { file = "src/host/api/api_server.cpp", pattern = '^std::string Server::base_url\(\) const \{ return "http://127\.0\.0\.1:" \+ std::to_string\(port\(\)\) \+ "/(?P<value>v\d+)"; \}$' },
+    { file = "src/host/open_url.cpp", pattern = 'static const char kPage\[\] = "/(?P<value>v\d+)/blueprint\?";$' },
+    { file = "src/builder/session/command_server.cpp", pattern = 'const std::string prefix = "/(?P<value>v\d+)/commands/";$' },
+    { file = "src/builder/mcp/api_file.cpp", pattern = 'std::to_string\(p\) \+ "/(?P<value>v\d+)";$' },
+    { file = "src/builder/mcp/app_client.cpp", pattern = 'req\.target = "/(?P<value>v\d+)/commands";$' },
+    { file = "python/caliper/agent/caliper_api.py", pattern = 'self\._send\("GET", "/(?P<value>v\d+)/info"\)' },
+    { file = "web/src/blueprint/page.ts", pattern = 'new URL\(`/(?P<value>v\d+)/commands/\$\{name\}`, base\)' },
+    { file = "web/src/blueprint/programs.ts", pattern = "new URL\\('/(?P<value>v\\d+)/blueprint/', this\\.base\\)" },
+]

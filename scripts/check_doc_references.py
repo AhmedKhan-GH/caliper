@@ -52,6 +52,7 @@ REPO_PREFIXES = (
     "tools/",
     "tests/",
     "scripts/",
+    "registry/",
     "roadmap/",
     "candidates/",
     "cmake/",
