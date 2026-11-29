@@ -23,8 +23,8 @@ entries:
   ids:
   - PLT-03
 - pr: 13
-  item: 'Pull request 13 (merged) delivers roadmap Phase 1: the SDK package, a core that compiles no instruments,
-    loading from outside, the Caliper CLI, Caliper Embed as a package, and docs and plans.'
+  item: 'Pull request 13 (merged) delivers roadmap Phase 1: Caliper SDK, a core that compiles no instruments,
+    loading from outside, Caliper CLI, Caliper Embed as a package, and docs and plans.'
   ids:
   - COR-04
   - COR-06
@@ -35,9 +35,9 @@ entries:
   - COR-12
   - EMB-07
 - pr: 14
-  item: 'Pull request 14 (merged) delivers sprint 2: wire protocol v3 and 3.1, Caliper LIB serving, data
-    views, browser views, the hub, the app attaching to a stream, interactive controls, Caliper API v0,
-    macOS 14 target and CI for the browser views.'
+  item: 'Pull request 14 (merged) delivers sprint 2: Caliper Wire Protocol v3 and 3.1, Caliper Python serving, data
+    views, Caliper Web, the hub, the app attaching to a stream, interactive controls, Caliper HTTP API,
+    macOS 14 target and CI for Caliper Web.'
   ids:
   - STR-01
   - STR-02
@@ -106,8 +106,8 @@ entries:
   reason: docs
 - pr: 17
   item: 'Pull request 17 (merged) delivers sprint 3: the builder libraries, blueprint format, loaders, catalog,
-    command layer and session, caliper-mcp, the side chat, the widget agent, command endpoints of Caliper
-    API, the blueprint runtime and instruments, the builder pane, drag and drop, approval cards and the first slice
+    command layer and session, caliper-mcp, the side chat, Caliper Agent, command endpoints of Caliper HTTP API,
+    the blueprint runtime and instruments, the builder pane, drag and drop, approval cards and the first slice
     of the browser blueprint page.'
   ids:
   - SPC-01
@@ -135,7 +135,7 @@ entries:
   - EMB-28
 - pr: 17
   item: 'Review findings deferred in pull request 17: how Accept treats preview.commit, edge cases in
-    the life cycle of the API the chat starts, approvals from the API that never expire, and a command
+    the life cycle of the HTTP interface the chat starts, approvals from the HTTP interface that never expire, and a command
     joining another origin''s undo step through its group.'
   ids:
   - AGT-06
@@ -143,8 +143,8 @@ entries:
   - AGT-01
   - AGT-11
 - pr: 18
-  item: Pull request 18 (merged) delivers the widget agent settings in the app, three more entry points
-    for the widget agent prompt (a selection on a panel, a dropped file, a property), and the Shared GPU
+  item: Pull request 18 (merged) delivers Caliper Agent settings in the app, three more entry points
+    for the Caliper Agent prompt (a selection on a panel, a dropped file, a property), and the Shared GPU
     note.
   ids:
   - AGT-05
@@ -158,7 +158,7 @@ entries:
   - AGT-10
 - pr: 19
   item: Pull request 19 (merged) delivers the build-a-dashboard walk-through on a real training run, local
-    models for the widget agent and the side chat (Ollama preset, context lengths), launches that carry
+    models for Caliper Agent and the side chat (Ollama preset, context lengths), launches that carry
     the caller's origin, unsaved-changes prompts, a live session that stays attached, and Open in browser.
   ids:
   - AGT-04
@@ -187,7 +187,7 @@ entries:
   - SPC-07
 - pr: 20
   item: 'Not done in pull request 20: deny rules, a guard for the browser tests and the sidecar''s default
-    API file, one saved-rule key shared by all custom agents, and the x on a panel strip covering the
+    Caliper HTTP API file, one saved-rule key shared by all custom agents, and the x on a panel strip covering the
     end of its stats text.'
   ids:
   - AGT-06

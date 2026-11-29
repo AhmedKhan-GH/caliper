@@ -4,7 +4,7 @@ kind: reference
 
 # Run Control Messages
 
-This page defines the messages and rules with which a viewer controls a running script in [Wire Protocol](wire-protocol.md) 3.1.
+This page defines the [Caliper Wire Protocol](wire-protocol.md) version 3.1 messages and rules that a viewer uses to control an active script.
 
 ## Controls
 
@@ -12,7 +12,7 @@ Controls let a viewer reach back into the running script. A viewer can pause, re
 
 ### Checkpoint
 
-A script opts in when it calls a checkpoint in its training loop, once per step, on its training thread (`caliper.step()` in Caliper LIB, the Python package). The checkpoint is the only safe point, because only there does the producer apply parameter values, run actions or hold the loop. At each checkpoint, the training thread does these things in this order:
+A script opts in when it calls a checkpoint in its training loop, once per step, on its training thread (`caliper.step()` in Caliper Python). The checkpoint is the only safe point, because only there does the producer apply parameter values, run actions or hold the loop. At each checkpoint, the training thread does these things in this order:
 
 1. It sets every pending parameter value, in the order of registration of the parameters.
 2. It runs the queued actions one at a time, in the order the producer accepted them.
@@ -80,9 +80,9 @@ A viewer sends CONTROL only when all three of these hold:
 
 A viewer that may not control still shows the run state, the parameters and the actions, but it does not let a person change them. A selection is not a control, and every viewer may select. These rules apply to each server:
 
-- **`caliper.serve()`** of Caliper LIB accepts CONTROL from every connection that holds the session token. A server option makes it refuse every CONTROL. Its WELCOME then sets `control` false, and it answers a CONTROL `forbidden`.
+- **`caliper.serve()`** in Caliper Python accepts CONTROL from every connection that holds the session token. A server option makes it refuse every CONTROL. Its WELCOME then sets `control` false, and it answers a CONTROL `forbidden`.
 - **The hub**, `caliper serve` of Caliper CLI, forwards no control unless it starts with `--allow-control`, which is off by default. Without the option, its WELCOME sets `control` false to viewers and to producers, and the hub answers every CONTROL itself with `forbidden`.
-- **The hub of Caliper API**, in the app, takes the session token of the person and also the tokens it gives to agents ([Caliper API](../agents/http-api.md#command-origin)). A viewer connected with the token of an agent only watches. Its WELCOME sets `control` false, and the hub answers its CONTROL with `forbidden`, even with `--allow-control`. The hub refuses a HELLO of a producer on such a token, as `caliper.serve()` refuses producers. A viewer connected with the session token may control as with `caliper serve`.
+- **The Caliper HTTP API hub**, in Caliper App, accepts the user session token and agent tokens ([Caliper HTTP API](../agents/http-api.md#command-origin)). A viewer connected with an agent token only watches. Its WELCOME sets `control` false, and the hub answers its CONTROL with `forbidden`, even with `--allow-control`. The hub refuses a HELLO of a producer on an agent token, as `caliper.serve()` refuses producers. A viewer connected with the session token may control as with `caliper serve`.
 
 ### Hub Forwarding
 
@@ -151,7 +151,7 @@ A producer or a hub answers a CONTROL from a peer that did not announce `control
 
 ## Interventions
 
-An intervention changes a module of the model at a step boundary while the run trains. It belongs to the 3.2 draft and its capability `interventions` ([Wire protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). The script announces the capability only under `caliper.watch(model, optimizer)`, and a viewer or a hub sends the op `intervene` and the key `interventions` only to a peer that announced it. A hub answers an `intervene` to a producer without the capability with CONTROL_REPLY error `unsupported`.
+An intervention changes a module of the model at a step boundary while the run trains. It belongs to the 3.2 draft and its capability `interventions` ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). The script announces the capability only under `caliper.watch(model, optimizer)`, and a viewer or a hub sends the op `intervene` and the key `interventions` only to a peer that announced it. A hub answers an `intervene` to a producer without the capability with CONTROL_REPLY error `unsupported`.
 
 CONTROLS then carries the key `interventions`, an object with two arrays:
 

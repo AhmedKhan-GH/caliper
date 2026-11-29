@@ -1,28 +1,43 @@
 # Development
 
-Development is for people who build Caliper from source or change it. It covers the build, the tests, the checks that run on each change, and the rules that keep Caliper compatible and consistent. It does not teach how to write an instrument. That subject has its own area.
+This section serves contributors who build, modify, and test Caliper from source across `src/`, `include/`, `sdk/`, `python/`, `web/`, and `tools/`. Users who want to install and run Caliper start at [Installation](../introduction/installation.md). External C++ instrument authors build shared libraries against the installed `caliper-sdk` package instead of this source tree. Those authors start at [Instruments](../instruments/index.md) for tutorials, Caliper SDK headers, and service references. Core contributors follow the sections below from setup through conventions, architecture, extensions, verification, and platforms.
 
 ```mermaid
 flowchart LR
-    src[Sources] -->|cmake build| bin[Host and SDK]
-    bin -->|ctest| tests[Test suites]
-    tests -->|pull request| ci[CI workflows]
-    ci -->|Windows paths| win[Windows verification]
-    ci -->|passes| main[Main branch]
+    src["Source Tree"] --> build["Local Build"]
+    build --> tests["Test Suites"]
+    tests --> ci["CI Workflows"]
+    ci --> main["Main Branch"]
 ```
 
-## Build and Test
+## Setup and Conventions
 
-The host owns the window, the renderer, the frame loop and the stores. A library instrument is one shared library that the running host loads. The usual loop builds the host once and installs the SDK. Then it builds your instrument against that SDK, checks it and runs it. [Development Basics](development-basics.md) shows the sources of each library and the files of a C++ instrument.
+New contributors begin with local environment setup and shared repository rules. [Setup and Build](setup-and-build.md) covers submodules, toolchains, CMake presets, Caliper Python extensions, Caliper Web bundles, WebAssembly views, shader generation, and documentation checks. [Code Conventions](code-conventions.md) states product naming, shared terminology, library boundaries, refusal codes, generated assets, and documentation standards across all languages. [UI Principles](ui-principles.md) defines the structural layout and text rules that govern Caliper App and every instrument.
 
-Tests use doctest and run through ctest. The fast unit suite needs no window and no GPU. [Testing](testing.md) lists the layers and what each one proves. [Performance](performance.md) gives measurements with their computer, scripts and method.
+## Architecture
 
-## Continuous Integration
+Four architecture pages explain how Caliper divides work across processes, libraries, threads, and GPU pipelines. [System Architecture](system-architecture.md) connects the five execution surfaces, library boundaries, and process boundaries. [Module Map](module-map.md) inventories every source directory, native target, Python module, Caliper Web bundle, and Rust crate. [Data Flow and Threads](data-flow-and-threads.md) traces live view streams, command queues, and interpretability RPC across threads and locks. [Graphics and Pieces](graphics-and-pieces.md) documents `caliper_gfx`, integer-key colormaps, shader translation, `ScenePieces`, `DrawRuntime`, and the WGSL piece sandbox.
 
-Caliper builds and tests on GitHub Actions. Four workflows run: Build, Browser views, Docs and Deploy Pages. Two lanes build the code, one for macOS and one for Windows, and caches speed up the runs. [CI](ci.md) lists the triggers and what each workflow does.
+## Extensions
 
-macOS compiles out the Windows GPU paths. A change to the Vulkan backend, the tensor bridge or the CUDA kernels needs a check on Windows with an NVIDIA GPU. [Windows Verification](windows-verification.md) gives the procedure. [Vulkan and CUDA](vulkan-and-cuda.md) explains how Caliper shares GPU memory between the two.
+Six standalone guides document contributor workflows for the main extension points in the codebase. [Library Piece Addition](library-piece-addition.md) explains standalone library pieces, entity overrides, scene routes, and WGSL sandbox caps. [Command Addition](command-addition.md) describes command table rows, schema limits, approvals, and reference generation. [Control Kind Addition](control-kind-addition.md) covers declarative blueprint controls and Caliper Wire Protocol controls.
 
-## Rules
+The remaining three guides cover panel primitives, data ingestion, and interpretability backends. [Panel Primitive Addition](panel-primitive-addition.md) maps a new `blueprint::Primitive` across C++, JSON Schema, Python, and TypeScript. [Data Source Addition](data-source-addition.md) covers workspace Python loaders, native C++ readers, catalog providers, live transports, telemetry feeds, and named tensor publication. [Model Family Addition](model-family-addition.md) explains how model families, sparse dictionary adapters, memory guards, probes, feature indexes, attribution graphs, and wire RPC plug into `python/caliper/interp/`.
 
-Caliper versions the ABI, the services, the SDK, the instruments and their stored data separately. Each one changes without breaking instruments that are already built. [Compatibility and Epochs](compatibility-and-epochs.md) states how. [Live Session Layout](live-session-layout.md) gives the session file and shared-memory layout that the viewer reads. [UI Principles](ui-principles.md) sets the structural rules that apply to the host and to every instrument.
+## Testing, CI, and Platforms
+
+Verification and platform pages explain how changes stay portable, fast, and compatible across macOS and Windows. [Testing](testing.md) lists C++, Python, agent, interpretability, browser, and shader test suites together with GPU skip rules and environment variables. [CI](ci.md) details every GitHub Actions workflow trigger, cache key, and failure artifact. [Platform and Memory](platform-and-memory.md) covers Metal unified memory, Windows Vulkan and CUDA interoperability, live shared-memory sessions, DuckDB sizing, and interpretability memory budgets. [Compatibility and Epochs](compatibility-and-epochs.md) explains independent version rules for Instrument ABI, host services, Caliper SDK, instruments, and stored data.
+
+## Automated Workflows
+
+Seven GitHub Actions workflows in `.github/workflows/` verify native builds, Caliper Web, shaders, the WGSL library, interpretability fixtures, and documentation. Each workflow runs on targeted path triggers to give fast feedback without unnecessary rebuilds. Pull requests trigger build, browser, shader, interpretability, and documentation gates before merge. Pushes to the default branch also build the Caliper Python wheel and publish the documentation site.
+
+| Workflow | File | Platforms | Scope |
+|---|---|---|---|
+| Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper SDK and Caliper Embed probes, Caliper Python modules, acceptance, draw parity |
+| `Browser views` | `.github/workflows/web.yml` | `macos-15` | WebAssembly `caliper-views`, Caliper Web Playwright suites, bundle check, wheel |
+| Shaders | `.github/workflows/shaders.yml` | `ubuntu-24.04` | Pinned `naga-driver` check, SPIR-V validation, header syntax |
+| WGSL Library | `.github/workflows/wgsl.yml` | `macos-15`, `windows-latest` | Static `caliper-wgsl` Rust build, tests, release publish |
+| Interpretability | `.github/workflows/interp.yml` | `macos-15`, `windows-latest` | Offline CPU fixture tests for TransformerLens and pieces |
+| Docs | `.github/workflows/docs.yml` | `ubuntu-latest` | Roadmap, headings, public symbol and reference checks, strict MkDocs builds |
+| Deploy Pages | `.github/workflows/pages.yml` | `ubuntu-latest` | Strict docs builds and GitHub Pages deploy |

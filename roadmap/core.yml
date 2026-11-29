@@ -1,23 +1,23 @@
 # yaml-language-server: $schema=schema.json
 prefix: COR
-title: Core Runtime and SDK
+title: Core Runtime and Caliper SDK
 order: 1
-summary: This pillar covers the host, the frozen instrument ABI and its service ids, the SDK package and manifests, and the caliper subcommands, and it plans the move of instruments out of the core repository and their distribution.
+summary: This pillar covers Caliper App, Instrument ABI and its service ids, Caliper SDK and manifests, and Caliper CLI subcommands, and it plans the move of instruments out of the core repository and their distribution.
 features:
   - id: COR-01
-    title: Host
+    title: Caliper App
     status: shipped
     scope: supporting
-    summary: The host is the native application that loads instruments, serves them framework services through a frozen C ABI, draws the interface and names no instrument itself.
+    summary: Caliper App is the native host application that loads instruments, serves them framework services through Instrument ABI, draws the interface, and names no instrument itself.
     depends_on: []
     docs: docs/introduction/architecture.md#components
     issue: null
 
   - id: COR-02
-    title: Frozen Instrument ABI
+    title: Instrument ABI
     status: shipped
     scope: supporting
-    summary: ABI epoch 3 is the frozen C header that defines the contract between the host and every instrument, and its epoch changes only when the contract breaks.
+    summary: Instrument ABI epoch 3 is the frozen C header that defines the contract between the host and every instrument, and its epoch changes only when the contract breaks.
     depends_on: []
     docs: docs/instruments/instrument-contract.md
     issue: null
@@ -32,10 +32,10 @@ features:
     issue: null
 
   - id: COR-04
-    title: SDK Package
+    title: Caliper SDK Package
     status: shipped
     scope: supporting
-    summary: The SDK package is the caliper-sdk CMake package, which installs the headers, the pinned UI stack and caliper_add_instrument() so that an instrument builds outside the Caliper source tree.
+    summary: Caliper SDK is the caliper-sdk CMake package, which installs the headers, the pinned UI stack, and caliper_add_instrument() so an instrument builds outside the Caliper source tree.
     depends_on: [COR-03]
     docs: docs/instruments/sdk-package.md
     issue: null
@@ -44,7 +44,7 @@ features:
     title: Instrument Manifests
     status: shipped
     scope: supporting
-    summary: An instrument manifest is a TOML file beside each instrument that declares its identity, ABI epoch, minimum host version and required services, and the host parses it before it loads any code.
+    summary: An instrument manifest is a TOML file beside each instrument that declares its identity, Instrument ABI epoch, minimum host version, and required services, and the host parses it before it loads any code.
     depends_on: [COR-02]
     docs: docs/instruments/manifest.md#schema
     issue: null
@@ -89,7 +89,7 @@ features:
     title: caliper build
     status: shipped
     scope: supporting
-    summary: caliper build configures and builds an instrument's folder against the installed SDK with CMake, then runs the checks of caliper check on the result.
+    summary: caliper build configures and builds an instrument folder against the installed Caliper SDK with CMake, then runs the checks of caliper check on the result.
     depends_on: [COR-04, COR-07]
     docs: docs/reference/instrument-commands.md#caliper-build
     issue: null
@@ -98,7 +98,7 @@ features:
     title: caliper serve
     status: shipped
     scope: supporting
-    summary: caliper serve runs the hub of wire protocol v3 without a window or a GPU, so that producers connect to it and viewers attach to their sessions.
+    summary: caliper serve runs the hub of Caliper Wire Protocol without a window or a GPU, and producers connect to it while viewers attach to their sessions.
     depends_on: [STR-06]
     docs: docs/reference/shot-and-serve-commands.md#caliper-serve
     issue: null
@@ -118,16 +118,14 @@ features:
     scope: peripheral
     summary: This work moves the inspector instrument's general pieces into core services, each in its own commit with tests, while the inspector's own panes stay in the instrument.
     depends_on: [INT-05, INT-20]
-    design: design/roadmap.md#phase-1-one-core-with-versioned-instruments
     issue: null
 
   - id: COR-15
     title: Acceptance Test
     status: planned
     scope: supporting
-    summary: The acceptance test checks that the inspector and two existing scopes each build from their own repository against the installed SDK, load into a released Caliper, and that two versions of one instrument resolve correctly.
+    summary: The acceptance test checks that the inspector and two existing scopes each build from their own repository against the installed Caliper SDK, load into a released Caliper App, and resolve two versions of one instrument correctly.
     depends_on: [COR-04, COR-06, COR-14]
-    design: design/roadmap.md#phase-1-one-core-with-versioned-instruments
     issue: null
 
   - id: COR-16
@@ -152,7 +150,7 @@ features:
     title: Instrument Registry
     status: planned
     scope: supporting
-    summary: The instrument registry holds an index of releases per platform and ABI epoch, and it gives the app a Browse tab, install by id and version, and publishing by pull request.
+    summary: The instrument registry holds an index of releases per platform and Instrument ABI epoch, and it gives the app a Browse tab, install by id and version, and publishing by pull request.
     depends_on: [COR-17, COR-24, COR-28]
     design: design/registry.md
     issue: null
@@ -163,7 +161,6 @@ features:
     scope: supporting
     summary: A .caliperapp bundle is a folder that holds an instrument with per-platform binaries, with manifest keys for platforms, authors, licence and runtimes.
     depends_on: [COR-05]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: COR-20
@@ -176,12 +173,11 @@ features:
     issue: null
 
   - id: COR-21
-    title: SDK Conformance
+    title: Caliper SDK Conformance
     status: idea
     scope: supporting
-    summary: SDK conformance would add a conformance checker and a set of reference instruments built against each SDK release.
+    summary: Caliper SDK conformance would add a conformance checker and a set of reference instruments built against each Caliper SDK release.
     depends_on: [COR-16]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: COR-22
@@ -190,7 +186,6 @@ features:
     scope: supporting
     summary: Instruments in separate processes would run each instrument in a process of its own, apart from the host, instead of as a library loaded into it.
     depends_on: [COR-06]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: COR-23
@@ -211,12 +206,12 @@ features:
     issue: null
 
   - id: COR-25
-    title: ABI Epoch 3
+    title: Instrument ABI Epoch 3
     status: shipped
     scope: supporting
-    summary: ABI epoch 3 removes the geometry and export services, and an instrument built for epoch 2 is refused with the epoch message.
+    summary: Instrument ABI epoch 3 removes the geometry and export services, and an instrument built for epoch 2 is refused with the epoch message.
     depends_on: [COR-02]
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
     issue: null
 
   - id: COR-26
@@ -245,10 +240,10 @@ features:
     issue: null
 
   - id: COR-29
-    title: SDK as a Release Asset
+    title: Caliper SDK as a Release Asset
     status: planned
     scope: supporting
-    summary: The SDK is published as a release asset beside each release of the app, and a separate SDK repository waits until outside contributors exist.
+    summary: Caliper SDK ships as a release asset beside each release of Caliper App, and a separate Caliper SDK repository waits until outside contributors exist.
     depends_on: [COR-16]
     issue: null
 
@@ -337,7 +332,7 @@ features:
     title: caliper info
     status: shipped
     scope: supporting
-    summary: caliper info prints the host version, its ABI epoch, the SDK version, the libtorch version, the UI stack hash and one line for each service the host serves.
+    summary: caliper info prints the host version, Instrument ABI epoch, Caliper SDK version, libtorch version, UI stack hash, and one line for each service the host serves.
     depends_on: [COR-03]
     docs: docs/reference/instrument-commands.md#caliper-info
     issue: null
@@ -355,7 +350,7 @@ features:
     title: Hidden App Window
     status: shipped
     scope: supporting
-    summary: The --hidden option runs the real app with its renderer and frame loop but never shows its window, so that a test or an agent can drive the whole app through Caliper API.
+    summary: The --hidden option runs Caliper App with its renderer and frame loop without showing its window, allowing a test or an agent to drive the whole app through Caliper HTTP API.
     depends_on: [COR-01]
     docs: docs/reference/cli.md#hidden-window
     issue: null
@@ -366,7 +361,7 @@ features:
     scope: supporting
     summary: The landing screen has a command bar, the Projects, Instruments, Inspector and Activity panes and a status bar, and it lists, launches and restarts instruments and attaches to live sessions.
     depends_on: [COR-01]
-    docs: docs/development/development-basics.md#landing-screen
+    docs: docs/instruments/hello-world.md#landing-screen
     issue: null
 
   - id: COR-44
@@ -427,7 +422,7 @@ features:
     title: Arrow Table Boundary
     status: shipped
     scope: supporting
-    summary: Tables cross the ABI as structures of the Arrow C Data Interface, so that the SDK headers hold no DuckDB or framework type.
+    summary: Tables cross Instrument ABI as structures of the Arrow C Data Interface, and Caliper SDK headers hold no DuckDB or framework type.
     depends_on: [COR-02]
     docs: docs/instruments/tensor-and-arrow-headers.md#arrow-header
     issue: null
@@ -445,7 +440,7 @@ features:
     title: Fixture Host for Instrument Tests
     status: shipped
     scope: supporting
-    summary: The SDK's fixture host runs an instrument's lifecycle and its jobs in a test without a window or a GPU, so that an instrument can be developed test first.
+    summary: The Caliper SDK fixture host runs an instrument lifecycle and its jobs in a test without a window or a GPU, allowing test-first instrument development.
     depends_on: [COR-51]
     docs: docs/instruments/cpp-sugar.md#fixture-host-tdd-recipe
     issue: null

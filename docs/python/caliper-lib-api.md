@@ -1,17 +1,18 @@
-# Caliper LIB API
+# Caliper Python Reference
 
-Caliper LIB is the `caliper` Python package. `import caliper` gives a PyTorch script live views of its tensors. The package version is 0.1.0, and `caliper.__version__` is `"0.1.0"`. It needs Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, and its wheel is tagged `macosx_14_0_arm64`.
+Caliper Python gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. It runs on Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, with a wheel tagged `macosx_14_0_arm64`. Setup steps live in [Installation](../introduction/installation.md).
 
-The calls of the `caliper` package and of `caliper.live` are on these pages:
+The calls of Caliper Python and `caliper.live` live on these pages:
 
-- [View Calls](view-calls.md): `show`, `points`, `series`, `histogram` and `watch`, with the rate limit.
-- [Routes and Inspection](routes-and-inspection.md): routing, `session`, `window`, `offscreen`, `run`, `spin`, `flush`, `close`, `remove`, the inspection helpers and `caliper.live`.
-- [Network Streaming Calls](network-streaming-calls.md): `serve`, `connect` and `widget`.
-- [Scene Calls](scene-calls.md): `scene` and its calls for points, lines, arrows, boxes, meshes, images, depth, segmentation, cameras, entity transforms, the class table and clears.
-- [Data View Calls](data-view-calls.md): `dims`, `data_view`, `set_data_view`, `offer` and `update`.
-- [Run Control Calls](run-control-calls.md): `step`, `pause`, `param`, `action`, `items` and `controls`.
+- [View Calls](view-calls.md): `show`, `points`, `series`, `histogram`, and `watch`, with the rate limit.
+- [Routes and Inspection](routes-and-inspection.md): routing, `session`, `window`, `offscreen`, `run`, `spin`, `flush`, `close`, `remove`, the inspection helpers, and `caliper.live`.
+- [Network Streaming Calls](network-streaming-calls.md): `serve`, `connect`, and `widget`.
+- [Scene Calls](scene-calls.md): `scene` and its calls for points, lines, arrows, boxes, meshes, images, depth, segmentation, cameras, entity transforms, the class table, and clears.
+- [Data View Calls](data-view-calls.md): `dims`, `data_view`, `set_data_view`, `offer`, and `update`.
+- [Run Control Calls](run-control-calls.md): `step`, `pause`, `param`, `action`, `items`, and `controls`.
+- [Interpretability Calls](interpretability-calls.md): `publish`, `load_backend`, `Tracer`, `Graph`, `FeatureIndex`, `LiveFeatureIndex`, `patch_sweep`, and test backend builders in `caliper.interp`.
 
-[Live Streaming](live-streaming.md) explains the design. [Watch a PyTorch training run live](../introduction/python-quickstart.md) walks through a script.
+[Live Sessions](live-streaming.md) explains the design, and [MNIST](../examples/mnist.md) walks through a complete training script.
 
 Importing the package does not touch GLFW, AppKit, Metal or torch. The native extension loads on first use. Tensor arguments are torch tensors, and anything else goes through `torch.as_tensor`. The calls detach tensors before use.
 
@@ -36,10 +37,10 @@ View names in a session are 1 to 63 bytes, and a session holds at most 64 views.
 | Variable | Effect |
 |---|---|
 | `CALIPER_SESSION` | `0` stops the first view call from opening a session (default `1`) |
-| `CALIPER_DATA_DIR` | Root of the session files (`<root>/live`) for the script, the session list of the Caliper app and `caliper-viewer`. Also the data directory of the in-process core when no `data_dir` is given. For the Caliper app it moves the whole app-data folder ([Folders and environment variables](../reference/folders-and-environment.md#app-data-folder)) |
+| `CALIPER_DATA_DIR` | Root of the session files (`<root>/live`) for the script, Caliper App, and Caliper Viewer (`caliper-viewer`). Also the data folder of Caliper Embed when no `data_dir` is set. For the app, it moves the app-data folder ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)) |
 | `CALIPER_VIEWER` | Path of `caliper-viewer` for `auto_launch` and `viewer_executable()` |
 | `CALIPER_PY_LOG` | Non-empty and not `0`: echo the log lines of the in-process core to stderr |
-| `CALIPER_PY_LIVE_APPLY` | `0`: in-process heatmaps and images use the embed v1.2 view path (`view_tensor` with `WAIT_GPU` on the frame thread) instead of the typed live views |
+| `CALIPER_PY_LIVE_APPLY` | `0`: in-process heatmaps and images use the Caliper Embed v1.2 view path (`view_tensor` with `WAIT_GPU` on the frame thread) instead of typed live views |
 
 ## Threading
 

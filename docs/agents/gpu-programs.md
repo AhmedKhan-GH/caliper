@@ -1,10 +1,10 @@
 # GPU Programs
 
-An agent that uses `caliper-mcp` can write a WGSL program that runs on the GPU over a live tensor of a training script. The program draws new geometry in a scene panel or new pixels in an image panel. The script runs a program in its own process, on the tensor in place, and the program never writes the tensor. A program runs only in a build of Caliper that has the WGSL compiler library, which a build from source gets with `CALIPER_WGSL_FROM_SOURCE=ON`. [Run Control and Events](run-control-and-events.md) describes the intervention tools and the toggle control that came with this work.
+An agent that uses Caliper MCP (`caliper-mcp`) can write a WGSL program that runs on the GPU over a live tensor of a training script. The program draws new geometry in a scene panel or new pixels in an image panel. The script runs a program in its own process on the tensor in place, and the program never writes the tensor. A program runs only in a build of Caliper App that includes the WGSL compiler library, enabled from source with `CALIPER_WGSL_FROM_SOURCE=ON`. [Run Control and Events](run-control-and-events.md) describes the intervention tools and toggle control that pair with this feature.
 
 ## Tools
 
-Each command is one MCP tool with the first dot of its name replaced by `_`, such as `program_create`. The first three commands edit the open blueprint and give a diff, one undo step and a journal entry, as the panel commands do.
+Each command maps to one Caliper MCP tool with the first dot of its name replaced by `_`, such as `program_create`. The first three commands edit the open blueprint and produce a diff, one undo step, and a journal entry, as panel commands do.
 
 | Command | Arguments | Function |
 |---|---|---|
@@ -83,7 +83,7 @@ Without the compiler library, `program.create` applies the edit with the warning
 |---|---|
 | `id`, `kind`, `host`, `state` | The id, the kind (`geometry`, `pixels`, `tensor`, `operator` or `piece`), the host and the state (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`) |
 | `every`, `every_min` | The steps between two passes of the program, which is the shared cadence N or a multiple of N for a larger declared `every`, and the `every` of the declaration |
-| `last_pass_ms`, `last_cost_ms`, `step_ms` | The GPU time of the last pass, the pass cost `D` (in training runs, the overhead added to the wall clock; in interpretability runs, the program work time), and the base training step time `b` (null in interpretability runs) |
+| `last_pass_ms`, `last_cost_ms`, `step_ms` | The GPU time of the last pass, the pass cost `D` (in training runs, the overhead added to the wall clock, and in interpretability runs, the program work time), and the base training step time `b` (null in interpretability runs) |
 | `overhead_share`, `passes_per_s` | The measured share `D / (N * b)` of training time (null in interpretability runs or before measurement), and the passes a second over the last 8 passes |
 | `last_step`, `runs` | The step of the last pass, and the count of passes |
 | `memory_bytes`, `memory_limit_bytes` | The memory in use and its budget |
@@ -101,7 +101,7 @@ A program in a training run does not run on each step. It runs every N steps, an
 
 While a program is installed, the script records a `torch.mps.Event` at each step. The record gives the queued work of torch to the GPU without a wait. The script reads with `query()` which marks completed, and it takes the completion times from these reads. A step without a pass never waits.
 
-From the completion times, it measures two times for each cycle between two passes. The base step time `b` is the median of the last 9 cycles. The overhead `D` is the mean of the last 8 cycles without the largest and the smallest. It is the time that a pass adds to the wall clock. Control pauses, actions and interpretation requests inside `caliper.step()` reset the open cycle so they do not count as program overhead.
+From the completion times, it measures two times for each cycle between two passes. The base step time `b` is the median of the last 9 cycles. The overhead `D` is the mean of the last 8 cycles without the largest and the smallest. It is the time that a pass adds to the wall clock. Control pauses, actions, and interpretation requests inside `caliper.step()` reset the open cycle and do not count as program overhead.
 
 Then N follows from this rule:
 
@@ -133,7 +133,7 @@ While views are attached, the passes keep to 2 % of the training time. GPU progr
 
 When the passes come less often than every 0.5 s, for example beside a costly program, the views can get a pass of their own every 0.5 s. They get it only while their own time in a pass is at most 2 % of 0.5 s, which is 10 ms. The cadence does not count such a pass, and the programs keep to N. A script that calls the views by hand without `caliper.step()` keeps its ticks on the clock, at most 60 a second. A script whose checkpoints stop for a second does the same.
 
-Each snapshot of a pass carries the cadence in the SNAPSHOT key `cadence` for a peer that announced `programs`. The keys are `every`, `passes_per_s`, `step_ms`, `pass_ms`, `share`, `budget` and `limit`. See [Wire Protocol 3.2](../reference/wire-protocol-3-2.md). The live catalog of the app gives a live view that the cadence thinned a warning when `limit` is `budget` or `floor`. The tool `catalog_list` shows it in the `warnings` of the entry. For example:
+Each snapshot of a pass carries the cadence in the SNAPSHOT key `cadence` for a peer that announced `programs`. The keys are `every`, `passes_per_s`, `step_ms`, `pass_ms`, `share`, `budget`, and `limit`. See [Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md). The live catalog of the app gives a live view that the cadence thinned a warning when `limit` is `budget` or `floor`. The tool `catalog_list` shows it in the `warnings` of the entry. For example:
 
 ```text
 Updates every 19 steps, about 3.4 times a second, because the views and programs that viewers attach keep to 2 % of the training time, and one pass of them costs 8.13 ms against a step of 22.12 ms.

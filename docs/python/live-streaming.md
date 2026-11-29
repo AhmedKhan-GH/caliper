@@ -2,114 +2,121 @@
 kind: concept
 ---
 
-# Live Streaming
+# Live Sessions
 
-A PyTorch training script keeps full speed while Caliper shows its tensors live, because `show()` does not wait for the GPU, display or viewer.
+A PyTorch training script keeps full speed while Caliper shows its tensors live, because each view call avoids GPU waits and display waits. Caliper Python opens a session automatically on the first view call and routes snapshots to every active viewer.
 
 ```mermaid
 flowchart TB
-    show(["show(t)"]) -->|tensor| ring[Snapshot Ring]
-    ring -->|attach to app| sess[Session Transport]
-    ring -->|own window| win[Window Transport]
+    call(["caliper.show(t)"]) -->|tensor| ring["Snapshot Ring"]
+    ring -->|local session| sess["Session Transport"]
+    ring -->|own window| win["Window Transport"]
+    ring -->|network stream| net["Network Sender"]
     sess -->|slot copy| shm[("Shared Memory")]
-    win -->|completed snapshot| render[Render Thread]
-    shm -->|reads| viewer[Viewer Process]
+    win -->|completed snapshot| render["Render Thread"]
+    net -->|WebSocket| hub["Hub or Caliper Web"]
+    shm -->|reads| viewer["Caliper App or Caliper Viewer"]
     viewer -.->|heartbeat| shm
-    viewer -->|apply| embed[Caliper Embed]
+    viewer -->|apply| embed["Caliper Embed"]
     render -->|apply| embed
 ```
 
-A snapshot goes from `show()` to Caliper Embed through shared memory and a viewer process, or through a render thread in the training process.
+A snapshot travels from a view call to Caliper Embed through shared memory, an in-process render thread, or a loopback WebSocket stream.
 
-## Components
+## Sessions and Viewers
 
-Each `show()` call makes a snapshot, as do the calls for points, series and histograms. A snapshot goes to Caliper Embed through one of two transports. One snapshot ring in the training process selects the slots, uses the rate limit and polls the events for the two transports. A transport only allocates slots and receives completed snapshots.
+The training process acts as a producer. Its first `caliper.*` view call opens a local live session when no route is open yet, unless `CALIPER_SESSION=0` disables that automatic session. The session creates POSIX shared-memory segments and writes a session file in the `live/` folder of the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The client updates that file when views change and removes it when the session closes. [Platform and Memory](../development/platform-and-memory.md#live-shared-memory-session-layout) describes the file, segments, and slots.
 
-The two modes use one view layer in Caliper Embed and go to the same apply call. As a result, the code that draws a view does not know which transport sent a snapshot.
+A viewer lists open sessions, attaches to one session, and writes a heartbeat on every poll. The producer performs one atomic load and one clock read to check whether a viewer watches the session. A heartbeat younger than 1 second indicates an attached viewer. When no viewer attaches, the view call returns immediately with no snapshot and no GPU work.
 
-In attach to app, a second process, the viewer, reads the session's shared memory and draws snapshots. This viewer is the Caliper app, through F4 Attach to process on its landing screen, or the standalone `caliper-viewer`. The Caliper app operates the same viewer side in its window. There, a hosted Caliper Embed uses the app's renderer, and thus the views draw in the app's frame.
-
-In the own window, a render thread in the training process repaints the window. Caliper Embed then shares that process with the torch that the script imported. This is possible because Caliper's core, Metal renderer and embed C ABI do not include a torch header ([Embedding API](../web/embedding-api.md#torch-free-build)).
-
-## Session
-
-The training process is the client. Its first call opens a local live session with POSIX shared memory and a session file in the `live/` folder of the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The client writes the file when the session opens and when a view changes, and removes it when the session closes. [Live Session Layout](../development/live-session-layout.md) gives the file, the segments and the slots.
-
-### Viewer Attachment
-
-A viewer lists the sessions, attaches to one of them and writes a heartbeat each time it polls. The client uses one atomic load and a clock read to find if a viewer monitors the session. A heartbeat from less than 1 s before the check shows a viewer. When no viewer is attached, `show()` returns after that check, with no snapshot and no GPU work.
+Viewers attach and detach freely while the script trains. Neither side waits for the other side. When a viewer detaches or crashes, its heartbeat clears or expires after 1 second. Snapshots then stop, training continues without interruption, and another viewer can attach.
 
 ### Session End
 
-The two sides do not wait for each other. When a viewer detaches or crashes, the heartbeat is cleared, or no new heartbeat comes in 1 s. Then the snapshots stop, the training continues, and a different viewer can attach.
+When the script closes the session, it marks the session closed, unlinks its shared-memory names, and removes the session file. The script does not wait for an attached viewer. If `SIGKILL` stops the script, the process cannot unlink its segments, and the viewer keeps the last frames with a session-ended banner. The next viewer that lists sessions detects the exited process ID, unlinks its stale segments, and removes its session file.
 
-When the script closes the session, it records that the session is closed, unlinks its names and removes the session file. It does not wait for a viewer. If the script is killed with SIGKILL, it cannot unlink its segments, and the viewer continues to draw the last frames and shows "session ended". The names stay until the next viewer lists the sessions. That viewer finds the stopped script's pid, unlinks the names of that session and removes its file.
+## Producer and Hub Flow
+
+Caliper Python supports two transport families from the same view calls. A local live session writes tensors into shared memory for Caliper App or Caliper Viewer (`caliper-viewer`) on the same machine. A network stream sends reduced snapshots over a loopback WebSocket through `caliper.serve()` or `caliper.connect()`.
+
+In a direct stream, `caliper.serve()` runs a loopback WebSocket server inside the training process. Caliper Web, a notebook widget, Caliper App, or Caliper Viewer connects directly to that script. When the script exits, that server closes.
+
+In a hub setup, `caliper serve` runs as a separate process that outlives individual scripts. Multiple training scripts call `caliper.connect()` and stream as producers into the hub. Viewers connect to the hub, list live and ended runs, and switch sessions without reconnecting. [Network Streaming](network-streaming.md) explains the wire transport and hub relay in detail.
 
 ## Snapshot
 
-A snapshot is one GPU-to-GPU copy into shared memory that the CPU can read, on the same stream that torch uses. The transport gives each slot to torch through DLPack. On MPS, the slot is a `kDLMetal` capsule for the segment's `MTLBuffer`, at the slot's offset. The snapshot is a queued `slot.copy_(src)`.
+A local snapshot is one GPU-to-GPU copy into shared memory that the CPU can also read, queued on the same stream that PyTorch uses. The transport exposes each slot to PyTorch through DLPack. On MPS, the slot is a `kDLMetal` capsule for the segment's `MTLBuffer` at the slot offset. The snapshot runs as a queued `slot.copy_(src)` call.
 
-Each process maps a segment as one shared-storage `MTLBuffer`. Thus the tensor in the trainer and the draw source in the viewer are the same physical pages.
+Both processes map the segment as one shared-storage `MTLBuffer`. As a result, the tensor slot in the trainer and the draw source in the viewer share the same physical pages.
 
-The GPU calculates the autoscale ranges with `torch.aminmax(src, out=...)` into the slot's stats. A points view also adds a bounding box, and the device bins histogram values. Caliper reads no value back with `.item()`, `.cpu()` or `synchronize()`. The viewer reads the stats from the CPU side of the same pages.
+The GPU computes autoscale ranges with `torch.aminmax(src, out=...)` directly into the slot's metadata area. A points view also computes its bounding box on the device, and a histogram view bins values on the device. Caliper never calls `.item()`, `.cpu()`, or `synchronize()` on the hot path. Always pass device tensors such as `loss` directly to `caliper.series(loss, "loss")` instead of `loss.item()`, because `.item()` forces PyTorch to drain the GPU on every step.
 
-An MPS tensor has no host copy at any point. Caliper copies a CPU tensor one time into the shared pages, and it moves a tensor on a different device to the CPU first.
+An MPS tensor incurs no host copy at any stage. Caliper copies a CPU tensor once into shared pages, and it moves a tensor on another device to the CPU first.
 
 ### Slot Ring
 
-A view has 3 slots, or 1 for a series. The client writes a new snapshot only to an available slot. A slot is available when these three conditions are true:
+Each view owns 3 slots, or 1 slot for a series. The producer writes a new snapshot only into an available slot. A slot is available when all three conditions hold:
 
 - It is not the last published slot.
-- The viewer does not claim it.
-- No snapshot in it waits for the GPU.
+- The viewer does not hold a claim on it.
+- No prior snapshot in that slot still waits for GPU completion.
 
-When no slot is available, the client discards the new snapshot and counts it. This makes sure that the first snapshot in the queue completes and that the ring publishes it.
+When no slot is available, the producer drops the new snapshot and increments a drop counter. This rule guarantees that an in-flight snapshot finishes and publishes cleanly.
 
-After the ring queues a snapshot, it records a `torch.mps.Event` and returns. The ring publishes completed snapshots, first in first out, when it polls `Event.query()`. It polls from the calls that come after, and from a publisher thread that polls each 2 ms while snapshots wait. As a result, a snapshot from before a long step gets to the viewer.
+After the ring queues a snapshot, it records a `torch.mps.Event` and returns immediately. The ring publishes completed snapshots in order whenever `Event.query()` reports completion. Subsequent view calls poll those events, and a background publisher thread also polls every 2 ms while snapshots wait. Thus a snapshot taken before a long training step still reaches the viewer promptly.
 
-Caliper also does not wait for the viewer's GPU reads. The time that the viewer holds a slot changes with the view kind, as [Live Session Layout](../development/live-session-layout.md#slot-claims) shows.
+Caliper never blocks on the viewer's GPU reads. The duration of a viewer slot claim depends on the view kind, as [Platform and Memory](../development/platform-and-memory.md#slot-claims) records.
 
-## Sampling
+## Sampling and Speed
 
-Each view has a rate limit, 60 Hz by default. A call in the interval returns after a clock check. The viewer draws the newest completed snapshot of each view at up to 60 fps. It does not draw previous snapshots that completed between two frames. The viewer does not show all steps by design. A display cannot show more frames than its frame rate, and each snapshot uses GPU time.
+Each view enforces a rate limit of 60 Hz by default. A call that arrives inside the rate interval returns after a single clock check. The viewer draws the newest completed snapshot of each view at up to 60 frames per second, and it skips older snapshots that completed between frames. A display cannot show more frames than its refresh rate, and every snapshot uses GPU time.
 
-`show()` has no back-pressure and does not wait for a slot, the GPU or the viewer. In a GPU loop with no sync point, torch queues more work than the GPU completed. A snapshot then completes only when the GPU gets to it. Thus the latency increases with the run-ahead until the loop gets to a sync, such as `loss.item()` or a call that writes a log.
+When a watched script calls `caliper.step()` and runs GPU derive programs, an adaptive cadence controller coordinates program passes and subscribed network views. That controller measures the base step time and the pass overhead, and it spaces passes across steps to keep overhead bounded ([Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence)). Every series value still arrives in chunks at each pass.
+
+View calls apply no back-pressure and never wait for a slot, the GPU, or the viewer. In an unsynchronized GPU loop, PyTorch can queue work ahead of GPU execution. A snapshot then completes when the GPU reaches that point in its command queue. Latency grows with queue depth until the script reaches a natural sync point, such as logging or evaluation.
 
 ## Display Modes
 
-Attach to app is the primary mode. Its second process keeps the window and its input in operation, because the training loop cannot stop that process. The viewer process also continues after the script stops. As a result, the window repaints and gets input during a long step, and it keeps the last frames when the script stops or crashes. If the window crashes or hangs, the training continues. This mode does not freeze, and the Caliper app's landing screen attaches to it.
+Caliper Python drives six display surfaces from one set of calls. Every surface shares the same view kinds, names, and snapshot semantics.
 
-You open the own window with `caliper.window()`. This mode does not use a second process. Thus the window stops when the script stops or crashes, and the script crashes or hangs when the window does. During a long step the render thread repaints the window at 60 Hz. But AppKit sends mouse, keyboard, resize and close events only to the main thread, which is the training thread. Input then waits, unless you use `run(train)`.
+| Display Mode | Route | Process Model | Best Fit |
+|---|---|---|---|
+| Caliper App (`F4`) | Local session or WebSocket stream | Separate desktop process | Full Instruments, panels, and run control |
+| Caliper Viewer (`caliper-viewer`) | Local session or WebSocket stream | Lightweight viewer process | Fast grid display and headless CI checks |
+| `caliper.window()` | In-process Metal render thread | Same process as script | Quick standalone window during local runs |
+| `caliper.offscreen()` | Synchronous offscreen canvas | Same process as script | Deterministic tests and pixel readback |
+| Notebook widgets | Loopback WebSocket (`caliper.serve()`) | Browser inside JupyterLab or VS Code | Inline charts and controls inside notebooks |
+| Caliper Web | Loopback WebSocket or `caliper serve` hub | Local browser tab | Multi-view grid and hub session switching |
 
-`run(train)` runs the training on a worker thread and gives the main thread to Caliper. This gives input to the window, but it changes how you run the script. A process can have only one own window.
+Caliper App or Caliper Viewer is the primary local mode. Because the viewer runs in its own process, the training loop cannot freeze the window or its input. The window still repaints during long training steps and keeps the last frames after the script stops or crashes. Conversely, a viewer hang never interrupts training.
+
+`caliper.window()` opens a window inside the training process without a second binary. A background render thread repaints at 60 Hz, but AppKit delivers mouse, keyboard, resize, and close events only on the main thread. When the training loop runs on the main thread, window input waits unless you run training on a worker thread with `caliper.run(train)`. A process holds at most one in-process window, and closing or crashing the script closes that window.
+
+`caliper.offscreen()` opens a synchronous offscreen canvas with no window. Every view call completes and renders before it returns a `ShowStats` object, which makes readback tests deterministic. Notebook widgets (`caliper.widget()`) and Caliper Web connect over `caliper.serve()` or a hub and update independently while Python executes.
 
 ## Limits
 
-Live streaming operates only on the local computer and has no Windows or Linux path.
+Local shared-memory sessions operate on macOS with Metal on Apple silicon only, with no Windows or Linux shared-memory path.
 
 | Limit | Value |
 |---|---|
 | Platform | macOS with Metal on Apple silicon |
-| Viewers per Session | 1 |
+| Viewers per Local Session | 1 |
 | Slots per View | 3, or 1 for a series |
 | Default Rate Limit | 60 Hz |
 | Verified Torch Version | 2.14.1 |
-| Throughput Kept | 98.3 to 99.5 % in the own window, 98.1 to 99.4 % in attach to app |
+| Throughput Kept | 98.3 to 99.5 % in own window, 98.1 to 99.4 % in attach mode |
 
-The throughput values compare live streaming at 60 Hz with a commit-matched control on one computer, which [Performance](../development/performance.md#live-streaming) gives.
+The throughput numbers compare 60 Hz live streaming against a commit-matched control on one machine ([Platform and Memory](../development/platform-and-memory.md#live-streaming)).
 
-A session has one viewer, because the viewer's slot claims have one reader only. Thus attach does not accept a session when its viewer is attached, and a second viewer makes per-reader claims necessary.
+A local session accepts one viewer at a time because slot claims track one reader. Attach refuses a second viewer while a first viewer holds the session. Use `caliper.serve()` or `caliper serve` when multiple viewers must watch one run at once.
 
-A points view keeps a claim on the slot that it shows while the viewer draws it. Because a view has 3 slots, a points view's ring is full more frequently than for other kinds. The view continues to update approximately 50 times each second.
+A points view holds its slot claim while the viewer draws that buffer. With 3 slots, a points ring fills more often than other kinds and updates near 50 times per second.
 
-The torch documentation does not include `torch.from_dlpack` for a `kDLMetal` buffer that torch did not allocate. This path was examined on torch 2.14.1, where it operates correctly. It is not known if torch's command buffers keep that buffer. For this reason, `remove` and `close` wait for the view's events before they release the buffer.
+PyTorch does not formally document `torch.from_dlpack` on a foreign `kDLMetal` buffer. Caliper verifies this path on PyTorch 2.14.1, and `remove()` and `close()` wait for pending slot events before releasing any segment buffer.
 
-The viewer repaints on a 60 Hz timer. A display link at the screen's refresh rate can decrease the pickup delay. It is not known if the viewer stays smooth when a model uses the full GPU.
-
-Shape errors and argument errors show only when Caliper makes a snapshot. A bad shape is then not found until something attaches.
-
-In the in-process mode with `run()`, the worker thread cannot call `signal.signal`, and Ctrl-C arrives between bytecodes.
+Shape and layout checks run when Caliper builds a snapshot. An invalid tensor shape thus raises only when a viewer attaches. In `caliper.run()`, the worker thread cannot register signal handlers with `signal.signal`, and Ctrl-C arrives between Python bytecodes.
 
 ## Security
 
-Only the same user can attach, because the shared-memory names and the session file have mode 0600. A live session has no network path.
+POSIX shared-memory segments and session files use mode `0600`, which restricts access to the same local user. A local live session opens no network socket.

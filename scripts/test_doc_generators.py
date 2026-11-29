@@ -261,7 +261,7 @@ set(PYTORCH_URL "https://download.pytorch.org/libtorch/${{PYTORCH_VARIANT}}/libt
         self.assertIn("`caliper[examples]` | Users", rendered)
         self.assertIn("`caliper[test]` | **Contributors only**", rendered)
         self.assertIn("`caliper[docs]` | **Contributors only**", rendered)
-        self.assertIn("| Instrument SDK | `caliper-sdk`", rendered)
+        self.assertIn("| Caliper SDK | `caliper-sdk`", rendered)
         self.assertIn("[SDK Package](../instruments/sdk-package.md)", rendered)
         self.assertIn("`caliper_add_instrument()`", rendered)
         self.assertIn("`caliper-agent` (`caliper.agent.cli:main`)", rendered)

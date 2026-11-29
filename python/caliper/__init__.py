@@ -1503,7 +1503,7 @@ __all__ += ["connect"]
 def connect(url: str | None = None):
     """Stream every view of this process, as a producer, to a `caliper serve` hub on this machine.
 
-    The call returns the connection. [Hub Setup](hub-setup.md) explains the hub.
+    The call returns the connection. [Hub Setup](stream-links.md#hub-setup) explains the hub.
 
     `connect()` returns at once and never blocks the training loop, because the native sender
     connects in the background. When the hub cannot be reached or the connection drops, the
@@ -1512,7 +1512,7 @@ def connect(url: str | None = None):
     the connection with BYE `replaced`.
 
     The views reach the hub through the same calls as for [`serve`][caliper.serve]. A view takes
-    a snapshot for the hub only while a viewer of the hub watches it. Caliper LIB keeps one
+    a snapshot for the hub only while a viewer of the hub watches it. The `caliper` package keeps one
     producer per process, so `serve()` and `connect()` in one script share it, and every view
     call reaches both. [`close`][caliper.close] ends the connection as well.
 

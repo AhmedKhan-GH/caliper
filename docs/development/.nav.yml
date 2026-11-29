@@ -1,11 +1,24 @@
 nav:
-  - index.md
-  - development-basics.md
-  - testing.md
-  - performance.md
-  - ci.md
-  - windows-verification.md
-  - vulkan-and-cuda.md
-  - compatibility-and-epochs.md
-  - live-session-layout.md
-  - ui-principles.md
+  - Overview: index.md
+  - Setup and Build: setup-and-build.md
+  - Conventions:
+      - Code Conventions: code-conventions.md
+      - UI Principles: ui-principles.md
+  - Architecture:
+      - System Architecture: system-architecture.md
+      - Module Map: module-map.md
+      - Data Flow and Threads: data-flow-and-threads.md
+      - Graphics and Pieces: graphics-and-pieces.md
+  - Extensions:
+      - Library Piece Addition: library-piece-addition.md
+      - Command Addition: command-addition.md
+      - Control Kind Addition: control-kind-addition.md
+      - Panel Primitive Addition: panel-primitive-addition.md
+      - Data Source Addition: data-source-addition.md
+      - Model Family Addition: model-family-addition.md
+  - Testing and CI:
+      - Testing: testing.md
+      - CI: ci.md
+  - Platforms:
+      - Platform and Memory: platform-and-memory.md
+      - Compatibility and Epochs: compatibility-and-epochs.md

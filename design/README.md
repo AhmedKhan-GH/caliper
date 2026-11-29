@@ -1,51 +1,31 @@
 # Design
 
-The pages in this folder are proposals for work that is not built yet. They are not part of the docs site: the docs site, built from `docs/`, describes what Caliper is and does today, for the people who build on it and the people who use it.
+The pages in this folder hold technical proposals for unbuilt work. They do not belong to the published documentation site. The documentation site under `docs/` describes shipped architecture, developer guides, and user references.
 
-The [roadmap](roadmap.md) is the one place for order and status. Each other page here is a technical proposal that the roadmap points to. When a proposal is built, its content is folded into the reference under `docs/`, the tutorials, guides, references and explanations, and its page here is deleted. Git history keeps what the page said.
+Feature status, dependencies, and milestone order live in `docs/roadmap/milestones.md` and the YAML registry under `roadmap/`. When a proposal ships, its durable architecture moves into `docs/` and the proposal page leaves `design/`. Git history retains the original design notes.
 
-These pages mention pages of the docs site by their paths under `docs/` rather than by links, because the docs site and these pages are built separately.
+Pages in `design/` name documentation files by path under `docs/` rather than Markdown links, because the two MkDocs sites build separately.
 
-## Building these pages
+## Site Build
 
-Build and serve them from the repository root, naming the config by its relative path. The first command checks them as CI does and writes the pages to `build/design-site`; the second serves them on 127.0.0.1, on a port of your choice that the docs site, on its usual 8000, does not use. `CONTRIBUTING.md` gives the pinned versions of MkDocs and its plugins.
+Run the design build or preview server from the repository root with a relative configuration path. Both commands fail if you pass an absolute configuration path or run them inside `design/`.
 
 ```sh
 mkdocs build --strict -f design/mkdocs.yml
 mkdocs serve -f design/mkdocs.yml -a 127.0.0.1:8001
 ```
 
-Both fail with a configuration error when run from inside `design/` or with an absolute path to `design/mkdocs.yml`. MkDocs refuses a docs folder that holds its own config file, and only a relative path to the file avoids that check.
-
-## Pages
+## Open Proposals
 
 | Page | Proposal |
 |---|---|
-| [Roadmap](roadmap.md) | The phases of work, smaller work, open questions and the ideas still undecided |
-| [Instruments outside the core](instruments-outside-the-core.md) | Build, store and install instruments outside this repository, so the host ships with none and names none |
-| [Platform candidates](platform-candidates.md) | Pieces that instruments built for themselves and that belong in the host or the SDK |
-| [Instrument builder](instrument-builder.md) | Panels that an agent builds from a declarative blueprint, through a command layer shared with outside agents |
-| [Builder overview](builder-overview.md) | The map of the builder: its parts, what is built, the integration order and the acceptance criteria |
-| [Blueprint format](blueprint-format.md) | The versioned TOML format of a blueprint-based instrument, with its canonical JSON form and JSON Schema |
-| [Loaders](loaders.md) | Declarative recipes that turn dropped files into sources, the readers, the pickle policy and the Python loader |
-| [Catalog](catalog.md) | The list of every source with its schema, shape and rate, and its three commands |
-| [Command layer](command-layer.md) | The typed commands that everything acts through, with undo, the journal and approvals |
-| [Builder session](builder-session.md) | The headless object that binds the builder libraries for one workspace, and the stand-in host for tests |
-| [Builder pane](builder-pane.md) | The WYSIWYG builder: palettes of sources and primitives, the canvas, the property inspector and the blueprint text, with every edit a command |
-| [MCP server](mcp-server.md) | `caliper-mcp`, the stdio MCP server whose tools mirror the commands |
-| [ACP integration](acp-integration.md) | The side chat, which runs the user's own agent over the Agent Client Protocol |
-| [Widget agent](widget-agent.md) | The inline agent that changes one panel, selection, file or property from a ⌘K prompt, with a preview in place |
-| [Widget agent sidecar](byok-agent.md) | `caliper-agent`, the process that runs the widget agent's loop with the user's own key or a local model |
-| [Instrument registry](registry.md) | A registry at caliperapp.ai, a Browse tab and install by id and version |
-| [Data and Cloud](data-and-cloud.md) | Run history, run comparison and session recording in the desktop app's local database, and Caliper Cloud and Caliper Web, which offer them online |
-| [Windows parity](windows-parity.md) | The steps that bring Windows level with macOS: the instrument platform, Caliper LIB, streaming and Caliper API, the web viewer, Caliper Embed, the renderer fallbacks and distribution |
-| [Streaming and embedding](streaming-and-embedding.md) | What remains of using Caliper from other programs: the rest of the web viewer, instruments in a browser, WebTransport, the security review and the rest of C++ embedding |
-| [Renderer Core](renderer-core.md) | The rest of the renderer core's migration: the texture path on the graphics layer, a scene service for instruments, one version of each graphics service, the final renderer seam and the Vulkan backend |
-| [Scenes](scenes.md) | What remains of scenes: the scene model's additions, the text log and the bar chart, stamps, scenes through shared memory with their data views, and the scene service for instruments |
-| [Wire Protocol 3.2 Draft](wire-protocol-3-2.md) | What producers, the hub and servers still do with timelines, text logs, bar charts and recordings, and the numbers of 3.2 to confirm |
-| [Instruments](instruments.md) | The interfaces of the first instrument slice: blueprint version 1 with scene panels and controls, the run commands, the event ring of `events.wait` and `caliper.watch(model, optimizer)` |
-| [Hosted Runs](hosted-runs.md) | The model runner: the commands that start, fork, stop and list managed runs, the review card, the child processes and the run sources |
-| [Web Geometry](web-geometry.md) | What remains of scenes in the browser: pipelines, encoded frames, budgets and lost devices, parity rows, and the fallback without WebGPU |
-| [Producer Runtime](producer-runtime.md) | The graphics layer without a window in the training process: the framework adapter, the sync points, the read-only rule, the budget per step and the measurements of its design spike |
-| [GPU Programs](gpu-programs.md) | The interfaces of GPU programs: the program declarations of blueprint version 1 and the program commands, the sandbox, the cadence, the wire path to the script, the program status and events, and the first intervention |
-| [Instrument Interface](instrument-interface.md) | The interface layer of an instrument: entities from blueprint sources, the `surface` and `path` operators, binding references, shared state, the remaining controls, the time transport over kept steps, bound text, annotations, layout shares and the viewport of a scene panel |
+| [Instruments Outside the Core](instruments-outside-the-core.md) | External instrument repository extraction, bundle storage, hot reload, URL install, and macOS code signatures |
+| [Data and Cloud](data-and-cloud.md) | Local run history, run comparison, session recordings, and the boundary with Caliper Cloud and Caliper Web |
+| [Platform Candidates](platform-candidates.md) | Candidate Caliper App and Caliper SDK capabilities identified during external instrument development |
+| [Instrument Registry](registry.md) | Public instrument index at `caliperapp.ai`, Browse tab, SHA-256 verification, and pull-request publication |
+| [Renderer Core](renderer-core.md) | Remaining `caliper_gfx` texture migration, single-version graphics services, `HostRenderer` reduction, and Vulkan parity |
+| [Scenes](scenes.md) | Additive scene primitives, `text` and `bars` views, shared-memory scene arenas, data views, and `caliper.scene.v1` |
+| [Web Geometry](web-geometry.md) | Asynchronous WebGPU pipeline creation, browser frame decoding, byte budgets, parity rows, and Canvas 2D scene fallback |
+| [Caliper Agent](widget-agent.md) | Standalone Python runtime packaging for `caliper-agent` and `caliper-mcp`, source preview redraws, and open prompt fixes |
+| [Windows Parity](windows-parity.md) | Windows instrument platform, Caliper Python wheels, Winsock streaming and Caliper HTTP API, MSVC builder agents, and `caliper_gfx` Vulkan backend |
+| [Caliper Wire Protocol 3.2 Draft](wire-protocol-3-2.md) | Unbuilt timeline stamps, `TEXT` and `BARS` messages, recording cursors, and hub playback |

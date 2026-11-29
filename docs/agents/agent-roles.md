@@ -1,149 +1,94 @@
 # Agent Roles
 
-Caliper's agents have two roles. The **side chat** is a chat pane where your own agent, such as Claude Code, Codex,
-Gemini CLI or opencode, works with you on conversations and bigger jobs. The **widget agent** works inline on one target
-at a time, such as a panel, a selection, a dropped file or a property. It shows its change in place for you to accept or
-reject.
+Agents in Caliper App work in two roles. The **side chat** is a chat pane where your own agent, such as Claude Code, Codex, Gemini CLI, or opencode, handles conversations and larger tasks. **Caliper Agent** works inline on one target at a time, such as a panel, selection, dropped file, or property. It shows its change in place for you to accept or reject.
 
 ```mermaid
 flowchart LR
-    request[Your request] -->|one target| widget[Widget agent]
-    request -->|bigger job| chat[Side chat]
+    request["Your request"] -->|one target| widget["Caliper Agent"]
+    request -->|bigger job| chat["Side chat"]
     widget -->|beyond one target| chat
-    widget -->|preview, then Accept| commands[Command layer]
+    widget -->|preview, then Accept| commands["Command layer"]
     chat -->|commands| commands
 ```
 
-Both roles change Caliper through the command layer, and the widget agent hands larger requests to the side chat.
+Both roles act on Caliper App through the command layer, and Caliper Agent hands larger requests to the side chat.
 
 ## Shared Traits
 
-Both roles speak the Agent Client Protocol (ACP) to Caliper. Thus Caliper shows their messages, their reasoning and each
-tool call in the same way, and a Stop control cancels either one.
+Both roles speak the Agent Client Protocol (ACP) to the app. Thus the app shows their messages, thoughts, and tool calls in the same way, and a Stop control cancels either role.
 
-Both roles act on Caliper through its command layer. A change to a blueprint is a command. Caliper checks it against the blueprint
-format, records it in the workspace's journal and lets you undo it from the app. Commands that delete or overwrite saved
-data, such as saving an instrument or running a loader, need your approval in the app. A change to the open blueprint waits for
-your review, with its diff, unless you turn review off. The command layer asks, so this holds for every agent, including
-an agent outside the app that uses MCP.
+Both roles act on the app through its command layer. Every blueprint edit is a command. The app validates each command against the blueprint format, records it in the workspace journal, and lets you undo it. Commands that delete or overwrite saved data, or execute a loader, require your approval in the app. An edit to the open blueprint waits for your review with its diff unless you turn review off. Because the command layer enforces review, this rule holds for every agent, and it also holds for outside agents that use Caliper MCP.
 
-Caliper identifies who sends a command by the token that comes with it, not by what the request says. Commands with the
-token in Caliper API's file, `api.json`, get review, and so do those of the side chat's agent and the widget agent, which
-have tokens of their own. Only the session token that the app prints
-when its API starts runs commands without review, and Caliper writes it to no file
-([Caliper API](http-api.md#command-origin)).
+The app identifies each command sender from the request token, not from request headers. Commands with the token in `api.json` from Caliper HTTP API require review. Commands from the chat agent and Caliper Agent use separate tokens and also require review. Only the session token that the app prints when the HTTP interface starts runs commands without review. The app writes that session token to no file ([Caliper HTTP API](http-api.md#command-origin)).
 
-You review a waiting change on its card. The card opens in a strip at the bottom of the window, above the jobs tray, on
-any page. It shows who asks (MCP agent, Side chat, Widget agent or API), the command and its target, such as
-"panel.patch · Loss and accuracy". For a blueprint, it shows each changed key with its old value struck through and its new
-value, the validator's warnings, and the whole diff behind Diff. For saved data, it shows what would be lost, such as
-"Instrument run42-dashboard overwritten".
+You review a pending change on its approval card. The card opens in a strip at the bottom of the window, above the jobs tray, on any page. It shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, or `API`), the command, and its target, such as "panel.patch · Loss and accuracy". For a blueprint edit, it shows each changed key with its old and new values, the validator warnings, and the full diff under Diff. For saved data, it shows what the command would overwrite or delete, such as "Instrument run42-dashboard overwritten".
 
-The card also shows how long the agent still waits, two minutes at most. On the blueprint page, the panel that the change
-touches carries a REVIEW mark. Approve applies the change as the card showed it. It refuses the change if the blueprint
-changed so that the change would mean something else. Deny tells the agent no, and Caliper withdraws a request that
-nobody decides in time. Activity lists each request when it starts to wait and when it ends.
+The card also shows the time limit, two minutes at most. On the blueprint page, the target panel carries a REVIEW mark. Approve applies the exact change that the card shows. It refuses the change if a newer blueprint edit alters the meaning of the change. Deny rejects the request, and the app withdraws a request that expires. Activity records each request when it starts and when it ends.
 
-The two roles share one journal and one undo history, and their commands run one at a time in one order. An agent builds
-data (blueprints and loaders), never code that runs in Caliper's process. The [Trust Model](../instruments/trust-model.md)
-explains why that matters.
+Both roles share one journal and one undo history, and their commands run one at a time in one order. An agent produces data (blueprints and loaders), never code that runs in the app process. The [Trust Model](../instruments/trust-model.md) explains why that rule matters.
 
 ## Side Chat
 
-The side chat is for conversations and for jobs that take more than one step. For example, you might ask "Load the CSV files in runs/, make a loader that joins them on step, and build a dashboard of loss and accuracy for
-each run." The agent looks at the files and writes the loader. It runs the loader after you approve, builds the panels
-and tells you what it did.
+The side chat handles conversations and multi-step tasks. For example, you can ask: "Load the CSV files in runs/, write a loader that joins them on step, and build loss and accuracy panels." The chat agent reads the files and writes the loader. After you approve the loader, the agent runs it, builds the panels, and reports what it did.
 
-The agent is your own, and Caliper starts it as a separate program. It can be Claude Code (through its ACP adapter),
-Codex (through its adapter), Gemini CLI or opencode, which Caliper detects. It can also be any other ACP agent that you
-add by its command. The agent uses Caliper's tools through Caliper's MCP server. It also uses its own tools, such as
-file edits, commands and web search, as its settings allow.
+The chat agent is your own program, and the app starts it as a separate process. The app detects Claude Code (through its ACP adapter), Codex (through its adapter), Gemini CLI, and opencode. You can also add any other ACP agent by its command. The chat agent calls Caliper tools through Caliper MCP. It also uses its own tools, such as file edits, shell commands, and web search, within its settings.
 
-## Widget Agent
+## Caliper Agent
 
-The widget agent is for one small change or question about one target, answered in a few seconds. For example, you
-select a dozen points on a loss curve, press ⌘K (Ctrl+K on Windows) and type "Make a table of these points". A table of
-those rows appears where the layout would put it, marked as a preview, with the change to the blueprint beside it. Accept
-applies it, Reject discards it, and Refine lets you say more.
+Caliper Agent in its widget role handles one small change or question about one target in a few seconds. For example, you select twelve points on a loss curve, press ⌘K (Ctrl+K on Windows), and type "Make a table of these points". A preview table of those rows appears in the layout beside the blueprint diff. Accept applies the change, Reject discards it, and Refine sends a follow-up request.
 
-The widget agent is `caliper-agent`, Caliper's own agent, which runs out of Caliper's process. Caliper gives it what it
-needs to know about the target: the target's part of the blueprint, the schema and a sample of its data, a picture of the
-panel and your selection. It may use only the commands that apply to that target.
+Caliper Agent (`caliper-agent`) is Caliper's built-in ACP agent and runs in a separate process. In a widget session, the app supplies the target context: the blueprint fragment, data schema and sample, panel image, and selection. The session permits only the commands that apply to that target.
 
 ## Role Differences
 
-| | Side chat | Widget agent |
+| Aspect | Side Chat | Caliper Agent (Widget Role) |
 |---|---|---|
-| What it is for | Conversations and bigger jobs: building from nothing, loader scripts, project code, explanations | One panel, selection, dropped file or property, in a few seconds |
-| The agent | Your own ACP agent: Claude Code, Codex, Gemini CLI, opencode, or any other you add by its command | `caliper-agent`, Caliper's own agent |
-| Model | Whatever your agent uses, hosted or on your machine | Claude Haiku 5.5 at low effort by default, another Claude model, or a local model server |
-| Login | The agent's own, done once in your terminal. Caliper never sees a credential | A Claude API key that you enter once, kept in the system's credential store. A local model server needs none |
-| Cost | Your agent's plan or account, as it bills you | Your API account, billed per token. A local model has no bill |
-| What it may do | Caliper's tools, plus its own: files, commands, the web, as its settings allow | Only the commands that apply to the target, with every change shown as a preview first |
-| How a change lands | As the agent makes it, with approval cards where they apply | As one undo step, when you accept the preview |
-| Where your data goes | To your agent's model provider, or nowhere when its model runs on your machine | To the provider you chose, or nowhere when the model runs on your machine |
+| Purpose | Conversations and larger tasks: new dashboards, loader scripts, project code, and explanations | One panel, selection, dropped file, or property in a few seconds |
+| Agent | Your own ACP agent: Claude Code, Codex, Gemini CLI, opencode, or any custom command | `caliper-agent`, Caliper's built-in ACP agent |
+| Model | Any hosted or local model that your agent supports | Claude Haiku 5.5 at low effort by default, another hosted model, or a local model server |
+| Login | Done once in your terminal with the agent itself. The app never sees a credential | A provider key stored in the system credential store. A local model server needs no key |
+| Cost | Your external agent plan or account | Your provider account, billed per token. A local model has no bill |
+| Capabilities | Caliper tools plus the agent's own tools for files, commands, and the web | Only the commands that apply to the target, with every change shown as a preview first |
+| Change Application | Direct application, with approval cards where rules apply | One undo step when you accept the preview |
+| Data Destination | Your external agent's model provider, or nowhere for a local model | Your chosen provider, or nowhere for a local model |
 
 ## Cost and Login
 
-With the side chat, you pay for your agent as you already do. Caliper adds nothing to that bill, but a long session
-counts against your plan's limits like any other. You sign in once with the agent's own command in your terminal.
+With the side chat, you pay for your external agent as you already do. Caliper adds no fee, but a long session counts against your plan limits like any other session. You sign in once with the agent's own command in your terminal.
 
-The widget agent bills each request to your Claude API account by the tokens it uses. Each request is small because
-Caliper gives the agent the context up front, and the agent finishes in one or two rounds.
+Caliper Agent bills each hosted request to your provider account by token usage. Each widget request stays small because the app supplies the target context up front, and the agent finishes in one or two rounds.
 
-The key comes from the Claude Console. Caliper stores it in the macOS Keychain, shows only whether a key is set, and has
-a control that removes it. The key reaches the agent only in its environment when Caliper starts it. It never appears in
-a file, a log, the journal or a command line. [Set up the widget agent](widget-agent-setup.md) gives the steps.
+For Claude, create a key in the Claude Console. The app stores the key in the macOS Keychain, shows only whether a key is set, and provides a control to remove it. The app passes the key only in the agent environment at startup. The key never appears in a file, log, journal, or command line. [Caliper Agent Setup](widget-agent-setup.md) lists the steps.
 
 ## Local Operation
 
-Both roles can run on a model on your own machine. This costs nothing per request, but your computer does the work.
+Both roles can use a local model on your own machine. Local operation costs nothing per request, but your computer performs the inference.
 
-- **The side chat** runs any ACP agent on whatever model that agent supports, local models included. Caliper needs
-  nothing extra. The worked example is opencode with a model served by Ollama.
-- **The widget agent** offers presets for local model servers, Ollama and LM Studio, with no key, in its settings. A
-  model must call tools to drive Caliper, and Caliper checks that when you choose Probe. Probe also checks whether the
-  model can look at images. [Widget agent conformance](widget-agent-conformance.md) lists how models did on a set of
-  test tasks.
+- **Side chat:** Runs any ACP agent with any model that the agent supports, local models included. The app needs no extra setup. One example is opencode with a model from Ollama.
+- **Caliper Agent:** Offers presets for Ollama and LM Studio without a key in its settings. A model must support tool calls to drive the app, and **Probe** checks both tool calls and image input. [Caliper Agent Conformance](widget-agent-conformance.md) lists model results on the test tasks.
 
-A local model shares your computer with everything else. On a Mac, it uses the same GPU and memory as a training run
-that streams into Caliper, so both slow down. The widget agent's settings and its ⌘K prompt show Shared GPU while a run
-is attached. The side chat's header shows it too when you mark its agent as running on a local model with Local model in
-its agent picker. Caliper cannot tell where your agent's model runs. The setup guide gives advice for that case.
+A local model shares hardware with everything else on your computer. On a Mac, it shares the GPU and memory with a training run that streams into the app, and both slow down. The Caliper Agent settings and the ⌘K prompt show Shared GPU while a live run attaches. The side chat header shows the same tag after you mark the chat agent with **Local model** in the agent picker. Because the app cannot detect where an external agent's model runs, [GPU Sharing](widget-agent-setup.md#gpu-sharing) gives advice for that case.
 
 ## Privacy
 
-Both roles send your prompts, and what the agent reads through Caliper, to a model provider. This includes catalog
-entries, samples of your data, blueprint text and pictures of panels. When the model runs on your machine, none of this leaves
-it. For example, Ollama's FAQ says that Ollama does not see your prompts or data when you run it locally.
+Both roles send your prompts, and any data that the agent reads through the app, to a model provider. This data includes catalog entries, data samples, blueprint text, and panel images. When the model runs on your machine, none of this data leaves it. For example, Ollama's FAQ states that Ollama does not see your prompts or data during local operation.
 
-The side chat's agent may also read files in the workspace folder or elsewhere with its own tools and send their
-contents to its provider. Its settings and its mode, which the side chat shows, decide what it may do.
+The chat agent may also read files in the workspace folder or elsewhere with its own tools and send their contents to its provider. Its settings and mode, which the side chat shows, decide what it may do.
 
-The widget agent reads only what Caliper gives it and what its commands return. It talks only to its model provider and
-to Caliper on your machine. When you point it at a model server on another computer, Caliper warns you that your data
-will leave this one.
+Caliper Agent reads only what the app gives it and what its commands return. It talks only to its model provider and to the app on your machine. When you point it at a model server on another computer, the app warns you that your data leaves this machine.
 
 ## Role Permissions
 
-The side chat's agent can write a loader script, fix a file or look something up. Its own tools act outside Caliper, so
-an edit it makes to a file with them does not pass through Caliper's journal or undo. An agent in a mode that skips permission edits files without asking. You keep control through its permission
-prompts, which Caliper shows, and through its settings and modes.
+The chat agent can write a loader script, fix a file, or look up information. Its own tools act outside the app, thus a file edit made with them bypasses the app journal and undo history. An agent in a mode that skips permission prompts edits files without review. You keep control through its permission prompts, which the app shows, and through its settings and modes.
 
-The widget agent can use only the commands that apply to its target and can show their change before they make it. It
-cannot delete or overwrite saved data, run a loader, change files or run commands. A rejected change leaves nothing
-behind.
+Caliper Agent in its widget role can use only the commands that apply to its target and preview their change first. It cannot delete or overwrite saved data, run a loader, change files, or run shell commands. A rejected change leaves nothing behind.
 
 ## Chat Handoff
 
-The widget agent hands a request to the side chat in three cases:
+Caliper Agent hands a request to the side chat in three cases:
 
 - You choose **Ask in chat** in its prompt.
-- The request goes beyond one target, such as building a dashboard, writing a loader, changing project code or a long
-  explanation. The widget agent says so and offers Ask in chat.
-- No provider is set up, or the chosen model cannot call tools. Then ⌘K offers only Ask in chat.
+- The request goes beyond one target, such as a new dashboard, a loader, project code, or a long explanation. The agent says so and offers **Ask in chat**.
+- No provider is set up, or the chosen model lacks tool support. In that case, ⌘K offers only **Ask in chat**.
 
-The side chat receives your request together with what the widget agent knew. This is the target's part of the blueprint, the
-schema and a sample of its data, your selection, and a picture of the panel when your agent accepts images. It also
-receives the conversation so far, including the change that the widget agent proposed, marked as not applied. You see the
-whole message in the chat, and the agent goes on from there.
+The side chat receives your request together with what Caliper Agent knew. This context holds the blueprint fragment of the target, the schema and sample of its data, your selection, and a panel image when the chat agent accepts images. It also holds the conversation so far, with the proposed change marked as not applied. You see the whole message in the side chat, and the chat agent continues from there.

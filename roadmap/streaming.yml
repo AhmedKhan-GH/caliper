@@ -2,22 +2,22 @@
 prefix: STR
 title: Live Data, Streaming and Recordings
 order: 3
-summary: This pillar covers how a running script's tensors reach a viewer, over shared memory or a network stream, through the hub and into notebooks. It also covers the wire protocol and how a session will be recorded and replayed.
+summary: This pillar covers how a running script's tensors reach a viewer, over shared memory or a network stream, through the hub and into notebooks. It also covers Caliper Wire Protocol and how a session will be recorded and replayed.
 features:
   - id: STR-01
-    title: Caliper LIB
+    title: Caliper Python
     status: shipped
     scope: core
-    summary: Caliper LIB is the Python package whose view calls, show, points, series and histogram, send snapshots of a script's tensors to a viewer without making the training loop wait.
+    summary: Caliper Python is the Python package whose view calls, show, points, series, and histogram, send snapshots of a script's tensors to a viewer without making the training loop wait.
     depends_on: []
     docs: docs/python/caliper-lib-api.md
     issue: null
 
   - id: STR-02
-    title: Wire Protocol v3
+    title: Caliper Wire Protocol
     status: shipped
     scope: core
-    summary: Wire protocol v3 defines the binary frames of a live stream over a WebSocket, including the session handshake, view subscriptions, snapshots, series deltas and data views.
+    summary: Caliper Wire Protocol defines the binary frames of a live stream over a WebSocket, including the session handshake, view subscriptions, snapshots, series deltas, and data views.
     depends_on: []
     docs: docs/reference/wire-protocol.md
     issue: null
@@ -55,7 +55,7 @@ features:
     scope: core
     summary: The hub is a separate process that holds the live sessions of several scripts, lets viewers choose one, keeps an ended session's last data and forwards controls when allowed.
     depends_on: [STR-05]
-    docs: docs/python/hub-setup.md
+    docs: docs/python/stream-links.md#hub-setup
     issue: null
 
   - id: STR-07
@@ -64,7 +64,7 @@ features:
     scope: core
     summary: A notebook widget shows a training run's live views inside Jupyter or VS Code, with a controls panel to pause, step and change parameters while the cell runs.
     depends_on: [STR-03, STR-05]
-    docs: docs/python/notebook-training-runs.md
+    docs: docs/python/script-attachment.md#notebook-widgets
     issue: null
 
   - id: STR-08
@@ -77,10 +77,10 @@ features:
     issue: null
 
   - id: STR-09
-    title: Wire Protocol 3.2
+    title: Caliper Wire Protocol 3.2
     status: shipped
     scope: core
-    summary: Wire protocol 3.2 adds the scene, text and bar view kinds, timelines and stamps, the scene messages for points, lines, arrows, boxes, meshes, images, cameras, transforms, class tables and clears, and the recording and cursor messages, in the C++, Python and TypeScript codecs.
+    summary: Caliper Wire Protocol 3.2 adds the scene, text, and bar view kinds, timelines and stamps, the scene messages for points, lines, arrows, boxes, meshes, images, cameras, transforms, class tables, and clears, and the recording and cursor messages, in the C++, Python, and TypeScript codecs.
     depends_on: [STR-03]
     docs: docs/reference/wire-protocol-3-2.md#implementation-status
     issue: null
@@ -140,7 +140,6 @@ features:
     scope: core
     summary: WebTransport becomes a second transport for the stream beside the WebSocket.
     depends_on: [STR-05]
-    design: design/streaming-and-embedding.md#data-streaming
     issue: null
 
   - id: STR-17
@@ -149,7 +148,6 @@ features:
     scope: supporting
     summary: This step is a dedicated review of the stream's security, which must finish before any session leaves the local machine.
     depends_on: [STR-05]
-    design: design/streaming-and-embedding.md#security
     issue: null
 
   - id: STR-18
@@ -175,7 +173,7 @@ features:
     scope: supporting
     summary: Named shared memory through CreateFileMapping carries the local live session on Windows, with CUDA tensors copied on the device without blocking training.
     depends_on: [PLT-07]
-    design: design/windows-parity.md#3-caliper-lib
+    design: design/windows-parity.md#3-caliper-python
     issue: null
 
   - id: STR-21
@@ -196,10 +194,10 @@ features:
     issue: null
 
   - id: STR-23
-    title: Timelines in Caliper LIB
+    title: Timelines in Caliper Python
     status: built
     scope: peripheral
-    summary: Caliper LIB stamps what it sends on step, time and the script's own timelines, on both senders, and the hub forwards stamps only to viewers that announced timelines.
+    summary: Caliper Python stamps what it sends on step, time, and the script's own timelines, on both senders, and the hub forwards stamps only to viewers that announced timelines.
     depends_on: [STR-09]
     sprint: 4
     branches: [sprint4-time]
@@ -228,7 +226,7 @@ features:
     title: Recording Reader in the Browser
     status: planned
     scope: peripheral
-    summary: A reader written in TypeScript opens a recording file in the browser viewer, through a page address with ?recording=, with no server behind it.
+    summary: A reader written in TypeScript opens a recording file in Caliper Web, through a page address with ?recording=, with no server behind it.
     depends_on: [EMB-01, STR-12]
     sprint: 4
     issue: null
@@ -237,7 +235,7 @@ features:
     title: Scrubber in the Browser
     status: planned
     scope: peripheral
-    summary: The browser viewer scrubs a recording opened from a file, with the same cursor and timelines as the scrubber in the app.
+    summary: Caliper Web scrubs a recording opened from a file, with the same cursor and timelines as the scrubber in Caliper App.
     depends_on: [STR-13, STR-26]
     sprint: 4
     issue: null
@@ -321,10 +319,10 @@ features:
     issue: null
 
   - id: STR-37
-    title: Smaller Caliper LIB Wheel
+    title: Smaller Caliper Python Wheel
     status: idea
     scope: supporting
-    summary: A build of Caliper LIB without the metrics and artifacts stores could make the wheel smaller.
+    summary: A build of Caliper Python without the metrics and artifacts stores could make the wheel smaller.
     depends_on: [STR-01]
     issue: null
 
@@ -367,16 +365,16 @@ features:
     scope: core
     summary: The app lists the live sessions and streams on the machine, attaches to one from the landing screen or with --url, and shows it on the live page.
     depends_on: [STR-05]
-    docs: docs/python/script-attachment.md#app-attachment
+    docs: docs/python/script-attachment.md#caliper-app-attachment
     issue: null
 
   - id: STR-44
-    title: caliper-viewer
+    title: Caliper Viewer
     status: shipped
     scope: core
-    summary: caliper-viewer is the standalone viewer in Caliper LIB's wheel that lists live sessions and attaches to one without the Caliper app.
+    summary: Caliper Viewer (caliper-viewer) is the standalone viewer in the Caliper Python wheel that lists live sessions and attaches to one without Caliper App.
     depends_on: [STR-04]
-    docs: docs/python/script-attachment.md#viewer-attachment
+    docs: docs/python/script-attachment.md#standalone-caliper-viewer
     issue: null
 
   - id: STR-45
@@ -401,7 +399,7 @@ features:
     title: Clock Exchange
     status: idea
     scope: supporting
-    summary: The wire protocol could gain a clock exchange, so that a viewer can show a stream's absolute latency.
+    summary: Caliper Wire Protocol could gain a clock exchange, and a viewer could then show a stream's absolute latency.
     depends_on: [STR-02]
     issue: null
 
@@ -417,7 +415,7 @@ features:
     title: MLX Adapter
     status: planned
     scope: supporting
-    summary: Caliper LIB takes MLX arrays through DLPack on Metal, with MLX's stream synchronization and module hooks, so a script written in MLX streams views and scenes as a PyTorch script does.
+    summary: Caliper Python takes MLX arrays through DLPack on Metal, with MLX's stream synchronization and module hooks, and a script written in MLX streams views and scenes as a PyTorch script does.
     depends_on: [STR-48]
     issue: null
 
@@ -425,7 +423,7 @@ features:
     title: JAX Adapter
     status: planned
     scope: supporting
-    summary: Caliper LIB takes JAX arrays through DLPack on CUDA and on the CPU, with JAX's synchronization, so a script written in JAX streams views and scenes as a PyTorch script does.
+    summary: Caliper Python takes JAX arrays through DLPack on CUDA and on the CPU, with JAX's synchronization, and a script written in JAX streams views and scenes as a PyTorch script does.
     depends_on: [STR-48]
     issue: null
 
@@ -433,7 +431,7 @@ features:
     title: CuPy and NumPy Arrays
     status: planned
     scope: supporting
-    summary: Caliper LIB takes any array that implements DLPack, such as a CuPy array on CUDA or a NumPy array on the CPU, through the same adapter interface.
+    summary: Caliper Python takes any array that implements DLPack, such as a CuPy array on CUDA or a NumPy array on the CPU, through the same adapter interface.
     depends_on: [STR-48]
     issue: null
 
@@ -441,7 +439,7 @@ features:
     title: TensorFlow Adapter
     status: idea
     scope: peripheral
-    summary: Caliper LIB could take TensorFlow tensors through DLPack, with TensorFlow's synchronization, through the same adapter interface.
+    summary: Caliper Python could take TensorFlow tensors through DLPack, with TensorFlow's synchronization, through the same adapter interface.
     depends_on: [STR-48]
     issue: null
 

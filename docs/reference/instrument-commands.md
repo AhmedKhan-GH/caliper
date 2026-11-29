@@ -4,7 +4,7 @@ kind: reference
 
 # Instrument Commands
 
-This page describes the `caliper` subcommands that list, check, install, create and build instruments, and that print host information.
+This page describes the Caliper CLI subcommands that list, check, install, create, and build instruments, and that print Caliper App host information.
 
 ## `caliper list`
 
@@ -76,17 +76,17 @@ If any instrument fails a check, `install` copies nothing, prints `caliper: noth
 Creates an instrument project from the `examples/hello_world/` template embedded at build time. `<name>` is either a short name or a full instrument id:
 
 - A short name is lowercase letters, digits and `-`. It starts with a letter, does not end with `-`, and has at most 64 characters. The instrument's id is `dev.example.<name>`. Invalid names fail with `caliper: not a valid instrument name: <name> ...`.
-- The stem names the CMake targets `<stem>` and `<stem>_tests`. Thus the stem may not be a name that CMake or one of its generators reserves (`all`, `all_build`, `clean`, `depend`, `edit_cache`, `help`, `install`, `list_install_components`, `package`, `package_source`, `preinstall`, `rebuild_cache`, `run_tests`, `test` and `zero_check`). It may not start with `caliper_`, which the SDK uses. `new` refuses such a name with `caliper: not a usable instrument name: <name> (the CMake target "<target>" is reserved; choose another name)`.
+- The stem names the CMake targets `<stem>` and `<stem>_tests`. Thus the stem may not be a name that CMake or one of its generators reserves (`all`, `all_build`, `clean`, `depend`, `edit_cache`, `help`, `install`, `list_install_components`, `package`, `package_source`, `preinstall`, `rebuild_cache`, `run_tests`, `test` and `zero_check`). It may not start with `caliper_`, which Caliper SDK uses. `new` refuses such a name with `caliper: not a usable instrument name: <name> (the CMake target "<target>" is reserved; choose another name)`.
 - A full id, such as `com.example.my-viewer`, is used as given, and its last part is the short name.
 
 From the short name, `new` derives the stem (hyphens become underscores: `my_viewer`), the display name (`My Viewer`) and the class name (`MyViewerInstrument`). The project goes into `<dir>`, or into a folder named after the short name in the current folder. `new` writes nothing and exits with 1 when the folder already exists. It exits with 2 for a name that breaks the rules above.
 
 | File | Contents |
 |---|---|
-| `CMakeLists.txt` | Finds `caliper-sdk` with this host's SDK version as the minimum, builds the instrument with `caliper_add_instrument()`, and builds and registers the test |
-| `<stem>.caliper.toml` | The manifest: the id, the display name, version `0.1.0`, `tag = "Instrument"`, this host's ABI epoch, this host's version as `min_host`, and `caliper.ui.v1` and `caliper.log.v1` as required services |
+| `CMakeLists.txt` | Finds `caliper-sdk` with this host's Caliper SDK version as the minimum, builds the instrument with `caliper_add_instrument()`, and builds and registers the test |
+| `<stem>.caliper.toml` | The manifest: id, display name, version `0.1.0`, `tag = "Instrument"`, host Instrument ABI epoch, `min_host`, and required services `caliper.ui.v1` and `caliper.log.v1` |
 | `<stem>.cpp` | One window, docked in the center through a dock hint, with a Play and Pause button and a sine plot, and the `CALIPER_INSTRUMENT` descriptor |
-| `tests/test_<stem>.cpp` | A doctest case on the SDK's fixture host that checks the descriptor against the manifest and runs the lifecycle without a window |
+| `tests/test_<stem>.cpp` | A doctest case on the Caliper SDK fixture host that checks the descriptor against the manifest and runs the lifecycle without a window |
 
 ```text
 created <dir> for instrument dev.example.my-viewer
@@ -100,7 +100,7 @@ The comment at the top of the generated `CMakeLists.txt` gives the next steps: c
 
 ## `caliper build`
 
-Configures and builds an instrument's folder against the installed SDK with CMake, then runs the checks of [`caliper check`](#caliper-check) on the result. The folder must hold a `CMakeLists.txt` that finds `caliper-sdk`, such as one that `caliper new` writes. The build goes into `<folder>/build`, in the Release configuration. The library and its manifest land in `<folder>/build/instruments`, where `caliper dev` and `caliper install` take them. It runs these steps and prints what CMake prints as it comes:
+Configures and builds an instrument folder against the installed Caliper SDK with CMake, then runs [`caliper check`](#caliper-check) on the result. The folder must hold a `CMakeLists.txt` that finds `caliper-sdk`, such as one that `caliper new` writes. The build goes into `<folder>/build`, in the Release configuration. The library and its manifest land in `<folder>/build/instruments`, where `caliper dev` and `caliper install` take them. It runs these steps and prints what CMake prints as it comes:
 
 ```sh
 cmake -S <folder> -B <folder>/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<sdk prefix>
@@ -118,13 +118,13 @@ READY  dev.example.my-viewer  0.1.0  /home/me/my-viewer/build/instruments
 1 of 1 instruments pass the checks
 ```
 
-`build` finds the SDK's prefix without being told. It takes the first of these that holds `lib/cmake/caliper-sdk/caliper-sdk-config.cmake`:
+`build` finds the Caliper SDK prefix automatically. It takes the first of these folders that holds `lib/cmake/caliper-sdk/caliper-sdk-config.cmake`:
 
-1. `CALIPER_SDK_DIR`, when it is set and not empty. A folder without the SDK is an error.
+1. `CALIPER_SDK_DIR`, when it is set and not empty. A folder without Caliper SDK is an error.
 2. The prefix the executable is installed in: the folder above the executable's folder, then the executable's folder.
-3. `caliper-sdk` in the home folder, where the [tutorials](../development/development-basics.md#development-loop) install the SDK.
+3. `caliper-sdk` in the home folder, where the [tutorials](../instruments/hello-world.md#development-loop) install Caliper SDK.
 
-When none of them holds the SDK, `build` says where it looked and lets CMake search its own places, such as `CMAKE_PREFIX_PATH` in the environment and the system prefixes.
+When none of them holds Caliper SDK, `build` prints where it looked and lets CMake search `CMAKE_PREFIX_PATH` and the system prefixes.
 
 `build` runs `CALIPER_CMAKE` when it is set and not empty. Otherwise it runs `cmake` from `PATH`, and on macOS, as a last choice, the command of CMake.app in `/Applications`. CMake chooses the generator and the compiler as usual, so `CMAKE_GENERATOR` and `CXX` in the environment apply. A folder that was built before is configured and built again incrementally.
 
@@ -132,15 +132,15 @@ When none of them holds the SDK, `build` says where it looked and lets CMake sea
 
 - `<folder>` is not a folder or holds no `CMakeLists.txt`.
 - No cmake is found (`caliper: cmake was not found: install CMake 3.18 or later and put it on PATH, or set CALIPER_CMAKE to its path`), or `CALIPER_CMAKE` names something that is not a program.
-- `CALIPER_SDK_DIR` names a folder without the SDK.
-- The configure fails. When CMake found no working C++ compiler, no build tool for its generator, or no SDK, a last line says which and how to install it. An example is `caliper: no Caliper SDK was found. Install it from a Caliper build with cmake --install <build folder> --prefix <prefix> --component sdk, then set CALIPER_SDK_DIR=<prefix> or use the prefix ~/caliper-sdk`.
+- `CALIPER_SDK_DIR` names a folder without Caliper SDK.
+- Configure fails. When CMake finds no C++ compiler, build tool, or Caliper SDK, the last line states the cause and install steps. An example is `caliper: no Caliper SDK was found. Install it from a Caliper build with cmake --install <build folder> --prefix <prefix> --component sdk, then set CALIPER_SDK_DIR=<prefix> or use the prefix ~/caliper-sdk`.
 - The build fails, or an instrument in the build folder fails the checks.
 
-`build` is built and tested on macOS. The Windows build refuses it (see [Windows Limits](cli.md#windows-limits)). On Windows, configure and build with CMake as [SDK Package](../instruments/sdk-package.md#package-usage) describes.
+`build` is built and tested on macOS. The Windows build refuses it (see [Windows Limits](cli.md#windows-limits)). On Windows, configure and build with CMake as [Caliper SDK Package](../instruments/sdk-package.md#package-usage) describes.
 
 ## `caliper info`
 
-Prints the host's version, its ABI epoch, the SDK version it was built with, its libtorch version, its UI-stack hash, and one line for each service it serves, in sorted order. A value that the build does not define prints as `unknown` for the SDK and `none` for libtorch and the UI-stack hash. This output comes from a release build:
+Prints the host version, Instrument ABI epoch, Caliper SDK version, libtorch version, and UI-stack hash. It then prints one line for each service in sorted order. An undefined build value prints as `unknown` for Caliper SDK and `none` for libtorch and the UI-stack hash. This output comes from a release build:
 
 ```text
 host 0.6.0

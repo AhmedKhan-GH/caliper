@@ -4,7 +4,7 @@ kind: reference
 
 # Wire Frames
 
-This page defines the binary frame that carries every message of [Wire Protocol](wire-protocol.md) v3.
+This page defines the binary frame that carries every message of [Caliper Wire Protocol](wire-protocol.md) version 3 and [Caliper Wire Protocol 3.2](wire-protocol-3-2.md).
 
 ## Frames
 
@@ -16,9 +16,9 @@ Every WebSocket message is one binary **frame**. All integers in it are little-e
 |---|---|---|---|---|
 | 0 | 4 | u32 | `magic` | `0x574C4143`, the bytes `C A L W` |
 | 4 | 2 | u16 | `major` | 3 |
-| 6 | 2 | u16 | `minor` | The minor version of the sender: 1 in 3.1, 0 in 3.0 |
+| 6 | 2 | u16 | `minor` | The minor version of the sender: 0 in 3.0, 1 in 3.1, or 2 in 3.2 golden frames |
 | 8 | 2 | u16 | `type` | The [message type](wire-protocol.md#message-types) |
-| 10 | 2 | u16 | `flags` | Frame flags. Version 3.1 defines none, so senders write 0 |
+| 10 | 2 | u16 | `flags` | Frame flags. Versions 3.1 and 3.2 define none, so senders write 0 |
 | 12 | 4 | u32 | `frame_len` | Bytes of the whole frame, this header included |
 | 16 | 4 | u32 | `meta_len` | Bytes of the metadata |
 | 20 | 2 | u16 | `section_count` | Payload sections, 0 to 8 |
@@ -35,7 +35,7 @@ The metadata is one JSON object (RFC 8259) in UTF-8. It is at least 2 bytes long
 
 Integers are exact in every implementation up to 2<sup>53</sup>. The only field that can exceed that is `stamp_ns`, a monotonic clock in nanoseconds. A JavaScript reader then loses a few nanoseconds of it, which only affects the display of latency.
 
-A receiver accepts keys in any order and any whitespace. The Python encoder and the golden frames write the canonical form: no whitespace, keys sorted, and non-ASCII characters as raw UTF-8. Encoders in other languages need not produce the same bytes.
+A receiver accepts keys in any order and any whitespace. The Python frame encoder (`python/caliper/_wire_frame.py`, re-exported by `python/caliper/_wire.py`) and golden frames write canonical JSON: no whitespace, sorted keys, and raw UTF-8. The C++ codec (`src/host/net/wire.cpp` and companion `wire_*.cpp` files) and TypeScript codec (`web/src/protocol/frame.ts`, re-exported by `web/src/protocol/codec.ts`) need not match byte for byte on key order.
 
 ### Sections
 
@@ -58,8 +58,9 @@ A raw section holds the product of `shape` times the item size bytes, little-end
 | 3 | `i64` | 8 | `<i8` | `BigInt64Array` |
 | 4 | `i32` | 4 | `<i4` | `Int32Array` |
 | 5 | `u8` | 1 | `u1` | `Uint8Array` |
+| 6 | `u16` | 2 | `<u2` | `Uint16Array` (added in [Caliper Wire Protocol 3.2](wire-protocol-3-2.md#dtype-u16)) |
 
-Producers of 3.1 send only `f32` and `u8` payloads. The other ids exist so that a receiver can name what it refuses.
+Producers of 3.1 send `f32` and `u8` payloads. Version 3.2 messages also carry `i32`, `i64`, and `u16` sections for scene indices, stamps, depth images, and segmentation masks. The remaining ids let a receiver name unsupported dtypes.
 
 ### Frame Decoding
 
@@ -81,7 +82,7 @@ A receiver applies these checks in this order, so every implementation rejects a
 
 ## Worked Example
 
-This is the golden frame `tests/fixtures/wire_v3/series.bin`. It holds three values of the series `loss` for subscription 3: 2.5, 1.25 and 0.75. They are the first three values ever appended. The frame comes from a 3.0 sender, so its minor version is 0. A 3.1 sender writes 1 there.
+This is the golden frame `tests/fixtures/wire_v3/series.bin`. It holds three values of the series `loss` for subscription 3: 2.5, 1.25 and 0.75. They are the first three values ever appended. The frame comes from a 3.0 sender, so its minor version is 0. A 3.1 sender writes 1 there, and 3.2 golden frames in `tests/fixtures/wire_v3/v3_2` write 2 ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#golden-frames)).
 
 ```text
 0000  43 41 4c 57 03 00 00 00 31 00 00 00 a4 00 00 00

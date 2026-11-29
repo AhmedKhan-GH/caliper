@@ -1,10 +1,10 @@
 # Adapters
 
-The adapter headers are instrument-side helpers. They are header-only, and the host never includes them. They cover the torch adapter, the allocation registry, the exportable pool, the OBJ loader and the orbit camera.
+The adapter headers in Caliper SDK are instrument-side helpers. They are header-only, and Caliper App never includes them. They cover the torch adapter, the allocation registry, the exportable pool, the OBJ loader, and the orbit camera.
 
 ## `torch.hpp`
 
-`caliper/adapters/torch.hpp` is a header-only bridge from a `torch::Tensor` to the frozen [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header). It compiles against the libtorch of the instrument, so torch stays out of the ABI. The host links no torch. It hands the `CaliperTensor` to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
+`caliper/adapters/torch.hpp` is a header-only bridge from a `torch::Tensor` to the frozen [`CaliperTensor`](tensor-and-arrow-headers.md#tensor-header). It compiles against the libtorch of the instrument, so torch stays out of Instrument ABI. The host links no torch. It hands the `CaliperTensor` to [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md).
 
 The adapter has three entry points:
 
@@ -97,7 +97,7 @@ The members an instrument uses:
 
 The returned `BridgeRef` goes to the `*_from_alloc` calls of [`caliper.tensor_bridge.v1_2`](services/caliper-tensor-bridge-v1.md). Release and import calls belong to the frame thread, and the destructor of the pool releases the imports it made. Torch may free a block from any thread. Thus the pool queues the release of the import of that block and drains the queue on the frame thread, in `to_bridge` and in the destructor.
 
-An ML instrument allocates its drawn GPU buffers this way. The platform differences are in [Torch per Platform](torch-per-platform.md).
+An ML instrument such as [MNIST Example](mnist-example.md#live-views) uses `caliper::adapters::to_tensor` for texture uploads, and allocates zero-copy GPU buffers with `ExportablePool`. The platform differences are in [Torch per Platform](torch-per-platform.md).
 
 ## `obj.hpp`
 
@@ -110,7 +110,7 @@ The loader does only OBJ. glTF and other asset formats are not supported.
 
 ## `orbit_camera.hpp`
 
-Header-only orbit-camera math in `caliper::adapters`, so that drawing and picking use one eye computation and a pick ray lands where the draw put the pixel.
+Header-only orbit-camera math in `caliper::adapters` keeps drawing and picking on one eye computation, thus a pick ray lands where the draw put the pixel.
 
 - `V3` with `+`, `-`, scalar `*`, `dot`, `cross` and `normalized`. A zero-length vector normalizes to world up, so no call produces NaN.
 - `look_at(eye, at, up, m)` writes a right-handed, column-major view matrix.

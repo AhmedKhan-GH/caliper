@@ -14,15 +14,15 @@ The **Caliper Application** builds the native `caliper` desktop host and the `ca
 The `caliper` executable opens the desktop workspace, runs [Caliper CLI](cli.md) subcommands, and opens instruments.
 The `caliper-mcp` executable ships beside `caliper` and exposes the tools in [MCP Command Reference](mcp-commands.md) over stdio.
 
-The **Python Package** (`caliper` `0.1.0`, Python `>=3.12`) ships Caliper LIB, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`.
+The **`caliper` Python Package** (`caliper` `0.1.0`, Python `>=3.12`) ships `caliper`, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`.
 The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.
 The `[project.scripts]` table exposes `caliper-agent` (`caliper.agent.cli:main`), which runs with the `caliper[agent]` extra.
-See [Caliper LIB API](../python/caliper-lib-api.md) for Python view calls and [Viewer](../python/viewer.md) for `caliper-viewer` options.
+See [Python API](../python/caliper-lib-api.md) for Python view calls and [Viewer](../python/viewer.md) for `caliper-viewer` options.
 
 The **Browser Module** (`@caliper/view` `0.1.0` from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements.
 When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten `6.0.13` from `web/wasm/emscripten-version.txt`.
 **Caliper Embed** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.
-**Instrument SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.
+**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.
 See [Browser Elements](../web/browser-elements.md), [Program Embedding](../web/program-embedding.md), and [SDK Package](../instruments/sdk-package.md) for integration details.
 
 ### Shipped Package Summary
@@ -35,7 +35,7 @@ Each deliverable below maps to its package name, version or pin, and primary ent
 | Python Package | `caliper` | `0.1.0` (Python `>=3.12`) | `caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`, `caliper-agent` |
 | Browser Module | `@caliper/view`, `caliper-views.wasm` | `0.1.0` (Emscripten `6.0.13`) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |
 | Caliper Embed | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |
-| Instrument SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |
+| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |
 
 ### Python Package Extras
 
@@ -66,8 +66,8 @@ The `[test]` and `[docs]` groups are for contributors only.
 
 | Group | Package | Version or Pin |
 |---|---|---|
-| Build backend (`[build-system]`) | `scikit-build-core` | `>=0.10` |
-| Build backend (`[build-system]`) | `nanobind` | `>=2` |
+| Build backend (`[build-system]`) | `scikit-build-core` | `>=1.1.2` |
+| Build backend (`[build-system]`) | `nanobind` | `>=3.1.0` |
 | Base runtime | `numpy` | Unpinned |
 | Base runtime | `websockets` | Unpinned |
 | Base runtime | `Pillow` | Unpinned |
@@ -79,41 +79,41 @@ The `[test]` and `[docs]` groups are for contributors only.
 | `[interp]` | `safetensors` | Unpinned |
 | `[interp]` | `psutil` | Unpinned |
 | `[interp]` | `datasets` | Unpinned |
-| `[interp]` | `transformers` | `>=5.24.0,<5.25.0` |
+| `[interp]` | `transformers` | `>=5.24.1,<5.25.0` |
 | `[interp]` | `transformer-lens` | `==3.9.0` |
 | `[interp]` | `sae-lens` | `==6.56.3` |
 | `[interp]` | `nnsight` | `==0.8.4` |
 | `[interp]` | `circuit-tracer` | `git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2` |
-| `[agent]` | `pydantic-ai-slim[anthropic]` | `>=2.68,<3` |
-| `[agent]` | `anthropic` | `>=2.8,<3` |
-| `[agent]` | `openai` | `>=3.51,<4` |
-| `[test]` (contributors only) | `pytest` | `>=8` |
+| `[agent]` | `pydantic-ai-slim[anthropic]` | `>=2.74.0,<3` |
+| `[agent]` | `anthropic` | `>=2.14.0,<3` |
+| `[agent]` | `openai` | `>=3.59.0,<4` |
+| `[test]` (contributors only) | `pytest` | `>=9.2.0` |
 | `[test]` (contributors only) | `jsonschema` | Unpinned |
 | `[test]` (contributors only) | `anywidget` | Unpinned |
 | `[test]` (contributors only) | `pyyaml` | Unpinned |
 | `[test]` (contributors only) | `pyarrow` | Unpinned |
-| `[test]` (contributors only) | `pydantic-ai-slim[anthropic]` | `>=2.68,<3` |
-| `[test]` (contributors only) | `anthropic` | `>=2.8,<3` |
-| `[test]` (contributors only) | `openai` | `>=3.51,<4` |
+| `[test]` (contributors only) | `pydantic-ai-slim[anthropic]` | `>=2.74.0,<3` |
+| `[test]` (contributors only) | `anthropic` | `>=2.14.0,<3` |
+| `[test]` (contributors only) | `openai` | `>=3.59.0,<4` |
 | `[test]` (contributors only) | `agent-client-protocol` | `>=1.0,<2` |
 | `[test]` (contributors only) | `torch` | `>=2.15.0` |
 | `[test]` (contributors only) | `safetensors` | Unpinned |
 | `[test]` (contributors only) | `psutil` | Unpinned |
 | `[test]` (contributors only) | `datasets` | Unpinned |
-| `[test]` (contributors only) | `transformers` | `>=5.24.0,<5.25.0` |
+| `[test]` (contributors only) | `transformers` | `>=5.24.1,<5.25.0` |
 | `[test]` (contributors only) | `transformer-lens` | `==3.9.0` |
 | `[test]` (contributors only) | `sae-lens` | `==6.56.3` |
 | `[test]` (contributors only) | `nnsight` | `==0.8.4` |
 | `[test]` (contributors only) | `circuit-tracer` | `git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2` |
 | `[docs]` (contributors only) | `mkdocs` | `==1.6.1` |
-| `[docs]` (contributors only) | `mkdocs-material` | `==9.8.1` |
+| `[docs]` (contributors only) | `mkdocs-material` | `==9.8.2` |
 | `[docs]` (contributors only) | `mkdocs-awesome-nav` | `==3.3.0` |
-| `[docs]` (contributors only) | `pymdown-extensions` | `==13.1` |
+| `[docs]` (contributors only) | `pymdown-extensions` | `==13.1.2` |
 | `[docs]` (contributors only) | `mkdocstrings` | `==1.0.8` |
-| `[docs]` (contributors only) | `mkdocstrings-python` | `==2.0.10` |
+| `[docs]` (contributors only) | `mkdocstrings-python` | `==2.0.11` |
 | `[docs]` (contributors only) | `griffelib` | `==2.4.1` |
 | `[docs]` (contributors only) | `mkdocs-autorefs` | `==1.4.5` |
-| `[docs]` (contributors only) | `ruff` | `==0.17.3` |
+| `[docs]` (contributors only) | `ruff` | `==0.17.6` |
 | `[docs]` (contributors only) | `sternbild-docs` | `git+https://github.com/AhmedKhan-GH/organization@docs-v1.0.1#subdirectory=packages/sternbild-docs` |
 
 ### C++ Submodule Dependencies
@@ -124,7 +124,7 @@ The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) f
 
 | Submodule | Pinned Commit | Repository | Role |
 |---|---|---|---|
-| `third_party/glfw` | `3d89365fdb7449487993515156cf81011dc6121c` | `https://github.com/glfw/glfw.git` | Window creation, input events, and graphics surface setup for `libcaliper`. |
+| `third_party/glfw` | `d9d6f0f1f967807ffade6598ea9a631ebaf37a56` | `https://github.com/glfw/glfw.git` | Window creation, input events, and graphics surface setup for `libcaliper`. |
 | `third_party/glm` | `6f14f4792a0cde5d0cf2c910506724d61cb95834` | `https://github.com/g-truc/glm.git` | Header-only vector and matrix mathematics for 3-D scenes and cameras. |
 | `third_party/imgui` | `5098ce161db7f3919630b2b575347fc3b2ce5c62` | `https://github.com/ocornut/imgui.git` | Immediate-mode UI library (part of the ABI-pinned UI stack). |
 | `third_party/implot` | `93c801b4bb801c5c11031d880b6af1d1f70bd79d` | `https://github.com/epezent/implot.git` | 2-D plotting library for ImGui (part of the ABI-pinned UI stack). |

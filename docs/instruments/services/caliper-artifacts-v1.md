@@ -20,7 +20,7 @@ The digest is a pure function of the bytes, so identical bytes always land at th
 
 **Name Resolution.** A `name` is a mutable label, not a key. If an instrument reuses a name for new bytes, the store adds a new row with a fresh `ts`. `path_of` and `exists` accept **either** a digest **or** a name. A name resolves to the **newest** row with that name, and a digest resolves to exactly that blob.
 
-**Run Lineage.** The `run` argument links a blob to the `caliper.metrics.v1` run that produced it. The value `run = 0` means the blob is unlinked, for example a standalone export. The host can list the artifacts of a run with its `by_run` query, so a checkpoint always knows which run made it.
+**Run Lineage.** The `run` argument links a blob to the `caliper.metrics.v1` run that produced it. The value `run = 0` means the blob is unlinked, for example a standalone export. Caliper App can list the artifacts of a run with its `by_run` query, so a checkpoint always knows which run made it.
 
 **Unknown Values.** An unknown digest or name returns `false` or `nullptr`. No exception crosses the C boundary. If the store fails to open at host start-up, the host still vends the service, but every call does nothing: `put` returns `false`, `path_of` returns `nullptr` and `exists` returns `false`. The instrument degrades and does not crash.
 
@@ -39,7 +39,7 @@ The artifacts index opens with its own DuckDB thread count and memory limit. Set
 The [`caliper::Artifacts`](../cpp-sugar.md) wrapper does nothing and tests false when the service is absent. It also hides the `out_digest` buffer.
 
 ```cpp
-caliper::Artifacts art(host);           // falsy if the host doesn't vend it
+caliper::Artifacts art(host);           // falsy if the host does not vend it
 std::string digest = art.put("mnist-model", bytes.data(), bytes.size(), run);
 if (art.exists("mnist-model"))          // digest OR name
     const char* path = art.path_of("mnist-model");   // copy before next call

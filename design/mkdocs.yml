@@ -18,7 +18,6 @@ theme:
     primary: custom
     accent: custom
   features:
-    - navigation.sections
     - navigation.indexes
     - content.code.copy
     - search.suggest

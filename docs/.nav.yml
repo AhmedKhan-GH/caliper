@@ -1,14 +1,16 @@
 nav:
   - Introduction:
       - introduction/index.md
-      - index.md
-      - introduction/python-quickstart.md
-      - introduction/architecture.md
-  - Python: python
+      - What Caliper Is: index.md
+      - Installation: introduction/installation.md
+      - First Look: introduction/first-look.md
+      - Architecture: introduction/architecture.md
+  - Caliper Python: python
+  - Examples: examples
   - Instruments: instruments
   - Builder: builder
   - Agents: agents
-  - Web and Embedding: web
+  - Caliper Web and Caliper Embed: web
   - Reference: reference
   - Development: development
   - Roadmap: roadmap

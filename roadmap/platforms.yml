@@ -19,14 +19,14 @@ features:
     scope: supporting
     summary: On Windows the host draws with a Vulkan renderer and moves CUDA tensors to it through interop, with fallbacks when the fast path is unavailable.
     depends_on: []
-    docs: docs/development/vulkan-and-cuda.md
+    docs: docs/development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability
     issue: null
 
   - id: PLT-03
     title: Continuous Integration
     status: shipped
     scope: supporting
-    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed SDK, and checks that the host names no instrument.
+    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed Caliper SDK, and checks that the host names no instrument.
     depends_on: []
     docs: docs/development/ci.md
     issue: null
@@ -47,7 +47,7 @@ features:
     scope: supporting
     summary: The Windows baseline runs full CI on windows-latest for every package and subcommand and runs the graphics and embed suites on Windows hardware with no skipped GPU rows.
     depends_on: [PLT-02, PLT-03]
-    docs: docs/development/windows-verification.md
+    docs: docs/development/platform-and-memory.md#windows-hardware-verification
     design: design/windows-parity.md#1-build-and-test-baseline
     issue: null
 
@@ -57,34 +57,34 @@ features:
     scope: supporting
     summary: The instrument platform on Windows gets instrument loading with the right DLL search directories, the libtorch pin with its CUDA variant, install over a loaded DLL, a console entry point, and caliper shot and caliper build.
     depends_on: [COR-08, COR-10, PLT-13]
-    design: design/windows-parity.md#2-the-instrument-platform
+    design: design/windows-parity.md#2-instrument-platform
     issue: null
 
   - id: PLT-07
-    title: Caliper LIB on Windows
+    title: Caliper Python on Windows
     status: planned
     scope: supporting
-    summary: Caliper LIB gets Windows wheels built with MSVC, its network transport is verified and measured on CUDA, and its in-process window runs on Vulkan.
+    summary: Caliper Python gets Windows wheels built with MSVC, its network transport is verified and measured on CUDA, and its in-process window runs on Vulkan.
     depends_on: [PLT-05, STR-01]
-    design: design/windows-parity.md#3-caliper-lib
+    design: design/windows-parity.md#3-caliper-python
     issue: null
 
   - id: PLT-08
-    title: Streaming, the Hub and Caliper API on Windows
+    title: Streaming, the Hub, and Caliper HTTP API on Windows
     status: planned
     scope: supporting
-    summary: Windows gets the app's network source, the caliper serve hub and Caliper API v0 on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
+    summary: Windows gets the app's network source, the caliper serve hub, and Caliper HTTP API on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
     depends_on: [AGT-01, PLT-05, STR-06]
-    design: design/windows-parity.md#4-streaming-the-hub-and-caliper-api
+    design: design/windows-parity.md#4-streaming-hub-and-caliper-http-api
     issue: null
 
   - id: PLT-09
-    title: Web Viewer and Notebooks on Windows
+    title: Caliper Web and Notebooks on Windows
     status: planned
     scope: supporting
-    summary: The web viewer is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
+    summary: Caliper Web is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
     depends_on: [EMB-01, PLT-07, PLT-08, STR-07]
-    design: design/windows-parity.md#5-the-web-viewer-and-notebooks
+    design: design/windows-parity.md#5-caliper-web-and-notebooks
     issue: null
 
   - id: PLT-10
@@ -102,14 +102,13 @@ features:
     scope: supporting
     summary: Windows gets the WebGPU backend through Dawn as the native fallback, drawing through Direct3D 12, Direct3D 11 or SwiftShader when Vulkan is unavailable.
     depends_on: [PLT-05, REN-25]
-    design: design/windows-parity.md#7-renderer-fallbacks
     issue: null
 
   - id: PLT-12
     title: Signing and Packaging on Windows
     status: planned
     scope: peripheral
-    summary: Windows gets Authenticode signing of the app, the CLI entry point and the first-party instrument DLLs, an installer, and a winget package that puts the CLI on the path.
+    summary: Windows gets Authenticode signing of Caliper App, the Caliper CLI entry point, and the first-party instrument DLLs, an installer, and a winget package that puts Caliper CLI on the path.
     depends_on: [PLT-06]
     design: design/windows-parity.md#8-signing-packaging-and-distribution
     issue: null
@@ -118,16 +117,16 @@ features:
     title: Builder Agents on Windows
     status: planned
     scope: supporting
-    summary: Windows gets process spawning, the caliper-mcp HTTP client and a Credential Manager key store, so that the side chat and the widget agent run there.
+    summary: Windows gets process spawning, the caliper-mcp HTTP client, and a Credential Manager key store, and the side chat and Caliper Agent then run there.
     depends_on: [AGT-03, AGT-05, PLT-08]
-    design: design/windows-parity.md#9-the-builders-agents
+    design: design/windows-parity.md#9-builder-agents
     issue: null
 
   - id: PLT-14
     title: Linux arm64
     status: planned
     scope: peripheral
-    summary: Caliper builds, tests and ships on Linux on arm64, including a Caliper LIB wheel, once a Linux arm64 machine is available.
+    summary: Caliper builds, tests, and ships on Linux on arm64, including a Caliper Python wheel, once a Linux arm64 machine is available.
     depends_on: [PLT-15]
     issue: null
 
@@ -168,6 +167,6 @@ features:
     title: Release Workflow
     status: planned
     scope: supporting
-    summary: A release workflow attaches the WebAssembly views to each release and publishes Caliper LIB's wheel.
+    summary: A release workflow attaches the WebAssembly views to each release and publishes the Caliper Python wheel.
     depends_on: [EMB-04, PLT-03, STR-01]
     issue: null

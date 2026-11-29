@@ -18,7 +18,7 @@ Use a global batch index as the step for per-batch loss. Use the same global ste
 
 ### Thread Callability
 
-Every entry point is callable from an instrument job thread, which is where training runs. Do not call it from the frame thread. The host serializes writes, so concurrent jobs are safe. The host destroys the metrics store after it joins job threads. Thus a scalar logged just before a cancel lands cannot fault, if the job honors cancel. The join gives up after 5 s (see [`caliper.jobs.v1`](caliper-jobs-v1.md)).
+Every entry point is callable from an instrument job thread, which is where training runs. Do not call it from the frame thread. Caliper App serializes writes, so concurrent jobs are safe. The host destroys the metrics store after it joins job threads. Thus a scalar logged just before a cancel lands cannot fault, if the job honors cancel. The join gives up after 5 s (see [`caliper.jobs.v1`](caliper-jobs-v1.md)).
 
 ### Resource Limits
 
@@ -30,11 +30,11 @@ The metrics store (`metrics.duckdb`) opens with its own DuckDB thread count and 
 
 ### Persisted Runs
 
-Metrics is an optional service, so probe for it and stream only when it is present. The host persists the runs of every instrument that logs a scalar, and the instrument needs no storage code. The host has no run browser. Read stored runs back with `caliper.metrics.v1_1.query` or with SQL tools.
+Metrics is an optional service, thus probe for it and stream only when it is present, as [MNIST Example](../mnist-example.md#snapshot-updates) does. The host persists the runs of every instrument that logs a scalar, and the instrument needs no storage code. The host has no run browser. Read stored runs back with `caliper.metrics.v1_1.query` or with SQL tools.
 
 ## `caliper.metrics.v1_1`
 
-`caliper.metrics.v1` is write-only across the ABI and immutable. A consumer such as an embedding host ([Embedding Caliper](../../web/embedding-api.md#host-service-access)) cannot list runs or read scalars through it. `caliper.metrics.v1_1` is the additive read revision. Its table starts with the byte-identical v1 writer prefix and appends two entries: `query` and `last_error`.
+`caliper.metrics.v1` is write-only across Instrument ABI and immutable. A consumer such as a Caliper Embed host ([Caliper Embed](../../web/embedding-api.md#host-service-access)) cannot list runs or read scalars through it. `caliper.metrics.v1_1` is the additive read revision. Its table starts with the byte-identical v1 writer prefix and appends two entries: `query` and `last_error`.
 
 ### Calls
 
@@ -52,6 +52,6 @@ Metrics is an optional service, so probe for it and stream only when it is prese
 
 ### Read Access via `query`
 
-A consumer could open the metrics database file read-only with DuckDB `ATTACH`. That second instance sees only checkpointed state, so it misses rows that an instrument logged a moment ago. `query` runs on the writer connection and sees fresh rows immediately. It also keeps DuckDB types on the host side of the ABI.
+A consumer could open the metrics database file read-only with DuckDB `ATTACH`. That second instance sees only checkpointed state, so it misses rows that an instrument logged a moment ago. `query` runs on the writer connection and sees fresh rows immediately. It also keeps DuckDB types on the host side of the contract.
 
 The header is immutable once published. A future read entry would arrive as `caliper.metrics.v1_2`.

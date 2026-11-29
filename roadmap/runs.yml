@@ -91,7 +91,6 @@ features:
     scope: peripheral
     summary: A checkpoint browser would list stored checkpoints with previews and might resume training from one.
     depends_on: [RUN-02]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: RUN-11

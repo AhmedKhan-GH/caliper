@@ -1,6 +1,6 @@
 # Manifest
 
-Every instrument ships a manifest, a TOML file named `<stem>.caliper.toml`. The host parses it before it loads any code. The manifest declares the instrument's identity, the ABI epoch of its build when it has a library, an optional minimum host version, and the framework services the instrument needs. The host is strict about required fields and their formats, and lenient about everything else.
+Every instrument ships a manifest, a TOML file named `<stem>.caliper.toml`. Caliper App parses it before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of a library build, an optional minimum host version, and required framework services. The host is strict about required fields and their formats, and lenient about everything else.
 
 The key `[instrument].kind` declares how the instrument is built. The default, `"library"`, is an instrument written in C++ as a shared library that the host opens and calls. The value `"blueprint"` is an instrument written as a blueprint file with no library, which the app draws as a page and never executes. [Blueprint-Based Instruments](#blueprint-based-instruments) describes the manifest for `kind = "blueprint"`, and the rest of this page describes the manifest for `kind = "library"`.
 
@@ -37,12 +37,12 @@ To install a library or blueprint instrument into the user instruments folder, r
 | `[instrument]` | `summary`   | string            | No       | Short one-line description shown in the landing screen's Inspector.     |
 | `[instrument]` | `tag`       | string            | No       | Free-form category label, e.g. `EDA`. Shown in the Instruments table, which sorts by it by default. |
 | `[instrument]` | `kind`      | string            | No       | `"library"`, the default, for an instrument with a library, or `"blueprint"` for an [instrument written as a blueprint](#blueprint-based-instruments). Any other value is a manifest error. |
-| `[compat]`     | `abi_epoch` | integer           | Yes      | ABI epoch the instrument was built against. Must be an integer ≥ 1.     |
+| `[compat]`     | `abi_epoch` | integer           | Yes      | Instrument ABI epoch of the build. Must be an integer ≥ 1.              |
 | `[compat]`     | `min_host`  | string            | No       | Minimum host version floor, strict semver `x.y.z`. Omit for no floor.   |
 | `[compat]`     | `torch`     | string            | No       | Exact libtorch version the instrument was built against, e.g. `"2.5.1"`. Present only for instruments that link libtorch. |
 | `[services]`   | `required`  | array of strings  | No       | Service IDs the instrument cannot run without, e.g. `["caliper.ui.v1"]`. |
 | `[services]`   | `optional`  | array of strings  | No       | Service IDs the instrument uses if present, e.g. `["caliper.log.v1"]`.  |
-| `[build]`      | `sdk`       | string            | No       | SDK version that built the instrument. Written by the build.            |
+| `[build]`      | `sdk`       | string            | No       | Caliper SDK version that built the instrument. Written by the build.    |
 | `[build]`      | `ui_stack`  | string            | No       | Hash of the UI stack the instrument was compiled against: the ImGui version, the checked-out commits of ImGui, ImPlot, ImPlot3D and ImGuiFileDialog, `imconfig.h` and the UI-stack definitions. Written by the build. See [UI-Stack Hash](sdk-package.md#ui-stack-hash). |
 | `[data]`       | `schema`    | integer           | No       | Version of the instrument's stored data. Must be an integer ≥ 1.        |
 
@@ -53,7 +53,7 @@ Notes:
 - **A missing or malformed required field is a hard error.** The host lists the instrument as `FAILED` on the landing screen, under the manifest's file name, and does not load it. The Inspector shows the reason.
 - **`[services].required` is checked twice.** The host checks it before loading, against this list, and after loading, against the `required_services` of the binary (the `.services` of the `CALIPER_INSTRUMENT` macro). The host refuses the instrument if the binary requires a service that the manifest omits and the host lacks. Keep the two lists the same.
 - **`[compat].torch` must match exactly.** The host refuses the instrument when the value differs from the version of the libtorch that the host provides, or when the host provides no libtorch. `caliper_add_instrument(... TORCH)` writes the key into the built manifest. A value that is not a non-empty string is a manifest error. See [Instrument Versions and Requirements](../development/compatibility-and-epochs.md#instrument-versions-and-requirements).
-- **The `[build]` table is written by the build, never by hand.** `caliper_add_instrument()` adds the table to a copy of the manifest beside the built library. It refuses a source manifest that already has the table ([Stamped Manifest](sdk-package.md#stamped-manifest)). The host shows `sdk` in the Inspector and never compares it. The host refuses the instrument unless `ui_stack`, when present, is a non-empty string equal to the host's own hash. See [SDK Version](../development/compatibility-and-epochs.md#sdk-version).
+- **The `[build]` table is written by the build, never by hand.** `caliper_add_instrument()` adds the table to a copy of the manifest beside the built library. It refuses a source manifest that already has the table ([Stamped Manifest](sdk-package.md#stamped-manifest)). The host shows `sdk` in the Inspector and never compares it. The host refuses the instrument unless `ui_stack`, when present, is a non-empty string equal to the host's own hash. See [Caliper SDK Version](../development/compatibility-and-epochs.md#caliper-sdk-version).
 - **`[data].schema` versions the instrument's stored data.** The host refuses an instrument whose schema is lower than the highest schema that has opened its data folder. It never checks an instrument without the key. A value that is not an integer of at least 1 is a manifest error. See [Stored Data Versions](../development/compatibility-and-epochs.md#stored-data-versions).
 
 ## Blueprint-Based Instruments
@@ -127,4 +127,4 @@ The minimal manifest below is the one that the **Hello World** fixture instrumen
 --8<-- "examples/hello_world/hello_world.caliper.toml"
 ```
 
-See [First Instrument](first-instrument.md) for a full walk of the instrument that this manifest belongs to.
+See [Hello World](hello-world.md) for a full walk of this instrument, and [MNIST Example](mnist-example.md#manifest-and-build) for a LibTorch manifest with required and optional services.

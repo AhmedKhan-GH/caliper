@@ -1,32 +1,30 @@
 nav:
   - index.md
-  - Tutorials:
-      - first-instrument.md
+  - Examples:
+      - Hello World: hello-world.md
+      - MNIST Example: mnist-example.md
   - Guides:
-      - instrument-debugging.md
-      - shader-authoring.md
+      - Instrument Debugging: instrument-debugging.md
   - Concepts:
-      - rendering.md
-      - graphics-layer.md
-      - scene-rendering.md
-      - trust-model.md
+      - Rendering: rendering.md
+      - Trust Model: trust-model.md
   - Reference:
-      - instrument-contract.md
-      - manifest.md
-      - sdk-package.md
-      - cpp-sugar.md
-      - tensor-and-arrow-headers.md
-      - adapters.md
-      - torch-per-platform.md
+      - Instrument ABI: instrument-contract.md
+      - Manifest: manifest.md
+      - Caliper SDK Package: sdk-package.md
+      - C++ Sugar: cpp-sugar.md
+      - Tensor and Arrow Headers: tensor-and-arrow-headers.md
+      - Adapters: adapters.md
+      - Torch per Platform: torch-per-platform.md
   - Services:
-      - services/service-catalog.md
-      - services/caliper-ui-v1.md
-      - services/caliper-ui-v1-1.md
-      - services/caliper-log-v1.md
-      - services/caliper-jobs-v1.md
-      - services/caliper-device-v1.md
-      - services/caliper-metrics-v1.md
-      - services/caliper-tensor-bridge-v1.md
-      - services/caliper-artifacts-v1.md
-      - services/caliper-data-v1.md
-      - services/caliper-feed-v1.md
+      - Service Catalog: services/service-catalog.md
+      - caliper.ui.v1: services/caliper-ui-v1.md
+      - caliper.ui.v1_1: services/caliper-ui-v1-1.md
+      - caliper.log.v1: services/caliper-log-v1.md
+      - caliper.jobs.v1: services/caliper-jobs-v1.md
+      - caliper.device.v1: services/caliper-device-v1.md
+      - caliper.metrics.v1: services/caliper-metrics-v1.md
+      - caliper.tensor_bridge.v1: services/caliper-tensor-bridge-v1.md
+      - caliper.artifacts.v1: services/caliper-artifacts-v1.md
+      - caliper.data.v1: services/caliper-data-v1.md
+      - caliper.feed.v1: services/caliper-feed-v1.md

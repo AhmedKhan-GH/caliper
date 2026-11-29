@@ -46,7 +46,7 @@ The command table defines 97 commands across 28 groups: 95 MCP tools for agents 
 | GPU Program Commands | `program.*` | 5 | `edit`, `read` |
 | Piece Library Commands | `piece.*` | 7 | `change`, `read` |
 | Feature Dictionary Commands | `feature.*` | 3 | `read` |
-| Circuit Trace Commands | `trace.*` | 4 | `read`, `run` |
+| Attribution Trace Commands | `trace.*` | 4 | `read`, `run` |
 | Activation Patch Commands | `patch.*` | 1 | `run` |
 | Model Intervention Commands | `intervene.*` | 4 | `read`, `run` |
 | History Commands | `history.*` | 1 | `read` |
@@ -304,7 +304,7 @@ Feature commands inspect attached sparse dictionaries, feature summaries, and ra
 | `feature_show` | `feature.show` | `read` | `read-only`, `frame-thread` | `feature` (integer), `layer` (integer), `node` (integer), `request_id` (integer) | Reads the real feature label, count, maximum, and promoted tokens. |
 | `feature_examples` | `feature.examples` | `read` | `read-only`, `frame-thread` | `feature` (integer), `layer` (integer), `limit` (integer), `node` (integer), `request_id` (integer) | Reads up to sixteen 33-token windows and publishes real rows and UTF-8 labels for token_strip. |
 
-## Circuit Trace Commands
+## Attribution Trace Commands
 
 Trace commands run circuit attribution, poll status, page graph records, and validate faithfulness.
 

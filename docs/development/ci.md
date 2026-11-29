@@ -1,102 +1,142 @@
 # CI
 
-Caliper builds and tests on GitHub Actions. Five workflows run, two lanes build the code, and two kinds of cache speed up the runs.
+Caliper builds and checks code on GitHub Actions. Seven workflows validate native binaries, Caliper Web, shaders, the WGSL library, interpretability fixtures, and documentation.
 
 ## Workflows
 
-| Workflow | File | Runs on | Does |
+| Workflow | File | Triggers | Scope |
 |---|---|---|---|
-| Build | `.github/workflows/build.yml` | pushes to `main` and every pull request, except changes only to `site/`, `docs/`, `design/`, `mkdocs.yml` or Markdown files; also manually | builds Caliper and runs the test suite on macOS and Windows |
-| Browser views | `.github/workflows/web.yml` | pull requests and pushes to `main` that change a source of the WebAssembly views, the `web/` package, the Python package's browser files or the scripts that handle them; also manually | builds the WebAssembly views at the pinned Emscripten, checks them and the `<caliper-view>` element in headless Chromium (see [The Browser views tests](#browser-views-tests)), and uploads them as the artifact `caliper-views`. For `main` and on request, it also builds the wheel with them |
-| Shaders | `.github/workflows/shaders.yml` | pull requests and pushes to `main` that change the shader sources, their generated outputs, the header of the graphics layer or `tools/shaders/`; also manually | builds the pinned Naga driver (cached), regenerates every shader output and fails on a difference from the committed files or on a source that does not compile, tests the generator, validates the SPIR-V with `spirv-val` and compiles the generated headers as C++17 ([Shader Authoring](../instruments/shader-authoring.md)) |
-| Docs | `.github/workflows/docs.yml` | pull requests that touch `docs/`, `design/`, `docs-theme/`, `mkdocs.yml`, the files the docs embed, or the docstrings and headers of the API reference; also manually | builds the docs site and the design pages with `--strict`, so a broken link fails the pull request, checks that the API reference covers every public symbol, and publishes nothing |
-| Deploy Pages | `.github/workflows/pages.yml` | pushes to `main` that touch `site/`, `docs/`, `design/`, `mkdocs.yml` or the files the docs embed | builds the docs with MkDocs and publishes them with the landing page, and checks that the design pages build, without publishing them |
+| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Python, builder, parity, and Caliper SDK targets on macOS and Windows. |
+| `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper Web at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
+| Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
+| WGSL Library | `.github/workflows/wgsl.yml` | Pull requests and pushes to `main` that change `tools/shaders/caliper-wgsl/`, `cmake/CaliperWgsl.cmake`, `tests/wgsl/`, or generated shaders, plus manual runs | Builds prebuilt `caliper_wgsl` archives on macOS and Windows, runs Rust and C tests, uploads archives, and publishes a release when requested on `main`. |
+| Interpretability | `.github/workflows/interp.yml` | Pull requests and pushes to `main` that change `python/`, `tools/interp/`, `tests/interp/`, library pieces, or `pyproject.toml`, plus manual runs | Runs offline CPU interpretability fixtures on `macos-15` and `windows-latest`. |
+| Docs | `.github/workflows/docs.yml` | Pull requests that change `docs/`, `design/`, `roadmap/`, reference sources, or doc scripts, plus manual runs | Runs roadmap, heading, symbol-reference, generated-reference, stale-reference, unit-test, and strict MkDocs checks without publication. |
+| Deploy Pages | `.github/workflows/pages.yml` | Pushes to `main` that change `site/`, `docs/`, `design/`, `roadmap/`, or embedded sources, plus manual runs | Checks headings and roadmap, builds docs and design sites strictly, and deploys `site/` and `build/wiki-site/` to GitHub Pages. |
 
-A newer push to the same branch cancels a Build run still in progress.
+A newer push to the same branch cancels an active run in the same concurrency group. A manual `WGSL Library` publish run uses a run-specific group and never cancels.
 
 ## Two Lanes
 
-| Lane | Runner | libtorch | Graphics and GPU | Builder |
+| Lane | Runner | LibTorch | Graphics and GPU | Builder |
 |---|---|---|---|---|
-| macOS | `macos-15` (Apple Silicon) | arm64 archive | Metal backend and MPS test cases run here | built, and its `builder_*` tests run |
-| Windows | `windows-latest` with MSVC | CPU archive | Vulkan through volk with no SDK, and glslang fetched and built in the tree. `USE_CUDA` falls back when no CUDA toolkit is found | `CALIPER_WITH_BUILDER` is OFF by default, because the builder has not been compiled with MSVC yet |
+| macOS | `macos-15` (Apple Silicon) | Prebuilt `arm64` archive | Metal backend and MPS cases run when a Metal device exists | Enabled (`CALIPER_WITH_BUILDER=ON`) with C++ and Python suites |
+| Windows | `windows-latest` (MSVC) | Prebuilt CPU archive | Vulkan through `volk` with fetched `Vulkan-Headers`, and `glslang` in-tree. `USE_CUDA` turns off without a toolkit | Disabled by default (`CALIPER_WITH_BUILDER=OFF`) |
 
-The macOS builder lives under `src/builder/`. `scripts/check_macos_min.py` fails the macOS lane unless the `caliper` executable, the viewer, the embed library and everything built against the installed packages say macOS 14.0 as their minimum. The Browser views workflow checks the wheel's platform tag and the extensions in it the same way.
+On macOS, `scripts/check_macos_min.py` fails unless `caliper`, `caliper_viewer`, `libcaliper_embed.dylib`, and binaries built with Caliper SDK target macOS 14.0. The `Browser views` wheel job checks the wheel platform tag and bundled binaries in the same way. On Windows, `tests/CMakeLists.txt` copies LibTorch DLLs beside test binaries because Windows has no rpath.
 
-The Windows test executables that link libtorch need its DLLs beside them, because Windows has no rpath. `tests/CMakeLists.txt` copies them there.
+Both lanes in `.github/workflows/build.yml` run these core steps:
 
-Each lane runs these steps:
-1. **Check out,** then run `./init-submodules.sh`. The script wipes `third_party/` and the build directories, then initializes the submodules. It falls back to the default branch for pins that the remotes cannot supply.
-2. **Restore the caches.** This happens after the script, because the script would otherwise delete them.
-3. **Configure** with `cmake --preset release` and sccache as the compiler launcher. `CALIPER_SDK_PROBE_DIR` and `CALIPER_EMBED_PROBE_DIR` point the `caliper_sdk_install` and `caliper_embed_install` tests at the runner's temporary folder, outside the checkout.
-4. **Build** with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
-5. **Test** with `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
-   - The GPU suites (gfx, embed, torch) skip when the runner has no usable device, and ctest reports them as skipped.
-   - The Windows runner has no GPU, and Caliper has no fallback renderer until the WebGPU fallback through Dawn lands, so every test there that needs a renderer skips and says why. These are `caliper_gfx_tests` (`no Vulkan ICD`), the drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp` and `caliper_cli_shot_data_dir` (`run skipped: no GPU`), and the offscreen run of `caliper_embed_install` (`headless run skipped: no GPU`). The refusal tests (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl` and the `embed/refusal` cases) need no GPU and run on both lanes.
-   - Set `CALIPER_REQUIRE_GPU=1` in a lane that must have a GPU, to turn those skips into failures.
-6. **On failure,** upload `Testing/Temporary/LastTest.log` as an artifact.
-7. **Build the instruments against the installed SDK** with `scripts/build_instruments_against_sdk.sh`, then run `caliper new starter-check` and build and test that project against the installed SDK. The script installs the SDK from the core build. Then it builds `examples/hello_world` and, when LibTorch is enabled in the SDK, `examples/mnist` in separate build folders with only `-DCMAKE_PREFIX_PATH` pointing at the SDK.
-8. **Check that the host names no instrument** with `scripts/check_host_names_no_instrument.py`, on macOS only.
-9. **Check the theme colors** with `scripts/check_theme_colors.py`, which fails when the theme holds a raw color literal outside the generated header of the design tokens.
-10. **Always** print `sccache --show-stats`.
+1. Check out the repository and run `./init-submodules.sh`, which clears `third_party/` and build directories before submodule setup.
+2. Restore the LibTorch cache after submodule setup and initialize `sccache`.
+3. Configure with `cmake --preset release`, `sccache` launchers, and external probe directories (`CALIPER_SDK_PROBE_DIR`, `CALIPER_EMBED_PROBE_DIR`).
+4. Build with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
+5. Run `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
+6. Upload `Testing/Temporary/LastTest.log` on failure.
+7. Install Caliper SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper SDK, `examples/mnist`, then run `caliper new starter-check` and build and test that project against the installed Caliper SDK.
+8. Run `scripts/check_host_names_no_instrument.py` to check host-instrument naming isolation.
+9. Run `scripts/check_theme_colors.py` to check theme color tokens and generated color drift, like `scripts/shared_colors.py --check`.
+10. Print `sccache --show-stats`.
 
-To reproduce a lane locally, run the same configure, build and test commands. The README's [Quick start](https://github.com/AhmedKhan-GH/caliper#quick-start) covers the prerequisites.
+The macOS lane adds Python, builder, interpretability, and browser-parity checks:
 
-## Browser Views Tests
+- Creates a Python 3.12 environment with `torch==2.15.0`, `torchvision`, interpretability packages (`transformers`, `transformer-lens`, `sae-lens`, `nnsight`, `circuit-tracer`), the `[agent]` and `[test]` extras in `pyproject.toml`, and `caliper._netio` (`scripts/build_netio.py`). Configure passes this interpreter as `CALIPER_ACCEPTANCE_PYTHON` and `CALIPER_BUILDER_TEST_PYTHON`.
+- Verifies Rust tools and sets `CALIPER_WGSL_FROM_SOURCE=ON` to compile the runtime WGSL library.
+- Builds `_producer`, `_native`, and `_live` in `cmake-build-python` against `libcaliper_wgsl.a` and copies them into `python/caliper/`.
+- Runs `builder_agent_py` in its own CTest step with a 900 s timeout and fails if the suite skips.
+- Runs the MNIST acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, and `caliper_mnist_agent_acceptance`), and fails on any skip except a missing Metal device.
+- Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
+- Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper_interpret_command_host` and Caliper MCP (`caliper-mcp`).
+- Builds WebAssembly views with pinned Emscripten and runs draw parity and dashboard parity on SwiftShader (`web/test/draw_parity.spec.ts`, `web/test/interp_pieces.spec.ts`, `web/test/draw_parity_dashboard.spec.ts`).
 
-The web package's Playwright tests run in two steps on a hosted macOS runner with three cores and no GPU.
+Hosted runners do not guarantee a GPU. GPU suites (`gfx`, `embed`, `torch`, `live`) exit with code 77 and report as skipped without a Metal or Vulkan device. On Windows, Caliper has no fallback renderer, so `caliper_gfx_tests`, drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp`, `caliper_cli_shot_data_dir`, and the offscreen run of `caliper_embed_install` skip with explicit reasons. The refusal suites (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl`, and `embed/refusal`) need no GPU and pass on both lanes. Set `CALIPER_REQUIRE_GPU=1` on a dedicated GPU lane to make skips fail.
 
-The first step runs the `swiftshader` project, which uses WebGPU on the SwiftShader software adapter and runs one test at a time. It runs only the specs that draw with WebGPU. These are the WebAssembly views, the renderer choice and its fallback, the 3-D points, the colormap's shaders, linked selection and the specs that read pixels.
+To reproduce a lane locally, run the same configure, build, and test commands. [Setup and Build](setup-and-build.md) covers prerequisites and toolchains.
 
-The second step runs the `canvas2d` project, with WebGPU off, on two workers and with every spec. The protocol and round-trip specs (`codec`, `controls` and `e2e`) and the frame-rate measurement run only here. Software rasterizing is slow on three cores, so specs that test the protocol rather than drawing do not wait on it.
+## WGSL Library Workflow
 
-`web/playwright.config.ts` sets this from `CI`. Without `CI`, every project runs every spec. The `webgpu` project needs a GPU and runs only locally. A failed step keeps Playwright's HTML report and the traces of the failed tests in the artifact `browser-views-report`.
+`.github/workflows/wgsl.yml` builds the `caliper_wgsl` static library (`tools/shaders/caliper-wgsl`) for `macos-15` (`macos-arm64`) and `windows-latest` (`windows-x64`). Each matrix job runs `tools/shaders/caliper-wgsl/build_library.py --out wgsl-out --archive` and `cargo test --locked`. It then configures `cmake --preset release-notorch -DCALIPER_WITH_BUILDER=OFF` with `CALIPER_WGSL_LIBRARY` set to the archive and runs `caliper_wgsl_tests` (`ctest -L wgsl --no-tests=error`). Each job uploads its `.tar.gz` archive and `.sha256` checksum as artifacts.
+
+On a manual `workflow_dispatch` from `main` with `publish` enabled, an Ubuntu job downloads both archives, writes `SHA256SUMS`, and publishes release `caliper-wgsl-<version>`. The job refuses to overwrite an existing release tag.
+
+## Interpretability Workflow
+
+`.github/workflows/interp.yml` runs offline CPU interpretability fixtures on `macos-15` and `windows-latest`. Each job allocates isolated directories (`CALIPER_DATA_DIR`, `TMPDIR`) and sets offline flags (`CALIPER_AGENT_OFFLINE=1`, `CALIPER_TEST_RUN=1`, `HF_HUB_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, `TOKENIZERS_PARALLELISM=false`). After it installs pinned packages (`torch==2.15.0`, `transformers==5.24.0`, `transformer-lens==3.9.0`, `sae-lens==6.56.3`, `nnsight==0.8.4`, and `circuit-tracer`), it runs:
+
+```sh
+python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-markers
+```
+
+## Documentation Checks
+
+`.github/workflows/docs.yml` validates documentation on pull requests and manual runs with dependencies pinned in `[project.optional-dependencies].docs` in `pyproject.toml`:
+
+- `sternbild-docs check-roadmap`: Validates `roadmap/*.yml`, `roadmap/coverage/`, and `candidates/*.yml` against schemas and rules.
+- `sternbild-docs check-headings`: Rejects headings that break declarative Title Case rules.
+- `python scripts/check_api_reference.py`: Checks that every public Python and C interface symbol has documentation and a reference page.
+- `python scripts/generate_mcp_reference.py --check`: Fails if `docs/reference/mcp-commands.md` drifts from `src/builder/commands/command_table.json`.
+- `python scripts/generate_piece_reference.py --check`: Fails if `docs/reference/piece-format.md` drifts from piece headers, validator checks, or JSON Schema.
+- `python scripts/generate_packages_reference.py --check`: Fails if `docs/reference/packages-and-dependencies.md` drifts from dependency manifests.
+- `python scripts/check_doc_references.py`: Fails on broken links or anchors, stale paths, unknown commands or Caliper CLI subcommands, or unknown Python symbols in `docs/`, `CONTRIBUTING.md`, and `README.md`.
+- `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py -v`: Runs generator and checker unit tests.
+- `mkdocs build --strict` and `mkdocs build --strict -f design/mkdocs.yml`: Checks strict builds of the docs site and design site.
+
+## Caliper Web Tests
+
+The Caliper Web Playwright tests run in two steps on a hosted macOS runner with three cores and no GPU.
+
+The first step runs the `swiftshader` project on the SwiftShader WebGPU software adapter, one test at a time. It runs only WebGPU drawing blueprints, including WebAssembly views, renderer selection, fallback, 3-D points, colormap shaders, linked selection, and pixel readback.
+
+The second step runs the `canvas2d` project with WebGPU off on two workers across all blueprints. Protocol blueprints (`codec`, `controls`, and `e2e`) and frame-rate checks run here so software rasterization does not stall protocol checks.
+
+`web/playwright.config.ts` applies this split when `CI` is set. Locally, every project runs every blueprint, and `webgpu` runs on the local GPU. Failed runs upload Playwright HTML reports, screenshots, and traces in `browser-views-report`.
 
 ## Caches
 
-**libtorch.** The `actions/cache` action stores it. The key includes `LIBTORCH_VERSION`, set at the top of `build.yml`. That version must match `PYTORCH_VERSION` in `cmake/Dependencies.cmake`. If one changes without the other, the cache misses and the run does not reuse a stale archive.
+**LibTorch.** `actions/cache` stores the prebuilt archive under a key with `LIBTORCH_VERSION` from `build.yml`. That value must match `PYTORCH_VERSION` in `cmake/Dependencies.cmake` so version updates miss stale archives.
 
-**Compiled objects.** Every compile runs through [sccache](https://github.com/mozilla/sccache), which stores each object in the GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only the translation units whose preprocessed source, flags or compiler changed.
+**Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
 
-**Cache scope.** A pull request reads its own entries and the entries of `main`, but `main` reads only its own. As a result, the first `main` run after a merge builds cold once. After that, the entries of `main` warm every pull request.
+**Cache scope.** Pull requests read their own entries and `main` entries, while `main` reads only its own. The first `main` run after a merge warms the cache for later pull requests.
 
-**Size and eviction.** GitHub caps the caches of a repository at 10 GB. Beyond that, it evicts entries least-recently-used. It also evicts any entry unused for 7 days.
+**Size and eviction.** GitHub caps repository caches at 10 GB and evicts least-recently-used entries or entries unused for 7 days.
 
-**What invalidates sccache entries:**
-- A runner image with a new MSVC, Xcode or AppleClang: every entry for that lane misses, because sccache hashes the compiler.
-- A submodule bump: the objects of that library miss.
-- A change to a widely included header: everything that includes it misses.
-- A change to a global compile flag: every compile it touches misses.
-- An sccache upgrade: it can invalidate everything.
+**Cache invalidation causes:**
+
+- A runner image update to MSVC, Xcode, or AppleClang invalidates all entries for that lane.
+- A submodule bump invalidates objects of that dependency.
+- A change to a widely included header invalidates every translation unit that includes it.
+- A global compile flag change invalidates affected units.
+- An `sccache` upgrade can invalidate all entries.
 
 ### `sccache` Statistics
 
-Two values in the statistics need a check:
-- **Cache hits and misses:** a warm run is close to all hits.
-- **Non-cacheable compilations:** sccache lists the reason for each. The known cases are below.
-  - **MSVC compiles that write a PDB (`/Zi`).** Release has none, because the top-level `cmake_minimum_required` makes policy CMP0141 NEW. Thus debug-info flags apply only to Debug and RelWithDebInfo.
-  - **Precompiled headers.** Only the glslang `MachineIndependent` target uses them, so the Windows configure sets `CMAKE_DISABLE_PRECOMPILE_HEADERS=ON`. Local builds are not affected.
-  - **CMake's C++20 module scanning** (`-interface`). This is one object, and it is never cached.
+Check two fields in the `sccache` summary:
 
-An object that fails to upload (a cache write error) misses once on the next run, then sccache stores it.
+- **Cache hits and misses:** A warm run produces mostly hits.
+- **Non-cacheable compilations:** `sccache` reports each reason. Known cases include:
+  - **MSVC PDB writes (`/Zi`):** Release builds emit none because CMP0141 limits debug flags to Debug and RelWithDebInfo.
+  - **Precompiled headers:** Only `glslang` `MachineIndependent` uses them, so Windows sets `CMAKE_DISABLE_PRECOMPILE_HEADERS=ON`.
+  - **CMake C++20 module scanning (`-interface`):** One uncached object per build.
+
+An object with a cache write error misses once on the next run and then caches normally.
 
 ## Run Failures
 
-**Downloads.** The configure step downloads sources from GitHub without authentication:
-- Release tarballs for zlib, curl, Vulkan-Headers, volk and glslang (on Windows).
-- Git clones of tomlplusplus and doctest (both lanes).
-- A Git clone of the organization repository at the commit in `cmake/SternbildTokens.cmake`, for the design tokens. Every job that configures the app or the browser module makes this clone: both lanes, the browser views job, the wheel job and the WGSL compiler's build job.
+**Downloads.** Configure steps fetch unauthenticated sources from GitHub:
 
-The file pins the design tokens with two lines: `STERNBILD_TOKENS_TAG` names the release, and `STERNBILD_TOKENS_COMMIT` is the commit that the clone checks out. A tag can be moved, and the package runs CMake code at configure time, thus the build takes the commit. A bump changes both lines.
+- Release tarballs for `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
+- Git clones of `tomlplusplus` and `doctest` on both lanes.
+- A Git clone of the Sternbild design token repository pinned in `cmake/SternbildTokens.cmake` for jobs that configure Caliper App, Caliper Web, the wheel, or the WGSL library.
 
-Before the clone, the configure asks the repository for the tag with `git ls-remote`. When git cannot reach the repository, the configure stops with a message that names the design tokens, the release, the commit and git's own error. The message also gives the way out: configure again with network, or set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout of the organization repository at the commit. When the tag on the repository points to a commit other than the pinned one, the configure stops with a message that names both commits. A build folder that already holds the pinned commit skips the check and needs no network.
+`cmake/SternbildTokens.cmake` pins both `STERNBILD_TOKENS_TAG` and `STERNBILD_TOKENS_COMMIT`. Configure queries the remote tag with `git ls-remote` and stops if the network is unreachable or if the tag moved. Set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout at the pinned commit for offline configures. Existing build directories that hold the pinned commit skip network checks.
 
-CMake retries each download several times, with a longer wait each time. During GitHub incidents, the downloads can still fail with timeouts or 504 errors and the message "Each download failed!". This is not a code failure. Re-run only the failed job:
+During transient GitHub download errors or 504 timeouts, rerun only the failed jobs:
 
 ```sh
 gh run rerun <run-id> --failed
 ```
 
-**Windows tests that hang until the 600 s timeout.** This usually means an executable could not load a DLL. The Windows loader shows an error dialog on the desktop session of the runner and waits for a person to dismiss it. Run the executable directly from bash to see the `0xC0000135` exit code immediately.
+**Windows test timeouts at 600 s.** A hang usually indicates a missing DLL that opened a desktop loader dialog on the runner. Run the executable directly in bash to observe exit code `0xC0000135` immediately.
 
-**A stack overflow test that kills `caliper_tests` with no output on Windows.** The crash guard must re-arm the guard page of the thread after a contained overflow (`_resetstkoflw` in `src/host/crash_guard.cpp`). Without that, a second overflow on the same thread ends the process.
+**Windows stack overflow termination in `caliper_tests`.** The crash guard must re-arm the thread guard page after a contained overflow (`_resetstkoflw` in `src/host/crash_guard.cpp`), or a second overflow on the same thread ends the process.

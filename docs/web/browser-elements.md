@@ -1,6 +1,6 @@
-# Browser Elements
+# Caliper Web Elements
 
-The `web/` package defines two custom elements, `<caliper-view>` and `<caliper-controls>`. The viewer page that `caliper.serve()` serves and the notebook widgets of Caliper LIB use them. Both elements read a [wire protocol v3](../reference/wire-protocol.md) stream. Elements with the same `src` on one page share one WebSocket. The module `caliper-view.js` registers both elements and exports `connect(src)`, the shared stream client. The `web/` package uses the Apache 2.0 license, like the core.
+Caliper Web (`web/`) defines two custom elements, `<caliper-view>` and `<caliper-controls>`. The browser page that `caliper.serve()` serves and the notebook widgets of Caliper Python use them. Both elements read a [Caliper Wire Protocol](../reference/wire-protocol.md) stream. Elements with the same `src` on one page share one WebSocket. The module `caliper-view.js` registers both elements and exports `connect(src)`, the shared stream client. The `web/` package uses the Apache 2.0 license, like the core.
 
 ```html
 <script type="module" src="http://127.0.0.1:7341/caliper-view.js"></script>
@@ -18,7 +18,7 @@ One live view of the stream. It has a header and a drawing area. The header show
 |---|---|
 | `src` | The stream's `ws://` URL, with the session token. `session=<id>` in its query picks a session of a hub |
 | `view` | The view's name. Several series share one plate when the names are separated by commas |
-| `kind` | `heatmap`, `image`, `points`, `series`, `histogram` or `scene`. Without it, the kind comes from the stream. A scene (the wire protocol 3.2 draft) is drawn only by the WebAssembly views, on WebGPU. Where they cannot draw it, the plate shows a notice in its place |
+| `kind` | `heatmap`, `image`, `points`, `series`, `histogram`, or `scene`. Without it, the kind comes from the stream. Only the WebAssembly views draw a scene (the wire protocol `version 3.2` draft) on WebGPU. Where they cannot draw it, the plate shows a notice in its place |
 | `height` | The element's height in CSS pixels, header included. Default 320 |
 | `renderer` | `auto` (the default), `wasm` or `ts`: which renderer draws the view, as [Renderer Selection](#renderer-selection) describes |
 | `run-controls` | The header shows Pause or Resume and Step beside the run state if the producer has [controls](../reference/run-control-messages.md#controls) |
@@ -39,7 +39,7 @@ The element decides once the kind of the view is known. With `renderer="auto"`, 
 
 In every other case the views of the element draw with Canvas 2D. This happens with `renderer="ts"`, in a browser without WebGPU or without an adapter, when the server has no loader or the loader does not list the kind, for a stream given through the `source` property, for several series in one plate, and when the WebAssembly views fail to mount.
 
-The views of the element have no WebGPU path. A heatmap, an image or a cloud of points that they draw is therefore drawn at the speed of Canvas 2D, also in a browser that has WebGPU. They do not draw scenes (see `kind`).
+The element views have no WebGPU path. Thus they draw a heatmap, an image, or a point cloud at Canvas 2D speed even in a browser with WebGPU. They do not draw scenes (see `kind`).
 
 ### Properties and Methods
 
@@ -94,4 +94,4 @@ A change is sent as CONTROL. The control then shows the value it asked for, mark
 
 ## Viewer Page and Widgets
 
-The viewer page shows a `caliper-controls` panel above its grid when the producer announces controls and the script has a run state, a parameter or an action. The page gives every view `link` and `details`. The notebook widget of `caliper.widget()` (`caliper-widget.js`) is a `caliper-view` with `link`, `details` and `run-controls`. The module `caliper-controls-widget.js` is the anywidget module of a controls panel, with the traits `src` and `height`.
+The Caliper Web browser page shows a `<caliper-controls>` panel above its grid when the producer announces a run state, parameter, or action. The page gives every view `link` and `details`. The notebook widget of `caliper.widget()` (`caliper-widget.js`) is a `<caliper-view>` with `link`, `details`, and `run-controls`. The module `caliper-controls-widget.js` is the `anywidget` module of a controls panel, with the traits `src` and `height`.

@@ -1,34 +1,44 @@
 # Reference
 
-Reference holds the facts that every area of Caliper shares. A reader comes here to look up an exact command, message, folder or term, not to learn a subject from the start. Each page states its facts once, and the other areas link to it.
+Reference holds the technical facts that every area of Caliper shares. Use these pages to look up an exact command, message, format, folder, or term. Each page defines its subject once, and other sections link to it.
 
 ```mermaid
 flowchart TB
-    cli[Caliper CLI] -->|starts| hub[Hub]
-    cli -->|reads| env[Folders and environment]
-    hub -->|speaks| wire[Wire protocol v3]
-    wire -->|carries| msgs[Message pages]
-    cli -->|reports| refusal[Refusal messages]
+    cli["Caliper CLI"] -->|starts| hub["Hub"]
+    cli -->|reads| env["Folders and Environment"]
+    hub -->|speaks| wire["Caliper Wire Protocol"]
+    wire -->|carries| msgs["Message Pages"]
+    cli -->|reports| refusal["Refusal Messages"]
 ```
 
 ## Command Line
 
-The `caliper` executable starts the app and also takes subcommands. Every subcommand except `dev` runs without a window, and thus is safe in scripts and CI. The [CLI](cli.md) page gives the usage, the startup rules and the search order for instruments. The subcommands that list, check, install, create and build instruments are in [Instrument Commands](instrument-commands.md). The commands `caliper shot` and `caliper serve` are in [Shot and Serve Commands](shot-and-serve-commands.md). A shot writes a PNG of an instrument page, and serve runs the hub.
+The `caliper` executable starts Caliper App and runs Caliper CLI subcommands. Every subcommand except `dev` runs without a window, and thus scripts and CI jobs can invoke them safely. [Caliper CLI](cli.md) gives the usage, startup rules, and search order for instruments. [Instrument Commands](instrument-commands.md) covers subcommands that list, check, install, create, and build instruments. [Shot and Serve Commands](shot-and-serve-commands.md) covers `caliper shot` for PNG capture and `caliper serve` for the session hub.
 
-## Files and Settings
+## Agent Interface
 
-Caliper keeps its files in one app-data folder, and the `CALIPER_DATA_DIR` variable moves it. A test or hidden run never uses the folder of the OS. [Folders and Environment](folders-and-environment.md) lists the folder for each operating system, every environment variable and the startup log lines.
+Agents inspect and control a live Caliper session through Caliper MCP over the Model Context Protocol. [Caliper MCP Commands](mcp-commands.md) lists every generated tool name, parameter schema, and reply structure.
 
-When the host loads an instrument, it first runs a negotiation check on the manifest. If a check fails, the host shows one message and runs no instrument code. [Refusal Messages](refusal-messages.md) lists each message, the check that causes it and the action to take.
+## Graphics
 
-## Wire Protocol
+Custom visualizations declare compute and draw stages as portable pieces. [Piece Format](piece-format.md) specifies the manifest keys, WGSL entry points, and resource bindings for pieces.
 
-Protocol v3 carries live data from a training process to viewers over one WebSocket. It defines three roles: the producer, the viewer and the hub. The [Wire Protocol](wire-protocol.md) page gives the roles, the message types and the versioning. Its details are on separate pages. [Wire Frames](wire-frames.md) defines the binary frame. The session, data, data view, linked selection and run control messages each have a page, for example [Session Messages](session-messages.md). [Wire Protocol 3.2](wire-protocol-3-2.md) is the draft of the next minor version: it specifies scenes, which Caliper LIB and the hub build, and the rest of the draft, which only the codecs build.
+## Python
+
+Scripts import Caliper Python to publish live tensors, scenes, and run controls. [Caliper Python Reference](../python/caliper-lib-api.md) documents every public function, class, and call signature in the package.
 
 ## Packages and Dependencies
 
-Caliper ships a desktop application, a Python package, a browser module, `caliper-embed`, and `caliper-sdk`. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
+Caliper ships Caliper App, Caliper Python, Caliper Web, Caliper Embed, and Caliper SDK. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
 
-## Terms
+## Caliper Wire Protocol
 
-The documentation uses each term with one meaning. The [Glossary](glossary.md) defines terms such as ABI epoch, Instrument, Caliper Embed and Caliper LIB. Check it when a word is unclear.
+Caliper Wire Protocol carries live data from a script to viewers over one WebSocket. [Caliper Wire Protocol](wire-protocol.md) defines the producer, viewer, and hub roles, message types, and versioning. [Wire Frames](wire-frames.md) defines the binary frame layout. Separate pages specify [Session Messages](session-messages.md), [Data Messages](data-messages.md), [Data View Messages](data-view-messages.md), [Run Control Messages](run-control-messages.md), and [Linked Selection Messages](linked-selection-messages.md). [Caliper Wire Protocol 3.2](wire-protocol-3-2.md) specifies scenes, GPU programs, piece resources, and the draft 3.2 extensions.
+
+## Files and Settings
+
+Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves that folder. [Folders and Environment](folders-and-environment.md) lists each platform path, every environment variable, and startup log lines. When the host checks an instrument manifest, a failed check produces one refusal message. [Refusal Messages](refusal-messages.md) lists each message, its cause, and the fix.
+
+## Glossary
+
+The documentation uses each technical term with one meaning across all sections. [Glossary](glossary.md) defines terms such as Instrument ABI, Caliper App, Instrument, Caliper Embed, and Caliper Python.

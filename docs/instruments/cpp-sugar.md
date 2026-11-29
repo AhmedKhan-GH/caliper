@@ -1,6 +1,6 @@
 # C++ Sugar
 
-`caliper.hpp` is the optional, header-only C++ layer over the frozen C ABI. A C instrument can implement `abi.h` by hand. The C++ layer lets an author write a class and a macro instead of five `extern "C"` bridge functions and a hand-built descriptor. It requires **C++20**, because the `CALIPER_INSTRUMENT` macro uses designated initializers.
+`caliper.hpp` is the optional, header-only C++ layer in Caliper SDK over Instrument ABI. A C instrument can implement `abi.h` by hand. The C++ layer lets an author write a class and a macro instead of five `extern "C"` bridge functions and a hand-built descriptor. It requires **C++20**, because the `CALIPER_INSTRUMENT` macro uses designated initializers.
 
 ## `CALIPER_INSTRUMENT` Macro
 
@@ -36,7 +36,7 @@ The fields are C++20 designated initializers on `caliper::InstrumentMeta`. **The
 5. `.tag`: a category label.
 6. `.services`: a brace-list of required service-id macros, for example `{CALIPER_LOG_V1}`.
 
-`.services` is a `const char*[15]`. The compiler zero-initializes unused slots, so the host always sees a **NULL-terminated** array. Fifteen slots is the fixed capacity. List only the services that your instrument requires, because negotiation refuses to load an instrument when the host cannot vend a required service.
+`.services` is a `const char*[15]`. The compiler zero-initializes unused slots, so Caliper App always sees a **NULL-terminated** array. Fifteen slots is the fixed capacity. List only the services that your instrument requires, because negotiation refuses to load an instrument when the host cannot vend a required service.
 
 ### Generated Code
 
@@ -51,7 +51,7 @@ The bridges own the `try/catch`, so **no C++ exception crosses the C boundary**.
 
 ### One Macro per Library
 
-The macro defines the `caliper_instrument_gen` namespace and the exported `caliper_instrument_descriptor` symbol. Thus **one shared library can contain exactly one `CALIPER_INSTRUMENT`**, because the ABI allows one instrument per dylib. If a test binary must exercise several behaviors, keep one `CALIPER_INSTRUMENT` and switch the behavior from inside the class.
+The macro defines the `caliper_instrument_gen` namespace and the exported `caliper_instrument_descriptor` symbol. Thus **one shared library can contain exactly one `CALIPER_INSTRUMENT`**, because Instrument ABI allows one instrument per dylib. If a test binary must exercise several behaviors, keep one `CALIPER_INSTRUMENT` and switch the behavior from inside the class.
 
 ## `ui::connect` Semantics
 
@@ -76,11 +76,13 @@ The macro calls `connect` inside `initialize`, so most instruments never call it
 | `Bridge` | [`caliper.tensor_bridge.v1`](services/caliper-tensor-bridge-v1.md) | Texture creation and update, `alloc_shared` and `free_shared`, `caps()` from `v1_1`, and the imported-allocation calls from `v1_2`. `imtex` casts a texture id to an `ImTextureID`. Frame thread only. |
 | `Device` | [`caliper.device.v1`](services/caliper-device-v1.md) | A plain struct that `Device::query(host)` fills with `kind`, `index`, `name` and `free_memory_hint`. It reports the CPU when the service is absent. |
 
+[Hello World](hello-world.md) uses `Host` logging, and [MNIST Example](mnist-example.md) uses `Jobs`, `Device`, `Metrics`, and `Bridge`.
+
 ## Fixture-Host TDD Recipe
 
 `caliper::testing::FixtureHost` (header `<caliper/fixture_host.h>`, target `caliper::sdk_testing`) is a headless fake `CaliperHost` for tests. It vends only `caliper.log.v1`, and `get_service` returns `NULL` for all other services, so `ui::connect` does nothing. It records each logged line, and `log_lines()` and `log_contains()` expose them.
 
-The C ABI has no user-data pointer, so the thunks use one static active pointer. Only one `FixtureHost` may be live in a process. Build one for each `TEST_CASE`, because the destructor clears the slot.
+Instrument ABI has no user-data pointer, so the thunks use one static active pointer. Only one `FixtureHost` may be live in a process. Build one for each `TEST_CASE`, because the destructor clears the slot.
 
 To drive an instrument, call `caliper_instrument_descriptor()`, then `api.create()`, `api.initialize(self, fx.host())`, `api.frame(self, &fi)` with a `CaliperFrameInfo` (set `struct_size`, `fb_width`, `fb_height`, `dpi_scale`), `api.cleanup(self)` and `api.destroy(self)`. Check the log with `fx.log_contains("hi")`.
 

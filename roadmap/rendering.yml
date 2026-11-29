@@ -19,7 +19,7 @@ features:
     scope: supporting
     summary: The Vulkan renderer with CUDA interop is the default on Windows and writes the Vulkan image directly from a CUDA kernel, with timeline semaphores for synchronization.
     depends_on: []
-    docs: docs/development/vulkan-and-cuda.md
+    docs: docs/development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability
     issue: null
 
   - id: REN-03
@@ -35,41 +35,41 @@ features:
     title: geometry.v1
     status: built
     scope: peripheral
-    summary: Removed in ABI epoch 3. caliper.geometry.v1 drew instanced points from imported device memory into an offscreen view texture.
+    summary: Removed in Instrument ABI epoch 3. caliper.geometry.v1 drew instanced points from imported device memory into an offscreen view texture.
     depends_on: [REN-08]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-05
     title: geometry.v1_1
     status: built
     scope: peripheral
-    summary: Removed in ABI epoch 3. caliper.geometry.v1_1 added general primitives, depth views and one atomic gated frame.
+    summary: Removed in Instrument ABI epoch 3. caliper.geometry.v1_1 added general primitives, depth views and one atomic gated frame.
     depends_on: [REN-04]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-06
     title: geometry.v1_2
     status: built
     scope: peripheral
-    summary: Removed in ABI epoch 3. caliper.geometry.v1_2 added textures on meshes.
+    summary: Removed in Instrument ABI epoch 3. caliper.geometry.v1_2 added textures on meshes.
     depends_on: [REN-05]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-07
     title: geometry.v1_3
     status: built
     scope: peripheral
-    summary: Removed in ABI epoch 3. caliper.geometry.v1_3 added instanced transforms.
+    summary: Removed in Instrument ABI epoch 3. caliper.geometry.v1_3 added instanced transforms.
     depends_on: [REN-06]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-08
     title: Zero-Copy from Torch
@@ -86,7 +86,7 @@ features:
     scope: core
     summary: The graphics layer, an internal C++ layer shaped like WebGPU, holds buffers, textures, pipelines, draw lists and a uniform arena, validates every frame, and has a Metal backend.
     depends_on: [REN-01]
-    docs: docs/instruments/graphics-layer.md#backends
+    docs: docs/development/graphics-and-pieces.md#graphics-layer
     issue: null
 
   - id: REN-10
@@ -95,7 +95,7 @@ features:
     scope: core
     summary: Scene shaders are written once in WGSL, and a generator with a pinned Naga translates them into the programs that each backend of the graphics layer loads.
     depends_on: [REN-09]
-    docs: docs/instruments/shader-authoring.md#translator
+    docs: docs/development/graphics-and-pieces.md#build-time-shader-generation
     issue: null
 
   - id: REN-11
@@ -104,7 +104,7 @@ features:
     scope: core
     summary: "The scene core is the one camera and scene model of the views: an entity tree with cameras, bounds and fitting, which it compiles into a draw list of the graphics layer, with a pick pass."
     depends_on: [REN-10]
-    docs: docs/instruments/scene-rendering.md#scene-core
+    docs: docs/development/graphics-and-pieces.md#scene-core-and-scene-view
     issue: null
 
   - id: REN-12
@@ -113,7 +113,7 @@ features:
     scope: core
     summary: The scene view is a live view of kind scene that draws the points, lines and meshes of a protocol 3.2 scene through the scene core, in the app and in the browser, with an orbit camera.
     depends_on: [REN-11, REN-14, STR-09]
-    docs: docs/instruments/scene-rendering.md#scene-view
+    docs: docs/development/graphics-and-pieces.md#scene-view-and-piece-runtime
     issue: null
 
   - id: REN-13
@@ -131,7 +131,7 @@ features:
     scope: core
     summary: A colormap is decided by integer comparisons against keys derived once from the CPU reference, so every shader and adapter gives the same colours as the reference.
     depends_on: [REN-13]
-    docs: docs/instruments/graphics-layer.md#colormap-by-keys
+    docs: docs/development/graphics-and-pieces.md#colormap-by-keys
     issue: null
 
   - id: REN-15
@@ -140,7 +140,7 @@ features:
     scope: core
     summary: Picking finds the entity, item and row under the pointer through a pick pass of the scene core on the graphics layer, natively and in a browser.
     depends_on: [REN-11]
-    docs: docs/instruments/scene-rendering.md#scene-core
+    docs: docs/development/graphics-and-pieces.md#scene-core-and-scene-view
     issue: null
 
   - id: REN-16
@@ -150,7 +150,7 @@ features:
     summary: Native 3-D instruments draw through the scene service, so that every 3-D instrument uses one scene model.
     depends_on: [REN-35]
     sprint: 4
-    design: design/roadmap.md#renderers
+    design: design/renderer-core.md#instruments-on-the-scene-service
     issue: null
 
   - id: REN-17
@@ -176,7 +176,7 @@ features:
     title: URDF
     status: planned
     scope: peripheral
-    summary: One call in Caliper LIB turns a URDF robot description into scene entities, with a link per entity and its meshes and joint transforms.
+    summary: One call in Caliper Python turns a URDF robot description into scene entities, with a link per entity and its meshes and joint transforms.
     depends_on: [REN-18]
     sprint: 5
     issue: null
@@ -232,7 +232,6 @@ features:
     scope: supporting
     summary: The WebGPU backend also serves as the native fallback through Dawn, chosen only when Metal or Vulkan is unavailable, and draws through Direct3D, OpenGL ES or SwiftShader.
     depends_on: [REN-13]
-    design: design/roadmap.md#renderers
     issue: null
 
   - id: REN-26
@@ -259,7 +258,6 @@ features:
     scope: core
     summary: Volume rendering would ray-march 3-D fields, and it is left out so far because it needs a transfer function and sampling choices on every backend.
     depends_on: [REN-26]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: REN-29
@@ -268,7 +266,6 @@ features:
     scope: supporting
     summary: Multisample anti-aliasing would smooth the edges of the scene view's drawing, and it is not yet decided.
     depends_on: [REN-09]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: REN-30
@@ -277,7 +274,6 @@ features:
     scope: core
     summary: Thick lines and ribbons would draw with a width in pixels, which WebGPU does not offer natively, and they are not yet decided.
     depends_on: [REN-11]
-    design: design/roadmap.md#undecided
     issue: null
 
   - id: REN-31
@@ -295,7 +291,7 @@ features:
     scope: core
     summary: The points live view draws as a scene of one entity through the scene core, with its pixels checked against references from the old path, which is deleted.
     depends_on: [REN-11, REN-31]
-    docs: docs/instruments/scene-rendering.md#points-view
+    docs: docs/development/graphics-and-pieces.md#points-view
     issue: null
 
   - id: REN-33
@@ -321,7 +317,7 @@ features:
     title: Scene Service for Instruments
     status: planned
     scope: supporting
-    summary: The scene service offers the scene model to instruments through the ABI, with the shared camera, the up-axis switch, the scale bar and picks returned as events.
+    summary: The scene service offers the scene model to instruments through Instrument ABI, with the shared camera, the up-axis switch, the scale bar, and picks returned as events.
     depends_on: [REN-15, REN-34]
     sprint: 4
     issue: null
@@ -594,11 +590,11 @@ features:
     title: Export Service
     status: built
     scope: peripheral
-    summary: Removed in ABI epoch 3. caliper.export.v1 drew a geometry draw list offscreen into a PNG with a JSON provenance sidecar.
+    summary: Removed in Instrument ABI epoch 3. caliper.export.v1 drew a geometry draw list offscreen into a PNG with a JSON provenance sidecar.
     depends_on: [REN-05]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-66
     title: Torch Adapter
@@ -628,10 +624,10 @@ features:
     issue: null
 
   - id: REN-69
-    title: WebGPU Renderer for Browser Views
+    title: WebGPU Renderer for Caliper Web
     status: shipped
     scope: core
-    summary: The WebGPU renderer draws the browser views of the WebAssembly module, with a colormap pass whose thresholds come from the CPU reference and instanced quads for points.
+    summary: The WebGPU renderer draws Caliper Web views in the WebAssembly module, with a colormap pass whose thresholds come from the CPU reference and instanced quads for points.
     depends_on: [EMB-04]
     docs: docs/instruments/rendering.md#webgpu-backend
     issue: null
@@ -644,7 +640,7 @@ features:
     depends_on: [REN-04]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-71
     title: FlowScope
@@ -654,7 +650,7 @@ features:
     depends_on: [REN-04]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-72
     title: InstanceScope
@@ -664,7 +660,7 @@ features:
     depends_on: [REN-07]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-74
     title: SculptScope
@@ -674,7 +670,7 @@ features:
     depends_on: [REN-04]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-75
     title: TwinScope
@@ -684,7 +680,7 @@ features:
     depends_on: [REN-06, REN-65]
     branches: [playground-m6]
     issue: null
-    docs: docs/development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions
+    docs: docs/development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions
 
   - id: REN-76
     title: Program Sandbox
@@ -744,9 +740,9 @@ features:
     title: Browser Draw Runtime
     status: shipped
     scope: core
-    summary: The browser module runs the draw half on WebGPU from the same WGSL and declaration, with the same hash checks and refusals, and a test compares its pictures with the pictures of the app.
+    summary: Caliper Web runs the draw half on WebGPU from the same WGSL and declaration, with the same hash checks and refusals, and a test compares its pictures with the pictures of Caliper App.
     depends_on: [REN-69, REN-79]
-    docs: docs/agents/pieces.md#browser-viewer
+    docs: docs/agents/pieces.md#caliper-web
     issue: null
 
   - id: REN-84

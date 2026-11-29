@@ -1,14 +1,14 @@
-# Wire Protocol 3.2 Draft
+# Caliper Wire Protocol 3.2 Draft
 
-This page keeps what remains of the draft of version 3.2 of wire protocol v3: what producers, the hub and servers do with timelines, text logs, bar charts and recordings, the scene data views beyond the default, and the numbers that the owners of the protocol still have to confirm. [Scenes](scenes.md) plans the scene model, and the recordings plan, which git history keeps as `design/recordings.md`, planned the timelines, the recording file and the scrubber that these messages serve.
+This page keeps what remains of the draft of version 3.2 of Caliper Wire Protocol: what producers, the hub, and servers do with timelines, text logs, bar charts, and recordings, the scene data views beyond the default, and the numbers that the protocol owners still have to confirm. [Scenes](scenes.md) plans the scene model, and `roadmap/streaming.yml` tracks the timelines, the recording file, and the scrubber that these messages serve.
 
-The rest of the draft is built. The three codecs, `src/host/net/wire.h`, `python/caliper/_wire.py` and `web/src/protocol/codec.ts`, encode and check every message, key, section, dtype, limit and error code of the draft, with golden frames under `tests/fixtures/wire_v3/v3_2`, and Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`) specifies them. Producers, the hub and viewers use the scene messages, with the hub's forwarding and the scene's state for a late viewer, and the scene view sends pick, hover and select events. No producer sends a stamp, a text log or a bar chart yet, and no server holds a recording.
+The rest of the draft is built. The three codecs for Caliper App (`src/host/net/wire.h`), Caliper Python (`python/caliper/_wire.py`), and Caliper Web (`web/src/protocol/codec.ts`) encode and check every message, key, section, dtype, limit, and error code of the draft, with golden frames under `tests/fixtures/wire_v3/v3_2`. Caliper Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`) specifies them. Producers, the hub, and viewers use the scene messages, with hub forwarding and scene state for a late viewer, and the scene view sends pick, hover, and select events. No producer sends a stamp, a text log, or a bar chart yet, and no server holds a recording.
 
 ## Timelines and Stamps
 
 A producer with `timelines` declares them in VIEWS when the script declares one, and it sends the whole VIEWS again. Timelines are never removed or reordered during a session, so a timeline's id is its position in the list. A message with `static` true carries no stamp. A producer that streams scenes without timelines announces `scenes` alone, and its scene messages carry no stamp, which is what producers do today. A recorder of a session without `timelines` stamps each message with its own receive time on `time` and leaves it absent on `step`.
 
-The formats of the declaration, the stamp sections and stamp text are in Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`), Timelines and Stamps.
+The formats of the declaration, the stamp sections, and stamp text are in Caliper Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`), Timelines and Stamps.
 
 ## New Kinds in VIEWS
 
@@ -18,7 +18,7 @@ A producer lists a view of a new kind only to a peer that announced its capabili
 
 ## Message Types
 
-Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`) gives the format of every message; these subsections keep what senders and servers do with them.
+Caliper Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`) gives the format of every message. These subsections keep what senders and servers do with them.
 
 ### `text`
 
@@ -31,7 +31,7 @@ A line is the text of one `caliper.text` call and may itself hold line breaks. A
 | Bars | `bar`, the payload index; `row_id`, its source index; `value` | `bars`: a `[start, stop]` range of source indices |
 | Text | none | none |
 
-With an item space, a select also carries `space` and `items`, as in 3.1. The scene's pick, hover and select events are built, and Caliper LIB still refuses `items=`, so a scene select carries no `space` and `items` yet.
+With an item space, a select also carries `space` and `items`, as in 3.1. The scene's pick, hover, and select events are built, and Caliper Python still refuses `items=`, and thus a scene select carries no `space` and `items` yet.
 
 ### `recordings`
 
@@ -45,7 +45,7 @@ The server opens the recording as an ended session, unless it is already open, a
 
 ### `cursor`
 
-A cursor belongs to one viewer connection and the session it is attached to; attaching to another session drops it. `pause` holds the cursor where it is, `step` moves it to the next or previous position with an item of a view the viewer subscribes to, and `follow` returns a live session's viewer to the live edge. Playback follows the recordings plan, which git history keeps as `design/recordings.md`. A viewer sends at most 30 CURSOR messages a second, for example while a person drags the scrubber, ending with the position where the drag stops, and a server may skip a `seek` it has not started when a newer one arrives. The server answers each CURSOR with TIME_STATE, or with ERROR `not_seekable` or `bad_cursor`: an unknown timeline, malformed stamp text, a speed or count out of range, or `follow` on an ended session.
+A cursor belongs to one viewer connection and the session it is attached to; attaching to another session drops it. `pause` holds the cursor where it is, `step` moves it to the next or previous position with an item of a view the viewer subscribes to, and `follow` returns a live session's viewer to the live edge. Playback follows the recording timeline rules tracked in `roadmap/streaming.yml`. A viewer sends at most 30 CURSOR messages a second, for example while a person drags the scrubber, ending with the position where the drag stops, and a server may skip a `seek` it has not started when a newer one arrives. The server answers each CURSOR with TIME_STATE, or with ERROR `not_seekable` or `bad_cursor`: an unknown timeline, malformed stamp text, a speed or count out of range, or `follow` on an ended session.
 
 While the cursor does not follow the live edge, the server sends each of the viewer's subscriptions to that session what lies at the cursor, each data message with the key `cursor`, the generation of the TIME_STATE it answers:
 
@@ -70,7 +70,7 @@ The rules of 3.1 hold, with these additions:
 
 ## Hub Forwarding
 
-A 3.2 hub announces the capabilities it implements. It removes the additions from what it forwards to a viewer that lacks their capabilities: views of unknown kinds and the key `timelines` leave VIEWS, stamp sections and new keys leave SNAPSHOT, SERIES and CONTROLS, and the payload sections stay shared, since only the metadata is encoded again, as it already is to rewrite `sub`. The hub does this for `scenes` today, and not yet for `timelines`, `text`, `bars` and `recordings`.
+A 3.2 hub announces the capabilities it implements. It removes the additions from what it forwards to a viewer that lacks their capabilities: views of unknown kinds and the key `timelines` leave VIEWS, stamp sections and new keys leave SNAPSHOT, SERIES and CONTROLS, and the payload sections stay shared, because only the metadata is encoded again, as it already is to rewrite `sub`. The hub does this for `scenes` today, and not yet for `timelines`, `text`, `bars` and `recordings`.
 
 | Message | Forwarded | Kept for a late viewer |
 |---|---|---|
@@ -122,8 +122,8 @@ A viewer of a hub started with `--recordings` opens a recording of a training ru
 The numbers of 3.2 are proposals until the owners of the protocol confirm them. They sit in a separate block at the end of `include/caliper/live_net.h` and of each codec, and the senders write minor version 1 in their frames until 3.2 is confirmed.
 
 1. The minor version 2; the kinds `scene` 6, `text` 7 and `bars` 8, beside the table kind that 3.0 reserves without an id; the message types `0x0070` to `0x0074` and `0x0078` to `0x007B`.
-2. `CALIPER_DT_U16 = 6` in `CaliperDType`, which the SDK owns and which has no `u16` yet, and `i64` as a dtype that producers send for stamps.
-3. The capabilities `timelines`, `scenes`, `text`, `bars` and `recordings`, the error codes and the limits of Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`).
+2. `CALIPER_DT_U16 = 6` in `CaliperDType`, which Caliper SDK owns and which has no `u16` yet, and `i64` as a dtype that producers send for stamps.
+3. The capabilities `timelines`, `scenes`, `text`, `bars` and `recordings`, the error codes, and the limits of Caliper Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`).
 4. The hub's duties that are not built: filtering `timelines`, `text`, `bars` and `recordings` for older viewers, keeping text, serving and recording sessions, and answering CURSOR.
 
 ## Decisions

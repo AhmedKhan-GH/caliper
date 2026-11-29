@@ -1,9 +1,9 @@
 # caliper.feed.v1
 
-Service id `caliper.feed.v1`: live telemetry from the machine the host runs on.
-The host owns the telemetry providers and buffers their samples in a ring buffer for each channel. Each sample has a timestamp and a sequence number. The host offers a pull-based read surface that any thread can call without blocking. Instruments copy samples into their own tensors on their job threads, so data still flows from tensors to pixels. Embedders reach the same surface through `caliper_core_get_service`.
+Service id `caliper.feed.v1` streams live telemetry from the machine that runs Caliper App.
+The host owns the telemetry providers and buffers their samples in a ring buffer for each channel. Each sample has a timestamp and a sequence number. The host offers a pull-based read surface that any thread can call without blocking. Instruments copy samples into their own tensors on their job threads, so data still flows from tensors to pixels. Caliper Embed callers reach the same surface through `caliper_core_get_service`.
 
-The caller holds its own cursor. Thus the service needs no callbacks across the ABI and keeps no state in the host for each reader.
+The caller holds its own cursor. Thus the service needs no callbacks across Instrument ABI and keeps no state in the host for each reader.
 
 ## Types
 
@@ -27,7 +27,7 @@ Each channel keeps a fixed-capacity ring of 4096 samples, and an overflow drops 
 
 ### Thread Callability
 
-Every entry point is callable from any thread and never blocks. Instrument job threads and embedder UI threads can read the same surface at the same time. No callbacks cross the ABI, so the service has no reentrancy or threading contract and no state for each subscriber. The service has no instrument-registered or external sources, because every channel comes from a host provider.
+Every entry point is callable from any thread and never blocks. Instrument job threads and embedder UI threads can read the same surface at the same time. No callbacks cross the contract, so the service has no reentrancy or threading contract and no state for each subscriber. The service has no instrument-registered or external sources, because every channel comes from a host provider.
 
 ## Providers
 
@@ -39,7 +39,7 @@ macOS channels:
 |---|---|---|---|
 | `sys.cpu.util` | CPU Utilization | `%` | `host_processor_info` deltas |
 | `sys.mem.used` | Memory Used | `%` | `host_statistics64`. This is used memory, not kernel pressure. |
-| `sys.thermal.state` | Thermal State | none | `NSProcessInfo` code 0 to 3 for nominal, fair, serious, critical. The ABI carries a bare float and the reader labels it. |
+| `sys.thermal.state` | Thermal State | none | `NSProcessInfo` code 0 to 3 for nominal, fair, serious, critical. The contract carries a bare float and the reader labels it. |
 | `sys.gpu.util` | GPU Utilization | `%` | IOAccelerator performance statistics |
 | `sys.fan.rpm` | Fan Speed | `rpm` | userland AppleSMC |
 | `sys.temp.battery` | Battery Temperature | `degC` | userland AppleSMC |
@@ -58,6 +58,6 @@ Windows channels:
 | `sys.gpu.power` | GPU Power | `W` | NVML, gated against the device-reported enforced power limit |
 | `sys.power.battery` | Battery Power | `W` | `CallNtPowerInformation`. Negative means discharging, as on macOS. Absent on desktops. |
 
-Windows has no unprivileged path to CPU temperature or fan speed, so those channels do not exist there. The NVML channels exist only when an NVIDIA driver is present. The probe fails closed at start, and the host links no SDK.
+Windows has no unprivileged path to CPU temperature or fan speed, so those channels do not exist there. The NVML channels exist only when an NVIDIA driver is present. The probe fails closed at start, and the host links no NVML library.
 
 An unavailable signal is not a channel and never has a faked value. A consumer displays whatever enumerates. On a host with no channels, it says so in one line and draws nothing.

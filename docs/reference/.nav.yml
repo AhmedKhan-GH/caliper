@@ -1,19 +1,24 @@
 nav:
   - index.md
-  - cli.md
-  - instrument-commands.md
-  - shot-and-serve-commands.md
-  - mcp-commands.md
-  - piece-format.md
-  - packages-and-dependencies.md
-  - wire-protocol.md
-  - wire-frames.md
-  - session-messages.md
-  - data-messages.md
-  - data-view-messages.md
-  - run-control-messages.md
-  - linked-selection-messages.md
-  - wire-protocol-3-2.md
-  - folders-and-environment.md
-  - refusal-messages.md
-  - glossary.md
+  - Command Line:
+      - Caliper CLI: cli.md
+      - Instrument Commands: instrument-commands.md
+      - Shot and Serve Commands: shot-and-serve-commands.md
+  - Agent Interface:
+      - Caliper MCP Commands: mcp-commands.md
+  - Graphics:
+      - Piece Format: piece-format.md
+  - Packages and Dependencies: packages-and-dependencies.md
+  - Caliper Wire Protocol:
+      - Overview: wire-protocol.md
+      - Frames: wire-frames.md
+      - Session Messages: session-messages.md
+      - Data Messages: data-messages.md
+      - Data View Messages: data-view-messages.md
+      - Run Control Messages: run-control-messages.md
+      - Linked Selection Messages: linked-selection-messages.md
+      - Version 3.2 Changes: wire-protocol-3-2.md
+  - Files and Settings:
+      - Folders and Environment: folders-and-environment.md
+      - Refusal Messages: refusal-messages.md
+  - Glossary: glossary.md

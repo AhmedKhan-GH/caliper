@@ -1,8 +1,8 @@
 # Refusal Messages
 
-Before the host loads any instrument code, it runs a pure **negotiation** check on the instrument's manifest and the host's capabilities. See [Manifest](../instruments/manifest.md) and [Instrument Contract (ABI epoch 4)](../instruments/instrument-contract.md). If the instrument is incompatible, the host refuses it, runs no instrument code, and shows one message below as the status text on the landing screen.
+Before Caliper App loads any instrument code, the host runs a pure **negotiation** check on the manifest and host capabilities. See [Manifest](../instruments/manifest.md) and [Instrument ABI](../instruments/instrument-contract.md) (epoch 4). If the instrument is incompatible, the host refuses it, runs no instrument code, and displays one message below on the landing screen.
 
-The checks run in this fixed order: **ABI epoch → minimum host version → UI-stack hash → libtorch version → required services → data schema**. See [Compatibility and Epochs](../development/compatibility-and-epochs.md). The first failing check wins, so the host shows only one message. These strings are contractual, and the loader and the landing screen reuse them verbatim.
+The checks run in this fixed order: **Instrument ABI epoch → minimum host version → UI-stack hash → libtorch version → required services → data schema**. See [Compatibility and Epochs](../development/compatibility-and-epochs.md). The first failing check wins, so the host shows only one message. These strings are contractual, and the loader and the landing screen reuse them verbatim.
 
 ## Negotiation Refusals
 
@@ -10,7 +10,7 @@ The checks run in this fixed order: **ABI epoch → minimum host version → UI-
 |------------------|---------------|------------|
 | `Built for ABI epoch {instrument_epoch}; this host speaks {host_epoch} — check for an instrument update.` | The instrument's `abi_epoch` differs from the host's. | Install an instrument build for this host's epoch, or update the host. |
 | `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `min_host` and the host is older. The comparison is numeric. An empty `min_host` sets no floor. | Update the host to at least `{min_host}`. |
-| `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The manifest's `[build].ui_stack` differs from the host's UI-stack hash. The check runs only when both exist. | Rebuild the instrument against this host's SDK. |
+| `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The manifest's `[build].ui_stack` differs from the host's UI-stack hash. The check runs only when both exist. | Rebuild the instrument against the Caliper SDK of this host. |
 | `Built against libtorch {instrument_torch}; this host provides {host_torch}.` | The manifest's `[compat].torch` differs from the host's libtorch version. | Install an instrument build made against `{host_torch}`, or use a host that provides `{instrument_torch}`. |
 | `Built against libtorch {instrument_torch}; this host provides no libtorch.` | The manifest sets `[compat].torch` and the host has no libtorch. | Use a host built with libtorch `{instrument_torch}`. |
 | `Requires a capability this host doesn't have: {service_id}.` | A service in the manifest's `required` array is not vended by this host. `{service_id}` is the **first** missing service in declaration order. | Use a host that provides `{service_id}`, or an instrument build that does not require it. Optional services never cause a refusal. |
@@ -32,7 +32,7 @@ After an instrument passes negotiation, the **loader** finds the binary, calls `
 What happens next depends on the kind of fault:
 
 - **After a C++ exception**: The process is unharmed. The loader keeps the instance, uncalled, and the Inspector offers `⌘R Restart`. Restart runs the old instance's `cleanup()` (if its `initialize()` succeeded) and `destroy()`, both guarded. Then it launches a fresh instance in the same process. Restart reuses the loaded library, so a rebuilt dylib needs a Caliper restart.
-- **After a signal**: Memory may be corrupt. The loader abandons the instance and calls neither `cleanup()` nor `destroy()`. The instrument stays quarantined until Caliper restarts, and the Inspector says `restart Caliper to reload`. On Windows, every SEH exception counts as a signal, including a C++ throw that MSVC cannot unwind through the C ABI.
+- **After a signal**: Memory may be corrupt. The loader abandons the instance and calls neither `cleanup()` nor `destroy()`. The instrument stays quarantined until the app restarts, and the Inspector says `restart Caliper to reload`. On Windows, every SEH exception counts as a signal, even a C++ throw that MSVC cannot unwind through Instrument ABI.
 
 `scan()` is manifest-first and never calls `dlopen`. Thus the host decides the parse, missing-binary and negotiation results before any instrument code runs. Everything from `load failed` downward happens only inside `launch()`.
 
@@ -61,9 +61,9 @@ A copy can also be **Shadowed**. Of the copies of one instrument id that pass ne
 | `instrument id is not path-safe: {id}` | The loader's own id check, made before it builds the data folder path. The parser refuses the same ids first. | Rename to a valid lowercase reverse-DNS id. |
 | `instrument binary not found next to {manifest_filename}` | `scan()` found the manifest but no sibling library. The loader looks for `<stem>` and `lib<stem>` with the platform extension (`.dylib`, `.so` or `.dll`) beside `<stem>.caliper.toml`. | Put the compiled library next to its manifest, named after the manifest's stem. |
 | `load failed: {dlerror}` | `dlopen` or `LoadLibrary` failed at `launch()`: a corrupt image, a wrong architecture, or an unresolved dependency. `{dlerror}` is the OS loader's text. | Rebuild the instrument for this platform and architecture, and resolve its dependencies. |
-| `missing export caliper_instrument_descriptor` | The library does not export the required symbol. It is usually not an instrument library, or it was built without `CALIPER_INSTRUMENT` or `CALIPER_EXPORT`. | Build with the SDK's `CALIPER_INSTRUMENT` macro, or export the descriptor by hand. |
-| `descriptor missing or truncated` | The descriptor getter returned NULL, or `struct_size` is smaller than this host's `CaliperInstrumentDescriptor`. | Rebuild against the current SDK headers. |
-| `descriptor ABI epoch disagrees with manifest` | The compiled-in `abi_epoch` differs from the manifest's epoch. | Rebuild the binary and manifest together against one SDK epoch. |
+| `missing export caliper_instrument_descriptor` | The library does not export the required symbol. It is usually not an instrument library, or it was built without `CALIPER_INSTRUMENT` or `CALIPER_EXPORT`. | Build with the Caliper SDK `CALIPER_INSTRUMENT` macro, or export the descriptor by hand. |
+| `descriptor missing or truncated` | The descriptor getter returned NULL, or `struct_size` is smaller than this host's `CaliperInstrumentDescriptor`. | Rebuild against the current Caliper SDK headers. |
+| `descriptor ABI epoch disagrees with manifest` | The compiled-in `abi_epoch` differs from the manifest's epoch. | Rebuild the binary and manifest together against one Instrument ABI epoch. |
 | `descriptor id disagrees with manifest` | The descriptor's `id` is NULL or differs from the manifest's `id`. | Make both ids identical. |
 | `descriptor version disagrees with manifest` | The descriptor's `version` is NULL or differs from the manifest's `version`. | Set the same version in both and rebuild. |
 | `descriptor function table incomplete` | One of the required `api` entry points (`create`, `destroy`, `initialize`, `frame`, `cleanup`) is NULL. | Provide all five functions. The `CALIPER_INSTRUMENT` macro wires them. |
@@ -118,20 +118,20 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 | `manifest has a dotted key of more than 32 parts` | Such a manifest has a dotted key of more than 32 parts. The loader refuses it before it parses the file. | Shorten the key. |
 | `{blueprint}:{line}:{column}: {code}: {message}` | The blueprint fails the full validation. The text is the blueprint library's first error, with its place, its stable code (such as `blueprint.unknown_source`) and its sentence. Without a known place it reads `{blueprint}: {code}: {message} (at {path})`. | Fix the blueprint as the message says. `caliper check <folder>` prints every error and warning. |
 
-`{blueprint}` is the blueprint's file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `4`. `{line}` and `{column}` count from 1.
+`{blueprint}` is the blueprint file name. `{blueprint_version}` and `{host_version}` are blueprint format versions, and the host reads version `4`. `{line}` and `{column}` count from 1.
 
-An instrument written as a blueprint that passes every check opens on the app's blueprint page at launch ([Blueprint Page](../builder/workspace.md#blueprint-page)), and it is `ACTIVE` while the page shows it. If a program calls `InstrumentLoader::launch()` on a blueprint-based instrument instead of the app, it gets `An instrument written as a blueprint opens as a page, which this version of Caliper does not draw yet.` and the instrument stays `READY`.
+An instrument written as a blueprint that passes every check opens on the app blueprint page at launch ([Blueprint Page](../builder/workspace.md#blueprint-page)) and stays `ACTIVE` while the page shows it. `InstrumentLoader::launch()` loads C++ shared-library instruments only. A direct call to `InstrumentLoader::launch()` on a blueprint-based instrument refuses the launch and leaves the instrument `READY`.
 
 ## Renderer Refusals
 
-Caliper draws with Metal on macOS and Vulkan on Windows and has no fallback renderer until the WebGPU fallback through Dawn lands ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)). These refusals come before any instrument loads.
+Caliper draws with Metal on macOS and Vulkan on Windows and has no fallback renderer ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)). These refusals occur before any instrument loads.
 
 | Message template | Who prints it | When it fires |
 |------------------|---------------|---------------|
-| `caliper: the {renderer} renderer could not start ({reason}), and there is no fallback renderer until the WebGPU fallback through Dawn lands` | The app (`caliper`, `caliper dev`) on standard error, then exit code 1 | The platform's renderer failed to start on its window. |
+| `caliper: the {renderer} renderer could not start ({reason}), and there is no fallback renderer until the WebGPU fallback through Dawn lands` | The app (`caliper`, `caliper dev`) on standard error, then exit code 1 | The platform renderer failed to start on its window. |
 | `caliper: shot cannot draw offscreen: the {renderer} renderer could not start ({reason}), and there is no fallback renderer until the WebGPU fallback through Dawn lands` | `caliper shot`, then exit code 1 | The renderer failed to make its offscreen canvas. |
 | `attach_canvas: the {renderer} renderer could not start ({reason}), and there is no fallback renderer until the WebGPU fallback through Dawn lands` | Caliper Embed, as `caliper_core_last_error` after `caliper_core_attach_canvas` returns 0 | The renderer failed to make the canvas. The core stays usable. |
-| `CALIPER_RENDERER=gl asks for the OpenGL renderer, which was removed; unset it, and Caliper draws with Metal on macOS and Vulkan on Windows` | The app and `shot` after their prefixes (`caliper: `, `caliper: shot cannot draw offscreen: `), exit code 1; Caliper Embed after `caliper_core_create: `, in the embedder's log, and `caliper_core_create` returns `NULL` | `CALIPER_RENDERER=gl` is set. |
+| `CALIPER_RENDERER=gl asks for the OpenGL renderer, which was removed; unset it, and Caliper draws with Metal on macOS and Vulkan on Windows` | The app and `shot` after their prefixes (`caliper: `, `caliper: shot cannot draw offscreen: `), exit code 1. Caliper Embed after `caliper_core_create: `, in the embedder log, and `caliper_core_create` returns `NULL` | `CALIPER_RENDERER=gl` is set. |
 | `this platform has no renderer: Caliper draws with Metal on macOS and Vulkan on Windows` | The same three, with the same prefixes | Neither Metal nor Vulkan is built, as on Linux. |
 
-`{renderer}` is `Metal` or `Vulkan`. `{reason}` is the backend's own, such as `no Metal device`, `no Vulkan loader`, `no Vulkan device with a graphics queue` or `ImGui's Metal backend did not start`, and is `CALIPER_TEST_RENDERER_FAIL=1 made its start fail` when that test variable forces the failure. When the app cannot create its window, the reason is `GLFW could not create a window`.
+`{renderer}` is `Metal` or `Vulkan`. `{reason}` comes from `HostRenderer::start_error()` (`src/host/renderer/host_renderer.h`), such as `no Metal device`, `no Vulkan loader`, `no Vulkan device with a graphics queue`, `ImGui's Metal backend did not start`, `GLFW could not create a window`, or `CALIPER_TEST_RENDERER_FAIL=1 made its start fail`. The first three templates match the literal diagnostic text returned by `renderer_start_refusal()` in `src/host/core_lifecycle.cpp`. No Dawn fallback renderer is planned.

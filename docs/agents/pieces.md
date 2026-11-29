@@ -1,8 +1,8 @@
 # Pieces
 
-An agent that uses only `caliper-mcp` can write the graphics of an instrument. The unit of this work is the piece. A piece is a folder with a manifest and WGSL files, and it has two halves. The derive half runs compute passes in the training script and publishes named, typed resources. The draw half runs in the viewer every frame, reads those resources and draws into a scene panel. A program of the open blueprint is an instance of a piece. It binds the inputs of the piece, sets its parameters and names its panel.
+An agent that uses only Caliper MCP (`caliper-mcp`) can write the graphics of an instrument. The unit of this work is the piece. A piece is a folder with a manifest and WGSL files, and it has two halves. The derive half runs compute passes in the training script and publishes named, typed resources. The draw half runs in the viewer every frame, reads those resources, and draws into a scene panel. A program of the open blueprint is an instance of a piece. It binds the inputs of the piece, sets its parameters, and names its panel.
 
-The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses.
+The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses. [Piece Format Reference](../reference/piece-format.md) lists the generated manifest schema, resource limits, and check codes.
 
 ## Piece Folder
 
@@ -24,7 +24,7 @@ The manifest names the piece, its inputs, its parameters, its resources, its imp
 | `inputs` | At most 8 typed inputs that a program binds |
 | `params` | At most 16 typed parameters with defaults and ranges |
 | `resources` | At most 8 resources that the derive half writes |
-| `imports` | At most 8 lib modules by name and version, such as `colormap@1` |
+| `imports` | At most 8 shader modules by name and version, such as `colormap@1` |
 | `depends` | At most 8 pieces, by `name` and `version`, whose outputs feed the buffer inputs of this piece |
 | `derive` | The passes and limits of the derive half. It is absent for a piece that only draws. |
 | `draw` | The camera, buffers, targets, passes, item map, text table and limits of the draw half. It is absent for a piece that only publishes. |
@@ -105,7 +105,7 @@ The derive half reads tensors read-only and without a copy. A pass that writes a
 
 Each derive pass is a program of its entry point alone. It binds only the tensor inputs, resources and counters that its entry point uses, and one pass binds at most 8 storage buffers, the default of WebGPU. A piece can thus hold more storage buffers than one pass, such as a mesh with a texture, when it gives the work to several passes. A pass over 8 gives `program.over_web_limits`, which names the pass.
 
-No compute pass of either half may use `var<workgroup>`. The Metal hosts give a compute pass no threadgroup memory, thus such a variable would read zero in the app and hold its values in a browser. `piece.check`, the script and the app refuse a pass whose entry point uses workgroup memory with `program.workgroup_memory`. A piece keeps partial results in a private resource or a draw buffer instead.
+No compute pass of either half may use `var<workgroup>`. The Metal hosts give a compute pass no threadgroup memory, thus such a variable would read zero in Caliper App and hold its values in Caliper Web. `piece.check`, the script, and the app refuse a pass whose entry point uses workgroup memory with `program.workgroup_memory`. A piece keeps partial results in a private resource or a draw buffer instead.
 
 ### Draw Half
 
@@ -144,13 +144,13 @@ The passes of one frame run in their declared order. A pass whose `instances` na
 
 A draw buffer keeps its contents from frame to frame, thus motion comes from the draw half. `caliper_view.frame.x` counts the frames since the last reset, and `caliper_view.frame.y` is 1 on the first frame after a reset. The host zeroes every draw buffer at an install, at a new attachment and at a new epoch. A buffer with `reset = "cursor"` also returns to zero when the cursor moves by a command, a key or the transport. A buffer with `reset = "resource"` also returns to zero when a resource of the frame changes its version. A change of a parameter never resets a buffer.
 
-An indexed pass has a vertex entry and the topology `triangle_list`, `line_list` or `point_list`, because a strip would read the index 4,294,967,295 as a restart. Each index becomes the `vertex_index` of the vertex entry. The render graph binds no vertex buffer, thus an index is only a number that the vertex entry reads, and every read of a buffer is bounds-checked. An index past the valid elements of a resource therefore reads zero or an element of the binding, and never memory outside it. The host checks no index on the CPU, which costs nothing per index. It only holds the index count to the elements of the version, which the buffer holds. A pass whose index resource has no version, or no valid element, is skipped.
+An indexed pass has a vertex entry and the topology `triangle_list`, `line_list`, or `point_list`, because a strip would read the index 4,294,967,295 as a restart. Each index becomes the `vertex_index` of the vertex entry. The render graph binds no vertex buffer, thus an index is only a number that the vertex entry reads, and every read of a buffer stays bounds-checked. An index past the valid elements of a resource thus reads zero or an element of the binding, and never memory outside it. The host checks no index on the CPU, which costs nothing per index. It only holds the index count to the elements of the version, which the buffer holds. A pass whose index resource has no version, or no valid element, is skipped.
 
-The render graph has no custom blend factors, no culling, no storage texture, no multisampling and no indirect draw or dispatch. A compute pass of the draw half never changes an instance count, because the count comes from the CPU copy of a resource.
+The render graph has no custom blend factors, no culling, no storage texture, no multisampling, and no indirect draw or dispatch. A compute pass of the draw half never changes an instance count, because the count comes from the CPU copy of a resource.
 
 ## Draw Prelude
 
-The host puts one fixed WGSL text, the draw prelude, before every pass of a draw half. It is the same in the app and in the browser module. It declares these names, which all start with `caliper_` or `Caliper`.
+The host puts one fixed WGSL text, the draw prelude, before every pass of a draw half. It is the same in Caliper App and in Caliper Web. It declares these names, which all start with `caliper_` or `Caliper`.
 
 | Name | Meaning |
 |---|---|
@@ -164,7 +164,7 @@ Inside `caliper_view`, `step` holds the step of the cursor, the newest step, the
 
 ### Generated Header
 
-The composer writes the header of each module from the manifest in a fixed order. Thus the app, the script and the browser bind the same names at the same places. A file that declares `@group` or `@binding` gives `program.binding_not_allowed`.
+The composer writes the header of each module from the manifest in a fixed order. Thus the app, the script, and Caliper Web bind the same names at the same places. A file that declares `@group` or `@binding` gives `program.binding_not_allowed`.
 
 | Half | Group | Bindings |
 |---|---|---|
@@ -181,7 +181,7 @@ A piece may not name a resource, input or draw buffer `params`, `counts`, `shape
 
 ## Shader Imports
 
-A lib module is a WGSL file of helpers that pieces import by name and version. The built-in modules live in `src/builder/programs/library/lib/<name>/<version>.wgsl`. A released version never changes, and a change makes the next version. A module may use the bindings of the prelude, and it declares no binding of its own.
+A shader module is a WGSL file of helpers that pieces import by name and version. The built-in modules live in `src/builder/programs/library/lib/<name>/<version>.wgsl`. A released version never changes, and a change makes the next version. A module may use the bindings of the prelude, and it declares no binding of its own.
 
 | Module | Items |
 |---|---|
@@ -204,11 +204,11 @@ The hash identifies what runs. It is the SHA-256 of these bytes, in lowercase he
 2. The manifest as RFC 8785 canonical JSON, without `hash` and without the files.
 3. For each imported module in the order of `imports`, and then for each of `common.wgsl`, `derive.wgsl` and `draw.wgsl` that the piece has, a line `--- <part> <bytes>` and the text with LF line ends.
 
-The hash covers the text of the imported modules, because they run. It does not cover the samples. The canonical JSON and the LF line ends make the hash the same on every platform and in every language that computes it. The editor, the app and the browser module compute it.
+The hash covers the text of the imported modules, because they run. It does not cover the samples. The canonical JSON and the LF line ends make the hash the same on every platform and in every language that computes it. The editor, the app, and Caliper Web compute it.
 
-A program pins its piece by name, version, hash and source. The pin is `piece = { name = "...", version = 1, hash = "sha256:...", from = "workspace" }`. `program.create` and `program.patch` write the hash when the pin has none. A pin without a hash in a blueprint file, written by hand or with `blueprint.set_text`, refuses its program with `blueprint.missing_key`, and `program.patch` with the same pin writes the hash. A program keeps its pinned version until `program.patch` pins another one, and `piece.update` never changes a saved version.
+A program pins its piece by name, version, hash, and source. The pin is `piece = { name = "...", version = 1, hash = "sha256:...", from = "workspace" }`. `program.create` and `program.patch` write the hash when the pin has none. A pin without a hash in a blueprint file, written by hand or with `blueprint.set_text`, refuses its program with `blueprint.missing_key`, and `program.patch` with the same pin writes the hash. A program keeps its pinned version until `program.patch` pins another one, and `piece.update` never changes a saved version.
 
-When the source of a pin lacks the piece, the state of the program is `refused` with `piece.missing`. When the piece has another hash than the pin, the state is `refused` with `piece.hash_mismatch`. In both cases the blueprint still opens, and the app never pins another version on its own. The person or the agent restores the folder, or pins an existing version with `program.patch`. The app computes the hash from the files that it sends, and it sends a program to the script only when that hash equals the pin. The script checks only the form of the pin's hash, because the derive half comes with its imports resolved and without the manifest. A browser viewer computes the hash again from the sections that it receives, and a hash that differs from the pin refuses the program.
+When the source of a pin lacks the piece, the state of the program is `refused` with `piece.missing`. When the piece has another hash than the pin, the state is `refused` with `piece.hash_mismatch`. In both cases the blueprint still opens, and the app never pins another version on its own. The person or the agent restores the folder, or pins an existing version with `program.patch`. The app computes the hash from the files that it sends, and it sends a program to the script only when that hash equals the pin. The script checks only the form of the pin hash, because the derive half arrives with imports resolved and without the manifest. Caliper Web computes the hash again from the sections that it receives, and a hash mismatch refuses the program.
 
 ### Foreign Blueprints
 
@@ -218,7 +218,7 @@ A blueprint that came from outside the workspace has a table `provenance` with `
 
 A program names the source of its piece with `from`.
 
-- `library` is the default. It is the built-in library of the build, which is read-only. It holds the four lib modules and the piece `points@1`, and its pieces live in `pieces/<name>/<version>/` in the format of a piece folder.
+- `library` is the default. It is the read-only built-in library under `src/builder/programs/library/`. It holds four shader modules (`camera@1`, `colormap@1`, `easing@1`, `pick@1`) and 15 library pieces in `src/builder/programs/library/pieces/<name>/<version>/`: 11 scene pieces (`arrows@1`, `boxes@1`, `depth@1`, `frustum@1`, `image@1`, `lines@1`, `mesh@1`, `path@1`, `points@1`, `segmentation@1`, `surface@1`) and four interpretability pieces (`attribution_graph@1`, `heat_grid@1`, `logit_bars@1`, `token_strip@1`). See [Piece Format Reference](../reference/piece-format.md) for the generated schema and limits.
 - `workspace` is the folder `<workspace>/pieces/`, which the piece commands write.
 - `inline` is the array `piece` of the open blueprint.
 
@@ -249,6 +249,15 @@ It draws four edges from the camera center to the image corners and draws the im
 The params set one color and a width in pixels.
 Each edge returns the camera's pick, element 0.
 
+Four library pieces draw interpretability views over named tensors published by `caliper.interp`:
+
+| Piece | Purpose |
+|---|---|
+| `attribution_graph@1` | Draws a graph of signed direct effects with deterministic feature positions and node picks. |
+| `token_strip@1` | Draws eight rows of 25 tokens with activation colors, example picks, and two pages. |
+| `logit_bars@1` | Draws ten output probabilities with baseline ghost bars and token picks. |
+| `heat_grid@1` | Draws a grid of normalized recovery values with layer and token position picks. |
+
 The scene view draws scene parts and blueprint entities with library pieces.
 Current senders supply resources in the [Piece Form](../reference/wire-protocol-3-2.md#piece-form).
 A read-only decoder preserves per-shape parts in saved recordings.
@@ -260,13 +269,13 @@ Selection highlights use pieces too.
 `image@1` dims the picture, and extra `points@1` or `boxes@1` instances draw selected rows without depth.
 The view reports unsupported parts and piece errors through its notes.
 
-The live points view uses `points@1` in the app and browser module.
+The live points view uses `points@1` in the app and Caliper Web.
 Each instance holds at most 4,194,304 points, with selection instances after the base points.
-The view supplies positions, packed colors, camera matrices, point sizes and depth-cue params.
+The view supplies positions, packed colors, camera matrices, point sizes, and depth-cue params.
 Private GPU payloads pass through textures and asynchronous readback before the view draws them.
-Hover, picks and selections use CPU-visible positions with the same camera.
+Hover, picks, and selections use CPU-visible positions with the same camera.
 The view's own points have no agent draw budget.
-The browser's Canvas 2D points view remains available without WebGPU.
+The Canvas 2D points view of Caliper Web stays available without WebGPU.
 
 A workspace piece with the name of a library piece replaces it only in a program that says `from = "workspace"`. `caliper-mcp` serves each file of the library as a read-only resource under `caliper://library/`. Thus an agent can read a piece before it pins, copies or imitates it.
 
@@ -383,12 +392,12 @@ params = { digit = { state = "digit" }, picked = { selection = "digits", field =
 
 ## Piece Commands
 
-Each command is one MCP tool, with the first dot of its name replaced by `_`. The commands `piece.check`, `piece.list`, `piece.show` and `program.read` read. The commands `piece.save`, `piece.copy`, `piece.update` and `piece.remove` change the workspace or the open blueprint.
+Each command maps to one Caliper MCP tool, with the first dot of its name replaced by `_`. The commands `piece.check`, `piece.list`, `piece.show`, and `program.read` read. The commands `piece.save`, `piece.copy`, `piece.update`, and `piece.remove` change the workspace or the open blueprint.
 
 | Command | Arguments | Function |
 |---|---|---|
 | `piece.check` | `piece`, `headers` | Checks a piece without saving it. It returns `ok`, the messages with file, line and column, the hash, one item for each pass and the generated header of each half. |
-| `piece.list` | `from`, `match` | Lists the library, workspace and inline pieces. Each entry has its inputs, params, outputs, hash, halves and the programs that pin it. It also lists the lib modules. |
+| `piece.list` | `from`, `match` | Lists the library, workspace, and inline pieces. Each entry has its inputs, params, outputs, hash, halves, and the programs that pin it. It also lists the shader modules. |
 | `piece.show` | `name`, `version`, `from` | Returns one piece with its manifest, its files, its folder and its pins. The newest version of the first source that has the name is the default. |
 | `piece.save` | `name`, `version`, `dry_run` | Moves an inline piece into the workspace and pins its programs to it, in one undo step of the blueprint. |
 | `piece.copy` | `name`, `version`, `as` | Forks a library piece into the workspace as version 1, under its own name or under `as`. |
@@ -412,7 +421,7 @@ The event `program` carries the keys `half` (`derive` or `draw`) and `pass`, the
 
 ## Resources and Step History
 
-The script sends each version of a published resource to a viewer as one RESOURCE message. The message needs the capability `resources` on both ends. A script that does not announce it refuses an instance with `program.resources_unavailable`. One message carries one resource, thus a small resource never waits for a large one. A version of more than 8 MiB goes as RESOURCE parts of 8 MiB, which the viewer puts together and shows only whole ([Wire Protocol 3.2](../reference/wire-protocol-3-2.md#resource-parts)).
+The script sends each version of a published resource to a viewer as one RESOURCE message. The message needs the capability `resources` on both ends. A script that does not announce it refuses an instance with `program.resources_unavailable`. One message carries one resource, thus a small resource never waits for a large one. A version of more than 8 MiB goes as RESOURCE parts of 8 MiB, which the viewer puts together and shows only whole ([Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md#resource-parts)).
 
 The script sends the frames of a pass to a viewer in chunks of at most 8 MiB and 64 KiB, which is half of the 16 MiB control queue of a connection. A chunk goes only when the viewer's queue then holds at most that much. This count also holds the frames that other programs gave to that viewer in the same pass and that the script has not queued yet. The first chunk goes with the pass or not at all, thus a viewer that falls behind skips whole passes and gets a later pass when it catches up. The other chunks of a pass wait for the viewer, and each step sends the chunks that then fit. A viewer takes no other pass until they went, and a pass makes no copy of its resources while every viewer waits. Two programs that publish 8 MiB each do not fit in one pass of a viewer. The program that the viewer skipped goes first at the next pass, thus the programs reach the viewer in turn. The time of the copies and of the chunks counts toward the overhead of the passes, thus the cadence stretches for a piece that publishes large versions. A pass that would send more than 128 MiB of one buffer, 256 MiB of one texture, or 512 MiB together, from a manifest that did not pass the app's check, stops the program with `program.resource_too_large`.
 
@@ -480,7 +489,7 @@ The string offset plus the declared item count must fit the string table.
 Strings can come from the manifest or a published resource with a declared count.
 A buffer input has no declared count and cannot supply hover strings.
 
-The app and browser use the program ID target for the local hit.
+The app and Caliper Web use the program ID target for the local hit.
 Pointer exit, camera motion, a drag, or a node resource change clears the previous hit.
 The text resources and item map must show the same step.
 The hover does not write selection state, send a command, or request a derive pass.
@@ -490,7 +499,7 @@ All existing string and label limits apply, and a piece without `text.hover` ret
 
 The optional `text.selected` table selects one label from the current draw parameter.
 For example, `selected = { anchor = 32, param = "selected_node", string_offset = 32 }` uses string `32 + selected_node`.
-The app and browser use the same parameter bytes as the draw frame.
+The app and Caliper Web use the same parameter bytes as the draw frame.
 A selection change needs no new derive pass, resource version, or model step.
 The anchor retains its published position, priority, and alignment.
 Its stored string index does not control the selected label.
@@ -526,7 +535,7 @@ The host cannot stop a pass that runs on the GPU. A draw that goes over its fram
 | The graphics layer refuses a submitted frame | `program.layer_refused` |
 | A version is larger than its declared resource, or does not match its layout and count | `program.resource_too_large` or `program.bad_resource` |
 
-The `draw` object of the status stays `running` with `warning` set for a frame-budget warning. It shows `stopped` with `error` set for a timeout, refusal or memory breach. Both objects include the code and the `where` of the pass, such as `draw.passes[2]`. For example, a warning message reads "tower_arcs: draw pass 2 (bloom) took 50.0 ms a frame, above its 4 ms". A stopped program frees its buffers and targets. A change of the program installs it again.
+The `draw` object of the status stays `running` with `warning` set for a frame-budget warning. It shows `stopped` with `error` set for a timeout, refusal or memory breach. Both objects include the code and the `where` of the pass, such as `draw.passes[2]`. For example, a warning message reads "digit_ring: draw pass 2 (bloom) took 50.0 ms a frame, above its 4 ms". A stopped program frees its buffers and targets. A change of the program installs it again.
 
 ## Refusals
 
@@ -537,7 +546,7 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `piece.bad_name` | A name or a version outside its form |
 | `piece.bad_manifest` | A key, a count or a value of the manifest |
 | `piece.bad_path` | A file outside its folder, a link, or a file name that a piece cannot have |
-| `piece.unknown_import` | No such lib module, or `<module>::<item>` names nothing |
+| `piece.unknown_import` | No such shader module, or `<module>::<item>` names nothing |
 | `piece.not_found` | A command names a piece that its source lacks |
 | `piece.missing` | A program pins a piece that its source lacks |
 | `piece.hash_mismatch` | A pinned or given hash differs from the hash of the piece |
@@ -562,18 +571,18 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `program.over_web_limits` | A pass goes over a default limit of WebGPU, such as a derive pass that binds more than 8 storage buffers |
 | `program.workgroup_memory` | An entry point of a compute pass uses `var<workgroup>` |
 | `program.resources_unavailable` | The attached script takes no pieces |
-| `program.browser_refused` | WebGPU refused a module or a pipeline of the browser viewer |
+| `program.browser_refused` | WebGPU refused a module or pipeline in Caliper Web |
 
-The manifest check holds every pass to the default limits of WebGPU, thus a piece that runs in the app also runs in a browser. One stage binds at most 8 storage buffers. As a result, the published resources, buffer inputs and draw buffers of a piece number at most 7 beside the selection. The derive half counts the storage buffers of each pass after the compile, because a pass binds only what its entry point uses.
+The manifest check holds every pass to the default limits of WebGPU, thus a piece that runs in the app also runs in Caliper Web. One stage binds at most 8 storage buffers. As a result, the published resources, buffer inputs, and draw buffers of a piece number at most 7 beside the selection. The derive half counts the storage buffers of each pass after compilation, because a pass binds only what its entry point uses.
 
-## Browser Viewer
+## Caliper Web
 
 Library scene pieces require vertex storage.
-On a WebGPU device in compatibility mode without vertex storage, the viewer reports `program.browser_refused` for each affected entity.
+On a WebGPU device in compatibility mode without vertex storage, Caliper Web reports `program.browser_refused` for each affected entity.
 
-The browser module runs the same draw half from the same WGSL and the same declaration. It receives each draw half as PROGRAM from the script, and the resources as RESOURCE. It checks the names, the files, the imports and the hash with the same code that the app compiles. A hash that differs from the pin refuses the program. It then gives each composed module to WebGPU. A compilation message or a refused pipeline refuses the program with `program.browser_refused`, and the line maps back to its file.
+Caliper Web runs the same draw half from the same WGSL and the same declaration. It receives each draw half as `PROGRAM` from the script and the resources as `RESOURCE`. It checks names, files, imports, and the hash with the same code that the app compiles. A hash that differs from the pin refuses the program. It then gives each composed module to WebGPU. A compilation message or a refused pipeline refuses the program with `program.browser_refused`, and the line maps back to its file.
 
-The browser has no compiler of its own, because WebGPU keeps each draw inside its bindings. The browser's dashboard viewer gets the instances and the newest resources of a scene panel through `panel.data` and draws them with the same module. A program of a foreign blueprint stays in review there until the app reviews it. The browser module keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece of its program publishes, with at most the declared count and bytes, and it keeps at most 16 programs of a script. All its versions hold at most 512 MiB together. A version above this limit is not kept. Without timestamps, the frame time is unknown. The time from the submit until the work is seen done also holds the polling of the page, once a frame, thus it cannot judge a limit of a few milliseconds. Only 30 frames in a row over 250 ms of that time record a `program.draw_over_time` warning, and the rules of late frames stop a hung draw as in the app.
+Caliper Web has no compiler of its own, because WebGPU keeps each draw inside its bindings. The blueprint page reads the instances and newest resources of a scene panel through `panel.data` and draws them with the same WebAssembly module. A program of a foreign blueprint stays in review there until the app reviews it. Caliper Web keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece publishes, with at most the declared count and bytes, and it holds at most 16 programs of a script within a 512 MiB total budget. Without timestamps, the frame time stays unknown, and only 30 frames in a row over 250 ms record a `program.draw_over_time` warning, while late-frame rules stop a hung draw as in the app.
 
 ## Builder Pane
 
@@ -595,7 +604,7 @@ These parts are not built, and the pieces do not depend on them.
 
 - Custom blend factors, targets wider than eight bits, indirect draws, storage textures, multisampling and node materials.
 - A derive half that reads the output of another derive half.
-- Kept versions in the browser viewer, which draws the newest version of each resource.
+- Kept versions in Caliper Web, which draws the newest version of each resource.
 - Resources as catalog sources, and recordings of resources.
 - The derive half on a platform other than Metal.
 - A preview of a piece from its sample.
@@ -604,4 +613,4 @@ Two points need care when a piece is written. Without multisampling, geometry th
 
 ## Tests
 
-[Testing](../development/testing.md) lists the tests of pieces. The test `tests/piece_path/driver.py` follows one piece from its command to a pick on MNIST `live:fc1.weight`. The test `tests/draw_parity/` compares the app and the browser module on a recorded MNIST dashboard (`tests/draw_parity/dashboard/`). The tests `caliper_programmable_graphics_acceptance` and `caliper_dashboard_viewer_acceptance` build and inspect the MNIST probe dashboard through `caliper-mcp`. Each refusal of this page has a test in `src/builder/programs/tests/test_pieces.cpp` or in the suite of the host that gives it.
+[Testing](../development/testing.md) lists the tests of pieces. The test `tests/piece_path/driver.py` follows one piece from its command to a pick on MNIST `live:fc1.weight`. The test `tests/draw_parity/` compares Caliper App and Caliper Web on a recorded MNIST dashboard (`tests/draw_parity/dashboard/`). The tests `caliper_programmable_graphics_acceptance` and `caliper_dashboard_viewer_acceptance` build and inspect the MNIST probe dashboard through `caliper-mcp`. Each refusal of this page has a test in `src/builder/programs/tests/test_pieces.cpp` or in the suite of the host that gives it.

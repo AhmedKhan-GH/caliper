@@ -1,18 +1,18 @@
 # Instruments
 
-An instrument is anything that the Caliper app opens. This area is for developers who write an instrument in C++, and for readers who want to know how the host runs one. It covers how to write, build and debug an instrument, and how the host draws and contains it.
+An instrument is anything that Caliper App opens. An instrument is written in C++ (`kind = "library"`) or as a blueprint (`kind = "blueprint"`), and it can connect to a live run. This section explains how to build, load, and debug an instrument and how the app draws and contains it.
 
 ## Implementation Forms
 
-How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at run time and calls through a small C contract. The instrument draws its pages with ImGui and ImPlot, and it asks the host for what it needs. An instrument written as a blueprint (`kind = "blueprint"`) has no library, only a manifest and a blueprint file of sources, panels, controls and a layout. The app draws it as a page and never executes code from it.
+How an instrument is built is an implementation detail. An instrument written in C++ (`kind = "library"`, the default) is a shared library that the host opens at runtime through Instrument ABI, a small C contract. It draws its pages with ImGui, ImPlot, and ImPlot3D and requests host resources through services. An instrument written as a blueprint (`kind = "blueprint"`) has no library. It contains a manifest and a blueprint file of sources, panels, controls, and a layout. The app draws a blueprint directly and never executes code from it, as [Builder](../builder/index.md) describes.
 
-Every instrument ships a manifest. The host reads the manifest before it loads any code. The manifest names the instrument, the ABI epoch of its build and the services it needs. If the host cannot meet the manifest, it refuses the instrument and says why on the landing screen. [Manifest](manifest.md) gives the full schema.
+Every instrument ships a manifest that the host reads before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of its build, and the services it needs. If the host cannot meet the manifest, it refuses the instrument and shows the reason on the landing screen. [Manifest](manifest.md) gives the full schema.
 
 ## Host Services
 
-An instrument with a library does not reach into the host. It asks for a service by id, such as `caliper.log.v1` for log lines or `caliper.jobs.v1` for background work. A revision of a service is a new id that adds calls and never changes the old ones. Thus an instrument built against an older id keeps working. The [Service Catalog](services/service-catalog.md) lists every id the host serves.
+A library instrument does not reach into the host. It asks for each service by id, such as `caliper.log.v1` for log lines or `caliper.jobs.v1` for background work. A service revision introduces a new id that adds calls and never changes older calls. Thus an instrument built against an older id continues to work. The [Service Catalog](services/service-catalog.md) lists every id that the host serves.
 
-The host draws tensors on the GPU and hides the graphics backend from the instrument. The instrument hands a tensor to the tensor bridge and receives a texture id. [Rendering](rendering.md) explains how this works on each platform, and [Shader Authoring](shader-authoring.md) covers how a developer writes or changes a shader of the host's graphics layer, regenerates its MSL and SPIR-V and checks them.
+The host draws tensors on the GPU and hides the graphics backend from the instrument. The instrument hands a tensor to the tensor bridge and receives a texture id. [Rendering](rendering.md) explains this path on each platform. [Graphics and Pieces](../development/graphics-and-pieces.md#build-time-shader-generation) describes how contributors change host shaders, generate MSL and SPIR-V, and test them.
 
 ```mermaid
 flowchart LR
@@ -24,8 +24,13 @@ flowchart LR
     renderer -->|frames| window[Window]
 ```
 
-## Instrument Workflow
+## Examples and Workflow
 
-A new C++ instrument starts from the SDK, which installs as a CMake package. The instrument builds in its own folder with `caliper_add_instrument()`. Then `caliper check` tests it against the host, and `caliper dev` runs it from the build folder. [First Instrument](first-instrument.md) walks through this path with the smallest complete example.
+Install Caliper App and Caliper SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then Caliper CLI validates the manifest and library against the host with `caliper check`, and `caliper dev` opens the build folder directly.
 
-An instrument with a library runs in the host process with the host's privileges, so the host treats it as trusted code. The host limits the harm of a fault. It guards every call into the instrument and quarantines an instrument that fails. [Trust Model](trust-model.md) describes these checks. When an instrument misbehaves, you attach a debugger to the running host, as [Instrument Debugging](instrument-debugging.md) shows.
+Two worked examples show the full workflow:
+
+- [Hello World](hello-world.md): The smallest torch-free instrument in C++, with one class, one macro, and an interactive plot.
+- [MNIST Example](mnist-example.md): The canonical ML instrument in C++ with LibTorch, background training, GPU textures, and live views.
+
+A library instrument runs in the host process with host privileges, thus the host treats it as trusted code. The host limits fault damage because it guards every call into the instrument and quarantines an instrument that fails. [Trust Model](trust-model.md) describes these checks. When an instrument misbehaves, attach a debugger to the host process as [Instrument Debugging](instrument-debugging.md) shows.

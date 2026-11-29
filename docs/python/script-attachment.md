@@ -2,9 +2,9 @@
 kind: procedure
 ---
 
-# Script Attachment
+# Caliper Viewer Attachment
 
-A viewer attaches to the live session of a running script, shows its views, and detaches again while the script continues to train.
+A viewer attaches to an active Python script or notebook, displays its live views, and detaches while the script trains. Install Caliper Python and optional notebook dependencies through [Installation](../introduction/installation.md).
 
 ```mermaid
 sequenceDiagram
@@ -20,95 +20,105 @@ sequenceDiagram
     S->>F: remove file at close
 ```
 
-The viewer finds the session file, attaches to the script, reads snapshots and detaches, while the script does not wait for it.
+Local attachment uses shared memory on macOS Metal, while in-process windows and notebook widgets provide self-contained views inside the script or Jupyter interface.
 
-## Requirements
+## Session List
 
-- A script that calls `caliper.show` or any other view call. The first call opens the live session.
-- The Caliper app, or `caliper-viewer` from the Caliper LIB wheel.
-- A computer with macOS and Metal, and the same user for the script and the viewer.
-
-## Steps
-
-### Session List
-
-Each live session has a file `live/<pid>.json` in the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The data folder is `$CALIPER_DATA_DIR` when you set it, and the app-data folder of Caliper if not. The session token looks like `clp-41222-9f03ab`.
+Every local live session creates a file `live/<pid>.json` inside the Caliper data folder ([Folders and Environment](../reference/folders-and-environment.md)). The data folder defaults to the app-data folder and follows `$CALIPER_DATA_DIR` when set. Session tokens take the form `clp-41222-9f03ab`.
 
 ```sh
 ls ~/Library/Application\ Support/Caliper/live/
 ```
 
-If the script sets `CALIPER_DATA_DIR`, start the viewer with the same root. Use `--data-dir` for `caliper-viewer`, or the same `CALIPER_DATA_DIR` for the Caliper app. Inside the script, `caliper.session()` returns the open session, where `.session` is the token and `.session_file` is the path of its file. Any other Python process lists the sessions as follows:
+If a script sets `CALIPER_DATA_DIR`, pass `--data-dir` to Caliper Viewer (`caliper-viewer`) or set it for Caliper App. Inside Python, `caliper.session()` returns the open session object, and another process can list active sessions and prune stale ones:
 
 ```python
 from caliper import live
-for s in live.list_sessions():
-    print(s["pid"], s["script"], s["session"], s["view_count"], s["viewer_pid"])
+
+for entry in live.list_sessions():
+    print(entry["pid"], entry["script"], entry["session"], entry["view_count"])
 ```
 
-Each entry also has `alive`, `protocol`, `compatible`, `start_unix_ms` and `path`. A listing removes the stale sessions, as [Live Streaming](live-streaming.md#session-end) shows.
+Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Listing sessions removes stale entries from exited scripts ([Live Sessions](live-streaming.md#session-end)).
 
-### App Attachment
+## Caliper App Attachment
 
-1. On the landing screen, push F4 or click `F4 Attach to process` in the Projects pane.
-2. Select a row with ↑ and ↓, then push Enter. Or double-click the row, or click `⏎ Attach`.
+1. Open the Caliper App landing screen and press `F4`, or click `F4 Attach to process` in the Projects pane.
+2. Highlight a live session or stream row with the arrow keys and press Enter, or click `⏎ Attach`.
 
-The Projects pane lists the sessions and the streams of this computer, as [Viewer](viewer.md#session-list) shows. A row that cannot attach is faint, and `⏎ Attach` is off. Esc or `esc Back` returns to the ways in. The live page of the session opens, and the row of that session reads `attached`. For a stream, use the steps of [Stream Links](stream-links.md).
+The Projects pane lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with `⏎ Attach` disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
 
-### Automated Attach
-
-The variable `CALIPER_AUTOATTACH=<pid>` attaches to the session of that process as soon as the landing lists it. The variable `CALIPER_HOME_AFTER=<seconds>` goes to the landing screen that long after the page opens.
+To attach automatically at app launch, set `CALIPER_AUTOATTACH=<pid>`:
 
 ```sh
-CALIPER_AUTOATTACH=41222 CALIPER_WINDOW_SIZE=1440x900 cmake-build-release/caliper
+CALIPER_AUTOATTACH=41222 CALIPER_WINDOW_SIZE=1440x900 caliper
 ```
 
-### Viewer Attachment
+## Standalone Caliper Viewer
 
-`caliper-viewer` is in the wheel as `caliper/bin/caliper-viewer`. The call `live.viewer_executable()` prints its path, and `$CALIPER_VIEWER` replaces that path for `auto_launch`. Without `--session`, the viewer opens a "Live sessions" window with an **Attach** button for each row. With `--session <token>`, the viewer attaches at once and waits for a session that is still starting. If no session has that token, the viewer exits with status 2 before it opens a window.
+The Caliper Viewer binary (`caliper-viewer`) ships inside the package, and `caliper.live.viewer_executable()` returns its path (`$CALIPER_VIEWER` overrides it). Without flags, `caliper-viewer` opens a session picker window. With `--session <token>`, it attaches at once and exits with status 2 if no session matches:
 
 ```sh
 caliper-viewer --session clp-41222-9f03ab
 ```
 
-The viewer has no flag for a pid. Select the row with that pid in the list, or read the token from the session file:
-
-```sh
-caliper-viewer --session "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["session"])' \
-    ~/Library/Application\ Support/Caliper/live/41222.json)"
-```
-
-### Auto Launch
-
-The call `caliper.session(auto_launch=True)` starts `caliper-viewer --session <token>` in its own process session. Thus Ctrl-C in the terminal of the script does not close the viewer, and the viewer continues after the script stops.
+To launch `caliper-viewer` directly from Python in its own process group, call `caliper.session(auto_launch=True)`. `Ctrl-C` then does not close it:
 
 ```python
-caliper.session(auto_launch=True)
+sess = caliper.session(auto_launch=True)
+sess.wait_attached(15.0)
 ```
 
-### Detachment
+## In-Process Window
 
-1. On the live page, push `⌘D Detach`, or click **Detach** in the status window of `caliper-viewer`.
+Call `caliper.window()` before training to open a Metal window inside the Python process. Because macOS sends window events only to the main thread, run training on a worker thread with `caliper.run()`. Call `caliper.spin()` afterward to hold the window open:
 
-In the Caliper app, `⌘D Detach` drops the views, releases the claims on the shared slots and clears the heartbeat. For a stream, it closes the connection. Then the app returns to the landing screen, the `live:` sources of the blueprint go away, and its live panels show the offline state. The viewer does the same when you close its window. The script stops its snapshots at once and continues to train, and you can attach again from the list.
+```python
+caliper.window(1280, 800, title="caliper: mnist")
+result = caliper.run(train, model, optimizer, train_loader)
+caliper.spin(3.0)
+```
 
-`esc Home` does not detach. The session stays attached on the landing screen, the blueprint page and the page of an instrument, and `F5 Live page` returns to the live page. Then the landing command bar shows the live diamond, the script name and `F5 Live page`. Attaching a different session or stream detaches the first one, and the end of the app detaches too.
+A process can open at most one in-process window. See [MNIST](../examples/mnist.md) for a script that switches between `window`, `app`, and `attach` modes from the command line.
 
-A series keeps its values in the session while no viewer is attached. After the next attach, the curve of the loss shows the values from before the detach and then the new values. The values that the script offers while no viewer is attached are not recorded.
+## Notebook Widgets
 
-## Result
+Inside JupyterLab or VS Code notebooks (with the `caliper[notebook]` extra from [Installation](../introduction/installation.md)), `caliper.widget()` and `caliper.controls()` embed live views directly in cell outputs. Each widget connects straight to the loopback WebSocket of `caliper.serve()` and continues updating while a training cell runs:
 
-The row of the session reads `attached` in the Projects pane, and the live page shows one window for each view. The bar of the page shows a filled diamond and `live` while the script runs. [Viewer](viewer.md#display) shows each part of the display, and [Viewer](viewer.md#session-end) shows what the display does when the script stops.
+```python
+from ipywidgets import HBox, VBox
 
-## Errors
+loss_w = caliper.widget("loss", "series", height=220)
+filters_w = caliper.widget("conv1.filters", "heatmap", height=280)
+emb_w = caliper.widget("embedding", "points", height=280)
+VBox([caliper.controls(), loss_w, HBox([filters_w, emb_w])])
+```
+
+If no server runs yet, `caliper.widget()` or `caliper.controls()` starts `caliper.serve()` automatically. Open the printed URL in a Caliper Web tab at the same time. Call `caliper.session(script_name="mnist_notebook")` to attach Caliper App to the same kernel as well.
+
+Read interactive selections or request a different data view from Python using widget traits:
+
+```python
+print(emb_w.selection)
+filters_w.data_view = {"index": {"filter": 3}}
+```
+
+Because Jupyter delivers widget traits between cell executions, `emb_w.selection` updates after a running cell finishes. To read selections while a cell runs, register an item space with `caliper.items()` and read `space.selection` ([Script Control](script-control.md)). Call `server.close()` when finished to stop the stream server.
+
+## Detachment
+
+Press `⌘D Detach` on the Caliper App live page or click **Detach** in Caliper Viewer. Detachment drops views, releases shared-memory slot claims, clears the heartbeat, or closes the stream socket. The training script stops snapshots at once and continues training.
+
+In Caliper App, `esc Home` keeps the session attached while you inspect blueprints or Instruments, and `F5 Live page` returns to the views. Attaching another session detaches the current one. Series views keep prior values across detach and reattach, but values logged while no viewer attaches are not recorded on shared-memory sessions.
+
+## Troubleshooting
 
 | Symptom | Cause | Remedy |
 |---|---|---|
-| `attach failed` in Activity | One more viewer holds the session, the session closed, or the renderer is not Metal | Detach the first viewer, or select a different session |
-| `caliper-viewer` exits with status 2 | No session has the token | Check the token and the data root in the session list |
-| The session is not in the list | The script uses a different `CALIPER_DATA_DIR` | Start the viewer with the same root |
-| `Attach` is off | The row is `viewed by <pid>`, `closing` or `protocol vN` | Read the state in [Viewer](viewer.md#session-list) |
+| `attach failed` in Activity | Another viewer holds the session, the session closed, or Metal is inactive | Detach the active viewer or select another session |
+| `caliper-viewer` exits with status 2 | No session matches the token | Check the token and `CALIPER_DATA_DIR` in the session list |
+| Session missing from list | Script and viewer use different `CALIPER_DATA_DIR` values | Start the viewer with the same data directory |
+| `Attach` button disabled | Row state is `viewed by <pid>`, `closing`, or `protocol vN` | Check state meanings in [Caliper Viewer](viewer.md#session-list) |
+| `widget.selection` stays empty during training | Jupyter syncs widget traits only between cells | Wait for cell completion or read `ItemSpace.selection` |
 
-## Limits
-
-Attachment works only on macOS with Metal, on the local computer and for the same user. A session has one viewer, as [Live Streaming](live-streaming.md#limits) shows.
+Shared-memory attachment works only on macOS with Metal, on the local host, for the same user, with one viewer per session ([Live Sessions](live-streaming.md#limits)). Notebook widgets and Caliper Web connect to `127.0.0.1`, so the browser must run on the same host as the kernel.
