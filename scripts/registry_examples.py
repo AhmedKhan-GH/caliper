@@ -217,14 +217,14 @@ def validate_examples(data: dict[str, Any], root: pathlib.Path | None = None) ->
         if "video" in media:
             video = media["video"]
             if type(video) is not str:
-                raise ValueError(f"{ctx}.media.video must be a string, got {video!r}")  # noqa: TRY004
+                raise ValueError(f"{ctx}.media.video must be a string, got {video!r}")
             if video != "":
                 _validate_rel_posix_path(f"{ctx}.media.video", video)
 
         if "playback" in entry:
             playback = entry["playback"]
             if type(playback) is not str:
-                raise ValueError(f"{ctx}.playback must be a string, got {playback!r}")  # noqa: TRY004
+                raise ValueError(f"{ctx}.playback must be a string, got {playback!r}")
             if playback != "":
                 _validate_rel_posix_path(f"{ctx}.playback", playback)
 

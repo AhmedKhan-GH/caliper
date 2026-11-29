@@ -1355,7 +1355,7 @@ def validate_names(data: dict[str, Any]) -> None:
             if not isinstance(allowed_exceptions, list):
                 raise ValueError(
                     f"{ctx}.allowed_exceptions must be a list of unique non-empty strings"
-                )  # noqa: TRY004
+                )
             seen_exceptions: set[str] = set()
             for idx, item in enumerate(allowed_exceptions):
                 if not isinstance(item, str) or not item.strip() or item != item.strip():

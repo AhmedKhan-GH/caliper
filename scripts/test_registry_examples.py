@@ -17,9 +17,10 @@ REPO_ROOT = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-import registry  # noqa: E402
-import registry_binding  # noqa: E402
-import registry_examples  # noqa: E402
+import registry_binding
+import registry_examples
+
+import registry
 
 SAMPLE_COMMIT = "58fd56a64525b9ad1090a434e7dd3aea162b885a"
 SECOND_COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -263,9 +264,8 @@ class ExamplesRegistryTest(unittest.TestCase):
             ("non_dict_entry", {"schema_version": 1, "entries": {"a": "bad"}}),
         ]
         for label, doc in bad_docs:
-            with self.subTest(case=label):
-                with self.assertRaises(ValueError):
-                    registry_examples.validate_examples(doc)
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                registry_examples.validate_examples(doc)
 
         with self.subTest(case="unknown_entry_key"):
             entry = _sample_entry()
