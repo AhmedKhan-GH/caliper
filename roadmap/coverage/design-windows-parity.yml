@@ -4,7 +4,7 @@ kind: page
 source: design/windows-parity.md
 ref: main
 summary: The plan page design/windows-parity.md on main, covering the ten steps for Windows parity across
-  the instrument platform, Caliper LIB, Winsock streaming and API, web viewer, Caliper Embed, caliper_gfx
+  the instrument platform, Caliper Python, Winsock streaming and Caliper HTTP API, Caliper Web, Caliper Embed, caliper_gfx
   Vulkan backend, builder agents, scenes and recordings, and distribution.
 not_features:
 - Steps
@@ -34,7 +34,7 @@ entries:
   - EMB-07
   - PLT-05
 - heading: Where Windows Stands
-  item: Winsock net and wire v3 compile on Windows, while caliper serve, caliper build, --api, --url and
+  item: Winsock net and Caliper Wire Protocol compile on Windows, while caliper serve, caliper build, --api, --url and
     live attachment are refused or skipped until their Windows steps land.
   ids:
   - PLT-06
@@ -45,7 +45,7 @@ entries:
   - AGT-01
 - heading: Where Windows Stands
   item: CALIPER_WITH_BUILDER is OFF on Windows until Process, caliper-mcp HTTP and Credential Manager
-    KeyStore land; there is no Dawn fallback and caliper_gfx Vulkan waits on step 7.
+    KeyStore land, there is no Dawn fallback, and caliper_gfx Vulkan waits on step 7.
   ids:
   - PLT-13
   - REN-09
@@ -53,7 +53,7 @@ entries:
   - REN-53
 - heading: 1. Build and Test Baseline
   item: Run full CI on windows-latest, run embed and gfx suites on Windows hardware with zero skips, register
-    process-level CLI and live tests, enable CALIPER_WITH_BUILDER in CI, and add a Windows web test lane.
+    process-level command-line and live tests, enable CALIPER_WITH_BUILDER in CI, and add a Windows web test lane.
   ids:
   - PLT-05
   - PLT-09
@@ -65,7 +65,7 @@ entries:
   - PLT-06
   - COR-08
   - COR-10
-- heading: 3. Caliper LIB
+- heading: 3. Caliper Python
   item: Portable C++ extensions and MSVC wheels, CreateFileMapping plus exportable CUDA session and scene
     arenas, caliper.serve() and Vulkan window on Windows, CUDA benchmarks, and JAX/CuPy DLPack inputs.
   ids:
@@ -74,15 +74,15 @@ entries:
   - STR-09
   - STR-20
   - STR-36
-- heading: 4. Streaming, Hub, and Caliper API
-  item: Winsock net and API tests, NetSource on caliper_gfx imports, loopback-only binding, owner-only
+- heading: 4. Streaming, Hub, and Caliper HTTP API
+  item: Winsock net and Caliper HTTP API tests, NetSource on caliper_gfx imports, loopback-only binding, owner-only
     token file ACLs, console control handler, Vulkan window capture, and hub recording on Windows.
   ids:
   - PLT-08
   - AGT-01
   - REN-09
   - STR-15
-- heading: 5. Web Viewer and Notebooks
+- heading: 5. Caliper Web and Notebooks
   item: Cross-platform WebAssembly build script, Direct3D 12 parity tests in Chrome and Edge, and JupyterLab
     and VS Code widget checks on Windows.
   ids:
@@ -110,7 +110,7 @@ entries:
   - REN-16
   - REN-53
 - heading: 8. Signing, Packaging, and Distribution
-  item: Authenticode-sign host, CLI, bundled agents and first-party DLLs, decide third-party DLL signing,
+  item: Authenticode-sign host, Caliper CLI, bundled agents and first-party DLLs, decide third-party DLL signing,
     ship MSIX/MSI and winget, and register .mcap opener.
   ids:
   - PLT-12
@@ -121,7 +121,7 @@ entries:
   - AGT-10
 - heading: 9. Builder Agents
   item: Win32 Process with Job Objects, caliper-mcp Winsock HTTP client, Credential Manager KeyStore,
-    CALIPER_WITH_BUILDER=ON with POSIX calls ported, and Ctrl+K widget-agent verification.
+    CALIPER_WITH_BUILDER=ON with POSIX calls ported, and Ctrl+K Caliper Agent verification.
   ids:
   - PLT-13
   - AGT-02
@@ -143,8 +143,8 @@ entries:
   - REN-27
   - REN-53
 - heading: Order
-  item: Baseline and instrument platform first, then Caliper LIB, streaming and web, early Win32 subprocess
-    helper for build and agents, Embed, caliper_gfx Vulkan backend, scenes and recordings, and packaging.
+  item: Baseline and instrument platform first, then Caliper Python, streaming and Caliper Web, early Win32 subprocess
+    helper for build and agents, Caliper Embed, caliper_gfx Vulkan backend, scenes and recordings, and packaging.
   ids:
   - PLT-05
   - PLT-06
