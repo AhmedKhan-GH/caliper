@@ -533,6 +533,14 @@ bool SceneView::active_external_draws() const {
     return false;
 }
 
+bool SceneView::late_programs() const {
+#if defined(CALIPER_HAVE_DRAW)
+    for (const auto& d : draws_)
+        if (d->runtime && d->runtime->late()) return true;   // a stopped program is never late
+#endif
+    return false;
+}
+
 bool SceneView::program_pan_zoom() const {
 #if defined(CALIPER_HAVE_DRAW)
     for (const auto& d : draws_)
@@ -852,6 +860,7 @@ void SceneView::poll_programs() {
         // panel was not drawn for a while), and the time from the submit until the work was seen
         // done, an upper bound. A frame not done after 1 s is late, and the runtime judges it by
         // its GPU time once it is done.
+        const bool was_late = d->runtime->late();
         bool slot_completed = false;
         while (!d->pending.empty()) {
             double ms = -1;
@@ -864,6 +873,9 @@ void SceneView::poll_programs() {
         if (slot_completed && !d->pending.empty())
             d->pending.front().second = std::max(d->pending.front().second, std::chrono::steady_clock::now());
         if (!d->pending.empty()) d->runtime->frame_pending(ms_since(d->pending.front().second));
+        // Its late frame is done: the view draws again, whatever the kind of the program, because a
+        // render meanwhile kept a picture without this program's newest frame.
+        if (was_late && !d->runtime->late()) changed();
         const int prev_state = d->reported;
         report_state(slot_feed(*d), &d->reported, &d->reported_step, &d->reported_ms, &d->reported_warning,
                      *d->runtime);
@@ -1391,6 +1403,7 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
         width_ = width;
         height_ = height;
         ++target_creates_;
+        picture_ = false;
         changed();
     }
     if (pixel_scale != scale_ || clear_rgba != clear_) {
@@ -1484,6 +1497,12 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     // Reconcile library pieces with the updated scene tree.
     sync_shapes();
     reconcile_programs();
+    // A late frame draws late and is never dropped: a late program submits nothing until its frame
+    // is done (DrawRuntime::encode), thus a clear now would leave the target without its draw. The
+    // view keeps the picture it holds and stays changed, and poll() marks it changed again when the
+    // frame is done. A target without a picture takes what the other programs draw meanwhile.
+    const bool late = late_programs();
+    if (late && picture_) return true;
     cost_.compile_ms = ms_since(t0);
     cost_.draws = uint32_t(draws_.size());
     caliper_gfx::Frame frame;
@@ -1510,8 +1529,10 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     }
     ++cost_.frames;
     ++generation_;
+    picture_ = true;
     drawn_camera_ = effective_camera();
     draw_programs();
+    if (late) changed();   // the late program's frame follows once its pending frame is done
     return true;
 }
 

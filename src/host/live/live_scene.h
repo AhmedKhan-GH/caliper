@@ -271,7 +271,12 @@ public:
     void set_pointer(float x, float y, uint32_t buttons, bool over);
 
     // Compiles and submits when something changed since the last frame, into a target of
-    // width x height physical pixels. False with *why when the layer refused the frame.
+    // width x height physical pixels. False with *why when the layer refused the frame. A late
+    // frame draws late and is never dropped: while a running program of the view (a shape's piece,
+    // a mark or a program of the feed) has a frame pending past 1 s, it submits nothing, thus the
+    // view keeps the picture that its target holds and stays changed. A target with no picture yet
+    // (new, or made again at a new size) takes what the other programs draw and stays changed too.
+    // poll() marks the view changed when the late frame is done, and the next render draws all.
     bool render(uint32_t width, uint32_t height, float pixel_scale, uint32_t clear_rgba, std::string* why);
     // Picks up the GPU time of completed frames; call once per frame.
     void poll();
@@ -377,6 +382,7 @@ private:
     uint32_t width_ = 0, height_ = 0, clear_ = 0;
     float scale_ = 1.0f;
     uint64_t target_creates_ = 0;
+    bool picture_ = false;             // the colour target holds a submitted frame since it was made
     uint64_t drawn_revision_ = 0, drawn_pose_ = 0;
     caliper_scene::ViewCamera drawn_camera_;   // the camera of the last submitted frame
 
@@ -399,6 +405,7 @@ private:
     void refresh_piece_notes();
     bool external_draws() const;
     bool active_external_draws() const;
+    bool late_programs() const;        // a program of any kind has a late frame (DrawRuntime::late)
     bool program_pan_zoom() const;
     bool normalized_program_camera() const;
     bool program_camera_active_ = false;

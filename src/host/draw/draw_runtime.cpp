@@ -516,6 +516,7 @@ void stop(DrawRuntime::Impl& m, const char* code, const std::string& message, in
         m.status.entry = p.kind == cs::PassKind::compute ? p.entry : p.fragment;
     }
     m.status.memory_bytes = 0;
+    m.late = false;   // no pending frame is judged any more: a stopped program holds no view
     release_objects(m);
 }
 
@@ -1863,7 +1864,7 @@ void DrawRuntime::frame_pending(double waited_ms) {
          pass);
 }
 
-bool DrawRuntime::late() const { return impl_->late; }
+bool DrawRuntime::late() const { return impl_->late && impl_->status.state == DrawState::running; }
 
 void DrawRuntime::frame_refused(const std::string& why) {
     Impl& m = *impl_;
