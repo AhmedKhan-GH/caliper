@@ -11,6 +11,12 @@ from pathlib import Path
 import pytest
 
 from caliper import _assets
+from caliper._env_gen import (
+    CALIPER_DATA_DIR,
+    CALIPER_REQUIRE_WEB_VIEWS,
+    CALIPER_SESSION,
+    CALIPER_WEB_DIR,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE_WEB = REPO / "python" / "caliper" / "_web"
@@ -27,7 +33,7 @@ requires_npm = pytest.mark.skipif(shutil.which("npm") is None, reason="npm is no
 
 
 def test_assets_are_found_in_the_source_tree(monkeypatch):
-    monkeypatch.delenv("CALIPER_WEB_DIR", raising=False)
+    monkeypatch.delenv(CALIPER_WEB_DIR, raising=False)
     assert _assets.asset_dir() == PACKAGE_WEB.resolve()
     _assets.check_assets()
     names = _assets.asset_names()
@@ -46,8 +52,8 @@ def test_assets_are_found_in_the_source_tree(monkeypatch):
 def test_the_package_ships_the_wasm_views(monkeypatch):
     # Optional build outputs: a checkout has them only after build_wasm.py or
     # fetch_wasm.py. CI, which builds them first, requires them.
-    monkeypatch.delenv("CALIPER_WEB_DIR", raising=False)
-    if _assets.missing_views() and os.environ.get("CALIPER_REQUIRE_WEB_VIEWS") != "1":
+    monkeypatch.delenv(CALIPER_WEB_DIR, raising=False)
+    if _assets.missing_views() and os.environ.get(CALIPER_REQUIRE_WEB_VIEWS) != "1":
         pytest.skip(f"the WebAssembly views are not in {PACKAGE_WEB}; build them with "
                     f"`{_assets.WASM_BUILD_COMMAND}` or download them with `{_assets.WASM_FETCH_COMMAND}`")
     names = _assets.asset_names()
@@ -71,7 +77,7 @@ def placeholder_web(root: Path) -> Path:
 def test_the_wasm_views_are_optional(tmp_path, monkeypatch):
     import io
     web = placeholder_web(tmp_path)
-    monkeypatch.setenv("CALIPER_WEB_DIR", str(web))
+    monkeypatch.setenv(CALIPER_WEB_DIR, str(web))
     monkeypatch.setattr(_assets, "_noted", False)
     _assets.check_assets()                                   # required ones only
     assert _assets.missing_views() == list(_assets.WASM_VIEWS)
@@ -95,8 +101,13 @@ def test_serve_names_the_two_commands_once_when_the_views_are_missing(tmp_path):
     code = ("import caliper\n"
             "s = caliper.serve(); caliper.serve(); s.close()\n"
             "s = caliper.serve(); s.close()\n")
-    env = dict(os.environ, PYTHONPATH=str(REPO / "python"), CALIPER_WEB_DIR=str(web),
-               CALIPER_DATA_DIR=str(tmp_path / "data"), CALIPER_SESSION="0")
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(REPO / "python"),
+        CALIPER_WEB_DIR: str(web),
+        CALIPER_DATA_DIR: str(tmp_path / "data"),
+        CALIPER_SESSION: "0",
+    }
     r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
                        timeout=120)  # hang guard
     assert r.returncode == 0, r.stderr
@@ -117,7 +128,7 @@ def test_assets_are_found_with_pythonpath(tmp_path):
     code = ("import caliper._assets as a; a.check_assets(); "
             "print(a.asset_dir()); print(','.join(a.asset_names()))")
     env = {**os.environ, "PYTHONPATH": str(REPO / "python")}
-    env.pop("CALIPER_WEB_DIR", None)
+    env.pop(CALIPER_WEB_DIR, None)
     out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env,
                          capture_output=True, text=True, check=True).stdout.split("\n")
     assert Path(out[0]) == PACKAGE_WEB.resolve()
@@ -151,7 +162,7 @@ def test_symlink_out_of_the_folder_is_refused(tmp_path, monkeypatch):
     secret.write_text("x")
     (web / "index.html").write_text("<!doctype html>")
     (web / "leak.txt").symlink_to(secret)
-    monkeypatch.setenv("CALIPER_WEB_DIR", str(web))
+    monkeypatch.setenv(CALIPER_WEB_DIR, str(web))
     assert _assets.read_asset("index.html") == b"<!doctype html>"
     with pytest.raises(ValueError):
         _assets.asset_path("leak.txt")
@@ -179,7 +190,7 @@ def test_unsafe_url_paths_are_refused(url):
 
 
 def test_missing_asset_names_the_build_command(tmp_path, monkeypatch):
-    monkeypatch.setenv("CALIPER_WEB_DIR", str(tmp_path))
+    monkeypatch.setenv(CALIPER_WEB_DIR, str(tmp_path))
     with pytest.raises(_assets.AssetMissing, match="scripts/build_web.py") as e:
         _assets.read_asset("caliper-widget.js")
     assert isinstance(e.value, FileNotFoundError)
@@ -286,18 +297,18 @@ def test_a_wheel_build_warns_without_the_wasm_views_and_fails_in_ci(tmp_path):
     web = placeholder_web(tmp_path)
 
     def run(**env):
-        e = {k: v for k, v in os.environ.items() if k not in ("CI", "CALIPER_REQUIRE_WEB_VIEWS")}
+        e = {k: v for k, v in os.environ.items() if k not in ("CI", CALIPER_REQUIRE_WEB_VIEWS)}
         e.update(env)
-        return subprocess.run(["cmake", f"-DCALIPER_WEB_DIR={web}", "-P", str(check)],
+        return subprocess.run(["cmake", f"-D{CALIPER_WEB_DIR}={web}", "-P", str(check)],
                               capture_output=True, text=True, env=e)
 
     r = run()
     assert r.returncode == 0 and "CMake Warning" in r.stderr, r.stderr
     assert "scripts/build_wasm.py" in r.stderr and "scripts/fetch_wasm.py" in r.stderr
-    for env in ({"CI": "true"}, {"CALIPER_REQUIRE_WEB_VIEWS": "1"}):
+    for env in ({"CI": "true"}, {CALIPER_REQUIRE_WEB_VIEWS: "1"}):
         r = run(**env)
         assert r.returncode != 0 and "CMake Error" in r.stderr, (env, r.stderr)
-    r = run(CI="true", CALIPER_REQUIRE_WEB_VIEWS="0")
+    r = run(**{"CI": "true", CALIPER_REQUIRE_WEB_VIEWS: "0"})
     assert r.returncode == 0 and "CMake Warning" in r.stderr
     for name in _assets.WASM_VIEWS:
         (web / name).write_text("x")

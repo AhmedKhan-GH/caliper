@@ -7,6 +7,8 @@
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
 
+#include "../../../host/env_gen.h"
+
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -153,7 +155,7 @@ TEST_CASE("the budget shortens the largest rings first") {
     // value, but the test allocates no large payload. Each large ring asks
     // for 125 MiB, below the per-source cap. Add enough rings to exceed the
     // total budget while the small ring retains all of its steps.
-    ScopedEnv clear_override("CALIPER_HISTORY_BUDGET", nullptr);
+    ScopedEnv clear_override(caliper_env::kHistoryBudget, nullptr);
     StepHistory h;
     const std::uint64_t budget = h.budget_bytes();
     REQUIRE(budget >= kHistoryBudgetFloorBytes);
@@ -279,12 +281,12 @@ TEST_CASE("the cursor is live, holds at the nearest kept step, steps, plays and 
     CHECK(h.set_cursor(want).step == 40);
 }
 
-TEST_CASE("history memory of the default depth" * doctest::skip(std::getenv("CALIPER_HISTORY_MEASURE") == nullptr)) {
+TEST_CASE("history memory of the default depth" * doctest::skip(std::getenv(caliper_env::kHistoryMeasure) == nullptr)) {
     // Measured under /usr/bin/time -l: the default 64 steps of one raw
     // hidden activation of the small (256, 1024) and the medium (512, 4096)
     // multilayer perceptron, each value a fresh copy as the live catalog
     // makes one per snapshot.
-    const std::string size = std::getenv("CALIPER_HISTORY_MEASURE");
+    const std::string size = std::getenv(caliper_env::kHistoryMeasure);
     const std::vector<std::int64_t> shape =
         size == "medium" ? std::vector<std::int64_t>{512, 4096} : std::vector<std::int64_t>{256, 1024};
     const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\n");
@@ -411,7 +413,7 @@ TEST_CASE("resource history leaves 256 MiB for sources at the full piece budget 
 TEST_CASE("history budget scales with RAM without a ceiling and honors CALIPER_HISTORY_BUDGET") {
     constexpr std::uint64_t kGiB = std::uint64_t(1) << 30;
     {
-        ScopedEnv clear_override("CALIPER_HISTORY_BUDGET", nullptr);
+        ScopedEnv clear_override(caliper_env::kHistoryBudget, nullptr);
         CHECK(history_budget_bytes(0) == kHistoryBudgetFloorBytes);
         CHECK(history_budget_bytes(8 * kGiB) == kHistoryBudgetFloorBytes);
         const std::uint64_t ram64 = 64 * kGiB;
@@ -421,13 +423,13 @@ TEST_CASE("history budget scales with RAM without a ceiling and honors CALIPER_H
         CHECK(history_budget_bytes(ram256) > history_budget_bytes(ram64));
     }
     {
-        ScopedEnv set_override("CALIPER_HISTORY_BUDGET", "2GiB");
+        ScopedEnv set_override(caliper_env::kHistoryBudget, "2GiB");
         CHECK(history_budget_bytes() == std::uint64_t(2) << 30);
         StepHistory h;
         CHECK(h.budget_bytes() == std::uint64_t(2) << 30);
     }
     {
-        ScopedEnv bad_override("CALIPER_HISTORY_BUDGET", "not-a-size");
+        ScopedEnv bad_override(caliper_env::kHistoryBudget, "not-a-size");
         CHECK(history_budget_bytes(0) == kHistoryBudgetFloorBytes);
     }
 }

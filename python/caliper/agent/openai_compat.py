@@ -50,13 +50,14 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
+from .._env_gen import CALIPER_MODEL_API_KEY
 from .keyguard import Secret
 from .offline import check_provider, trust_env
 from .ollama_native import DEFAULT_KEEP_ALIVE, OllamaNativeTransport
 from .presets import MAX_BASE_URL, BaseUrlError, check_base_url  # noqa: F401  (re-exported)
 from .provider import Capabilities, ModelInfo, Settings
 
-KEY_ENV = "CALIPER_MODEL_API_KEY"
+KEY_ENV = CALIPER_MODEL_API_KEY
 MAX_TOKENS = 16384
 PROVIDER_NAME = "caliper-openai-compatible"
 

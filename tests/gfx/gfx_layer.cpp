@@ -11,6 +11,7 @@
 // CALIPER_GFX_LAYER_BENCH=1 runs the encode-time row (1,000 draws a frame, recording backend
 // and Metal); without it that row returns at once.
 #include <doctest/doctest.h>
+#include "../../src/host/env_gen.h"
 #include "../gpu_skip.h"
 
 #ifdef CALIPER_HAVE_METAL
@@ -184,7 +185,7 @@ size_t first_diff(const std::vector<uint8_t>& a, const void* b, size_t n) {
 }
 
 void capture(const char* name, const std::vector<uint8_t>& rgba, int w, int h) {
-    const char* dir = std::getenv("CALIPER_GFX_CAPTURE_DIR");
+    const char* dir = std::getenv(caliper_env::kGfxCaptureDir);
     if (dir == nullptr || *dir == 0) return;
     const std::string path = std::string(dir) + "/" + name;
     // Scaled up eight times with nearest sampling, so each pixel stays a visible square.
@@ -810,7 +811,7 @@ TEST_CASE("gfx/Metal layer: a queued texture write reads only the rows the calle
 // (validation, the arena upload, encoding and commit). Opt-in, because timing needs a quiet
 // machine: CALIPER_GFX_LAYER_BENCH=1.
 TEST_CASE("gfx/Metal layer: timing — CPU encode time of 1,000 draws") {
-    if (std::getenv("CALIPER_GFX_LAYER_BENCH") == nullptr) return;
+    if (std::getenv(caliper_env::kGfxLayerBench) == nullptr) return;
     std::unique_ptr<Backend> metal = metal_layer();
     if (!metal) CALIPER_SKIP_NO_GPU("no Metal device");
     auto run = [](Backend& gfx, const char* name) {

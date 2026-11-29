@@ -5,6 +5,7 @@
 #include "builder/side_chat.h"
 #include "builder/side_chat_internal.h"
 #include "builder/widget_surface.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <caliper_builder/acp/agents.h>
@@ -149,7 +150,7 @@ Error build_chat_launch(const ChatAgent& agent, const ChatEnvironment& env, Chat
                                  l.client.agent_env.end());
         l.client.agent_env.push_back(v);
     }
-    if (agent.id == "ollama") l.client.agent_env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
+    if (agent.id == "ollama") l.client.agent_env_remove.push_back(caliper_env::kAgentTestScript);
     l.cwd = env.workspace;
     acp::McpServer mcp;
     mcp.name = kChatMcpServerName;

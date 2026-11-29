@@ -16,6 +16,7 @@
 // under 500 MB (without the pool it grew past 30 GB). CALIPER_TEST_THREADS sets
 // the CPU threads, 6 by default and at most 6. The first differing inputs are printed; the test
 // is never adjusted to pass.
+#include "../src/host/env_gen.h"
 #include "gfx/colormap_keys.h"
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
@@ -58,9 +59,9 @@ double peak_mb() {
 }  // namespace
 
 int main() {
-    const char* slow = std::getenv("CALIPER_SLOW_TESTS");
+    const char* slow = std::getenv(caliper_env::kSlowTests);
     if (slow == nullptr || std::strcmp(slow, "1") != 0) {
-        std::printf("skipped: the exhaustive GPU colormap test runs with CALIPER_SLOW_TESTS=1 (label slow)\n");
+        std::printf("skipped: the exhaustive GPU colormap test runs with %s=1 (label slow)\n", caliper_env::kSlowTests);
         return 77;
     }
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -71,7 +72,7 @@ int main() {
     id<MTLCommandQueue> queue = [device newCommandQueue];
     std::unique_ptr<Backend> gfx = make_metal_backend((__bridge void*)device, (__bridge void*)queue);
     int threads = 6;
-    if (const char* t = std::getenv("CALIPER_TEST_THREADS")) threads = std::max(1, std::min(6, std::atoi(t)));
+    if (const char* t = std::getenv(caliper_env::kTestThreads)) threads = std::max(1, std::min(6, std::atoi(t)));
 
     const uint32_t prog = uint32_t(sh::ProgramId::colormap_texture);
     const sh::ProgramDescription& desc = sh::kProgramDescriptions[prog];
@@ -128,7 +129,7 @@ int main() {
     std::vector<uint8_t> got;
     // CALIPER_GPU_EXHAUSTIVE_CHUNKS limits the chunks, for a quick look; the test fails then.
     uint32_t chunks = 256;
-    if (const char* c = std::getenv("CALIPER_GPU_EXHAUSTIVE_CHUNKS")) chunks = uint32_t(std::max(1, std::min(256, std::atoi(c))));
+    if (const char* c = std::getenv(caliper_env::kGpuExhaustiveChunks)) chunks = uint32_t(std::max(1, std::min(256, std::atoi(c))));
     for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
         {   // the chunk's bit patterns, in parallel
             std::vector<std::thread> pool;
@@ -198,7 +199,7 @@ int main() {
         failed += bad[r] != 0;
     }
     if (chunks != 256) {
-        std::printf("FAILED: only %u of 256 chunks ran (CALIPER_GPU_EXHAUSTIVE_CHUNKS)\n", chunks);
+        std::printf("FAILED: only %u of 256 chunks ran (%s)\n", chunks, caliper_env::kGpuExhaustiveChunks);
         failed = 1;
     }
     getloadavg(load, 3);

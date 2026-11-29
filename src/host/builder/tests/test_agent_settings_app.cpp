@@ -11,6 +11,7 @@
 // case the producer (CALIPER_TEST_PRODUCER_EXE) and the built instruments
 // (CALIPER_TEST_INSTRUMENTS), as the side chat's live case; without Metal both
 // say they are skipped. No case reaches a model or uses a key.
+#include "../../env_gen.h"
 #include "builder/agent_settings.h"
 #include "builder/tests/fake_model_server.h"
 
@@ -39,12 +40,12 @@ bool metal(const std::string& err) { return err.find("[renderer] metal") != std:
 }  // namespace
 
 TEST_CASE("agent settings app: Setup in ⌘K's no-provider state opens the settings" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_agent_settings_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_agent_settings_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("agent-settings-app");
     const std::string ws = root + "/ws";
@@ -58,18 +59,18 @@ TEST_CASE("agent settings app: Setup in ⌘K's no-provider state opens the setti
     std::filesystem::create_directories(root + "/shots");
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--api", "--api-port", "0", "--workspace", ws};
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-             {"CALIPER_TEST_BLUEPRINT_UI",
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kAutolaunch, "local.run42-dashboard"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kAgentPython, CALIPER_BUILDER_TEST_PYTHON},
+             {caliper_env::kTestBlueprintUi,
               "wait 60; focus curves; wait 3; key cmd+k; until unavailable; wait 5; widget Setup; settings until open; "
               "settings until state No provider; wait 5; shot setup; key escape; wait 5; settings close; quit"},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", root + "/shots"},
-             {"CALIPER_EXIT_AFTER", "100"}};
-    o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+             {caliper_env::kTestBlueprintUiShots, root + "/shots"},
+             {caliper_env::kExitAfter, "100"}};
+    o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 150000;
     const auto run = acp::run_process(o, lim);
@@ -94,9 +95,9 @@ TEST_CASE("agent settings app: Setup in ⌘K's no-provider state opens the setti
 
 TEST_CASE("agent settings app: a changed setting ends the widget agent at once, and the next ⌘K makes it anew" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_agent_settings_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_agent_settings_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
     if (std::string(CALIPER_BUILDER_TEST_PYTHON).empty()) {
@@ -105,7 +106,7 @@ TEST_CASE("agent settings app: a changed setting ends the widget agent at once, 
                     "CALIPER_BUILDER_TEST_PYTHON for the agent the second ⌘K makes\n");
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("agent-settings-change");
     const std::string ws = root + "/ws";
@@ -125,19 +126,19 @@ TEST_CASE("agent settings app: a changed setting ends the widget agent at once, 
     const std::string files = "files " + data + " api-agent- ";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--api", "--api-port", "0", "--workspace", ws};
-    o.env = {{"CALIPER_DATA_DIR", data},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-             {"CALIPER_TEST_BLUEPRINT_UI",
+    o.env = {{caliper_env::kDataDir, data},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kAutolaunch, "local.run42-dashboard"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kAgentPython, CALIPER_BUILDER_TEST_PYTHON},
+             {caliper_env::kTestBlueprintUi,
               "wait 60; focus curves; wait 3; key cmd+k; until unavailable; " + files + "0; widget Setup; "
               "settings until open; settings preset ollama; until idle; settings model local-model; settings close; "
               "wait 3; key cmd+k; until prompt; " + files + "1; settings model other-model; until idle; " + files +
               "0; key cmd+k; until prompt; " + files + "1; quit"},
-             {"CALIPER_EXIT_AFTER", "100"}};
-    o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+             {caliper_env::kExitAfter, "100"}};
+    o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 150000;
     const auto run = acp::run_process(o, lim);
@@ -169,13 +170,14 @@ TEST_CASE("agent settings app: a changed setting ends the widget agent at once, 
 
 TEST_CASE("agent settings app: List and Probe from the input driver, and a wait that ends at a settled state" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe || std::string(CALIPER_BUILDER_TEST_PYTHON).empty()) {
         std::printf("caliper_agent_settings_app: the List and Probe case is not run: it needs "
-                    "CALIPER_TEST_CALIPER_EXE and CALIPER_BUILDER_TEST_PYTHON\n");
+                    "%s and CALIPER_BUILDER_TEST_PYTHON\n",
+                    caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     std::string why;
     auto server = caliper_host::test::FakeModelServer::start(CALIPER_BUILDER_TEST_PYTHON,
@@ -200,17 +202,17 @@ TEST_CASE("agent settings app: List and Probe from the input driver, and a wait 
     // once on unavailable, a state that does not change by itself.
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", ws};
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-             {"CALIPER_TEST_BLUEPRINT_UI",
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kAutolaunch, "local.run42-dashboard"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kAgentPython, CALIPER_BUILDER_TEST_PYTHON},
+             {caliper_env::kTestBlueprintUi,
               "wait 60; settings open; settings list; settings until done 60; settings probe; settings until done 60; "
               "settings close; focus curves; wait 3; key cmd+k; until prompt 600"},
-             {"CALIPER_EXIT_AFTER", "100"}};
-    o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+             {caliper_env::kExitAfter, "100"}};
+    o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 150000;
     const auto t0 = std::chrono::steady_clock::now();
@@ -240,13 +242,14 @@ TEST_CASE("agent settings app: List and Probe from the input driver, and a wait 
 }
 
 TEST_CASE("agent settings app: the Shared GPU note while a live run is attached" * doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
-    const char* producer_exe = std::getenv("CALIPER_TEST_PRODUCER_EXE");
-    const char* instruments = std::getenv("CALIPER_TEST_INSTRUMENTS");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const char* producer_exe = std::getenv(caliper_env::kTestProducerExe);
+    const char* instruments = std::getenv(caliper_env::kTestInstruments);
     if (!exe || !*exe || !producer_exe || !*producer_exe || !instruments || !*instruments) {
         // Not a skip of the whole entry: the first case still counts.
-        std::printf("caliper_agent_settings_app: the live case is not run: it needs CALIPER_TEST_PRODUCER_EXE and "
-                    "CALIPER_TEST_INSTRUMENTS (macOS)\n");
+        std::printf("caliper_agent_settings_app: the live case is not run: it needs %s and "
+                    "%s (macOS)\n",
+                    caliper_env::kTestProducerExe, caliper_env::kTestInstruments);
         return;
     }
     const std::string root = fresh_dir("agent-settings-live");
@@ -282,16 +285,16 @@ TEST_CASE("agent settings app: the Shared GPU note while a live run is attached"
 
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--instruments", instruments, "--url", link, "--workspace", root + "/ws"};
-    o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-             {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI",
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi,
               "page live; settings until note Shared GPU; settings open; wait 5; shot live; settings close; "
               "key cmd+d; page landing; settings until note none; quit"},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", root},
-             {"CALIPER_EXIT_AFTER", "100"}};
-    o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+             {caliper_env::kTestBlueprintUiShots, root},
+             {caliper_env::kExitAfter, "100"}};
+    o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 150000;
     const auto run = acp::run_process(o, lim);
@@ -313,13 +316,14 @@ TEST_CASE("agent settings app: the Shared GPU note while a live run is attached"
 
 TEST_CASE("agent settings app: first-run local Ollama offers Use Ollama for ⌘K and the side chat" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe || std::string(CALIPER_BUILDER_TEST_PYTHON).empty()) {
         std::printf("caliper_agent_settings_app: the Ollama offer case is not run: it needs "
-                    "CALIPER_TEST_CALIPER_EXE and CALIPER_BUILDER_TEST_PYTHON\n");
+                    "%s and CALIPER_BUILDER_TEST_PYTHON\n",
+                    caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     std::string why;
     auto server = caliper_host::test::FakeModelServer::start(
@@ -340,18 +344,18 @@ TEST_CASE("agent settings app: first-run local Ollama offers Use Ollama for ⌘K
         std::filesystem::create_directories(root + "/apps");
         acp::SpawnOptions o;
         o.argv = {exe, "--hidden", "--api", "--api-port", "0", "--workspace", ws};
-        o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-                 {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
-                 {"CALIPER_WINDOW_SIZE", "960x600"},
-                 {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
-                 {"CALIPER_AGENT_OFFLINE", "1"},
-                 {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-                 {"CALIPER_TEST_OLLAMA_URL", server->base_url()},
-                 {"CALIPER_TEST_BLUEPRINT_UI",
+        o.env = {{caliper_env::kDataDir, root + "/data"},
+                 {caliper_env::kUserInstrumentsDir, root + "/apps"},
+                 {caliper_env::kWindowSize, "960x600"},
+                 {caliper_env::kAutolaunch, "local.run42-dashboard"},
+                 {caliper_env::kAgentOffline, "1"},
+                 {caliper_env::kAgentPython, CALIPER_BUILDER_TEST_PYTHON},
+                 {caliper_env::kTestOllamaUrl, server->base_url()},
+                 {caliper_env::kTestBlueprintUi,
                   "wait 60; settings until ollama; focus curves; wait 3; key cmd+k; until unavailable; "
                   "widget Use Ollama; until prompt; quit"},
-                 {"CALIPER_EXIT_AFTER", "100"}};
-        o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+                 {caliper_env::kExitAfter, "100"}};
+        o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};
         acp::RunLimits lim;
         lim.timeout_ms = 150000;
         const auto run = acp::run_process(o, lim);
@@ -386,19 +390,19 @@ TEST_CASE("agent settings app: first-run local Ollama offers Use Ollama for ⌘K
         std::filesystem::create_directories(root + "/empty-bin");
         acp::SpawnOptions o;
         o.argv = {exe, "--hidden", "--workspace", ws};
-        o.env = {{"CALIPER_DATA_DIR", root + "/data"},
-                 {"CALIPER_USER_INSTRUMENTS_DIR", root + "/apps"},
+        o.env = {{caliper_env::kDataDir, root + "/data"},
+                 {caliper_env::kUserInstrumentsDir, root + "/apps"},
                  {"PATH", root + "/empty-bin"},
-                 {"CALIPER_WINDOW_SIZE", "960x600"},
-                 {"CALIPER_AUTOLAUNCH", "local.run42-dashboard"},
-                 {"CALIPER_AGENT_OFFLINE", "1"},
-                 {"CALIPER_AGENT_PYTHON", CALIPER_BUILDER_TEST_PYTHON},
-                 {"CALIPER_TEST_OLLAMA_URL", server->base_url()},
-                 {"CALIPER_TEST_BLUEPRINT_UI",
+                 {caliper_env::kWindowSize, "960x600"},
+                 {caliper_env::kAutolaunch, "local.run42-dashboard"},
+                 {caliper_env::kAgentOffline, "1"},
+                 {caliper_env::kAgentPython, CALIPER_BUILDER_TEST_PYTHON},
+                 {caliper_env::kTestOllamaUrl, server->base_url()},
+                 {caliper_env::kTestBlueprintUi,
                   "wait 60; settings until ollama; chat open; chat until no_agent; chat until ollama; "
                   "chat use-ollama; chat until idle; quit"},
-                 {"CALIPER_EXIT_AFTER", "100"}};
-        o.env_remove = {"CALIPER_AGENT_TEST_SCRIPT", "ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY", "OPENAI_API_KEY"};
+                 {caliper_env::kExitAfter, "100"}};
+        o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};
         acp::RunLimits lim;
         lim.timeout_ms = 150000;
         const auto run = acp::run_process(o, lim);

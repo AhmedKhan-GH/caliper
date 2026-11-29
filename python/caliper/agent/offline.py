@@ -44,7 +44,9 @@ import socket
 import sys
 from urllib.parse import urlsplit
 
-OFFLINE_ENV = "CALIPER_AGENT_OFFLINE"
+from .._env_gen import CALIPER_AGENT_OFFLINE, CALIPER_AGENT_TEST_SCRIPT
+
+OFFLINE_ENV = CALIPER_AGENT_OFFLINE
 OFFLINE_CODE = "agent.offline"
 _LOOPBACK_NAMES = frozenset({"localhost", "localhost.", "ip6-localhost", "ip6-loopback"})
 
@@ -113,7 +115,7 @@ def check_provider(kind: str, *, base_url: str | None = None, transport=None) ->
         if is_stub_transport(transport):
             return
         raise OfflineError(f"{OFFLINE_ENV} is set, so the sidecar does not reach the Claude API; a test must give "
-                           "the scripted model (CALIPER_AGENT_TEST_SCRIPT) or a loopback server.")
+                           f"the scripted model ({CALIPER_AGENT_TEST_SCRIPT}) or a loopback server.")
     host = urlsplit(base_url or "").hostname
     if not is_loopback_host(host):
         raise OfflineError(f"{OFFLINE_ENV} is set, so the sidecar reaches only a model server on a loopback "

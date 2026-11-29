@@ -9,6 +9,7 @@ import time
 
 import torch
 
+from .._env_gen import CALIPER_PRESET_MANIFEST
 from .._intervention_protocol import internal_forward
 from ._memory import CleanStop, autorelease_scope
 
@@ -17,7 +18,7 @@ class _HostedPresetsMixin:
     """Preset actions loaded from an external circuit intervention manifest."""
 
     def _dallas_manifest_path(self) -> Path | None:
-        raw = os.environ.get("CALIPER_PRESET_MANIFEST", "").strip()
+        raw = os.environ.get(CALIPER_PRESET_MANIFEST, "").strip()
         if not raw:
             return None
         manifest = Path(raw).expanduser()

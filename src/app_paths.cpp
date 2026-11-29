@@ -1,4 +1,5 @@
 #include "app_paths.h"
+#include "host/env_gen.h"
 
 #include <atomic>
 #include <cstdio>
@@ -72,8 +73,8 @@ std::atomic<const char*> g_guard_what{nullptr};
 // Why the environment makes this a test or hidden run, "" when it does not:
 // CALIPER_HIDDEN=1, or the first CALIPER_TEST_* variable that is not empty.
 std::string guard_reason_from_environment() {
-    if (const char* h = std::getenv("CALIPER_HIDDEN"); h && std::strcmp(h, "1") == 0)
-        return "the hidden app (CALIPER_HIDDEN=1)";
+    if (const char* h = std::getenv(caliper_env::kHidden); h && std::strcmp(h, "1") == 0)
+        return std::string("the hidden app (") + caliper_env::kHidden + "=1)";
     static const char kPrefix[] = "CALIPER_TEST_";
     for (char** e = environment(); e && *e; ++e) {
         const char* kv = *e;
@@ -94,7 +95,7 @@ struct DefaultDir {
 
 const DefaultDir& resolved_default() {
     static const DefaultDir dir = [] {
-        if (const char* env = std::getenv("CALIPER_DATA_DIR"); env && *env)
+        if (const char* env = std::getenv(caliper_env::kDataDir); env && *env)
             return DefaultDir{fs::path(env).string(), true};
         return DefaultDir{os_app_data_dir().string(), false};
     }();
@@ -130,10 +131,10 @@ const std::string& default_app_data_dir() {
         if (!why.empty()) {
             std::fprintf(stderr,
                          dir.given ? "caliper: %s was given a data folder inside your app-data folder, %s; set "
-                                     "CALIPER_DATA_DIR to a folder of its own\n"
+                                     "%s to a folder of its own\n"
                                    : "caliper: %s has no data folder of its own and would use your "
-                                     "app-data folder %s; set CALIPER_DATA_DIR to a folder of its own\n",
-                         why.c_str(), dir.path.c_str());
+                                     "app-data folder %s; set %s to a folder of its own\n",
+                         why.c_str(), dir.path.c_str(), caliper_env::kDataDir);
             std::fflush(stdout);
             std::fflush(stderr);
             // No static destructors: other threads may be running.
@@ -213,7 +214,7 @@ std::string shipped_instruments_dir() {
 }
 
 std::string user_instruments_dir() {
-    if (const char* dir = std::getenv("CALIPER_USER_INSTRUMENTS_DIR"); dir && *dir)
+    if (const char* dir = std::getenv(caliper_env::kUserInstrumentsDir); dir && *dir)
         return dir;
     return (fs::path(app_data_location()) / "instruments").string();
 }

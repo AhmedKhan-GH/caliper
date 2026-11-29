@@ -18,6 +18,19 @@ import re
 import sys
 from typing import Any
 
+from ._env_gen import (
+    CALIPER_CONTROL_QUEUE_BYTES,
+    CALIPER_GPU_MEMORY_BYTES,
+    CALIPER_HISTORY_BUDGET,
+    CALIPER_HUB_QUEUE_BYTES,
+    CALIPER_HUB_RETAINED_BYTES,
+    CALIPER_INTERP_MEMORY_BUDGET,
+    CALIPER_KEEP_BYTES,
+    CALIPER_MACHINE_RAM_BYTES,
+    CALIPER_PROGRAM_OUTPUT_BYTES,
+    CALIPER_WS_QUEUE_BYTES,
+)
+
 __all__ = [
     "MachineInfo",
     "BudgetShareRule",
@@ -91,43 +104,43 @@ class BudgetShareRule:
 HISTORY_BUDGET_RULE = BudgetShareRule(
     0.02,
     768 << 20,
-    "CALIPER_HISTORY_BUDGET",
+    CALIPER_HISTORY_BUDGET,
     "2% of physical RAM (768 MiB floor) for retained series history",
 )
 WS_QUEUE_BUDGET_RULE = BudgetShareRule(
     0.01,
     512 << 20,
-    "CALIPER_WS_QUEUE_BYTES",
+    CALIPER_WS_QUEUE_BYTES,
     "1% of physical RAM (512 MiB floor) for WebSocket outbound queue",
 )
 HUB_QUEUE_BUDGET_RULE = BudgetShareRule(
     0.005,
     160 << 20,
-    "CALIPER_HUB_QUEUE_BYTES",
+    CALIPER_HUB_QUEUE_BYTES,
     "0.5% of physical RAM (160 MiB floor) for hub peer send queue",
 )
 HUB_RETAINED_BUDGET_RULE = BudgetShareRule(
     0.02,
     1 << 30,
-    "CALIPER_HUB_RETAINED_BYTES",
+    CALIPER_HUB_RETAINED_BYTES,
     "2% of physical RAM (1 GiB floor) for hub retained snapshot and series cache",
 )
 CONTROL_QUEUE_BUDGET_RULE = BudgetShareRule(
     0.001,
     16 << 20,
-    "CALIPER_CONTROL_QUEUE_BYTES",
+    CALIPER_CONTROL_QUEUE_BYTES,
     "0.1% of physical RAM (16 MiB floor) for per-connection control frame queue",
 )
 KEEP_BUDGET_RULE = BudgetShareRule(
     0.02,
     1 << 30,
-    "CALIPER_KEEP_BYTES",
+    CALIPER_KEEP_BYTES,
     "2% of physical RAM (1 GiB floor) for retained managed-run checkpoints",
 )
 PROGRAM_OUTPUT_BUDGET_RULE = BudgetShareRule(
     0.002,
     64 << 20,
-    "CALIPER_PROGRAM_OUTPUT_BYTES",
+    CALIPER_PROGRAM_OUTPUT_BYTES,
     "0.2% of physical RAM (64 MiB floor) for retained program output buffers",
 )
 
@@ -301,7 +314,7 @@ def _psutil_physical_ram_bytes() -> int:
 
 def physical_ram_bytes(*, platform: str | None = None, cgroup_max_text: str | None = None) -> int:
     """Return usable physical RAM in bytes, honoring ``CALIPER_MACHINE_RAM_BYTES``."""
-    override = _env_byte_size("CALIPER_MACHINE_RAM_BYTES")
+    override = _env_byte_size(CALIPER_MACHINE_RAM_BYTES)
     if override is not None:
         return override
 
@@ -364,7 +377,7 @@ def gpu_memory_bytes(device: Any = None) -> int:
     ``torch.cuda.get_device_properties(device).total_memory``. Returns ``0`` when no
     accelerator is selected or available.
     """
-    override = _env_byte_size("CALIPER_GPU_MEMORY_BYTES")
+    override = _env_byte_size(CALIPER_GPU_MEMORY_BYTES)
     if override is not None:
         return override
 
@@ -480,7 +493,7 @@ def program_output_bytes(*, ram_bytes: int | None = None) -> int:
 
 def interp_host_budget_bytes(ram_bytes: int | None = None) -> int:
     """Host RSS budget for interpretability runs (80% of RAM, or ``CALIPER_INTERP_MEMORY_BUDGET``)."""
-    override = _env_byte_size("CALIPER_INTERP_MEMORY_BUDGET")
+    override = _env_byte_size(CALIPER_INTERP_MEMORY_BUDGET)
     if override is not None:
         return override
     total = physical_ram_bytes() if ram_bytes is None else int(ram_bytes)
@@ -502,7 +515,7 @@ def interp_memory_budget_bytes(
     - CUDA: CUDA device ``total_memory`` directly (fallback 80% of RAM).
     - CPU: 80% of physical RAM (1 GiB fallback only when RAM cannot be read).
     """
-    override = _env_byte_size("CALIPER_INTERP_MEMORY_BUDGET")
+    override = _env_byte_size(CALIPER_INTERP_MEMORY_BUDGET)
     if override is not None:
         return override
 

@@ -1,4 +1,5 @@
 #include "mouse_latency.h"
+#include "env_gen.h"
 
 #import <AppKit/AppKit.h>
 #define GLFW_EXPOSE_NATIVE_COCOA
@@ -167,7 +168,7 @@ void scroll_callback(GLFWwindow* w, double x, double y) {
 } // namespace
 
 void mouse_latency_start(GLFWwindow* window) {
-    const char* path = std::getenv("CALIPER_MOUSE_LOG");
+    const char* path = std::getenv(caliper_env::kMouseLog);
     if (trace || !path || !*path || !ImGui::GetCurrentContext()) return;
     FILE* file = std::fopen(path, "a");
     if (!file) return;

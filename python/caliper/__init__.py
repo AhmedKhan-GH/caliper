@@ -42,9 +42,11 @@ import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from . import _env_gen
+
 # A process that the app's model runner started ends when the app ends, also when the app crashes
 # before the script calls watch() or param(). Without CALIPER_RUN_APP_PID nothing of this loads.
-if os.environ.get("CALIPER_RUN_APP_PID"):
+if os.environ.get(_env_gen.CALIPER_RUN_APP_PID):
     from . import _managed
     _managed.watch_parent()
 
@@ -179,7 +181,7 @@ def _auto_routes() -> tuple:
         if _auto_tried:
             return _routes
         _auto_tried = True
-        if os.environ.get("CALIPER_SESSION", "1") == "0":
+        if os.environ.get(_env_gen.CALIPER_SESSION, "1") == "0":
             return _routes
         try:
             session()

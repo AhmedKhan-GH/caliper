@@ -2,6 +2,7 @@
 #include "builder/agent_settings.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <caliper_builder/agent/key_store.h>
@@ -1083,9 +1084,9 @@ void AgentSettings::run_probe(std::vector<std::string> extra, bool list_only) {
         const fs::path source(options_.source);
         spawn.env = {{"PYTHONPATH", (source / "python").string()},
                      {"PYTHONDONTWRITEBYTECODE", "1"},
-                     {"CALIPER_PROBE_HEARTBEAT", "1"}};
+                     {caliper_env::kProbeHeartbeat, "1"}};
     } else {
-        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}, {"CALIPER_PROBE_HEARTBEAT", "1"}};
+        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}, {caliper_env::kProbeHeartbeat, "1"}};
     }
     for (const auto& v : options_.probe_env) spawn.env.push_back(v);
     spawn.env_remove = options_.probe_env_remove;

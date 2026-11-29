@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from .._ablate import suspend
+from .._env_gen import CALIPER_AGENT_OFFLINE
 from .._interpret_protocol import MAX_STRING, text as _valid_text
 from .._intervention_protocol import InterventionError, internal_forward
 from ._graph import (
@@ -1041,7 +1042,7 @@ class Backend:
             return []
 
         np_id = self.dictionary.metadata.get("neuronpedia_id")
-        if allow_online and np_id and os.environ.get("CALIPER_AGENT_OFFLINE") != "1":
+        if allow_online and np_id and os.environ.get(CALIPER_AGENT_OFFLINE) != "1":
             try:
                 from sae_lens.analysis.neuronpedia_integration import get_neuronpedia_feature
                 np_model, np_layer_ds = str(np_id).split("/", 1)

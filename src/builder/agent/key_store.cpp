@@ -5,6 +5,8 @@
 #include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/presets_json.h>
 
+#include "env_gen.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -33,14 +35,14 @@ const char* const kOverrideVariables[] = {
     "PYDANTIC_AI_GATEWAY_API_KEY", "LOGFIRE_TOKEN",
     // The sidecar's test switch, which replaces the Claude API with a scripted
     // file; the app never passes it on.
-    "CALIPER_AGENT_TEST_SCRIPT",
+    caliper_env::kAgentTestScript,
 };
 
 // The variables a key reaches the sidecar in; each spawn keeps only the one of
 // the provider chosen.
-const char* const kKeyVariables[] = {"ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY"};
+const char* const kKeyVariables[] = {"ANTHROPIC_API_KEY", caliper_env::kModelApiKey};
 constexpr const char* kCustomPrefix = "custom-";
-constexpr const char* kCustomKeyVariable = "CALIPER_MODEL_API_KEY";
+constexpr const char* kCustomKeyVariable = caliper_env::kModelApiKey;
 
 bool is_custom_account(const std::string& provider) {
     static const std::regex kCustom("^custom-[0-9a-f]{12}$");

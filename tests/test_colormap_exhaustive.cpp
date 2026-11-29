@@ -9,6 +9,7 @@
 // CALIPER_TEST_THREADS sets the threads, 6 by default and at most 6, the machine's share of a
 // heavy job. CALIPER_EXHAUSTIVE_RANGES=<n> runs only the first n ranges, the small case whose peak
 // memory is measured before a full run; the test fails then, so that it never passes as one.
+#include "../src/host/env_gen.h"
 #include "gfx/colormap_keys.h"
 #include "shaders/colormap_cases.h"
 #include "tensor_bridge.h"
@@ -64,16 +65,16 @@ void compare(const colormap_cases::Range& r, const shaders::Cmap& c, uint64_t be
 }  // namespace
 
 int main() {
-    const char* slow = std::getenv("CALIPER_SLOW_TESTS");
+    const char* slow = std::getenv(caliper_env::kSlowTests);
     if (slow == nullptr || std::strcmp(slow, "1") != 0) {
-        std::printf("skipped: the exhaustive colormap test runs with CALIPER_SLOW_TESTS=1 (label slow)\n");
+        std::printf("skipped: the exhaustive colormap test runs with %s=1 (label slow)\n", caliper_env::kSlowTests);
         return 77;
     }
     int threads = 6;
-    if (const char* t = std::getenv("CALIPER_TEST_THREADS")) threads = std::max(1, std::min(6, std::atoi(t)));
+    if (const char* t = std::getenv(caliper_env::kTestThreads)) threads = std::max(1, std::min(6, std::atoi(t)));
     const auto& ranges = colormap_cases::ranges();
     size_t range_count = ranges.size();
-    if (const char* n = std::getenv("CALIPER_EXHAUSTIVE_RANGES"))
+    if (const char* n = std::getenv(caliper_env::kExhaustiveRanges))
         range_count = size_t(std::max(1, std::min(int(ranges.size()), std::atoi(n))));
     double load[3] = {};
 #if !defined(_WIN32)
@@ -124,7 +125,7 @@ int main() {
         total += sum.compared;
     }
     if (range_count != ranges.size()) {
-        std::printf("FAILED: only %zu of %zu ranges ran (CALIPER_EXHAUSTIVE_RANGES)\n", range_count, ranges.size());
+        std::printf("FAILED: only %zu of %zu ranges ran (%s)\n", range_count, ranges.size(), caliper_env::kExhaustiveRanges);
         failed = 1;
     }
 #if !defined(_WIN32)

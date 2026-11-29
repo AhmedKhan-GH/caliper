@@ -38,11 +38,13 @@ from torchvision import datasets, transforms
 import caliper
 # --8<-- [end:imports]
 
+from caliper import _env_gen
+
 # Standard PyTorch MNIST normalization constants (pytorch/examples/mnist/main.py).
 MNIST_MEAN = (0.1307,)
 MNIST_STD = (0.3081,)
 DEFAULT_DATA_DIR = Path(
-    os.environ.get("CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache" / "caliper" / "mnist"))
+    os.environ.get(_env_gen.CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
 
 
@@ -293,7 +295,7 @@ def train(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    default_mode = "none" if os.environ.get("CALIPER_RUN_DIR") else "window"
+    default_mode = "none" if os.environ.get(_env_gen.CALIPER_RUN_DIR) else "window"
     ap = argparse.ArgumentParser(
         prog="python -m caliper.examples.mnist",
         description="Train the PyTorch MNIST CNN with live Caliper views.",

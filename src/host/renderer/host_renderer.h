@@ -1,4 +1,5 @@
 #pragma once
+#include "../env_gen.h"
 #include <caliper/tensor.h>
 #include <cstdint>
 #include <cstdlib>
@@ -277,9 +278,9 @@ protected:
     // be tested on a machine whose GPU works (docs/reference/folders-and-environment.md).
     // Each begins with `if (forced_start_failure()) return false;`.
     bool forced_start_failure() {
-        const char* v = std::getenv("CALIPER_TEST_RENDERER_FAIL");
+        const char* v = std::getenv(caliper_env::kTestRendererFail);
         if (!v || std::strcmp(v, "1") != 0) return false;
-        return !start_failed("CALIPER_TEST_RENDERER_FAIL=1 made its start fail");
+        return !start_failed(std::string(caliper_env::kTestRendererFail) + "=1 made its start fail");
     }
 
 private:

@@ -44,9 +44,28 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / "python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "python"))
+
+from caliper._env_gen import (  # noqa: E402
+    CALIPER_AGENT_OFFLINE,
+    CALIPER_API,
+    CALIPER_AUTOLAUNCH,
+    CALIPER_DATA_DIR,
+    CALIPER_EXIT_AFTER,
+    CALIPER_HIDDEN,
+    CALIPER_INSTRUMENT_PATH,
+    CALIPER_MNIST_DATA_DIR,
+    CALIPER_RUN_PYTHON,
+    CALIPER_TEST_APPROVALS,
+    CALIPER_USER_INSTRUMENTS_DIR,
+    CALIPER_WINDOW_SIZE,
+    CALIPER_WORKSPACE,
+)
+
 TRAIN_SCRIPT = ROOT / "python" / "caliper" / "examples" / "mnist.py"
 DEFAULT_DATA_DIR = Path(
-    os.environ.get("CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache" / "caliper" / "mnist"))
+    os.environ.get(CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
 
 PLACES = {"caliper": "caliper", "caliper-mcp": "src/builder/mcp/caliper-mcp"}
@@ -728,7 +747,7 @@ def run_all(a: argparse.Namespace) -> dict:
 
     env = {
         k: v for k, v in os.environ.items()
-        if k not in ("CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_INSTRUMENT_PATH")
+        if k not in (CALIPER_API, CALIPER_AUTOLAUNCH, CALIPER_EXIT_AFTER, CALIPER_INSTRUMENT_PATH)
         and not k.startswith("CALIPER_RUN_")
     }
     env["PYTHONPATH"] = str(ROOT / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -757,14 +776,14 @@ def run_all(a: argparse.Namespace) -> dict:
 
     data_dir = Path(a.data_dir).expanduser().resolve()
     env.update({
-        "CALIPER_AGENT_OFFLINE": "1",
-        "CALIPER_HIDDEN": "1",
-        "CALIPER_DATA_DIR": str(work / "data"),
-        "CALIPER_USER_INSTRUMENTS_DIR": str(work / "user"),
-        "CALIPER_WINDOW_SIZE": "1280x800",
-        "CALIPER_WORKSPACE": str(ws),
-        "CALIPER_RUN_PYTHON": a.python,
-        "CALIPER_MNIST_DATA_DIR": str(data_dir),
+        CALIPER_AGENT_OFFLINE: "1",
+        CALIPER_HIDDEN: "1",
+        CALIPER_DATA_DIR: str(work / "data"),
+        CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
+        CALIPER_WINDOW_SIZE: "1280x800",
+        CALIPER_WORKSPACE: str(ws),
+        CALIPER_RUN_PYTHON: a.python,
+        CALIPER_MNIST_DATA_DIR: str(data_dir),
     })
     approvals = work / "approvals.txt"
     approvals.write_text("")
@@ -777,7 +796,7 @@ def run_all(a: argparse.Namespace) -> dict:
     try:
         app = subprocess.Popen(
             [a.app, "--hidden", "--api", "--api-port", "0"],
-            env=dict(env, CALIPER_TEST_APPROVALS=str(approvals)),
+            env={**env, CALIPER_TEST_APPROVALS: str(approvals)},
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         procs.append(app)

@@ -43,6 +43,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx2
 
+from .._env_gen import CALIPER_DATA_DIR
 from .._names_gen import PRODUCT_TITLES
 from .._versions_gen import HTTP_API_PREFIX
 from .keyguard import SCRUBBER, describe_exception
@@ -106,7 +107,7 @@ class ToolOutput:
 
 def default_api_file(environ: dict | None = None) -> Path:
     env = os.environ if environ is None else environ
-    data_dir = env.get("CALIPER_DATA_DIR", "")
+    data_dir = env.get(CALIPER_DATA_DIR, "")
     if data_dir:
         return Path(data_dir) / "api.json"
     home = Path.home()

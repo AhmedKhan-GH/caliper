@@ -62,6 +62,7 @@
 //
 // Built only with CALIPER_WITH_BUILDER.
 // ============================================================================
+#include "../env_gen.h"
 #include "builder/widget_surface.h"   // WidgetRect, WidgetMeasure, WidgetFont
 #include "progress_watchdog.h"
 
@@ -304,7 +305,7 @@ public:
         // Added to the probe's environment, and removed from it; the probe
         // also inherits CALIPER_AGENT_OFFLINE through the key store.
         std::vector<caliper_builder::acp::EnvVar> probe_env;
-        std::vector<std::string> probe_env_remove = {"CALIPER_AGENT_TEST_SCRIPT"};
+        std::vector<std::string> probe_env_remove = {caliper_env::kAgentTestScript};
         int probe_timeout_ms = caliper_host::clamp_silence_int_ms(caliper_host::probe_silence_ms());
         // Loopback Ollama address to probe once on first run when no provider
         // is set up; empty disables automatic detection (hermetic unit tests).

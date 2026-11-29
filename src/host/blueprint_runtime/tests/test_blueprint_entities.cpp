@@ -9,6 +9,7 @@
 // CALIPER_BLUEPRINT_TEST_DUMP=<folder> keeps each picture.
 #include <doctest/doctest.h>
 
+#include "../../env_gen.h"
 #include "blueprint_runtime/blueprint_entities.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
@@ -184,7 +185,7 @@ BlueprintRuntime::SceneLayer canvas_layer(BlueprintOffscreen* c) {
 }
 
 void dump(const Image& img, const char* name) {
-    if (const char* dir = std::getenv("CALIPER_BLUEPRINT_TEST_DUMP"); dir && *dir && !img.px.empty())
+    if (const char* dir = std::getenv(caliper_env::kBlueprintTestDump); dir && *dir && !img.px.empty())
         caliper_host::export_write_png_atomic(std::string(dir) + "/" + name, img.px.data(), uint32_t(img.w),
                                               uint32_t(img.h));
 }
