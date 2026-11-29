@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The driver of the hosted runs acceptance test and its check script.
 
-It starts the hidden app with no script and caliper-mcp as a child over stdio, copies examples/mnist/train.py
+It starts the hidden app with no script and caliper-mcp as a child over stdio, copies python/caliper/examples/mnist.py
 and tests/hosted_runs/infer.py into a throwaway workspace, and sends tests/hosted_runs/transcript.jsonl through the MCP
 tools. The model runner of the app starts, forks and stops the scripts. The driver waits on events and on
 published state, never for a fixed time. Without a window and without the network. Exit code 0 passes,
@@ -335,7 +335,7 @@ def run(a):
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
-    (ws / "train.py").write_text((ROOT / "examples" / "mnist" / "train.py").read_text())
+    (ws / "train.py").write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
     (ws / "infer.py").write_text((HERE / "infer.py").read_text())
     mnist_data = Path(
         os.environ.get("CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache" / "caliper" / "mnist"))
