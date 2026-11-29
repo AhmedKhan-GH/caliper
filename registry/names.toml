@@ -142,11 +142,11 @@ title = "Caliper Agent"
 code_names = ["caliper-agent", "caliper.agent"]
 summary = "Agent executable (`caliper-agent`) that powers inline widget sessions and runs in the side chat of Caliper App."
 glossary = "Agent executable (`caliper-agent`) that powers inline widget sessions and runs as a custom agent in the side chat of Caliper App. See [Caliper Agent](../agents/widget-agent.md)."
-source = "pyproject.toml defines the `caliper-agent` script entry point for `src/builder/agent/caliper_agent`."
+source = "pyproject.toml defines the `caliper-agent` script entry point for `python/caliper/agent`."
 status = "active"
 copies = [
-    { file = "pyproject.toml", pattern = '^(?P<value>caliper-agent) = "caliper_agent\.cli:main"$' },
-    { file = "src/builder/agent/caliper_agent/__init__.py", pattern = '^"""(?P<value>caliper-agent): the widget agent of Caliper\.$' },
+    { file = "pyproject.toml", pattern = '^(?P<value>caliper-agent) = "caliper\.agent\.cli:main"$' },
+    { file = "python/caliper/agent/__init__.py", pattern = '^"""(?P<value>caliper-agent): the widget agent of Caliper\.$' },
 ]
 
 # ---------------------------------------------------------------------------
@@ -262,7 +262,7 @@ source = "Shipped instruments under `examples/` declare manifest IDs under `ai.c
 status = "active"
 copies = [
     { file = "examples/hello_world/hello_world.caliper.toml", pattern = '^id\s*=\s*"(?P<value>ai\.caliperapp\.)hello-world"$' },
-    { file = "examples/mnist/instrument/mnist.caliper.toml", pattern = '^id\s*=\s*"(?P<value>ai\.caliperapp\.)mnist"$' },
+    { file = "examples/mnist/mnist.caliper.toml", pattern = '^id\s*=\s*"(?P<value>ai\.caliperapp\.)mnist"$' },
 ]
 
 [fixed.test_id_prefix]
@@ -355,7 +355,7 @@ summary = "Executable name of Caliper Agent."
 source = "pyproject.toml registers `caliper-agent` under `[project.scripts]`."
 status = "active"
 copies = [
-    { file = "pyproject.toml", pattern = '^(?P<value>caliper-agent) = "caliper_agent\.cli:main"$' },
+    { file = "pyproject.toml", pattern = '^(?P<value>caliper-agent) = "caliper\.agent\.cli:main"$' },
 ]
 
 [fixed.instrument_manifest_ext]
@@ -396,8 +396,8 @@ source = "Caliper replaced this term with `instrument`, and blueprint tests veri
 status = "retired"
 replaced_by = "instrument"
 copies = [
-    { file = "src/builder/blueprint/tests/test_codec.cpp", pattern = 'parse\("caliper_blueprint = 3\\n\[applet\]\\nid = \\"a\\"\\n"\)' },
-    { file = "src/builder/blueprint/tests/test_schema.cpp", pattern = '\{"caliper_blueprint": 3, "applet": \{"id": "a"\}\}' },
+    { file = "src/builder/blueprint/tests/test_codec.cpp", pattern = 'parse\("caliper_blueprint = 4\\n\[applet\]\\ntitle = \\"a\\"\\n"\)' },
+    { file = "src/builder/blueprint/tests/test_schema.cpp", pattern = '\{"caliper_blueprint": 4, "applet": \{"title": "a"\}\}' },
 ]
 
 [retired.spec]
