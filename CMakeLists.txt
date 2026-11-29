@@ -93,10 +93,6 @@ option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core
 option(CALIPER_BUILD_VIEWER "Build the caliper_viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
-# slang is configured EXCLUDE_FROM_ALL and linked by nothing that
-# libcaliper / the caliper exe / the tests need. OFF skips its configure
-# (slang's boost_regex/mimalloc network clones).
-option(CALIPER_WITH_SLANG "Configure the vendored slang (SystemVerilog) library" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
 # caliper-acp-harness, caliper-builder-host and their tests. ON also links
