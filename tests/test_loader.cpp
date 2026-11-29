@@ -2,12 +2,22 @@
 #include "instrument_loader.h"
 #include "test_temp.h"
 #include <caliper/fixture_host.h>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 // POSIX setenv/unsetenv don't exist on MSVC; _putenv_s with "" removes.
 #define setenv(k, v, overwrite) _putenv_s(k, v)
 #define unsetenv(k) _putenv_s(k, "")
@@ -274,6 +284,132 @@ TEST_CASE("data stamp: concurrent raises keep the highest schema") {
                          e.path().filename() != ".caliper-data.lock";
         CHECK(leftovers == 0);
     }
+}
+
+TEST_CASE("data stamp: raise succeeds while the stamp is held open for reading") {
+    // Hold the stamp open for reading while a raise replaces it. On Windows,
+    // MoveFileExW(MOVEFILE_REPLACE_EXISTING) fails with ERROR_ACCESS_DENIED even
+    // when the open handle specifies FILE_SHARE_DELETE. POSIX-semantics rename
+    // through SetFileInformationByHandle(FileRenameInfoEx) replaces the
+    // directory entry without disturbing the open handle or leaving temp files.
+    TempDir t("stamp-held-open");
+    const std::string d = (t.path / "data").string();
+    REQUIRE(raise_data_schema_stamp(d, 1));
+    const fs::path stamp = fs::path(d) / kDataStampName;
+
+    auto count_leftovers = [&] {
+        int leftovers = 0;
+        for (const auto& e : fs::directory_iterator(d))
+            leftovers += e.path().filename() != kDataStampName &&
+                         e.path().filename() != ".caliper-data.lock";
+        return leftovers;
+    };
+
+#ifdef _WIN32
+    struct HandleGuard {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        ~HandleGuard() {
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    };
+    const std::wstring wstamp = stamp.wstring();
+    HandleGuard held{CreateFileW(
+        wstamp.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+    REQUIRE(held.h != INVALID_HANDLE_VALUE);
+
+    CHECK(raise_data_schema_stamp(d, 2));
+    CHECK(read_data_schema_stamp(d) == 2);
+    CHECK(count_leftovers() == 0);
+
+    // The pre-existing handle still reads the unlinked schema-1 contents.
+    char buf[256] = {};
+    DWORD got = 0;
+    CHECK(ReadFile(held.h, buf, (DWORD)(sizeof(buf) - 1), &got, nullptr) != 0);
+    CHECK(std::string(buf, got).find("schema = 1") != std::string::npos);
+
+    CloseHandle(held.h);
+    held.h = INVALID_HANDLE_VALUE;
+#else
+    std::ifstream held(stamp, std::ios::binary);
+    REQUIRE(held.good());
+
+    CHECK(raise_data_schema_stamp(d, 2));
+    CHECK(read_data_schema_stamp(d) == 2);
+    CHECK(count_leftovers() == 0);
+
+    std::ostringstream old_text;
+    old_text << held.rdbuf();
+    CHECK(old_text.str().find("schema = 1") != std::string::npos);
+    held.close();
+#endif
+    CHECK(read_data_schema_stamp(d) == 2);
+}
+
+TEST_CASE("data stamp: concurrent readers do not fail raises") {
+    // Forces contention between read_data_schema_stamp() and
+    // raise_data_schema_stamp() on one folder. Readers and writers must
+    // serialize under the stamp lock so a reader never blocks a replacement or
+    // observes a missing or regressed stamp.
+    TempDir t("stamp-rw-race");
+    const std::string d = (t.path / "data").string();
+    REQUIRE(raise_data_schema_stamp(d, 1));
+
+    constexpr int kReaders = 4;
+    constexpr uint32_t kRaises = 64;
+    std::atomic<int> ready{0};
+    std::atomic<bool> done{false};
+    int reads[kReaders] = {};
+    int zero_reads[kReaders] = {};
+    int regressions[kReaders] = {};
+    int out_of_range[kReaders] = {};
+
+    std::vector<std::thread> readers;
+    for (int r = 0; r < kReaders; r++) {
+        readers.emplace_back([&, r] {
+            uint32_t prev = 0;
+            bool signaled = false;
+            while (!done.load(std::memory_order_acquire)) {
+                const uint32_t v = read_data_schema_stamp(d);
+                reads[r]++;
+                if (v == 0) zero_reads[r]++;
+                if (v > kRaises) out_of_range[r]++;
+                if (v < prev) regressions[r]++;
+                if (v > prev) prev = v;
+                if (!signaled) {
+                    signaled = true;
+                    ready.fetch_add(1, std::memory_order_release);
+                }
+                std::this_thread::yield();
+            }
+        });
+    }
+
+    while (ready.load(std::memory_order_acquire) < kReaders)
+        std::this_thread::yield();
+
+    int failed_raises = 0;
+    for (uint32_t s = 2; s <= kRaises; s++) {
+        if (!raise_data_schema_stamp(d, s)) failed_raises++;
+    }
+
+    done.store(true, std::memory_order_release);
+    for (auto& rd : readers) rd.join();
+
+    CHECK(failed_raises == 0);
+    CHECK(read_data_schema_stamp(d) == kRaises);
+    for (int r = 0; r < kReaders; r++) {
+        CHECK(reads[r] > 0);
+        CHECK(zero_reads[r] == 0);
+        CHECK(regressions[r] == 0);
+        CHECK(out_of_range[r] == 0);
+    }
+    int leftovers = 0;
+    for (const auto& e : fs::directory_iterator(d))
+        leftovers += e.path().filename() != kDataStampName &&
+                     e.path().filename() != ".caliper-data.lock";
+    CHECK(leftovers == 0);
 }
 
 TEST_CASE("data stamp: raised before initialize(), even when it fails") {
