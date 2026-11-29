@@ -883,7 +883,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
     co.agent_env = spawn.env;
     co.agent_env_remove = spawn.env_remove;
     co.agent_cwd = w.ws;
-    co.request_timeout_ms = 60000;
+    co.request_timeout_ms = caliper_builder::acp::default_acp_silence_ms();
     co.stall_timeout_ms = o.timeout_s * 1000;
     acp::AcpClient client(co);
     acp::AgentInfo info;

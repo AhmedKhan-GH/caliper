@@ -1,5 +1,7 @@
 #include <caliper_builder/acp/acp_client.h>
 
+#include "progress_watchdog.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -16,6 +18,10 @@ namespace caliper_builder::acp {
 
 using nlohmann::json;
 using clock_type = std::chrono::steady_clock;
+
+int default_acp_silence_ms() {
+    return caliper_host::clamp_silence_int_ms(caliper_host::acp_silence_ms());
+}
 
 namespace {
 
@@ -261,7 +267,7 @@ struct AcpClient::State {
     std::int64_t prompt_call_id = -1;
     bool cancel_requested = false;
     bool stall_reported = false;
-    clock_type::time_point last_action;  // the client's last prompt or answer
+    caliper_host::ProgressWatchdog turn_watchdog_{0};  // turn silence detector
     struct OpenPermission {
         json rpc_id;
         std::vector<std::string> option_ids;
@@ -306,10 +312,23 @@ struct AcpClient::State {
             std::size_t got = 0;
             const IoStatus st = process->read_stderr(buf.data(), buf.size(), &got, 50);
             if (st == IoStatus::ok) {
-                std::lock_guard<std::mutex> lock(log_mutex);
-                stderr_log.append(buf.data(), got);
-                const std::size_t cap = options.stderr_log_bytes;
-                if (stderr_log.size() > cap) stderr_log.erase(0, stderr_log.size() - cap);
+                {
+                    std::lock_guard<std::mutex> lock(log_mutex);
+                    stderr_log.append(buf.data(), got);
+                    const std::size_t cap = options.stderr_log_bytes;
+                    if (stderr_log.size() > cap) stderr_log.erase(0, stderr_log.size() - cap);
+                }
+                if (got > 0) {
+                    bool active = false;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        active = !started || session_id.empty() || turn_active;
+                    }
+                    if (active) {
+                        turn_watchdog_.touch(got);
+                        if (peer) peer->note_progress(got);
+                    }
+                }
             } else if (st == IoStatus::eof || st == IoStatus::error) {
                 break;
             } else if (shutting_down && !process_running()) {
@@ -422,6 +441,7 @@ void AcpClient::State::on_update(const json& params) {
         ev.kind = AcpEventKind::other_update;
         ev.raw = u;
     }
+    turn_watchdog_.touch();
     push(std::move(ev));
 }
 
@@ -460,8 +480,10 @@ void AcpClient::State::on_permission(const json& id, const json& params) {
         if (!session_id.empty() && sid != session_id) {
             answer_cancelled = false;
         } else if (turn_active && cancel_requested) {
+            turn_watchdog_.touch();
             answer_cancelled = true;
         } else {
+            turn_watchdog_.touch();
             ev.permission_id = next_permission_id++;
             permissions[ev.permission_id] = OpenPermission{id, ids};
             push_locked(std::move(ev));
@@ -492,6 +514,7 @@ void AcpClient::State::on_cancel_request(const json& params) {
             }
         }
         if (!found) return;
+        turn_watchdog_.touch();
         AcpEvent ev;
         ev.kind = AcpEventKind::permission_withdrawn;
         ev.session_id = session_id;
@@ -582,17 +605,23 @@ void AcpClient::State::on_closed(const Error& reason) {
 
 void AcpClient::State::check_watchdogs() {
     if (!peer || options.stall_timeout_ms <= 0) return;
-    auto last = peer->last_receive();
     std::lock_guard<std::mutex> lock(mutex);
     if (!turn_active || stall_reported || !permissions.empty() || agent_gone) return;
-    if (last_action > last) last = last_action;
-    if (clock_type::now() - last < std::chrono::milliseconds(options.stall_timeout_ms)) return;
+    if (!turn_watchdog_.expired()) return;
+    const auto last_rx = peer->last_receive();
+    if (clock_type::now() - last_rx < std::chrono::milliseconds(options.stall_timeout_ms)) return;
     stall_reported = true;
     AcpEvent ev;
     ev.kind = AcpEventKind::stalled;
     ev.session_id = session_id;
-    ev.error = {"acp.stalled", "The agent has sent nothing for " + std::to_string(options.stall_timeout_ms / 1000) +
-                                   " seconds in this turn."};
+    std::string span;
+    if (options.stall_timeout_ms < 1000) {
+        span = std::to_string(options.stall_timeout_ms) + " ms";
+    } else {
+        const int secs = std::max(1, options.stall_timeout_ms / 1000);
+        span = std::to_string(secs) + (secs == 1 ? " second" : " seconds");
+    }
+    ev.error = {"acp.stalled", "The agent has sent nothing for " + span + " in this turn."};
     push_locked(std::move(ev));
 }
 
@@ -920,7 +949,7 @@ Error AcpClient::prompt_blocks(const json& content_blocks) {
         s.cancel_requested = false;
         s.stall_reported = false;
         s.prompt_call_id = -1;
-        s.last_action = clock_type::now();
+        s.turn_watchdog_.reset(s.options.stall_timeout_ms);
         seq = ++s.turn_seq;
         sid = s.session_id;
     }
@@ -985,7 +1014,7 @@ Error AcpClient::respond_permission(std::uint64_t permission_id, const std::stri
             return {"acp.unknown_option", "The permission request offers no option with that id.", option_id};
         rpc_id = it->second.rpc_id;
         s.permissions.erase(it);
-        s.last_action = clock_type::now();
+        s.turn_watchdog_.touch();
     }
     return s.peer->respond(rpc_id, json{{"outcome", {{"outcome", "selected"}, {"optionId", option_id}}}});
 }

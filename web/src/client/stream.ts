@@ -41,8 +41,16 @@ export interface StreamClient {
   readonly state: ConnectionState;
   readonly session: SessionIdentity | null;
   readonly views: readonly ViewEntry[];
+  /** True while a reconnect backoff timer is pending or a retry attempt is in flight. */
+  readonly reconnecting?: boolean;
+  /** Consecutive reconnect attempts since the last open connection. */
+  readonly retryCount?: number;
+  /** Scheduled backoff delay in milliseconds while waiting to reconnect, or null. */
+  readonly nextRetryDelayMs?: number | null;
   /** Opens the stream; calling it again is harmless. */
   connect(): void;
+  /** Cancels any pending reconnect backoff and attempts to connect right away. */
+  retryNow?(): void;
   /** Closes the stream for good. */
   close(): void;
   /** Adds a listener and returns the function that removes it. */

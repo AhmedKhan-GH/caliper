@@ -85,13 +85,13 @@ features:
     issue: null
 
   - id: AGT-10
-    title: Agent Packaging with a Bundled Python
+    title: Agent Runtime Packaging
     status: planned
     scope: supporting
-    summary: caliper-agent and caliper-mcp ship inside the app with a standalone Python runtime built from the lockfile, signed and notarized with the app, which prefers that runtime.
-    depends_on: [AGT-02, AGT-05, PLT-04]
+    summary: caliper-mcp ships inside the app, and caliper-agent runs from a private Python environment that the installer builds from the lockfile. The app finds that environment without CALIPER_AGENT_PYTHON.
+    depends_on: [AGT-02, AGT-05, PLT-20]
     sprint: 5
-    design: design/widget-agent.md#bundled-python-runtime
+    design: design/widget-agent.md#agent-runtime
     issue: null
 
   - id: AGT-11

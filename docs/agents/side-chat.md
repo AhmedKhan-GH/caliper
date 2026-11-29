@@ -55,7 +55,7 @@ The pane sits in the lower part of the right column, under Selection and Propert
 |---|---|---|
 | STARTING | The agent starts and opens its session | |
 | RUNNING | A turn runs | Cancel in the input row |
-| STALLED | The agent sent nothing for two minutes in a turn | Cancel, Restart |
+| STALLED | The agent sent no output for 30 seconds in a turn (`CALIPER_ACP_SILENCE_MS` overrides the limit) | Cancel, Restart |
 | STOPPING | A cancel waits for the agent to end the turn | Restart |
 | LOGIN | The agent needs a login | Restart |
 | EXITED | The agent process ended. The tag shows the exit status and the last line of standard error | Restart |

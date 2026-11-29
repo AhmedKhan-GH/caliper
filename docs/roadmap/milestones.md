@@ -16,17 +16,18 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/AhmedKhan-GH/caliper/pull/45), [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M9, Saved and Editable Instruments | Bundling workspace pieces into saved blueprint-based instruments, and the node editor | Planned | |
-| M10, Browser Parity | The rest of an instrument in Caliper Web | Planned | |
-| M11, Training Debugger | First acceptance demo | Planned | |
-| M12, Image Sequences and Training Data | Image grids, sequences, augmentation preview | Planned | |
-| M13, World-Model Playground | Second acceptance demo | Planned | |
-| M14, Vector Drawing and Library Completion | 2-D vector drawing, and the remaining shapes as library pieces | Planned | |
-| M15, Time Axis | Recordings and timelines | Deferred | |
-| M16, WebAssembly Views | Agent-written interaction logic | Deferred | |
+| M10, Packaged Install | A one-command install on Apple Silicon with the app bundle, a draft release, and feature setup | Planned | |
+| M11, Browser Parity | The rest of an instrument in Caliper Web | Planned | |
+| M12, Training Debugger | First acceptance demo | Planned | |
+| M13, Image Sequences and Training Data | Image grids, sequences, augmentation preview | Planned | |
+| M14, World-Model Playground | Second acceptance demo | Planned | |
+| M15, Vector Drawing and Library Completion | 2-D vector drawing, and the remaining shapes as library pieces | Planned | |
+| M16, Time Axis | Recordings and timelines | Deferred | |
+| M17, WebAssembly Views | Agent-written interaction logic | Deferred | |
 
 ## Order
 
-The milestones up to M4 ran in the order M0, M1, M4, M2, M3. Hosted runs came before GPU programs, so that each later demo starts its own run. From M5 on, the numbers follow the order of work. Programmable graphics comes first, because the agent authors the graphics: it writes its own buffers, pipelines and passes, and the built-in primitives become a library on that layer. The derivation catalog follows as library programs, and steering and intervention can run beside it.
+The milestones up to M4 ran in the order M0, M1, M4, M2, M3. Hosted runs came before GPU programs, so that each later demo starts its own run. From M5 on, the numbers follow the order of work. Programmable graphics comes first, because the agent authors the graphics: it writes its own buffers, pipelines and passes, and the built-in primitives become a library on that layer. The derivation catalog follows as library programs, and steering and intervention can run beside it. M10, Packaged Install, follows M9, because packaging comes after the four priorities of [Direction](direction.md).
 
 Each milestone ends in a state that works. A milestone is done when the release build is clean, the suites and the browser checks pass, a demo script runs without a person, the docs are written, and a short check shows the result.
 
@@ -70,4 +71,4 @@ M7 and M8 delivered live tensor publication and controls for TransformerLens, ci
 
 ## Later Milestones
 
-M9 adds saved and editable instruments with the node editor. M10 completes Caliper Web parity beyond the dashboard viewer. M11 to M14 cover the two acceptance demos, image data, and vector drawing. M15 and M16 defer recordings, timelines, and custom WebAssembly views.
+M9 adds saved and editable instruments with the node editor. M10 packages Caliper for a one-command install on Apple Silicon. A script installs the app, the CLI, and a private Python environment for Caliper Agent, and the user adds features such as torch or interpretability with one command or in settings. The app reads the environment of the login shell at startup, thus agents on the `PATH` start when the app opens from Finder. The app has only an ad-hoc signature until a Developer ID exists. M11 completes Caliper Web parity beyond the dashboard viewer. M12 to M15 cover the two acceptance demos, image data, and vector drawing. M16 and M17 defer recordings, timelines, and custom WebAssembly views.

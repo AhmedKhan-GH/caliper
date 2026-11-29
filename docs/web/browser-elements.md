@@ -41,6 +41,10 @@ In every other case the views of the element draw with Canvas 2D. This happens w
 
 The element views have no WebGPU path. Thus they draw a heatmap, an image, or a point cloud at Canvas 2D speed even in a browser with WebGPU. They do not draw scenes (see `kind`).
 
+### Stream Reconnection
+
+If the WebSocket connection drops or fails to open, `<caliper-view>` retries indefinitely with exponential backoff from 0.5 seconds to a 30-second cap. Reconnection stops only when the server sends a final close code, when the session sends `BYE`, or when the client closes. While reconnection runs, the status dot changes to `reconnecting`, and the header shows `Reconnecting` beside a `Retry` button. A drawn view keeps its last canvas visible while an empty view shows `Reconnecting to stream…`. Click `Retry` or call `retry()` to cancel the current backoff timer and open a fresh connection at once.
+
 ### Properties and Methods
 
 | Member | Meaning |
@@ -49,6 +53,7 @@ The element views have no WebGPU path. Thus they draw a heatmap, an image, or a 
 | `dataView` | The resolved data view of the view. If you set it, the view asks the producer for another data view, as the picker does |
 | `renderer` | What draws the view: `wasm` for the WebAssembly views, `canvas2d` for the views of the element |
 | `pause()`, `resume()`, `step(n = 1)` | Send the control and resolve with the reply of the producer, or with null if this viewer may not control the run |
+| `retry()` | Cancels the active reconnect timer and opens a fresh socket at once |
 | `settled()` | Resolves once pending drawing is done |
 | `debugState()` | Read-only state for tests |
 
@@ -94,4 +99,4 @@ A change is sent as CONTROL. The control then shows the value it asked for, mark
 
 ## Viewer Page and Widgets
 
-The Caliper Web browser page shows a `<caliper-controls>` panel above its grid when the producer announces a run state, parameter, or action. The page gives every view `link` and `details`. The notebook widget of `caliper.widget()` (`caliper-widget.js`) is a `<caliper-view>` with `link`, `details`, and `run-controls`. The module `caliper-controls-widget.js` is the `anywidget` module of a controls panel, with the traits `src` and `height`.
+The Caliper Web browser page shows a `<caliper-controls>` panel above its grid when the producer announces a run state, parameter, or action. The page gives every view `link` and `details`. When the shared socket drops, the page header shows `reconnecting` beside a `Retry` button that opens a fresh connection at once. The notebook widget of `caliper.widget()` (`caliper-widget.js`) is a `<caliper-view>` with `link`, `details`, and `run-controls`. The module `caliper-controls-widget.js` is the `anywidget` module of a controls panel, with the traits `src` and `height`.

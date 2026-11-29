@@ -70,7 +70,7 @@ Caliper organizes its desktop application, libraries, web components, and automa
 # 1. Initialize submodules (use init-submodules.bat in Windows Command Prompt)
 ./init-submodules.sh
 
-# 2. Configure and build (the configure step downloads LibTorch)
+# 2. Configure and build (first configure populates ~/.cache/caliper/libtorch)
 cmake --preset release
 cmake --build --preset release
 
@@ -110,7 +110,9 @@ The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build
 | `USE_CUDA` | ON | Build the CUDA support. It turns itself OFF when no CUDA toolkit is found, and the `release-notorch` preset sets it OFF. |
 | `USE_MPS` | ON on macOS when the Metal compiler is found, otherwise OFF | Build the Metal Performance Shaders support |
 | `BUILD_TESTS` | OFF | Build the test suites. The `release`, `debug` and `release-notorch` presets set it ON. |
-| `CALIPER_WITH_TORCH` | ON | Download LibTorch for the adapter tests and for Caliper SDK, which names it for instruments that link it |
+| `CALIPER_WITH_TORCH` | ON | Resolve LibTorch for the adapter tests and for Caliper SDK, which names it for instruments that link it |
+| `CALIPER_TORCH_DIR` | Unset | Use a local LibTorch root or CMake prefix (for example `torch.utils.cmake_prefix_path` from pip, conda, or a source build) and skip all downloads |
+| `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` | Move the shared LibTorch cache folder shared across checkouts and worktrees |
 | `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist`) inside the core build |
 | `CALIPER_BUILD_PYTHON` | OFF | Build the Caliper Python extension (nanobind) |
 | `CALIPER_WGSL_FROM_SOURCE` | OFF | Build the runtime WGSL compiler from source with cargo. The `release`, `debug`, and `release-notorch` presets set it ON unless `CALIPER_WGSL_LIBRARY` is set. |
@@ -128,13 +130,18 @@ cmake --preset release -DCALIPER_WGSL_FROM_SOURCE=OFF
 
 ## LibTorch Configuration
 
-Caliper instruments use **LibTorch 2.5.1**. The `caliper` executable and `libcaliper` do not link it. The build downloads the archive at configure time into `third_party/` and does nothing else to it. No option names a variant. The platform and the CUDA toolkit that CMake finds decide it (`cmake/Dependencies.cmake`).
+Caliper instruments use **LibTorch 2.5.1**. The `caliper` executable, `libcaliper`, and `embed_host` never link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` resolves LibTorch in this order:
 
-| Platform | Archive | Folder |
+1. **`CALIPER_TORCH_DIR`:** Set this CMake cache variable or environment variable to use a local LibTorch prefix and skip all downloads. It accepts a LibTorch root, `torch.utils.cmake_prefix_path` from pip, a conda prefix, or a source build.
+2. **Shared cache:** Otherwise, CMake downloads the prebuilt archive once into `~/.cache/caliper/libtorch/<version>-<platform>-<flavor>`, guarded by a directory lock and staged through a temporary folder before rename. Set `CALIPER_LIBTORCH_CACHE_DIR` to move the cache root.
+3. **Linux aarch64:** PyTorch publishes no prebuilt LibTorch zip for Linux aarch64. Install `torch==2.5.1` with pip and pass `CALIPER_TORCH_DIR` from `torch.utils.cmake_prefix_path`, or set `CALIPER_WITH_TORCH=OFF`.
+
+| Platform | Archive | Cache Entry |
 |---|---|---|
-| macOS (Apple Silicon) | The prebuilt `libtorch-macos-arm64` archive, which includes MPS support. Nothing is built from source. | `third_party/libtorch/` |
-| Windows | The prebuilt Windows archive for the variant below. The debug build uses the separate debug archive. | `third_party/libtorch-release/` or `third_party/libtorch-debug/` |
-| Linux | The prebuilt CPU archive, or the CUDA archive for the variant below when `USE_CUDA` is ON. | `third_party/libtorch/` |
+| macOS (Apple Silicon) | The prebuilt `libtorch-macos-arm64` archive, which includes MPS support. Nothing is built from source. | `2.5.1-macos-arm64-cpu/` |
+| Windows | The prebuilt Windows archive for the variant below. The debug build uses the separate debug archive. | `2.5.1-win-x64-<variant>-release/` or `2.5.1-win-x64-<variant>-debug/` |
+| Linux (x86_64) | The prebuilt CPU archive, or the CUDA archive for the variant below when `USE_CUDA` is ON. | `2.5.1-linux-x86_64-<variant>/` |
+| Linux (aarch64) | No prebuilt archive. Pass a pip wheel or source build through `CALIPER_TORCH_DIR`. | None |
 
 With `USE_CUDA` ON and a CUDA toolkit found, the variant follows the toolkit version:
 
@@ -145,12 +152,10 @@ With `USE_CUDA` ON and a CUDA toolkit found, the variant follows the toolkit ver
 | 11.8 or newer | `cu118` |
 | older than 11.8 | `cpu`, with a warning and `USE_CUDA` turned OFF |
 
-With `USE_CUDA` OFF, or no toolkit, the variant is `cpu`. To use the CPU variant on a machine that has CUDA, configure with `-DUSE_CUDA=OFF`.
-
-The download is skipped when the folder already exists, so switching variants means deleting the folder and configuring again:
+With `USE_CUDA` OFF, or no toolkit, the variant is `cpu`. To use the CPU variant on a machine that has CUDA, configure with `-DUSE_CUDA=OFF`. Each variant and Windows build type uses its own cache entry, so switching variants needs no manual deletion. CMake checks `share/cmake/Torch/TorchConfig.cmake` before it downloads. To force a fresh download of a cache entry, delete its folder under `~/.cache/caliper/libtorch/`:
 
 ```bash
-rm -rf third_party/libtorch-release       # or third_party/libtorch on macOS and Linux
+rm -rf ~/.cache/caliper/libtorch/2.5.1-*
 cmake --preset release -DUSE_CUDA=OFF
 ```
 
@@ -218,24 +223,24 @@ Git submodules and CMake manage all dependencies. Run `./init-submodules.sh` onc
 ## Platform-Specific Notes
 
 ### Windows (CUDA)
-- The first configure downloads the prebuilt LibTorch archive (about 2 GB)
+- The first configure downloads the prebuilt LibTorch archive into `~/.cache/caliper/libtorch/` (about 2 GB)
 - CUDA DLLs are copied to the executable directory
-- To force a new download: `rm -rf third_party/libtorch-release` (or `libtorch-debug`)
+- To force a new download: delete the matching `2.5.1-win-x64-*` folder under `~/.cache/caliper/libtorch/`
 
 ### macOS (MPS)
-- The first configure downloads the prebuilt LibTorch archive, which includes MPS support
+- The first configure downloads the prebuilt LibTorch archive into `~/.cache/caliper/libtorch/`, which includes MPS support
 - MPS support requires the Metal compiler
-- To force a new download: `rm -rf third_party/libtorch`
+- To force a new download: `rm -rf ~/.cache/caliper/libtorch/2.5.1-macos-arm64-cpu`
 
 ## Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
 | **CUDA not available** | Check the configure output for the `CUDA support` line. `USE_CUDA` turns itself OFF when CMake finds no CUDA toolkit. Check that the CUDA DLLs sit next to the executable in `cmake-build-release/`. |
-| **Submodules missing** | For a clean setup, run `./init-submodules.sh`, or run `init-submodules.bat` in Windows Command Prompt. Both scripts delete `third_party/` (including any downloaded `libtorch` folder) and `cmake-build-*` before they reinitialize submodules. To fetch one submodule without deleting local folders, run `git submodule update --init --recursive <submodule-path>`. |
+| **Submodules missing** | For a clean setup, run `./init-submodules.sh`, or run `init-submodules.bat` in Windows Command Prompt. Both scripts delete `third_party/` and `cmake-build-*` before they reinitialize submodules. To fetch one submodule without deleting local folders, run `git submodule update --init --recursive <submodule-path>`. |
 | **The Metal renderer could not start** or **the Vulkan renderer could not start** | The message gives the reason. Caliper App needs a working Metal device on macOS or a Vulkan driver on Windows, and it has no fallback renderer. On Windows, update the graphics driver. A remote desktop session may have no Vulkan. |
-| **LibTorch download fails** | Check internet; manually download the archive from the PyTorch website and extract it to the folder named in the LibTorch section |
-| **Wrong LibTorch variant** | Delete the LibTorch folder and configure again; see the LibTorch section |
+| **LibTorch download fails** | Check internet access, or download the archive manually and point `CALIPER_TORCH_DIR` at the extracted folder |
+| **Wrong LibTorch variant** | Reconfigure with `-DUSE_CUDA=OFF` (or set `CALIPER_TORCH_DIR`) because each variant has its own entry under `~/.cache/caliper/libtorch/` |
 | **MPS not available** | Ensure Apple Silicon Mac, Metal compiler available (`xcrun --find metal`) |
 | **Out of memory** | Reduce parallel jobs: `cmake --build --preset release -j2` |
 | **Clean rebuild** | `rm -rf cmake-build-release/ && cmake --preset release && cmake --build --preset release` |
