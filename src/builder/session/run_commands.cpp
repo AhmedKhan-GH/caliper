@@ -9,11 +9,14 @@
 // the script then does comes back as a run event, never as this result.
 #include <caliper_builder/session/run_control.h>
 
+#include "names_gen.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <string>
 #include <utility>
 
 namespace caliper_builder {
@@ -292,8 +295,9 @@ CommandOutput run_command(const CommandContext& context, RunControl* control) {
     const std::string& name = context.invocation.name;
     if (!control)
         return CommandOutput::fail(fail("command.not_available",
-                                        "Run commands act on the script that the Caliper app is attached to, and this "
-                                        "session has no app with a script.",
+                                        "Run commands act on the script that " +
+                                            std::string(caliper_names::kProductAppTitle) +
+                                            " is attached to, and this session has no app with a script.",
                                         name));
     try {
         const json& args = context.invocation.args;

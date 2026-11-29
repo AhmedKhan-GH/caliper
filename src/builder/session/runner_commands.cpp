@@ -9,12 +9,15 @@
 
 #include <caliper_builder/loaders/paths.h>
 
+#include "names_gen.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -584,8 +587,8 @@ CommandOutput runner_command(const CommandContext& context, ModelRunner* runner,
     const std::string& name = context.invocation.name;
     if (!runner)
         return CommandOutput::fail(fail("command.not_available",
-                                        "Managed runs need the Caliper app, whose model runner starts them, and this "
-                                        "session has no app.",
+                                        "Managed runs need " + std::string(caliper_names::kProductAppTitle) +
+                                            ", whose model runner starts them, and this session has no app.",
                                         name));
     try {
         const json& args = context.invocation.args;
