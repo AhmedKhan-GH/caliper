@@ -108,6 +108,67 @@ class CheckDocReferencesTest(unittest.TestCase):
         )
         self.assertEqual(chk.check(self.root), [])
 
+    def test_codes_registry_active_and_retired_codes_pass(self):
+        self._write(
+            "registry/codes.toml",
+            """\
+schema_version = 1
+
+[prefixes.panel]
+title = "Panel Operations"
+summary = "Panel refusal codes."
+source = "src/host/real.cpp"
+status = "active"
+copies = []
+
+[prefixes.caliper]
+title = "Caliper Transport"
+summary = "Caliper transport codes."
+source = "src/host/real.cpp"
+status = "active"
+copies = []
+
+[entries."panel.not_closable"]
+summary = "Panel cannot close."
+source = "src/host/real.cpp"
+status = "active"
+copies = []
+
+[entries."panel.retired_layout"]
+summary = "Retired panel code no longer emitted in source."
+source = "src/host/real.cpp"
+status = "retired"
+replaced_by = "panel.not_closable"
+copies = []
+
+[entries."caliper.retired_timeout"]
+summary = "Retired caliper transport code no longer in Python source."
+source = "src/host/real.cpp"
+status = "retired"
+replaced_by = "panel.not_closable"
+copies = []
+""",
+        )
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nSee `panel.not_closable`, `panel.retired_layout`, and `caliper.retired_timeout`.\n",
+        )
+        self.assertEqual(chk.check(self.root), [])
+
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nSee `panel.still_unknown` and `caliper.still_unknown`.\n",
+        )
+        problems = chk.check(self.root)
+        self.assertTrue(
+            any("unknown command or code `panel.still_unknown`" in p for p in problems),
+            problems,
+        )
+        self.assertTrue(
+            any("unknown Python symbol `caliper.still_unknown`" in p for p in problems),
+            problems,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

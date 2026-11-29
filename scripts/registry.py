@@ -72,6 +72,21 @@ except ModuleNotFoundError:  # pragma: no cover - package import fallback
         render_env_ts,
     )
 
+try:
+    from registry_codes import (
+        CODES_DOC_REL,
+        check_codes,
+        render_codes_doc,
+        validate_codes,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_codes import (
+        CODES_DOC_REL,
+        check_codes,
+        render_codes_doc,
+        validate_codes,
+    )
+
 REGISTRY_DIR_REL = "registry"
 KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "codes")
 
@@ -2686,7 +2701,12 @@ HANDLERS: dict[str, RegistryHandler] = {
         full_targets=(FullTarget(rel=LIMITS_DOC_REL, render=render_limits_page),),
         check_copies=check_limits_copies,
     ),
-    "codes": _make_generic_handler("codes"),
+    "codes": RegistryHandler(
+        name="codes",
+        validate=validate_codes,
+        full_targets=(FullTarget(rel=CODES_DOC_REL, render=render_codes_doc),),
+        check_copies=check_codes,
+    ),
 }
 
 
