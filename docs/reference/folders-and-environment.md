@@ -62,7 +62,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
 | `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper Agent to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
-| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `agent/caliper_agent` and `commands/command_table.json` for Caliper Agent. |
+| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper Agent. |
 | `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper Agent for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |
 | `CALIPER_RUN_PYTHON` | `path` | Unset | Sets the Python interpreter that the model runner in Caliper App uses for managed runs. |
 | `CALIPER_RUN_ID` | `string` | Unset | Carries the unique workspace run id from the model runner in Caliper App to a managed run. |

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import datetime
 import html
+import json
 import os
 import pathlib
 import re
@@ -50,6 +52,9 @@ ENV_SCAN_SUFFIXES: frozenset[str] = frozenset(
 )
 ENV_JS_TS_SUFFIXES: frozenset[str] = frozenset({".ts", ".mts", ".js", ".mjs"})
 ENV_SKIP_DIR_PARTS: frozenset[str] = frozenset({"__pycache__", "node_modules"})
+ENV_SKIP_REL_FILES: frozenset[str] = frozenset(
+    {"src/host/names_gen.h", "python/caliper/_names_gen.py", "web/src/names.gen.ts"}
+)
 ENV_LITERAL_TOKEN_RE = re.compile(r"\b(CALIPER_[A-Z0-9_]*)\b")
 ENV_JS_PROCESS_ENV_RE = re.compile(r"\bprocess\s*\.\s*env\s*(?:\?\.|\.)\s*(CALIPER_[A-Z0-9_]+)\b")
 _CPP_RAW_STRING_RE = re.compile(r'(?:u8|[LuU])?R"([^()\\\s]{0,16})\(')
@@ -86,6 +91,77 @@ _JS_REGEX_KEYWORDS: frozenset[str] = frozenset(
         "do",
     }
 )
+
+NAMES_HEADER_REL = "src/host/names_gen.h"
+NAMES_PYTHON_REL = "python/caliper/_names_gen.py"
+NAMES_TS_REL = "web/src/names.gen.ts"
+NAMES_DOC_REL = "docs/reference/naming.md"
+NAMES_GLOSSARY_DOC_REL = "docs/reference/glossary.md"
+NAMES_GLOSSARY_BEGIN_MARKER = "<!-- BEGIN generated glossary products -->"
+NAMES_GLOSSARY_END_MARKER = "<!-- END generated glossary products -->"
+
+NAMES_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
+    {"schema_version", "products", "kinds", "fixed", "retired"}
+)
+NAMES_PRODUCT_KEYS: frozenset[str] = frozenset(
+    {"title", "code_names", "glossary", "summary", "source", "status", "copies"}
+)
+NAMES_KIND_KEYS: frozenset[str] = frozenset(
+    {"title", "separator", "pattern", "examples", "summary", "source", "status", "copies"}
+)
+NAMES_FIXED_KEYS: frozenset[str] = frozenset(
+    {"category", "value", "summary", "source", "status", "copies"}
+)
+NAMES_RETIRED_KEYS: frozenset[str] = frozenset(
+    {
+        "term",
+        "retired_on",
+        "case_sensitive",
+        "allowed_paths",
+        "summary",
+        "source",
+        "status",
+        "replaced_by",
+        "copies",
+    }
+)
+NAMES_FIXED_CATEGORIES: frozenset[str] = frozenset(
+    {"prefix", "element", "program", "extension"}
+)
+NAMES_PY_RESERVED_CONSTS: frozenset[str] = frozenset(
+    {"PRODUCTS", "PRODUCT_TITLES", "FIXED"}
+)
+NAMES_ENTRY_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
+NAMES_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+NAMES_COMMAND_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
+NAMES_PROGRAM_RE = re.compile(r"^(?:caliper|caliper-[a-z0-9]+(?:-[a-z0-9]+)*)\Z")
+NAMES_ELEMENT_RE = re.compile(r"^caliper-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+NAMES_ENV_VAR_RULE_RE = re.compile(r"^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+\Z")
+NAMES_MANIFEST_ID_RE = re.compile(
+    r"^ai\.caliperapp\.(?:test\.[a-z0-9]+(?:-[a-z0-9]+)*|[a-z0-9]+(?:-[a-z0-9]+)*)\Z"
+)
+NAMES_RETIRED_CODE_DIRS: tuple[str, ...] = ("src", "python", "web/src")
+NAMES_CMAKE_SKIP_DIRS: frozenset[str] = frozenset(
+    {"third_party", "site", "docs-theme", ".git", "node_modules", "build"}
+)
+NAMES_WALK_SKIP_DIRS: frozenset[str] = frozenset(
+    {"third_party", ".git", "node_modules", "__pycache__"}
+)
+NAMES_TEST_TARGET_SUFFIXES: tuple[str, ...] = (
+    "_tests",
+    "_bench",
+    "_test_child",
+    "_stub_agent",
+    "_parity_app",
+)
+_CMAKE_ADD_EXECUTABLE_RE = re.compile(
+    r"\badd_executable\s*\(\s*([^\s)]+)(?:\s+([^\s)]+))?",
+    re.IGNORECASE,
+)
+_CUSTOM_ELEMENTS_DEFINE_RE = re.compile(
+    r"""\bcustomElements\s*\.\s*define\s*\(\s*['"]([^'"]+)['"]"""
+)
+_MD_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 @dataclass(frozen=True)
@@ -193,11 +269,12 @@ def validate_common_entry(
     entry: Any,
     *,
     allow_value_groups: bool = True,
+    section: str = "entries",
 ) -> None:
     """Validate the four required common fields on a registry entry."""
     if not isinstance(entry_id, str) or not entry_id.strip():
         raise ValueError(f"{REGISTRY_DIR_REL}/{reg_name}.toml: entry id must be a non-empty string")
-    ctx = f"{REGISTRY_DIR_REL}/{reg_name}.toml: [entries.{entry_id}]"
+    ctx = f"{REGISTRY_DIR_REL}/{reg_name}.toml: [{section}.{entry_id}]"
     if not isinstance(entry, dict):
         raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
 
@@ -271,6 +348,8 @@ def validate_copy_value_parts(
     entry_id: str,
     copies: list[dict[str, Any]],
     expected_value: str | int | None = None,
+    *,
+    section: str = "entries",
 ) -> None:
     """Verify that minor/patch capture groups have matching dot-separated parts."""
     val_str = str(expected_value) if expected_value is not None else entry_id
@@ -279,12 +358,12 @@ def validate_copy_value_parts(
         rx = re.compile(copy_spec["pattern"], re.MULTILINE)
         if "minor" in rx.groupindex and (len(parts) < 2 or not parts[1]):
             raise ValueError(
-                f"{REGISTRY_DIR_REL}/{reg_name}.toml: [entries.{entry_id}].copies[{idx}] "
+                f"{REGISTRY_DIR_REL}/{reg_name}.toml: [{section}.{entry_id}].copies[{idx}] "
                 f"uses (?P<minor>...) but value {val_str!r} has fewer than 2 dot-separated parts"
             )
         if "patch" in rx.groupindex and (len(parts) < 3 or not parts[2]):
             raise ValueError(
-                f"{REGISTRY_DIR_REL}/{reg_name}.toml: [entries.{entry_id}].copies[{idx}] "
+                f"{REGISTRY_DIR_REL}/{reg_name}.toml: [{section}.{entry_id}].copies[{idx}] "
                 f"uses (?P<patch>...) but value {val_str!r} has fewer than 3 dot-separated parts"
             )
 
@@ -295,6 +374,8 @@ def check_entry_copies(
     entry_id: str,
     entry: dict[str, Any],
     expected_value: str | int | None = None,
+    *,
+    section: str = "entries",
 ) -> list[str]:
     """Verify every {file, pattern} copy listed on a registry entry."""
     issues: list[str] = []
@@ -308,12 +389,12 @@ def check_entry_copies(
         rx = re.compile(pattern, re.MULTILINE)
         if "minor" in rx.groupindex and (len(parts) < 2 or not parts[1]):
             raise ValueError(
-                f"{reg_rel}: [entries.{entry_id}] copy pattern for {file_rel!r} "
+                f"{reg_rel}: [{section}.{entry_id}] copy pattern for {file_rel!r} "
                 f"uses (?P<minor>...) but value {val_str!r} has fewer than 2 dot-separated parts"
             )
         if "patch" in rx.groupindex and (len(parts) < 3 or not parts[2]):
             raise ValueError(
-                f"{reg_rel}: [entries.{entry_id}] copy pattern for {file_rel!r} "
+                f"{reg_rel}: [{section}.{entry_id}] copy pattern for {file_rel!r} "
                 f"uses (?P<patch>...) but value {val_str!r} has fewer than 3 dot-separated parts"
             )
 
@@ -341,7 +422,7 @@ def check_entry_copies(
                         want = parts[2]
                     else:
                         raise ValueError(
-                            f"{reg_rel}: [entries.{entry_id}] unknown capture group {gname!r}"
+                            f"{reg_rel}: [{section}.{entry_id}] unknown capture group {gname!r}"
                         )
                     actual = match.group(gname)
                     if actual != want:
@@ -613,7 +694,12 @@ def _decode_clike_escape(text: str, pos: int, length: int) -> tuple[str, int]:
     return nxt, pos + 2
 
 
-def _extract_clike_strings_and_code(text: str, *, is_js_ts: bool) -> tuple[list[str], str]:
+def _extract_clike_strings_and_code(
+    text: str,
+    *,
+    is_js_ts: bool,
+    preserve_quoted_strings: bool = False,
+) -> tuple[list[str], str]:
     """Extract string literals and non-comment/non-string code from C/C++/ObjC++/JS/TS."""
     strings: list[str] = []
     code_parts: list[str] = []
@@ -701,6 +787,7 @@ def _extract_clike_strings_and_code(text: str, *, is_js_ts: bool) -> tuple[list[
 
         if ch in ('"', "'"):
             quote = ch
+            start = i
             i += 1
             buf: list[str] = []
             while i < n:
@@ -718,7 +805,7 @@ def _extract_clike_strings_and_code(text: str, *, is_js_ts: bool) -> tuple[list[
                 i += 1
             strings.append("".join(buf))
             if is_js_ts:
-                code_parts.append(" ")
+                code_parts.append(text[start:i] if preserve_quoted_strings else " ")
                 can_regex = False
             continue
 
@@ -802,9 +889,9 @@ def _extract_clike_strings_and_code(text: str, *, is_js_ts: bool) -> tuple[list[
     return strings, "".join(code_parts)
 
 
-def _scan_env_literals(root: pathlib.Path) -> list[tuple[str, list[str]]]:
-    """Scan ENV_SCAN_DIRS and return (rel_file, sorted CALIPER_ tokens) pairs."""
-    results: list[tuple[str, list[str]]] = []
+def _iter_env_scan_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
+    """Yield sorted (path, rel_posix) pairs under ENV_SCAN_DIRS."""
+    scanned: list[tuple[pathlib.Path, str]] = []
     for scan_dir_rel in ENV_SCAN_DIRS:
         scan_dir = root / scan_dir_rel
         if not scan_dir.is_dir():
@@ -830,22 +917,31 @@ def _scan_env_literals(root: pathlib.Path) -> list[tuple[str, list[str]]]:
                 if rel_path.parts[:3] == ("python", "caliper", "_web"):
                     continue
                 rel_file = rel_path.as_posix()
+                if rel_file in ENV_SKIP_REL_FILES:
+                    continue
+                scanned.append((path, rel_file))
+    return scanned
 
-                tokens: set[str] = set()
-                if path.suffix == ".py":
-                    for literal in _extract_python_strings(path.read_bytes(), rel_file):
-                        tokens.update(ENV_LITERAL_TOKEN_RE.findall(literal))
-                else:
-                    is_js_ts = path.suffix in ENV_JS_TS_SUFFIXES
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                    literals, code = _extract_clike_strings_and_code(text, is_js_ts=is_js_ts)
-                    for literal in literals:
-                        tokens.update(ENV_LITERAL_TOKEN_RE.findall(literal))
-                    if is_js_ts:
-                        tokens.update(ENV_JS_PROCESS_ENV_RE.findall(code))
 
-                if tokens:
-                    results.append((rel_file, sorted(tokens)))
+def _scan_env_literals(root: pathlib.Path) -> list[tuple[str, list[str]]]:
+    """Scan ENV_SCAN_DIRS and return (rel_file, sorted CALIPER_ tokens) pairs."""
+    results: list[tuple[str, list[str]]] = []
+    for path, rel_file in _iter_env_scan_files(root):
+        tokens: set[str] = set()
+        if path.suffix == ".py":
+            for literal in _extract_python_strings(path.read_bytes(), rel_file):
+                tokens.update(ENV_LITERAL_TOKEN_RE.findall(literal))
+        else:
+            is_js_ts = path.suffix in ENV_JS_TS_SUFFIXES
+            text = path.read_text(encoding="utf-8", errors="replace")
+            literals, code = _extract_clike_strings_and_code(text, is_js_ts=is_js_ts)
+            for literal in literals:
+                tokens.update(ENV_LITERAL_TOKEN_RE.findall(literal))
+            if is_js_ts:
+                tokens.update(ENV_JS_PROCESS_ENV_RE.findall(code))
+
+        if tokens:
+            results.append((rel_file, sorted(tokens)))
     return results
 
 
@@ -882,6 +978,1046 @@ def check_env(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
         )
 
     return issues
+
+
+# ---------------------------------------------------------------------------
+# Names registry
+# ---------------------------------------------------------------------------
+
+
+def snake_to_pascal(entry_id: str) -> str:
+    """Convert a lower_snake_case registry entry id to PascalCase."""
+    return "".join(part.capitalize() for part in entry_id.split("_") if part)
+
+
+def _cpp_string_literal(text: str) -> str:
+    """Encode text as a C++17 double-quoted string literal."""
+    out: list[str] = ['"']
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\{ord(ch):03o}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _py_ts_string_literal(text: str) -> str:
+    """Encode text as a double-quoted Python and TypeScript string literal."""
+    return (
+        json.dumps(text, ensure_ascii=False)
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _py_str_tuple(items: list[str]) -> str:
+    """Render a list of strings as a Python tuple literal."""
+    if not items:
+        return "()"
+    if len(items) == 1:
+        return f"({_py_ts_string_literal(items[0])},)"
+    return "(" + ", ".join(_py_ts_string_literal(item) for item in items) + ")"
+
+
+def _validate_names_section_table(reg_rel: str, data: dict[str, Any], section: str) -> dict[str, Any]:
+    table = data.get(section)
+    if not isinstance(table, dict) or not table:
+        raise ValueError(f"{reg_rel}: [{section}] must be a non-empty table")
+    return table
+
+
+def _validate_names_entry_id(reg_rel: str, section: str, entry_id: Any) -> str:
+    if not isinstance(entry_id, str) or not NAMES_ENTRY_ID_RE.fullmatch(entry_id):
+        raise ValueError(
+            f"{reg_rel}: [{section}] entry id {entry_id!r} must match ^[a-z][a-z0-9_]*$"
+        )
+    return entry_id
+
+
+def validate_names(data: dict[str, Any]) -> None:
+    """Validate registry/names.toml."""
+    validate_schema_version("names", data)
+    reg_rel = f"{REGISTRY_DIR_REL}/names.toml"
+
+    unknown_top = sorted(set(data.keys()) - NAMES_TOP_LEVEL_KEYS)
+    if unknown_top:
+        raise ValueError(f"{reg_rel}: unknown top-level key(s): {', '.join(unknown_top)}")
+    missing_top = sorted(NAMES_TOP_LEVEL_KEYS - set(data.keys()))
+    if missing_top:
+        raise ValueError(f"{reg_rel}: missing required top-level key(s): {', '.join(missing_top)}")
+
+    products = _validate_names_section_table(reg_rel, data, "products")
+    seen_product_pascal: set[str] = set()
+    for raw_id, entry in products.items():
+        entry_id = _validate_names_entry_id(reg_rel, "products", raw_id)
+        ctx = f"{reg_rel}: [products.{entry_id}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
+
+        unknown = sorted(set(entry.keys()) - NAMES_PRODUCT_KEYS)
+        if unknown:
+            raise ValueError(f"{ctx} has unknown key(s): {', '.join(unknown)}")
+
+        pascal = snake_to_pascal(entry_id)
+        if pascal in seen_product_pascal:
+            raise ValueError(
+                f"{ctx}: PascalCase name {pascal!r} collides with another [products] entry"
+            )
+        seen_product_pascal.add(pascal)
+
+        title = entry.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError(f"{ctx}.title must be a non-empty string")
+
+        code_names = entry.get("code_names")
+        if not isinstance(code_names, list):
+            raise ValueError(f"{ctx}.code_names must be a list of non-empty strings")  # noqa: TRY004
+        for idx, item in enumerate(code_names):
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(f"{ctx}.code_names[{idx}] must be a non-empty string")
+
+        if "glossary" in entry:
+            glossary = entry["glossary"]
+            if not isinstance(glossary, str) or not glossary.strip():
+                raise ValueError(f"{ctx}.glossary must be a non-empty string when present")
+
+        if entry.get("status") != "active":
+            raise ValueError(f"{ctx}.status must be 'active', got {entry.get('status')!r}")
+        validate_common_entry("names", entry_id, entry, section="products")
+
+        expected_value = code_names[0] if code_names else title
+        validate_copy_value_parts(
+            "names", entry_id, entry["copies"], expected_value=expected_value, section="products"
+        )
+
+    kinds = _validate_names_section_table(reg_rel, data, "kinds")
+    for raw_id, entry in kinds.items():
+        entry_id = _validate_names_entry_id(reg_rel, "kinds", raw_id)
+        ctx = f"{reg_rel}: [kinds.{entry_id}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
+
+        unknown = sorted(set(entry.keys()) - NAMES_KIND_KEYS)
+        if unknown:
+            raise ValueError(f"{ctx} has unknown key(s): {', '.join(unknown)}")
+
+        title = entry.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError(f"{ctx}.title must be a non-empty string")
+
+        separator = entry.get("separator")
+        if not isinstance(separator, str) or not separator.strip():
+            raise ValueError(f"{ctx}.separator must be a non-empty string")
+
+        pattern = entry.get("pattern")
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ValueError(f"{ctx}.pattern must be a non-empty string")
+        try:
+            kind_rx = re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"{ctx}.pattern is not a valid regex: {exc}") from exc
+
+        examples = entry.get("examples")
+        if not isinstance(examples, list) or not examples:
+            raise ValueError(f"{ctx}.examples must be a non-empty list of non-empty strings")
+        for idx, example in enumerate(examples):
+            if not isinstance(example, str) or not example.strip():
+                raise ValueError(f"{ctx}.examples[{idx}] must be a non-empty string")
+            if kind_rx.fullmatch(example) is None:
+                raise ValueError(
+                    f"{ctx}.examples[{idx}] ({example!r}) does not match pattern {pattern!r}"
+                )
+
+        if entry.get("status") != "active":
+            raise ValueError(f"{ctx}.status must be 'active', got {entry.get('status')!r}")
+        validate_common_entry("names", entry_id, entry, section="kinds")
+        validate_copy_value_parts(
+            "names", entry_id, entry["copies"], expected_value=entry_id, section="kinds"
+        )
+
+    fixed = _validate_names_section_table(reg_rel, data, "fixed")
+    seen_fixed_pascal: set[str] = set()
+    for raw_id, entry in fixed.items():
+        entry_id = _validate_names_entry_id(reg_rel, "fixed", raw_id)
+        ctx = f"{reg_rel}: [fixed.{entry_id}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
+
+        unknown = sorted(set(entry.keys()) - NAMES_FIXED_KEYS)
+        if unknown:
+            raise ValueError(f"{ctx} has unknown key(s): {', '.join(unknown)}")
+
+        upper_id = entry_id.upper()
+        if upper_id in NAMES_PY_RESERVED_CONSTS:
+            raise ValueError(
+                f"{ctx}: uppercased id {upper_id!r} collides with a reserved generated constant"
+            )
+
+        pascal = snake_to_pascal(entry_id)
+        if pascal in seen_fixed_pascal:
+            raise ValueError(
+                f"{ctx}: PascalCase name {pascal!r} collides with another [fixed] entry"
+            )
+        seen_fixed_pascal.add(pascal)
+
+        category = entry.get("category")
+        if not isinstance(category, str) or category not in NAMES_FIXED_CATEGORIES:
+            allowed_cats = ", ".join(sorted(NAMES_FIXED_CATEGORIES))
+            raise ValueError(f"{ctx}.category must be one of {allowed_cats}, got {category!r}")
+
+        value = entry.get("value")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{ctx}.value must be a non-empty string")
+
+        if entry.get("status") != "active":
+            raise ValueError(f"{ctx}.status must be 'active', got {entry.get('status')!r}")
+        validate_common_entry("names", entry_id, entry, section="fixed")
+        if not entry["copies"]:
+            raise ValueError(f"{ctx}.copies must be non-empty")
+        validate_copy_value_parts(
+            "names", entry_id, entry["copies"], expected_value=value, section="fixed"
+        )
+
+    retired = _validate_names_section_table(reg_rel, data, "retired")
+    for raw_id, entry in retired.items():
+        entry_id = _validate_names_entry_id(reg_rel, "retired", raw_id)
+        ctx = f"{reg_rel}: [retired.{entry_id}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
+
+        unknown = sorted(set(entry.keys()) - NAMES_RETIRED_KEYS)
+        if unknown:
+            raise ValueError(f"{ctx} has unknown key(s): {', '.join(unknown)}")
+
+        term = entry.get("term")
+        if not isinstance(term, str) or not term.strip():
+            raise ValueError(f"{ctx}.term must be a non-empty string")
+
+        retired_on = entry.get("retired_on")
+        if not isinstance(retired_on, str) or not NAMES_DATE_RE.fullmatch(retired_on):
+            raise ValueError(f"{ctx}.retired_on must match YYYY-MM-DD, got {retired_on!r}")
+        try:
+            datetime.date.fromisoformat(retired_on)
+        except ValueError as exc:
+            raise ValueError(
+                f"{ctx}.retired_on is not a valid calendar date: {retired_on!r}"
+            ) from exc
+
+        case_sensitive = entry.get("case_sensitive")
+        if type(case_sensitive) is not bool:
+            raise ValueError(f"{ctx}.case_sensitive must be a boolean, got {case_sensitive!r}")
+
+        allowed_paths = entry.get("allowed_paths")
+        if not isinstance(allowed_paths, list):
+            raise ValueError(f"{ctx}.allowed_paths must be a list of relative path strings")  # noqa: TRY004
+        for idx, rel_path in enumerate(allowed_paths):
+            _validate_relative_path(f"{ctx}.allowed_paths[{idx}]", rel_path)
+
+        if entry.get("status") != "retired":
+            raise ValueError(f"{ctx}.status must be 'retired', got {entry.get('status')!r}")
+        validate_common_entry("names", entry_id, entry, section="retired")
+        validate_copy_value_parts(
+            "names", entry_id, entry["copies"], expected_value=term, section="retired"
+        )
+
+
+def render_names_header(data: dict[str, Any]) -> str:
+    """Render src/host/names_gen.h from registry/names.toml."""
+    products: dict[str, Any] = data["products"]
+    fixed: dict[str, Any] = data["fixed"]
+
+    lines = [
+        "// names_gen.h: canonical product names and shared naming constants.",
+        f"// {gen_banner('names')}",
+        "#pragma once",
+        "",
+        "#include <array>",
+        "#include <string_view>",
+        "",
+        "namespace caliper_names {",
+        "",
+        "struct ProductSurface {",
+        "  std::string_view id;",
+        "  std::string_view title;",
+        "  std::string_view code_name;",
+        "};",
+        "",
+    ]
+
+    product_rows: list[str] = []
+    for entry_id, entry in products.items():
+        pascal = snake_to_pascal(entry_id)
+        title_lit = _cpp_string_literal(entry["title"])
+        primary_code = entry["code_names"][0] if entry["code_names"] else ""
+        code_lit = _cpp_string_literal(primary_code)
+        title_const = f"kProduct{pascal}Title"
+        code_const = f"kProduct{pascal}CodeName"
+        lines.append(f"inline constexpr std::string_view {title_const} = {title_lit};")
+        lines.append(f"inline constexpr std::string_view {code_const} = {code_lit};")
+        product_rows.append(
+            f"    {{{_cpp_string_literal(entry_id)}, {title_const}, {code_const}}},"
+        )
+
+    lines.append("")
+    lines.append(f"inline constexpr std::array<ProductSurface, {len(products)}> kProducts = {{{{")
+    lines.extend(product_rows)
+    lines.append("}};")
+    lines.append("")
+
+    for entry_id, entry in fixed.items():
+        pascal = snake_to_pascal(entry_id)
+        val_lit = _cpp_string_literal(entry["value"])
+        lines.append(f"inline constexpr std::string_view kFixed{pascal} = {val_lit};")
+
+    lines.append("")
+    lines.append("}  // namespace caliper_names")
+    return "\n".join(lines) + "\n"
+
+
+def render_names_python(data: dict[str, Any]) -> str:
+    """Render python/caliper/_names_gen.py from registry/names.toml."""
+    products: dict[str, Any] = data["products"]
+    fixed: dict[str, Any] = data["fixed"]
+
+    lines = [
+        f'"""Canonical product names and shared naming constants. {gen_banner("names")}"""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "PRODUCTS: dict[str, tuple[str, tuple[str, ...]]] = {",
+    ]
+    for entry_id, entry in products.items():
+        key_lit = _py_ts_string_literal(entry_id)
+        title_lit = _py_ts_string_literal(entry["title"])
+        codes_lit = _py_str_tuple(entry["code_names"])
+        lines.append(f"    {key_lit}: ({title_lit}, {codes_lit}),")
+    lines.append("}")
+    lines.append("")
+
+    lines.append("PRODUCT_TITLES: dict[str, str] = {")
+    for entry_id, entry in products.items():
+        key_lit = _py_ts_string_literal(entry_id)
+        title_lit = _py_ts_string_literal(entry["title"])
+        lines.append(f"    {key_lit}: {title_lit},")
+    lines.append("}")
+    lines.append("")
+
+    lines.append("FIXED: dict[str, str] = {")
+    for entry_id, entry in fixed.items():
+        key_lit = _py_ts_string_literal(entry_id)
+        val_lit = _py_ts_string_literal(entry["value"])
+        lines.append(f"    {key_lit}: {val_lit},")
+    lines.append("}")
+    lines.append("")
+
+    for entry_id, entry in fixed.items():
+        lines.append(f"{entry_id.upper()} = {_py_ts_string_literal(entry['value'])}")
+
+    return "\n".join(lines) + "\n"
+
+
+def render_names_ts(data: dict[str, Any]) -> str:
+    """Render web/src/names.gen.ts from registry/names.toml."""
+    products: dict[str, Any] = data["products"]
+    fixed: dict[str, Any] = data["fixed"]
+
+    lines = [
+        f"// {gen_banner('names')}",
+        "",
+        "export interface ProductSurface {",
+        "  readonly title: string;",
+        "  readonly codeNames: readonly string[];",
+        "}",
+        "",
+        "export const PRODUCTS = {",
+    ]
+    for entry_id, entry in products.items():
+        title_lit = _py_ts_string_literal(entry["title"])
+        codes_lit = ", ".join(_py_ts_string_literal(code) for code in entry["code_names"])
+        lines.append(f"  {entry_id}: {{ title: {title_lit}, codeNames: [{codes_lit}] }},")
+    lines.append("} as const satisfies Readonly<Record<string, ProductSurface>>;")
+    lines.append("")
+    lines.append("export const FIXED = {")
+    for entry_id, entry in fixed.items():
+        val_lit = _py_ts_string_literal(entry["value"])
+        lines.append(f"  {entry_id}: {val_lit},")
+    lines.append("} as const satisfies Readonly<Record<string, string>>;")
+
+    return "\n".join(lines) + "\n"
+
+
+def _format_code_names_cell(code_names: list[str]) -> str:
+    if not code_names:
+        return "—"
+    return ", ".join(md_code(code) for code in code_names)
+
+
+def render_names_doc(data: dict[str, Any]) -> str:
+    """Render docs/reference/naming.md from registry/names.toml."""
+    lines = [
+        f"<!-- {gen_banner('names')} -->",
+        "# Naming",
+        "",
+        (
+            "This reference defines the canonical names and identifier rules for Caliper. "
+            "The source file `registry/names.toml` stores every name and rule. "
+            "The script `scripts/registry.py` validates that file, checks code copies, "
+            "and generates this page."
+        ),
+        "",
+        "## Product Surfaces",
+        "",
+        (
+            "Each Caliper surface uses one title in documentation and one or more tokens in code. "
+            "Surfaces with no single token in code show a dash in the table below."
+        ),
+        "",
+        "| Product | Code Name | Meaning |",
+        "|---|---|---|",
+    ]
+    for entry in data["products"].values():
+        product_col = md_cell(entry["title"])
+        code_col = _format_code_names_cell(entry["code_names"])
+        meaning_col = md_cell(entry["summary"])
+        lines.append(f"| {product_col} | {code_col} | {meaning_col} |")
+
+    lines.extend(
+        [
+            "",
+            "## Identifier Rules",
+            "",
+            (
+                "Identifiers follow one separator rule for each domain. "
+                "Every pattern below matches a complete identifier."
+            ),
+            "",
+            "| Kind | Separator | Pattern | Examples | Reason |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for entry in data["kinds"].values():
+        kind_col = md_cell(entry["title"])
+        sep_col = (
+            md_cell(entry["separator"])
+            if entry["separator"] == "case"
+            else md_code(entry["separator"])
+        )
+        pat_col = md_code(entry["pattern"])
+        ex_col = ", ".join(md_code(ex) for ex in entry["examples"])
+        reason_col = md_cell(entry["summary"])
+        lines.append(f"| {kind_col} | {sep_col} | {pat_col} | {ex_col} | {reason_col} |")
+
+    lines.extend(
+        [
+            "",
+            "## Shared Strings",
+            "",
+            (
+                "Common prefixes, custom elements, program names, and file extensions "
+                "come from one canonical definition. "
+                "Code generators copy these values into C++, Python, and TypeScript."
+            ),
+            "",
+            "| Name | Category | Value | Meaning |",
+            "|---|---|---|---|",
+        ]
+    )
+    for entry_id, entry in data["fixed"].items():
+        name_col = md_code(entry_id)
+        cat_col = md_code(entry["category"])
+        val_col = md_code(entry["value"])
+        meaning_col = md_cell(entry["summary"])
+        lines.append(f"| {name_col} | {cat_col} | {val_col} | {meaning_col} |")
+
+    lines.extend(
+        [
+            "",
+            "## Retired Names",
+            "",
+            (
+                "New documentation and user text must not use a retired name. "
+                "Use the replacement term instead. "
+                "A file can keep the old term only if the allowed list includes its path."
+            ),
+            "",
+            "| Retired Name | Replacement | Retired Date | Allowed Paths | Reason |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for entry in data["retired"].values():
+        term_col = md_code(entry["term"])
+        repl_col = md_code(entry["replaced_by"])
+        date_col = md_cell(entry["retired_on"])
+        allowed_col = (
+            ", ".join(md_code(p) for p in entry["allowed_paths"])
+            if entry["allowed_paths"]
+            else "—"
+        )
+        reason_col = md_cell(entry["summary"])
+        lines.append(f"| {term_col} | {repl_col} | {date_col} | {allowed_col} | {reason_col} |")
+
+    return "\n".join(lines) + "\n"
+
+
+def render_names_glossary_table(data: dict[str, Any]) -> str:
+    """Render the sorted Product Surfaces table for docs/reference/glossary.md."""
+    lines = [
+        f"<!-- {gen_banner('names')} -->",
+        "| Product | Code Name | Meaning |",
+        "|---|---|---|",
+    ]
+    sorted_products = sorted(
+        data["products"].items(),
+        key=lambda item: (item[1]["title"].casefold(), item[0]),
+    )
+    for _, entry in sorted_products:
+        product_col = md_cell(entry["title"])
+        code_col = _format_code_names_cell(entry["code_names"])
+        meaning_col = md_cell(entry.get("glossary", entry["summary"]))
+        lines.append(f"| {product_col} | {code_col} | {meaning_col} |")
+    return "\n".join(lines) + "\n"
+
+
+def _path_is_allowed(rel_file: str, allowed_paths: list[str]) -> bool:
+    for allowed in allowed_paths:
+        norm = allowed.replace("\\", "/").rstrip("/")
+        if rel_file == norm or rel_file.startswith(norm + "/"):
+            return True
+    return False
+
+
+def _is_test_code_path(rel_path: pathlib.PurePosixPath) -> bool:
+    if "tests" in rel_path.parts or "test" in rel_path.parts:
+        return True
+    name = rel_path.name
+    return name.startswith("test_") or name.endswith((".spec.ts", ".test.ts"))
+
+
+def _is_user_facing_literal(text: str) -> bool:
+    return " " in text and any(ch.isascii() and ch.isalpha() for ch in text)
+
+
+def _compile_retired_term_regex(term: str, *, case_sensitive: bool) -> re.Pattern[str]:
+    flags = 0 if case_sensitive else re.IGNORECASE
+    if term.endswith("."):
+        return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(term), flags)
+    return re.compile(
+        r"(?<![A-Za-z0-9_./-])" + re.escape(term) + r"s?(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_])",
+        flags,
+    )
+
+
+def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool]:
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_comment:
+            end = line.find("-->", i)
+            if end == -1:
+                return "".join(out), True
+            i = end + 3
+            in_comment = False
+            out.append(" ")
+        else:
+            start = line.find("<!--", i)
+            if start == -1:
+                out.append(line[i:])
+                break
+            out.append(line[i:start])
+            i = start + 4
+            in_comment = True
+    return "".join(out), in_comment
+
+
+def _strip_md_inline_code(line: str) -> str:
+    """Replace CommonMark inline code spans with spaces."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        ticks = j - i
+        k = j
+        close_end = -1
+        while k < n:
+            if line[k] == "`":
+                m = k
+                while m < n and line[m] == "`":
+                    m += 1
+                if m - k == ticks:
+                    close_end = m
+                    break
+                k = m
+            else:
+                k += 1
+        if close_end != -1:
+            out.append(" ")
+            i = close_end
+        else:
+            out.append(line[i:j])
+            i = j
+    return "".join(out)
+
+
+def _format_line_list(line_numbers: list[int], limit: int = 5) -> str:
+    if len(line_numbers) <= limit:
+        return ",".join(str(num) for num in line_numbers)
+    head = ",".join(str(num) for num in line_numbers[:limit])
+    return f"{head} (+{len(line_numbers) - limit} more)"
+
+
+def _iter_retired_markdown_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
+    files: list[tuple[pathlib.Path, str]] = []
+    readme = root / "README.md"
+    if readme.is_file():
+        files.append((readme, "README.md"))
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        for dirpath, dirs, fnames in os.walk(docs_dir):
+            dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+            dir_path = pathlib.Path(dirpath)
+            for fname in sorted(fnames):
+                if not fname.endswith(".md"):
+                    continue
+                path = dir_path / fname
+                if not path.is_file():
+                    continue
+                rel_file = path.relative_to(root).as_posix()
+                if rel_file == NAMES_DOC_REL:
+                    continue
+                files.append((path, rel_file))
+    return files
+
+
+def _iter_retired_code_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
+    files: list[tuple[pathlib.Path, str]] = []
+    for scan_dir_rel in NAMES_RETIRED_CODE_DIRS:
+        scan_dir = root / scan_dir_rel
+        if not scan_dir.is_dir():
+            continue
+        for dirpath, dirs, fnames in os.walk(scan_dir):
+            dir_path = pathlib.Path(dirpath)
+            rel_dir = dir_path.relative_to(root)
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in ENV_SKIP_DIR_PARTS
+                and d not in ("tests", "test")
+                and (rel_dir / d).parts[:3] != ("python", "caliper", "_web")
+            )
+            for fname in sorted(fnames):
+                if fname.endswith(".inc"):
+                    continue
+                path = dir_path / fname
+                if path.suffix not in ENV_SCAN_SUFFIXES or not path.is_file():
+                    continue
+                rel_path = pathlib.PurePosixPath(path.relative_to(root).as_posix())
+                if any(part in ENV_SKIP_DIR_PARTS for part in rel_path.parts):
+                    continue
+                if rel_path.parts[:3] == ("python", "caliper", "_web"):
+                    continue
+                if _is_test_code_path(rel_path):
+                    continue
+                rel_file = rel_path.as_posix()
+                if rel_file in ENV_SKIP_REL_FILES:
+                    continue
+                files.append((path, rel_file))
+    return files
+
+
+def _scan_retired_names(root: pathlib.Path, retired: dict[str, Any]) -> list[str]:
+    """Scan docs and user-facing code strings for retired names (report mode)."""
+    compiled: list[tuple[str, str, bool, list[str], re.Pattern[str]]] = []
+    for entry in retired.values():
+        term = entry["term"]
+        compiled.append(
+            (
+                term,
+                entry["replaced_by"],
+                term.endswith("."),
+                entry["allowed_paths"],
+                _compile_retired_term_regex(term, case_sensitive=entry["case_sensitive"]),
+            )
+        )
+
+    violations: list[str] = []
+
+    for path, rel_file in _iter_retired_markdown_files(root):
+        active_rules = [
+            rule for rule in compiled if not _path_is_allowed(rel_file, rule[3])
+        ]
+        if not active_rules:
+            continue
+
+        text = path.read_text(encoding="utf-8", errors="replace")
+        hits_by_term: dict[str, list[int]] = {}
+        fence_char: str | None = None
+        fence_len = 0
+        in_comment = False
+
+        for lineno, raw_line in enumerate(text.splitlines(), start=1):
+            if fence_char is not None:
+                stripped = raw_line.lstrip(" ")
+                leading_spaces = len(raw_line) - len(stripped)
+                rest = stripped.rstrip(" \t")
+                if (
+                    leading_spaces <= 3
+                    and len(rest) >= fence_len
+                    and set(rest) == {fence_char}
+                ):
+                    fence_char = None
+                    fence_len = 0
+                continue
+
+            if not in_comment:
+                fence_match = _MD_FENCE_OPEN_RE.match(raw_line)
+                if fence_match is not None:
+                    marker, info = fence_match.group(1), fence_match.group(2)
+                    if not (marker[0] == "`" and "`" in info):
+                        fence_char = marker[0]
+                        fence_len = len(marker)
+                        continue
+
+            clean_line, in_comment = _strip_html_comments_line(raw_line, in_comment)
+            if not clean_line.strip():
+                continue
+
+            prose_line: str | None = None
+            for term, _, is_prefix, _, rx in active_rules:
+                if is_prefix:
+                    target = clean_line
+                else:
+                    if prose_line is None:
+                        prose_line = _strip_md_inline_code(clean_line)
+                    target = prose_line
+                if rx.search(target):
+                    hits_by_term.setdefault(term, []).append(lineno)
+
+        for term, replaced_by, _, _, _ in active_rules:
+            line_numbers = hits_by_term.get(term)
+            if line_numbers:
+                violations.append(
+                    f"retired name {term!r} (-> {replaced_by!r}) in "
+                    f"{rel_file}:{_format_line_list(line_numbers)}"
+                )
+
+    for path, rel_file in _iter_retired_code_files(root):
+        active_rules = [
+            rule for rule in compiled if not _path_is_allowed(rel_file, rule[3])
+        ]
+        if not active_rules:
+            continue
+
+        if path.suffix == ".py":
+            literals = _extract_python_strings(path.read_bytes(), rel_file)
+        else:
+            is_js_ts = path.suffix in ENV_JS_TS_SUFFIXES
+            text = path.read_text(encoding="utf-8", errors="replace")
+            literals, _ = _extract_clike_strings_and_code(text, is_js_ts=is_js_ts)
+
+        if not literals:
+            continue
+
+        user_facing: list[str] | None = None
+        for term, replaced_by, is_prefix, _, rx in active_rules:
+            if is_prefix:
+                candidates = literals
+            else:
+                if user_facing is None:
+                    user_facing = [lit for lit in literals if _is_user_facing_literal(lit)]
+                candidates = user_facing
+            count = sum(1 for lit in candidates if rx.search(lit))
+            if count:
+                violations.append(
+                    f"retired name {term!r} (-> {replaced_by!r}) in "
+                    f"{rel_file} ({count} string literal(s))"
+                )
+
+    return violations
+
+
+def _check_structured_separators(root: pathlib.Path) -> list[str]:
+    """Check naming separator rules on the seven structured sources (report mode)."""
+    violations: list[str] = []
+
+    # 1. src/builder/commands/command_table.json
+    cmd_table_rel = "src/builder/commands/command_table.json"
+    cmd_table_path = root / cmd_table_rel
+    if cmd_table_path.is_file():
+        try:
+            payload = json.loads(cmd_table_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("commands"), list):
+            for entry in payload["commands"]:
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                    cmd_name = entry["name"]
+                    if not NAMES_COMMAND_NAME_RE.fullmatch(cmd_name):
+                        violations.append(
+                            f"{cmd_table_rel}: command {cmd_name!r} violates dot-hierarchy rule"
+                        )
+
+    # 2. Piece folders (**/piece.toml)
+    for dirpath, dirs, fnames in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+        if "piece.toml" not in fnames:
+            continue
+        path = pathlib.Path(dirpath) / "piece.toml"
+        if not path.is_file():
+            continue
+        rel_path = path.relative_to(root)
+        rel_file = rel_path.as_posix()
+        if len(rel_path.parts) >= 3 and path.parent.name.isdigit():
+            folder = path.parent.parent.name
+        else:
+            folder = path.parent.name
+        if not NAMES_ENTRY_ID_RE.fullmatch(folder):
+            violations.append(f"{rel_file}: piece folder {folder!r} violates underscore rule")
+        try:
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError:
+            continue
+        piece_tbl = parsed.get("piece")
+        if isinstance(piece_tbl, dict) and "name" in piece_tbl:
+            declared_name = piece_tbl.get("name")
+        else:
+            declared_name = parsed.get("name")
+        if not isinstance(declared_name, str) or declared_name != folder:
+            violations.append(
+                f"{rel_file}: piece name {declared_name!r} does not match folder {folder!r}"
+            )
+
+    # 3. add_executable names (**/CMakeLists.txt and **/*.cmake)
+    for dirpath, dirs, fnames in os.walk(root):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in NAMES_CMAKE_SKIP_DIRS and not d.startswith("cmake-build-")
+        )
+        dir_path = pathlib.Path(dirpath)
+        for fname in sorted(fnames):
+            if fname != "CMakeLists.txt" and not fname.endswith(".cmake"):
+                continue
+            path = dir_path / fname
+            if not path.is_file():
+                continue
+            rel_path = path.relative_to(root)
+            if "tests" in rel_path.parts:
+                continue
+            rel_file = rel_path.as_posix()
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+            stripped_text = re.sub(r"#[^\n]*", "", raw_text)
+            seen_targets: set[str] = set()
+            for match in _CMAKE_ADD_EXECUTABLE_RE.finditer(stripped_text):
+                target = match.group(1).strip('"')
+                second = match.group(2)
+                if "${" in target:
+                    continue
+                if second is not None and second.strip('"').upper() in {"IMPORTED", "ALIAS"}:
+                    continue
+                if target.endswith(NAMES_TEST_TARGET_SUFFIXES):
+                    continue
+                if target in seen_targets:
+                    continue
+                seen_targets.add(target)
+                if not NAMES_PROGRAM_RE.fullmatch(target):
+                    violations.append(
+                        f"{rel_file}: add_executable {target!r} violates program dash rule "
+                        "'caliper-<word>'"
+                    )
+
+    # 4. pyproject.toml scripts (pyproject.toml and src/**/pyproject.toml)
+    pyproject_files: list[tuple[pathlib.Path, str]] = []
+    root_pyproject = root / "pyproject.toml"
+    if root_pyproject.is_file():
+        pyproject_files.append((root_pyproject, "pyproject.toml"))
+    src_dir = root / "src"
+    if src_dir.is_dir():
+        for dirpath, dirs, fnames in os.walk(src_dir):
+            dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+            if "pyproject.toml" in fnames:
+                path = pathlib.Path(dirpath) / "pyproject.toml"
+                if path.is_file():
+                    pyproject_files.append((path, path.relative_to(root).as_posix()))
+    for path, rel_file in pyproject_files:
+        try:
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError:
+            continue
+        project = parsed.get("project")
+        scripts = project.get("scripts") if isinstance(project, dict) else None
+        if isinstance(scripts, dict):
+            for script_name in scripts:
+                if not NAMES_PROGRAM_RE.fullmatch(script_name):
+                    violations.append(
+                        f"{rel_file}: [project.scripts] {script_name!r} violates program dash rule "
+                        "'caliper-<word>'"
+                    )
+
+    # 5. customElements.define calls (web/src/**/*.{ts,mts,js,mjs})
+    web_src_dir = root / "web" / "src"
+    if web_src_dir.is_dir():
+        for dirpath, dirs, fnames in os.walk(web_src_dir):
+            dirs[:] = sorted(d for d in dirs if d not in ENV_SKIP_DIR_PARTS)
+            dir_path = pathlib.Path(dirpath)
+            for fname in sorted(fnames):
+                path = dir_path / fname
+                if path.suffix not in ENV_JS_TS_SUFFIXES or not path.is_file():
+                    continue
+                rel_file = path.relative_to(root).as_posix()
+                text = path.read_text(encoding="utf-8", errors="replace")
+                _, code = _extract_clike_strings_and_code(
+                    text, is_js_ts=True, preserve_quoted_strings=True
+                )
+                for match in _CUSTOM_ELEMENTS_DEFINE_RE.finditer(code):
+                    tag = match.group(1)
+                    if not NAMES_ELEMENT_RE.fullmatch(tag):
+                        violations.append(
+                            f"{rel_file}: customElements.define {tag!r} violates custom element "
+                            "rule 'caliper-<word>'"
+                        )
+
+    # 6. CALIPER_ environment variable literals
+    env_toml_path = root / REGISTRY_DIR_REL / "env.toml"
+    if env_toml_path.is_file():
+        try:
+            env_data = tomllib.loads(env_toml_path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError:
+            env_data = {}
+        env_entries = env_data.get("entries")
+        if isinstance(env_entries, dict):
+            for var_name in env_entries:
+                if not NAMES_ENV_VAR_RULE_RE.fullmatch(var_name):
+                    violations.append(
+                        f"{REGISTRY_DIR_REL}/env.toml: env var {var_name!r} violates "
+                        "'CALIPER_<AREA>_<NAME>' rule"
+                    )
+    else:
+        for rel_file, tokens in _scan_env_literals(root):
+            for tok in tokens:
+                if not ENV_VAR_NAME_RE.fullmatch(tok):
+                    continue
+                if not NAMES_ENV_VAR_RULE_RE.fullmatch(tok):
+                    violations.append(
+                        f"{rel_file}: env var {tok!r} violates 'CALIPER_<AREA>_<NAME>' rule"
+                    )
+
+    # 7. Manifest IDs against folders (**/*.caliper.toml)
+    for dirpath, dirs, fnames in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+        dir_path = pathlib.Path(dirpath)
+        for fname in sorted(fnames):
+            if not fname.endswith(".caliper.toml"):
+                continue
+            stem = fname.removesuffix(".caliper.toml")
+            path = dir_path / fname
+            if not path.is_file():
+                continue
+            rel_file = path.relative_to(root).as_posix()
+            try:
+                parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError:
+                continue
+            instrument = parsed.get("instrument")
+            if not isinstance(instrument, dict) or "id" not in instrument:
+                continue
+            inst_id = instrument["id"]
+            if not isinstance(inst_id, str):
+                violations.append(f"{rel_file}: instrument id {inst_id!r} must be a string")
+                continue
+
+            folder = path.parent.name
+            id_ok = bool(NAMES_MANIFEST_ID_RE.fullmatch(inst_id))
+            if not id_ok:
+                violations.append(
+                    f"{rel_file}: instrument id {inst_id!r} violates manifest id rule "
+                    "'ai.caliperapp.<name>'"
+                )
+            if not NAMES_ENTRY_ID_RE.fullmatch(stem):
+                violations.append(f"{rel_file}: manifest stem {stem!r} violates underscore rule")
+            if not NAMES_ENTRY_ID_RE.fullmatch(folder):
+                violations.append(
+                    f"{rel_file}: manifest folder {folder!r} violates underscore rule"
+                )
+            if id_ok:
+                if inst_id.startswith("ai.caliperapp.test."):
+                    id_leaf = inst_id.removeprefix("ai.caliperapp.test.")
+                else:
+                    id_leaf = inst_id.removeprefix("ai.caliperapp.")
+                expected_leaf = stem.replace("_", "-")
+                if id_leaf != expected_leaf:
+                    violations.append(
+                        f"{rel_file}: instrument id leaf {id_leaf!r} does not match stem "
+                        f"{stem!r} (expected {expected_leaf!r})"
+                    )
+            if folder != stem:
+                violations.append(
+                    f"{rel_file}: manifest folder {folder!r} does not match stem {stem!r}"
+                )
+
+    return violations
+
+
+def check_names(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
+    """Check declared copies and print report-mode naming violations to stdout."""
+    copy_issues: list[str] = []
+
+    for entry_id, entry in data["products"].items():
+        expected_value = entry["code_names"][0] if entry["code_names"] else entry["title"]
+        copy_issues.extend(
+            check_entry_copies(
+                root, "names", entry_id, entry, expected_value=expected_value, section="products"
+            )
+        )
+    for entry_id, entry in data["kinds"].items():
+        copy_issues.extend(
+            check_entry_copies(
+                root, "names", entry_id, entry, expected_value=entry_id, section="kinds"
+            )
+        )
+    for entry_id, entry in data["fixed"].items():
+        copy_issues.extend(
+            check_entry_copies(
+                root, "names", entry_id, entry, expected_value=entry["value"], section="fixed"
+            )
+        )
+    for entry_id, entry in data["retired"].items():
+        copy_issues.extend(
+            check_entry_copies(
+                root, "names", entry_id, entry, expected_value=entry["term"], section="retired"
+            )
+        )
+
+    violations = _scan_retired_names(root, data["retired"])
+    violations.extend(_check_structured_separators(root))
+
+    if violations:
+        print(
+            f"names: reported {len(violations)} naming violation(s) (report mode):",
+            file=sys.stdout,
+        )
+        for violation in violations:
+            print(f"  names: {violation}", file=sys.stdout)
+
+    return copy_issues
 
 
 # ---------------------------------------------------------------------------
@@ -952,7 +2088,25 @@ HANDLERS: dict[str, RegistryHandler] = {
         block_targets=_make_env_block_targets(),
         check_copies=check_env,
     ),
-    "names": _make_generic_handler("names"),
+    "names": RegistryHandler(
+        name="names",
+        validate=validate_names,
+        full_targets=(
+            FullTarget(rel=NAMES_HEADER_REL, render=render_names_header),
+            FullTarget(rel=NAMES_PYTHON_REL, render=render_names_python),
+            FullTarget(rel=NAMES_TS_REL, render=render_names_ts),
+            FullTarget(rel=NAMES_DOC_REL, render=render_names_doc),
+        ),
+        block_targets=(
+            BlockTarget(
+                rel=NAMES_GLOSSARY_DOC_REL,
+                begin=NAMES_GLOSSARY_BEGIN_MARKER,
+                end=NAMES_GLOSSARY_END_MARKER,
+                render=render_names_glossary_table,
+            ),
+        ),
+        check_copies=check_names,
+    ),
     "limits": _make_generic_handler("limits"),
     "codes": _make_generic_handler("codes"),
 }
