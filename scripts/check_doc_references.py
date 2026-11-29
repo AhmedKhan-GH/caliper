@@ -250,7 +250,11 @@ def page_anchors(root: pathlib.Path, hook, header_cache: dict, path: pathlib.Pat
 
 
 def virtual_docs_pages(root: pathlib.Path) -> set[str]:
-    virt = {"docs/contents.md", "docs/roadmap/index.md"}
+    virt = {
+        "docs/contents.md",
+        "docs/reference/packages-and-dependencies.md",
+        "docs/roadmap/index.md",
+    }
     rm_dir = root / "roadmap"
     if rm_dir.is_dir():
         for p in rm_dir.glob("*.yml"):

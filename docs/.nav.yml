@@ -1,7 +1,7 @@
 nav:
   - Introduction:
       - introduction/index.md
-      - What Caliper Is: index.md
+      - Overview: index.md
       - Installation: introduction/installation.md
       - First Look: introduction/first-look.md
       - Architecture: introduction/architecture.md

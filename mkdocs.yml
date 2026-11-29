@@ -26,15 +26,24 @@ hooks:
   - docs-theme/hooks/c_reference.py
   # Serves <caliper-replay>, the recorded MNIST run, fallback capture, and built WASM views under assets/caliper-replay/.
   - docs-theme/hooks/replay_assets.py
-# A local `mkdocs serve` rebuilds when the registry, Caliper Python, or the C headers change.
+# A local `mkdocs serve` rebuilds when the registry, Caliper Python, C headers, or dependency manifests change.
 watch:
   - roadmap
   - candidates
   - python/caliper
   - sdk/include/caliper
   - include/caliper
+  - pyproject.toml
+  - .gitmodules
+  - cmake/Dependencies.cmake
+  - web/package.json
+  - web/wasm/emscripten-version.txt
 plugins:
   - search
+  # Generates reference/packages-and-dependencies.md from repository manifests during the build.
+  - gen-files:
+      scripts:
+        - docs-theme/gen_packages_reference.py
   - awesome-nav
   # The roadmap pages and graph come from the registry in roadmap/, with its coverage ledger, and the
   # candidate pages from candidates/.

@@ -1,6 +1,8 @@
-# What Caliper Is
+# Overview
 
-Caliper has two main surfaces for users who train models and build visual tools:
+Caliper produces live visualizations of machine learning models and draws tensors directly from GPU memory while a model runs. People who train, debug, and interpret models use Caliper to watch live training runs and inspect model internals. They can also pause a run, intervene in the model, and build their own instruments, with an agent if they want. Caliper Python adds live tensor views, run control, and model interpretability to scripts and notebooks while training keeps full speed. Caliper App opens instruments and draws live runs on the desktop, while Caliper Web shows live streams and replays in a browser. Agents inspect runs and edit instruments through the side chat, Caliper Agent, or Caliper MCP, and Caliper App checks every change.
+
+These parts work through two main surfaces:
 
 1. **Caliper App** is the native desktop application, paired with **Caliper Web** through `caliper serve`, that displays live model runs and opens instruments.
 2. **Caliper Python** (`caliper`) is the package that user scripts import to send GPU and CPU tensors to the app without a training stall.

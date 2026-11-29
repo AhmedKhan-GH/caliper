@@ -460,8 +460,8 @@ def render_registries_index(
         "## Generated Reference Pages",
         "",
         "Three standalone scripts build reference pages directly from command tables, piece headers, and package manifests instead of TOML files.",
-        "Each generator script reads its canonical C++, JSON, or manifest sources and writes one complete Markdown page under `docs/reference/`.",
-        "Continuous integration runs each script in check mode, and thus reference documentation stays accurate after every code or dependency change.",
+        "Two scripts write committed Markdown pages under `docs/reference/`, and continuous integration checks both against their C++ and JSON sources.",
+        "The third script (`scripts/generate_packages_reference.py`) runs through `mkdocs-gen-files` during the MkDocs build, thus dependency updates need no committed Markdown file.",
         "",
         "| Reference | Source Files | What It Holds | Generated Page | Change Rule |",
         "|---|---|---|---|---|",
@@ -483,8 +483,8 @@ def render_registries_index(
             f"| Packages and Dependencies | {packages_sources} | "
             "Shipped deliverables, Python extras, Git submodules, CMake FetchContent pins, browser packages, and the Emscripten pin. | "
             "[Packages and Dependencies](packages-and-dependencies.md) | "
-            "Edit the manifest or dependency pin file, "
-            "then run `python scripts/generate_packages_reference.py --write`. |"
+            "Edit the manifest or dependency pin file. "
+            "The MkDocs build generates this page from the updated sources. |"
         ),
         "",
         "## Change Procedure",

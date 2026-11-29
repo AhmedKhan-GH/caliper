@@ -101,6 +101,13 @@ class CheckDocReferencesTest(unittest.TestCase):
         self._write("docs/guide.md", "# Guide\n\nUse `caliper.agent` and `caliper._names_gen`.\n")
         self.assertEqual(chk.check(self.root), [])
 
+    def test_build_time_packages_page_link_passes(self):
+        self._write(
+            "docs/guide.md",
+            "# Guide\n\nSee [Packages and Dependencies](reference/packages-and-dependencies.md).\n",
+        )
+        self.assertEqual(chk.check(self.root), [])
+
 
 if __name__ == "__main__":
     unittest.main()
