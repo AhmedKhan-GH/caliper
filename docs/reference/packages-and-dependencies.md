@@ -66,8 +66,8 @@ The `[test]` and `[docs]` groups are for contributors only.
 
 | Group | Package | Version or Pin |
 |---|---|---|
-| Build backend (`[build-system]`) | `scikit-build-core` | `>=0.10` |
-| Build backend (`[build-system]`) | `nanobind` | `>=2` |
+| Build backend (`[build-system]`) | `scikit-build-core` | `>=1.1.2` |
+| Build backend (`[build-system]`) | `nanobind` | `>=3.1.0` |
 | Base runtime | `numpy` | Unpinned |
 | Base runtime | `websockets` | Unpinned |
 | Base runtime | `Pillow` | Unpinned |
@@ -79,41 +79,41 @@ The `[test]` and `[docs]` groups are for contributors only.
 | `[interp]` | `safetensors` | Unpinned |
 | `[interp]` | `psutil` | Unpinned |
 | `[interp]` | `datasets` | Unpinned |
-| `[interp]` | `transformers` | `>=5.24.0,<5.25.0` |
+| `[interp]` | `transformers` | `>=5.24.1,<5.25.0` |
 | `[interp]` | `transformer-lens` | `==3.9.0` |
 | `[interp]` | `sae-lens` | `==6.56.3` |
 | `[interp]` | `nnsight` | `==0.8.4` |
 | `[interp]` | `circuit-tracer` | `git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2` |
-| `[agent]` | `pydantic-ai-slim[anthropic]` | `>=2.68,<3` |
-| `[agent]` | `anthropic` | `>=2.8,<3` |
-| `[agent]` | `openai` | `>=3.51,<4` |
-| `[test]` (contributors only) | `pytest` | `>=8` |
+| `[agent]` | `pydantic-ai-slim[anthropic]` | `>=2.74.0,<3` |
+| `[agent]` | `anthropic` | `>=2.14.0,<3` |
+| `[agent]` | `openai` | `>=3.59.0,<4` |
+| `[test]` (contributors only) | `pytest` | `>=9.2.0` |
 | `[test]` (contributors only) | `jsonschema` | Unpinned |
 | `[test]` (contributors only) | `anywidget` | Unpinned |
 | `[test]` (contributors only) | `pyyaml` | Unpinned |
 | `[test]` (contributors only) | `pyarrow` | Unpinned |
-| `[test]` (contributors only) | `pydantic-ai-slim[anthropic]` | `>=2.68,<3` |
-| `[test]` (contributors only) | `anthropic` | `>=2.8,<3` |
-| `[test]` (contributors only) | `openai` | `>=3.51,<4` |
+| `[test]` (contributors only) | `pydantic-ai-slim[anthropic]` | `>=2.74.0,<3` |
+| `[test]` (contributors only) | `anthropic` | `>=2.14.0,<3` |
+| `[test]` (contributors only) | `openai` | `>=3.59.0,<4` |
 | `[test]` (contributors only) | `agent-client-protocol` | `>=1.0,<2` |
 | `[test]` (contributors only) | `torch` | `>=2.15.0` |
 | `[test]` (contributors only) | `safetensors` | Unpinned |
 | `[test]` (contributors only) | `psutil` | Unpinned |
 | `[test]` (contributors only) | `datasets` | Unpinned |
-| `[test]` (contributors only) | `transformers` | `>=5.24.0,<5.25.0` |
+| `[test]` (contributors only) | `transformers` | `>=5.24.1,<5.25.0` |
 | `[test]` (contributors only) | `transformer-lens` | `==3.9.0` |
 | `[test]` (contributors only) | `sae-lens` | `==6.56.3` |
 | `[test]` (contributors only) | `nnsight` | `==0.8.4` |
 | `[test]` (contributors only) | `circuit-tracer` | `git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2` |
 | `[docs]` (contributors only) | `mkdocs` | `==1.6.1` |
-| `[docs]` (contributors only) | `mkdocs-material` | `==9.8.1` |
+| `[docs]` (contributors only) | `mkdocs-material` | `==9.8.2` |
 | `[docs]` (contributors only) | `mkdocs-awesome-nav` | `==3.3.0` |
-| `[docs]` (contributors only) | `pymdown-extensions` | `==13.1` |
+| `[docs]` (contributors only) | `pymdown-extensions` | `==13.1.2` |
 | `[docs]` (contributors only) | `mkdocstrings` | `==1.0.8` |
-| `[docs]` (contributors only) | `mkdocstrings-python` | `==2.0.10` |
+| `[docs]` (contributors only) | `mkdocstrings-python` | `==2.0.11` |
 | `[docs]` (contributors only) | `griffelib` | `==2.4.1` |
 | `[docs]` (contributors only) | `mkdocs-autorefs` | `==1.4.5` |
-| `[docs]` (contributors only) | `ruff` | `==0.17.3` |
+| `[docs]` (contributors only) | `ruff` | `==0.17.6` |
 | `[docs]` (contributors only) | `sternbild-docs` | `git+https://github.com/AhmedKhan-GH/organization@docs-v1.0.1#subdirectory=packages/sternbild-docs` |
 
 ### C++ Submodule Dependencies
@@ -125,7 +125,7 @@ The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) f
 | Submodule | Pinned Commit | Repository | Role |
 |---|---|---|---|
 | `third_party/glfw` | `3d89365fdb7449487993515156cf81011dc6121c` | `https://github.com/glfw/glfw.git` | Window creation, input events, and graphics surface setup for `libcaliper`. |
-| `third_party/glm` | `e7970a8b26732f1b0df9690f7180546f8c30e48e` | `https://github.com/g-truc/glm.git` | Header-only vector and matrix mathematics for 3-D scenes and cameras. |
+| `third_party/glm` | `6f14f4792a0cde5d0cf2c910506724d61cb95834` | `https://github.com/g-truc/glm.git` | Header-only vector and matrix mathematics for 3-D scenes and cameras. |
 | `third_party/imgui` | `5098ce161db7f3919630b2b575347fc3b2ce5c62` | `https://github.com/ocornut/imgui.git` | Immediate-mode UI library (part of the ABI-pinned UI stack). |
 | `third_party/implot` | `93c801b4bb801c5c11031d880b6af1d1f70bd79d` | `https://github.com/epezent/implot.git` | 2-D plotting library for ImGui (part of the ABI-pinned UI stack). |
 | `third_party/ImGuiFileDialog` | `d0e97b2adc3d3452d72c750c7305dc0291acd052` | `https://github.com/aiekick/ImGuiFileDialog.git` | File open and save dialog widget for ImGui (part of the ABI-pinned UI stack). |
