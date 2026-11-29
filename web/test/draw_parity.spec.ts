@@ -521,12 +521,10 @@ async function sceneRuns(page: import('@playwright/test').Page, origin: string, 
 }
 
 test('the browser module draws the scene fixtures with the library pieces as the app does, with the same counts and picks', async ({ page }, info) => {
-  // caliper_scene_parity_app makes the scene folder before it draws. Without the folder the tool did
-  // not run for this fixture (CI writes only the fixture of caliper_draw_parity_app), and the test skips.
-  test.skip(!fs.existsSync(SCENE), 'needs the scene side of caliper_scene_parity_app in CALIPER_DRAW_PARITY_DIR/scene');
   if (!fs.existsSync(path.join(SCENE, 'report.txt'))) {
-    appSideMissing(info, fs.existsSync(path.join(SCENE, 'skipped.txt'))
-      ? `the app's side skipped: ${fs.readFileSync(path.join(SCENE, 'skipped.txt'), 'utf8').trim()}` : `no report.txt in ${SCENE}`);
+    appSideMissing(info, !fs.existsSync(SCENE) ? 'needs the scene side of caliper_scene_parity_app in CALIPER_DRAW_PARITY_DIR/scene'
+      : fs.existsSync(path.join(SCENE, 'skipped.txt'))
+        ? `the app's side skipped: ${fs.readFileSync(path.join(SCENE, 'skipped.txt'), 'utf8').trim()}` : `no report.txt in ${SCENE}`);
   }
   test.setTimeout(300_000);
   const names = fs.readdirSync(SCENE).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();

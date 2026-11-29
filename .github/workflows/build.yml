@@ -426,15 +426,15 @@ jobs:
       # The pixel comparison of programmable graphics: the app's draw runtime on Metal and the browser
       # module's on WebGPU draw the same fixture of pieces (tests/draw_parity/), and
       # web/test/draw_parity.spec.ts compares the color and ID targets within the plan's tolerances.
-      # The app's side writes the fixture and, with a Metal device, its pictures. This runner draws on
-      # Metal, so an exit 77 of the app's side (no Metal device) is an error, as is any other failure.
+      # The app's side writes the fixture and, with a Metal device, its pictures. Then
+      # caliper_scene_parity_app draws the scene fixtures with the library pieces into the scene folder
+      # of the same fixture, for the scene comparison of draw_parity.spec.ts. This runner draws on
+      # Metal, so an exit 77 of either tool (no Metal device) is an error, as is any other failure.
       # With CALIPER_REQUIRE_PARITY_APP=1 a browser test fails where it would skip its comparison for a
-      # missing app side, fixture or module. The scene comparison of draw_parity.spec.ts skips here,
-      # because this step does not run caliper_scene_parity_app into the fixture's folder. The browser
-      # also draws the fixture over a live connection from
-      # tests/draw_parity/serve_fixture.py, with the acceptance Python. The module is built here with
-      # the pinned Emscripten into a folder of its own; a failed module build fails the step before any
-      # browser runs.
+      # missing app side, fixture or module. The browser also draws the fixture over a live connection
+      # from tests/draw_parity/serve_fixture.py, with the acceptance Python. The module is built here
+      # with the pinned Emscripten into a folder of its own; a failed module build fails the step before
+      # any browser runs.
       - id: emscripten-pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
@@ -463,6 +463,20 @@ jobs:
             exit 1
           fi
           test -s "$out/frames.bin" && test -s "$out/plan.json"
+          set +e
+          cmake-build-release/caliper_scene_parity_app "$out" | tee "$RUNNER_TEMP/scene-parity-app.log"
+          sapp=$?
+          set -e
+          if [ "$sapp" -eq 0 ]; then
+            echo "Scene parity, app side: drew the scene fixtures on Metal"
+          elif [ "$sapp" -eq 77 ]; then
+            echo "::error::Scene parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
+            exit 1
+          else
+            echo "::error::Scene parity, app side: exit $sapp, neither drawn nor skipped for lack of Metal"
+            exit 1
+          fi
+          test -s "$out/scene/report.txt"
           if [ ! -x "$HOME/emsdk/emsdk" ]; then
             git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
           fi
@@ -485,6 +499,7 @@ jobs:
           grep -q "live tower:" "$log"
           grep -q "head_pattern: interior" "$log"
           grep -q "tower_arcs: interior" "$log"
+          grep -q "scene picks:" "$log"
           if grep -q "comparison skipped" "$log"; then
             echo "::error::Draw parity: a comparison was skipped"
             exit 1
@@ -528,6 +543,7 @@ jobs:
             ${{ runner.temp }}/draw-parity
             ${{ runner.temp }}/draw-parity-captures
             ${{ runner.temp }}/draw-parity-*.log
+            ${{ runner.temp }}/scene-parity-app.log
             ${{ runner.temp }}/dashboard-parity/app
             ${{ runner.temp }}/dashboard-parity-*.log
           if-no-files-found: ignore
