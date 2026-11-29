@@ -263,12 +263,15 @@ class NetRing:
         self.held: ViewState | None = None      # the view whose call due() let through the gate
 
     # -- the registry (training thread writes, network thread reads) -----------
-    def _view(self, name: str, kind: int, now: float) -> ViewState:
+    def _view(self, name: str, kind: int, now: float, sig=None,
+              offer: dict | None = None) -> ViewState:
         v = self.views.get(name)
         if v is None or v.kind != kind:
             if v is not None:
                 self.series.pop(name, None)
             v = ViewState(name, self._next_id, kind)
+            if offer is not None:
+                v.sig, v.offer, v.offer_t = sig, offer, now
             self._next_id += 1
             with self.lock:
                 self.views[name] = v
@@ -278,8 +281,12 @@ class NetRing:
         return v
 
     def _register(self, call: Call, now: float) -> ViewState:
-        v = self._view(call.name, call.kind, now)
         sig = self.engine.signature(call)
+        v = self.views.get(call.name)
+        if v is None or v.kind != call.kind:
+            # A new view enters the list together with its offer, in one change of the list: a
+            # pass of the pump between the two would announce the view without its sources.
+            return self._view(call.name, call.kind, now, sig, self.engine.offer(call))
         if sig != v.sig or now - v.offer_t >= OFFER_REFRESH_S:
             v.offer_t = now
             if sig != v.sig:

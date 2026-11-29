@@ -35,15 +35,16 @@
 // The picture of each side and their difference are saved as parity-dashboard.png under the shots
 // folder and CALIPER_DRAW_PARITY_CAPTURES. Where the app's side had no Metal device
 // (dashboard_out/skipped.txt) or did not run, the page still draws the recording and checks its own
-// picture, and the comparison is skipped with that reason. The canvas2d project has no WebGPU, so the
-// programs cannot draw there, and it is skipped.
+// picture. The test is then reported as skipped with that reason, as it is without the recording or
+// the WebAssembly views, and it fails with CALIPER_REQUIRE_PARITY_APP=1, as in CI. The canvas2d
+// project has no WebGPU, so the programs cannot draw there, and it is skipped.
 
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
-import { REPO, shotPath } from './util.js';
+import { appSideMissing, REPO, shotPath } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FIXTURE = path.join(REPO, 'tests', 'draw_parity', 'dashboard');
@@ -63,9 +64,11 @@ const EDGE_BOUND = 0.01;
  */
 const PLOT_EDGE_BOUND = 0.04;
 
-test.beforeEach(({}, info) => test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables'));
-test.skip(!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f))), `needs the WebAssembly views in ${WASM}`);
-test.skip(!fs.existsSync(path.join(FIXTURE, 'blueprint.json')), 'needs the recording in tests/draw_parity/dashboard');
+test.beforeEach(({}, info) => {
+  test.skip(info.project.name === 'canvas2d', 'the programs draw with WebGPU, which the canvas2d project disables');
+  if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+  if (!fs.existsSync(path.join(FIXTURE, 'blueprint.json'))) appSideMissing(info, 'needs the recording in tests/draw_parity/dashboard');
+});
 
 function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
@@ -463,9 +466,7 @@ test('the MNIST dashboard draws in the browser as in the app, on the same record
   if (fs.existsSync(skipped) || !fs.existsSync(report)) {
     const why = fs.existsSync(skipped) ? fs.readFileSync(skipped, 'utf8').trim() : `no app side in ${APP}`;
     write('parity-dashboard-browser', encodePng(W, H, web));
-    console.log(`[${info.project.name}] dashboard: comparison skipped: ${why}`);
-    info.annotations.push({ type: 'skip', description: `comparison skipped: ${why}` });
-    return;
+    appSideMissing(info, why);
   }
   const rep = JSON.parse(fs.readFileSync(report, 'utf8')) as Json;
   expect([rep.width, rep.height]).toEqual([W, H]);

@@ -18,6 +18,7 @@ import torch.nn.functional as F
 import caliper
 from caliper import _dataview as dv
 from caliper import _wire as w
+from net_helpers import views_entry
 from test_net import Client, run  # noqa: F401  (the viewer client of test_net.py)
 
 MPS = torch.backends.mps.is_available()
@@ -33,15 +34,6 @@ def server(monkeypatch):
     yield s
     s.close()
     dv.REGISTRY.clear()
-
-
-def views_entry(c, name, pred=lambda v: bool(v["sources"]), pump=None):
-    """The entry of view ``name`` in the first VIEWS message where ``pred`` holds."""
-    async def go():
-        m = await c.expect(w.Views, pump=pump, pred=lambda m: any(
-            v["name"] == name and pred(v) for v in m.views))
-        return next(v for v in m.views if v["name"] == name)
-    return go()
 
 
 def arr(s):
@@ -303,9 +295,9 @@ def test_set_data_view_is_the_default_of_new_subscriptions(server):
             await c.subscribe(1, "attention", {}, pump=show)
             rv = caliper.set_data_view("attention", {"index": {"layer": 0, "sequence": 0,
                                                                "head": 2}})
-            m = await c.expect(w.Views, pump=show, pred=lambda m: any(
-                v.get("default", {}).get("index", {}).get("head") == 2 for v in m.views))
-            assert next(v for v in m.views if v["name"] == "attention")["default"] == rv
+            view = await views_entry(c, "attention", pump=show, pred=lambda v: v.get(
+                "default", {}).get("index", {}).get("head") == 2)
+            assert view["default"] == rv
             r2 = await c.subscribe(2, "attention", {}, pump=show)
             assert r2.data_view == rv
             s1 = await c.expect(w.Snapshot, pump=show, pred=lambda m: m.sub == 1)

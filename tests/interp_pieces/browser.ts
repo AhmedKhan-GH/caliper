@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Expect } from '../../web/node_modules/@playwright/test/index';
-import { REPO, WEB, serve } from '../../web/test/util.js';
+import { appSideMissing, REPO, WEB, serve } from '../../web/test/util.js';
 import { mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
 
 // These limits match web/test/draw_parity.spec.ts: two channel levels in interiors,
@@ -57,12 +57,8 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     const files = ['caliper-views-loader.js', 'caliper-views.js', 'caliper-views.wasm'];
     const hasFixture = fs.existsSync(path.join(fixture, 'frames.bin'));
     const hasViews = files.every((f) => fs.existsSync(path.join(wasm, f)));
-    if (process.env.CALIPER_REQUIRE_INTERP_PIECES === '1') {
-      expect(hasFixture, 'Metal is available, and CTest must export the interpretation fixture.').toBe(true);
-      expect(hasViews, 'The required WebAssembly views must exist.').toBe(true);
-    }
-    test.skip(!hasFixture, 'The offscreen native fixture requires a Metal backend.');
-    test.skip(!hasViews, 'The WebAssembly views are absent.');
+    if (!hasFixture) appSideMissing(info, `no native fixture in ${fixture}: caliper_interp_piece_gpu writes it on Metal`);
+    if (!hasViews) appSideMissing(info, `needs the WebAssembly views in ${wasm}`);
     test.setTimeout(180_000);
     const plan = JSON.parse(fs.readFileSync(path.join(fixture, 'plan.json'), 'utf8'));
     const picks = JSON.parse(fs.readFileSync(path.join(fixture, 'picks.json'), 'utf8'));
@@ -163,8 +159,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
       const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
       const available = fs.existsSync(path.join(fixture, `${id}.viewer.json`)) && VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f)));
-      if (process.env.CALIPER_REQUIRE_INTERP_PIECES === '1') expect(available).toBe(true);
-      test.skip(!available, 'The native layout fixture or WebAssembly views are absent.');
+      if (!available) appSideMissing(info, 'the native layout fixture or the WebAssembly views are absent');
       test.setTimeout(120_000);
       const program = JSON.parse(fs.readFileSync(path.join(fixture, `${id}.viewer.json`), 'utf8'));
       for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
@@ -231,8 +226,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
     const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
     const available = fs.existsSync(path.join(fixture, 'hover.json')) && VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f)));
-    if (process.env.CALIPER_REQUIRE_INTERP_PIECES === '1') expect(available, 'The current native hover fixture and WASM views must exist.').toBe(true);
-    test.skip(!available, 'The native hover fixture or WASM views are absent.');
+    if (!available) appSideMissing(info, 'the native hover fixture or the WebAssembly views are absent');
     test.setTimeout(120_000);
     const program = JSON.parse(fs.readFileSync(path.join(fixture, 'hover.json'), 'utf8'));
     expect(program.instance.manifest.draw.text.hover).toEqual({ anchor: 33, string_offset: 32 });
