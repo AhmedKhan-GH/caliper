@@ -223,7 +223,7 @@ summary = "Environment variables start with `CALIPER_` and join uppercase area a
 source = "registry/env.toml registers every active environment variable, and `scripts/registry.py` rejects unregistered `CALIPER_` literals."
 status = "active"
 copies = [
-    { file = "src/app_paths.cpp", pattern = 'std::getenv\("CALIPER_DATA_DIR"\)' },
+    { file = "src/host/env_gen.h", pattern = 'kDataDir\[\] = "CALIPER_DATA_DIR";' },
 ]
 
 [kinds.instrument_id]
@@ -297,7 +297,7 @@ source = "src/builder/programs/pieces.cpp reserves `CALIPER_` in WGSL pieces, an
 status = "active"
 copies = [
     { file = "src/builder/programs/pieces.cpp", pattern = 'starts_with\(name, "(?P<value>CALIPER_)"\)' },
-    { file = "src/app_paths.cpp", pattern = 'std::getenv\("(?P<value>CALIPER_)DATA_DIR"\)' },
+    { file = "src/host/env_gen.h", pattern = 'kDataDir\[\] = "(?P<value>CALIPER_)DATA_DIR";' },
 ]
 
 [fixed.element_view]

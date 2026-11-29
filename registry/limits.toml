@@ -17,9 +17,9 @@ floor = "768 MiB"
 derive = { rule = "ram_share", share = 0.02 }
 env = "CALIPER_HISTORY_BUDGET"
 copies = [
-    { file = "src/host/machine_budget.h", pattern = 'kHistoryBudgetRule\{\s*0\.02,\s*768ull << 20,\s*"CALIPER_HISTORY_BUDGET"' },
+    { file = "src/host/machine_budget.h", pattern = 'kHistoryBudgetRule\{\s*0\.02,\s*768ull << 20,\s*caliper_env::kHistoryBudget' },
     { file = "src/builder/include/caliper_builder/session/history.h", pattern = 'std::uint64_t history_budget_bytes\(\);' },
-    { file = "python/caliper/_machine_budget.py", pattern = 'HISTORY_BUDGET_RULE = BudgetShareRule\(\s*0\.02,\s*768 << 20,\s*"CALIPER_HISTORY_BUDGET"' },
+    { file = "python/caliper/_machine_budget.py", pattern = 'HISTORY_BUDGET_RULE = BudgetShareRule\(\s*0\.02,\s*768 << 20,\s*CALIPER_HISTORY_BUDGET\b' },
 ]
 
 [limit.history_source_budget]
@@ -54,9 +54,9 @@ floor = "512 MiB"
 derive = { rule = "ram_share", share = 0.01 }
 env = "CALIPER_WS_QUEUE_BYTES"
 copies = [
-    { file = "src/host/machine_budget.h", pattern = 'kWsQueueBudgetRule\{\s*0\.01,\s*512ull << 20,\s*"CALIPER_WS_QUEUE_BYTES"' },
+    { file = "src/host/machine_budget.h", pattern = 'kWsQueueBudgetRule\{\s*0\.01,\s*512ull << 20,\s*caliper_env::kWsQueueBytes' },
     { file = "src/host/net/ws.h", pattern = 'caliper_host::ws_queue_budget_bytes\(\)' },
-    { file = "python/caliper/_machine_budget.py", pattern = 'WS_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.01,\s*512 << 20,\s*"CALIPER_WS_QUEUE_BYTES"' },
+    { file = "python/caliper/_machine_budget.py", pattern = 'WS_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.01,\s*512 << 20,\s*CALIPER_WS_QUEUE_BYTES\b' },
 ]
 
 [limit.hub_retained_budget]
@@ -68,9 +68,9 @@ floor = "1 GiB"
 derive = { rule = "ram_share", share = 0.02 }
 env = "CALIPER_HUB_RETAINED_BYTES"
 copies = [
-    { file = "src/host/machine_budget.h", pattern = 'kHubRetainedBudgetRule\{\s*0\.02,\s*1ull << 30,\s*"CALIPER_HUB_RETAINED_BYTES"' },
+    { file = "src/host/machine_budget.h", pattern = 'kHubRetainedBudgetRule\{\s*0\.02,\s*1ull << 30,\s*caliper_env::kHubRetainedBytes' },
     { file = "src/host/net/hub.h", pattern = 'caliper_host::hub_retained_budget_bytes\(\)' },
-    { file = "python/caliper/_machine_budget.py", pattern = 'HUB_RETAINED_BUDGET_RULE = BudgetShareRule\(\s*0\.02,\s*1 << 30,\s*"CALIPER_HUB_RETAINED_BYTES"' },
+    { file = "python/caliper/_machine_budget.py", pattern = 'HUB_RETAINED_BUDGET_RULE = BudgetShareRule\(\s*0\.02,\s*1 << 30,\s*CALIPER_HUB_RETAINED_BYTES\b' },
 ]
 
 [limit.hub_client_queue_budget]
@@ -82,9 +82,9 @@ floor = "160 MiB"
 derive = { rule = "ram_share", share = 0.005 }
 env = "CALIPER_HUB_QUEUE_BYTES"
 copies = [
-    { file = "src/host/machine_budget.h", pattern = 'kHubQueueBudgetRule\{\s*0\.005,\s*160ull << 20,\s*"CALIPER_HUB_QUEUE_BYTES"' },
+    { file = "src/host/machine_budget.h", pattern = 'kHubQueueBudgetRule\{\s*0\.005,\s*160ull << 20,\s*caliper_env::kHubQueueBytes' },
     { file = "src/host/net/hub.h", pattern = 'caliper_host::hub_queue_budget_bytes\(\)' },
-    { file = "python/caliper/_machine_budget.py", pattern = 'HUB_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.005,\s*160 << 20,\s*"CALIPER_HUB_QUEUE_BYTES"' },
+    { file = "python/caliper/_machine_budget.py", pattern = 'HUB_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.005,\s*160 << 20,\s*CALIPER_HUB_QUEUE_BYTES\b' },
 ]
 
 [limit.acp_queue_budget]
@@ -96,7 +96,7 @@ floor = "64 MiB"
 derive = { rule = "ram_share", share = 0.002 }
 env = "CALIPER_ACP_QUEUE_BYTES"
 copies = [
-    { file = "src/host/machine_budget.h", pattern = 'kAcpQueueBudgetRule\{\s*0\.002,\s*64ull << 20,\s*"CALIPER_ACP_QUEUE_BYTES"' },
+    { file = "src/host/machine_budget.h", pattern = 'kAcpQueueBudgetRule\{\s*0\.002,\s*64ull << 20,\s*caliper_env::kAcpQueueBytes' },
     { file = "src/builder/include/caliper_builder/acp/jsonrpc.h", pattern = 'max_queued_bytes\s*=\s*default_acp_queue_bytes\(\);' },
 ]
 
@@ -109,9 +109,9 @@ floor = "16 MiB"
 derive = { rule = "ram_share", share = 0.001 }
 env = "CALIPER_CONTROL_QUEUE_BYTES"
 copies = [
-    { file = "src/host/machine_budget.h", pattern = 'kControlQueueBudgetRule\{\s*0\.001,\s*16ull << 20,\s*"CALIPER_CONTROL_QUEUE_BYTES"' },
+    { file = "src/host/machine_budget.h", pattern = 'kControlQueueBudgetRule\{\s*0\.001,\s*16ull << 20,\s*caliper_env::kControlQueueBytes' },
     { file = "python/src/_netio.cpp", pattern = 'caliper_host::control_queue_budget_bytes\(\)' },
-    { file = "python/caliper/_machine_budget.py", pattern = 'CONTROL_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.001,\s*16 << 20,\s*"CALIPER_CONTROL_QUEUE_BYTES"' },
+    { file = "python/caliper/_machine_budget.py", pattern = 'CONTROL_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.001,\s*16 << 20,\s*CALIPER_CONTROL_QUEUE_BYTES\b' },
     { file = "python/caliper/_net.py", pattern = '^MAX_CONTROL_BYTES = control_queue_bytes\(\)$' },
 ]
 
@@ -125,7 +125,7 @@ derive = { rule = "ram_share", share = 0.02 }
 env = ["CALIPER_DUCKDB_METRICS_MEMORY_LIMIT", "CALIPER_DUCKDB_MEMORY_LIMIT"]
 copies = [
     { file = "src/host/duckdb_sizing.h", pattern = 'kMetricsDuckDBLimits\s*\{0\.02,\s*512,\s*4000,\s*4,\s*1,\s*4\};' },
-    { file = "src/host/metrics_store.cpp", pattern = 'duckdb_apply_limits\(cfg,\s*"METRICS",\s*kMetricsDuckDBLimits\);' },
+    { file = "src/host/metrics_store.cpp", pattern = 'duckdb_apply_resolved_limits\(\s*"METRICS",\s*caliper_env::kDuckdbMetricsThreads,\s*caliper_env::kDuckdbMetricsMemoryLimit,\s*kMetricsDuckDBLimits,' },
 ]
 
 [limit.duckdb_artifacts_memory]
@@ -138,7 +138,7 @@ derive = { rule = "ram_share", share = 0.01 }
 env = ["CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT", "CALIPER_DUCKDB_MEMORY_LIMIT"]
 copies = [
     { file = "src/host/duckdb_sizing.h", pattern = 'kArtifactsDuckDBLimits\s*\{0\.01,\s*256,\s*2000,\s*16,\s*1,\s*2\};' },
-    { file = "src/host/artifact_store.cpp", pattern = 'duckdb_apply_limits\(cfg,\s*"ARTIFACTS",\s*kArtifactsDuckDBLimits\);' },
+    { file = "src/host/artifact_store.cpp", pattern = 'duckdb_apply_resolved_limits\(\s*"ARTIFACTS",\s*caliper_env::kDuckdbArtifactsThreads,\s*caliper_env::kDuckdbArtifactsMemoryLimit,\s*kArtifactsDuckDBLimits,' },
 ]
 
 [limit.duckdb_data_memory]
@@ -151,7 +151,7 @@ derive = { rule = "ram_share", share = 0.25 }
 env = ["CALIPER_DUCKDB_DATA_MEMORY_LIMIT", "CALIPER_DUCKDB_MEMORY_LIMIT"]
 copies = [
     { file = "src/host/duckdb_sizing.h", pattern = 'kDataDuckDBLimits\s*\{0\.25,\s*2000,\s*32000,\s*2,\s*2,\s*16\};' },
-    { file = "src/host/data_store.cpp", pattern = 'duckdb_apply_limits\(cfg,\s*"DATA",\s*kDataDuckDBLimits\);' },
+    { file = "src/host/data_store.cpp", pattern = 'duckdb_apply_resolved_limits\(\s*"DATA",\s*caliper_env::kDuckdbDataThreads,\s*caliper_env::kDuckdbDataMemoryLimit,\s*kDataDuckDBLimits,' },
 ]
 
 [limit.duckdb_workspace_memory]
@@ -199,8 +199,8 @@ class = "memory_budget"
 derive = { rule = "memory_pressure" }
 env = "CALIPER_MEMORY_PRESSURE_OVERRIDE"
 copies = [
-    { file = "src/host/memory_pressure.h", pattern = 'std::getenv\("CALIPER_MEMORY_PRESSURE_OVERRIDE"\)' },
-    { file = "python/caliper/_memory_pressure.py", pattern = 'ENV_PRESSURE_OVERRIDE = "CALIPER_MEMORY_PRESSURE_OVERRIDE"' },
+    { file = "src/host/memory_pressure.h", pattern = 'std::getenv\(caliper_env::kMemoryPressureOverride\)' },
+    { file = "python/caliper/_memory_pressure.py", pattern = 'ENV_PRESSURE_OVERRIDE = CALIPER_MEMORY_PRESSURE_OVERRIDE\b' },
 ]
 
 # ---------------------------------------------------------------------------
@@ -336,7 +336,7 @@ class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
 env = "CALIPER_ACP_SILENCE_MS"
 copies = [
-    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\("CALIPER_ACP_SILENCE_MS", kDefaultSilenceMs\)' },
+    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\(caliper_env::kAcpSilenceMs, kDefaultSilenceMs\)' },
     { file = "src/builder/include/caliper_builder/acp/acp_client.h", pattern = 'int request_timeout_ms = default_acp_silence_ms\(\);' },
     { file = "src/builder/include/caliper_builder/acp/acp_client.h", pattern = 'int stall_timeout_ms = default_acp_silence_ms\(\);' },
 ]
@@ -349,7 +349,7 @@ class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
 env = "CALIPER_MCP_SILENCE_MS"
 copies = [
-    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\("CALIPER_MCP_SILENCE_MS", kDefaultSilenceMs\)' },
+    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\(caliper_env::kMcpSilenceMs, kDefaultSilenceMs\)' },
     { file = "src/builder/include/caliper_builder/mcp/loopback_http.h", pattern = 'int read_timeout_ms = default_mcp_silence_ms\(\);' },
     { file = "src/builder/include/caliper_builder/mcp/app_client.h", pattern = 'int app_timeout_ms = default_mcp_silence_ms\(\);' },
 ]
@@ -362,7 +362,7 @@ class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
 env = "CALIPER_QUERY_SILENCE_MS"
 copies = [
-    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\("CALIPER_QUERY_SILENCE_MS", kDefaultSilenceMs\)' },
+    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\(caliper_env::kQuerySilenceMs, kDefaultSilenceMs\)' },
     { file = "src/builder/include/caliper_builder/loaders/query.h", pattern = 'uint32_t default_query_silence_ms\(\);' },
     { file = "src/builder/loaders/db.cpp", pattern = 'if \(timeout_ms == 0\) timeout_ms = default_query_silence_ms\(\);' },
 ]
@@ -375,7 +375,7 @@ class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
 env = "CALIPER_PROBE_SILENCE_MS"
 copies = [
-    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\("CALIPER_PROBE_SILENCE_MS", kDefaultSilenceMs\)' },
+    { file = "src/host/progress_watchdog.h", pattern = 'resolve_silence_ms\(caliper_env::kProbeSilenceMs, kDefaultSilenceMs\)' },
     { file = "src/host/builder/agent_settings.h", pattern = 'int probe_timeout_ms = caliper_host::clamp_silence_int_ms\(caliper_host::probe_silence_ms\(\)\);' },
 ]
 
