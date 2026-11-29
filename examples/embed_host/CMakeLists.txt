@@ -51,12 +51,9 @@ set_target_properties(embed_host PROPERTIES
 # build load no torch instrument and carry no libtorch rpath.
 if(NOT CALIPER_WITH_TORCH)
     # no libtorch rpath
-elseif(APPLE)
+elseif(APPLE OR UNIX)
     set_target_properties(embed_host PROPERTIES
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
-elseif(UNIX)
-    set_target_properties(embed_host PROPERTIES
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/libtorch/lib")
+        BUILD_RPATH "${LIBTORCH_DIR}/lib")
 endif()
 
 # Windows has no rpath: embed_host lands in its own dir (build/examples/
@@ -64,10 +61,10 @@ endif()
 # this the host dies 0xc0000135 before main. Mirror of the exe's copy
 # (root CMakeLists "Copying PyTorch DLLs"); spec §5.2 of the Windows pass.
 if(MSVC AND CALIPER_WITH_TORCH)
-    file(GLOB TORCH_DLLS "${LIBTORCH_DIR}/lib/*.dll")
     add_custom_command(TARGET embed_host POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${TORCH_DLLS}
-            $<TARGET_FILE_DIR:embed_host>
+        COMMAND ${CMAKE_COMMAND}
+            "-DSRC_DIR=${LIBTORCH_DIR}/lib"
+            "-DDST_DIR=$<TARGET_FILE_DIR:embed_host>"
+            -P "${CMAKE_SOURCE_DIR}/cmake/copy_torch_dlls.cmake"
         COMMENT "Copying PyTorch DLLs to embed_host directory")
 endif()
