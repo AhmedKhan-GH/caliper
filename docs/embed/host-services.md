@@ -76,15 +76,15 @@ int main(void) {
     char sql[128];
     snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM scalars WHERE run = %llu",
              (unsigned long long)run);
-    ArrowArrayStream stream = {0};
+    struct ArrowArrayStream stream = {0};
     if (reader->query(sql, &stream)) {
-        ArrowSchema schema = {0};
+        struct ArrowSchema schema = {0};
         if (stream.get_schema(&stream, &schema) == 0 && schema.release) {
             schema.release(&schema);
         }
-        ArrowArray batch = {0};
+        struct ArrowArray batch = {0};
         while (stream.get_next(&stream, &batch) == 0 && batch.release) {
-            const ArrowArray* col = batch.children[0];
+            const struct ArrowArray* col = batch.children[0];
             const int64_t* vals = (const int64_t*)col->buffers[1];
             printf("logged scalars: %lld\n", (long long)vals[col->offset]);
             batch.release(&batch);
