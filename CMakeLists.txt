@@ -878,6 +878,13 @@ if(BUILD_TESTS)
         add_test(NAME caliper_theme_colors_script COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/test_check_theme_colors.py")
         set_tests_properties(caliper_theme_colors caliper_theme_colors_script PROPERTIES LABELS "boundary")
+        # caliper_registry: scripts/registry.py checks every version copy against registry/versions.toml.
+        # caliper_registry_script tests scripts/registry.py.
+        add_test(NAME caliper_registry COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/scripts/registry.py" --check --root "${CMAKE_SOURCE_DIR}")
+        add_test(NAME caliper_registry_script COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/scripts/test_registry.py")
+        set_tests_properties(caliper_registry caliper_registry_script PROPERTIES LABELS "boundary")
     else()
         message(STATUS "Python 3 not found: caliper_host_names_no_instrument is not registered")
     endif()
