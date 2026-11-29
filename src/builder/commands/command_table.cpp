@@ -524,7 +524,7 @@ const std::pair<const char*, const char*> kFragments[] = {
         "sha256": {"type": "string", "description": "The SHA-256 of the source the host runs, in hex; empty when none runs."},
         "piece": {"$use": "piece_pin", "description": "An instance: its pin; absent for another program."},
         "draw": {"type": ["object", "null"], "additionalProperties": false, "description": "An instance whose piece draws: its draw half in the viewer; absent for another program.",
-                 "required": ["state", "frame_ms", "frame_limit_ms", "memory_bytes", "memory_limit_bytes", "resource_step", "error", "warning"],
+                 "required": ["state", "frame_ms", "frame_limit_ms", "memory_bytes", "memory_limit_bytes", "resource_step", "draws", "instances", "error", "warning"],
                  "properties": {
                    "state": {"type": "string", "enum": ["waiting", "review", "compiled", "running", "refused", "stopped"], "description": "The draw half's state in the viewer: review in a foreign blueprint without a review of the piece's hash."},
                    "frame_ms": {"type": ["number", "null"], "description": "The GPU time of its last frame in milliseconds, or null."},
@@ -532,6 +532,8 @@ const std::pair<const char*, const char*> kFragments[] = {
                    "memory_bytes": {"type": "integer", "minimum": 0, "description": "The bytes of its resources, buffer inputs, draw buffers and targets in the viewer."},
                    "memory_limit_bytes": {"type": "integer", "minimum": 0, "description": "Its draw.memory_mb in bytes."},
                    "resource_step": {"type": ["integer", "null"], "description": "The step of the newest resource version that a frame drew, or null."},
+                   "draws": {"type": "integer", "minimum": 0, "description": "The draw records of its last frame in the viewer: one for each render pass that drew instances, a pass into an offscreen target too. 0 when the viewer's last try of a frame drew nothing."},
+                   "instances": {"type": "integer", "minimum": 0, "description": "The sum of the instance counts of those draw records."},
                    "error": {"type": ["object", "null"], "additionalProperties": false, "required": ["code", "message", "where"], "description": "The draw half's last error, or null.",
                              "properties": {
                                "code": {"type": "string", "description": "A stable code, such as program.draw_timeout."},
