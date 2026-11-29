@@ -1,4 +1,5 @@
 #pragma once
+#include "memory_pressure.h"
 #include <caliper/services/jobs_v1.h>
 #include <atomic>
 #include <chrono>
@@ -108,6 +109,13 @@ public:
     static constexpr std::chrono::milliseconds kShutdownDeadline{5000};
     void cancel_all_and_join(std::chrono::milliseconds deadline = kShutdownDeadline);
 
+    // Reacts to an OS memory-pressure level transition:
+    //   - kCritical: cancels every running job, marks it failed with
+    //     "refused: stopped due to critical system memory pressure", and
+    //     refuses new submissions immediately until pressure subsides.
+    //   - kNormal / kWarning: clears the critical refusal latch.
+    void on_memory_pressure(MemoryPressureLevel level);
+
 private:
     struct Job;
     uint64_t start(std::string label, CaliperJobFn fn, void* user, bool guarded,
@@ -117,6 +125,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::unique_ptr<Job>> jobs_;
     uint64_t next_id_ = 1;
+    std::atomic<bool> critical_pressure_{false};
 };
 
 } // namespace caliper_host

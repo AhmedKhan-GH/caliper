@@ -37,7 +37,13 @@
 namespace caliper_builder {
 
 inline constexpr std::int64_t kDefaultLiveDepth = 64;
-inline constexpr std::uint64_t kHistoryBudgetBytes = std::uint64_t(768) << 20;
+// Total history memory budget floor: 768 MiB (512 MiB published resources +
+// 256 MiB step sources). At runtime StepHistory scales as 2% of physical RAM
+// with this floor and no upper ceiling; override with CALIPER_HISTORY_BUDGET.
+inline constexpr std::uint64_t kHistoryBudgetFloorBytes = std::uint64_t(768) << 20;
+inline constexpr std::uint64_t kHistoryBudgetBytes = kHistoryBudgetFloorBytes;
+std::uint64_t history_budget_bytes();
+std::uint64_t history_budget_bytes(std::uint64_t ram_bytes);
 // The most that one source keeps is 128 MiB. A raw
 // activation of 512 by 4096 values (8 MiB a step) thus keeps 16 steps and
 // leaves the rest of the budget to the other sources; a reduce step before
@@ -120,10 +126,19 @@ struct KeptSource {
 
 class StepHistory {
 public:
-    StepHistory();
+    explicit StepHistory(std::uint64_t budget_bytes = history_budget_bytes());
     ~StepHistory();
     StepHistory(const StepHistory&) = delete;
     StepHistory& operator=(const StepHistory&) = delete;
+
+    // The total byte budget this history shares across sources and published
+    // resources.
+    std::uint64_t budget_bytes() const;
+
+    // Drops older kept steps and resource versions when OS memory pressure
+    // reaches warning or critical, keeping the cursor step (when held) and
+    // the latest step per ring.
+    void shrink_for_pressure();
 
     // Sets each source's depth and history point from the blueprint, keeps what
     // still fits and clears what changed. The versions of a resource of a

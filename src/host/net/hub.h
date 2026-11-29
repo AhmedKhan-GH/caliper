@@ -81,12 +81,16 @@
 // and takes every other request through HubOptions::on_request, answering it
 // with Hub::respond() from any thread.
 #include "caliper/live_net.h"
+#include "machine_budget.h"
+#include "memory_pressure.h"
 #include "net/ws.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -109,11 +113,17 @@ struct HubOptions {
     size_t max_producers = 64;         // live sessions
     size_t max_ended_sessions = 32;    // ended sessions kept, the oldest go first
     uint64_t ended_ttl_ms = 24ull * 3600 * 1000;   // how long an ended session is kept
-    size_t max_retained_bytes = size_t(1) << 30;   // latest snapshots plus series values
+    // Latest snapshots plus series values: 2% of physical RAM with a 1 GiB
+    // floor; override with CALIPER_HUB_RETAINED_BYTES.
+    size_t max_retained_bytes = static_cast<size_t>(std::min<uint64_t>(
+        caliper_host::hub_retained_budget_bytes(), std::numeric_limits<size_t>::max()));
     size_t series_retain = size_t(1) << 20;        // values kept per series view
     size_t max_idle_channels = 64;     // per session: data views nobody watches, kept with their
                                        // last snapshot for a late viewer
-    size_t max_queued_bytes = size_t(160) << 20;   // per connection: the send queue
+    // Per connection send queue: 0.5% of physical RAM with a 160 MiB floor;
+    // override with CALIPER_HUB_QUEUE_BYTES.
+    size_t max_queued_bytes = static_cast<size_t>(std::min<uint64_t>(
+        caliper_host::hub_queue_budget_bytes(), std::numeric_limits<size_t>::max()));
     size_t max_tcp_connections = 512;  // every TCP connection, plain HTTP included
 
     int handshake_timeout_ms = 10000;  // CALIPER_NET_HANDSHAKE_TIMEOUT_MS
@@ -228,6 +238,15 @@ public:
     // Any thread, and async-signal-safe: makes run() finish.
     void stop();
     bool stopping() const { return stop_.load(); }
+
+    // Any thread: requests that the hub thread evict ended sessions, drop
+    // unwatched idle channel snapshots, and trim series histories to
+    // CALIPER_NET_SERIES_RETAIN_MIN when system memory pressure rises.
+    void shrink_for_pressure();
+
+    // The hub's OS memory-pressure monitor (exposed so tests can drive
+    // notify_for_test() against a running hub).
+    caliper_host::MemoryPressureMonitor& memory_pressure_monitor();
 
     HubStats stats() const;            // any thread
 

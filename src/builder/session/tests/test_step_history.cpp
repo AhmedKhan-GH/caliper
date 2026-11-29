@@ -14,9 +14,33 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#define setenv(k, v, overwrite) _putenv_s(k, v)
+#define unsetenv(k) _putenv_s(k, "")
+#endif
+
 using namespace caliper_builder;
 
 namespace {
+
+struct ScopedEnv {
+    std::string key;
+    bool had_old = false;
+    std::string old_val;
+
+    ScopedEnv(const char* name, const char* value) : key(name) {
+        if (const char* cur = std::getenv(name)) {
+            had_old = true;
+            old_val = cur;
+        }
+        if (value) setenv(key.c_str(), value, 1);
+        else unsetenv(key.c_str());
+    }
+    ~ScopedEnv() {
+        if (had_old) setenv(key.c_str(), old_val.c_str(), 1);
+        else unsetenv(key.c_str());
+    }
+};
 
 blueprint::Blueprint parse(const std::string& toml) {
     blueprint::ParseResult r = blueprint::parse_toml(toml);
@@ -129,19 +153,23 @@ TEST_CASE("the budget shortens the largest rings first") {
     // value, but the test allocates no large payload. Each large ring asks
     // for 125 MiB, below the per-source cap. Add enough rings to exceed the
     // total budget while the small ring retains all of its steps.
+    ScopedEnv clear_override("CALIPER_HISTORY_BUDGET", nullptr);
+    StepHistory h;
+    const std::uint64_t budget = h.budget_bytes();
+    REQUIRE(budget >= kHistoryBudgetFloorBytes);
+
     const TensorData value = filled({16384}, 1);
     constexpr std::int64_t large_steps = 2000, small_steps = 64;
     const std::uint64_t step_bytes = value.nbytes();
     const std::uint64_t small_bytes = small_steps * step_bytes;
     const std::uint64_t large_bytes = large_steps * step_bytes;
     REQUIRE(large_bytes < kHistorySourceBytes);
-    const std::size_t rings = (kHistoryBudgetBytes - small_bytes) / large_bytes + 1;
-    REQUIRE(rings * large_bytes + small_bytes > kHistoryBudgetBytes);
+    const std::size_t rings = (budget - small_bytes) / large_bytes + 1;
+    REQUIRE(rings * large_bytes + small_bytes > budget);
     std::string toml = std::string(kHead) + "[[source]]\nid = \"small\"\ncatalog = \"live:b\"\nhistory = 64\n";
     for (std::size_t i = 1; i <= rings; ++i)
         toml += "[[source]]\nid = \"big" + std::to_string(i) + "\"\ncatalog = \"live:a\"\nhistory = 2000\n";
     const blueprint::Blueprint s = parse(toml);
-    StepHistory h;
     h.configure(s);
     for (std::int64_t step = 0; step < large_steps; ++step) {
         h.append("live:a", step, value);
@@ -154,11 +182,11 @@ TEST_CASE("the budget shortens the largest rings first") {
         total += k.bytes;
     }
     REQUIRE(kept.size() == rings + 1);
-    CHECK(total <= kHistoryBudgetBytes);
-    CHECK(kHistoryBudgetBytes - total < rings * step_bytes);
+    CHECK(total <= budget);
+    CHECK(budget - total < rings * step_bytes);
     CHECK(kept["small"].steps == small_steps);
     CHECK(kept["small"].note.empty());
-    const auto expected = static_cast<std::int64_t>((kHistoryBudgetBytes - small_bytes) / rings / step_bytes);
+    const auto expected = static_cast<std::int64_t>((budget - small_bytes) / rings / step_bytes);
     REQUIRE(expected < large_steps);
     for (std::size_t i = 1; i <= rings; ++i) {
         const std::string id = "big" + std::to_string(i);
@@ -372,9 +400,75 @@ TEST_CASE("the nearest kept step is exact for stamps far apart") {
 }
 
 
-TEST_CASE("resource history leaves 256 MiB for sources at the full piece budget") {
-    CHECK(kHistoryBudgetBytes == std::uint64_t(768) << 20);
+TEST_CASE("resource history leaves 256 MiB for sources at the full piece budget floor") {
+    CHECK(kHistoryBudgetFloorBytes == std::uint64_t(768) << 20);
+    CHECK(kHistoryBudgetBytes == kHistoryBudgetFloorBytes);
     CHECK(kHistoryResourceBytes == std::uint64_t(512) << 20);
-    CHECK(kHistoryBudgetBytes - kHistoryResourceBytes == std::uint64_t(256) << 20);
+    CHECK(kHistoryBudgetFloorBytes - kHistoryResourceBytes == std::uint64_t(256) << 20);
     CHECK(kHistorySourceBytes == std::uint64_t(128) << 20);
+}
+
+TEST_CASE("history budget scales with RAM without a ceiling and honors CALIPER_HISTORY_BUDGET") {
+    constexpr std::uint64_t kGiB = std::uint64_t(1) << 30;
+    {
+        ScopedEnv clear_override("CALIPER_HISTORY_BUDGET", nullptr);
+        CHECK(history_budget_bytes(0) == kHistoryBudgetFloorBytes);
+        CHECK(history_budget_bytes(8 * kGiB) == kHistoryBudgetFloorBytes);
+        const std::uint64_t ram64 = 64 * kGiB;
+        const std::uint64_t ram256 = 256 * kGiB;
+        CHECK(history_budget_bytes(ram64) == static_cast<std::uint64_t>(static_cast<double>(ram64) * 0.02));
+        CHECK(history_budget_bytes(ram256) == static_cast<std::uint64_t>(static_cast<double>(ram256) * 0.02));
+        CHECK(history_budget_bytes(ram256) > history_budget_bytes(ram64));
+    }
+    {
+        ScopedEnv set_override("CALIPER_HISTORY_BUDGET", "2GiB");
+        CHECK(history_budget_bytes() == std::uint64_t(2) << 30);
+        StepHistory h;
+        CHECK(h.budget_bytes() == std::uint64_t(2) << 30);
+    }
+    {
+        ScopedEnv bad_override("CALIPER_HISTORY_BUDGET", "not-a-size");
+        CHECK(history_budget_bytes(0) == kHistoryBudgetFloorBytes);
+    }
+}
+
+TEST_CASE("shrink_for_pressure drops older steps while keeping the latest and held cursor step") {
+    const blueprint::Blueprint s = parse(std::string(kHead) +
+                               "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 32\n");
+    SUBCASE("live cursor keeps only the latest step") {
+        StepHistory h;
+        h.configure(s);
+        for (int step = 1; step <= 12; ++step) h.append("live:act", step, filled({16}, float(step)));
+        REQUIRE(h.kept().size() == 1);
+        const std::uint64_t before_bytes = h.kept().front().bytes;
+        REQUIRE(h.kept().front().steps == 12);
+
+        h.shrink_for_pressure();
+        const KeptSource after = h.kept().front();
+        CHECK(after.steps == 1);
+        CHECK(after.first == 12);
+        CHECK(after.last == 12);
+        CHECK(after.bytes < before_bytes);
+        CHECK(h.cursor().live);
+        CHECK(h.cursor().step == 12);
+    }
+    SUBCASE("held cursor keeps both the held step and the latest step") {
+        StepHistory h;
+        h.configure(s);
+        for (int step = 1; step <= 12; ++step) h.append("live:act", step, filled({16}, float(step)));
+        CursorState want = h.cursor();
+        want.live = false;
+        want.step = 5;
+        h.set_cursor(want);
+        REQUIRE(h.cursor().step == 5);
+
+        h.shrink_for_pressure();
+        CHECK(h.kept_steps() == std::vector<std::int64_t>{5, 12});
+        CHECK_FALSE(h.cursor().live);
+        CHECK(h.cursor().step == 5);
+        REQUIRE(h.at("act", 5));
+        CHECK(h.at("act", 5)->second.element(0) == doctest::Approx(5.0f));
+        REQUIRE(h.at("act", 12));
+        CHECK(h.at("act", 12)->second.element(0) == doctest::Approx(12.0f));
+    }
 }

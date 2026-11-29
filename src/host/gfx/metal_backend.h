@@ -36,4 +36,8 @@ bool metal_precompile(void* mtl_device, const char* msl, const char* const* comp
 // read.
 void* metal_buffer(Backend& b, Buffer buffer);
 
+// Drops cached precompiled MSL libraries and compute pipelines when the host receives an OS
+// memory-pressure warning or critical notification. Safe from any thread.
+void metal_shrink_caches();
+
 }  // namespace caliper_gfx

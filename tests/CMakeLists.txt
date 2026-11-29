@@ -54,6 +54,7 @@ add_executable(caliper_tests
     test_tensor_bridge.cpp
     test_alloc_registry.cpp
     test_obj.cpp
+    test_machine_budget.cpp
 )
 # On Windows the host build provides ZLIB::ZLIB in-tree (Dependencies.cmake).
 if(NOT TARGET ZLIB::ZLIB)

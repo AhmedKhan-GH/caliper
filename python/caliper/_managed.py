@@ -74,6 +74,7 @@ import time
 import warnings
 
 from ._adapter import TORCH
+from ._machine_budget import keep_bytes
 
 __all__ = ["ManagedRun", "current", "value", "NONE"]
 
@@ -109,7 +110,7 @@ KEEP_MAX = 32
 """The most kept checkpoints; one more thins them."""
 KEEP_SHARE = 0.01
 """The most share of the run's wall clock that the kept checkpoints take."""
-KEEP_BYTES = 1 << 30
+KEEP_BYTES = keep_bytes()
 """The most bytes of the kept checkpoints together."""
 INTERVENTIONS_MAX = 16
 """The most interventions of ``CALIPER_RUN_INTERVENTIONS``."""

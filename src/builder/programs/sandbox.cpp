@@ -406,17 +406,11 @@ Verdict check_declaration(const blueprint::Program& p) {
     }
 
     if (o.kind == blueprint::OutputKind::tensor) {
-        if (o.shape.empty() || o.shape.size() > 4)
-            return fail(kProgramOverLimits,
-                        "A tensor output has 1 to 4 axes, not " + std::to_string(o.shape.size()) + ".", "output.shape");
+        if (o.shape.empty())
+            return fail(kProgramOverLimits, "A tensor output needs at least 1 axis.", "output.shape");
         for (std::int64_t n : o.shape)
             if (n < 1)
                 return fail(kProgramOverLimits, "Each axis of a tensor output is at least 1.", "output.shape");
-        if (tensor_elements(o) > 1000000)
-            return fail(kProgramOverLimits,
-                        "A tensor output holds at most 1,000,000 elements, not " + std::to_string(tensor_elements(o)) +
-                            ".",
-                        "output.shape");
         if (!o.panel.empty() || o.entity || o.max_count != 0 || !o.arrays.empty() || o.width != 0 || o.height != 0 ||
             !(o.style == blueprint::GeometryStyle{}))
             return fail(kProgramOutputMismatch,
@@ -776,10 +770,14 @@ std::array<std::uint32_t, 3> dispatch_size(const blueprint::Program& p, const Re
 
 std::uint64_t tensor_elements(const blueprint::ProgramOutput& o) {
     if (o.kind != blueprint::OutputKind::tensor || o.shape.empty()) return 0;
+    for (std::int64_t d : o.shape)
+        if (d < 1) return 0;
+    constexpr std::uint64_t kCap = std::numeric_limits<std::uint64_t>::max() / 4;
     std::uint64_t n = 1;
     for (std::int64_t d : o.shape) {
-        if (d < 1) return 0;
-        n = n > (std::uint64_t(1) << 40) ? n : n * std::uint64_t(d);
+        const std::uint64_t u = static_cast<std::uint64_t>(d);
+        if (u > kCap / n) return kCap;
+        n *= u;
     }
     return n;
 }

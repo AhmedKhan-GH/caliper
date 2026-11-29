@@ -92,12 +92,16 @@ constexpr int auth_required = -32000;
 constexpr int resource_not_found = -32002;
 }  // namespace rpc_code
 
+// Default outgoing queue budget: 0.2% of physical RAM with a 64 MiB floor
+// (8 max-size 8 MiB JSON-RPC lines); override with CALIPER_ACP_QUEUE_BYTES.
+std::size_t default_acp_queue_bytes();
+
 struct JsonRpcOptions {
-    std::size_t max_message_bytes = 8u << 20;     // one line, without its newline
-    int max_depth = 128;                          // nesting of arrays and objects
-    std::size_t max_queued_bytes = 64u << 20;     // outgoing bytes not yet written
+    std::size_t max_message_bytes = 8u << 20;               // one line, without its newline
+    int max_depth = 128;                                    // nesting of arrays and objects
+    std::size_t max_queued_bytes = default_acp_queue_bytes();  // outgoing bytes not yet written
     std::size_t max_pending_calls = 1024;
-    int poll_ms = 25;                             // how often the threads check for a stop
+    int poll_ms = 25;                                       // how often the threads check for a stop
 };
 
 class JsonRpcPeer {

@@ -95,6 +95,7 @@ struct OperatorDesc {
     caliper_producer_input input{"input", 0};
     std::vector<caliper_producer_param> params;
     std::vector<std::string> names;
+    std::vector<int64_t> shape_storage;
     caliper_producer_program_desc d{};
 
     OperatorDesc(const char* op, uint32_t tensor, std::vector<std::pair<std::string, double>> values,
@@ -103,6 +104,7 @@ struct OperatorDesc {
         input.tensor = tensor;
         for (auto& [n, v] : values) names.push_back(n);
         for (std::size_t i = 0; i < values.size(); ++i) params.push_back({names[i].c_str(), values[i].second});
+        shape_storage = std::move(shape);
         d.id = op[0] == 's' ? "operator.terrain.0" : "operator.trail.0";
         d.wgsl = wgsl.c_str();
         d.wgsl_size = wgsl.size();
@@ -110,12 +112,12 @@ struct OperatorDesc {
         d.inputs = &input;
         d.input_count = 1;
         d.output_kind = CALIPER_PRODUCER_TENSOR;
-        d.tensor_ndim = uint32_t(shape.size());
-        for (std::size_t i = 0; i < shape.size(); ++i) d.tensor_shape[i] = shape[i];
+        d.tensor_ndim = uint32_t(shape_storage.size());
+        d.tensor_shape = shape_storage.empty() ? nullptr : shape_storage.data();
         d.params = params.data();
         d.param_count = params.size();
         uint64_t n = 1;
-        for (int64_t s : shape) n *= uint64_t(s);
+        for (int64_t s : shape_storage) n *= uint64_t(s);
         d.workgroups[0] = uint32_t((n + k::kWorkgroupSize - 1) / k::kWorkgroupSize);
         d.workgroups[1] = d.workgroups[2] = 1;
         d.time_limit_ms = 50.0;
@@ -411,6 +413,82 @@ TEST_CASE("operators: a surface bound again to new storage of the same size keep
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(dev.rt, prog, &st) == CALIPER_PRODUCER_OK);
     CHECK(st.runs == 2);
+}
+
+TEST_CASE("operators: tensor outputs accept more than four axes and more than 1,000,000 elements") {
+    Device dev(2, 2);
+    if (!dev.ok()) { MESSAGE("no Metal device"); return; }
+    for (int i = 0; i < 4; ++i) dev.data[i] = float(i + 1) * 0.25f;
+
+    // 5-axis tensor output: shape [2, 1, 2, 1, 1] (4 elements).
+    {
+        const std::string wgsl =
+            "@group(0) @binding(0) var<storage, read> input: array<f32>;\n"
+            "@group(0) @binding(1) var<storage, read_write> out: array<f32>;\n"
+            "@compute @workgroup_size(4)\n"
+            "fn fill(@builtin(global_invocation_id) id: vec3<u32>) {\n"
+            "  if (id.x < 4u) { out[id.x] = input[id.x] * 2.0 + 1.0; }\n"
+            "}\n";
+        const std::vector<int64_t> shape = {2, 1, 2, 1, 1};
+        caliper_producer_input in{"input", dev.tensor};
+        caliper_producer_program_desc d{};
+        d.id = "rank5";
+        d.wgsl = wgsl.c_str();
+        d.wgsl_size = wgsl.size();
+        d.entry = "fill";
+        d.inputs = &in;
+        d.input_count = 1;
+        d.output_kind = CALIPER_PRODUCER_TENSOR;
+        d.tensor_ndim = uint32_t(shape.size());
+        d.tensor_shape = shape.data();
+        d.workgroups[0] = d.workgroups[1] = d.workgroups[2] = 1;
+        d.time_limit_ms = 50.0;
+        d.memory_limit_bytes = 64u << 20;
+        uint32_t prog = 0;
+        if (!compile(dev.rt, d, &prog)) return;
+        const std::vector<float> out = pass(dev.rt, prog, 1);
+        REQUIRE(out.size() == 4);
+        for (int i = 0; i < 4; ++i)
+            CHECK(out[size_t(i)] == doctest::Approx(dev.data[i] * 2.0f + 1.0f));
+        caliper_producer_remove(dev.rt, prog);
+    }
+
+    // Large tensor output: shape [1024, 1024] (1,048,576 elements > 1,000,000, ~4 MiB).
+    {
+        constexpr uint32_t kTotal = 1024u * 1024u;
+        const std::string wgsl =
+            "@group(0) @binding(0) var<storage, read> input: array<f32>;\n"
+            "@group(0) @binding(1) var<storage, read_write> out: array<f32>;\n"
+            "@compute @workgroup_size(256)\n"
+            "fn fill(@builtin(global_invocation_id) id: vec3<u32>) {\n"
+            "  let i = id.x;\n"
+            "  if (i < 1048576u) { out[i] = input[i & 3u] + f32(i); }\n"
+            "}\n";
+        const std::vector<int64_t> shape = {1024, 1024};
+        caliper_producer_input in{"input", dev.tensor};
+        caliper_producer_program_desc d{};
+        d.id = "large_tensor";
+        d.wgsl = wgsl.c_str();
+        d.wgsl_size = wgsl.size();
+        d.entry = "fill";
+        d.inputs = &in;
+        d.input_count = 1;
+        d.output_kind = CALIPER_PRODUCER_TENSOR;
+        d.tensor_ndim = uint32_t(shape.size());
+        d.tensor_shape = shape.data();
+        d.workgroups[0] = kTotal / 256u;
+        d.workgroups[1] = 1;
+        d.workgroups[2] = 1;
+        d.time_limit_ms = 50.0;
+        d.memory_limit_bytes = 64u << 20;
+        uint32_t prog = 0;
+        if (!compile(dev.rt, d, &prog)) return;
+        const std::vector<float> out = pass(dev.rt, prog, 2);
+        REQUIRE(out.size() == kTotal);
+        for (uint32_t idx : {0u, 1u, 1000000u, kTotal - 1u})
+            CHECK(out[idx] == doctest::Approx(dev.data[idx & 3u] + float(idx)));
+        caliper_producer_remove(dev.rt, prog);
+    }
 }
 
 #endif

@@ -53,7 +53,9 @@ add_library(caliper_builder_session STATIC
     steps_window.cpp
     operator_steps.cpp
     panel_data_scene.cpp)
-target_include_directories(caliper_builder_session PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}")
+target_include_directories(caliper_builder_session
+    PUBLIC "${CALIPER_BUILDER_INCLUDE_ROOT}"
+    PRIVATE "${_caliper_repo_root}/src/host")
 target_link_libraries(caliper_builder_session
     PUBLIC caliper_builder_blueprint caliper_builder_programs caliper_builder_catalog caliper_builder_commands
            caliper_builder_loaders caliper_builder_operators caliper_builder_text nlohmann_json::nlohmann_json
