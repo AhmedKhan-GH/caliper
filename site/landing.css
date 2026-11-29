@@ -45,6 +45,19 @@ body { background: transparent; }
 .btn-solid.is-disabled, .btn-solid.is-disabled:hover { background: #665137; color: #151412; }
 .btn-outline.is-disabled, .btn-outline.is-disabled:hover { border-color: #665137; color: #807c73; background: rgba(24, 23, 21, .5); }
 
+/* U-Net section: a sticky stage pinned for 300vh of scroll, holding the MODEL 3D panel over the water.
+   unet.js pulls the section up so the top of the panel shows below the hero buttons on the first
+   screen; the calc below is the same pull for a desktop hero when the script has not run. */
+.unet { --unet-top: 61px; position: relative; height: calc(100svh - var(--unet-top) + 300vh); margin-top: calc(256px - 56svh); }
+.unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; }
+.unet-panel { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; max-height: 800px; background: #181715; border: 1px solid #393836; }
+.unet-head { flex: none; display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #8d836a; font: 12px/1 var(--text); white-space: nowrap; }
+.unet-title { flex: none; color: #8f8672; letter-spacing: .16em; text-transform: uppercase; }
+.unet-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #b4b1ac; }
+.unet-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 8px 12px; font: 12px/1.3 var(--text); color: #ccc9c4; }
+.unet-key { flex: none; color: #83827e; }
+.unet-view { position: relative; flex: 1; min-height: 0; margin: 0 10px 10px; background: #12110f; overflow: hidden; }
+
 .demo { display: flex; align-items: center; min-height: calc(100svh - 61px); padding: 22svh 0; }
 .demo-index { margin: 0 0 14px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
 .demo-title, .start-title { margin: 0 0 32px; font: 400 36px/1.15 var(--text); color: var(--parchment); }
@@ -66,6 +79,11 @@ body { background: transparent; }
 
 @media (max-width: 760px) {
   .inner { padding: 0 16px; }
+  .unet { --unet-top: 93px; margin-top: calc(307px - 55svh); }
+  .unet-stage { padding: 12px 0; }
+  .unet-panel { border-left: 0; border-right: 0; }
+  .unet-key { display: none; }
+  .unet-view { margin: 0 6px 6px; }
   .hero { min-height: calc(100svh - 146px); padding: 32px 0 10svh; }
   .hero-heading { font-size: 40px; }
   .hero-subtitle { font-size: 18px; }
@@ -79,4 +97,7 @@ body { background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   .btn, .foot-nav a { transition: none; }
+  /* The model shows fully exploded and still, and the section scrolls like any other. */
+  .unet { height: auto; }
+  .unet-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--unet-top))); }
 }

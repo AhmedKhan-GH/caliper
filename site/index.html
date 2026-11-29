@@ -83,13 +83,14 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   .sb-join { margin-left: 0; }
 }
 </style>
-<link rel="stylesheet" href="landing.css?v=202611290810">
+<link rel="stylesheet" href="landing.css?v=202611291300">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 <link rel="preload" href="assets/fonts/DMSans-VF.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="modulepreload" href="vendor/three-0.187.0/three.module.min.js">
 <link rel="modulepreload" href="vendor/three-0.187.0/three.core.min.js">
 <link rel="modulepreload" href="ocean.js?v=202611290807">
 <script type="module" src="ocean.js?v=202611290807"></script>
+<script type="module" src="unet.js?v=202611291300"></script>
 </head>
 <body>
 <div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="assets/sternbild-logo-web.svg" width="44" height="44" alt=""><span class="sb-name">Sternbild</span></a><span class="sb-join is-disabled" role="link" aria-disabled="true" title="Opens soon">Join Org</span><a class="sb-cta" href="https://ahmedkhan-gh.github.io/organization/">Learn More</a></div></div>
@@ -119,6 +120,16 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
       <div class="hero-actions">
         <span class="btn btn-solid is-disabled" role="link" aria-disabled="true" title="Download arrives with the packaged install">Download</span>
         <span class="btn btn-outline is-disabled" role="link" aria-disabled="true" title="Opens soon">Request Demo</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="unet" id="model" data-unet-scroll data-unet-peek=".hero-actions" aria-labelledby="model-title">
+    <div class="unet-stage">
+      <div class="unet-panel">
+        <div class="unet-head"><span class="unet-title" id="model-title">Model 3D</span><span class="unet-meta">Stable Diffusion 1.5 U-Net · 18 slabs · 16 cross-attention</span></div>
+        <div class="unet-bar"><span>Architecture only. Activations arrive as viridis heatmaps.</span><span class="unet-key">Bold frame: cross-attention&ensp; Bronze: selected</span></div>
+        <div class="unet-view" data-unet role="img" aria-label="The Stable Diffusion 1.5 U-Net as 18 slabs: the 64 by 64 latent goes down to the 8 by 8 mid block and back up to the noise prediction, with 12 skip connections and 16 cross-attention transformers fed by a 77-token prompt."></div>
       </div>
     </div>
   </section>

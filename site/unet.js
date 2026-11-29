@@ -1,0 +1,604 @@
+// Stable Diffusion 1.5 U-Net in the style of Caliper's MODEL 3D panel: matte slabs, 1 px edges,
+// a bold frame for cross-attention, labels beside the slabs, an orientation gizmo. Architecture only.
+//
+// Source: stable-diffusion-v1-5/unet/config.json (block_out_channels 320, 640, 1280, 1280;
+// layers_per_block 2; three CrossAttnDownBlock2D and one DownBlock2D; one UpBlock2D and three
+// CrossAttnUpBlock2D; cross_attention_dim 768), read against diffusers UNet2DConditionModel.
+//
+// Mapping. One slab per block, sampler and input or output tensor (18). The footprint side is
+// proportional to the spatial resolution (64, 32, 16, 8) and the thickness to the channel count.
+// A bold frame marks the 7 blocks that hold the 16 cross-attention transformers. Each of the 12
+// skip tensors is one thin line from the slab that produced it to the up block that concatenates
+// it. The 77 prompt tokens are a column of ticks with one thread into each transformer.
+//
+// createUnetView(view) draws into an element and renders only when asked. Sections marked
+// data-unet-scroll drive it from the scroll position.
+import * as THREE from 'three';
+
+// ---- Architecture ----
+// arm: L down path, M mid block, R up path. d: rank down the arm (0 at the top).
+// attn: cross-attention transformers in the block. slots: skip tensors the slab sends or receives.
+const PLATES = [
+  { id: 'latent',  name: 'latent',           res: 64, ch: 4,    arm: 'L', d: 0, attn: 0, slots: 0, plane: true },
+  { id: 'conv_in', name: 'conv_in',          res: 64, ch: 320,  arm: 'L', d: 1, attn: 0, slots: 1 },
+  { id: 'down0',   name: 'down0',            res: 64, ch: 320,  arm: 'L', d: 2, attn: 2, slots: 2 },
+  { id: 'ds0',     name: 'down0.downsample', res: 32, ch: 320,  arm: 'L', d: 3, attn: 0, slots: 1 },
+  { id: 'down1',   name: 'down1',            res: 32, ch: 640,  arm: 'L', d: 4, attn: 2, slots: 2 },
+  { id: 'ds1',     name: 'down1.downsample', res: 16, ch: 640,  arm: 'L', d: 5, attn: 0, slots: 1 },
+  { id: 'down2',   name: 'down2',            res: 16, ch: 1280, arm: 'L', d: 6, attn: 2, slots: 2 },
+  { id: 'ds2',     name: 'down2.downsample', res: 8,  ch: 1280, arm: 'L', d: 7, attn: 0, slots: 1 },
+  { id: 'down3',   name: 'down3',            res: 8,  ch: 1280, arm: 'L', d: 8, attn: 0, slots: 2 },
+  { id: 'mid',     name: 'mid',              res: 8,  ch: 1280, arm: 'M', d: 9, attn: 1, slots: 0 },
+  { id: 'up0',     name: 'up0',              res: 8,  ch: 1280, arm: 'R', d: 8, attn: 0, slots: 3 },
+  { id: 'us0',     name: 'up0.upsample',     res: 16, ch: 1280, arm: 'R', d: 7, attn: 0, slots: 0 },
+  { id: 'up1',     name: 'up1',              res: 16, ch: 1280, arm: 'R', d: 6, attn: 3, slots: 3 },
+  { id: 'us1',     name: 'up1.upsample',     res: 32, ch: 1280, arm: 'R', d: 5, attn: 0, slots: 0 },
+  { id: 'up2',     name: 'up2',              res: 32, ch: 640,  arm: 'R', d: 4, attn: 3, slots: 3 },
+  { id: 'us2',     name: 'up2.upsample',     res: 64, ch: 640,  arm: 'R', d: 3, attn: 0, slots: 0 },
+  { id: 'up3',     name: 'up3',              res: 64, ch: 320,  arm: 'R', d: 2, attn: 3, slots: 3 },
+  { id: 'out',     name: 'conv_out',         res: 64, ch: 4,    arm: 'R', d: 0, attn: 0, slots: 0, plane: true },
+];
+// down_block_res_samples in the order diffusers appends them; each up block pops from the end,
+// so up0 ResNet 0 takes the last one. [source id, source slot, up block id, ResNet index]
+const SKIPS = [
+  ['conv_in', 0, 'up3', 2],
+  ['down0', 0, 'up3', 1], ['down0', 1, 'up3', 0], ['ds0', 0, 'up2', 2],
+  ['down1', 0, 'up2', 1], ['down1', 1, 'up2', 0], ['ds1', 0, 'up1', 2],
+  ['down2', 0, 'up1', 1], ['down2', 1, 'up1', 0], ['ds2', 0, 'up0', 2],
+  ['down3', 0, 'up0', 1], ['down3', 1, 'up0', 0],
+];
+const TOKENS = 77;
+const byId = Object.fromEntries(PLATES.map((p) => [p.id, p]));
+const N_ATTN = PLATES.reduce((s, p) => s + p.attn, 0);
+
+// ---- Layout (world units) ----
+const S64 = 2.6;            // footprint side at 64x64; the side is proportional to resolution
+const UNIT = 0.06;          // thickness per 320 channels
+const PLANE_H = 0.006;      // the 4-channel tensors
+const ARM_X = 2.95;
+const GAP_PACKED = 0.012, GAP_SPREAD = 0.2;
+const SPACING_EL = 28;      // the highest camera elevation the exploded spacing has to clear
+for (const p of PLATES) {
+  p.s = S64 * (p.res / 64);
+  p.h = p.plane ? PLANE_H : (p.ch / 320) * UNIT;
+  p.ex = p.arm === 'L' ? -ARM_X : p.arm === 'R' ? ARM_X : 0;
+}
+// Exploded heights: each rank sits low enough below the one above that, seen from the camera's
+// elevation, no slab hides another's top face. Both arms share the ranks, so skips stay level.
+{
+  const K = Math.tan(THREE.MathUtils.degToRad(SPACING_EL)) * 0.92, C = 0.12;
+  const levelY = [0];
+  for (let d = 0; d < 9; d++) {
+    let need = 0.3;
+    for (const arm of ['L', 'R', 'M']) {
+      const a = PLATES.filter((p) => (p.arm === arm || p.arm === 'M') && p.d <= d).sort((u, v) => v.d - u.d)[0];
+      const b = PLATES.find((p) => (p.arm === arm || (arm !== 'M' && p.arm === 'M')) && p.d === d + 1);
+      if (a && b) need = Math.max(need, K * (a.s + b.s) / 2 + C + (b.h + a.h) / 2);
+    }
+    levelY.push(levelY[d] - need);
+  }
+  for (const p of PLATES) p.ey = levelY[p.d] + 3.0;
+}
+// Packed and spread columns keep the exploded top-to-bottom order, so no slab passes through another.
+const order = [...PLATES].sort((a, b) => a.d - b.d || 'LRM'.indexOf(a.arm) - 'LRM'.indexOf(b.arm));
+function column(gap, centre) {
+  const total = order.reduce((s, p) => s + p.h, 0) + gap * (order.length - 1);
+  let top = centre + total / 2;
+  const ys = new Map();
+  for (const p of order) { ys.set(p, top - p.h / 2); top -= p.h + gap; }
+  return ys;
+}
+const packedY = column(GAP_PACKED, 0), spreadY = column(GAP_SPREAD, (PLATES[0].ey + byId.mid.ey) / 2);
+for (const p of PLATES) { p.cy = packedY.get(p); p.sy = spreadY.get(p); }
+
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+const ease = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+// Explode in two phases: the stack opens along its axis, then the arms swing out into the U.
+function platePos(p, t, out) {
+  const a = ease(t / 0.45);
+  const u = clamp01((t - 0.45) / 0.55);
+  const bx = ease(u / 0.65), by = ease((u - 0.2) / 0.8);
+  return out.set(lerp(0, p.ex, bx), lerp(lerp(p.cy, p.sy, a), p.ey, by), 0);
+}
+// Prompt column: beside the packed block, then behind the middle of the U, spanning the
+// heights of the cross-attention blocks. The left arm swings through its path, so it fades
+// out on the way to the centre.
+function promptAt(t) {
+  const kx = ease((t - 0.5) / 0.5), kz = ease((t - 0.3) / 0.45);
+  const yTop = byId.conv_in.ey, yBot = byId.ds2.ey;
+  return { x: lerp(-2.3, 0, kx), z: lerp(-0.4, -1.6, kz), cy: lerp(0, (yTop + yBot) / 2, kx), h: lerp(2.2, yTop - yBot, kx) };
+}
+const promptVisible = (t) => Math.max(1 - ease((t - 0.42) / 0.1), ease((t - 0.82) / 0.1));
+const slotZ = (p, k, n) => (n <= 1 ? 0 : (k - (n - 1) / 2) * p.s * 0.3);
+
+// ---- Looks ----
+// Panel colours are sampled from the app: slab fill at the viewport tone, faint edges, a near-white
+// bold frame. The edges are a step brighter than the app's because these slabs carry no data yet.
+const LOOKS = {
+  panel: { fillTop: 0x181715, fillSide: 0x12110f, fillA: 1, edge: 0x3d3c39, edgeA: 1, frame: 0xefece7,
+    skip: 0x83827e, skipA: 0.9, thread: 0x5aa69f, threadA: 0.42, tick: 0xa5a4a2, leader: '#3a3834' },
+  ocean: { fillTop: 0x15201f, fillSide: 0x0f1617, fillA: 0.94, edge: 0x7f8a85, edgeA: 0.8, frame: 0xefece7,
+    skip: 0xc1baaa, skipA: 0.75, thread: 0x8fc4bb, threadA: 0.45, tick: 0xe8e0d0, leader: 'rgba(193,186,170,.35)' },
+};
+const BRONZE = 0xb38b59;
+const GZ = { disc: '#1e1d19', ring: '#393834',
+  x: { ball: '#67434e', letter: '#2d121b', line: '#885a67', neg: '#7b666b' },
+  y: { ball: '#5aa69f', letter: '#002922', line: '#7baaa4', neg: '#4e5857' },
+  z: { ball: '#5f78a2', letter: '#00143d', line: '#586f8f', neg: '#464d53' } };
+
+const STYLE = `
+.unet-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.unet-labels, .unet-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.unet-label { position: absolute; left: 0; top: 0; white-space: nowrap; font: 12px/1 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .02em; color: #a5a4a2; }
+.unet-label.is-attn { color: #d5d4d0; }
+.unet-label.is-selected { color: #b38b59; }
+.unet-label .tag { margin-left: .6em; letter-spacing: .06em; }
+.unet-gizmo { position: absolute; top: 14px; right: 18px; width: 112px; height: 112px; pointer-events: none; }
+@media (max-width: 600px) { .unet-gizmo { top: 10px; right: 10px; width: 84px; height: 84px; } }
+`;
+
+const OVER = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor };
+const rgb = (hex) => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
+
+// Lines: screen-space ribbons with a fixed CSS-pixel width and an antialiased edge.
+const LINE_VERT = /* glsl */`
+in vec3 iA;
+in vec3 iB;
+in vec4 iCol;
+in float iW;
+uniform vec2 uRes;
+uniform float uDpr;
+out vec4 vCol;
+out float vSide;
+out float vHalf;
+void main() {
+  vec4 ca = projectionMatrix * viewMatrix * modelMatrix * vec4(iA, 1.0);
+  vec4 cb = projectionMatrix * viewMatrix * modelMatrix * vec4(iB, 1.0);
+  vec2 sa = ca.xy / ca.w * 0.5 * uRes, sb = cb.xy / cb.w * 0.5 * uRes;
+  vec2 dir = sb - sa;
+  float len = length(dir);
+  dir = len > 1e-4 ? dir / len : vec2(1.0, 0.0);
+  vec2 n = vec2(-dir.y, dir.x);
+  float w = max(iW * uDpr, 1.0);
+  float hw = w * 0.5 + 1.0;
+  vec4 c = mix(ca, cb, position.x);
+  vec2 off = n * position.y * hw + dir * (position.x * 2.0 - 1.0) * w * 0.5;
+  c.xy += off / (0.5 * uRes) * c.w;
+  gl_Position = c;
+  vSide = position.y * hw;
+  vHalf = w * 0.5;
+  vCol = vec4(iCol.rgb, iCol.a * min(1.0, iW * uDpr));
+}`;
+const LINE_FRAG = /* glsl */`
+in vec4 vCol;
+in float vSide;
+in float vHalf;
+layout(location = 0) out highp vec4 fragColor;
+void main() {
+  float a = vCol.a * clamp(vHalf + 0.5 - abs(vSide), 0.0, 1.0);
+  fragColor = vec4(vCol.rgb * a, a);
+}`;
+// Slab bodies: one flat colour for the top face and one for the sides, like the app.
+const FILL_VERT = /* glsl */`
+out float vTop;
+void main() {
+  vTop = step(0.5, normal.y);
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+}`;
+const FILL_FRAG = /* glsl */`
+in float vTop;
+uniform vec3 uTop, uSide;
+uniform float uA;
+layout(location = 0) out highp vec4 fragColor;
+void main() {
+  fragColor = vec4(mix(uSide, uTop, vTop) * uA, uA);
+}`;
+
+const SEG = (() => {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  return g;
+})();
+
+// Draws the model into `view`. Nothing renders until render() is called.
+// Options: look 'panel' | 'ocean', labels (shown when the view is at least 600 px wide), select (a slab id, bronze).
+export function createUnetView(view, { look = 'panel', labels = true, select = '' } = {}) {
+  if (!document.getElementById('unet-style')) {
+    const s = document.createElement('style');
+    s.id = 'unet-style';
+    s.textContent = STYLE;
+    document.head.append(s);
+  }
+  const L = LOOKS[look] || LOOKS.panel;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'unet-canvas';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'unet-leaders');
+  svg.setAttribute('aria-hidden', 'true');
+  const labelsEl = document.createElement('div');
+  labelsEl.className = 'unet-labels';
+  labelsEl.setAttribute('aria-hidden', 'true');
+  const gizmo = document.createElement('canvas');
+  gizmo.className = 'unet-gizmo';
+  gizmo.setAttribute('aria-hidden', 'true');
+  view.append(canvas, svg, labelsEl, gizmo);
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(DPR);
+  renderer.setClearColor(0x000000, 0);
+  const scene = new THREE.Scene();
+  const FOV = 24;
+  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 200);
+  const U = { uRes: { value: new THREE.Vector2(1, 1) }, uDpr: { value: DPR } };
+
+  function lineBatch(cap) {
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = SEG.index; g.setAttribute('position', SEG.getAttribute('position'));
+    const A = new Float32Array(cap * 3), B = new Float32Array(cap * 3), C = new Float32Array(cap * 4), Wd = new Float32Array(cap);
+    const attrs = [new THREE.InstancedBufferAttribute(A, 3), new THREE.InstancedBufferAttribute(B, 3),
+      new THREE.InstancedBufferAttribute(C, 4), new THREE.InstancedBufferAttribute(Wd, 1)];
+    attrs.forEach((a) => a.setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('iA', attrs[0]); g.setAttribute('iB', attrs[1]); g.setAttribute('iCol', attrs[2]); g.setAttribute('iW', attrs[3]);
+    g.instanceCount = 0;
+    const mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: U, vertexShader: LINE_VERT, fragmentShader: LINE_FRAG, ...OVER }));
+    mesh.frustumCulled = false;
+    let n = 0;
+    return {
+      mesh,
+      reset() { n = 0; },
+      add(a, b, hex, alpha, w) {
+        if (n >= cap) return;
+        const c = rgb(hex);
+        A.set([a.x, a.y, a.z], n * 3); B.set([b.x, b.y, b.z], n * 3); C.set([c[0], c[1], c[2], alpha], n * 4); Wd[n] = w; n++;
+      },
+      commit() { g.instanceCount = n; attrs.forEach((a) => { a.needsUpdate = true; }); },
+    };
+  }
+
+  // Slabs. Each holds its own copy of the plate's position, so two views never share state.
+  const fillUniforms = { uTop: { value: new THREE.Vector3(...rgb(L.fillTop)) }, uSide: { value: new THREE.Vector3(...rgb(L.fillSide)) }, uA: { value: L.fillA } };
+  const slabs = PLATES.map((p) => {
+    const group = new THREE.Group();
+    const fill = new THREE.Mesh(new THREE.BoxGeometry(p.s, p.h, p.s), new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, uniforms: fillUniforms, vertexShader: FILL_VERT, fragmentShader: FILL_FRAG, side: THREE.FrontSide, ...OVER,
+    }));
+    fill.frustumCulled = false;
+    const lb = lineBatch(16);
+    const hs = p.s / 2, hh = p.h / 2;
+    const v = (x, y, z) => new THREE.Vector3(x, y, z);
+    const top = [v(-hs, hh, -hs), v(hs, hh, -hs), v(hs, hh, hs), v(-hs, hh, hs)];
+    const bot = top.map((q) => v(q.x, -hh, q.z));
+    const selected = p.id === select;
+    const edge = selected ? BRONZE : L.edge;
+    for (let i = 0; i < 4; i++) {
+      if (!p.plane) { lb.add(bot[i], bot[(i + 1) % 4], edge, L.edgeA * 0.7, 1); lb.add(top[i], bot[i], edge, L.edgeA, 1); }
+    }
+    // Top outline: bold for the blocks with cross-attention, bronze when selected.
+    const bold = p.attn > 0 || selected;
+    for (let i = 0; i < 4; i++) lb.add(top[i], top[(i + 1) % 4], selected ? BRONZE : p.attn ? L.frame : edge, bold ? 1 : L.edgeA, p.attn ? 1.6 : 1);
+    lb.commit();
+    group.add(fill, lb.mesh);
+    scene.add(group);
+    return { p, group, fill, lines: lb.mesh };
+  });
+  const slabOf = Object.fromEntries(slabs.map((s) => [s.p.id, s]));
+
+  const ticks = lineBatch(TOKENS), threads = lineBatch(N_ATTN), skips = lineBatch(SKIPS.length);
+  ticks.mesh.renderOrder = -3; threads.mesh.renderOrder = -2; skips.mesh.renderOrder = 1000;
+  scene.add(ticks.mesh, threads.mesh, skips.mesh);
+
+  let laidT = -1;
+  function layout(t) {
+    if (t === laidT) return;
+    laidT = t;
+    for (const s of slabs) platePos(s.p, t, s.group.position);
+    // Painter's order: lower slabs first, so the slabs above cover them.
+    [...slabs].sort((a, b) => a.group.position.y - b.group.position.y).forEach((s, i) => {
+      s.fill.renderOrder = i * 2;
+      s.lines.renderOrder = i * 2 + 1;
+    });
+    const pr = promptAt(t), pf = promptVisible(t);
+    ticks.reset();
+    for (let i = 0; i < TOKENS; i++) {
+      const y = pr.cy + pr.h / 2 - (i / (TOKENS - 1)) * pr.h;
+      ticks.add(new THREE.Vector3(pr.x - 0.05, y, pr.z), new THREE.Vector3(pr.x + 0.05, y, pr.z), L.tick, 0.9 * pf, 1);
+    }
+    ticks.commit();
+    // One straight thread per transformer, from the token column to the edge of its block that
+    // faces the column; the threads of one block land side by side on that edge.
+    threads.reset();
+    const yHi = pr.cy + pr.h / 2, yLo = pr.cy - pr.h / 2;
+    for (const s of slabs) {
+      const p = s.p, c = s.group.position;
+      for (let k = 0; k < p.attn; k++) {
+        const off = (k - (p.attn - 1) / 2) * p.s * 0.22;
+        const E = Math.abs(c.x - pr.x) < p.s / 2
+          ? new THREE.Vector3(c.x + off, c.y + p.h / 2, c.z - p.s / 2)
+          : new THREE.Vector3(c.x + (c.x < pr.x ? p.s / 2 : -p.s / 2), c.y, c.z + off);
+        threads.add(new THREE.Vector3(pr.x, Math.min(yHi, Math.max(yLo, E.y)), pr.z), E, L.thread, L.threadA * pf, 1);
+      }
+    }
+    threads.commit();
+    // Skip lines: inner edge of the source slab to inner edge of the up block, one per tensor.
+    skips.reset();
+    const sA = L.skipA * ease((t - 0.55) / 0.3);
+    if (sA > 0.001) {
+      for (const [src, si, dst, di] of SKIPS) {
+        const a = slabOf[src], b = slabOf[dst];
+        const pa = a.group.position, pb = b.group.position;
+        skips.add(new THREE.Vector3(pa.x + a.p.s / 2, pa.y, slotZ(a.p, si, a.p.slots)), new THREE.Vector3(pb.x - b.p.s / 2, pb.y, slotZ(b.p, di, b.p.slots)), L.skip, sA, 1);
+      }
+    }
+    skips.commit();
+  }
+
+  // ---- Camera: fit the slabs and the prompt column at the given angle, leaving room for labels ----
+  const target = new THREE.Vector3();
+  const dirTo = (az, el) => new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+  const fitPts = PLATES.flatMap(() => Array.from({ length: 8 }, () => new THREE.Vector3())).concat([new THREE.Vector3(), new THREE.Vector3()]);
+  function placeCamera(t, az, el, withLabels, lift) {
+    let n = 0;
+    for (const s of slabs) {
+      const c = s.group.position, r = s.p.s / 2;
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) fitPts[n++].set(c.x + sx * r, c.y + sy * s.p.h / 2, c.z + sz * r);
+    }
+    const pr = promptAt(t);
+    fitPts[n++].set(pr.x, pr.cy + pr.h / 2, pr.z);
+    fitPts[n++].set(pr.x, pr.cy - pr.h / 2, pr.z);
+    const back = dirTo(az, el);
+    const right = new THREE.Vector3().crossVectors(back.clone().negate(), new THREE.Vector3(0, 1, 0)).normalize();
+    const up = new THREE.Vector3().crossVectors(right, back.clone().negate());
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zs = 0;
+    for (const q of fitPts) {
+      const x = q.dot(right), y = q.dot(up);
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); zs += q.dot(back);
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = zs / fitPts.length;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(FOV / 2)), tanH = tanV * camera.aspect;
+    // The label columns need about LABEL_ROOM pixels on each side. A lifted view (the first screen,
+    // where only the top of the panel shows) draws the model smaller.
+    const LABEL_ROOM = 230;
+    const shrink = lerp(1, 0.45, lift);
+    const mw = (withLabels ? Math.min(0.9, Math.max(0.35, (W / 2 - LABEL_ROOM) / (W / 2))) : 0.9) * shrink, mh = 0.86 * shrink;
+    let dist = 0;
+    for (const q of fitPts) {
+      const dz = q.dot(back) - cz;
+      dist = Math.max(dist, Math.abs(q.dot(right) - cx) / (tanH * mw) + dz, Math.abs(q.dot(up) - cy) / (tanV * mh) + dz);
+    }
+    target.copy(right.multiplyScalar(cx).add(up.multiplyScalar(cy)).add(back.multiplyScalar(cz)));
+    camera.position.copy(target).addScaledVector(dirTo(az, el), dist);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+  }
+
+  // ---- Labels beside the slabs, in two columns with thin leaders, like the app's layer list ----
+  const proj = new THREE.Vector3();
+  let W = 1, H = 1;
+  const toScreen = (v) => { proj.copy(v).project(camera); return { x: ((proj.x + 1) / 2) * W, y: ((1 - proj.y) / 2) * H }; };
+  const labelItems = [];
+  let promptLabel = null;
+  if (labels) {
+    for (const s of slabs) {
+      const p = s.p;
+      const e = document.createElement('div');
+      e.className = 'unet-label' + (p.attn ? ' is-attn' : '') + (p.id === select ? ' is-selected' : '');
+      e.innerHTML = `${p.name} · ${p.res}×${p.res} · ${p.ch}${p.attn ? `<span class="tag">ATTN ×${p.attn}</span>` : ''}`;
+      labelsEl.append(e);
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', L.leader);
+      line.setAttribute('stroke-width', '1');
+      svg.append(line);
+      labelItems.push({ s, e, line, w: 0 });
+    }
+    promptLabel = document.createElement('div');
+    promptLabel.className = 'unet-label';
+    promptLabel.textContent = `prompt · ${TOKENS} tokens`;
+    labelsEl.append(promptLabel);
+  }
+  const corner = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  function placeLabels(t, show) {
+    labelsEl.style.display = svg.style.display = show ? '' : 'none';
+    labelsEl.style.opacity = svg.style.opacity = state.labelAlpha;
+    if (!show) return;
+    const cols = { L: [], R: [] };
+    let mid = null;
+    for (const it of labelItems) {
+      const c = it.s.group.position, hs = it.s.p.s / 2;
+      const pts = corner.map(([x, z]) => toScreen(new THREE.Vector3(c.x + x * hs, c.y, c.z + z * hs)));
+      if (it.s.p.arm === 'M' && t >= 0.6) {
+        // The mid block, once it hangs alone at the bottom, takes its label below it.
+        const low = corner.map(([x, z]) => toScreen(new THREE.Vector3(c.x + x * hs, c.y - it.s.p.h / 2, c.z + z * hs))).reduce((m, q) => (q.y > m.y ? q : m));
+        mid = { it, a: low };
+        continue;
+      }
+      // Slabs left of centre label to the left; the packed stack and the up path label to the right.
+      const side = c.x < -0.4 ? 'L' : 'R';
+      const a = side === 'L' ? pts.reduce((m, q) => (q.x < m.x ? q : m)) : pts.reduce((m, q) => (q.x > m.x ? q : m));
+      cols[side].push({ it, a });
+    }
+    const gap = 15;
+    // The right column starts below the gizmo where the two would meet.
+    const gzLeft = gizmo.offsetLeft, gzBottom = gizmo.offsetTop + gizmo.offsetHeight + 12;
+    for (const side of ['L', 'R']) {
+      const list = cols[side].sort((u, v) => u.a.y - v.a.y);
+      if (!list.length) continue;
+      const xs = list.map((u) => u.a.x);
+      const colX = side === 'L' ? Math.min(...xs) - 34 : Math.max(...xs) + 34;
+      let y = -Infinity;
+      if (side === 'R' && colX + 200 > gzLeft) y = gzBottom - gap;
+      for (const u of list) { u.y = Math.max(u.a.y, y + gap); y = u.y; }
+      const over = y - (H - 20);
+      if (over > 0) for (const u of list) u.y -= over;
+      for (const u of list) {
+        const e = u.it.e;
+        if (!u.it.w) u.it.w = e.offsetWidth;
+        const x = side === 'L' ? colX - 6 - u.it.w : colX + 6;
+        e.style.transform = `translate(${x}px, ${u.y - 6}px)`;
+        const knee = side === 'L' ? colX + 14 : colX - 14;
+        u.it.line.setAttribute('points', `${u.a.x + (side === 'L' ? -4 : 4)},${u.a.y} ${knee},${u.y} ${colX},${u.y}`);
+      }
+    }
+    if (mid) {
+      if (!mid.it.w) mid.it.w = mid.it.e.offsetWidth;
+      mid.it.e.style.transform = `translate(${mid.a.x - mid.it.w / 2}px, ${mid.a.y + 14}px)`;
+      mid.it.line.setAttribute('points', '');
+    }
+    const pr = promptAt(t);
+    const q = toScreen(new THREE.Vector3(pr.x, pr.cy + pr.h / 2, pr.z));
+    if (!promptLabel.w) promptLabel.w = promptLabel.offsetWidth;
+    promptLabel.style.opacity = promptVisible(t);
+    promptLabel.style.transform = `translate(${q.x - promptLabel.w / 2}px, ${q.y - 20}px)`;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  }
+
+  // ---- Orientation gizmo, drawn like the app's: a disc, coloured axis balls, hollow negatives ----
+  const axes = [['X', new THREE.Vector3(1, 0, 0), GZ.x], ['Y', new THREE.Vector3(0, 1, 0), GZ.y], ['Z', new THREE.Vector3(0, 0, 1), GZ.z]];
+  function drawGizmo() {
+    const size = gizmo.clientWidth;
+    if (!size) return;
+    const k = size / 112, r = 52 * k, ball = 8.5 * k;
+    if (gizmo.width !== Math.round(size * DPR)) { gizmo.width = gizmo.height = Math.round(size * DPR); }
+    const g = gizmo.getContext('2d');
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.clearRect(0, 0, size, size);
+    const cx = size / 2, cy = size / 2;
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fillStyle = look === 'panel' ? GZ.disc : 'rgba(18,17,15,.55)'; g.fill();
+    g.lineWidth = 1; g.strokeStyle = GZ.ring; g.stroke();
+    const items = [];
+    for (const [n, v, col] of axes) {
+      const d = v.clone().transformDirection(camera.matrixWorldInverse);
+      items.push({ n, col, x: d.x, y: d.y, z: d.z, pos: true }, { n, col, x: -d.x, y: -d.y, z: -d.z, pos: false });
+    }
+    items.sort((a, b) => a.z - b.z);
+    const len = r - ball - 4 * k;
+    for (const it of items) {
+      const px = cx + it.x * len, py = cy - it.y * len;
+      if (it.pos) {
+        g.beginPath(); g.moveTo(cx, cy); g.lineTo(px, py); g.strokeStyle = it.col.line; g.lineWidth = 1.2; g.stroke();
+        g.beginPath(); g.arc(px, py, ball, 0, Math.PI * 2); g.fillStyle = it.col.ball; g.fill();
+        g.fillStyle = it.col.letter; g.font = `${Math.round(10 * k)}px "Plex Condensed", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(it.n, px, py + 0.5);
+      } else {
+        g.beginPath(); g.arc(px, py, 5.5 * k, 0, Math.PI * 2); g.fillStyle = GZ.disc; g.fill();
+        g.strokeStyle = it.col.neg; g.lineWidth = 1.2; g.stroke();
+      }
+    }
+  }
+
+  // ---- State, sizing, rendering ----
+  const state = { t: 0, az: -20, el: 30, lift: 0, labelAlpha: 1 };
+  function set(next) { Object.assign(state, next); }
+  function resize() {
+    W = view.clientWidth; H = view.clientHeight;
+    if (!W || !H) return false;
+    renderer.setSize(W, H, false);
+    U.uRes.value.copy(renderer.getDrawingBufferSize(new THREE.Vector2()));
+    camera.aspect = W / H;
+    for (const it of labelItems) it.w = 0;
+    if (promptLabel) promptLabel.w = 0;
+    return true;
+  }
+  function render() {
+    if (!W || !H) return;
+    const { t, lift } = state;
+    const az = THREE.MathUtils.degToRad(state.az), el = THREE.MathUtils.degToRad(state.el);
+    const show = labels && W >= 600;
+    layout(t);
+    placeCamera(t, az, el, show, lift);
+    // lift moves the framing up until the top of the model sits just inside the top of the view,
+    // where the first screen shows it.
+    camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+    let shift = 0;
+    if (lift > 0) {
+      let top = Infinity;
+      for (const q of fitPts) top = Math.min(top, toScreen(q).y);
+      shift = lift * (top - 24);
+    }
+    camera.setViewOffset(W, H, 0, shift, W, H);
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+    if (show) {
+      // Labels follow the lifted projection.
+      placeLabels(t, true);
+    } else placeLabels(t, false);
+    drawGizmo();
+  }
+  resize();
+  return { set, render, resize, canvas };
+}
+
+// ---- Scroll-driven section ----
+// <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. Progress through
+// the pinned range sets the explode amount and the camera; nothing moves while the page is still.
+// The section is pulled up so the top of the panel shows below the element named by
+// data-unet-peek (the hero buttons) on the first screen.
+function mountScroll(section) {
+  const viewEl = section.querySelector('[data-unet]');
+  const stage = section.querySelector('.unet-stage');
+  if (!viewEl || !stage) return;
+  let view;
+  try { view = createUnetView(viewEl, { look: 'panel', labels: true }); } catch (e) { section.classList.add('is-static'); return; }
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const peekEl = document.querySelector(section.dataset.unetPeek || '.hero-actions');
+  let raf = 0, visible = true, last = '';
+
+  function placePeek() {
+    if (!peekEl) return;
+    section.style.marginTop = '0px';
+    const natural = section.getBoundingClientRect().top + window.scrollY;
+    const want = peekEl.getBoundingClientRect().bottom + window.scrollY + 28;
+    section.style.marginTop = `${Math.min(0, Math.round(want - natural))}px`;
+  }
+  function progress() {
+    const top = parseFloat(getComputedStyle(stage).top) || 0;
+    const r = section.getBoundingClientRect();
+    const range = section.offsetHeight - stage.offsetHeight;
+    const pinStart = r.top + window.scrollY - top;
+    const approach = pinStart > 0 ? clamp01(window.scrollY / pinStart) : 1;
+    const pinned = range > 0 ? clamp01((top - r.top) / range) : 1;
+    return { approach, pinned };
+  }
+  function unetFrame() {
+    raf = 0;
+    let t, az, el, lift;
+    let labelAlpha = 1;
+    if (reduced.matches) { t = 1; az = -30; el = 26; lift = 0; }
+    else {
+      const { approach: q, pinned: p } = progress();
+      // Scroll sets everything: the explode amount, the orbit angle and the camera height.
+      const k = ease(p);
+      t = k;
+      az = lerp(-6, -12, ease(q)) + lerp(0, -18, k);
+      el = lerp(38, 32, ease(q)) + lerp(0, -6, k);
+      lift = 1 - ease(q);
+      // Labels arrive with the panel; the first screen shows the bare block.
+      labelAlpha = ease((q - 0.5) / 0.5);
+    }
+    const key = `${t.toFixed(4)}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
+    if (key === last) return;
+    last = key;
+    view.set({ t, az, el, lift, labelAlpha });
+    view.render();
+  }
+  function request() { if (!raf && visible) raf = requestAnimationFrame(unetFrame); }
+  window.addEventListener('scroll', request, { passive: true });
+  new IntersectionObserver((entries) => {
+    visible = entries.some((e) => e.isIntersecting);
+    if (visible) request();
+  }).observe(section);
+  new ResizeObserver(() => { placePeek(); view.resize(); last = ''; request(); }).observe(viewEl);
+  window.addEventListener('resize', () => { placePeek(); last = ''; request(); }, { passive: true });
+  reduced.addEventListener('change', () => { placePeek(); last = ''; request(); });
+  document.fonts.ready.then(() => { placePeek(); view.resize(); last = ''; request(); });
+  placePeek();
+  request();
+}
+document.querySelectorAll('[data-unet-scroll]').forEach(mountScroll);
