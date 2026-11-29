@@ -6,7 +6,7 @@ on:
     # (design/mkdocs.yml is under design/), the sources the docs embed as
     # snippets, the docstrings and headers the API reference is built from,
     # and the command table, piece definitions, and root docs checked here.
-    paths: ['docs/**', 'design/**', 'docs-theme/**', 'mkdocs.yml',
+    paths: ['site/**', 'docs/**', 'design/**', 'docs-theme/**', 'mkdocs.yml',
             'sdk/include/**', 'include/caliper/**', 'python/caliper/**', 'examples/**', 'roadmap/**',
             'candidates/**', 'pyproject.toml', '.gitmodules', 'third_party/*',
             'cmake/Dependencies.cmake', 'web/package.json', 'web/docs-embed/**',
@@ -20,12 +20,15 @@ on:
             'scripts/check_api_reference.py', 'scripts/test_check_api_reference.py',
             'scripts/generate_mcp_reference.py',
             'scripts/generate_piece_reference.py',
+            'scripts/generate_examples_docs.py',
             'scripts/generate_packages_reference.py', 'scripts/check_doc_references.py',
             'scripts/test_doc_generators.py', 'scripts/test_check_doc_references.py',
+            'scripts/test_site_examples.py',
             'registry/**', 'scripts/registry.py', 'scripts/registry_binding.py',
             'scripts/registry_env_binding.py', 'scripts/registry_codes.py',
+            'scripts/registry_examples.py',
             'scripts/test_registry.py', 'scripts/test_registry_env_binding.py',
-            'scripts/test_registry_codes.py',
+            'scripts/test_registry_codes.py', 'scripts/test_registry_examples.py',
             'src/caliper_versions.gen.h', 'src/host/env_gen.h', 'src/host/names_gen.h',
             'src/caliper_codes.gen.h',
             'web/src/versions.gen.ts', 'web/src/env.gen.ts', 'web/src/names.gen.ts',
@@ -76,6 +79,6 @@ jobs:
       # Fails on broken links/anchors, stale repository paths, or unknown commands, CLI subcommands,
       # or Python symbols across docs, CONTRIBUTING.md and README.md.
       - run: python scripts/check_doc_references.py
-      - run: python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v
+      - run: python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_site_examples.py scripts/test_registry.py -v
       - run: mkdocs build --strict
       - run: mkdocs build --strict -f design/mkdocs.yml

@@ -99,3 +99,7 @@ python/caliper/_web/caliper-views.wasm
 
 # The shader generator's Naga driver, built by tools/shaders/generate.py
 tools/shaders/naga-driver/target/
+
+# Generated during the Pages build by site/build_examples.py
+site/examples/index.html
+site/examples/media/

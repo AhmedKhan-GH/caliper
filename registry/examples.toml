@@ -1,0 +1,30 @@
+# Canonical registry of external Caliper examples.
+# scripts/registry.py validates every entry and checks listed media and playback paths.
+# The MkDocs and Pages builds generate the documentation and site pages from this file.
+
+schema_version = 1
+
+[entries.circuit_trace]
+id = "ai.caliperapp.circuit-trace"
+title = "Circuit Trace"
+question = "How does Gemma 2 2B work out that the capital of the state containing Dallas is Austin?"
+summary = "Circuit Trace builds a Caliper instrument that traces attribution graphs of Gemma 2 2B with Gemma Scope transcoders and circuit-tracer. The window pairs the Attribution Graph, Output Probabilities, and Feature Examples panels with live controls that clamp selected features. An acceptance mode also runs the seven published interventions for Dallas against the reference results."
+repository = "https://github.com/AhmedKhan-GH/caliper-circuit-trace"
+commit = "58fd56a64525b9ad1090a434e7dd3aea162b885a"
+caliper_min = "d1665162"
+requirements = [
+    "Mac with Apple silicon and Metal",
+    "About 35 GB of free memory",
+    "Python 3.12 and Rust toolchain",
+    "Caliper source build at commit d1665162 or later (caliper, caliper-mcp, and caliper[interp])",
+    "Local snapshots of Gemma 2 2B (google/gemma-2-2b, Gemma Terms of Use) and Gemma Scope transcoders (google/gemma-scope-2b-pt-transcoders)",
+    "Example code under Apache-2.0 license",
+]
+run_steps = [
+    { summary = "Clone the repository and check out the pinned commit.", command = "git clone https://github.com/AhmedKhan-GH/caliper-circuit-trace.git\ncd caliper-circuit-trace\ngit checkout 58fd56a64525b9ad1090a434e7dd3aea162b885a" },
+    { summary = "Create a virtual environment for Python 3.12 and install caliper[interp] from the Caliper checkout alongside this package.", command = "uv venv --python 3.12 .venv\nuv pip install --python .venv/bin/python -e \"$CALIPER_SRC[interp]\" -e ." },
+    { summary = "Set CALIPER_BUILD_DIR to the release build and open the interactive Dallas trace in Caliper App.", command = "CALIPER_BUILD_DIR=$CALIPER_SRC/cmake-build-release \\\n  .venv/bin/caliper-circuit-trace \\\n  --model $GEMMA_2_2B_DIR \\\n  --dictionary $GEMMA_SCOPE_DIR \\\n  --preset dallas \\\n  --output out/dallas-show \\\n  --show" },
+    { summary = "Run the headless acceptance check for Dallas against reference/REFERENCE-RESULTS-12.json.", command = "CALIPER_BUILD_DIR=$CALIPER_SRC/cmake-build-release \\\n  CALIPER_TEST_NO_WINDOW=1 \\\n  .venv/bin/caliper-circuit-trace \\\n  --model $GEMMA_2_2B_DIR \\\n  --dictionary $GEMMA_SCOPE_DIR \\\n  --output out/dallas \\\n  --acceptance \\\n  --reference reference/REFERENCE-RESULTS-12.json" },
+]
+media = { poster = "site/assets/examples/circuit-trace.jpg", video = "" }
+playback = ""
