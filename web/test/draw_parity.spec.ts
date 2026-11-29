@@ -546,8 +546,9 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
 // each: the picture and the pieces' IDs under the rules above, where a pixel without a piece's ID (the
 // ground, or a shape that the built-in draw keeps) counts as an edge pixel; the counts of the shapes of
 // that frame; the program of each pick id; and the hit of a pick at each of the app's points. The
-// position that the hit takes from the depth is printed and recorded beside the app's, not gated.
-// A pick gives the hit of the pieces' IDs unless the pick pass of the built-in draw found a
+// position that the hit takes from the depth is printed and recorded beside the app's, not gated. The
+// fixtures are those that the app's scene/report.txt lists as drawn, and the picks are those of the
+// app's files, exactly. A pick gives the hit of the pieces' IDs unless the pick pass of the built-in draw found a
 // nearer one, by the depth of each target at its texel, so the depth decides between a piece's shape
 // and a shape that keeps the built-in draw (the nodes of "edges" at the ends of its edges).
 const SCENE = path.join(FIXTURE, 'scene');
@@ -620,10 +621,26 @@ test('the browser module draws the scene fixtures with the library pieces as the
         ? `the app's side skipped: ${fs.readFileSync(path.join(SCENE, 'skipped.txt'), 'utf8').trim()}` : `no report.txt in ${SCENE}`);
   }
   test.setTimeout(300_000);
+  // The fixtures: the app's report.txt has one line for each fixture that it tried, `drawn <name>: frame <n>, <n> shapes
+  // by pieces, <n> picks` or `failed <name>: <why>`. Each must be drawn, with its files and the picks of its line.
+  const report = fs.readFileSync(path.join(SCENE, 'report.txt'), 'utf8').split('\n').filter((l) => l.trim());
+  const failed = report.filter((l) => !l.startsWith('drawn '));
+  expect(failed, 'the fixtures that the app failed to draw').toEqual([]);
+  const appPicks = Object.fromEntries(report.map((l) => {
+    const m = /^drawn (\S+): .*, (\d+) picks$/.exec(l);
+    expect(m, `the app's report line "${l}"`).not.toBeNull();
+    return [m![1], Number(m![2])];
+  }));
   const names = fs.readdirSync(SCENE).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
-  expect(names.length, 'the fixtures that the app drew').toBeGreaterThanOrEqual(8);
+  expect(names, 'the fixtures with the files of the app').toEqual(Object.keys(appPicks).sort());
+  expect(names.length, 'the fixtures that the app drew (report.txt)').toBeGreaterThan(0);
   const app: Record<string, SceneFacts> = {};
-  for (const n of names) app[n] = JSON.parse(fs.readFileSync(path.join(SCENE, `${n}.json`), 'utf8')) as SceneFacts;
+  for (const n of names) {
+    app[n] = JSON.parse(fs.readFileSync(path.join(SCENE, `${n}.json`), 'utf8')) as SceneFacts;
+    expect(app[n].picks.length, `${n}: the picks of the app's file, as its report line counts them`).toBe(appPicks[n]);
+  }
+  const total = Object.values(appPicks).reduce((sum, n) => sum + n, 0);
+  expect(total, 'the picks that the app\'s fixtures hold').toBeGreaterThan(0);
   const metrics: { fixtures: Record<string, unknown>; shapes?: unknown; picks?: unknown } = { fixtures: {} };
   const site = await serve(WEB, (name) => (FILES.includes(name.slice(1)) ? path.join(WASM, name.slice(1)) : null));
   try {
@@ -733,11 +750,11 @@ test('the browser module draws the scene fixtures with the library pieces as the
       console.log(`[${info.project.name}] scene shape ${key}: ${s.interior} interior pixels, largest ΔE*ab ` +
         `${s.maxDeltaE.toFixed(3)}, ${s.edgeDiffer} differing edge pixels`);
     metrics.shapes = shapes;
-    metrics.picks = { asked, agreed, positionGap };
+    metrics.picks = { total, asked, agreed, positionGap };
     console.log(`[${info.project.name}] scene picks: ${agreed} of ${asked} give the app's hit; largest gap of a picked ` +
       `position ${positionGap.toExponential(3)} (reported)`);
-    expect(asked, 'picks at the app\'s points').toBeGreaterThan(50);
-    expect(agreed).toBe(asked);
+    expect(asked, 'the picks asked: those of the app\'s fixtures').toBe(total);
+    expect(agreed, 'the picks that give the app\'s hit').toBe(total);
     expect(Object.keys(shapes).sort(), 'the shapes that pieces drew')
       .toEqual(expect.arrayContaining(['arrows', 'boxes', 'camera', 'image', 'lines', 'mesh', 'points']));
   } finally {
