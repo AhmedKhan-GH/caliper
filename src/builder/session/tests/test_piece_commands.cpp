@@ -663,6 +663,8 @@ TEST_CASE("pieces: program.status takes an instance's draw object from the viewe
     json status = ok(*s, "program.status", {{"id", "field"}});
     CHECK(status["programs"][0]["draw"]["state"] == "waiting");
     CHECK(status["programs"][0]["draw"]["frame_ms"].is_null());
+    CHECK(status["programs"][0]["draw"]["draws"] == 0);
+    CHECK(status["programs"][0]["draw"]["instances"] == 0);
     CHECK(status["programs"][0]["draw"]["warning"].is_null());
 
     ViewerHost viewer;
@@ -678,6 +680,8 @@ TEST_CASE("pieces: program.status takes an instance's draw object from the viewe
     d.memory_bytes = 1024;
     d.memory_limit_bytes = 64u << 20;
     d.resource_step = 120;
+    d.draws = 3;
+    d.instances = 41;
     d.warning = ProgramError{"program.draw_over_time", "field: draw pass 0 (fs) took 6.5 ms a frame, above its 4 ms", 0, 0};
     d.warning_where = "draw.passes[0]";
     item.draw = d;
@@ -689,6 +693,8 @@ TEST_CASE("pieces: program.status takes an instance's draw object from the viewe
     CHECK(draw["frame_ms"] == 6.5);
     CHECK(draw["memory_bytes"] == 1024);
     CHECK(draw["resource_step"] == 120);
+    CHECK(draw["draws"] == 3);
+    CHECK(draw["instances"] == 41);
     CHECK(draw["error"].is_null());
     CHECK(draw["warning"]["code"] == "program.draw_over_time");
     CHECK(draw["warning"]["where"] == "draw.passes[0]");

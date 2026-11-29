@@ -1533,6 +1533,9 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
 
 bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInputs& in, const HostTarget& target) {
     Impl& m = *impl_;
+    // The counts describe this call alone: 0 until a record goes into a frame.
+    m.status.draws = 0;
+    m.status.instances = 0;
     if (!m.installed || frames == nullptr) return false;
     if (m.status.state != DrawState::compiled && m.status.state != DrawState::running) return false;
     if (m.late) return false;   // nothing piles up behind a frame that is not done
@@ -1699,6 +1702,8 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
             if (host)
                 for (int i = 0; i < 4; ++i) r.scissor[i] = in.scissor[std::size_t(i)];
             list.draw(r);
+            ++m.status.draws;
+            m.status.instances += r.instance_count;
         } else if (host || !rt.clear) {
             continue;   // a pass whose instances have no version or no valid element is skipped
         }

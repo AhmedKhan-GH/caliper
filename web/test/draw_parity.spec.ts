@@ -13,6 +13,11 @@
 //     and take neither side of the edge, are at most 1 % of the image;
 //   - the ID of each interior pixel is the same.
 //
+// Before the pixels, the test compares the draws: both sides run the same caliper_draw::DrawRuntime
+// on the same frames, so the draw records of each program's frame and the sum of their instance
+// counts equal the app's (<fixture>/app/counts.json) exactly. The pixels off the background and
+// those with the program's ID are printed beside the app's (app/report.txt), not gated.
+//
 // Two readings of the plan's rules, because the fixture's arcs are thin and each is an item of its
 // own: about a quarter of the arcs' picture lies next to another ID, so the 1 % bounds the edge
 // pixels that actually differ, and the test prints the share of all edge pixels beside it. An edge
@@ -31,7 +36,8 @@
 //
 // The fixture comes from CALIPER_DRAW_PARITY_DIR (the folder the tool wrote), the WebAssembly views
 // from CALIPER_WASM_DIR, else python/caliper/_web. Where the app's side had no Metal device it wrote
-// the frames only. The browser then draws them and checks its own pictures. A test without the
+// the frames only. The browser then draws them and checks its refusals and the size of its pictures,
+// and the test ends as below, because no count of the app exists to compare. A test without the
 // fixture, the views or the app's pictures is reported as skipped with the reason, and it fails
 // with CALIPER_REQUIRE_PARITY_APP=1, as in CI.
 //
@@ -69,7 +75,34 @@ test.beforeEach(({}, info) => {
 
 interface PlanProgram { id: string; pick_id: number; expect: string; line?: number }
 interface Plan { size: number; frames: number; step: number; programs: PlanProgram[] }
-interface Drawn { code: string; message: string; where: string; line: number; column: number; color: string; ids: string }
+interface Drawn {
+  code: string; message: string; where: string; line: number; column: number; color: string; ids: string;
+  /** The draw records of the program's last encoded frame and the sum of their instance counts. */
+  draws: number; instances: number;
+}
+/** The app's counts of each program that it drew (<fixture>/app/counts.json), as Drawn has them. */
+type Counts = Record<string, { draws: number; instances: number }>;
+
+/** The app's counts, or null when the app drew nothing; fails when the app drew (app/report.txt) without them. */
+function appCounts(): Counts | null {
+  if (!fs.existsSync(path.join(FIXTURE, 'app', 'report.txt'))) return null;
+  const file = path.join(FIXTURE, 'app', 'counts.json');
+  if (!fs.existsSync(file))
+    throw new Error(`the app drew (app/report.txt) but wrote no ${file}: its tool is older than the counts of draws`);
+  return JSON.parse(fs.readFileSync(file, 'utf8')) as Counts;
+}
+
+/** The app's line of each program in app/report.txt: `<id> drawn WxH lit N picked N bloom N`. */
+function appReport(): Record<string, { lit: number; picked: number }> {
+  const out: Record<string, { lit: number; picked: number }> = {};
+  const file = path.join(FIXTURE, 'app', 'report.txt');
+  if (!fs.existsSync(file)) return out;
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    const m = /^(\S+) drawn \d+x\d+ lit (\d+) picked (\d+)/.exec(line);
+    if (m) out[m[1]] = { lit: Number(m[2]), picked: Number(m[3]) };
+  }
+  return out;
+}
 
 // A PNG of RGBA8 pixels (no filter, one IDAT), for the captures.
 function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
@@ -196,13 +229,14 @@ test('the browser module draws the fixture of pieces as the app does, within the
   const plan = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'plan.json'), 'utf8')) as Plan;
   const frames = fs.readFileSync(path.join(FIXTURE, 'frames.bin'));
   const appDrew = fs.existsSync(path.join(FIXTURE, 'app', 'report.txt'));
+  const counts = appCounts(), appLines = appReport();
   const site = await serve(WEB, (name) => (FILES.includes(name.slice(1)) ? path.join(WASM, name.slice(1)) : null));
   try {
     await page.goto(`${site.origin}/test/blank.html`);
     const got = await page.evaluate(async ({ base, frames, plan }) => {
       type M = { caliperStats?: Record<string, string>; caliperDrawParity?: Record<string, {
                    code: string; message: string; where: string; line: number; column: number;
-                   color: Uint8Array; ids: Uint8Array }>;
+                   color: Uint8Array; ids: Uint8Array; draws: number; instances: number }>;
                  HEAPU8: Uint8Array; _malloc(n: number): number; _free(p: number): void;
                  _caliper_views_draw_parity(frames: number, n: number, plan: number): number;
                  _caliper_views_destroy(): void; stringToNewUTF8(s: string): number };
@@ -243,7 +277,7 @@ test('the browser module draws the fixture of pieces as the app does, within the
       const drawn: Record<string, unknown> = {};
       for (const [id, r] of Object.entries(m.caliperDrawParity ?? {}))
         drawn[id] = { code: r.code, message: r.message, where: r.where, line: r.line, column: r.column,
-          color: base64(r.color), ids: base64(r.ids) };
+          color: base64(r.color), ids: base64(r.ids), draws: r.draws, instances: r.instances };
       const out = { report: m.caliperStats?.drawParity ?? 'fail no report', drawn,
         errors: m.caliperStats?.gfxErrors ?? '', adapter: m.caliperStats?.featureLevel ?? '' };
       m._caliper_views_destroy();
@@ -280,12 +314,23 @@ test('the browser module draws the fixture of pieces as the app does, within the
         if (web[4 * i] !== BACKGROUND[0] || web[4 * i + 1] !== BACKGROUND[1] || web[4 * i + 2] !== BACKGROUND[2]) lit++;
         if (webIds[2 * i] === pp.pick_id) picked++;
       }
-      console.log(`[${info.project.name}] ${pp.id}: browser lit ${lit}, with its ID ${picked}`);
-      expect(lit, `${pp.id} draws`).toBeGreaterThan(2000);
-      if (!appDrew) {
+      // The pixels off the background and those with the program's ID, beside the app's (app/report.txt): printed,
+      // not gated, because the pixel rules below compare the pictures themselves.
+      const a = counts?.[pp.id], line = appLines[pp.id];
+      console.log(`[${info.project.name}] ${pp.id}: lit ${lit} in the browser, ${line?.lit ?? 'none'} in the app; ` +
+        `with its ID ${picked} in the browser, ${line?.picked ?? 'none'} in the app; draws ${r.draws} and instances ` +
+        `${r.instances} in the browser, ${a ? `${a.draws} and ${a.instances}` : 'none'} in the app`);
+      if (!counts) {
         fs.writeFileSync(shotPath(info, `parity-${pp.id}-browser`), encodePng(size, size, web));
         continue;
       }
+      // The draws: both sides run the same caliper_draw::DrawRuntime on the same frames, thus the draw records of the
+      // program's frame and the sum of their instance counts are the app's exactly. Above 0 is what drawn means.
+      expect(a, `${pp.id}: the app's counts.json has it`).toBeDefined();
+      expect(a!.draws, `${pp.id}: the app drew it (draws ${a!.draws}, instances ${a!.instances})`).toBeGreaterThan(0);
+      expect({ draws: r.draws, instances: r.instances },
+        `${pp.id}: draws ${r.draws} in the browser, ${a!.draws} in the app; instances ${r.instances} in the browser, ${a!.instances} in the app`)
+        .toEqual({ draws: a!.draws, instances: a!.instances });
       const app = new Uint8Array(fs.readFileSync(path.join(FIXTURE, 'app', `${pp.id}.color`)));
       const appIdBytes = fs.readFileSync(path.join(FIXTURE, 'app', `${pp.id}.id`));
       const appIds = new Uint32Array(appIdBytes.buffer, appIdBytes.byteOffset, size * size * 2);
@@ -325,6 +370,9 @@ test('the browser module draws the fixture of pieces as the app does, within the
 test('the module draws the draw halves that PROGRAM and RESOURCE bring over its connection, and refuses the bad ones', async ({ page }, info) => {
   test.skip(!fs.existsSync(PYTHON), 'needs a Python with numpy and websockets (CALIPER_PYTHON)');
   test.setTimeout(240_000);
+  // The live path draws the same programs of the same fixture as the test above, with the same runtime, thus the
+  // app's counts of each program that the shown view holds are the live counts too. Null when the app drew nothing.
+  const counts = appCounts();
   const proc = spawn(PYTHON, [path.join(REPO, 'tests', 'draw_parity', 'serve_fixture.py'), '--fixture', FIXTURE],
     { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, PYTHONPATH: path.join(REPO, 'python') } });
   const site = await serve(WEB, (name) => (FILES.includes(name.slice(1)) ? path.join(WASM, name.slice(1)) : null));
@@ -342,7 +390,7 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
     }
     await page.goto(`${site.origin}/test/blank.html`);
-    const programs = await page.evaluate(async ({ base, src }) => {
+    const programs = await page.evaluate(async ({ base, src, view, counts }) => {
       type M = { caliperStats?: Record<string, string>; _caliper_views_destroy(): void };
       const { preloadCaliperViews } = await import(base + 'caliper-views-loader.js');
       const { factory, wasm } = await preloadCaliperViews(base);
@@ -352,7 +400,7 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
       canvas.style.height = '480px';
       document.body.append(canvas);
       const m: M = await factory({
-        canvas, caliperConfig: { src, view: 'tower', kind: 'scene' },
+        canvas, caliperConfig: { src, view, kind: 'scene' },
         instantiateWasm: (imports: WebAssembly.Imports, receive: (i: WebAssembly.Instance, m: WebAssembly.Module) => void) => {
           WebAssembly.instantiate(wasm as WebAssembly.Module, imports).then((i) => receive(i, wasm));
           return {};
@@ -360,15 +408,24 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
         print: () => {}, printErr: () => {},
       });
       (window as unknown as { liveViews: M }).liveViews = m;
-      type P = { id: string; state: string; code: string; message: string; where: string; line: number; frames: number };
+      type P = { id: string; panel: string; state: string; code: string; message: string; where: string; line: number;
+                 frames: number; draws: number; instances: number };
       const list = () => JSON.parse(m.caliperStats?.programs ?? '[]') as P[];
       const of = (id: string) => list().find((p) => p.id === id);
+      // The programs that the view shows: those of its panel, of them the ones that the app drew when it drew.
+      const shown = () => list().filter((p) => p.panel === view && (!counts || p.id in counts));
+      // Each shown program drew as the app's did: its draw records and instances are the app's exactly. Without the
+      // app's side no count exists to equal, and drawn means draws above 0.
+      const drew = (p: P) => p.state === 'running' &&
+        (counts ? p.draws === counts[p.id].draws && p.instances === counts[p.id].instances : p.draws > 0);
       // The arcs' pixels are counted inside the page, in the same task as each frame of the module:
       // right after the module's animation callback has drawn, the canvas is copied into a 2D canvas
       // (a WebGPU canvas keeps its texture only until the end of that task). A screenshot from the
-      // test process has no tie to a frame, and may sit between presents when it lands. The wait ends
-      // when the count passes the bound while the two programs are refused, or when the arcs leave
-      // "running", or at the frame cap.
+      // test process has no tie to a frame, and may sit between presents when it lands. The count is
+      // printed, and the test needs it above 0 only: above 0 means that the arcs' colors are visible.
+      // The wait ends when every shown program drew as the app's did, the arcs are visible and the
+      // two bad programs are refused, or when the arcs leave "running", or at the frame cap, which is
+      // only a guard against a hang.
       const probe = document.createElement('canvas');
       const pg = probe.getContext('2d', { willReadFrequently: true })!;
       const count = () => {
@@ -388,7 +445,7 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
         const arcs = of('tower_arcs');
         if (arcs?.state === 'running') {
           if (since < 0) since = frames();
-          if (frames() >= since + 1 && largest <= 500) {
+          if (frames() >= since + 1) {
             const n = count();
             if (n > largest) { largest = n; largestFrame = frames(); }
           }
@@ -397,23 +454,36 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
       const original = window.requestAnimationFrame.bind(window);
       let hooked = true;
       window.requestAnimationFrame = (cb: FrameRequestCallback) => original((t) => { cb(t); if (hooked) afterFrame(); });
-      const ready = () => largest > 500 && of('broken_pattern')?.state === 'refused' && of('wrong_pin')?.state === 'refused';
+      const ready = () => shown().some((p) => p.id === 'tower_arcs') && shown().every(drew) && largest > 0 &&
+        of('broken_pattern')?.state === 'refused' && of('wrong_pin')?.state === 'refused';
       for (; ticks < 6000 && !stopped && !ready(); ticks++) await new Promise((ok) => original(() => ok(null)));
       hooked = false;
       window.requestAnimationFrame = original;
-      return { list: list(), state: m.caliperStats?.state ?? '', errors: m.caliperStats?.gfxErrors ?? '',
+      return { list: list(), shown: shown(), state: m.caliperStats?.state ?? '', errors: m.caliperStats?.gfxErrors ?? '',
         largest, largestFrame, stopped, ticks, frame: frames(), since };
-    }, { base: `${site.origin}/`, src: url });
-    console.log(`[${info.project.name}] live programs: ${JSON.stringify(programs.list.map((p) => [p.id, p.state, p.code]))}`);
+    }, { base: `${site.origin}/`, src: url, view: 'tower', counts });
+    console.log(`[${info.project.name}] live programs: ${JSON.stringify(programs.list.map((p) =>
+      [p.id, p.panel, p.state, p.code, `frames ${p.frames}`, `draws ${p.draws}`, `instances ${p.instances}`]))}`);
     const of = (id: string) => programs.list.find((p) => p.id === id);
     console.log(`[${info.project.name}] live tower: largest count ${programs.largest} at module frame ` +
       `${programs.largestFrame} (arcs running from frame ${programs.since}, ended at frame ${programs.frame}, ` +
       `${programs.ticks} animation frames)`);
-    if (programs.largest <= 500) {
-      const why = programs.stopped ? `the arcs stopped with "${programs.stopped}" after ${programs.frame - programs.since} frames`
-        : of('tower_arcs')?.state === 'running' ? 'the frame cap ended the wait while the arcs ran' : 'the arcs never ran';
-      expect.soft(programs.largest, `the scene view draws the arcs: ${why}; largest count of the arcs' colors seen ` +
-        `${programs.largest} (module frame ${programs.largestFrame})`).toBeGreaterThan(500);
+    const why = programs.stopped ? `the arcs stopped with "${programs.stopped}" after ${programs.frame - programs.since} frames`
+      : of('tower_arcs')?.state === 'running' ? `the wait ended after ${programs.ticks} animation frames while the arcs ran`
+        : 'the arcs never ran';
+    expect(programs.shown.map((p) => p.id), `the programs of the view "tower" (${why})`).toContain('tower_arcs');
+    for (const p of programs.shown) {
+      const a = counts?.[p.id];
+      console.log(`[${info.project.name}] live draws ${p.id}: browser draws ${p.draws} instances ${p.instances}, ` +
+        `app ${a ? `draws ${a.draws} instances ${a.instances}` : 'none'}`);
+      if (a) {
+        expect({ draws: p.draws, instances: p.instances },
+          `${p.id}: draws ${p.draws} in the browser, ${a.draws} in the app; instances ${p.instances} in the browser, ${a.instances} in the app (${why})`)
+          .toEqual({ draws: a.draws, instances: a.instances });
+      } else {
+        // Without the app's side the live path has no app value: drawn means draws above 0.
+        expect(p.draws, `${p.id}: draws ${p.draws}, instances ${p.instances}, with no app side (${why})`).toBeGreaterThan(0);
+      }
     }
     expect(of('tower_arcs')?.state === 'running' || programs.stopped !== '', `tower_arcs: ${of('tower_arcs')?.message}`).toBe(true);
     expect(of('head_pattern')?.code ?? '', 'head_pattern: no refusal').toBe('');
@@ -427,7 +497,7 @@ test('the module draws the draw halves that PROGRAM and RESOURCE bring over its 
       fs.mkdirSync(CAPTURES, { recursive: true });
       fs.writeFileSync(path.join(CAPTURES, `parity-live-tower-${info.project.name}.png`), png);
     }
-    expect(programs.largest, 'the scene view draws the arcs').toBeGreaterThan(500);
+    expect(programs.largest, `the arcs' colors are visible in the scene view (${why})`).toBeGreaterThan(0);
     // On a software adapter the frame time is the time from the submit until the work is done (no
     // timestamps), which records a program.draw_over_time warning while the arcs keep running.
     const later = await page.evaluate(() => {

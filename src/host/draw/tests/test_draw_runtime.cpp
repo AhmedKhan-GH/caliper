@@ -22,6 +22,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace cd = caliper_draw;
 namespace cp = caliper_builder::programs;
@@ -100,6 +101,20 @@ std::vector<gfx::Frame> frame(Host& h, cd::DrawRuntime& rt, const cd::FrameInput
 
 const gfx::DrawList& list_of(const gfx::Frame& f, std::size_t i) {
     return std::get<gfx::RenderPass>(f.passes()[i]).list;
+}
+
+// The draw records in the render passes of frames, and the sum of their instance counts.
+std::pair<std::uint32_t, std::uint64_t> recorded(const std::vector<gfx::Frame>& frames) {
+    std::uint32_t draws = 0;
+    std::uint64_t instances = 0;
+    for (const gfx::Frame& f : frames)
+        for (const gfx::Pass& p : f.passes())
+            if (const auto* r = std::get_if<gfx::RenderPass>(&p))
+                for (const gfx::DrawRecord& d : r->list.records()) {
+                    ++draws;
+                    instances += d.instance_count;
+                }
+    return {draws, instances};
 }
 
 // The words of the hang guard in a stop message, from the constant.
@@ -227,6 +242,44 @@ TEST_CASE("a pass whose instance count is zero is skipped, and its target is sti
     CHECK(list_of(frames[0], 0).records().size == 0);   // the glow target's clear
     CHECK(list_of(frames[0], 0).target().clear);
     CHECK(list_of(frames[0], 1).records().size == 1);   // the bloom
+}
+
+TEST_CASE("the draw counts are the records of the last encode, offscreen passes too, and 0 after an early return") {
+    Host h(64, 48, timed_caps());
+    h.gfx.set_auto_complete(false);
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    cd::Instance a;
+    a.program = "arcs";
+    REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
+    CHECK(rt.status().draws == 0);
+    ex::ArcResources res = ex::arc_resources();
+    give_arcs(rt, res, 1);
+    // The arcs into the host target, their glow into the offscreen target, and the bloom.
+    std::vector<gfx::Frame> frames = frame(h, rt);
+    REQUIRE(frames.size() == 1);
+    CHECK(recorded(frames) == std::pair<std::uint32_t, std::uint64_t>(3, 2 * res.arcs.size() + 1));
+    CHECK(rt.status().draws == 3);
+    CHECK(rt.status().instances == 2 * res.arcs.size() + 1);
+    // A late frame: the next encode returns early and puts nothing into the view.
+    rt.frame_pending(1500.0);
+    REQUIRE(rt.late());
+    CHECK(frame(h, rt).empty());
+    CHECK(rt.status().draws == 0);
+    CHECK(rt.status().instances == 0);
+    CHECK(rt.status().frames == 1);
+    rt.frame_done(2.0, 1600.0);
+    frames = frame(h, rt);
+    REQUIRE(frames.size() == 1);
+    CHECK(rt.status().draws == 3);
+    CHECK(rt.status().instances == recorded(frames).second);
+    // No arcs: their two passes are skipped, the glow target's clear is no record, the bloom draws.
+    res.arcs.clear();
+    give_arcs(rt, res, 2);
+    frames = frame(h, rt);
+    REQUIRE(frames.size() == 1);
+    CHECK(recorded(frames) == std::pair<std::uint32_t, std::uint64_t>(1, 1));
+    CHECK(rt.status().draws == 1);
+    CHECK(rt.status().instances == 1);
 }
 
 // A draw-only piece with the optional buffer input `values`: a full-screen pass that shows its
@@ -1036,17 +1089,23 @@ TEST_CASE("an index version with no elements is an empty draw, and the next vers
     CHECK(list_of(drawn[0], 0).records()[0].count == 3);
     CHECK(rt.status().state == cd::DrawState::running);
     CHECK(rt.status().frames == 1);
-    // Empty again in a running program, then elements again.
+    CHECK(rt.status().draws == 1);
+    CHECK(rt.status().instances == recorded(drawn).second);
+    // Empty again in a running program, then elements again; the empty encode draws nothing.
     REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{}, 3)).ok());
     CHECK(frame(h, rt).empty());
     CHECK(rt.status().state == cd::DrawState::running);
     CHECK(rt.status().frames == 1);
+    CHECK(rt.status().draws == 0);
+    CHECK(rt.status().instances == 0);
     CHECK_FALSE(rt.late());
     REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{2, 1, 0}, 4)).ok());
     drawn = frame(h, rt);
     REQUIRE(drawn.size() == 1);
     CHECK(rt.status().frames == 2);
     CHECK(rt.status().resource_step == 4);
+    CHECK(rt.status().draws == 1);
+    CHECK(rt.status().instances == recorded(drawn).second);
 }
 
 TEST_CASE("a pick keeps the version of the frame it read, and a version at the same step replaces the copy") {

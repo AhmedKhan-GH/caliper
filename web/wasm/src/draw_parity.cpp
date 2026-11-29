@@ -83,6 +83,8 @@ void draw(caliper_gfx::Backend& b, const Run& r, Entry& e) {
             return finish(e, f);
         }
     }
+    e.result.draws = e.runtime->status().draws;   // of the last frame, which the readback holds
+    e.result.instances = e.runtime->status().instances;
     e.color_rb = b.read_texture(e.target->host.color, 0, 0, r.plan.size, r.plan.size);
     e.id_rb = b.read_texture(e.target->host.id, 0, 0, r.plan.size, r.plan.size);
     if (!e.color_rb || !e.id_rb) {
