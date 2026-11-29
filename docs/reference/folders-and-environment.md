@@ -128,6 +128,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper HTTP A
 | `CALIPER_TEST_BLUEPRINT_UI` | `string` | Unset | Sends semicolon-delimited mouse, key, chat, and frame-capture steps into hidden Caliper App across landing, blueprint, and live pages. |
 | `CALIPER_TEST_BLUEPRINT_UI_SHOTS` | `path` | `.` | Sets the output folder for PNG captures that `CALIPER_TEST_BLUEPRINT_UI` writes in hidden runs of Caliper App. |
 | `CALIPER_TEST_APPROVALS` | `path` | Unset | Names a line-delimited decision file that approves or denies builder approval cards in hidden Caliper App. |
+| `CALIPER_TEST_OLLAMA_URL` | `string` | Unset | Sets the loopback Ollama address that hidden Caliper App probes on first run when no provider is configured. |
 | `CALIPER_TEST_OPEN_URL` | `path` | Unset | Names the output file where hidden Caliper App writes a browser viewer URL in place of a real browser launch. |
 | `CALIPER_COMMAND_SCRIPT` | `path` | Unset | Names a JSON Lines file of builder commands that hidden Caliper App or `caliper shot` runs when the workspace opens. |
 | `CALIPER_COMMAND_RESULTS` | `path` | Unset | Names the JSON Lines file where hidden Caliper App or `caliper shot` writes one result per `CALIPER_COMMAND_SCRIPT` command. |
