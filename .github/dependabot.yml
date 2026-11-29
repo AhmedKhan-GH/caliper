@@ -40,3 +40,7 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      # circuit-tracer (pinned in pyproject.toml) requires transformer-lens>=2.16.0,<4, and TransformerLens 4.4.1 requires transformers<5.24.
+      - dependency-name: "transformer-lens"
+        versions: [">=4.0.0"]
