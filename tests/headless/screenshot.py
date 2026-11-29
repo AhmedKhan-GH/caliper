@@ -139,6 +139,7 @@ def check(page: Page, predicate: WaitFor) -> bool:
     return locator.count() > 0 and locator.is_visible()
 
 
+# Hang guard: timeout stops a stuck test, not a speed bar.
 def wait_for(page: Page, predicate: WaitFor, *, timeout: float = 30.0) -> None:
     """Wait until `predicate` holds; see `WaitFor` for the accepted forms."""
     deadline = time.monotonic() + timeout
@@ -165,7 +166,7 @@ def wait_nonblank(
     page: Page,
     selector: str,
     *,
-    timeout: float = 30.0,
+    timeout: float = 30.0,  # hang guard: stops a stuck test, not a speed bar
     min_fraction: float = 0.0,
     min_colors: int = 2,
 ) -> list[PixelStats]:
@@ -203,7 +204,7 @@ def screenshot_page(
     *,
     wait_for: WaitFor = None,
     nonblank: str | None = None,
-    timeout: float = 30.0,
+    timeout: float = 30.0,  # hang guard
     viewport: tuple[int, int] = (1280, 800),
     device_scale_factor: float = 1,
     full_page: bool = True,
@@ -234,7 +235,7 @@ def screenshot_element(
     *,
     wait_for: WaitFor = None,
     nonblank: str | None = None,
-    timeout: float = 30.0,
+    timeout: float = 30.0,  # hang guard
     viewport: tuple[int, int] = (1280, 800),
     device_scale_factor: float = 1,
     mode: str = DEFAULT_MODE,
@@ -278,7 +279,7 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--nonblank", help="selector whose elements must be non-blank first")
     parser.add_argument("--element", help="save only the first element matching this selector")
     parser.add_argument("--mode", choices=sorted(MODES), default=DEFAULT_MODE)
-    parser.add_argument("--timeout", type=float, default=30.0, help="seconds (default 30)")
+    parser.add_argument("--timeout", type=float, default=30.0, help="seconds (default 30)")  # hang guard
     parser.add_argument("--viewport", type=_size, default=(1280, 800), help="WIDTHxHEIGHT")
     parser.add_argument("--scale", type=float, default=1.0, help="device scale factor")
     parser.add_argument("--settle", type=float, default=0.0, help="extra seconds before the shot")

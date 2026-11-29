@@ -56,7 +56,7 @@ def test_watch_cleanup_releases_program_lock_before_listener_service_lock(regist
         if item["id"] != "old":
             return
         entered.set()
-        acquired = service.lock.acquire(timeout=5)
+        acquired = service.lock.acquire(timeout=5)  # hang guard
         if not acquired:
             failures.append("The listener could not acquire the service lock.")
             return
@@ -85,9 +85,9 @@ def test_watch_cleanup_releases_program_lock_before_listener_service_lock(regist
     service.lock.acquire()
     worker.start()
     try:
-        assert entered.wait(5)
+        assert entered.wait(5)  # hang guard
         # This order deadlocks if the callback still owns the program lock.
-        acquired = P._LOCK.acquire(timeout=2)
+        acquired = P._LOCK.acquire(timeout=2)  # hang guard
         assert acquired, "The output listener retained the program lock."
         try:
             assert P._STATE["model"] is (second if replace else None)
@@ -108,7 +108,7 @@ def test_watch_cleanup_releases_program_lock_before_listener_service_lock(regist
         assert P._STATE["model"] is third
     finally:
         service.lock.release()
-        worker.join(6)
+        worker.join(6)  # hang guard
     try:
         assert not worker.is_alive()
         assert not failures
@@ -129,7 +129,7 @@ def test_conflicting_watch_cleanup_callback_runs_outside_program_lock(registry):
     completed, failures = threading.Event(), []
 
     def inspect():
-        acquired = P._LOCK.acquire(timeout=2)
+        acquired = P._LOCK.acquire(timeout=2)  # hang guard
         if not acquired:
             failures.append("The rejected handle retained the program lock.")
             return
@@ -143,7 +143,7 @@ def test_conflicting_watch_cleanup_callback_runs_outside_program_lock(registry):
         def remove(self):
             worker = threading.Thread(target=inspect)
             worker.start()
-            worker.join(3)
+            worker.join(3)  # hang guard
             assert not worker.is_alive()
 
     with pytest.raises(ValueError, match="conflicts"):
@@ -222,7 +222,7 @@ def test_deferred_cleanup_preserves_same_id_replacement(output_sink, monkeypatch
     def paused(program):
         if program.id == old.id:
             entered.set()
-            assert release.wait(5), "The cleanup event was not released."
+            assert release.wait(5), "The cleanup event was not released."  # hang guard
         clear(program)
 
     def change_watch():
@@ -240,7 +240,7 @@ def test_deferred_cleanup_preserves_same_id_replacement(output_sink, monkeypatch
     worker = threading.Thread(target=change_watch)
     worker.start()
     try:
-        assert entered.wait(5)
+        assert entered.wait(5)  # hang guard
         if change != "replace":
             P.attach(second, None, new_handle)
         new = install_output(kind, "2")
@@ -253,7 +253,7 @@ def test_deferred_cleanup_preserves_same_id_replacement(output_sink, monkeypatch
         P._OUTBOX[id(output_sink.link)] = output_sink_outbox
     finally:
         release.set()
-        worker.join(6)
+        worker.join(6)  # hang guard
     assert not worker.is_alive() and not failures
     assert (P._PROGS if kind == "tensor" else P._DRAWN)["shared"] is new
     assert P._OUTBOX[id(output_sink.link)] is output_sink_outbox
@@ -276,7 +276,7 @@ def test_replacement_inside_removal_callback_has_ordered_outputs(output_sink, mo
     inspected, failures = [], []
 
     def inspect():
-        acquired = P._LOCK.acquire(timeout=2)
+        acquired = P._LOCK.acquire(timeout=2)  # hang guard
         if not acquired:
             failures.append("An output callback retained the program lock.")
             return
@@ -292,7 +292,7 @@ def test_replacement_inside_removal_callback_has_ordered_outputs(output_sink, mo
                 return remove(*args)
         worker = threading.Thread(target=inspect)
         worker.start()
-        worker.join(3)
+        worker.join(3)  # hang guard
         assert not worker.is_alive()
         # Reentry must return without a wait on the callback that owns this thread.
         install_output(kind, "2")
@@ -343,7 +343,7 @@ def stalled_cleanup(monkeypatch):
     def pause(p):
         if p.id == "barrier":
             entered.set()
-            assert release.wait(5)
+            assert release.wait(5)  # hang guard
         remove(p)
 
     def worker_main():
@@ -357,11 +357,11 @@ def stalled_cleanup(monkeypatch):
         worker = threading.Thread(target=worker_main)
         worker.start()
         try:
-            assert entered.wait(5)
+            assert entered.wait(5)  # hang guard
             yield
         finally:
             release.set()
-            worker.join(6)
+            worker.join(6)  # hang guard
         assert not worker.is_alive() and not failures
 
 

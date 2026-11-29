@@ -168,6 +168,7 @@ class Viewer:
 async def serve_viewer(ws, session: Session, rate: float):
     viewer = Viewer()
     try:
+        # Hang guard: stops a stuck handshake wait, not a speed bar.
         hello = w.decode(await asyncio.wait_for(ws.recv(), 10))
     except (asyncio.TimeoutError, ConnectionClosed):
         return

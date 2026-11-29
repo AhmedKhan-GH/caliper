@@ -27,7 +27,7 @@ def memory_mb() -> float:
     return footprint_mb()
 
 
-def wait_drawn(w, name=None, timeout=3.0):
+def wait_drawn(w, name=None, timeout=3.0):  # hang guard: stops a stuck test, not a speed bar
     """Flush, then wait until the render thread drew everything published."""
     caliper.flush()
     t_end = time.perf_counter() + timeout

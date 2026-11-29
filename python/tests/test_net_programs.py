@@ -80,7 +80,7 @@ def facade(monkeypatch):
     return f
 
 
-def wait_for(pred, timeout=10.0):
+def wait_for(pred, timeout=10.0):  # hang guard: stops a stuck test, not a speed bar
     deadline = time.monotonic() + timeout
     while not pred():
         if time.monotonic() > deadline:

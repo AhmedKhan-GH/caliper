@@ -76,7 +76,7 @@ try {
       const mounts = s ? Object.values(s.programs) : [];
       return mounts.length > 0 && mounts.every((m) => m.failed || (m.mounted && m.programs.length > 0 &&
         m.programs.every((p) => (p.module === 'running' && p.frames >= 1) || p.module === 'stopped' || p.module === 'refused')));
-    }, null, { timeout: 120000, polling: 200 });
+    }, null, { timeout: 120000, polling: 200 }); // hang guard
     out.counts = await page.evaluate(() => window.__viewer.run(10));
     const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.programs = Object.fromEntries(Object.entries(s.programs).map(([id, m]) => [id, {
@@ -86,7 +86,7 @@ try {
     await page.waitForFunction(() => {
       const s = window.caliperBlueprint?.debugState();
       return s && s.notOpen && s.panels.length > 0 && s.panels.every((p) => p.state !== null);
-    }, null, { timeout: 60000, polling: 200 });
+    }, null, { timeout: 60000, polling: 200 }); // hang guard
     const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.banner = s.banner;
     out.panels = s.panels.map((p) => ({ id: p.id, state: p.state }));

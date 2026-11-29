@@ -51,7 +51,7 @@ class MockStreamServer:
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run, name="mock-stream", daemon=True)
         self._thread.start()
-        if not self._ready.wait(10):
+        if not self._ready.wait(10):  # hang guard
             raise RuntimeError("mock stream server did not start")
         if self._error:
             raise RuntimeError("mock stream server failed") from self._error
@@ -87,7 +87,7 @@ class MockStreamServer:
 
     def close(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=5)
+        self._thread.join(timeout=5)  # hang guard
 
     def _run(self) -> None:
         asyncio.set_event_loop(self._loop)

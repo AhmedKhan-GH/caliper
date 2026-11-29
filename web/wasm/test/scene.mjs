@@ -42,6 +42,7 @@ const ready = new Promise((resolve, reject) => {
     if (m) resolve(m[1]);
   });
   server.on('exit', (code) => reject(new Error(`scene_server.py exited with ${code}`)));
+  // Hang guard: stops a stuck startup wait, not a speed bar.
   setTimeout(() => reject(new Error('scene_server.py did not start')), 30000);
 });
 
@@ -92,12 +93,12 @@ try {
     const f1 = await (await page.waitForFunction((f) => {
       const n = document.querySelector('caliper-view')?.debugState?.()?.wasmStats?.frames ?? 0;
       return n > f && n;
-    }, f0, { timeout: 60000, polling: 'raf' })).jsonValue();
+    }, f0, { timeout: 60000, polling: 'raf' })).jsonValue(); // hang guard
     if (k > 1) {
       await page.waitForFunction((want) => {
         const w = document.querySelector('caliper-view')?.debugState?.()?.wasmStats;
         return !!w && w.frames >= want;
-      }, f1 + k - 1, { timeout: 60000, polling: 'raf' });
+      }, f1 + k - 1, { timeout: 60000, polling: 'raf' }); // hang guard
     }
   };
   let error = null;
@@ -112,7 +113,7 @@ try {
       let pieces = 0;
       try { pieces = JSON.parse(String(w.sceneShapes || '{}')).landscape?.pieces ?? 0; } catch {}
       return w.updates >= 1 && pieces === 4;
-    }, null, { timeout: 120000, polling: 250 });
+    }, null, { timeout: 120000, polling: 250 }); // hang guard
   } catch (e) {
     error = String(e);
   }
@@ -124,6 +125,7 @@ try {
   // module applied a newer surface; each try waits on frames, at most 200 tries.
   server.stdin.write('update\n');
   let shot2 = shot, after = before;
+  // Hang guard: stops a stuck recolor wait after 200 tries, not a speed bar.
   for (let tries = 0; tries < 200 && after.hash === before.hash; ++tries) {
     await framesPass(2);
     shot2 = await page.screenshot();

@@ -73,6 +73,7 @@ def rss_mib(pid: int) -> float:
     return int(out) / 1024 if out else 0.0
 
 
+# Hang guard: timeout stops a stuck wait, not a speed bar.
 def wait_hub_file(path: str, timeout: float = 30.0) -> dict | None:
     """The hub file's content, once the hub has written it whole."""
     end = time.monotonic() + timeout
@@ -88,6 +89,7 @@ def wait_hub_file(path: str, timeout: float = 30.0) -> dict | None:
     return None
 
 
+# Hang guard: timeout stops a stuck wait, not a speed bar.
 def wait_session_state(url: str, sid: str, state: str, timeout: float = 60.0) -> str | None:
     """Polls the hub's session list until session `sid` has `state`."""
     end = time.monotonic() + timeout
@@ -100,6 +102,7 @@ def wait_session_state(url: str, sid: str, state: str, timeout: float = 60.0) ->
     return got
 
 
+# Hang guard: timeout stops a stuck shutdown wait, not a speed bar.
 def stop(proc, stop_file: str, timeout: float = 60.0) -> int | None:
     """Tells a test script to end (it trains until its --stop-file exists) and
     waits for it to exit."""
@@ -112,7 +115,7 @@ def stop(proc, stop_file: str, timeout: float = 60.0) -> int | None:
 
 def native_viewer(exe: str, link: str, data_dir: str, seconds: int = 5) -> dict:
     r = subprocess.run([exe, "--headless", "--url", link, "--exit-after", str(seconds), "--stats",
-                        "--data-dir", data_dir], capture_output=True, text=True, timeout=seconds + 30)
+                        "--data-dir", data_dir], capture_output=True, text=True, timeout=seconds + 30)  # hang guard
     views = {}
     session = None
     for line in r.stderr.splitlines():
@@ -183,7 +186,7 @@ def main() -> int:
         ida, idb = "e2e-a", "e2e-b"
         listed = {}
         t0 = time.monotonic()
-        while time.monotonic() - t0 < 120:
+        while time.monotonic() - t0 < 120:  # hang guard
             got = asyncio.run(viewer.sessions(url))
             if a.connect:                       # the package names its session; find it by pid
                 by_pid = {s.get("pid"): s["id"] for s in got}
@@ -290,11 +293,11 @@ def main() -> int:
         controls(spawn, url, caliper, work, ida, a.connect, a.hub_pause_order)
 
         # 8. stop
-        if stop(pa, stop_a, timeout=30) is None:
+        if stop(pa, stop_a, timeout=30) is None:  # hang guard
             pa.terminate()
         hub.send_signal(signal.SIGTERM)
         try:
-            code = hub.wait(timeout=10)
+            code = hub.wait(timeout=10)  # hang guard
         except subprocess.TimeoutExpired:
             code = None
         check(code == 0, f"SIGTERM stops the hub with exit code 0 ({code})")
@@ -341,7 +344,7 @@ def controls(spawn, url: str, caliper: str, work: str, session: str, connect: bo
                     "e2e-ctl", "--seconds", "600", "--stop-file", stop_c, "--controls"], "producer-ctl.log")
     sid = "e2e-ctl"
     t0 = time.monotonic()
-    while time.monotonic() - t0 < 120:
+    while time.monotonic() - t0 < 120:  # hang guard
         got = asyncio.run(viewer.sessions(url2))
         if connect:
             sid = {s.get("pid"): s["id"] for s in got}.get(pc.pid, sid)
@@ -380,7 +383,7 @@ def controls(spawn, url: str, caliper: str, work: str, session: str, connect: bo
           f"the script trained with the new rate and saved once: {done}")
     hub2.send_signal(signal.SIGTERM)
     try:
-        code = hub2.wait(timeout=10)
+        code = hub2.wait(timeout=10)  # hang guard
     except subprocess.TimeoutExpired:
         code = None
     check(code == 0 and not os.path.exists(hub_file2), f"the second hub stops cleanly ({code})")
@@ -399,8 +402,8 @@ def bench(spawn, url: str, hub_file: str, work: str) -> None:
                            env=dict(os.environ, CALIPER_SESSION="0",
                                     PYTHONPATH=os.path.join(os.path.dirname(os.path.dirname(HERE)), "python")))
           for _ in range(4)]
-    results = [json.loads(v.communicate(timeout=60)[0].strip().splitlines()[-1]) for v in vs]
-    prod.wait(timeout=30)
+    results = [json.loads(v.communicate(timeout=60)[0].strip().splitlines()[-1]) for v in vs]  # hang guard
+    prod.wait(timeout=30)  # hang guard
     lat = sorted(x for r in results for x in r["lat"])
     n = sum(r["n"] for r in results)
     mib = sum(r["bytes"] for r in results) / 10.0 / (1 << 20)

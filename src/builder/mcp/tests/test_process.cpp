@@ -103,6 +103,7 @@ public:
     std::atomic<bool> command_layer{true};
     std::atomic<bool> capture_501{false};
     std::atomic<bool> deny_held{false};
+    // Hang guard: caps a held API call on cancel or timeout, and sets the default hold.
     std::atomic<int> hold_ms{1500};
     std::atomic<bool> held_peer_closed{false};
     std::string hold_command;
@@ -394,6 +395,7 @@ TEST_CASE("a call held for approval waits while other requests go on, and can be
     child.send({{"jsonrpc", "2.0"}, {"method", "notifications/cancelled"},
                 {"params", {{"requestId", "gone"}, {"reason", "the user stopped it"}}}});
     const auto t1 = Clock::now();
+    // Hang guard: stops a stuck poll for peer close, not a speed bar.
     while (!api.held_peer_closed && Clock::now() - t1 < std::chrono::seconds(3))
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(api.held_peer_closed);
@@ -508,6 +510,7 @@ TEST_CASE("--origin is mcp or agent, and agent is sent as X-Caliper-Origin") {
     SpawnOptions so;
     so.argv = {CALIPER_MCP_EXE, "--origin", "ui"};
     acp::RunLimits limits;
+    // Hang guard: stops a stuck subprocess check, not a speed bar.
     limits.timeout_ms = 10000;
     const acp::RunResult bad = acp::run_process(so, limits);
     REQUIRE(bad.error.ok());

@@ -1710,8 +1710,7 @@ TEST_CASE("live_views/frame stats: CALIPER_METAL_STATS records frame and GPU tim
             c.frames(1);
         }
         CHECK(wait_read_done(c, "hm"));
-        // GPU times arrive on Metal's completion threads: wait for the counts they publish, for
-        // up to 10 s, which only a failure reaches.
+        // GPU times arrive on Metal completion threads. This 10 s hang guard stops a stuck test, and only a failure reaches it.
         for (int i = 0; i < 2000; ++i) {
             REQUIRE(caliper_stats::frame_stats(c.core, &fs, false));
             if (fs.update_gpu_n >= 5 && fs.draw_gpu_n >= 1 && fs.frame_gpu_n >= 4) break;
@@ -1957,6 +1956,7 @@ TEST_CASE("live_views/scene: a 2-D scene has no up-axis segments and an exact sc
     MESSAGE("2-D: the bar says ", bar.label, " over ", bar.pixels, " px");
     CHECK(bar.label.find("at target") == std::string::npos);
     const double upp = 2.0 * std::get<cs::PanZoom>(sv->camera()).half_height / v->geo_area[3];
+    // Half-pixel bound matches whole-pixel rounding of a drawn scale bar (src/host/live/live_views_draw.cpp).
     CHECK(std::fabs(bar.pixels - bar.length / upp) <= 0.5);
     if (const char* dir = std::getenv("CALIPER_TEST_SHOTS"); dir && *dir) {
         std::vector<uint8_t> px(900 * 640 * 4);

@@ -41,4 +41,4 @@ Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves th
 
 ## Glossary
 
-The documentation uses each technical term with one meaning across all sections. [Glossary](glossary.md) defines terms such as Instrument ABI, Caliper App, Instrument, Caliper Embed, and Caliper Python.
+The documentation uses each technical term with one meaning across all sections. [Naming](naming.md) lists canonical product names, identifier separator rules, shared constants, and retired terms. [Glossary](glossary.md) defines terms such as Instrument ABI, Caliper App, Instrument, Caliper Embed, and Caliper Python.

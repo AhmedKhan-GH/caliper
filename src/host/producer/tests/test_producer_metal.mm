@@ -533,7 +533,7 @@ TEST_CASE("the watchdog stops a program over its time limit, and a timeout stops
 
 TEST_CASE("after a timeout the runtime goes without a wait while its pass still runs on the GPU") {
     using clock = std::chrono::steady_clock;
-    const auto settle = clock::now() + std::chrono::seconds(20);   // the reaper of earlier cases
+    const auto settle = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper of earlier cases
     while (caliper_producer_reaping() != 0 && clock::now() < settle)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     REQUIRE(caliper_producer_reaping() == 0);
@@ -587,7 +587,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     // returned, thus the reaper holds the runtime's objects.
     CHECK(reaping == 1);
     // The reaper lets the runtime's objects go when the GPU ends the pass.
-    const auto deadline = clock::now() + std::chrono::seconds(20);
+    const auto deadline = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper to finish
     while (caliper_producer_reaping() != 0 && clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     CHECK(caliper_producer_reaping() == 0);

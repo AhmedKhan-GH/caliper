@@ -36,7 +36,7 @@ async function measure(page: import('@playwright/test').Page, n: number) {
     const y = r.top + r.height / 2;
     const ev = (type: string) => overlay.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 1, button: 0, buttons: 1 }));
     ev('pointerdown');
-    // Paced: one drag step per animation frame for 3 seconds.
+    // Paced: one drag step per animation frame over a 3000 ms measurement window (fixture parameter).
     const f0 = el.debugState().frames as number;
     const t0 = performance.now();
     while (performance.now() - t0 < 3000) {
@@ -67,10 +67,12 @@ async function measure(page: import('@playwright/test').Page, n: number) {
 
 test('points: frame rate while orbiting', async ({ harness: page }, info) => {
   test.skip(info.project.name !== 'canvas2d', 'the element\'s own views draw with Canvas 2D in every project: measured once, in canvas2d');
+  // Hang guard: stops a stuck test, not a speed bar.
   test.setTimeout(120_000);
   const runs = [await measure(page, 100_000), await measure(page, 20_000)];
   console.log(info.project.name, JSON.stringify(runs));
   fs.mkdirSync(SHOTS, { recursive: true });
   fs.writeFileSync(path.join(SHOTS, `perf-${info.project.name}.json`), JSON.stringify(runs, null, 2));
+  // Structural check (> 0): guards against a broken draw path, not a speed bar.
   for (const r of runs) expect(r.pacedFps).toBeGreaterThan(0);
 });

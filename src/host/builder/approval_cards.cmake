@@ -36,12 +36,14 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     endif()
     set_target_properties(caliper_approval_cards_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_approval_cards COMMAND caliper_approval_cards_tests --test-suite-exclude=app)
+    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_approval_cards PROPERTIES LABELS "builder" TIMEOUT 120
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
     # The hidden app and the real caliper-mcp, POSIX only as the other
     # process tests of the hidden app; skipped without a Metal device.
     if(NOT WIN32 AND TARGET caliper-mcp)
         add_test(NAME caliper_approval_cards_app COMMAND caliper_approval_cards_tests --test-suite=app)
+        # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
         set_tests_properties(caliper_approval_cards_app PROPERTIES LABELS "cli;builder" TIMEOUT 240
             ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1"
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")

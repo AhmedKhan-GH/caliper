@@ -137,7 +137,7 @@ def _first_error(nb) -> tuple[int, dict] | None:
 def run_notebook(
     path: str | Path,
     *,
-    timeout: float = 600,
+    timeout: float = 600,  # hang guard: stops a stuck cell, not a speed bar
     kernel_name: str = "python3",
     cwd: str | Path | None = None,
     env: dict[str, str] | None = None,
@@ -265,7 +265,7 @@ def _free_port() -> int:
 
 def _children(pid: int) -> list[int]:
     try:
-        out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, timeout=5).stdout  # hang guard
     except (OSError, subprocess.SubprocessError):
         return []
     return [int(x) for x in out.split()]
@@ -300,6 +300,7 @@ class LabServer:
     log: Path
     process: subprocess.Popen
 
+    # Hang guard: timeout stops a stuck API request, not a speed bar.
     def api(self, method: str, route: str, body: dict | None = None, timeout: float = 10.0):
         data = json.dumps(body).encode() if body is not None else (b"" if method == "POST" else None)
         req = urllib.request.Request(f"{self.url}{route}", data=data, method=method,
@@ -344,7 +345,7 @@ def jupyter_lab(
     env: dict[str, str] | None = None,
     theme: str = "light",
     work: str | Path | None = None,
-    startup_timeout: float = 60.0,
+    startup_timeout: float = 60.0,  # hang guard: stops a stuck server start, not a speed bar
     keep: bool = False,
 ) -> Iterator[LabServer]:
     """Start JupyterLab with ``--no-browser`` on 127.0.0.1 and stop it on exit.
@@ -376,7 +377,7 @@ def jupyter_lab(
         log = state / "server.log"
         server_env = {**os.environ, **jenv, **(env or {})}
         last_error = ""
-        for _attempt in range(3):
+        for _attempt in range(3):  # hang guard: limits server start retries
             port = _free_port()
             config = {
                 "ServerApp": {
@@ -427,7 +428,7 @@ def _wait_ready(server: LabServer, timeout: float) -> bool:
         if server.process.poll() is not None:
             return False
         try:
-            server.api("GET", "/api/status", timeout=2)
+            server.api("GET", "/api/status", timeout=2)  # hang guard
             return True
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
             time.sleep(0.2)
@@ -440,18 +441,18 @@ def _stop_server(server: LabServer) -> None:
     kernels = _children(proc.pid)
     if proc.poll() is None:
         with contextlib.suppress(Exception):
-            server.api("POST", "/api/shutdown", timeout=10)
+            server.api("POST", "/api/shutdown", timeout=10)  # hang guard
         try:
-            proc.wait(timeout=15)
+            proc.wait(timeout=15)  # hang guard
         except subprocess.TimeoutExpired:
             _kill_group(proc.pid, signal.SIGTERM)
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=5)  # hang guard
             except subprocess.TimeoutExpired:
                 _kill_group(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=5)
+                proc.wait(timeout=5)  # hang guard
     # Kernels run in their own process groups; make sure none outlives the server.
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 5  # hang guard
     while any(_alive(k) for k in kernels) and time.monotonic() < deadline:
         time.sleep(0.1)
     for k in kernels:
@@ -522,6 +523,7 @@ class NotebookSession:
         self.page.evaluate("() => { window.__runAll = jupyterapp.commands.execute("
                            "'notebook:run-all-cells').then(() => 'done', e => String(e)); }")
 
+    # Hang guard: timeout stops a stuck test, not a speed bar.
     def wait(self, wait_for: WaitFor = None, *, nonblank: str | None = None, idle: bool = False,
              timeout: float = 120.0) -> list[PixelStats]:
         """Wait for a predicate, for non-blank elements and/or for all cells to finish.
@@ -583,6 +585,7 @@ class NotebookSession:
             self.page.set_viewport_size(size)
         return written
 
+    # Hang guard: timeout stops a stuck execute call, not a speed bar.
     def execute(self, code: str, timeout: float = 60.0) -> str:
         """Run `code` in the notebook's kernel, as a cell would but without adding
         one, and return what it printed (and its result). Raises
@@ -616,7 +619,7 @@ def notebook_session(
     theme: str = "light",
     run_all: bool = True,
     frontend: str = "lab",
-    timeout: float = 120.0,
+    timeout: float = 120.0,  # hang guard: stops a stuck session, not a speed bar
     work: str | Path | None = None,
     keep: bool = False,
 ) -> Iterator[NotebookSession]:
@@ -675,7 +678,7 @@ def screenshot_notebook(
     idle: bool | None = None,
     outputs: bool = False,
     settle: float = 0.0,
-    timeout: float = 120.0,
+    timeout: float = 120.0,  # hang guard: stops a stuck screenshot wait, not a speed bar
     **session_kwargs,
 ) -> NotebookScreenshot:
     """Run a notebook in JupyterLab under headless Chromium and screenshot it.
@@ -721,7 +724,7 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--viewport", type=_size, default=(1280, 900), help="WIDTHxHEIGHT")
     parser.add_argument("--scale", type=float, default=1.0, help="device scale factor")
     parser.add_argument("--settle", type=float, default=0.0, help="extra seconds before the shot")
-    parser.add_argument("--timeout", type=float, default=120.0, help="seconds (default 120)")
+    parser.add_argument("--timeout", type=float, default=120.0, help="seconds (default 120)")  # hang guard
     parser.add_argument("--python", help="interpreter for the kernel (default: this one)")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
                         help="environment variable for the kernel (repeatable)")

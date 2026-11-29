@@ -220,6 +220,7 @@ def test_costly_snapshots_keep_to_the_budget(loop):
     assert b == 0.0030000000000001137                # exact on the fake clock: the GPU's 3 ms step
     n = P._CAD.n
     assert n >= math.ceil(d / (P.VIEWS_SHARE * b))   # attached views keep to the smaller share
+    # 95 % throughput target (THROUGHPUT_TARGET in python/tests/overhead_targets.py:18, docs/agents/gpu-programs.md:100).
     assert base_time(1.0e-3, 3.0e-3, 6000) / s.end() >= 0.95
     st = P.views_stats()
     assert st["every"] == n and st["limit"] == "budget"
@@ -271,6 +272,7 @@ def test_views_and_programs_share_one_pass_and_one_wait(loop):
     assert p.last_step in steps
     # The program runs at most once in every N steps of the shared cadence.
     assert P.stats()["every"] == P._CAD.n
+    # 95 % throughput target (THROUGHPUT_TARGET in python/tests/overhead_targets.py:18, docs/agents/gpu-programs.md:100).
     assert base_time(0.3e-3, 0.42e-3, 6000) / s.end() >= 0.95
     assert all(b - a >= P.N_MIN for a, b in zip(passes, passes[1:]))
 
@@ -307,6 +309,7 @@ def test_costly_views_get_no_floor(loop):
     assert P._CAD.cost_s() == 0.07655737026550676
     t0, k0 = s.end(), 20000
     s.train(20000, first=k0)
+    # 95 % throughput target (THROUGHPUT_TARGET in python/tests/overhead_targets.py:18, docs/agents/gpu-programs.md:100).
     assert 20000 * 1.0e-3 / (s.end() - t0) >= 0.95
 
 

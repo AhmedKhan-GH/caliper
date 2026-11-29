@@ -257,6 +257,7 @@ protected:
 
 struct World32 {
     std::vector<Client*> peers;
+    // Hang guard: stops a stuck wait for done, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 5000) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (std::chrono::steady_clock::now() < end) {
@@ -438,7 +439,7 @@ TEST_CASE("net/hub 3.2: a slow viewer's batches coalesce per entity part, the ne
     REQUIRE(w.until([&] {
         const std::vector<float> a = got(*paced, "a"), b = got(*paced, "b");
         return a.back() == 39.0f && b.back() == 39.0f;
-    }, 20000));
+    }, 20000));   // hang guard
     size_t paced_n = 0;
     for (const std::string path : {"a", "b"}) {
         INFO(path);
@@ -512,8 +513,8 @@ TEST_CASE("net/hub 3.2: past CALIPER_NET_MAX_BATCHES batches the hub forgets a s
             for (; sent < end; ++sent) p->points("e/" + std::to_string(sent), {(float)sent, 0, 0});
         }
         return h.hub->stats().scenes_in == 2 + (uint64_t)n;
-    }, 20000));
-    REQUIRE(w.until([&] { return a->scene_log(5).size() == 2 + (size_t)n; }, 20000));
+    }, 20000));   // hang guard
+    REQUIRE(w.until([&] { return a->scene_log(5).size() == 2 + (size_t)n; }, 20000));   // hang guard
     CHECK(p->scene_subscribes == 1);
     CHECK(a->scene_log(5, true).size() == 2);
     // The hub holds at most CALIPER_NET_MAX_BATCHES batches of the scene (each frame is under 512 bytes).
@@ -521,7 +522,7 @@ TEST_CASE("net/hub 3.2: past CALIPER_NET_MAX_BATCHES batches the hub forgets a s
     CHECK(h.hub->stats().retained_scene_bytes == 0);
     auto b = scene_viewer(w, h, {CALIPER_NET_CAP_SCENES});
     subscribe(*b, 9, "world");
-    REQUIRE(w.until([&] { return b->scene_log(9).size() == 2 + (size_t)n; }, 20000));
+    REQUIRE(w.until([&] { return b->scene_log(9).size() == 2 + (size_t)n; }, 20000));   // hang guard
     CHECK(p->scene_subscribes == 2);
     CHECK(b->scene_log(9, true).size() == 2 + (size_t)n);
     CHECK(b->scene_log(9, true).front() == "reset");
@@ -546,7 +547,7 @@ size_t stall(World32& w, const Runner& h, SceneProducer& p, Client& slow, uint32
 }
 // Reads `slow` again until `done` holds for its scene log of `sub`.
 bool resume(Client& slow, uint32_t sub, const std::function<bool(const std::vector<std::string>&)>& done) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);   // hang guard
     while (std::chrono::steady_clock::now() < end) {
         slow.poll();
         if (done(slow.scene_log(sub))) return true;
@@ -578,7 +579,7 @@ TEST_CASE("net/hub 3.2: a viewer that stopped reading while the producer clears 
     const int n = 2 * (int)CALIPER_NET_MAX_BATCHES + 900;
     const uint64_t in = h.hub->stats().scenes_in;
     for (int i = 0; i < n; ++i) p->clear("c/" + std::to_string(i));
-    REQUIRE(w.until([&] { return h.hub->stats().scenes_in == in + (uint64_t)n; }, 20000));
+    REQUIRE(w.until([&] { return h.hub->stats().scenes_in == in + (uint64_t)n; }, 20000));   // hang guard
     const std::string last = "clear c/" + std::to_string(n - 1);
     REQUIRE(resume(*slow, 4, [&](const std::vector<std::string>& log) { return !log.empty() && log.back() == last; }));
     const std::vector<std::string> log = slow->scene_log(4);
@@ -676,7 +677,7 @@ TEST_CASE("net/hub 3.2: a viewer that stopped reading while the producer writes 
     // The producer's state, which the hub asked for: a reset, its static frame, "big" and the n entities.
     // The producer is polled until the hub has all of it, since `resume` reads the viewer alone.
     REQUIRE(w.until([&] { return p->scene_subscribes == 2 && h.hub->stats().scenes_in == in + 2 * (uint64_t)n + 3; },
-                    20000));
+                    20000));   // hang guard
     auto after_reset = [&](const std::vector<std::string>& log) -> long {
         auto r = std::find(log.begin() + (long)before, log.end(), "reset");
         return r == log.end() ? -1 : (long)(log.end() - r) - 1;

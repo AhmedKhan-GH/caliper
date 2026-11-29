@@ -1594,6 +1594,7 @@ struct Peer {
 
 struct World {
     std::vector<std::unique_ptr<Peer>> peers;
+    // Hang guard: stops a stuck test, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 5000) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (std::chrono::steady_clock::now() < end) {

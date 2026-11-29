@@ -23,6 +23,7 @@ on:
             'scripts/generate_packages_reference.py', 'scripts/check_doc_references.py',
             'scripts/test_doc_generators.py', 'scripts/test_check_doc_references.py',
             'registry/**', 'scripts/registry.py', 'scripts/test_registry.py',
+            'src/host/names_gen.h', 'web/src/names.gen.ts',
             '.github/pull_request_template.md', '.github/workflows/docs.yml']
   workflow_dispatch:
 permissions:

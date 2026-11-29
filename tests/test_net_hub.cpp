@@ -564,6 +564,7 @@ struct World {
     void once() {
         for (Peer* p : peers) p->poll(0);
     }
+    // Hang guard: stops a stuck test, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 5000) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (std::chrono::steady_clock::now() < end) {
@@ -641,6 +642,7 @@ std::string http(uint16_t port, const std::string& request) {
         raw_close(fd);
         return {};
     }
+    // Hang guard: bounds a stuck socket read, not a speed bar.
 #ifdef _WIN32
     DWORD ms = 2000;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
@@ -1156,22 +1158,22 @@ TEST_CASE("net/hub: a session that ended is forgotten after its time; silence is
     REQUIRE(w.until([&] { return v->views() && v->views()->session; }));
     p->close(1000);
     REQUIRE(w.until([&] { return find_session(*v, "ttl") && find_session(*v, "ttl")->state == "ended"; }));
-    REQUIRE(w.until([&] { return v->sessions() && v->sessions()->list.empty(); }, 3000));
+    REQUIRE(w.until([&] { return v->sessions() && v->sessions()->list.empty(); }, 3000));   // hang guard
     REQUIRE(w.until([&] { return v->views() && !v->views()->session; }));
 
     // A connection that never says HELLO is closed with 4003.
     Peer mute;
     REQUIRE(mute.connect(h.url()));
     w.add(&mute);
-    REQUIRE(w.until([&] { return mute.closed; }, 3000));
+    REQUIRE(w.until([&] { return mute.closed; }, 3000));   // hang guard
     CHECK(mute.close_code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT);
 
     // A viewer that answers PING stays; one that answers nothing gets PING
     // after 200 ms of silence and is closed with 4004 after 600 ms.
     auto quiet = viewer(w, h);
     quiet->answer_pings = false;
-    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }, 3000));
-    REQUIRE(w.until([&] { return quiet->closed; }, 3000));
+    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return quiet->closed; }, 3000));   // hang guard
     CHECK(quiet->close_code == CALIPER_NET_CLOSE_IDLE_TIMEOUT);
     CHECK_FALSE(v->closed);
     CHECK(v->count<wire::Ping>() >= 1);
@@ -1224,7 +1226,7 @@ TEST_CASE("net/hub: a slow viewer does not slow a fast one or the producer") {
     bool kept_up = true;
     for (int i = 0; i < N && kept_up; ++i) {
         p->snapshot((float)i, 512, 512);
-        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // hang guard
         for (;;) {
             p->poll(0);
             fast->poll(1);
@@ -1292,18 +1294,19 @@ TEST_CASE("net/hub: retained memory stays bounded over a long run") {
             p->inbox.clear();
             const auto st = h.stats();
             max_retained = std::max<uint64_t>(max_retained, st.retained_snapshot_bytes + st.retained_series_bytes);
-            // Channels waiting for the producer's reply to a data view request
-            // come on top of the bound; they are few unless the producer lags.
+            // Bound: 2 subscribed channels, o.max_idle_channels (8 in src/host/net/hub.h), and up to
+            // CALIPER_NET_MAX_SUBSCRIPTIONS (docs/reference/wire-protocol.md) pending requests.
             CHECK(st.channels <= 2 + 8 + CALIPER_NET_MAX_SUBSCRIPTIONS);
         }
         if (i == 300) rss_t0 = rss_bytes();
         if (i == 900) rss_t1 = rss_bytes();
     }
     rss_t2 = rss_bytes();   // the inbox keeps the reply to the last request
-    // Once every reply is in: the subscribed heat and loss channels, the loss
-    // keeper and at most eight idle ones.
-    REQUIRE(w.until([&] { return v->reply(req) && h.stats().channels <= 2 + 8 + 1; }, 20000));
+    // Bound once all replies arrive: 2 subscribed channels (heat and loss), o.max_idle_channels
+    // (8 in src/host/net/hub.h), and 1 loss keeper.
+    REQUIRE(w.until([&] { return v->reply(req) && h.stats().channels <= 2 + 8 + 1; }, 20000));   // hang guard
     const auto st = h.stats();
+    // Bound: o.series_retain (50000 values in src/host/net/hub.h) times 4 bytes per float32.
     CHECK(st.retained_series_bytes <= 50000 * 4);
     CHECK(max_retained <= o.max_retained_bytes);
     // The scaling rule of the memory checks in its high-water form. The short
@@ -1596,7 +1599,7 @@ int upgrade_with(const std::string& url) {
     caliper_net::Client c;
     std::string why;
     if (!c.connect(url, &why)) return -1;
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
     while (std::chrono::steady_clock::now() < end) {
         for (auto& e : c.poll(10)) {
             if (e.type == caliper_net::Event::Type::Open) return 101;
@@ -1838,6 +1841,7 @@ uint64_t series_end_before(const Peer& v, uint32_t sub, int n) {
 
 // Polls the producer all the time and the viewer only every few milliseconds,
 // so that the hub holds data in the viewer's send queue and pending for it.
+// Hang guard: stops a stuck drain wait, not a speed bar.
 bool drain_slowly(Peer& p, Peer& v, const std::function<bool()>& done, int ms = 10000) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     for (int i = 0; std::chrono::steady_clock::now() < end; ++i) {
@@ -1908,7 +1912,7 @@ TEST_CASE("net/hub 3.1: a run state waits at most 2 s for data the viewer's max_
     p->snapshot(3);   // pending for about 5 s; the CONTROLS follows it on the same connection
     const uint64_t sent = mono_ns();
     p->send_controls("paused", 0.01, 3);
-    REQUIRE(w.until([&] { return controls_index(*v, "paused", 3) >= 0; }, 5000));
+    REQUIRE(w.until([&] { return controls_index(*v, "paused", 3) >= 0; }, 5000));   // hang guard
     const double waited = secs_between(sent, v->inbox[(size_t)controls_index(*v, "paused", 3)].at_ns);
     MESSAGE("the run state waited " << waited << " s");
     // The hub holds a run state at most CALIPER_NET_ORDER_WAIT_MS after it
@@ -1932,7 +1936,7 @@ TEST_CASE("net/hub 3.1: a viewer that stops reading gets the run state after 2 s
 
     // The viewer reads nothing more: 1 MiB snapshots fill its socket until the
     // hub replaces the one pending for it.
-    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
     for (int i = 0; h.stats().snapshots_superseded < 3 && std::chrono::steady_clock::now() < limit; ++i) {
         p->snapshot((float)i, 512, 512);
         p->poll(0);
@@ -1941,7 +1945,7 @@ TEST_CASE("net/hub 3.1: a viewer that stops reading gets the run state after 2 s
     REQUIRE(h.stats().snapshots_superseded >= 3);
     const uint64_t sent = mono_ns();
     p->send_controls("paused", 0.01, 1);
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // hang guard
     while (h.stats().controls_hold_expired == 0 && std::chrono::steady_clock::now() < until) {
         p->poll(0);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -2200,7 +2204,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     size_t controls_seen = 0, events_seen = 0;
     float fill = 0.0f;
     auto last_snap = std::chrono::steady_clock::now();
-    const auto deadline = last_snap + std::chrono::seconds(90);
+    const auto deadline = last_snap + std::chrono::seconds(90);   // hang guard
     while (std::chrono::steady_clock::now() < deadline) {
         w.once();
         app.read_some(2);
@@ -2266,7 +2270,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     out.ran = app.text.find("[renderer] metal") != std::string::npos;
     if (app.pid > 0) {
         ::kill(app.pid, SIGTERM);
-        const int code = app.wait(20000);
+        const int code = app.wait(20000);   // hang guard
         CHECK_MESSAGE(code == 0, "exit " << code << ", signal " << (WIFSIGNALED(app.status) ? WTERMSIG(app.status) : 0)
                                          << "\n" << app.text);
     }
