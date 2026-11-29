@@ -212,7 +212,7 @@ private:
                             where);
             if (host_name(name) || wgsl_word(name))
                 return fail(code,
-                            quote(name) + " is a WGSL word or a name of the host (caliper, params, shapes, counts, "
+                            quote(name) + " is a WGSL word or a reserved Caliper name (caliper, params, shapes, counts, "
                                           "caliper_*, or a name with \"__\"); choose another id.",
                             where);
             if (!seen.insert(name).second)
@@ -240,7 +240,7 @@ private:
                 if (Verdict v = one(p_.draw->targets[i].id, at("draw.targets", i) + ".id", kPieceBadManifest); !v.ok())
                     return v;
             if (seen.count("host"))
-                return fail(kPieceBadManifest, "The id host names the host target of a pass; choose another id.");
+                return fail(kPieceBadManifest, "The id host is reserved for the built-in scene target of a pass; choose another id.");
         }
         return {};
     }
@@ -615,7 +615,7 @@ private:
                         return fail(kProgramBadPass, "An offscreen target has no depth; the pass's depth is none.",
                                     where + ".depth");
                     if (pass.pick)
-                        return fail(kProgramBadPass, "Only a pass into the host target writes the pick ID.",
+                        return fail(kProgramBadPass, "Only a pass into target \"host\" writes the pick ID.",
                                     where + ".pick");
                 }
                 pick_pass = pick_pass || pass.pick;

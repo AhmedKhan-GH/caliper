@@ -10,7 +10,7 @@ test('blueprint buttons draw plain labels and retain the viewer restriction', as
     { id: 'generate', kind: 'button', title: 'Token Generation', bind: 'action:generate' },
     { id: 'pause', kind: 'button', title: 'Pause', bind: 'run:pause' },
   ];
-  const why = 'The browser viewer only reads: use the app to change this control.';
+  const why = 'Caliper Web only reads: use Caliper App to change this control.';
   const data: Record<string, Json> = Object.fromEntries(controls.map((c) => [c.id, ready(c.id, 'control', {
     ...c, value: null, text: c.title, enabled: false, why,
   })]));

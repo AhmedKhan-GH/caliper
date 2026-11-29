@@ -1,4 +1,4 @@
-"""Live interpretability publication and attribution bridges for the caliper Python package."""
+"""Live interpretability publication and attribution bridges for Caliper Python."""
 
 import importlib.util
 from typing import TYPE_CHECKING

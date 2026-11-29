@@ -554,7 +554,7 @@ bool Hub::listen(std::string* err) {
     if (!m.server.listen(m.opt.port, err, m.opt.host)) return false;
     const std::string note =
         "This is a Caliper hub. It serves no viewer page because it was started without --assets.\n"
-        "The Python package ships the viewer page in caliper/_web/; start the hub with\n"
+        "Caliper Python ships the viewer page in caliper/_web/; start the hub with\n"
         "--assets <that folder> to open the stream in a browser at this address.\n";
     m.door = std::make_unique<HttpDoor>(m.opt.token, m.server.port(), &m.files, note,
                                         m.opt.stream_path, m.opt.on_request, m.opt.stream_alias);

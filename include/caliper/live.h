@@ -627,7 +627,7 @@ int  caliper_core_live_attach_pid(CaliperCore* core, int32_t pid, const char* da
 /** Defined as 1 when the header declares `caliper_core_live_attach_url`. */
 #define CALIPER_EMBED_HAVE_LIVE_NET 1
 /**
- * Attach to a wire protocol v3 stream on this machine. The stream comes from a producer, which is `caliper.serve()`, or from a hub, which is `caliper serve`.
+ * Attach to a Caliper Wire Protocol v3 stream on this machine. The stream comes from a producer, which is `caliper.serve()`, or from a hub, which is `caliper serve`.
  * The `url` is the stream link `ws://127.0.0.1:<port>/v3/stream?token=<token>` or the page link
  * `http://127.0.0.1:<port>/?token=<token>`, and `localhost` works for `127.0.0.1`. An optional `session=<id>` parameter
  * names the session of a hub. The call waits up to 2 seconds for the server. It returns 0 with a reason in the last

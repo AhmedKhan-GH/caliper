@@ -1596,7 +1596,7 @@ private:
 }  // namespace
 
 NB_MODULE(_netio, m) {
-    m.doc() = "The native sender of caliper.serve() (wire protocol v3); internal.";
+    m.doc() = "The native sender of caliper.serve() (Caliper Wire Protocol v3); internal.";
     m.attr("MAX_CONTROL_PER_CONNECTION") = kMaxControlPerConn;
     m.attr("MAX_CONTROL_FRAMES") = kMaxControlFrames;
     m.attr("MAX_CONTROL_BYTES") = max_control_bytes();

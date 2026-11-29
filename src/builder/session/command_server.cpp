@@ -457,7 +457,7 @@ struct CommandServer::Impl {
     }
 
     Response handle(int fd, Request& req) {
-        if (!host_ok(req)) return error_response(403, "The Host header is refused.");
+        if (!host_ok(req)) return error_response(403, "HTTP Host header is refused.");
         const auto origin = req.headers.find("origin");
         if (origin != req.headers.end() && !loopback_origin(origin->second))
             return error_response(403, "The Origin header is refused.");

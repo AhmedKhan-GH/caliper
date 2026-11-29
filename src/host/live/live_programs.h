@@ -26,6 +26,7 @@
 // records() may run on any thread.
 #pragma once
 #include "live/live_net_source.h"
+#include "names_gen.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -423,8 +424,9 @@ inline void ProgramSync::poll(ProgramLink& link) {
                     e.rec.item = caliper_net::Json();
                     e.rec.error_code = "program.resources_unavailable";
                     e.rec.error_message = "The attached script takes no pieces: it and the server must announce the "
-                                          "capability resources, which Caliper LIB does under "
-                                          "caliper.watch(model, optimizer).";
+                                          "capability resources, which " +
+                                          std::string(caliper_names::kProductPythonTitle) +
+                                          " does under caliper.watch(model, optimizer).";
                     e.rec.line = e.rec.column = 0;
                     e.rec.warning_code.clear();
                     e.rec.warning_message.clear();
