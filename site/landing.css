@@ -16,9 +16,20 @@ body { background: transparent; }
 /* Page content. Wrappers inside main and footer use .inner so no rule reaches the header .wrap. */
 .inner { width: 100%; max-width: 1104px; margin: 0 auto; padding: 0 32px; }
 
-.hero { display: flex; align-items: flex-end; min-height: calc(100svh - 160px); padding: 0 0 26svh; }
-.hero-heading { margin: 0; font: 400 64px/1.05 var(--text); letter-spacing: -.015em; color: var(--parchment); }
-.hero-line { margin: 20px 0 0; max-width: 36em; font: 20px/1.5 var(--text); color: var(--secondary); }
+/* Hero: one centered block, slightly above the middle of the first screen. */
+.hero { display: flex; align-items: center; min-height: calc(100svh - 160px); padding: 48px 0 12svh; text-align: center; }
+.hero .inner { display: flex; flex-direction: column; align-items: center; }
+.hero-heading { margin: 0; max-width: 15em; font: 400 64px/1.08 var(--text); letter-spacing: -.015em; color: var(--parchment); text-wrap: balance; }
+.hero-subtitle { margin: 20px 0 0; max-width: 36em; font: 20px/1.5 var(--text); color: var(--secondary); }
+.hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 36px; }
+
+/* Buttons, square like the header Download. */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 44px; padding: 0 24px; font: 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background-color .15s, border-color .15s; }
+.btn .gh { flex: none; }
+.btn-solid { background: var(--bronze); color: var(--deep); }
+.btn-solid:hover, .btn-solid:focus-visible { background: var(--bronze-hover); }
+.btn-outline { border: 1px solid var(--bronze); color: var(--parchment); }
+.btn-outline:hover, .btn-outline:focus-visible { border-color: var(--bronze-hover); background: rgba(179, 139, 89, .12); }
 
 .demo { display: flex; align-items: center; min-height: calc(100svh - 88px); padding: 22svh 0; }
 .demo-index { margin: 0 0 14px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
@@ -29,9 +40,6 @@ body { background: transparent; }
 
 .start { padding: 96px 0 128px; }
 .start-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
-.start-link { display: inline-flex; align-items: center; gap: 9px; height: 44px; padding: 0 24px; border: 1px solid var(--bronze); color: var(--parchment); font: 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; transition: border-color .15s, background-color .15s; }
-.start-link:hover, .start-link:focus-visible { border-color: var(--bronze-hover); background: rgba(179, 139, 89, .12); }
-.start-link .gh { flex: none; }
 .start .cal-cta { margin-left: 0; }
 
 .site-foot { border-top: 1px solid var(--rule-faint); background: transparent; padding: 28px 0; }
@@ -45,14 +53,14 @@ body { background: transparent; }
 
 @media (max-width: 760px) {
   .inner { padding: 0 16px; }
-  .hero { min-height: calc(100svh - 168px); padding-bottom: 14svh; }
+  .hero { min-height: calc(100svh - 168px); padding: 32px 0 10svh; }
   .hero-heading { font-size: 40px; }
-  .hero-line { font-size: 18px; }
+  .hero-subtitle { font-size: 18px; }
   .demo { min-height: calc(100svh - 88px); padding: 16svh 0; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
   .start { padding: 64px 0 96px; }
   .site-foot .inner { flex-direction: column; align-items: flex-start; gap: 20px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .start-link, .foot-nav a { transition: none; }
+  .btn, .foot-nav a { transition: none; }
 }
