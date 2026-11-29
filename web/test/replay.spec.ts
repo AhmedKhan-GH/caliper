@@ -24,9 +24,10 @@ const MNIST_FALLBACK = path.join(WEB, 'docs-embed', 'mnist-fallback.png');
 const EMBED_BUNDLE = path.join(WEB, 'docs-embed', 'caliper-replay.js');
 const VIEW_BUNDLE = path.join(WEB, 'dist', 'caliper-view.js');
 const EXTRA_SHOTS = process.env.CALIPER_REPLAY_SHOTS ?? '';
-// The views of the MNIST docs pages, in their order: the 3-D embedding and the filters first,
-// and no lr, which is constant in the recorded epoch.
-const MNIST_DOCS_VIEWS = ['embedding', 'conv1.filters', 'conv1.act', 'loss', 'accuracy', 'fc1.weight.hist'];
+// The views of the MNIST docs pages, in their order, two a row: the activations and the 3-D
+// embedding, then the curves, then the filters and the weight histogram. No lr, which is
+// constant in the recorded epoch.
+const MNIST_DOCS_VIEWS = ['conv1.act', 'embedding', 'loss', 'accuracy', 'conv1.filters', 'fc1.weight.hist'];
 
 /** Builds a valid non-blank RGBA PNG buffer for fallback image tests when no file is on disk yet. */
 function makeFallbackPng(width = 640, height = 360): Buffer {

@@ -12,8 +12,10 @@
 //   views          the views to show, in this order, as a comma-separated list of
 //                  names. Without it, the embed shows every view that the
 //                  recording declares, in the recording's order. The MNIST docs
-//                  pages give "embedding,conv1.filters,conv1.act,loss,accuracy,
-//                  fc1.weight.hist": the constant lr view stays out.
+//                  pages give "conv1.act,embedding,loss,accuracy,conv1.filters,
+//                  fc1.weight.hist": two views a row, the activations and the
+//                  3-D embedding first, then the curves, then the filters and
+//                  the weight histogram. The constant lr view stays out.
 //   height         the height of each view in pixels (default 280, at least 160)
 //   step           the step shown on load: first (default), last or a step number
 //   fallback, alt  the static screenshot shown without WebGPU, and its text
