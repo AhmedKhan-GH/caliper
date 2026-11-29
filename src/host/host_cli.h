@@ -1057,7 +1057,7 @@ inline int run_new(const CommandLine& cl, const CliContext& ctx, std::ostream& o
         err << "caliper: cannot create " << dir.string() << ": " << ec.message() << "\n";
         return 1;
     }
-    // A known SDK version becomes the find_package() floor; "0.3.0 " keeps
+    // A known SDK version becomes the find_package() floor; "<version> " keeps
     // the template's spacing when it is there and when it is not.
     const std::string sdk = ctx.sdk_version.empty() ? "" : ctx.sdk_version + " ";
     auto fill = [&](std::string t) {

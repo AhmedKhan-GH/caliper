@@ -35,11 +35,13 @@
 #include <caliper_builder/blueprint/reference.h>
 #include <caliper_builder/blueprint/state.h>
 
+#include "../../../../caliper_versions.gen.h"
+
 namespace caliper_builder::blueprint {
 
 // The format version of a Blueprint (`caliper_blueprint`).
-inline constexpr std::int64_t kFormatVersion = 3;
-inline constexpr std::int64_t kLatestFormatVersion = 3;
+inline constexpr std::int64_t kFormatVersion = caliper_versions::kBlueprintFormat;
+inline constexpr std::int64_t kLatestFormatVersion = caliper_versions::kBlueprintFormat;
 
 // The limits of the blueprint format. Each one has the error code the design page lists.
 namespace limits {

@@ -23,12 +23,12 @@ using caliper_net::HttpRequest;
 
 namespace {
 
-const char kPrefix[] = "/v0/";
-const char kLaunchHead[] = "/v0/instruments/";
+const char kPrefix[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/";
+const char kLaunchHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/instruments/";
 const char kLaunchTail[] = "/launch";
-const char kCommands[] = "/v0/commands";
-const char kCommandHead[] = "/v0/commands/";
-const char kApprovalHead[] = "/v0/approvals/";
+const char kCommands[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands";
+const char kCommandHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands/";
+const char kApprovalHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/approvals/";
 
 bool starts_with(const std::string& s, const char* p) {
     const size_t n = std::char_traits<char>::length(p);
@@ -211,11 +211,11 @@ struct ShapeReader {
 
 Routed route(const std::string& method, const std::string& path) {
     Routed r;
-    if (path == "/v0/info") {
+    if (path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/info") {
         r.route = Route::Info;
-    } else if (path == "/v0/instruments") {
+    } else if (path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/instruments") {
         r.route = Route::Instruments;
-    } else if (path == "/v0/capture.png") {
+    } else if (path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png") {
         r.route = Route::Capture;
     } else if (path == kStreamPath || path == kStreamAlias) {
         r.route = Route::Stream;
@@ -342,8 +342,8 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     }
     if (v.routed.route == Route::None) {
         v.status = 404;
-        v.message = starts_with(r.path, kPrefix) ? "no such endpoint in Caliper API v0"
-                                                 : "Caliper API serves only /v0/";
+        v.message = starts_with(r.path, kPrefix) ? "no such endpoint in Caliper API " CALIPER_VERSION_HTTP_API_PREFIX
+                                                 : "Caliper API serves only /" CALIPER_VERSION_HTTP_API_PREFIX "/";
         return v;
     }
     if (!v.routed.method_ok) {
@@ -429,7 +429,7 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     }
     if ((!length.empty() && length != "0") || !r.header("transfer-encoding").empty()) {
         v.status = 413;
-        v.message = "Caliper API v0 takes no request body";
+        v.message = "Caliper API " CALIPER_VERSION_HTTP_API_PREFIX " takes no request body";
         return v;
     }
     if (v.routed.route == Route::Launch && !plausible_instrument_id(v.routed.instrument_id)) {
@@ -687,7 +687,7 @@ struct Server::Impl {
                 call.origin = v.origin;
                 break;
             default:   // the stream path never reaches here (http_door.h)
-                answer_error(c, 404, "no such endpoint in Caliper API v0");
+                answer_error(c, 404, "no such endpoint in Caliper API " CALIPER_VERSION_HTTP_API_PREFIX);
                 return;
         }
         std::string busy;
@@ -963,7 +963,9 @@ void Server::stop() {
 
 uint16_t Server::port() const { return impl_ ? impl_->hub->port() : 0; }
 
-std::string Server::base_url() const { return "http://127.0.0.1:" + std::to_string(port()) + "/v0"; }
+std::string Server::base_url() const {
+    return "http://127.0.0.1:" + std::to_string(port()) + "/" CALIPER_VERSION_HTTP_API_PREFIX;
+}
 
 std::string Server::stream_url() const {
     return "ws://127.0.0.1:" + std::to_string(port()) + kStreamPath;

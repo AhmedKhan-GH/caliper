@@ -1,6 +1,7 @@
 // How caliper-mcp reaches the running app (app_client.h).
 #include <caliper_builder/mcp/app_client.h>
 
+#include "../../caliper_versions.gen.h"
 #include "codec.h"
 
 #include <caliper_builder/commands/command_table.h>
@@ -148,7 +149,7 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
         if (!chosen) {
             HttpRequest req;
             req.method = "GET";
-            req.target = "/v0/commands";
+            req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands";
             HttpLimits limits;
             limits.read_timeout_ms = limits.total_timeout_ms = options_.table_timeout_ms;
             limits.max_body_bytes = options_.max_table_bytes;
@@ -159,14 +160,15 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
                 note = "the built-in command table, since the app is not running";
             } else if (s.response.error) {
                 chosen = builtin_;
-                note = "the built-in command table, since GET /v0/commands failed: " + s.response.error.message;
+                note = "the built-in command table, since GET /" CALIPER_VERSION_HTTP_API_PREFIX "/commands failed: " +
+                       s.response.error.message;
             } else if (s.response.status == 404) {
                 chosen = builtin_;
                 cache = true;
                 note = "the built-in command table, since this app has no command layer yet";
             } else if (s.response.status != 200) {
                 chosen = builtin_;
-                note = "the built-in command table, since GET /v0/commands answered " +
+                note = "the built-in command table, since GET /" CALIPER_VERSION_HTTP_API_PREFIX "/commands answered " +
                        std::to_string(s.response.status);
             } else {
                 const std::string& body = s.response.body;
@@ -223,10 +225,10 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
     enum class Route { info, instruments, launch, capture, command } route = Route::command;
     if (d.name == "app.info") {
         route = Route::info;
-        req.target = "/v0/info";
+        req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/info";
     } else if (d.name == "app.instruments") {
         route = Route::instruments;
-        req.target = "/v0/instruments";
+        req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/instruments";
     } else if (d.name == "app.launch") {
         route = Route::launch;
         const auto id = args.find("id");
@@ -235,13 +237,13 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
                                       "An instrument id is 1 to 128 characters of A-Z, a-z, 0-9, '.', '_' and '-'.",
                                       "args.id"});
         req.method = "POST";
-        req.target = "/v0/instruments/" + id->get<std::string>() + "/launch";
+        req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/instruments/" + id->get<std::string>() + "/launch";
     } else if (d.name == "capture.frame") {
         route = Route::capture;
-        req.target = "/v0/capture.png";
+        req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png";
     } else {
         req.method = "POST";
-        req.target = "/v0/commands/" + d.name;
+        req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands/" + d.name;
         req.body = body;
         req.headers.push_back({"Content-Type", "application/json"});
         req.headers.push_back({"X-Caliper-Origin", options_.origin});
@@ -269,11 +271,13 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
                                       "The app cannot capture its frame on this renderer: it reads its window back "
                                       "only on Metal, and answers 501 on the GL and Vulkan renderers (" +
                                           server_message(r) + ").",
-                                      "GET /v0/capture.png"});
-        if (r.status != 200) return tool_error_result(status_error(r, "GET /v0/capture.png"));
+                                      "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png"});
+        if (r.status != 200)
+            return tool_error_result(status_error(r, "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png"));
         std::uint32_t w = 0, h = 0;
         if (!detail::png_size(r.body, &w, &h))
-            return tool_error_result({"mcp.bad_response", "The capture is not a PNG.", "GET /v0/capture.png"});
+            return tool_error_result({"mcp.bad_response", "The capture is not a PNG.",
+                                      "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/capture.png"});
         json result = {{"png_base64", detail::base64_encode(r.body)}, {"width", w}, {"height", h}};
         return tool_result_from_command(d, result);
     }
@@ -283,7 +287,7 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
                                   "This version of the app has no command layer yet, so " + d.name +
                                       " cannot run. Only app_info, app_instruments, app_launch and capture_frame work "
                                       "against it.",
-                                  "POST /v0/commands/" + d.name});
+                                  "POST /" CALIPER_VERSION_HTTP_API_PREFIX "/commands/" + d.name});
     if (route == Route::launch && r.status != 200) {
         const std::string msg = server_message(r);
         if (r.status == 404) return tool_error_result({"app.instrument_not_found", msg, "args.id"});

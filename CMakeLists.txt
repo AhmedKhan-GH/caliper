@@ -141,11 +141,7 @@ include(cmake/CaliperWgsl.cmake)
 # caliper::sdk_testing and caliper_add_instrument() (sdk/cmake/caliper-sdk-config.cmake
 # lists what each holds). The core build uses the same targets and function.
 
-set(CALIPER_SDK_VERSION 0.3.0)
-file(STRINGS sdk/include/caliper/abi.h _caliper_epoch_line
-    REGEX "^#define CALIPER_ABI_EPOCH[ \t]+[0-9]+")
-string(REGEX REPLACE "^#define CALIPER_ABI_EPOCH[ \t]+([0-9]+).*" "\\1"
-    CALIPER_SDK_ABI_EPOCH "${_caliper_epoch_line}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/caliper_versions.gen.cmake")
 
 # The host's libtorch. The package records its version and location, and
 # caliper_add_instrument(... TORCH) links exactly that libtorch.
