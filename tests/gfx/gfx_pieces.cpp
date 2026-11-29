@@ -3,8 +3,9 @@
 // by the draw runtime (draw/draw_runtime.h) from their recorded resources, with no training run
 // and no window. The field matches a CPU reference of its fragment; the arcs draw instanced with
 // additive blending, write an ID for each arc, and add the bloom of their half-size glow target;
-// a pass over its time stops its program after 30 frames with the pass named, while the other
-// program of the panel goes on. With CALIPER_GFX_CAPTURE_DIR set, each row writes its pictures
+// a pass over its time warns on its program after 30 frames with the pass named, while the other
+// program of the panel goes on; and a late frame is drawn late, never dropped, when another cause
+// redraws the view (on the recording backend, in an order that the test forces). With CALIPER_GFX_CAPTURE_DIR set, each row writes its pictures
 // there, and each prints the median GPU time of its program's frame.
 #include <doctest/doctest.h>
 #include "../gpu_skip.h"
@@ -859,6 +860,7 @@ TEST_CASE("gfx/Recording pieces: a late shape's piece draws once its frame is do
     REQUIRE(rig.view.shape_runtimes().size() == 1);
     auto* rt = const_cast<cd::DrawRuntime*>(rig.view.shape_runtimes()[0]);
     REQUIRE_MESSAGE(rt->status().state == cd::DrawState::running, rt->status().error.message);
+    CHECK(rt->instance().from == cs::PieceFrom::library);   // a shape's piece has no time-based stop
     REQUIRE(rig.picture().drawn);
     rt->frame_pending(1500.0);
     REQUIRE(rt->late());

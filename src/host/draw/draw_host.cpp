@@ -196,6 +196,7 @@ void DrawHost::reconcile(const cs::Blueprint& blueprint) {
         r.draw.instance.program = p.id;
         r.draw.instance.panel = *p.panel;
         r.draw.instance.bind = p.bind;
+        r.draw.instance.from = p.piece->from;   // the rules of time follow the piece's origin
         if (!resolver_) {
             r.draw.refused = refusal(cp::kPieceMissing, "The app has no store of pieces to resolve " + p.piece->name + ".");
         } else if (Verdict v = resolver_(blueprint, p, &r.draw.piece); !v.ok()) {
@@ -224,6 +225,7 @@ void DrawHost::reconcile(const cs::Blueprint& blueprint) {
         r.draw.pick_id = old ? old->draw.pick_id : next_pick_++;
         const bool same = old && old->panel == r.panel && old->draw.piece == r.draw.piece &&
                           old->draw.instance.bind == r.draw.instance.bind &&
+                          old->draw.instance.from == r.draw.instance.from &&
                           old->draw.refused.code == r.draw.refused.code;
         r.draw.revision = same ? old->draw.revision : ++revision_;
         next.push_back(std::move(r));
