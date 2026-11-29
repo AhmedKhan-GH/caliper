@@ -1,4 +1,5 @@
 @font-face { font-family: "DM Sans"; font-weight: 100 1000; src: url("assets/fonts/DMSans-VF.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "Caliper Display"; src: url("assets/fonts/CaliperDisplay-Regular.woff2") format("woff2"); font-display: swap; }
 /* Landing page styles. The header bars keep their approved inline styles in index.html. */
 
 /* Ocean backdrop. The canvas sits at z-index -1 in the root stacking context, below the
@@ -72,7 +73,7 @@ body { background: transparent; }
 .site-foot .inner { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .foot-brand { display: inline-flex; align-items: center; gap: 12px; }
 .foot-brand img { width: 28px; height: 28px; flex: none; }
-.foot-name { padding-top: 2px; font: 18px/1 var(--display); letter-spacing: .22em; text-transform: uppercase; color: var(--parchment); }
+.foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", var(--display); font-kerning: normal; font-synthesis: none; text-transform: uppercase; color: var(--parchment); }
 .foot-nav { display: flex; gap: 28px; font: 15px/1 var(--text); color: var(--faint); }
 .foot-nav a { transition: color .15s; }
 .foot-nav a:hover, .foot-nav a:focus-visible { color: var(--parchment); }
