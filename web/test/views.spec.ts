@@ -521,3 +521,162 @@ test('the status dot shows waiting, connected and ended', async ({ harness: page
   await page.evaluate(() => (window as unknown as { src: Record<string, { close(): void }> }).src.h.close());
   expect(await dot()).toBe('ended');
 });
+
+test('reconnecting state shows visible status and Retry button, and Retry reconnects immediately', async ({ harness: page }) => {
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      harness: {
+        StaticSource: new () => {
+          state: string;
+          session: unknown;
+          views: unknown[];
+          connect(): void;
+          close(): void;
+          listen(l: { onStatus?: (s: string) => void }): () => void;
+          addView(n: string, k: string, s: unknown[], d: unknown): void;
+          snapshot(n: string, snap: unknown): void;
+        };
+        mountViewer: (c: unknown, parts: Record<string, HTMLElement>, attach: (el: HTMLElement) => void) => () => void;
+      };
+      reconnectTest: {
+        drop: (attempts?: number, delayMs?: number) => void;
+        retryCalls: number;
+      };
+    };
+
+    const base = new w.harness.StaticSource();
+    base.addView('h', 'heatmap', [], {});
+    const listeners = new Set<{ onStatus?: (s: string) => void }>();
+    const client = {
+      get state() { return base.state; },
+      get session() { return base.session; },
+      get views() { return base.views; },
+      reconnecting: false,
+      retryCount: 0,
+      nextRetryDelayMs: null as number | null,
+      connect() { base.connect(); },
+      close() {
+        this.reconnecting = false;
+        this.nextRetryDelayMs = null;
+        base.close();
+      },
+      retryNow() {
+        w.reconnectTest.retryCalls++;
+        this.reconnecting = false;
+        this.retryCount = 0;
+        this.nextRetryDelayMs = null;
+        base.state = 'open';
+        for (const l of listeners) l.onStatus?.('open');
+      },
+      listen(l: { onStatus?: (s: string) => void }) {
+        listeners.add(l);
+        const off = base.listen(l);
+        return () => { listeners.delete(l); off(); };
+      },
+      subscribe: (...a: unknown[]) => (base as unknown as { subscribe: (...x: unknown[]) => number }).subscribe(...a),
+      unsubscribe: (...a: unknown[]) => (base as unknown as { unsubscribe: (...x: unknown[]) => void }).unsubscribe(...a),
+      requestDataView: (...a: unknown[]) => (base as unknown as { requestDataView: (...x: unknown[]) => number }).requestDataView(...a),
+      sendEvent: (...a: unknown[]) => (base as unknown as { sendEvent: (...x: unknown[]) => void }).sendEvent(...a),
+    };
+
+    const root = document.getElementById('root')!;
+    // Drawn view (<caliper-view>) and undrawn view (<caliper-view>) plus standalone viewer header.
+    const drawn = document.createElement('caliper-view') as HTMLElement & { source: unknown; retry(): void };
+    drawn.id = 'drawn';
+    drawn.setAttribute('view', 'h');
+    drawn.setAttribute('height', '220');
+    drawn.style.width = '460px';
+    drawn.source = client;
+
+    const undrawn = document.createElement('caliper-view') as HTMLElement & { source: unknown; retry(): void };
+    undrawn.id = 'undrawn';
+    undrawn.setAttribute('view', 'missing_yet');
+    undrawn.setAttribute('height', '160');
+    undrawn.style.width = '460px';
+    undrawn.source = client;
+
+    const pageWrap = document.createElement('div');
+    pageWrap.id = 'viewer-page';
+    pageWrap.innerHTML = '<header class="bar"><span id="v-script"></span>'
+      + '<span class="state" id="v-state" data-state="connecting" role="status"><span class="dot"></span><span class="text">connecting</span></span>'
+      + '<button type="button" class="retry" id="v-retry" hidden>Retry</button></header>'
+      + '<div id="v-grid"></div><p id="v-empty"></p>';
+
+    root.append(drawn, undrawn, pageWrap);
+    base.snapshot('h', { data: new Float32Array([0, 1]), shape: [1, 2] });
+
+    w.harness.mountViewer(
+      client,
+      {
+        grid: document.getElementById('v-grid')!,
+        script: document.getElementById('v-script')!,
+        state: document.getElementById('v-state')!,
+        empty: document.getElementById('v-empty')!,
+      },
+      (el) => { (el as HTMLElement & { source: unknown }).source = client; },
+    );
+
+    w.reconnectTest = {
+      retryCalls: 0,
+      drop(attempts = 2, delayMs = 1000) {
+        base.state = 'connecting';
+        client.reconnecting = true;
+        client.retryCount = attempts;
+        client.nextRetryDelayMs = delayMs;
+        for (const l of listeners) l.onStatus?.('connecting');
+      },
+    };
+  });
+
+  await settled(page, 'drawn');
+  expect((await dbg(page, 'drawn')).status).toBe('connected');
+  expect((await dbg(page, 'drawn')).reconnecting).toBe(false);
+  await expect(page.locator('#drawn .retry')).toBeHidden();
+  await expect(page.locator('#drawn .reconnect')).toBeHidden();
+  await expect(page.locator('#v-retry')).toBeHidden();
+
+  // Drop the stream into reconnecting state.
+  await page.evaluate(() => (window as unknown as { reconnectTest: { drop: (a?: number, d?: number) => void } }).reconnectTest.drop(3, 2000));
+
+  expect((await dbg(page, 'drawn')).status).toBe('reconnecting');
+  expect((await dbg(page, 'drawn')).reconnecting).toBe(true);
+  await expect(page.locator('#drawn .reconnect')).toBeVisible();
+  await expect(page.locator('#drawn .reconnect')).toHaveText('Reconnecting');
+  await expect(page.locator('#drawn .retry')).toBeVisible();
+  await expect(page.locator('#drawn .retry')).toHaveText('Retry');
+  // Drawn canvas stays visible without a blocking overlay message.
+  await expect(page.locator('#drawn .msg')).toHaveText('');
+
+  // Undrawn view shows the reconnecting message and Retry button.
+  expect((await dbg(page, 'undrawn')).status).toBe('reconnecting');
+  await expect(page.locator('#undrawn .msg')).toHaveText('Reconnecting to stream…');
+  await expect(page.locator('#undrawn .retry')).toBeVisible();
+
+  // Standalone viewer header shows reconnecting state and Retry button.
+  await expect(page.locator('#v-state')).toHaveAttribute('data-state', 'reconnecting');
+  await expect(page.locator('#v-state .text')).toHaveText('reconnecting');
+  await expect(page.locator('#v-empty')).toHaveText('Reconnecting to the stream.');
+  await expect(page.locator('#v-retry')).toBeVisible();
+
+  // Clicking the Retry button on <caliper-view> triggers immediate reconnect.
+  await page.locator('#drawn .retry').click();
+  expect(await page.evaluate(() => (window as unknown as { reconnectTest: { retryCalls: number } }).reconnectTest.retryCalls)).toBe(1);
+  expect((await dbg(page, 'drawn')).status).toBe('connected');
+  expect((await dbg(page, 'drawn')).reconnecting).toBe(false);
+  await expect(page.locator('#drawn .retry')).toBeHidden();
+  await expect(page.locator('#drawn .reconnect')).toBeHidden();
+  await expect(page.locator('#v-state .text')).toHaveText('connected');
+  await expect(page.locator('#v-retry')).toBeHidden();
+
+  // Drop again and trigger reconnect from the standalone viewer header Retry button and retry() method.
+  await page.evaluate(() => (window as unknown as { reconnectTest: { drop: (a?: number, d?: number) => void } }).reconnectTest.drop(4, 4000));
+  await expect(page.locator('#v-retry')).toBeVisible();
+  await page.locator('#v-retry').click();
+  expect(await page.evaluate(() => (window as unknown as { reconnectTest: { retryCalls: number } }).reconnectTest.retryCalls)).toBe(2);
+  await expect(page.locator('#v-state .text')).toHaveText('connected');
+
+  await page.evaluate(() => (window as unknown as { reconnectTest: { drop: (a?: number, d?: number) => void } }).reconnectTest.drop(5, 8000));
+  await page.evaluate(() => (document.getElementById('drawn') as HTMLElement & { retry(): void }).retry());
+  expect(await page.evaluate(() => (window as unknown as { reconnectTest: { retryCalls: number } }).reconnectTest.retryCalls)).toBe(3);
+  expect((await dbg(page, 'drawn')).status).toBe('connected');
+});

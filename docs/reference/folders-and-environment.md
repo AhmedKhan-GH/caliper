@@ -151,6 +151,19 @@ These expert variables override the default memory budgets and pressure level ac
 | `CALIPER_INTERP_MEMORY_BUDGET` | Overrides the byte budget of `MemoryGuard` in `caliper.interp`. See [Interpretability Memory Budgets](../development/platform-and-memory.md#interpretability-memory-budgets). |
 | `CALIPER_MEMORY_PRESSURE_OVERRIDE` | Forces the memory-pressure level to `normal`, `warning`, or `critical` for tests and diagnosis. |
 
+## Progress Watchdog Variables
+
+These variables override the silence watchdog intervals across Caliper App, Caliper MCP, Caliper HTTP API, and Caliper Agent. Every watchdog defaults to 30 seconds, which equals three 10-second heartbeat intervals of Caliper Wire Protocol. Each watchdog resets when output, tokens, or protocol events arrive. Values accept plain numbers (milliseconds for `*_MS`, seconds for `*_S`) or duration suffixes such as `500ms`, `30s`, or `2m`.
+
+| Variable | Meaning |
+|---|---|
+| `CALIPER_WATCHDOG_SILENCE_MS` | Default silence limit in milliseconds for progress watchdogs when no specific variable applies. Default 30,000 ms (30 seconds). |
+| `CALIPER_ACP_SILENCE_MS` | Silence limit in milliseconds for ACP setup requests and before the side chat marks a turn `STALLED`. Default 30,000 ms (30 seconds). |
+| `CALIPER_MCP_SILENCE_MS` | Silence limit in milliseconds for Caliper MCP requests while no progress arrives. Default 30,000 ms (30 seconds). |
+| `CALIPER_QUERY_SILENCE_MS` | Silence limit in milliseconds for workspace database queries while no rows or DuckDB progress arrive. Default 30,000 ms (30 seconds). |
+| `CALIPER_PROBE_SILENCE_MS` | Silence limit in milliseconds for `caliper-agent probe` requests between streamed tokens. Default 30,000 ms (30 seconds). |
+| `CALIPER_PROBE_SILENCE_S` | Silence limit in seconds for `caliper-agent probe` requests between streamed tokens. Default 30 seconds. |
+
 ## Startup Log Lines
 
 The `caliper` executable writes these to stderr and, for the renderer, to the Activity pane.

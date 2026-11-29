@@ -79,7 +79,7 @@ When `CALIPER_AGENT_OFFLINE=1` is set, the agent connects to no model server off
 <python> -I -m caliper_agent probe --preset ollama --model <id> --cache-dir <settings folder>
 ```
 
-For an OpenAI-compatible server, the probe lists server models and sends two streaming requests. One asks the model to call a tool with fixed arguments, and one asks it to name the color of a small PNG. Each request allows at most 1,024 output tokens and 60 seconds. The probe records the context length when the server reports one.
+For an OpenAI-compatible server, the probe lists server models and sends two streaming requests. One asks the model to call a tool with fixed arguments, and one asks it to name the color of a small PNG. Each request allows at most 1,024 output tokens and uses a 30-second silence watchdog instead of a fixed total cap. The watchdog resets when tokens arrive, and `CALIPER_PROBE_SILENCE_S` or `CALIPER_PROBE_SILENCE_MS` overrides the silence limit. The probe records the context length when the server reports one.
 
 For a server on this machine, the probe also queries Ollama `POST /api/show` for model metadata, which loads nothing. It stores the bytes of context cache per token as the quirk `kv_bytes_per_token`. A non-Ollama server answers 404, and the probe stores nothing. Metadata context length is the model maximum rather than the active server setting, thus the probe ignores it. After the test requests load the model, the probe reads Ollama `GET /api/ps` for the active context length. If that call fails, the context length stays unknown.
 
