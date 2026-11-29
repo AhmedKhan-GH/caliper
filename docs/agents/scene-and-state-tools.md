@@ -1,6 +1,6 @@
 # Scene and State Tools
 
-An agent edits scenes, cameras, state variables, selections, controls, the time cursor, annotations and layout locks in the open blueprint with the tools on this page and the tools of [MCP Server](mcp-server.md). The builder pages describe what each key does. This page lists the tools, their arguments and their answers. The exact schemas are in the command table, and `tools/list` serves them.
+An agent edits scenes, cameras, state variables, selections, controls, the time cursor, annotations, and layout locks in the open blueprint of Caliper App with the tools on this page and [Caliper MCP](mcp-server.md). The builder pages describe what each key does. This page lists the tools, their arguments, and their answers. Exact schemas live in the command table, and `tools/list` serves them.
 
 ## Tool Kinds
 

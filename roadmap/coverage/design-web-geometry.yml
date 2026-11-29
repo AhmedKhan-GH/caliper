@@ -10,7 +10,7 @@ summary: The plan page design/web-geometry.md, which only the sprint4 branch hol
   version.
 entries:
 - heading: What is built and what is planned
-  item: Nothing on the page is built; the built pieces on the sprint2 branch are the web viewer module,
+  item: Nothing on the page is built, and the built pieces on the sprint2 branch are Caliper Web,
     the heatmap colormap in WGSL, and points on the geometry path.
   ids:
   - EMB-04

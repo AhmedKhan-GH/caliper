@@ -32,7 +32,7 @@ features:
     title: Release Tags and Changelog
     status: planned
     scope: supporting
-    summary: The tags mark only releases, with the leftover rebase backup tags deleted, version tags for the app, the SDK, Caliper LIB and Caliper Embed, and a CHANGELOG that records each release.
+    summary: The tags mark only releases, with the leftover rebase backup tags deleted, version tags for Caliper App, Caliper SDK, Caliper Python, and Caliper Embed, and a CHANGELOG that records each release.
     depends_on: []
     issue: null
 
@@ -53,10 +53,10 @@ features:
     issue: null
 
   - id: HYG-07
-    title: Generated API Reference
+    title: Generated Reference
     status: built
     scope: supporting
-    summary: The docs generate the Python and C API reference from the docstrings and the header comments, and thus the reference always matches the code.
+    summary: The docs generate the Caliper Python and C interface references from docstrings and header comments, and thus the reference always matches the code.
     depends_on: []
     branches: [roadmap/coverage]
     in_progress: true

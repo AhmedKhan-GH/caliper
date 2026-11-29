@@ -4,11 +4,11 @@ kind: reference
 
 # Shot and Serve Commands
 
-This page describes `caliper shot`, which writes a PNG of an instrument page, and `caliper serve`, which runs the hub of wire protocol v3.
+This page describes two Caliper CLI subcommands. `caliper shot` writes a PNG of an instrument page, and `caliper serve` runs the Caliper Wire Protocol hub.
 
 ## `caliper shot`
 
-Draws the app's instrument page for one instrument without a window, and writes the last frame as a PNG. It draws the same page that the app draws for the instrument. The page has the page bar and the status bar. While a job runs or a failure is kept, it also has the jobs tray's strip above the status bar. All three are absent when `CALIPER_CHROMELESS=1`. The dock space fills the area they leave, with docking by role and the instrument's own frame. The tray's strip appears once a job has run for half a second. Thus a shot of an instrument that starts a job when it launches needs more than 30 frames to show it.
+Draws the Caliper App instrument page for one instrument without a window, and writes the last frame as a PNG. It draws the same page that the app draws for the instrument. The page has the page bar and the status bar. While a job runs or a failure is kept, it also has the jobs tray's strip above the status bar. All three are absent when `CALIPER_CHROMELESS=1`. The dock space fills the area they leave, with docking by role and the instrument's own frame. The tray's strip appears once a job has run for half a second. Thus a shot of an instrument that starts a job when it launches needs more than 30 frames to show it.
 
 `shot` finds the instrument in [the search order](cli.md#search-order), with the `--instruments` folders first. It launches the instrument as the app does, draws the frames at about 60 a second, and writes the last one:
 
@@ -35,14 +35,14 @@ Nothing appears on screen. `shot` draws into the renderer's offscreen canvas, th
 - When `CALIPER_DATA_DIR` is set and not empty, the stores and the instrument's data folder `data/<id>/` are in that folder, as they are for the app. An image can thus show data that the instrument saved there.
 - When it is not set, `shot` creates a temporary folder under the system's temporary folder (`TMPDIR` on macOS and Linux, `TMP` or `TEMP` on Windows) and uses it as the app-data folder. It removes the folder before it exits. The instrument starts with an empty data folder, and `shot` writes nothing in the real app-data folder.
 
-In both cases `shot` searches the user instruments folder, as the app does, and only reads it. `--workspace` and `CALIPER_WORKSPACE` name the builder's workspace as they do for the app ([Workspace](cli.md#workspace)). Without them the workspace is `workspace/` in the app-data folder, which is the temporary one when `CALIPER_DATA_DIR` is not set. It opens only when a command script, a blueprint-based instrument or a command of Caliper API needs it. The session's `capture.frame` reads the canvas back at the end of the next frame. `shot` loads the display face only when `CALIPER_DISPLAY_FONT` names it, because only the landing screen's wordmark uses it.
+In both cases `shot` searches the user instruments folder, as the app does, and only reads it. `--workspace` and `CALIPER_WORKSPACE` name the builder's workspace as they do for the app ([Workspace](cli.md#workspace)). Without them the workspace is `workspace/` in the app-data folder, which is the temporary one when `CALIPER_DATA_DIR` is not set. It opens only when a command script, a blueprint-based instrument, or a Caliper HTTP API command needs it. The session's `capture.frame` reads the canvas back at the end of the next frame. `shot` loads the display face only when `CALIPER_DISPLAY_FONT` names it, because only the landing screen's wordmark uses it.
 
 For an instrument written as a blueprint, `shot` draws the blueprint page. The instrument is one of these:
 
 - A blueprint-based instrument that the search finds by its manifest id, such as `local.run42-dashboard`.
 - The workspace's instrument of that id, when no search folder has an instrument with the id and the id is a workspace instrument id (a lowercase letter, then up to 63 lowercase letters, digits, `_` and `-`, with no dots).
 
-Once the workspace is open and the command script, if any, is done, `shot` opens the instrument. It uses `instrument.open` when the instrument is in the workspace and its file otherwise. Then it draws at least 10 more frames so that the plots fit their data, and writes the last one. A command script can therefore build and save the instrument in the same run. When the workspace has no such instrument, `shot` exits with 1. Whatever `--launch` named, an `instrument.open` that succeeds while `shot` runs shows the blueprint page from then on, as in the app. It can come from the command script or through Caliper API.
+Once the workspace is open and any command script finishes, `shot` opens the instrument. It uses `instrument.open` for a workspace instrument and the file path otherwise. Then it draws at least 10 more frames to fit the plots to their data, and writes the last frame. Thus a command script can build and save the instrument in the same run. When the workspace lacks that instrument, `shot` exits with 1. Any `instrument.open` from the command script or the HTTP interface switches `shot` to the blueprint page from then on.
 
 ```text
 CALIPER_COMMAND_SCRIPT=build.jsonl caliper shot --workspace ws --launch run42-dashboard --size 2560x1440 --out board.png
@@ -64,16 +64,16 @@ A library instrument runs as it runs in the app: its `on_init`, its frames and a
 
 ## `caliper serve`
 
-Runs the hub of [wire protocol v3](wire-protocol.md). Producers, such as training scripts, connect out to the hub and each becomes a session. Viewers (the browser viewer page, the notebook widget, the Caliper app) connect to it, list the sessions and attach to one. The hub needs no window, renderer or GPU, and listens on 127.0.0.1 only. [Hub Setup](../python/stream-links.md#hub-setup) explains how to use it, what it keeps, and its limits.
+Runs the [Caliper Wire Protocol](wire-protocol.md) hub. Producers, such as training scripts, connect to the hub and each becomes a session. Viewers (Caliper Web, the notebook widget, and Caliper App) connect to it, list the sessions, and attach to one. The hub needs no window, renderer, or GPU, and listens on 127.0.0.1 only. [Hub Setup](../python/stream-links.md#hub-setup) explains how to use it, what it keeps, and its limits.
 
 | Option | Meaning |
 |---|---|
 | `--port <n>` | The port to listen on, 0 to 65535. The default is 7340. 0 takes any free port. |
 | `--token-file <file>` | Read the session token from the first line of `<file>` instead of making a random one. The token must be 22 to 128 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`. On macOS and Linux, the file must not be readable or writable by other users (`chmod 600`). |
-| `--assets <dir>` | Serve the viewer page and its files from `<dir>`, such as the `caliper/_web/` folder of the `caliper` Python package. Without it, `/` answers with a short note that says where the page is. |
-| `--allow-control` | Forward viewers' controls, of [wire protocol 3.1](run-control-messages.md#hub-forwarding), to the script of each viewer's own session: pause, resume, step, setting a registered parameter and running a registered action. Off by default. Without it the hub answers every control with `forbidden`, and viewers show the controls without letting them be changed. |
+| `--assets <dir>` | Serve the browser page and its files from `<dir>`, such as `caliper/_web/` in Caliper Python. Without it, `/` answers with a short note on the page location. |
+| `--allow-control` | Forward viewer controls from [the wire protocol](run-control-messages.md#hub-forwarding) version 3.1 to the session script: pause, resume, step, parameter updates, and registered actions. This option is off by default. Without it, the hub answers every control with `forbidden`, and viewers display controls as read-only. |
 
-The options with a value also take the form `--port=<n>`. They apply only to `serve`, except `--allow-control`, which takes no value and also applies with `--api` (see [Caliper API](cli.md#caliper-api)). The token is never given on the command line, where other users could read it from the process list. Without `--token-file`, the hub makes a random token of 32 characters (24 random bytes) for this run.
+The options with a value also take the form `--port=<n>`. They apply only to `serve`, except `--allow-control`, which takes no value and also applies with `--api` (see [Caliper HTTP API](cli.md#caliper-http-api)). The token is never given on the command line, where other users could read it from the process list. Without `--token-file`, the hub makes a random token of 32 characters (24 random bytes) for this run.
 
 `serve` prints the viewer link and the producer address. Then it prints one line for each session that starts, resumes, ends or is forgotten:
 

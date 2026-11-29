@@ -1,8 +1,8 @@
-# Python API
+# Caliper Python Reference
 
-The `caliper` Python package gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. It runs on Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, with a wheel tagged `macosx_14_0_arm64`. Setup steps live in [Installation](../introduction/installation.md).
+Caliper Python gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. It runs on Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, with a wheel tagged `macosx_14_0_arm64`. Setup steps live in [Installation](../introduction/installation.md).
 
-The calls of the `caliper` Python package and `caliper.live` live on these pages:
+The calls of Caliper Python and `caliper.live` live on these pages:
 
 - [View Calls](view-calls.md): `show`, `points`, `series`, `histogram`, and `watch`, with the rate limit.
 - [Routes and Inspection](routes-and-inspection.md): routing, `session`, `window`, `offscreen`, `run`, `spin`, `flush`, `close`, `remove`, the inspection helpers, and `caliper.live`.
@@ -37,10 +37,10 @@ View names in a session are 1 to 63 bytes, and a session holds at most 64 views.
 | Variable | Effect |
 |---|---|
 | `CALIPER_SESSION` | `0` stops the first view call from opening a session (default `1`) |
-| `CALIPER_DATA_DIR` | Root of the session files (`<root>/live`) for the script, the session list of the Caliper app and `caliper-viewer`. Also the data directory of the in-process core when no `data_dir` is given. For the Caliper app it moves the whole app-data folder ([Folders and environment variables](../reference/folders-and-environment.md#app-data-folder)) |
+| `CALIPER_DATA_DIR` | Root of the session files (`<root>/live`) for the script, Caliper App, and Caliper Viewer (`caliper-viewer`). Also the data folder of Caliper Embed when no `data_dir` is set. For the app, it moves the app-data folder ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)) |
 | `CALIPER_VIEWER` | Path of `caliper-viewer` for `auto_launch` and `viewer_executable()` |
 | `CALIPER_PY_LOG` | Non-empty and not `0`: echo the log lines of the in-process core to stderr |
-| `CALIPER_PY_LIVE_APPLY` | `0`: in-process heatmaps and images use the embed v1.2 view path (`view_tensor` with `WAIT_GPU` on the frame thread) instead of the typed live views |
+| `CALIPER_PY_LIVE_APPLY` | `0`: in-process heatmaps and images use the Caliper Embed v1.2 view path (`view_tensor` with `WAIT_GPU` on the frame thread) instead of typed live views |
 
 ## Threading
 

@@ -1,10 +1,10 @@
 # Service Catalog
 
-The host serves 13 service ids, which are 9 services and their additive revisions. An instrument gets a service by id from `CaliperHost.get_service`. The call returns `NULL` for an id the host does not serve. An instrument lists the ids it cannot run without in its manifest. See [Manifest](../manifest.md).
+Caliper App serves 13 service ids, which are 9 services and their additive revisions. An instrument gets a service by id from `CaliperHost.get_service`. The call returns `NULL` for an id the host does not serve. An instrument lists the ids it cannot run without in its manifest. See [Manifest](../manifest.md).
 
 ## Revisions
 
-A revision of a service is a new id with a `_N` suffix after the version, for example `caliper.tensor_bridge.v1_2`. A revision is additive. Its table begins with a byte-identical copy of the previous table and appends entries, and the host keeps serving the older ids unchanged. An instrument built against `caliper.tensor_bridge.v1` keeps working when the host also serves `v1_2`. No service has an incompatible `.v2`. For the full rule, see [Compatibility and epochs](../../development/compatibility-and-epochs.md).
+A revision of a service is a new id with a `_N` suffix after the version, for example `caliper.tensor_bridge.v1_2`. A revision is additive. Its table begins with a byte-identical copy of the previous table and appends entries, and the host keeps serving the older ids unchanged. An instrument built against `caliper.tensor_bridge.v1` keeps working when the host also serves `v1_2`. No service has an incompatible `.v2`. For the full rule, see [Compatibility and Epochs](../../development/compatibility-and-epochs.md).
 
 ## Service IDs
 
@@ -28,4 +28,4 @@ Every `v1_N` row keeps the threading rule of the service it extends.
 
 ## Companion Types
 
-The services pass data in two interchange types instead of framework types. These are [`CaliperTensor`](../tensor-and-arrow-headers.md#tensor-header) for tensors and the [Arrow C Data Interface](../tensor-and-arrow-headers.md#arrow-header) for tables. Neither type depends on a framework, thus the SDK headers contain no torch or DuckDB type.
+The services pass data in two interchange types instead of framework types. These are [`CaliperTensor`](../tensor-and-arrow-headers.md#tensor-header) for tensors and the [Arrow C data interface](../tensor-and-arrow-headers.md#arrow-header) for tables. Neither type depends on a framework, thus Caliper SDK headers contain no torch or DuckDB type.

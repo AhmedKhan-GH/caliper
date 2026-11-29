@@ -23,7 +23,7 @@ entries:
   - REN-06
   - REN-07
 - heading: What is built and what is planned
-  item: The web viewer spike of the sprint 2 branch found the WebGPU constraints the design is shaped
+  item: The Caliper Web spike of the sprint 2 branch found the WebGPU constraints the design is shaped
     to.
   ids:
   - EMB-02
@@ -347,7 +347,7 @@ entries:
   - COR-25
   - EMB-16
 - heading: Decisions
-  item: Decisions on zero-copy as a hard requirement, the scene service, instruments adapting to the API,
+  item: Decisions on zero-copy as a hard requirement, the scene service, instruments adapting to the interface,
     and the particle instruments first.
   ids:
   - REN-08

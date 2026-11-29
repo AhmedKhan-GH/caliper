@@ -1,12 +1,12 @@
 # Run Control and Events
 
-An agent that uses `caliper-mcp` can add a control to the open blueprint, change a parameter of the script that the app is attached to, and read what happens in the app. This page describes the run commands, their approval rules and errors, and the command `events.wait`. The control commands are on [Blueprint Format](../builder/blueprint-format.md).
+An agent that uses Caliper MCP (`caliper-mcp`) can add a control to the open blueprint, change a parameter of the script attached to Caliper App, and read app events. This page describes the run commands, their approval rules and errors, and the command `events.wait`. Control commands appear in [Blueprint Format](../builder/blueprint-format.md).
 
-Each command is one MCP tool with the first dot of its name replaced by `_`, such as `run_set_param` and `events_wait`.
+Each command maps to one Caliper MCP tool with the first dot of its name replaced by `_`, such as `run_set_param` and `events_wait`.
 
 ## Run Commands
 
-The run commands act on the script that the app is attached to. The app sends each request as a CONTROL message of wire protocol 3.1 through the viewer connection that it already has. The agent never talks to the script. No request waits for the script. A value or an action reaches the script at its next step, and a `run` event reports what the script did.
+The run commands act on the script attached to the app. The app sends each request as a CONTROL message of Caliper Wire Protocol 3.1 through its active viewer connection. The agent never talks to the script directly, and no request blocks on the script. A value or action reaches the script at its next step, and a `run` event reports the outcome.
 
 | Command | Arguments | Result |
 |---|---|---|
@@ -32,7 +32,7 @@ A run command is of the effect class `run`. It changes the running script and no
 | Read only | Refused with `command.denied` |
 | Allow all | Runs |
 
-The card states the change and the script, such as "Set parameter lr to 0.005 in train.py. The change applies at the next step." Its buttons are Allow, Allow for this session, Always allow and Deny. For `run.set_param` and `run.action`, the two rule buttons name the target, such as "Always allow changes of lr". The rule is stored with the key `run.set_param:lr` in `agent-permissions.json`. Thus a rule allows one parameter or one action and not the whole command. The key of `run.pause` is the command name. The slider and the button of your own blueprint send their values directly, so they show no card.
+The card states the change and the script, such as "Set parameter lr to 0.005 in train.py. The change applies at the next step." Its buttons are Allow, Allow for this session, Always allow, and Deny. For `run.set_param` and `run.action`, the two rule buttons name the target, such as "Always allow changes of lr". The rule uses the key `run.set_param:lr` in `agent-permissions.json`. Thus a rule allows one parameter or one action rather than the whole command. The key for `run.pause` is the command name. Sliders and buttons in your own blueprint send values directly, thus they show no card.
 
 ## Run Command Errors
 
@@ -76,7 +76,7 @@ Each module of `model.named_modules()` is a point, with its dotted name, such as
 
 The run command errors above also apply, such as `run.not_attached`.
 
-Semantic probes keep `kind: "module"` and add `probe`, `layer` and `pattern` metadata. The `probe` value is `resid_pre`, `attn_out`, `mlp_in`, `mlp_out` or `attn_pattern`. The `layer` value is the decoder layer index, from zero. The read-only `attn_pattern` probe uses `softmax` for attention weights. Other semantic probes set `pattern` to null. Legacy module and head points omit these fields, and the MCP tool `intervene_points` preserves the same fields.
+Semantic probes keep `kind: "module"` and add `probe`, `layer`, and `pattern` metadata. The `probe` value is `resid_pre`, `attn_out`, `mlp_in`, `mlp_out`, or `attn_pattern`. The `layer` value is the decoder layer index, from zero. The read-only `attn_pattern` probe uses `softmax` for attention weights. Other semantic probes set `pattern` to null. Legacy module and head points omit these fields, and the Caliper MCP tool `intervene_points` preserves the same fields.
 
 ## Toggle Control
 
@@ -96,7 +96,7 @@ The app keeps the last 1,024 events in a ring. The command `events.wait` returns
 
 The result holds `events`, `cursor`, `lost` and `more`. The new `cursor` is past every event that the call looked at, also the events that did not match, thus the next call does not read them again. The key `lost` counts the events after the given cursor that the ring dropped before the call. The key `more` is true when more matching events wait beyond `limit`.
 
-When matching events wait, the call answers at once. Otherwise it holds the request until one comes or `timeout_s` ends. Other commands run while the call waits. `caliper-mcp` waits for the answer up to `timeout_s` plus the margin of a call of Caliper API. Hovers never enter the ring.
+When matching events wait, the call answers at once. Otherwise it holds the request until one arrives or `timeout_s` ends. Other commands run while the call waits. `caliper-mcp` waits for the answer up to `timeout_s` plus the margin of a Caliper HTTP API call. Hovers never enter the ring.
 
 Each event has the keys `seq`, `time`, `kind`, `panel`, `view` and `origin`. The key `seq` grows by one with each event, starting at 1. The key `time` is UTC ISO 8601 with milliseconds. The keys `panel` and `view` are null when they do not apply. The key `origin` is `ui` for the person, `script` for the running script, and otherwise the origin of the command. The kind adds its own keys.
 

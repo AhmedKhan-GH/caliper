@@ -6,60 +6,60 @@ ref: main
 summary: The plan page design/registry.md on main, read heading by heading; each plan heading has an entry
   or is listed as holding no feature.
 entries:
-- heading: Instrument registry
-  item: 'Nothing is built: the host has no Browse tab, registry client, download or index format; instruments
+- heading: Instrument Registry
+  item: 'Nothing is built: Caliper App has no Browse tab, registry client, download or index format, and instruments
     install from a local folder.'
   ids:
   - COR-18
   - COR-12
 - heading: Proposal
-  item: A registry at caliperapp.ai backed by a repository that takes publications by pull request; sideloading
+  item: A registry at caliperapp.ai backed by a repository that takes publications by pull request, while sideloading
     continues and the registry never gates loading.
   ids:
   - COR-18
-- heading: What the host would do
-  item: 'Browse tab: reads the index and lists releases that match the host''s platform and ABI epoch.'
+- heading: Host Behavior
+  item: 'Browse tab: reads the index and lists releases that match the host platform and Instrument ABI epoch.'
   ids:
   - COR-18
-- heading: What the host would do
+- heading: Host Behavior
   item: 'Install by id and version: download, sha256 check, place in the user instruments folder.'
   ids:
   - COR-18
-- heading: What the host would do
+- heading: Host Behavior
   item: Update and uninstall from the tab.
   ids:
   - COR-18
-- heading: What the host would do
+- heading: Host Behavior
   item: 'Compatibility filtering: incompatible releases are listed with the loader''s refusal text.'
   ids:
   - COR-18
-- heading: Metadata for each release
+- heading: Release Metadata
   item: 'Release entry fields: version, abi_epoch, min_host and per-platform artifacts with url and sha256,
     plus instrument id, name, summary, tags and source location.'
   ids:
   - COR-18
 - heading: Publishing
-  item: Authors open a pull request; automatic checks validate the entry, URLs, digests, epoch and min_host;
-    maintainer review is optional.
+  item: Authors open a pull request, automatic checks validate the entry, URLs, digests, epoch and min_host,
+    and maintainer review is optional.
   ids:
   - COR-18
-- heading: Open questions
+- heading: Open Questions
   item: Whether signing a release is required and by whom.
   ids:
   - COR-23
   - COR-24
-- heading: Open questions
+- heading: Open Questions
   item: Where the host stores the downloaded index and how long it trusts the cache.
   ids:
   - COR-18
-- heading: Open questions
+- heading: Open Questions
   item: How a release that depends on a libtorch version is described in the index.
   ids:
   - COR-18
   - COR-33
-- heading: Open questions
-  item: Whether the installed layout stays the flat sidecar folder or follows the plan in Instruments outside
-    the core.
+- heading: Open Questions
+  item: Whether the installed layout stays the flat sidecar folder or follows the plan in Instruments Outside
+    the Core.
   ids:
   - COR-16
   - COR-18

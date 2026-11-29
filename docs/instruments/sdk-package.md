@@ -1,6 +1,6 @@
-# SDK Package
+# Caliper SDK Package
 
-The SDK installs as the `caliper-sdk` CMake package, version 0.3.0. An instrument builds against it from its own folder with `find_package(caliper-sdk)` and `caliper_add_instrument()`. It needs nothing else from the Caliper source tree. The host runs on macOS 14 (Sonoma) or later, and an instrument built against the package targets the same minimum unless its project chooses another. [SDK Version](../development/compatibility-and-epochs.md#sdk-version) describes how the SDK version relates to the ABI epoch.
+Caliper SDK installs as the `caliper-sdk` CMake package, version 0.3.0. An instrument builds against the package from its own folder with `find_package(caliper-sdk)` and `caliper_add_instrument()`. It needs nothing else from the Caliper source tree. Caliper App runs on macOS 14 (Sonoma) or later, and an instrument built against the package targets the same minimum unless its project chooses another. [Caliper SDK Version](../development/compatibility-and-epochs.md#caliper-sdk-version) describes how the Caliper SDK version relates to the Instrument ABI epoch.
 
 ## Installation
 
@@ -12,13 +12,13 @@ cmake --build --preset release
 cmake --install cmake-build-release --prefix <sdk prefix> --component sdk
 ```
 
-The package records the version and the absolute path of the libtorch of the build that installed it. If you use the SDK on another machine, or if that libtorch moves, set `-DCALIPER_TORCH_DIR=<libtorch root>` to a copy of the same version (see [Variables](#variables)). An SDK installed from a build with `CALIPER_WITH_TORCH=OFF`, such as the `release-notorch` preset, names no libtorch and cannot build instruments that link it.
+The package records the version and the absolute path of the libtorch of the build that installed it. If you use the package on another machine, or if that libtorch moves, set `-DCALIPER_TORCH_DIR=<libtorch root>` to a copy of the same version (see [Variables](#variables)). A package installed from a build with `CALIPER_WITH_TORCH=OFF`, such as the `release-notorch` preset, names no libtorch and cannot build instruments that link it.
 
 ## Installed Files
 
 | Path under the prefix | Contents |
 |---|---|
-| `include/caliper/` | The ABI, the interchange types, the service headers, the C++ sugar and the adapters |
+| `include/caliper/` | Instrument ABI headers, interchange types, service headers, C++ sugar, and adapters |
 | `include/caliper-testing/` | The fixture host (`caliper/fixture_host.h`) and doctest (`doctest/doctest.h`) |
 | `share/caliper-sdk/ui_stack/` | The pinned sources of ImGui, ImPlot, ImPlot3D and ImGuiFileDialog with their licenses, and `ui_stack.txt`, the inputs of the [UI-stack hash](#ui-stack-hash) |
 | `share/caliper-sdk/licenses/` | The license of doctest |
@@ -45,28 +45,28 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH=<sdk prefix>
 cmake --build build
 ```
 
-`find_package(caliper-sdk 0.3)` accepts an installed SDK with major version 0 at or above 0.3. `find_package(caliper-sdk)` with no version accepts any installed SDK. While the major version is 0, that includes a later 0.x SDK built for another ABI epoch. In that case `caliper_add_instrument()` stops the configure step, because the `abi_epoch` of the manifest must equal the epoch of the SDK.
+`find_package(caliper-sdk 0.3)` accepts an installed package with major version 0 at or above 0.3. `find_package(caliper-sdk)` with no version accepts any installed package. While the major version is 0, that includes a later 0.x package built for another Instrument ABI epoch. In that case `caliper_add_instrument()` stops the configure step, because the `abi_epoch` of the manifest must equal the epoch of the package.
 
 ### Targets
 
 | Target | What it gives |
 |---|---|
 | `caliper::sdk` | The headers under `include/caliper/`. It compiles nothing. |
-| `caliper::ui_stack` | A static library compiled inside the build of the instrument from the pinned sources, with position-independent code and the UI-stack definitions of the host. It holds no GLFW or ImGui backend, because an instrument draws into the ImGui context of the host and never talks to a window or a graphics API. |
+| `caliper::ui_stack` | A static library compiled inside the build of the instrument from the pinned sources, with position-independent code and the UI-stack definitions of the host. It holds no GLFW or ImGui backend, because an instrument draws into the ImGui context of the host and never talks to a window or a graphics backend. |
 | `caliper::sdk_testing` | The fixture host and doctest, for the tests of an instrument without a window. See [C++ Sugar](cpp-sugar.md). |
 
-The UI stack ships as sources because a prebuilt static library would tie every instrument to the compiler, standard library, build type and runtime library of the SDK build. For example, on Windows a Release `/MD` library does not link into a Debug instrument, and ImGuiFileDialog uses the STL. The instrument compiles the sources with its own toolchain, which avoids these problems. The UI-stack hash names the commits, the `imconfig.h` and the definitions that the compile used.
+The UI stack ships as sources because a prebuilt static library would tie every instrument to the compiler, standard library, build type and runtime library of the Caliper SDK build. For example, on Windows a Release `/MD` library does not link into a Debug instrument, and ImGuiFileDialog uses the STL. The instrument compiles the sources with its own toolchain, which avoids these problems. The UI-stack hash names the commits, the `imconfig.h` and the definitions that the compile used.
 
 ### Variables
 
 | Variable | Value |
 |---|---|
-| `CALIPER_SDK_VERSION` | The SDK version, `0.3.0` |
-| `CALIPER_SDK_ABI_EPOCH` | The ABI epoch the headers speak, `4` |
+| `CALIPER_SDK_VERSION` | The Caliper SDK version, `0.3.0` |
+| `CALIPER_SDK_ABI_EPOCH` | The Instrument ABI epoch that the headers target, `4` |
 | `CALIPER_UI_STACK_HASH` | The [UI-stack hash](#ui-stack-hash) |
-| `CALIPER_TORCH_VERSION` | The version of the libtorch of the host, or empty when the SDK was built without libtorch |
+| `CALIPER_TORCH_VERSION` | The libtorch version of the host, or empty when the package builds without libtorch |
 | `CALIPER_MACOS_MIN` | The minimum macOS of the host, `14.0` by default. On macOS it becomes `CMAKE_OSX_DEPLOYMENT_TARGET` unless the project, `-DCMAKE_OSX_DEPLOYMENT_TARGET` or the environment variable `MACOSX_DEPLOYMENT_TARGET` chose one. |
-| `CALIPER_TORCH_DIR` | Where that libtorch is. It defaults to the absolute path of the libtorch of the build that installed the SDK, recorded in the package. It is a cache variable, so `-DCALIPER_TORCH_DIR=<libtorch root>` points it at another copy of the same version. |
+| `CALIPER_TORCH_DIR` | Where that libtorch is. It defaults to the absolute path of the libtorch of the build that installed the package, recorded in the package. It is a cache variable, so `-DCALIPER_TORCH_DIR=<libtorch root>` points it at another copy of the same version. |
 
 ## `caliper_add_instrument()`
 
@@ -85,7 +85,7 @@ caliper_add_instrument(<target>
 | `MANIFEST` | The manifest the author writes. Required. Its file name must be `<stem>.caliper.toml`, because the loader pairs a manifest with the library of the same stem. |
 | `OUTPUT_NAME` | The stem of the library and the manifest. The default is `<target>`. |
 | `OUTPUT_DIRECTORY` | Where the library and the stamped manifest go. The default is `instruments/` in the top build folder. A relative path starts at the current build folder. |
-| `TORCH` | Link the libtorch that the SDK names. See [LibTorch Linking](#libtorch-linking). |
+| `TORCH` | Link the libtorch that the package names. See [LibTorch Linking](#libtorch-linking). |
 
 The function builds the shared library `lib<stem>.dylib` on macOS or `<stem>.dll` on Windows as C++20. It links the library privately to `caliper::sdk` and `caliper::ui_stack`, and it defines `CALIPER_INSTRUMENT_EXPORT`. The library and the stamped manifest always share one folder, also under multi-configuration generators.
 
@@ -95,10 +95,10 @@ The configure step fails, and names the manifest and the problem, when one of th
 
 - `[instrument]` lacks `id`, `name` or `version`, or one of them is not a string.
 - `id` is not a valid [instrument id](manifest.md#instrument-ids), `name` is empty, or `version` is not strict semver.
-- `[compat]` lacks `abi_epoch`, `abi_epoch` is not an integer of at least 1, or it differs from the epoch of the SDK.
+- `[compat]` lacks `abi_epoch`, `abi_epoch` is not an integer of at least 1, or it differs from the Instrument ABI epoch of the package.
 - `[compat].min_host` is present and is not strict semver.
 - The manifest has a `[build]` table.
-- `[compat].torch` is present without `TORCH`, or it differs from the libtorch version of the SDK.
+- `[compat].torch` is present without `TORCH`, or it differs from the libtorch version of the package.
 
 The check reads only the scalar keys of `[instrument]` and `[compat]`. It reads them from `[table]` headers and single-line `key = value` pairs with string or integer values.
 
@@ -123,12 +123,12 @@ Under the Ninja and Makefile generators, a changed copy also relinks the library
 
 With `TORCH`, `caliper_add_instrument()` does these steps:
 
-- It fails at configure time when the SDK was built without libtorch.
+- It fails at configure time when the package has no libtorch.
 - It finds libtorch at `CALIPER_TORCH_DIR`, and it fails unless the version equals `CALIPER_TORCH_VERSION`.
 - It links libtorch. On macOS it also sets the build rpath to the `lib` folder of libtorch and links `libobjc`, which the torch adapter needs.
 - It copies no libtorch DLL on Windows, because the host executable carries them and an instrument never brings a second copy.
 
-A process holds one libtorch, so an instrument links the version of the host or none (see [Embedding](../introduction/architecture.md#embedding)). See [MNIST Example](mnist-example.md#manifest-and-build) for a complete standalone build with `TORCH`.
+A process holds one libtorch, so an instrument links the version of the host or none (see [Caliper Embed](../introduction/architecture.md#caliper-embed)). See [MNIST Example](mnist-example.md#manifest-and-build) for a complete standalone build with `TORCH`.
 
 ## UI-Stack Hash
 

@@ -9,9 +9,9 @@ nav:
       - Rendering: rendering.md
       - Trust Model: trust-model.md
   - Reference:
-      - Instrument Contract: instrument-contract.md
+      - Instrument ABI: instrument-contract.md
       - Manifest: manifest.md
-      - SDK Package: sdk-package.md
+      - Caliper SDK Package: sdk-package.md
       - C++ Sugar: cpp-sugar.md
       - Tensor and Arrow Headers: tensor-and-arrow-headers.md
       - Adapters: adapters.md

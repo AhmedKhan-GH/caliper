@@ -1,22 +1,22 @@
 # Program Embedding
 
-A program that owns its own window can run Caliper instruments inside a view of
-that window. It links the `caliper-embed` package, a shared library with a C
-interface, and drives the core with five calls from its own event loop. This
-guide builds such a program outside this repository, from the package to a
-first run that opens no window.
+A program that owns its own window runs Caliper instruments inside a view of
+that window through Caliper Embed. It links the `caliper-embed` package, a
+shared library with a C interface, and drives the core with five calls from its
+own event loop. This guide builds that program outside this repository, from the
+package to a first windowless run.
 
 ```mermaid
 flowchart LR
-    pkg[caliper-embed package] -->|link| host[Host program]
-    host -->|create core and attach canvas| core[Core]
-    core -->|load instrument| instrument[Instrument]
+    pkg["caliper-embed Package"] -->|link| host["Host Program"]
+    host -->|create core and attach canvas| core["Caliper Embed Core"]
+    core -->|load instrument| instrument["Instrument"]
     host -->|one frame per tick| core
 ```
 
-The host links the package, then creates the core, attaches a canvas, loads an instrument and pumps frames.
+The host links the package, then creates the core, attaches a canvas, loads an instrument, and pumps frames.
 
-The contract behind each step is in [Embedding API](embedding-api.md).
+The contract behind each step is in [Caliper Embed](embedding-api.md).
 `examples/embed_host` is a complete program that follows this guide.
 
 The steps use macOS with Metal. Windows uses the same package with Vulkan
@@ -25,7 +25,7 @@ The steps use macOS with Metal. Windows uses the same package with Vulkan
 ## Installation
 
 Build the core and install the `embed` component into a prefix of your choice.
-The prefix can be the one that holds the SDK or a separate one.
+The prefix can match the Caliper SDK prefix or use a separate folder.
 
 ```sh
 cmake --preset release
@@ -118,10 +118,11 @@ The core looks for instruments in `instruments_dir`, then in the folders of
 `CALIPER_INSTRUMENT_PATH`, then in the user instruments folder, and last in an
 `instruments` folder beside the executable.
 
-An instrument loads when its ABI epoch and UI-stack hash match those of the core,
-and the core serves the services that the instrument requires
-([Compatibility and Epochs](../development/compatibility-and-epochs.md)). This holds for
-instruments built against the `caliper-sdk` package of the same core build.
+An instrument loads when its Instrument ABI epoch and UI-stack hash match the
+core, and the core provides the required services
+([Compatibility and Epochs](../development/compatibility-and-epochs.md)). This
+holds for instruments built against Caliper SDK (`caliper-sdk`) from the same
+core build.
 
 Without `data_dir`, the core keeps its stores in the app-data folder. This is
 the folder that `CALIPER_DATA_DIR` names when it is set. Otherwise it is the

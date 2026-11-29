@@ -18,7 +18,7 @@ watch = caliper.watch(model, optimizer, activations=False, groups=False)
 
 Passing an optimizer activates four behaviors automatically:
 
-- **Stream server:** Starts `caliper.serve()` if no server runs and keeps the shared-memory session closed so views never duplicate in the Caliper app.
+- **Stream server:** Starts `caliper.serve()` if no server runs and keeps the shared-memory session closed so views never duplicate in Caliper App.
 - **Automatic checkpoint:** Attaches a step pre-hook to `optimizer.step()` that calls `caliper.step()` once per batch before weights update. Do not call `caliper.step()` manually when you pass an optimizer.
 - **Automatic views:** Publishes the `loss` series from the last 0-D `backward()` tensor and the `lr` series from parameter group 0. It also publishes the `model` scene with one box per watched module.
 - **Live learning rate:** Registers a log-scale `lr` parameter slider that scales every optimizer group cleanly, even under a PyTorch learning rate scheduler.
@@ -40,7 +40,7 @@ output = model(data)
 caliper.step()
 ```
 
-In a managed run launched by the Caliper app (`CALIPER_RUN_DIR` set), `caliper.watch(model)` hooks each forward pass as the checkpoint automatically. Omit manual `caliper.step()` calls in managed runs as well.
+In a managed run launched by Caliper App (`CALIPER_RUN_DIR` set), `caliper.watch(model)` hooks each forward pass as the checkpoint automatically. Omit manual `caliper.step()` calls in managed runs as well.
 
 ## Activations, Gradients, and Groups
 
