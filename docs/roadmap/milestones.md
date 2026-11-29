@@ -6,17 +6,17 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 
 | Milestone | Scope | Status | Pull Request |
 |---|---|---|---|
-| M0, Reconciled Base | Graphics layer, scenes, protocol 3.2, picking | Done | [#24](https://github.com/AhmedKhan-GH/caliper/pull/24) |
-| M1, Agent-Built Instruments | Live scene panels, controls, run control and events over MCP in blueprint-based instruments | Done | [#25](https://github.com/AhmedKhan-GH/caliper/pull/25) |
+| M0, Reconciled Base | Graphics layer, scenes, Caliper Wire Protocol 3.2, picking | Done | [#24](https://github.com/AhmedKhan-GH/caliper/pull/24) |
+| M1, Agent-Built Instruments | Live scene panels, controls, run control, and events over Caliper MCP in blueprint-based instruments | Done | [#25](https://github.com/AhmedKhan-GH/caliper/pull/25) |
 | M2, GPU Programs | Agent-written WGSL over live tensors, stages, sandbox, first ablation | Done | [#27](https://github.com/AhmedKhan-GH/caliper/pull/27) |
 | M3, Instrument Building | Tensor-derived entities, operators, shared state, time cursor, annotations and all control kinds in blueprint-based instruments | Done | [#28](https://github.com/AhmedKhan-GH/caliper/pull/28) |
-| M4, Hosted Runs | Start, fork and stop a model's run from Caliper and over MCP | Done | [#26](https://github.com/AhmedKhan-GH/caliper/pull/26) |
-| M5, Programmable Graphics | Pieces with a derive half in the run and a draw half in the viewer, written by the agent, in the app and the browser | Done | [#34](https://github.com/AhmedKhan-GH/caliper/pull/34) |
+| M4, Hosted Runs | Start, fork, and stop a model run from Caliper App and over Caliper MCP | Done | [#26](https://github.com/AhmedKhan-GH/caliper/pull/26) |
+| M5, Programmable Graphics | Pieces with a derive half in the run and a draw half in the viewer, written by the agent, in Caliper App and Caliper Web | Done | [#34](https://github.com/AhmedKhan-GH/caliper/pull/34) |
 | M6, Graphics Consolidation | Library scene pieces, typed resources, dashboard parity, and removal of the built-in draw route | Done | [#42](https://github.com/AhmedKhan-GH/caliper/pull/42) |
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/AhmedKhan-GH/caliper/pull/45), [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M9, Saved and Editable Instruments | Bundling workspace pieces into saved blueprint-based instruments, and the node editor | Planned | |
-| M10, Browser Parity | The rest of an instrument in the browser | Planned | |
+| M10, Browser Parity | The rest of an instrument in Caliper Web | Planned | |
 | M11, Training Debugger | First acceptance demo | Planned | |
 | M12, Image Sequences and Training Data | Image grids, sequences, augmentation preview | Planned | |
 | M13, World-Model Playground | Second acceptance demo | Planned | |
@@ -32,11 +32,11 @@ Each milestone ends in a state that works. A milestone is done when the release 
 
 ## Agent-Built Instruments
 
-M1 lets an agent build a live instrument on a running script through MCP alone. The script needs one line, `caliper.watch(model, optimizer)`. The agent adds a scene panel and controls, and a slider changes the learning rate at the next step after an approval card. A click in the scene returns to the agent as an event.
+M1 lets an agent build a live instrument on an active script through Caliper MCP alone. The script needs one line, `caliper.watch(model, optimizer)`. The agent adds a scene panel and controls, and a slider changes the learning rate at the next step after an approval card. A click in the scene returns to the agent as an event.
 
 ## Hosted Runs
 
-M4 lets a person or an agent start a model's run from Caliper, with no script of their own. A run can be forked at a checkpoint with a changed parameter, and the two runs show side by side. A review card states exactly what runs before it starts.
+M4 lets a person or an agent start a model run from Caliper App, with no custom script. A run can be forked at a checkpoint with a changed parameter, and the two runs show side by side. A review card states exactly what runs before it starts.
 
 ## GPU Programs
 
@@ -54,15 +54,15 @@ The original M5 induction-head demo left the product repository during product f
 
 ## Graphics Consolidation
 
-M6 supplies library pieces for points, lines, arrows, boxes, meshes, images, depth maps, segmentation masks, camera frustums, surfaces, and paths. The pieces use the same manifest and WGSL contract as an agent's own graphics. The scene view, points view, and browser module draw through these pieces. The `caliper` Python package keeps `caliper.scene` as the interface for a script that logs common shapes.
+M6 supplies library pieces for points, lines, arrows, boxes, meshes, images, depth maps, segmentation masks, camera frustums, surfaces, and paths. The pieces use the same manifest and WGSL contract as an agent's own graphics. The scene view, points view, and Caliper Web draw through these pieces. Caliper Python keeps `caliper.scene` as the interface for a script that logs common shapes.
 
-Piece resources accept `u8` and `u16` elements and typed textures. Large resource versions travel in parts, then each viewer assembles a complete version before it draws. The [piece reference](../agents/pieces.md#piece-sources) lists the capacities, and the [wire reference](../reference/wire-protocol-3-2.md#resource-parts) defines the parts.
+Piece resources accept `u8` and `u16` elements and typed textures. Large resource versions travel in parts, then each viewer assembles a complete version before it draws. The [piece reference](../agents/pieces.md#piece-sources) lists the capacities, and [Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md#resource-parts) defines the parts.
 
-[ABI epoch 3](../development/compatibility-and-epochs.md#host-abi-epoch-and-service-revisions) removed the geometry and export services, and the legacy demos and archived C++ instruments that depended on them left the repository. ABI epoch 4 later unified the C ABI under the instrument contract.
+[Instrument ABI epoch 3](../development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions) removed the geometry and export services, and legacy demos and archived C++ instruments that depended on them left the repository. Instrument ABI epoch 4 later unified the C interface under Instrument ABI.
 
-Library pieces now own every scene draw, and each sender uses the piece form for every scene batch. The change removes the built-in draw route and stage hooks. A read-only converter preserves old per-shape recordings. The Vulkan renderer stays for the Windows interface, and the graphics layer's Vulkan backend remains planned. The browser dashboard draws programs, series labels and colors, controls, and layout from the same blueprint as the app. Viewer controls keep the origin restrictions.
+Library pieces now own every scene draw, and each sender uses the piece form for every scene batch. The change removes the built-in draw route and stage hooks. A read-only converter preserves old per-shape recordings. The Vulkan renderer stays for the Windows interface, and the graphics layer's Vulkan backend remains planned. Caliper Web draws programs, series labels and colors, controls, and layout from the same blueprint as the app. Viewer controls keep the origin restrictions.
 
-The library tests check pixels and picks, and the app and browser comparison tests cover each piece. All acceptance tests and the MNIST dashboard comparison check the app and browser against the same recorded data. [Testing](../development/testing.md) describes the test suites.
+The library tests check pixels and picks, and comparison tests for the app and Caliper Web cover each piece. All acceptance tests and the MNIST dashboard comparison check the app and Caliper Web against the same recorded data. [Testing](../development/testing.md) describes the test suites.
 
 ## Circuit Tracing and Steering
 
@@ -70,4 +70,4 @@ M7 and M8 delivered live tensor publication and controls for TransformerLens, ci
 
 ## Later Milestones
 
-M9 adds saved and editable instruments with the node editor. M10 completes browser parity beyond the dashboard viewer. M11 to M14 cover the two acceptance demos, image data, and vector drawing. M15 and M16 defer recordings, timelines, and custom WebAssembly views.
+M9 adds saved and editable instruments with the node editor. M10 completes Caliper Web parity beyond the dashboard viewer. M11 to M14 cover the two acceptance demos, image data, and vector drawing. M15 and M16 defer recordings, timelines, and custom WebAssembly views.

@@ -2,11 +2,11 @@
 
 Caliper MCP queries feature dictionaries, example windows, attribution graphs, activation sweeps, and hosted inference runs.
 The model, transcoders, and sparse autoencoders stay inside the Python process.
-The app forwards bounded requests over wire protocol v3 and never blocks its render thread on model execution.
+Caliper App forwards bounded requests over Caliper Wire Protocol and never blocks its render thread on model execution.
 
 ## Commands
 
-Each command maps to one MCP tool by replacing the dot with an underscore, such as `trace_run` or `patch_sweep`.
+Each command maps to one Caliper MCP tool whose name replaces the dot with an underscore, such as `trace_run` or `patch_sweep`.
 Read commands use the `read` effect.
 `trace.run`, `patch.sweep`, and `trace.validate` use the `run` effect and follow the run approval rules.
 
@@ -56,8 +56,8 @@ finally:
 ```
 
 `InterpretationService` queues at most 32 pending requests and executes them at `caliper.step()`.
-`trace.status` returns cached state immediately without running a model forward pass.
-`feature.show` and `feature.examples` suspend active interventions so feature activations reflect the clean baseline.
+`trace.status` returns cached state immediately without a model forward pass.
+`feature.show` and `feature.examples` suspend active interventions, thus feature activations reflect the clean baseline.
 Missing resources return structured error codes such as `interpret.missing_dictionary`, `interpret.missing_trace`, and `interpret.unsupported`.
 
 ## Example Panel Bindings
@@ -86,7 +86,7 @@ For graphs above 512 nodes (up to 8,192 nodes), `trace.label_text` has shape `(8
 `attribution_graph@1` fits token columns horizontally and layer bands vertically in an orthographic projection.
 Nodes within each `(layer, position)` cell sort in descending influence order.
 When the projected node radius falls below two physical pixels, the draw shader renders a single-pixel density marker that preserves the node color and pick ID.
-Zooming in restores full node shapes once the radius reaches two pixels.
+A closer zoom restores full node shapes once the radius reaches two pixels.
 
 ### Output Bars
 
@@ -115,10 +115,10 @@ It also registers actions `run`, `apply_clamp`, `reset`, and `generate`.
 `caliper.param("prompt", "")` registers a free-text parameter under the `text_params` wire capability.
 Values accept up to 4,096 UTF-8 bytes without embedded NUL characters.
 Blueprint controls with `kind = "text"` bind to `param:prompt`, while read-only `kind = "readout"` controls display `param:output.baseline`, `param:output.steered`, and `param:output.status`.
-Pressing Return or leaving the prompt field retraces the graph, updates output bars, regenerates continuations, and refreshes examples at the next run boundary.
+When you press Return or leave the prompt field, the app retraces the graph, updates output bars, regenerates continuations, and refreshes examples at the next run boundary.
 
 ## Structured Wire Metadata
 
-Interpretation requests travel over wire protocol v3 CONTROL and CONTROL_REPLY frames when both peers announce `interpretation`.
+Interpretation requests travel over Caliper Wire Protocol CONTROL and CONTROL_REPLY frames when both peers announce `interpretation`.
 Requests use `op = "interpret"` with `{"version": 1, "method": ..., "params": ...}`, and replies return `queued`, `ok`, or `error` with structured JSON payloads.
 Each structured payload has a 256 KiB byte limit, at most eight nesting levels, 64 keys per object, 512 items per list, and 16,384 total values.

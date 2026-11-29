@@ -124,7 +124,7 @@ The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) f
 
 | Submodule | Pinned Commit | Repository | Role |
 |---|---|---|---|
-| `third_party/glfw` | `3d89365fdb7449487993515156cf81011dc6121c` | `https://github.com/glfw/glfw.git` | Window creation, input events, and graphics surface setup for `libcaliper`. |
+| `third_party/glfw` | `d9d6f0f1f967807ffade6598ea9a631ebaf37a56` | `https://github.com/glfw/glfw.git` | Window creation, input events, and graphics surface setup for `libcaliper`. |
 | `third_party/glm` | `6f14f4792a0cde5d0cf2c910506724d61cb95834` | `https://github.com/g-truc/glm.git` | Header-only vector and matrix mathematics for 3-D scenes and cameras. |
 | `third_party/imgui` | `5098ce161db7f3919630b2b575347fc3b2ce5c62` | `https://github.com/ocornut/imgui.git` | Immediate-mode UI library (part of the ABI-pinned UI stack). |
 | `third_party/implot` | `93c801b4bb801c5c11031d880b6af1d1f70bd79d` | `https://github.com/epezent/implot.git` | 2-D plotting library for ImGui (part of the ABI-pinned UI stack). |

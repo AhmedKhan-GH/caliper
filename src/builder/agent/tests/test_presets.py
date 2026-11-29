@@ -51,7 +51,7 @@ def test_the_presets_equal_the_docs_page():
         if preset.key_env:
             assert f"`{preset.key_env}`" in key, name
     # The second table: every service that a preset reaches, with its documented base URL.
-    sources = _table_after(text, "Every base URL was read from")
+    sources = _table_after(text, "Every base URL came from")
     sources = [r for r in sources if r[2] != "Custom"]
     assert sorted(r[2] for r in sources) == sorted(p.name for p in PRESETS.values() if p.id not in ("anthropic", "custom"))
     for service, base, preset_name, _source in sources:

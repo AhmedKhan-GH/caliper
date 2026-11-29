@@ -1,6 +1,6 @@
 # Instrument Debugging
 
-An instrument with a library is a shared library that the host loads at runtime. Thus you attach a debugger to the running **`caliper`** host. A `Debug` build of the dylib carries your symbols, so you get source-level stepping and breakpoints inside `on_init`, `on_frame` and `on_cleanup`.
+A library instrument is a shared library that Caliper App loads at runtime. Thus you attach a debugger to the active `caliper` host process. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
 
 ```mermaid
 flowchart LR
@@ -13,7 +13,7 @@ Breakpoints in the instrument bind only after you open the instrument, because t
 
 ## Debugger Attachment
 
-Build both the host and your instrument with debug info. The host builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start the host with `caliper dev` and the instrument's build folder to load your debug build first.
+Build both the host and your instrument with debug info. The host builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start the host with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
 
 Attach to the running process and do not launch the host under the debugger. Then you skip the host's boot.
 
@@ -56,7 +56,7 @@ When the loader turns an instrument away, the diagnostic is on the **landing scr
 - A missing or malformed manifest
 - An `id` or `version` that disagrees with the descriptor
 - An unmet required service
-- An ABI-epoch mismatch
+- An Instrument ABI epoch mismatch
 
 The same rows name the fault for instruments that crashed and were quarantined. The Activity pane logs each `launch failed` and `quarantined` event with the instrument's name. If an instrument does not appear at all, run `caliper check` on its folder. It lists every manifest there, with the status and reason the host would give, and opens no window ([Instrument Commands](../reference/instrument-commands.md#caliper-check)).
 
@@ -64,7 +64,7 @@ A background job that faults or throws prints one line on the host's stderr, for
 
 When a fault interrupts the instrument's UI code, the host unwinds whatever the instrument left open and prints what it closed, for example `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. That line shows how far the frame got before the fault.
 
-**Trying again.** If the fault was a C++ exception, select the instrument and press `⌘R Restart` in the Inspector. The host releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers, not to load a fix. To run a rebuilt dylib, quit and start Caliper again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
+**Trying again.** If the fault was a C++ exception, select the instrument and press `⌘R Restart` in the Inspector. The host releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers, not to load a fix. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
 
 ## Data Location
 
@@ -112,5 +112,5 @@ Follow five core rules in every external C++ instrument:
 - **No raw graphics calls:** Never call OpenGL, Metal, or Vulkan directly from an instrument ([Architecture](../introduction/architecture.md#design-decisions)). Draw through ImGui, ImPlot, and ImPlot3D, and upload tensors through `tensor_bridge.v1` so the instrument runs identically on every backend.
 - **Frame thread vs worker thread:** Call `tensor_bridge.v1` only on the frame thread. Run LibTorch operations and `data.v1` queries only on worker threads ([MNIST Example](mnist-example.md#background-training)).
 - **Cancel within 100 ms:** Honor cancellation within 100 ms in every job loop by checking cancel status once per batch and once per download chunk.
-- **Exception boundary:** Do not catch exceptions across the ABI boundary. The C++ sugar exception walls already stop throws before they reach the host. Handle errors normally inside your instrument code.
+- **Exception boundary:** Do not catch exceptions across the Instrument ABI boundary. The C++ sugar exception walls already stop throws before they reach the host. Handle errors normally inside your instrument code.
 - **Visible optional service degradation:** Degrade visibly when an optional service is absent. Show a disabled panel such as `metrics: absent (ok)` instead of silent failure.

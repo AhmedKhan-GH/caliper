@@ -1,40 +1,40 @@
-# Instrument registry
+# Instrument Registry
 
-This page proposes a registry for instruments. Nothing described here is built. The host has no Browse tab, no registry client, no download and no index format. Today an instrument is installed from a local folder, with `caliper install <folder>` or by copying its manifest and library into the user instruments folder; see Caliper CLI (`docs/reference/cli.md`) and Manifest (`docs/instruments/manifest.md`).
+This page proposes a registry for instruments. Nothing described here is built. Caliper App has no Browse tab, no registry client, no download, and no index format. Today an instrument installs from a local folder with `caliper install <folder>` or by copying its manifest and library into the user instruments folder. See Caliper CLI (`docs/reference/cli.md`) and Manifest (`docs/instruments/manifest.md`).
 
 ## Proposal
 
-The registry is served at `caliperapp.ai`. A registry repository backs it, and the repository takes publications by pull request. The site serves the index that the repository holds, so the repository stays the record of what was published and who published it. A served registry lets users find and install instruments without knowing about git, and it keeps review of publications by pull request.
+The registry is served at `caliperapp.ai`. A registry repository backs it, and the repository takes publications by pull request. The site serves the index that the repository holds, and thus the repository stays the record of what was published and who published it. A served registry lets users find and install instruments without git, and it keeps review of publications by pull request.
 
-Sideloading continues to work and is not replaced. A registry lists instruments and helps the host find them, and it never gates what the host will load. The host loads what is in its instruments folders.
+Sideloading continues to work and is not replaced. A registry lists instruments and helps the host find them, and it never gates what the host loads. The host loads what is in its instruments folders.
 
-## What the host would do
+## Host Behavior
 
-- **Browse tab.** The landing screen gains a tab that reads the registry index, filters it to releases that match the host's platform and ABI epoch, and lists them with their summary and tags.
-- **Install by id and version.** A release is installed by its instrument id and version. The host downloads the artifact for its platform, checks the sha256 digest against the index, and places the manifest and library in the user's instruments folder. The existing loader then finds it like any other instrument.
+- **Browse tab.** The landing screen gains a tab that reads the registry index, filters it to releases that match the host platform and Instrument ABI epoch, and lists them with their summary and tags.
+- **Install by id and version.** A release installs by its instrument id and version. The host downloads the artifact for its platform, checks the SHA-256 digest against the index, and places the manifest and library in the user instruments folder. The existing loader then finds it like any other instrument.
 - **Update and uninstall.** The tab marks an installed instrument whose index entry has a newer compatible release, and removes an installed instrument's files on request.
-- **Compatibility filtering.** A release the host cannot load is listed as incompatible, with the reason, instead of being hidden. The refusal text is the one the loader already uses for an epoch or `min_host` mismatch; see Refusal messages (`docs/reference/refusal-messages.md`).
+- **Compatibility filtering.** A release the host cannot load appears as incompatible, with the reason, instead of being hidden. The refusal text matches what the loader uses for an epoch or `min_host` mismatch. See Refusal Messages (`docs/reference/refusal-messages.md`).
 
-## Metadata for each release
+## Release Metadata
 
 A release entry carries what the host needs to decide whether to offer it and to install it without running any instrument code:
 
 | Field | Meaning |
 |---|---|
 | `version` | The instrument's semver version. |
-| `abi_epoch` | The ABI epoch the release was built against. The host offers only releases whose epoch equals its own. |
+| `abi_epoch` | The Instrument ABI epoch that the release targets. The host offers only releases whose epoch equals its own. |
 | `min_host` | The oldest host version that can run it, the same value the manifest carries. |
-| Per-platform artifacts | For each platform, such as `macos-arm64` and `windows-x64`, a download URL and the sha256 digest of the file at that URL. |
+| Per-platform artifacts | For each platform, such as `macos-arm64` and `windows-x64`, a download URL and the SHA-256 digest of the file at that URL. |
 
-The entry for the instrument itself carries its id, display name, summary and tags, and the location of its source repository. Everything in a release entry duplicates data that the manifest already holds, and a registry check compares the two.
+The entry for the instrument itself carries its id, display name, summary, tags, and the location of its source repository. Everything in a release entry duplicates data that the manifest already holds, and a registry check compares the two.
 
 ## Publishing
 
-An instrument's author opens a pull request against the registry repository that adds or updates the entry. Automatic checks in the registry repository validate the entry against the index schema, confirm that each URL is reachable and that its digest matches, and check that the epoch and `min_host` agree with the manifest inside the artifact. Review by a maintainer is a separate step that a registry may add; the proposal does not require it.
+An instrument's author opens a pull request against the registry repository that adds or updates the entry. Automatic checks in the registry repository validate the entry against the index schema, confirm that each URL is reachable and that its digest matches, and check that the epoch and `min_host` agree with the manifest inside the artifact. Review by a maintainer is a separate step that a registry may add, and the proposal does not require it.
 
-## Open questions
+## Open Questions
 
-- Whether signing a release is required, and by whom. This is an open question (`roadmap/core.yml`) for every third-party instrument, and the registry would be where a signature is checked.
+- Whether signing a release is required, and by whom. This is an open question (`roadmap/core.yml`) for every third-party instrument, and the registry would check any signature.
 - Where the host stores the downloaded index and how long it trusts the cached copy.
 - How a release that depends on a libtorch version, which the instruments link today, is described in the index. See runtime packs in `roadmap/core.yml`.
-- Whether the installed layout stays the flat sidecar folder or changes with the plan in [Instruments outside the core](instruments-outside-the-core.md).
+- Whether the installed layout stays the flat sidecar folder or changes with the plan in [Instruments Outside the Core](instruments-outside-the-core.md).

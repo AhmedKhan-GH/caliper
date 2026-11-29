@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="site/assets/caliper-icon-minerals.svg" width="128" height="128" alt="Caliper app icon">
+  <img src="site/assets/caliper-icon-minerals.svg" width="128" height="128" alt="Caliper App icon">
 </p>
 
 <h1 align="center">Caliper</h1>
@@ -45,6 +45,25 @@
 
 <br>
 
+## Product Surfaces
+
+Caliper organizes its desktop application, libraries, web components, and automation interfaces into named product surfaces.
+
+| Surface | Role | Documentation |
+|---|---|---|
+| **Caliper App** | Native desktop application (`caliper`) that displays live runs and opens instruments | [Installation](docs/introduction/installation.md) |
+| **Caliper CLI** | Subcommands of the `caliper` executable (`caliper <verb>`) | [Caliper CLI](docs/reference/cli.md) |
+| **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
+| **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
+| **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
+| **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/web/embedding-api.md) |
+| **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`) and WebAssembly views | [Caliper Web Elements](docs/web/browser-elements.md) |
+| **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |
+| **Caliper HTTP API** | Local HTTP interface (`/v0/...`) to a running Caliper App instance | [Caliper HTTP API](docs/agents/http-api.md) |
+| **Caliper Wire Protocol** | Stream format (`version 3.2`, `/v3/stream`) between producers, hubs, and viewers | [Caliper Wire Protocol](docs/reference/wire-protocol.md) |
+| **Caliper Viewer** | Standalone live viewer window (`caliper-viewer`) | [Caliper Viewer](docs/python/viewer.md) |
+| **Caliper Agent** | Agent executable (`caliper-agent`) for inline widget sessions and side chat | [Caliper Agent](docs/agents/widget-agent.md) |
+
 ## Quick Start
 
 ```bash
@@ -62,25 +81,25 @@ cmake --build --preset release
 
 Run `./init-submodules.sh`, not `git submodule update`, because some submodule pins need the script fallbacks. On Windows without Git Bash, run `init-submodules.bat` in Command Prompt. Run either script once on a fresh clone, because both scripts delete `third_party/` and local build folders (`cmake-build-*`, `build/`) before they initialize submodules.
 
-The core build compiles no instruments. Instruments build against the installed SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), each in its own folder. [Hello World](docs/instruments/hello-world.md) describes the build steps, and [SDK Package](docs/instruments/sdk-package.md) describes the package.
+The core build compiles no instruments. C++ instruments build against Caliper SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), each in its own folder. [Hello World](docs/instruments/hello-world.md) describes the build steps, and [Caliper SDK Package](docs/instruments/sdk-package.md) describes the package.
 
-The `release-notorch` preset builds the host without LibTorch in `cmake-build-notorch/`. The presets need CMake 3.25 or later.
+The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build-notorch/`. The presets need CMake 3.25 or later.
 
 ## Prerequisites
 
 ### All Platforms
 - **Git** (for submodule management)
 - **CMake 3.25 or later** and **Ninja** (the presets use the Ninja generator; configuring without a preset needs CMake 3.20)
-- **A C++20 compiler** for the host and the instruments
-- **Rust (`cargo`) and Python 3**. The configure presets set `CALIPER_WGSL_FROM_SOURCE=ON` to build the runtime WGSL compiler. Pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` to build the CMake targets without Rust. The Python package build always needs Rust, because `caliper._producer` links the compiler.
+- **A C++20 compiler** for Caliper App and the instruments
+- **Rust (`cargo`) and Python 3**. The configure presets set `CALIPER_WGSL_FROM_SOURCE=ON` to build the runtime WGSL compiler. Pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` to build the CMake targets without Rust. The Caliper Python build always needs Rust, because `caliper._producer` links the compiler.
 
 ### Windows
 - **Visual Studio 2022** (MSVC v143)
 - **CUDA Toolkit** (optional). If CMake finds one, it builds the CUDA paths and picks the matching LibTorch variant. If it finds none, the build falls back to CPU. There is no fixed install path.
-- **An NVIDIA GPU and driver** to use the CUDA and Vulkan interop path at run time. Vulkan is loaded at run time (`vulkan-1.dll`), so no Vulkan SDK is needed.
+- **An NVIDIA GPU and driver** to use the CUDA and Vulkan interop path at run time. Caliper App loads Vulkan at run time (`vulkan-1.dll`), and no separate Vulkan development kit is needed.
 
 ### macOS
-- **macOS 14 (Sonoma) or later** on **Apple Silicon**. Every binary is built for macOS 14.0 (`cmake/CaliperMacOSTarget.cmake`); `-DCMAKE_OSX_DEPLOYMENT_TARGET=<version>` chooses another.
+- **macOS 14 (Sonoma) or later** on **Apple Silicon**. Every binary targets macOS 14.0 (`cmake/CaliperMacOSTarget.cmake`). Pass `-DCMAKE_OSX_DEPLOYMENT_TARGET=<version>` to choose another version.
 - **Xcode** with command line tools
 - **Metal compiler** (`xcrun --find metal`)
 
@@ -91,14 +110,14 @@ The `release-notorch` preset builds the host without LibTorch in `cmake-build-no
 | `USE_CUDA` | ON | Build the CUDA support. It turns itself OFF when no CUDA toolkit is found, and the `release-notorch` preset sets it OFF. |
 | `USE_MPS` | ON on macOS when the Metal compiler is found, otherwise OFF | Build the Metal Performance Shaders support |
 | `BUILD_TESTS` | OFF | Build the test suites. The `release`, `debug` and `release-notorch` presets set it ON. |
-| `CALIPER_WITH_TORCH` | ON | Download LibTorch for the adapter tests and for the SDK, which names it for the instruments that link it |
+| `CALIPER_WITH_TORCH` | ON | Download LibTorch for the adapter tests and for Caliper SDK, which names it for instruments that link it |
 | `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist/instrument`) inside the core build |
-| `CALIPER_BUILD_PYTHON` | OFF | Build the `caliper` Python extension (nanobind) |
+| `CALIPER_BUILD_PYTHON` | OFF | Build the Caliper Python extension (nanobind) |
 | `CALIPER_WITH_SLANG` | OFF | Configure the vendored slang library |
 | `CALIPER_WGSL_FROM_SOURCE` | OFF | Build the runtime WGSL compiler from source with cargo. The `release`, `debug`, and `release-notorch` presets set it ON unless `CALIPER_WGSL_LIBRARY` is set. |
-| `CALIPER_BUILD_VIEWER` | ON | Build `caliper_viewer`, the live viewer process (macOS) |
-| `CALIPER_BUILD_EXAMPLES` | ON | Build the embedding example, `examples/embed_host`. The example instruments build with the tests instead. |
-| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Build the builder under `src/builder/` (its libraries, `caliper-mcp`, `caliper-acp-harness`, `caliper-builder-host` and their tests) and link DuckDB's json extension into the host's DuckDB. The Python wheel sets it OFF. |
+| `CALIPER_BUILD_VIEWER` | ON | Build Caliper Viewer (`caliper_viewer`), the live viewer process (macOS) |
+| `CALIPER_BUILD_EXAMPLES` | ON | Build the Caliper Embed example, `examples/embed_host`. The example instruments build with the tests instead. |
+| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Build the builder under `src/builder/` (its libraries, Caliper MCP as `caliper-mcp`, `caliper-acp-harness`, `caliper-builder-host`, and their tests) and link DuckDB's json extension into the app's DuckDB. The Caliper Python wheel sets it OFF. |
 | `CALIPER_STATIC_CRT` | OFF | Use the static MSVC runtime (`/MT`) instead of the dynamic one |
 
 **Examples:**
@@ -110,7 +129,7 @@ cmake --preset release -DCALIPER_WGSL_FROM_SOURCE=OFF
 
 ## LibTorch Configuration
 
-Caliper's instruments use **LibTorch 2.5.1**. The host executable and `libcaliper` do not link it. The build downloads the archive at configure time into `third_party/` and does nothing else to it. There is no option that names a variant; the platform and the CUDA toolkit that CMake finds decide it (`cmake/Dependencies.cmake`).
+Caliper instruments use **LibTorch 2.5.1**. The `caliper` executable and `libcaliper` do not link it. The build downloads the archive at configure time into `third_party/` and does nothing else to it. No option names a variant. The platform and the CUDA toolkit that CMake finds decide it (`cmake/Dependencies.cmake`).
 
 | Platform | Archive | Folder |
 |---|---|---|
@@ -136,13 +155,13 @@ rm -rf third_party/libtorch-release       # or third_party/libtorch on macOS and
 cmake --preset release -DUSE_CUDA=OFF
 ```
 
-To build without LibTorch, use the `release-notorch` preset or set `CALIPER_WITH_TORCH=OFF`. That skips the download and the torch tests, and the SDK installed from such a build cannot build instruments that link LibTorch.
+To build without LibTorch, use the `release-notorch` preset or set `CALIPER_WITH_TORCH=OFF`. That skips the download and the torch tests. Caliper SDK installed from that build cannot build instruments that link LibTorch.
 
 At run time LibTorch chooses the device. The same archive runs on the CPU when no GPU backend is available, and a CUDA archive on a machine without a usable GPU or driver falls back to the CPU.
 
-## Python Package
+## Caliper Python
 
-The `caliper` Python package (`python/caliper`) opens a live Caliper session from a script, and calls such as `caliper.show` stream tensors to the viewer. See [Python API](docs/python/caliper-lib-api.md). Build it from source with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. See [Installation](docs/introduction/installation.md) to install the package and optional extras for the MNIST examples (`examples/mnist/train.py` and `examples/mnist/train.ipynb`).
+Caliper Python (`python/caliper`) opens a live session from a script. Calls such as `caliper.show` stream tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Python Reference](docs/python/caliper-lib-api.md). Build the package from source with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. See [Installation](docs/introduction/installation.md) to install the package and extras for Caliper Agent and the MNIST examples (`examples/mnist/train.py` and `examples/mnist/train.ipynb`).
 
 ## Project Structure
 
@@ -153,11 +172,12 @@ caliper/
 ├── cmake/
 │   ├── Dependencies.cmake      # Dependency management and LibTorch selection
 │   └── wrappers/               # ImGui/ImPlot CMake wrappers
-├── src/                        # The caliper executable (main.cpp) and the host (src/host/)
-├── sdk/                        # The instrument SDK: headers, CMake package, test fixtures
-├── include/caliper/            # The embedding and live-session C headers
-├── examples/                   # hello_world, embed_host and the MNIST examples
-├── python/                     # The caliper Python package and its extension
+├── src/                        # Caliper App (main.cpp, src/host/), Caliper CLI, and builder
+├── sdk/                        # Caliper SDK: Instrument ABI headers, CMake package, test fixtures
+├── include/caliper/            # Caliper Embed and live-session C headers
+├── examples/                   # hello_world, embed_host, and the MNIST examples
+├── python/                     # Caliper Python and its extension
+├── web/                        # Caliper Web custom elements and WebAssembly views
 ├── tests/                      # Test suites
 ├── scripts/                    # Helper scripts
 ├── docs/                       # Documentation source for the site
@@ -168,7 +188,7 @@ caliper/
 ## Dependencies
 
 **System:**
-- Metal on macOS and the Vulkan loader on Windows (loaded at run time). There is no fallback renderer: where neither starts, Caliper refuses with a message that says why.
+- Metal on macOS and the Vulkan loader on Windows (loaded at run time). There is no fallback renderer: where neither starts, Caliper App refuses with a message that says why.
 
 **Submodules (built from source):**
 - [GLFW](https://github.com/glfw/glfw) - Window management
@@ -180,7 +200,7 @@ caliper/
 - [ImGuiColorTextEdit](https://github.com/BalazsJako/ImGuiColorTextEdit) - Text editor widget
 - [ImTerm](https://github.com/Organic-Code/ImTerm) - Terminal widget
 - [ImGuiFileDialog](https://github.com/aiekick/ImGuiFileDialog) - File dialog
-- [DuckDB](https://github.com/duckdb/duckdb) - The host's query engine
+- [DuckDB](https://github.com/duckdb/duckdb) - Query engine for Caliper App
 - [slang](https://github.com/MikePopoloski/slang) - SystemVerilog front end
 
 **Vendored:**
@@ -191,7 +211,7 @@ caliper/
 - [doctest](https://github.com/doctest/doctest) - Tests
 - zlib and curl - Windows only, built in-tree
 - Vulkan-Headers, volk and glslang - Windows only
-- [nanobind](https://github.com/wjakob/nanobind) - The Python extension (a Python build requirement)
+- [nanobind](https://github.com/wjakob/nanobind) - Caliper Python extension (a Python build requirement)
 
 **Downloaded:**
 - [LibTorch](https://pytorch.org) - Prebuilt archive for every platform
@@ -216,7 +236,7 @@ Git submodules and CMake manage all dependencies. Run `./init-submodules.sh` onc
 |-------|----------|
 | **CUDA not available** | Check the configure output for the `CUDA support` line. `USE_CUDA` turns itself OFF when CMake finds no CUDA toolkit. Check that the CUDA DLLs sit next to the executable in `cmake-build-release/`. |
 | **Submodules missing** | For a clean setup, run `./init-submodules.sh`, or run `init-submodules.bat` in Windows Command Prompt. Both scripts delete `third_party/` (including any downloaded `libtorch` folder) and `cmake-build-*` before they reinitialize submodules. To fetch one submodule without deleting local folders, run `git submodule update --init --recursive <submodule-path>`. |
-| **The Metal renderer could not start** or **the Vulkan renderer could not start** | The message gives the reason. Caliper needs a working Metal device on macOS or a Vulkan driver on Windows, and has no fallback renderer. On Windows, update the graphics driver. A remote desktop session may have no Vulkan. |
+| **The Metal renderer could not start** or **the Vulkan renderer could not start** | The message gives the reason. Caliper App needs a working Metal device on macOS or a Vulkan driver on Windows, and it has no fallback renderer. On Windows, update the graphics driver. A remote desktop session may have no Vulkan. |
 | **LibTorch download fails** | Check internet; manually download the archive from the PyTorch website and extract it to the folder named in the LibTorch section |
 | **Wrong LibTorch variant** | Delete the LibTorch folder and configure again; see the LibTorch section |
 | **MPS not available** | Ensure Apple Silicon Mac, Metal compiler available (`xcrun --find metal`) |

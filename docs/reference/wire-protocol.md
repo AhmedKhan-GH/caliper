@@ -1,19 +1,19 @@
-# Wire Protocol
+# Caliper Wire Protocol
 
-Protocol v3 carries live data from a training process to viewers over one WebSocket. The viewers are a browser tab, a Jupyter widget, the hub and the native Caliper app. From version 3.1, the stream also carries the controls of a viewer back to the script. The [Header Listing](#header-listing) embeds the header `include/caliper/live_net.h`, which defines the constants and the frame header. The [golden frames](#golden-frames) give test data for every implementation.
+Caliper Wire Protocol (version 3) carries live data from a training process to viewers over one WebSocket. The viewers are Caliper Web, a Jupyter widget, the hub, and Caliper App. From version 3.1, the stream also carries viewer controls back to the script. The [Header Listing](#header-listing) embeds `include/caliper/live_net.h`, which defines the constants and the frame header. The [golden frames](#golden-frames) give test data for every implementation.
 
 !!! note "Status"
-    Version 3.1 adds [controls](run-control-messages.md#controls) and [linked selection](linked-selection-messages.md#linked-selection) to 3.0. [Wire Protocol 3.2](wire-protocol-3-2.md) defines minor version 2 extensions, including scenes, GPU programs, piece resources, `text_params`, `interpretation`, and all 16 shared colormaps. The stream works on loopback only with a session token. [Network Streaming](../python/network-streaming.md) explains the design behind it.
+    Version 3.1 adds [controls](run-control-messages.md#controls) and [linked selection](linked-selection-messages.md#linked-selection) to 3.0. [Caliper Wire Protocol 3.2](wire-protocol-3-2.md) defines minor version 2 extensions: scenes, GPU programs, piece resources, `text_params`, `interpretation`, and all 16 shared colormaps. The stream works on loopback only with a session token. [Network Streaming](../python/network-streaming.md) explains the design behind it.
 
-Protocol v2 ([`caliper/live.h`](../development/platform-and-memory.md#versions), shared memory) is a separate zero-copy path between two processes on the same machine. Protocol v3 sends copies of reduced snapshots over a socket. A producer reduces each snapshot on its own device before it sends it, so the copy is small.
+Protocol v2 ([`caliper/live.h`](../development/platform-and-memory.md#versions), shared memory) is a separate zero-copy path between two processes on the same machine. Version 3 sends copies of reduced snapshots over a socket. A producer reduces each snapshot on its own device before it sends it, so the copy is small.
 
 ## Roles and Terms
 
 | Role | What it is | What it does |
 |---|---|---|
-| Producer | The training process, through `caliper.serve()` in Python | Owns the tensors, computes every data view on its own device, and sends snapshots and series values |
-| Viewer | A browser element, the Jupyter widget, or the native app's `NetSource` | Draws what it receives. It computes nothing |
-| Hub | `caliper serve`, a subcommand of the `caliper` binary | Accepts producers and viewers, holds several sessions and forwards between them |
+| Producer | The training process, through `caliper.serve()` in Caliper Python | Owns the tensors, computes every data view on its own device, and sends snapshots and series values |
+| Viewer | A Caliper Web element, the Jupyter widget, or the app's `NetSource` | Draws what it receives. It computes nothing |
+| Hub | `caliper serve`, a Caliper CLI subcommand | Accepts producers and viewers, holds several sessions and forwards between them |
 
 The side that opens a connection is its **client**. The side that accepts it is its **server**. A connection has one of three kinds:
 
@@ -46,7 +46,7 @@ A client opens a connection with a WebSocket upgrade (RFC 6455) of `GET /v3/stre
 | Path | The path is exactly `/v3/stream` | HTTP 404 |
 | Host | The `Host` header is `127.0.0.1:<port>` or `localhost:<port>`, where `<port>` is the port the server listens on. The host name is not case-sensitive. When the server listens on port 80, the forms without a port are also accepted. This stops DNS rebinding attacks | HTTP 403 |
 | Origin | The `Origin` header is absent or accepted by the rule below | HTTP 403 |
-| Token | The `token` parameter is present and equal to the session token of the server, compared in constant time. A server may accept more tokens of its own, as the hub of Caliper API does ([Control Permissions](run-control-messages.md#control-permissions)) | HTTP 403 |
+| Token | The `token` parameter is present and equal to the session token of the server, compared in constant time. A server may accept more tokens of its own, as the Caliper HTTP API hub does ([Control Permissions](run-control-messages.md#control-permissions)) | HTTP 403 |
 
 The server accepts the `Origin` header when its value is one of these:
 
@@ -70,7 +70,7 @@ After the upgrade, the client sends HELLO and the server answers WELCOME. Neithe
 |---|---|---|
 | `caliper.serve()` | Viewers | Producers, with close code 4002 |
 | The hub | Viewers and producers | Nothing by role |
-| The hub of Caliper API | Viewers, and producers with the session token | Producers on a token that may only watch ([Control Permissions](run-control-messages.md#control-permissions)), with close code 4002 |
+| The Caliper HTTP API hub | Viewers, and producers with the session token | Producers on a token that may only watch ([Control Permissions](run-control-messages.md#control-permissions)), with close code 4002 |
 
 A server at its connection limit closes with 4005 after the HELLO. Either side may send an ERROR with `fatal` true just before such a close, to explain it.
 
@@ -141,7 +141,7 @@ These pages define the messages:
 - [Data View Messages](data-view-messages.md): `subscribe`, `unsubscribe`, `view_request` and `view_reply`, and the rules for data views.
 - [Run Control Messages](run-control-messages.md): `controls`, `control` and `control_reply`, and the rules for controls.
 - [Linked Selection Messages](linked-selection-messages.md): `selection` and the rules for item spaces.
-- [Wire Protocol 3.2](wire-protocol-3-2.md): scenes, GPU programs, programmable graphics resources, `text_params`, and `interpretation`.
+- [Caliper Wire Protocol 3.2](wire-protocol-3-2.md): scenes, GPU programs, programmable graphics resources, `text_params`, and `interpretation`.
 
 ## Flow Control
 
@@ -210,7 +210,7 @@ With the defaults, a heatmap snapshot is at most 1 MiB, an image snapshot is at 
 
 ## Versioning
 
-The major version is 3. The default wire minor version is 1 (`CALIPER_NET_PROTOCOL_MINOR`), and minor version 2 (`CALIPER_NET_MINOR_3_2`) covers the 3.2 extensions in [Wire Protocol 3.2](wire-protocol-3-2.md). Both numbers sit in the header of every frame. These rules apply:
+The major version is 3. The default wire minor version is 1 (`CALIPER_NET_PROTOCOL_MINOR`), and minor version 2 (`CALIPER_NET_MINOR_3_2`) covers the 3.2 extensions in [Caliper Wire Protocol 3.2](wire-protocol-3-2.md). Both numbers sit in the header of every frame. These rules apply:
 
 - A receiver that sees another major version closes with code 4001 and sends nothing else. The close reason may say which major version it speaks.
 - Within major 3, a receiver ignores message types, metadata keys, capabilities, frame flags and sections it does not know. A minor version only adds such things and never changes the meaning of existing ones.
@@ -223,7 +223,7 @@ Version 3.1 adds two groups of features:
 - [Controls](run-control-messages.md#controls), under the capability `controls`: the messages CONTROLS, CONTROL and CONTROL_REPLY, and the key `control` of WELCOME.
 - [Linked selection](linked-selection-messages.md#linked-selection), under the capability `selection`: the message SELECTION, the key `items` of a source dim and of a series view in VIEWS, and the keys `space` and `items` in the detail of a select event.
 
-Version 3.2 extends controls with two capabilities that travel over existing `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` frames ([Wire Protocol 3.2](wire-protocol-3-2.md#text-parameters-and-interpretation)):
+Version 3.2 extends controls with two capabilities over `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` frames ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#text-parameters-and-interpretation)):
 
 - `text_params`: Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`) for valid UTF-8 strings up to `CALIPER_NET_PARAM_TEXT_MAX` (4,096 bytes) without NUL characters.
 - `interpretation`: Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`) with structured metadata `interpretation = {version: 1, method, params}` and `CONTROL_REPLY` `result` objects capped at `CALIPER_NET_INTERPRET_MAX_BYTES` (262,144 bytes). A producer returns `queued` at once and sends one deferred `ok` or `error` reply with the same `request_id`.
@@ -291,15 +291,15 @@ Every 3.0 message keeps its meaning and its encoding. As a result, a 3.0 peer an
 
 Network streaming stays on the local machine, on the loopback interface and with the session token. A server listens on 127.0.0.1 only. Before every upgrade, it checks the Host header, the Origin header and the session token. The token appears in a URL, so it can reach the history of a browser. It protects against other pages and other users on the machine, but not against someone who can read the files of the user. Controls need nothing more than the stream. Whoever holds the token of `caliper.serve()` may control, unless the script turns controls off.
 
-The stream carries data, viewer events and, from 3.1, control requests. It never carries host commands or the command layer, and no message carries code. A CONTROL can only name a parameter or an action that the script registered, matched exactly. The producer checks and clamps every value, and an action takes no argument from the viewer. The only code that a message makes a producer run is such a registered action, at a checkpoint on the training thread. One exception exists in the 3.2 draft: PROGRAM, under the capability `programs`, carries the WGSL source of a GPU program. A producer that announced `programs` runs it only on the GPU, after the sandbox checks, with read-only bindings of its tensors, and never on the CPU ([Wire protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). A hub forwards controls only when it starts with `--allow-control`, and only to the producer of the session of the viewer.
+The stream carries data, viewer events and, from 3.1, control requests. It never carries host commands or the command layer, and no message carries code. A CONTROL can only name a parameter or an action that the script registered, matched exactly. The producer checks and clamps every value, and an action takes no argument from the viewer. The only code that a message makes a producer run is such a registered action, at a checkpoint on the training thread. One exception exists in the 3.2 draft: PROGRAM, under the capability `programs`, carries the WGSL source of a GPU program. A producer that announces `programs` runs the program only on the GPU after sandbox checks, never on the CPU. It binds every tensor read-only ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). A hub forwards controls only when it starts with `--allow-control`, and only to the producer of the session of the viewer.
 
 ## Golden Frames
 
 The folder `tests/fixtures/wire_v3` holds test data that every codec implementation decodes in its own tests:
 
 - **C++ (`NetSource` and hub):** `src/host/net/wire.cpp`, `src/host/net/wire_controls.cpp`, `src/host/net/wire_programs.cpp`, `src/host/net/wire_scene.cpp`, and `src/host/net/wire_timelines.cpp`.
-- **Python (`caliper`):** `python/caliper/_wire.py`, `python/caliper/_wire_frame.py`, `python/caliper/_wire_messages.py`, `python/caliper/_wire_dataview.py`, `python/caliper/_wire_controls.py`, `python/caliper/_wire_scenes.py`, `python/caliper/_wire_programs.py`, and `python/caliper/_wire_recordings.py`.
-- **TypeScript (`web/`):** `web/src/protocol/codec.ts`, `web/src/protocol/frame.ts`, `web/src/protocol/messages.ts`, `web/src/protocol/controls.ts`, `web/src/protocol/param-text.ts`, `web/src/protocol/scenes.ts`, `web/src/protocol/programs.ts`, and `web/src/protocol/timelines.ts`.
+- **Caliper Python (`caliper`):** `python/caliper/_wire.py`, `python/caliper/_wire_frame.py`, `python/caliper/_wire_messages.py`, `python/caliper/_wire_dataview.py`, `python/caliper/_wire_controls.py`, `python/caliper/_wire_scenes.py`, `python/caliper/_wire_programs.py`, and `python/caliper/_wire_recordings.py`.
+- **Caliper Web (`web/`):** `web/src/protocol/codec.ts`, `web/src/protocol/frame.ts`, `web/src/protocol/messages.ts`, `web/src/protocol/controls.ts`, `web/src/protocol/param-text.ts`, `web/src/protocol/scenes.ts`, `web/src/protocol/programs.ts`, and `web/src/protocol/timelines.ts`.
 
 | File | Contents |
 |---|---|
@@ -307,7 +307,7 @@ The folder `tests/fixtures/wire_v3` holds test data that every codec implementat
 | `<name>.json` | What a decoder must find: the header fields, `section_lengths`, `meta_offset`, the metadata object, and for each section its name, dtype, shape, offset, length and values |
 | `ping_future.bin`, `unknown_type.bin` | Frames from a later minor version, with unknown flags, keys and type, which a 3.0 decoder accepts and partly ignores |
 | `v3_1/<name>.bin`, `v3_1/<name>.json` | The frames that 3.1 adds, with minor 1: one for each new message type and op, and 3.0 messages with the keys that 3.1 adds |
-| `v3_2/<name>.bin`, `v3_2/<name>.json` | The frames that 3.2 adds, with minor 2 ([Wire Protocol 3.2](wire-protocol-3-2.md#golden-frames)) |
+| `v3_2/<name>.bin`, `v3_2/<name>.json` | The frames that 3.2 adds, with minor 2 ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#golden-frames)) |
 | `invalid/<name>.bin` | A frame every decoder rejects |
 | `invalid/expect.json` | For each invalid frame, the reason and the close code |
 

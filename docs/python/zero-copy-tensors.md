@@ -13,7 +13,7 @@ An Instrument hands a tensor descriptor to the bridge, and a GPU pass turns that
 
 ## Terms
 
-The host reports zero-copy only when a zero-copy path drew that frame ([Design Decisions](../introduction/architecture.md#design-decisions)). Two phrases carry strict, distinct meanings:
+Caliper App (the host) reports zero-copy only when a zero-copy path drew that frame ([Design Decisions](../introduction/architecture.md#design-decisions)). Two phrases carry strict, distinct meanings:
 
 - **Zero-copy:** The tensor bytes do not copy into host memory and do not copy to a second GPU buffer. A GPU conversion pass, such as a colormap dispatch or buffer-to-texture write, transforms data into pixels and does not count as a copy.
 - **GPU-resident, no CPU staging:** The bytes never reach host memory, but the GPU copies them at least once inside VRAM.
@@ -22,14 +22,14 @@ Status lines in Instruments and host logs follow this exact terminology. An Inst
 
 ## Tensor Texture Paths
 
-An Instrument never calls a graphics API directly. It fills a plain C `CaliperTensor` struct whose `device` field names where the bytes reside, and it passes that struct to the [`tensor_bridge.v1`](../instruments/services/caliper-tensor-bridge-v1.md) service. The host backend turns the tensor into a texture in the optimal native way and returns an `ImTextureID` for `ImGui::Image`. The ABI never mentions Metal or Vulkan.
+An Instrument never calls a graphics backend directly. It fills a C `CaliperTensor` struct whose `device` field names the byte location, and passes it to [`tensor_bridge.v1`](../instruments/services/caliper-tensor-bridge-v1.md). The host backend turns the tensor into a texture in the native way and returns an `ImTextureID` for `ImGui::Image`. Instrument ABI never mentions Metal or Vulkan.
 
 ### Apple Silicon
 
 Apple Silicon uses unified memory, where CPU and GPU share one physical RAM pool. A PyTorch MPS tensor already backs its storage with an `MTLBuffer` that Metal can sample directly. No separate VRAM exists to copy out of, so handoff is a validated pointer cast:
 
 1. Training kernels write into the tensor storage buffer.
-2. The adapter verifies that the tensor is contiguous and has `storage_offset() == 0`. Because the basic ABI carries no offset field, the adapter rejects unaligned views instead of guessing.
+2. The adapter verifies that the tensor is contiguous and has `storage_offset() == 0`. Because the base contract carries no offset field, the adapter rejects unaligned views.
 3. The bridge casts the handle to `id<MTLBuffer>` with zero bytes moved.
 4. A GPU pass reads the buffer in place and writes the `MTLTexture` through a colormap compute kernel for `float32` or a blit for `uint8`.
 5. The frame thread draws that texture with `ImGui::Image` in the same frame.
@@ -40,11 +40,11 @@ A discrete GPU separates VRAM from host RAM across PCIe. Zero-copy on Windows re
 
 PyTorch's default caching allocator does not create exportable allocations, so Vulkan cannot import an arbitrary PyTorch tensor. Instead, a CUDA kernel in PyTorch's primary context reads the tensor device pointer and writes directly into an exportable Vulkan image that Caliper allocates. Update rungs and timeline semaphore synchronization are documented in [Platform and Memory](../development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability).
 
-The host needs no CUDA toolkit install. It loads the CUDA driver API dynamically from `nvcuda.dll`, and the GPU driver supplies the Vulkan loader.
+The host needs no CUDA toolkit install. It loads the CUDA driver interface dynamically from `nvcuda.dll`, and the GPU driver supplies the Vulkan loader.
 
 ### CPU Tensors
 
-For any CPU tensor, the bridge stages pixels through host memory. It applies the colormap on the CPU into an RGBA scratch buffer and uploads that buffer once. The ABI, texture behavior, and visual output match GPU paths with one added staging upload. Windows uses this path when Vulkan initializes without CUDA interop pairing. When neither Metal nor Vulkan can initialize, Caliper refuses to start and prints the cause rather than falling back to software rendering ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)).
+For any CPU tensor, the bridge stages pixels through host memory. It applies the colormap on the CPU into an RGBA scratch buffer and uploads that buffer once. Instrument ABI, texture behavior, and visual output match GPU paths with one added staging upload. Windows uses this path when Vulkan initializes without CUDA interop pairing. When neither Metal nor Vulkan can initialize, Caliper refuses to start and prints the cause rather than falling back to software rendering ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)).
 
 ## Data Crossings per Path
 
@@ -74,7 +74,7 @@ auto ct = caliper::adapters::stream_to_tensor(t, caps);
 
 Metal always grants the stream-ordered rung. Vulkan grants it when the GPU driver exports timeline semaphores, and adapters drain otherwise.
 
-PyTorch's public MPS stream functions are not thread-safe, and concurrent handoff during kernel encoding can corrupt command buffers. Both MPS rungs thus run inside a single serialized block on PyTorch's stream dispatch queue, and custom MPS adapters must follow the same rule. CUDA driver calls are thread-safe by API contract and need no extra serialization.
+PyTorch's public MPS stream functions are not thread-safe, and concurrent handoff during kernel encoding can corrupt command buffers. Both MPS rungs thus run inside a single serialized block on PyTorch's stream dispatch queue, and custom MPS adapters must follow the same rule. CUDA driver calls are thread-safe by contract and need no extra serialization.
 
 A `NULL` stream on CUDA still forms a valid handoff because `CUDAStream::stream()` returns `nullptr` for the legacy default stream. The renderer orders against that default stream. Pin a non-default CUDA pool stream to test explicit stream channels.
 
