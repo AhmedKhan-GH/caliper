@@ -49,7 +49,7 @@ namespace caliper_builder {
 
 struct StoreOptions {
     int threads = 2;
-    std::string memory_limit = "1GB";
+    std::string memory_limit;  // empty derives from kWorkspaceDuckDBLimits (10% RAM, 1000 MB floor)
     ReaderLimits limits;
     uint64_t max_sources_per_run = 10000;
     PythonProcessOptions python;       // how a Python loader's process starts

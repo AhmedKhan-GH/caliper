@@ -2,6 +2,7 @@
 // the one file of the module that includes duckdb.hpp.
 #include "db.h"
 
+#include "duckdb_sizing.h"
 #include "progress_watchdog.h"
 
 #include <duckdb.hpp>
@@ -117,8 +118,16 @@ Error Db::open(const std::string& path, const DbOptions& options, std::unique_pt
         if (!options.temp_directory.empty()) {
             config.SetOptionByName("temp_directory", duckdb::Value(options.temp_directory));
         }
+        const std::string mem_limit =
+            options.memory_limit.empty()
+                ? caliper_host::duckdb_limits_for(
+                      "DATA", caliper_host::duckdb_default_limits(
+                                  caliper_host::kWorkspaceDuckDBLimits,
+                                  caliper_host::machine_resources()))
+                      .memory_limit
+                : options.memory_limit;
         config.SetOptionByName("threads", duckdb::Value::BIGINT(options.threads));
-        config.SetOptionByName("memory_limit", duckdb::Value(options.memory_limit));
+        config.SetOptionByName("memory_limit", duckdb::Value(mem_limit));
         config.SetOptionByName("autoinstall_known_extensions", duckdb::Value::BOOLEAN(false));
         config.SetOptionByName("autoload_known_extensions", duckdb::Value::BOOLEAN(false));
         config.SetOptionByName("allow_community_extensions", duckdb::Value::BOOLEAN(false));
