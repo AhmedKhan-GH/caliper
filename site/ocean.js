@@ -422,10 +422,10 @@ float noise1(float x) {
   return mix(hash21(vec2(i, 3.1)), hash21(vec2(i + 1.0, 3.1)), f);
 }
 vec3 ramp(float d) {
-  vec3 c0 = vec3(0.067, 0.235, 0.224); // #113c39 lit surface water
-  vec3 c1 = vec3(0.043, 0.176, 0.176); // #0b2d2d
-  vec3 c2 = vec3(0.035, 0.137, 0.141); // #092324
-  vec3 c3 = vec3(0.043, 0.098, 0.094); // #0b1918
+  vec3 c0 = vec3(0.132, 0.201, 0.195); // #223332 lit surface water
+  vec3 c1 = vec3(0.094, 0.149, 0.149); // #182626
+  vec3 c2 = vec3(0.072, 0.115, 0.117); // #121d1e
+  vec3 c3 = vec3(0.057, 0.082, 0.080); // #0e1514
   vec3 c4 = vec3(0.071, 0.067, 0.059); // #12110f
   vec3 c = mix(c0, c1, smoothstep(0.0, 0.3, d));
   c = mix(c, c2, smoothstep(0.25, 0.6, d));
@@ -452,8 +452,8 @@ void main() {
     float shaft = smoothstep(0.42, 0.85, n);
     float cone = smoothstep(0.75, 0.1, abs(ang - 0.42));
     float fall = exp(-max(len - 0.5, 0.0) * 1.9);
-    col += vec3(0.30, 0.78, 0.72) * shaft * cone * fall * 0.075 * uLight;
-    col += vec3(0.10, 0.36, 0.34) * exp(-(1.0 - vUv.y) * 4.5) * 0.16 * uLight;
+    col += vec3(0.482, 0.681, 0.649) * shaft * cone * fall * 0.075 * uLight; // #7baea6
+    col += vec3(0.206, 0.311, 0.300) * exp(-(1.0 - vUv.y) * 4.5) * 0.16 * uLight; // #354f4c
   }
 
   col *= mix(1.0, 0.8, uDim);
