@@ -1,6 +1,10 @@
 // Word Attribution section (demo 3). One paused GSAP timeline, set by the scroll position.
-// The Agent answers the prompt question, the Word Attribution 3D layer view opens over the reef image, and the
-// scroll selects every word in prompt order. The Three.js view (attribution-view.js) loads lazily like demo 1.
+// The Agent works in the main panel while the predicted image sits at the side, streaming its
+// full tool log through preview.commit. Word Attribution then replaces Image in place and grows
+// into the main area while the Agent narrows to a summary sidebar, followed by the 3D stack and
+// all-word selection sequence. The Three.js view (attribution-view.js) loads lazily like demo 1.
+import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202611301235';
+
 const gsap = window.gsap;
 const section = document.querySelector('[data-attrib-scroll]');
 
@@ -20,28 +24,38 @@ if (gsap && section) {
   const imgPanel = q('.at-p-image');
   const attrPanel = q('[data-at-attr]');
   const stage3d = q('[data-at-stage3d]');
-  const user = q('[data-at-user]');
+  const chatEl = q('[data-at-chat]') || q('.at-chat');
+  const agStateEl = q('[data-at-agstate]');
+  const userEl = q('[data-at-user]');
+  const inputBox = q('[data-at-inputbox]') || q('.at-input');
   const typed = q('[data-at-typed]');
-  const steps = [...section.querySelectorAll('[data-at-step]')];
+  const caret = q('[data-at-caret]') || q('.at-caret');
   const evEls = [...section.querySelectorAll('[data-at-ev]')];
   const tsEls = [...section.querySelectorAll('[data-at-ts]')];
   const selEls = [...section.querySelectorAll('[data-at-sel]')];
-  const QUESTION = user.textContent.trim();
+  const promptText = QUESTION || (userEl ? userEl.textContent.trim() : '');
   app.style.transformOrigin = '50% 0%';
 
   // Timeline spans the pinned range in abstract seconds; approach is driven directly from scroll.
-  const D = 9;
+  const D = 12;
   const P = (x) => x * D;
+  const commitFrac = typeof COMMIT_AT === 'number' ? clamp01(COMMIT_AT) : 0.92;
+  const log0 = 0.058;
+  const log1 = 0.430;
+  const commitPf = log0 + commitFrac * (log1 - log0);
+  const swap0 = Math.min(log1 - 0.022, commitPf + 0.002);
+  const swap1 = Math.min(log1, swap0 + 0.022);
   // Beat fractions of the pinned range (f in [0, 1]).
   const F = {
-    q0: 0.00, q1: 0.09, send: 0.11,
-    plan0: 0.12, plan1: 0.23,
-    attr0: 0.24, attr1: 0.29,
-    ev0: 0.29, ev1: 0.54,
-    asm0: 0.29, asm1: 0.45,
-    cam0: 0.29, cam1: 0.96,
+    q0: 0.00, q1: 0.045, send: 0.058,
+    log0, log1,
+    swap0, swap1,
+    hand0: swap1 - 0.006, hand1: 0.498,
+    asm0: 0.498, asm1: 0.610,
+    ev0: 0.505, ev1: 0.680,
+    cam0: 0.498, cam1: 0.965,
     // Word selection: every word in prompt order, each a short crossfade then a hold.
-    w0: 0.56, wStep: 0.058, wFade: 0.02,
+    w0: 0.690, wStep: 0.043, wFade: 0.016,
   };
   const WORDS = 7;
   const wIn = (i) => F.w0 + i * F.wStep;
@@ -50,16 +64,27 @@ if (gsap && section) {
   let reduced = media.matches;
 
   function wordBucketAt(pf) {
-    if (pf < F.attr0) return -2;
+    if (pf < F.swap0) return -2;
     if (pf < F.w0) return -1;
     return Math.min(WORDS - 1, Math.floor((pf - F.w0) / F.wStep));
   }
 
-  // Values that the timeline drives. apply() turns them into DOM and 3D view writes.
+  // Values that the timeline drives. apply() turns them into DOM, log, and 3D view writes.
   const S = {
-    qc: 0, send: 0, plan: 0, ag: 46,
-    reveal: 0, ev: 1, assemble: 0, az: -14, el: 33,
-    focus: 0, w: [0, 0, 0, 0, 0, 0, 0],
+    qc: 0,
+    send: 0,
+    log: 0,
+    agW: 64,
+    agH: 62,
+    sidebar: 0,
+    attrOp: 0,
+    reveal: 0,
+    ev: 1,
+    assemble: 0,
+    az: -14,
+    el: 33,
+    focus: 0,
+    w: [0, 0, 0, 0, 0, 0, 0],
   };
 
   // Click-selection override blended smoothly over scroll selection.
@@ -68,7 +93,7 @@ if (gsap && section) {
   let userScrollY = 0;
   const C = { blend: 0, w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0 };
 
-  // ---- Data and 3D view ----
+  // ---- Data, Agent log, and 3D view ----
   let view = null;
   let data = null;
 
@@ -91,17 +116,42 @@ if (gsap && section) {
   let stackH = 0;
   let appW = 0;
   let dirty = true;
-  let lastAg = -1;
-  function drive(ev, effFocus, weights) {
-    if (dirty || (mobile.matches && S.ag !== lastAg)) {
+  let logDirty = true;
+  let lastViewAgW = '';
+  let lastViewAgH = '';
+  let lastLogAgW = '';
+  let lastLogAgH = '';
+
+  let viewRaf = 0;
+  const requestView = () => {
+    if (viewRaf) return;
+    viewRaf = requestAnimationFrame(() => {
+      viewRaf = 0;
+      apply();
+    });
+  };
+
+  const logCtrl = chatEl
+    ? mountAgentLog(chatEl, {
+      agStateEl,
+      onLayout: () => {
+        dirty = true;
+        requestView();
+      },
+    })
+    : null;
+
+  function drive(ev, effFocus, weights, agWKey, agHKey) {
+    if (dirty || agWKey !== lastViewAgW || agHKey !== lastViewAgH) {
       dirty = false;
-      lastAg = S.ag;
+      lastViewAgW = agWKey;
+      lastViewAgH = agHKey;
       view.resize();
     }
     view.set({
       evaluation: ev,
-      reveal: S.reveal,
-      assemble: S.assemble,
+      reveal: reduced ? 1 : S.reveal,
+      assemble: reduced ? 1 : S.assemble,
       az: S.az,
       el: S.el,
       focus: effFocus,
@@ -112,29 +162,60 @@ if (gsap && section) {
 
   function apply() {
     const pf = tl.time() / D;
-    // Question: types into the input, then moves into the transcript.
+    // Question: types into the input, then sends into the transcript.
     const nq = Math.round(S.qc);
-    const sent = S.send > 0;
-    put('typed', sent ? '' : nq, () => { typed.textContent = sent ? '' : QUESTION.slice(0, nq); });
-    put('user', S.send.toFixed(3), () => {
-      user.style.display = sent ? '' : 'none';
-      user.style.opacity = S.send;
-      user.style.transform = `translateY(${(1 - S.send) * 6}px)`;
+    const sent = reduced || S.send > 0;
+    put('typed', sent ? '' : nq, () => {
+      if (typed) typed.textContent = sent ? '' : promptText.slice(0, nq);
     });
-    // Plan: four steps, one after another.
-    steps.forEach((el, i) => {
-      const k = clamp01(S.plan - i);
-      put(`s${i}`, k.toFixed(3), () => {
-        el.style.display = k > 0 ? '' : 'none';
-        el.style.opacity = k;
-        el.style.transform = `translateY(${(1 - k) * 6}px)`;
-      });
+    put('inputState', sent ? 'idle' : 'active', (st) => {
+      if (inputBox) {
+        inputBox.classList.toggle('is-active', st === 'active');
+        inputBox.classList.toggle('is-idle', st === 'idle');
+      }
+      if (caret) caret.style.opacity = st === 'active' ? '1' : '0';
     });
-    // Focused panel header accent and occluded base image panel visibility.
-    const panelFocus = pf < F.attr0 ? 'agent' : 'attr';
+
+    // Agent/dock proportions (desktop width %, mobile height %) must be written before layout reads.
+    const agW = reduced ? 34 : S.agW;
+    const agH = reduced ? 31 : S.agH;
+    const agWKey = agW.toFixed(2);
+    const agHKey = agH.toFixed(2);
+    put('agW', agWKey, (v) => app.style.setProperty('--at-ag-w', v));
+    put('agH', agHKey, (v) => app.style.setProperty('--at-ag-h', v));
+
+    // Focused panel header accent and in-place replacement of Image by Word Attribution.
+    const panelFocus = (!reduced && pf < F.swap0) ? 'agent' : 'attr';
     put('focus', panelFocus, (v) => { app.dataset.focus = v; });
-    const imgHidden = pf >= F.attr1;
-    put('imghid', imgHidden, (h) => { if (imgPanel) imgPanel.style.visibility = h ? 'hidden' : ''; });
+
+    const attrOp = reduced ? 1 : clamp01(S.attrOp);
+    put('attrop', attrOp.toFixed(3), () => {
+      if (attrPanel) {
+        attrPanel.style.opacity = attrOp < 0.9995 ? attrOp.toFixed(3) : '';
+        attrPanel.style.pointerEvents = attrOp > 0.5 ? '' : 'none';
+      }
+    });
+    const imgHidden = reduced || attrOp >= 0.9995;
+    put('imghid', imgHidden, (h) => {
+      if (imgPanel) imgPanel.style.visibility = h ? 'hidden' : '';
+    });
+
+    // Stream full agent log and keep scrollbar synced during handover resizing.
+    if (logCtrl) {
+      const needLogLayout = logDirty || agWKey !== lastLogAgW || agHKey !== lastLogAgH;
+      logCtrl.update({
+        sent: reduced ? 1 : S.send,
+        logProgress: reduced ? 1 : S.log,
+        sidebarBlend: reduced ? 1 : S.sidebar,
+        reduced,
+      });
+      if (needLogLayout) {
+        logDirty = false;
+        lastLogAgW = agWKey;
+        lastLogAgH = agHKey;
+        logCtrl.layout();
+      }
+    }
 
     // Word Attribution state: blend scroll selection with click selection override.
     const baseFocus = reduced ? 1 : S.focus;
@@ -152,7 +233,6 @@ if (gsap && section) {
       selEls.forEach((e) => { e.textContent = `Selected: ${word}`; });
     });
     put('focusv', effFocus.toFixed(3), () => section.style.setProperty('--at-focus', effFocus));
-    put('ag', S.ag.toFixed(2), () => app.style.setProperty('--at-ag', S.ag));
 
     const ev = Math.max(1, Math.min(51, Math.round(S.ev)));
     if (data) {
@@ -163,17 +243,8 @@ if (gsap && section) {
       });
     }
 
-    if (view) drive(ev, effFocus, weights);
+    if (view) drive(ev, effFocus, weights, agWKey, agHKey);
   }
-
-  let viewRaf = 0;
-  const requestView = () => {
-    if (viewRaf) return;
-    viewRaf = requestAnimationFrame(() => {
-      viewRaf = 0;
-      apply();
-    });
-  };
 
   function handleSelect(idx) {
     const next = (typeof idx === 'number' && idx >= 0 && idx < WORDS) ? idx : -1;
@@ -215,23 +286,30 @@ if (gsap && section) {
   const dur = (a, b) => (b - a) * D;
 
   // 1. Question typing and send.
-  tl.fromTo(S, { qc: 0 }, { qc: QUESTION.length, duration: dur(F.q0, F.q1), ease: 'none' }, P(F.q0));
+  tl.fromTo(S, { qc: 0 }, { qc: promptText.length, duration: dur(F.q0, F.q1), ease: 'none' }, P(F.q0));
   tl.fromTo(S, { send: 0 }, { send: 1, duration: dur(F.q1, F.send), ease: 'power2.out' }, P(F.q1));
 
-  // 2. Plan steps 1 to 4.
-  tl.fromTo(S, { plan: 0 }, { plan: steps.length, duration: dur(F.plan0, F.plan1), ease: 'none' }, P(F.plan0));
+  // 2. Full agent tool log streaming through preview.commit, program.status, and final summary.
+  tl.fromTo(S, { log: 0 }, { log: 1, duration: dur(F.log0, F.log1), ease: 'none' }, P(F.log0));
 
-  // 3. Word Attribution panel opens.
-  tl.fromTo(attrPanel, { yPercent: 100 }, { yPercent: 0, duration: dur(F.attr0, F.attr1), ease: 'power3.out' }, P(F.attr0));
-  tl.fromTo(S, { ag: 46 }, { ag: 24, duration: dur(F.attr0, F.attr1), ease: 'power2.inOut' }, P(F.attr0));
-  tl.fromTo(S, { reveal: 0 }, { reveal: 1, duration: dur(F.attr0, F.attr1), ease: 'power1.inOut' }, P(F.attr0));
+  // 3. After preview.commit: Word Attribution replaces Image in place inside the small side panel.
+  tl.fromTo(S, { attrOp: 0 }, { attrOp: 1, duration: dur(F.swap0, F.swap1), ease: 'power2.inOut' }, P(F.swap0));
+  tl.fromTo(S, { reveal: 0 }, { reveal: 1, duration: dur(F.swap0, F.swap1), ease: 'power1.inOut' }, P(F.swap0));
 
-  // 4. Beat 1: stack assembly, evaluations 1 to 51 (hold 0.54..0.57), and slow camera orbit (0.29..0.96).
-  tl.fromTo(S, { ev: 1 }, { ev: 51, duration: dur(F.ev0, F.ev1), ease: 'none' }, P(F.ev0));
+  // 4. Smooth scroll-driven handover: instrument grows into main area, agent narrows to summary sidebar.
+  tl.fromTo(
+    S,
+    { agW: 64, agH: 62, sidebar: 0 },
+    { agW: 26, agH: 31, sidebar: 1, duration: dur(F.hand0, F.hand1), ease: 'power2.inOut' },
+    P(F.hand0),
+  );
+
+  // 5. Beat 1: stack assembly, evaluations 1 to 51, and slow camera orbit.
   tl.fromTo(S, { assemble: 0 }, { assemble: 1, duration: dur(F.asm0, F.asm1), ease: 'power2.out' }, P(F.asm0));
+  tl.fromTo(S, { ev: 1 }, { ev: 51, duration: dur(F.ev0, F.ev1), ease: 'none' }, P(F.ev0));
   tl.fromTo(S, { az: -14, el: 33 }, { az: -30, el: 27, duration: dur(F.cam0, F.cam1), ease: 'none' }, P(F.cam0));
 
-  // 5. Beat 2: every word selected in prompt order, each with a crossfade and a hold.
+  // 6. Beat 2: every word selected in prompt order, each with a crossfade and a hold.
   tl.fromTo(S, { focus: 0 }, { focus: 1, duration: dur(wIn(0), wIn(0) + F.wFade), ease: 'power2.inOut' }, P(wIn(0)));
   for (let i = 0; i < WORDS; i += 1) {
     tl.fromTo(S.w, { [i]: 0 }, { [i]: 1, duration: dur(wIn(i), wIn(i) + F.wFade), ease: 'power2.inOut', immediateRender: false }, P(wIn(i)));
@@ -255,6 +333,7 @@ if (gsap && section) {
     stackH = stack.clientHeight;
     appW = appWrap.offsetWidth;
     dirty = true;
+    logDirty = true;
   }
   function frame() {
     raf = 0;
@@ -323,6 +402,7 @@ if (gsap && section) {
     reduced = media.matches;
     gsap.killTweensOf(tl);
     gsap.killTweensOf(C);
+    layout();
     if (reduced) {
       app.style.opacity = '';
       app.style.transform = '';
@@ -357,8 +437,13 @@ if (gsap && section) {
     }).observe(stack);
   }
 
+  const onViewportChange = () => {
+    layout();
+    if (reduced) { apply(); } else settle();
+  };
   window.addEventListener('scroll', request, { passive: true });
-  window.addEventListener('resize', () => { layout(); if (reduced) { apply(); } else settle(); });
+  window.addEventListener('resize', onViewportChange);
+  if (mobile.addEventListener) mobile.addEventListener('change', onViewportChange); else mobile.addListener(onViewportChange);
   if (media.addEventListener) media.addEventListener('change', motion); else media.addListener(motion);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { layout(); motion(); });
 
