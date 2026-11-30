@@ -35,6 +35,7 @@ The folder holds these items:
 | `metrics.duckdb`, `data.duckdb`, `artifacts.duckdb` | The stores behind [`metrics.v1`](../instruments/services/caliper-metrics-v1.md), [`data.v1`](../instruments/services/caliper-data-v1.md) and [`artifacts.v1`](../instruments/services/caliper-artifacts-v1.md). |
 | `artifacts/` | The content-addressed files of `artifacts.v1`. |
 | `workspace/` | The builder's default workspace: its loaders, blueprints, saved blueprint-based instruments, the command journal `journal/commands.jsonl` and `workspace.duckdb`. The app creates it when the builder first needs it. `--workspace` or `CALIPER_WORKSPACE` names another folder in its place. See [Workspace](cli.md#workspace). |
+| `bin/`, `python/`, `venv/`, `wheels/` | The private Python 3.12 runtime of a packaged macOS install (`uv`, the managed interpreter, the virtual environment, and the bundled `caliper` wheel). `install.sh --uninstall` removes these four folders and keeps the user items above, while `install.sh --uninstall --purge` removes the whole app-data folder ([Uninstall](../introduction/installation.md#uninstall)). |
 
 ## Host Variables
 

@@ -15,8 +15,10 @@ produced by scripts/package_macos.py without touching /Applications,
   4. Canonical MNIST live streaming (caliper.watch) with Finder-like hidden
      Caliper.app attachment, automatic login-shell environment loading, ACP v1
      agent discovery, and live catalog inspection through bundled caliper-mcp.
-  5. Clean uninstall verifying both preserved user profile content and zero
-     leftover files in a fresh home directory.
+  5. Uninstall verification checking that --uninstall preserves seeded user
+     data (workspace, database, and settings) while removing all installer
+     files, --uninstall --purge removes the app-data folder completely, and a
+     fresh-home uninstall leaves zero files behind.
 """
 
 from __future__ import annotations
@@ -804,20 +806,90 @@ def _step_clean_uninstall(
     login_agents_dir: Path,
     uv_cache_dir: str | None,
 ) -> None:
-    _log("Step 5: Verifying clean uninstall (preserved profile and fresh home)")
+    _log("Step 5: Verifying user-data preservation on --uninstall, --uninstall --purge, and fresh home")
     install_sh = dist_dir / "install.sh"
+
+    # Seed user data in ~/Library/Application Support/Caliper (workspace, database, settings)
+    # plus a cache file in ~/Library/Caches/Caliper, then run an upgrade/reinstall into the
+    # shared app-data directory to prove neither reinstall nor --uninstall deletes user data.
+    user_app_data = home_dir / "Library" / "Application Support" / "Caliper"
+    user_cache = home_dir / "Library" / "Caches" / "Caliper"
+    (user_app_data / "workspace").mkdir(parents=True, exist_ok=True)
+    user_cache.mkdir(parents=True, exist_ok=True)
+
+    ws_file = user_app_data / "workspace" / "saved.blueprint.toml"
+    db_file = user_app_data / "metrics.duckdb"
+    settings_file = user_app_data / "widget-agent.json"
+    cache_file = user_cache / "recent.cache"
+
+    ws_bytes = b'caliper_blueprint = 4\n\n[blueprint]\ntitle = "Saved"\n'
+    db_bytes = b"DUCKDB-ACCEPTANCE-METRICS\x00\x01\x02\x03"
+    settings_bytes = b'{"preset": "ollama"}\n'
+    ws_file.write_bytes(ws_bytes)
+    db_file.write_bytes(db_bytes)
+    settings_file.write_bytes(settings_bytes)
+    cache_file.write_bytes(b"cache-entry")
+
+    reinstall_env = {
+        "HOME": str(home_dir),
+        "PATH": CLEAN_PATH,
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+        "CALIPER_DATA_DIR": str(user_app_data),
+    }
+    if uv_cache_dir:
+        reinstall_env["UV_CACHE_DIR"] = uv_cache_dir
+
+    _run(
+        ["/bin/sh", str(install_sh), "--from", str(dist_dir), "--prefix", str(prefix_dir)],
+        env=reinstall_env,
+        label="install.sh (reinstall over seeded user data)",
+    )
+    _assert((user_app_data / "venv" / "bin" / "python").is_file(), "reinstall missing shared venv python")
+    _assert((user_app_data / "bin" / "uv").is_file(), "reinstall missing shared uv binary")
+    _assert(ws_file.read_bytes() == ws_bytes, "reinstall modified workspace file")
+    _assert(db_file.read_bytes() == db_bytes, "reinstall modified database file")
+    _assert(settings_file.read_bytes() == settings_bytes, "reinstall modified settings file")
+
     env = {
         "HOME": str(home_dir),
         "PATH": CLEAN_PATH,
         "TMPDIR": str(tmp_dir),
         "SHELL": "/bin/zsh",
     }
-    _run(
+    uninst_proc = _run(
         ["/bin/sh", str(install_sh), "--uninstall", "--prefix", str(prefix_dir)],
         env=env,
-        label="install.sh --uninstall (primary prefix)",
+        label="install.sh --uninstall (primary prefix, preserving user data)",
     )
     _assert(not prefix_dir.exists(), f"prefix still exists after uninstall: {prefix_dir}")
+    _assert(not user_cache.exists(), f"cache directory still exists after uninstall: {user_cache}")
+    for removed_name in ("bin", "python", "venv", "wheels", ".uv-cache"):
+        _assert(
+            not (user_app_data / removed_name).exists(),
+            f"installer runtime entry {removed_name} remained in {user_app_data} after --uninstall",
+        )
+
+    kept_rel = sorted(str(p.relative_to(user_app_data)) for p in user_app_data.rglob("*"))
+    expected_kept = [
+        "metrics.duckdb",
+        "widget-agent.json",
+        "workspace",
+        "workspace/saved.blueprint.toml",
+    ]
+    _assert(
+        kept_rel == expected_kept,
+        f"expected --uninstall to keep {expected_kept}, got {kept_rel}",
+    )
+    _assert(ws_file.read_bytes() == ws_bytes, "workspace file corrupted by --uninstall")
+    _assert(db_file.read_bytes() == db_bytes, "database file corrupted by --uninstall")
+    _assert(settings_file.read_bytes() == settings_bytes, "settings file corrupted by --uninstall")
+
+    for required_msg in (str(user_app_data), "metrics.duckdb", "widget-agent.json", "workspace/", "--uninstall --purge"):
+        _assert(
+            required_msg in uninst_proc.stdout,
+            f"--uninstall output missing {required_msg!r}:\n{uninst_proc.stdout}",
+        )
 
     zprofile = home_dir / ".zprofile"
     _assert(zprofile.is_file(), f"pre-existing profile file was unexpectedly deleted: {zprofile}")
@@ -833,6 +905,24 @@ def _step_clean_uninstall(
     _assert(
         f'export PATH="{login_agents_dir}:$PATH"' in profile_text,
         f"user PATH line lost from {zprofile} after uninstall:\n{profile_text}",
+    )
+
+    _run(
+        ["/bin/sh", str(install_sh), "--uninstall", "--purge", "--prefix", str(prefix_dir)],
+        env=env,
+        label="install.sh --uninstall --purge (remove kept user data)",
+    )
+    _assert(not user_app_data.exists(), f"app-data folder still exists after --uninstall --purge: {user_app_data}")
+    _assert(not user_cache.exists(), f"cache folder still exists after --uninstall --purge: {user_cache}")
+    _assert(not prefix_dir.exists(), f"prefix still exists after --uninstall --purge: {prefix_dir}")
+    caliper_leftovers = sorted(
+        str(p.relative_to(home_dir))
+        for p in home_dir.rglob("*")
+        if "caliper" in str(p.relative_to(home_dir)).lower()
+    )
+    _assert(
+        not caliper_leftovers,
+        f"Caliper files remained in {home_dir} after --uninstall --purge: {caliper_leftovers}",
     )
 
     clean_home = work_dir / "clean-home"

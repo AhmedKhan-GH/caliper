@@ -26,7 +26,7 @@ sh install.sh --from <dir>
 sh install.sh --from <dir> --prefix <dir>
 ```
 
-Run the install script again to upgrade in place with the same result. Pass `--features <list>` (for example, `--features torch,interp`) to add optional Python stacks after base setup, or pass `--no-modify-path` to leave `~/.zprofile` unchanged.
+Run the install script again to upgrade in place with the same result. An upgrade keeps your workspace, databases, and settings in the app-data folder. Pass `--features <list>` (for example, `--features torch,interp`) to add optional Python stacks after base setup, or pass `--no-modify-path` to leave `~/.zprofile` unchanged.
 
 | Component | Default Location | Prefix Location (`--prefix <dir>`) | Contents |
 |---|---|---|---|
@@ -72,7 +72,7 @@ When a person downloads `Caliper-macos-arm64.tar.gz` in a web browser, such as S
 
 ## Uninstall
 
-Remove a packaged install with `--uninstall`:
+Remove a packaged install while you keep your user data with `--uninstall`:
 
 ```sh
 curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall
@@ -80,7 +80,15 @@ curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/inst
 
 You can also run a local copy with `sh install.sh --uninstall`, or add `--prefix <dir>` for a prefix install.
 
-Uninstall removes `Caliper.app`, the `caliper` CLI symlink, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the managed runtime folder (`~/Library/Application Support/Caliper`, or `<prefix>/share/caliper` with `--prefix`) and, for a default install, `~/Library/Caches/Caliper`. Back up any workspace or settings files inside `~/Library/Application Support/Caliper` before you run `--uninstall`.
+`--uninstall` removes `Caliper.app`, the `caliper` CLI symlink, `~/Library/Caches/Caliper`, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the private runtime files (`bin/uv`, `python/`, `venv/`, and `wheels/`). It keeps every other file in the [app-data folder](../reference/folders-and-environment.md#app-data-folder), such as `workspace/`, `data/`, DuckDB databases, `artifacts/`, `imgui.ini`, and settings. When user files remain, the script prints the kept entries, their folder path, and the command that deletes them.
+
+To remove Caliper together with the whole app-data folder and all user data inside it, add `--purge`:
+
+```sh
+curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall --purge
+```
+
+`--purge` requires `--uninstall` and deletes only folders that the script identifies as Caliper folders.
 
 ## Source Build
 
