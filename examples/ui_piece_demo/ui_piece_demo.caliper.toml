@@ -1,7 +1,0 @@
-[instrument]
-id = "ai.caliperapp.ui-piece-demo"
-name = "Signal Gain Explorer"
-version = "0.1.0"
-kind = "blueprint"
-summary = "Interactive Luau UI piece with gain slider, baseline toggle, counter button, and live plot."
-blueprint = "ui_piece_demo.blueprint.toml"

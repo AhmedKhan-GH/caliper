@@ -206,7 +206,7 @@ TEST_CASE("caliper-blueprint-shot and caliper shot render workspace UI pieces wi
         s.close();
     }
 
-    // External blueprint-based instrument with sibling pieces/ directory (like examples/ui_piece_demo).
+    // External blueprint-based instrument with sibling pieces/ directory (like examples/mnist_ui_piece).
     const fs::path ext_root = fs::path(root) / "ext_instruments";
     const fs::path ext_dir = ext_root / "ext_ui_shot";
     write_text_file(ext_dir / "ext_ui_shot.caliper.toml",
@@ -279,6 +279,35 @@ TEST_CASE("caliper-blueprint-shot and caliper shot render workspace UI pieces wi
     INFO(cli_ext.out << "\n" << cli_ext.err);
     REQUIRE(cli_ext.status.success());
     check_ui_png(cli_ext_png);
+}
+
+TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer fixture and mnist_ui_piece example cleanly") {
+    if (!canvas()) return;
+    const std::string root = fresh_dir("shot-ui-piece-blueprints");
+
+    const std::string fixture_bp =
+        std::string(CALIPER_TEST_FIXTURES) + "/signal_gain_explorer/signal_gain_explorer.blueprint.toml";
+    const std::string fixture_png = root + "/signal-gain-explorer.png";
+    const auto fix_res = run_shot({"--blueprint", fixture_bp, "--size", "960x600", "--out", fixture_png});
+    INFO(fix_res.err);
+    REQUIRE(fix_res.status.success());
+    const Image fix_img = load(fixture_png);
+    CHECK(fix_img.w == 960);
+    CHECK(fix_img.h == 600);
+    CHECK(fix_img.count(near(sternbild::col::status_error, 4)).n == 0);
+    CHECK(fix_img.count(bright).n > 200);
+
+    const std::string example_bp =
+        std::string(CALIPER_EXAMPLES_DIR) + "/mnist_ui_piece/mnist_ui_piece.blueprint.toml";
+    const std::string example_png = root + "/mnist-ui-piece.png";
+    const auto ex_res = run_shot({"--blueprint", example_bp, "--size", "1280x800", "--out", example_png});
+    INFO(ex_res.err);
+    REQUIRE(ex_res.status.success());
+    const Image ex_img = load(example_png);
+    CHECK(ex_img.w == 1280);
+    CHECK(ex_img.h == 800);
+    CHECK(ex_img.count(near(sternbild::col::status_error, 4)).n == 0);
+    CHECK(ex_img.count(bright).n > 200);
 }
 
 }  // TEST_SUITE("gpu")

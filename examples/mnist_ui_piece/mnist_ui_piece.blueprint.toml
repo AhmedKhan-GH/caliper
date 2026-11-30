@@ -1,0 +1,347 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "MNIST Probe Explorer"
+
+[[source]]
+id = "loss_raw"
+catalog = "live:loss"
+history = 2048
+
+[[source]]
+id = "loss_win"
+from = "loss_raw"
+  [[source.transform]]
+  op = "window"
+  steps = 2048
+
+[[source]]
+id = "lr_series"
+catalog = "live:lr"
+history = 2048
+
+[[source]]
+id = "confusion"
+catalog = "live:program.probe_confusion"
+
+[[source]]
+id = "digit_bank"
+catalog = "live:program.probe_digit_bank"
+
+[[source]]
+id = "digit_meta"
+catalog = "live:program.probe_digit_meta"
+
+[[state]]
+id = "lr"
+title = "Learning Rate"
+type = "number"
+default = 1.0
+min = 0.005
+max = 2.0
+
+[[state]]
+id = "selected_true"
+title = "Selected True Digit"
+type = "integer"
+default = 0
+min = 0.0
+max = 9.0
+
+[[state]]
+id = "selected_pred"
+title = "Selected Predicted Digit"
+type = "integer"
+default = -1
+min = -1.0
+max = 9.0
+
+[[panel]]
+id = "mnist_ctrl"
+primitive = "ui"
+title = "MNIST Probe Explorer"
+bind = { confusion = "confusion", loss = "loss_win", lr_series = "lr_series" }
+options = { select = { field = "row", state = "selected_true" } }
+
+[[panel]]
+id = "digit_samples"
+primitive = "ui"
+title = "Probe Digits (Linked Selection)"
+bind = { confusion = "confusion", digit_bank = "digit_bank", digit_meta = "digit_meta" }
+
+[[program]]
+id = "probe_confusion"
+title = "Probe Confusion Matrix"
+inputs = [{ source = "live:probe.logits", var = "logits" }, { source = "live:probe.labels", var = "labels" }]
+output = { kind = "tensor", shape = [10, 10] }
+limits = { every = 1 }
+workgroups = [1, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> logits: array<f32>;
+@group(0) @binding(1) var<storage, read> labels: array<u32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(1)
+fn compute_confusion() {
+    for (var k = 0u; k < 100u; k = k + 1u) {
+        out[k] = 0.0;
+    }
+    let n = min(arrayLength(&labels), arrayLength(&logits) / 10u);
+    for (var i = 0u; i < n; i = i + 1u) {
+        let true_cls = labels[i];
+        if (true_cls < 10u) {
+            let base = i * 10u;
+            var best_c = 0u;
+            var best_v = logits[base];
+            for (var c = 1u; c < 10u; c = c + 1u) {
+                let v = logits[base + c];
+                if (v > best_v) {
+                    best_v = v;
+                    best_c = c;
+                }
+            }
+            let idx = true_cls * 10u + best_c;
+            out[idx] = out[idx] + 1.0;
+        }
+    }
+}
+"""
+
+[[program]]
+id = "probe_digit_bank"
+title = "Probe Digit Bank Images"
+inputs = [{ source = "live:probe.images", var = "images" }, { source = "live:probe.logits", var = "logits" }, { source = "live:probe.labels", var = "labels" }]
+output = { kind = "tensor", shape = [224, 280] }
+limits = { every = 1, time_ms = 30.0 }
+workgroups = [1, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> images: array<f32>;
+@group(0) @binding(1) var<storage, read> logits: array<f32>;
+@group(0) @binding(2) var<storage, read> labels: array<u32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+
+fn pred_class(i: u32) -> u32 {
+    let base = i * 10u;
+    var best_c = 0u;
+    var best_v = logits[base];
+    for (var c = 1u; c < 10u; c = c + 1u) {
+        let v = logits[base + c];
+        if (v > best_v) {
+            best_v = v;
+            best_c = c;
+        }
+    }
+    return best_c;
+}
+
+@compute @workgroup_size(1)
+fn pack_digit_images() {
+    let n_raw = min(min(arrayLength(&labels), arrayLength(&logits) / 10u), arrayLength(&images) / 784u);
+    let n = min(n_raw, 512u);
+
+    var taken: array<u32, 16>;
+    for (var k = 0u; k < 16u; k = k + 1u) {
+        taken[k] = 0u;
+    }
+    var class_cnt: array<u32, 10>;
+    for (var d = 0u; d < 10u; d = d + 1u) {
+        class_cnt[d] = 0u;
+    }
+    var sel_idx: array<u32, 80>;
+    var count = 0u;
+
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (count >= 30u) { break; }
+        let t = labels[i];
+        if (t < 10u) {
+            if (pred_class(i) != t) {
+                taken[i >> 5u] = taken[i >> 5u] | (1u << (i & 31u));
+                sel_idx[count] = i;
+                count = count + 1u;
+            }
+        }
+    }
+
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (count >= 80u) { break; }
+        if ((taken[i >> 5u] & (1u << (i & 31u))) != 0u) { continue; }
+        let t = labels[i];
+        if (t < 10u && class_cnt[t] < 5u) {
+            if (pred_class(i) == t) {
+                taken[i >> 5u] = taken[i >> 5u] | (1u << (i & 31u));
+                class_cnt[t] = class_cnt[t] + 1u;
+                sel_idx[count] = i;
+                count = count + 1u;
+            }
+        }
+    }
+
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (count >= 80u) { break; }
+        if ((taken[i >> 5u] & (1u << (i & 31u))) != 0u) { continue; }
+        let t = labels[i];
+        if (t < 10u && class_cnt[t] < 8u) {
+            if (pred_class(i) == t) {
+                taken[i >> 5u] = taken[i >> 5u] | (1u << (i & 31u));
+                class_cnt[t] = class_cnt[t] + 1u;
+                sel_idx[count] = i;
+                count = count + 1u;
+            }
+        }
+    }
+
+    for (var s = 0u; s < 80u; s = s + 1u) {
+        let tr = s / 10u;
+        let tc = s % 10u;
+        if (s < count) {
+            let src_base = sel_idx[s] * 784u;
+            for (var py = 0u; py < 28u; py = py + 1u) {
+                let dst_row = (tr * 28u + py) * 280u + tc * 28u;
+                let src_row = src_base + py * 28u;
+                for (var px = 0u; px < 28u; px = px + 1u) {
+                    out[dst_row + px] = images[src_row + px];
+                }
+            }
+        } else {
+            for (var py = 0u; py < 28u; py = py + 1u) {
+                let dst_row = (tr * 28u + py) * 280u + tc * 28u;
+                for (var px = 0u; px < 28u; px = px + 1u) {
+                    out[dst_row + px] = 0.0;
+                }
+            }
+        }
+    }
+}
+"""
+
+[[program]]
+id = "probe_digit_meta"
+title = "Probe Digit Bank Metadata"
+inputs = [{ source = "live:probe.logits", var = "logits" }, { source = "live:probe.labels", var = "labels" }]
+output = { kind = "tensor", shape = [80, 5] }
+limits = { every = 1, time_ms = 20.0 }
+workgroups = [1, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> logits: array<f32>;
+@group(0) @binding(1) var<storage, read> labels: array<u32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+
+struct PredInfo {
+    pred: u32,
+    pred_conf: f32,
+    true_conf: f32,
+}
+
+fn eval_sample(i: u32, true_cls: u32) -> PredInfo {
+    let base = i * 10u;
+    var best_c = 0u;
+    var best_v = logits[base];
+    for (var c = 1u; c < 10u; c = c + 1u) {
+        let v = logits[base + c];
+        if (v > best_v) {
+            best_v = v;
+            best_c = c;
+        }
+    }
+    var sum_exp = 0.0;
+    for (var c = 0u; c < 10u; c = c + 1u) {
+        sum_exp = sum_exp + exp(logits[base + c] - best_v);
+    }
+    let inv_sum = 1.0 / max(sum_exp, 1e-12);
+    let pred_conf = inv_sum;
+    let true_conf = exp(logits[base + true_cls] - best_v) * inv_sum;
+    return PredInfo(best_c, pred_conf, true_conf);
+}
+
+@compute @workgroup_size(1)
+fn pack_digit_meta() {
+    for (var k = 0u; k < 80u * 5u; k = k + 1u) {
+        out[k] = -1.0;
+    }
+    let n = min(min(arrayLength(&labels), arrayLength(&logits) / 10u), 512u);
+    var taken: array<u32, 16>;
+    for (var k = 0u; k < 16u; k = k + 1u) {
+        taken[k] = 0u;
+    }
+    var class_cnt: array<u32, 10>;
+    for (var d = 0u; d < 10u; d = d + 1u) {
+        class_cnt[d] = 0u;
+    }
+    var count = 0u;
+
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (count >= 30u) { break; }
+        let t = labels[i];
+        if (t < 10u) {
+            let info = eval_sample(i, t);
+            if (info.pred != t) {
+                taken[i >> 5u] = taken[i >> 5u] | (1u << (i & 31u));
+                let b = count * 5u;
+                out[b + 0u] = f32(i);
+                out[b + 1u] = f32(t);
+                out[b + 2u] = f32(info.pred);
+                out[b + 3u] = info.pred_conf;
+                out[b + 4u] = info.true_conf;
+                count = count + 1u;
+            }
+        }
+    }
+
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (count >= 80u) { break; }
+        if ((taken[i >> 5u] & (1u << (i & 31u))) != 0u) { continue; }
+        let t = labels[i];
+        if (t < 10u && class_cnt[t] < 5u) {
+            let info = eval_sample(i, t);
+            if (info.pred == t) {
+                taken[i >> 5u] = taken[i >> 5u] | (1u << (i & 31u));
+                class_cnt[t] = class_cnt[t] + 1u;
+                let b = count * 5u;
+                out[b + 0u] = f32(i);
+                out[b + 1u] = f32(t);
+                out[b + 2u] = f32(info.pred);
+                out[b + 3u] = info.pred_conf;
+                out[b + 4u] = info.true_conf;
+                count = count + 1u;
+            }
+        }
+    }
+
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (count >= 80u) { break; }
+        if ((taken[i >> 5u] & (1u << (i & 31u))) != 0u) { continue; }
+        let t = labels[i];
+        if (t < 10u && class_cnt[t] < 8u) {
+            let info = eval_sample(i, t);
+            if (info.pred == t) {
+                taken[i >> 5u] = taken[i >> 5u] | (1u << (i & 31u));
+                class_cnt[t] = class_cnt[t] + 1u;
+                let b = count * 5u;
+                out[b + 0u] = f32(i);
+                out[b + 1u] = f32(t);
+                out[b + 2u] = f32(info.pred);
+                out[b + 3u] = info.pred_conf;
+                out[b + 4u] = info.true_conf;
+                count = count + 1u;
+            }
+        }
+    }
+}
+"""
+
+[[program]]
+id = "mnist_ctrl_ui"
+title = "MNIST Training Control UI"
+piece = { from = "workspace", hash = "sha256:01c5953cc47ae29bae98e7c7abbcf5a1d50a039603f35a31ef791b10bca28cb5", name = "mnist_training_control", version = 1 }
+panel = "mnist_ctrl"
+
+[[program]]
+id = "digit_samples_ui"
+title = "MNIST Probe Digits UI"
+piece = { from = "workspace", hash = "sha256:49f2459bd09dd392d86821061f3cfedee7a4a094498cd76f2fc4e92de51a20e3", name = "mnist_probe_digits", version = 1 }
+panel = "digit_samples"
+
+[layout]
+split = "horizontal"
+ratio = 0.58
+children = ["mnist_ctrl", "digit_samples"]
