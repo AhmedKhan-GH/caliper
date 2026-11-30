@@ -546,6 +546,7 @@ void encode_table(Encoded& e, const blueprint::Panel& panel, const PanelData& d,
 
 void encode_text(Encoded& e, const blueprint::Panel& panel, const PanelData& d, const PanelDataLimits& lim) {
     const bool has_text = panel.options.text && !panel.options.text->empty();
+    const bool has_bound = panel.options.bound_text.has_value();
     json value = nullptr;
     if (const SlotData* v = slot(d, "value")) {
         if (v->kind == SlotData::Kind::column && v->values.is_array()) {
@@ -554,7 +555,7 @@ void encode_text(Encoded& e, const blueprint::Panel& panel, const PanelData& d, 
                 value = table_cell(v->values[i], lim.max_cell_chars);
                 break;
             }
-            if (value.is_null() && !has_text) return empty(e, v->binding);
+            if (value.is_null() && !has_text && !has_bound) return empty(e, v->binding);
         } else if (v->kind == SlotData::Kind::tensor && v->tensor.valid() && v->tensor.numel() == 1) {
             const double x = v->tensor.element(0);
             // A non-finite value as the native runtime writes it (blueprint_fmt4).
@@ -563,7 +564,7 @@ void encode_text(Encoded& e, const blueprint::Panel& panel, const PanelData& d, 
             return mismatch(e, v->binding);
         }
     }
-    if (!has_text && value.is_null()) return empty(e, panel.id);
+    if (!has_text && !has_bound && value.is_null()) return empty(e, panel.id);
     e.data = {{"value", value}};
 }
 

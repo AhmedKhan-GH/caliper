@@ -3,7 +3,12 @@
 #include "caliper_codes.gen.h"
 #include "session_internal.h"
 
+#include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/blueprint/state.h>
+#include <caliper_builder/session/run_control.h>
+
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 namespace caliper_builder {
@@ -20,6 +25,86 @@ std::string normalize_sha256_hex(const std::string& sha256) {
     if (sha256.size() >= kPrefix.size() && sha256.compare(0, kPrefix.size(), kPrefix) == 0)
         return sha256.substr(kPrefix.size());
     return sha256;
+}
+
+json pair_field_or_value(const json& v, const std::optional<std::string>& field) {
+    if (!field) return v;
+    if (!v.is_array() || v.size() != 2) return nullptr;
+    if (*field == "lo") return v[0];
+    if (*field == "hi") return v[1];
+    return nullptr;
+}
+
+json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::BoundText& bt, const ViewerInputs& in,
+                               RunControl* run) {
+    json fields = json::object();
+    std::optional<RunState> run_state;
+    for (const auto& [field_name, field_spec] : bt.fields) {
+        if (const auto* ref = std::get_if<blueprint::Reference>(&field_spec)) {
+            json v = nullptr;
+            if (ref->kind == blueprint::Reference::Kind::control) {
+                const blueprint::Control* control = s.find_control(ref->target);
+                const auto target = control ? blueprint::parse_control_target(control->bind) : std::nullopt;
+                if (target && target->kind == blueprint::ControlTarget::Kind::param) {
+                    v = ref->fallback;
+                    if (run && !ref->field) {
+                        if (!run_state) run_state = run->state();
+                        if (run_state->attached) {
+                            for (const auto& param : run_state->params) {
+                                if (param.name == target->name) {
+                                    v = param.pending.is_null() ? param.value : param.pending;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    v = in.values ? in.values->value(*ref) : json();
+                    if (v.is_null()) v = ref->fallback;
+                }
+            } else if (ref->kind == blueprint::Reference::Kind::state) {
+                if (ref->target == blueprint::kCursorState && in.history) {
+                    const CursorState cur = in.history->cursor();
+                    const std::string f = ref->field.value_or("step");
+                    if (f == "first") v = cur.first;
+                    else if (f == "latest") v = cur.latest;
+                    else if (f == "step") v = cur.step;
+                } else {
+                    v = in.values ? in.values->value(*ref) : json();
+                }
+                if (v.is_null()) {
+                    if (const blueprint::StateVar* sv = s.find_state(ref->target))
+                        v = pair_field_or_value(blueprint::state_initial_value(*sv), ref->field);
+                }
+                if (v.is_null()) v = ref->fallback;
+            } else {
+                v = in.values ? in.values->value(*ref) : json();
+                if (v.is_null()) v = ref->fallback;
+            }
+            fields[field_name] = std::move(v);
+        } else {
+            const std::string& source = std::get<std::string>(field_spec);
+            json v = nullptr;
+            if (in.history) {
+                const CursorState cursor = in.history->cursor();
+                if (auto kept = in.history->at(source, cursor.step)) {
+                    const TensorData& t = kept->second;
+                    if (t.valid()) {
+                        if (t.numel() == 1) {
+                            const double x = t.element(0);
+                            v = std::isfinite(x) ? json(x) : json(std::isnan(x) ? "NaN" : (x > 0 ? "inf" : "-inf"));
+                        } else {
+                            json shape = json::array();
+                            for (std::int64_t d : t.shape()) shape.push_back(d);
+                            v = json{{"shape", std::move(shape)}};
+                        }
+                    }
+                }
+            }
+            fields[field_name] = std::move(v);
+        }
+    }
+    return fields;
 }
 
 }  // namespace
@@ -449,7 +534,9 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     json ui_piece;
     json ui_states;
     json ui_step;
+    json text_fields;
     bool is_ui = false;
+    bool is_bound_text = false;
     std::string digest;
     if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
@@ -473,6 +560,10 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
                 ui_step = cur.live ? cur.latest : cur.step;
         }
         generation ^= std::hash<std::string>{}(digest + "\n" + ui_states.dump() + "\n" + ui_step.dump());
+    } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
+        is_bound_text = true;
+        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load());
+        generation ^= std::hash<std::string>{}(text_fields.dump());
     }
     const std::string version = panel_data_version(s, id, revision, generation);
     if (str_arg(args, "known") == version) return CommandOutput::ok(panel_data_unchanged(s, id, version));
@@ -487,6 +578,9 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
             r["data"]["states"] = std::move(ui_states);
             r["data"]["step"] = std::move(ui_step);
         }
+    } else if (is_bound_text) {
+        r["version"] = version;
+        if (r["data"].is_object()) r["data"]["fields"] = std::move(text_fields);
     }
     return CommandOutput::ok(std::move(r));
 }

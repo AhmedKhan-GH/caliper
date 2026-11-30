@@ -182,6 +182,20 @@ int main(int argc, char** argv) {
     std::string why;
     std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, text_scale, &why);
     if (!canvas) return fail("cannot draw offscreen: " + why);
+    struct ProgramWorkspaceReset {
+        ~ProgramWorkspaceReset() { set_program_workspace({}); }
+    };
+    const fs::path blueprint_dir = [&]() {
+        std::error_code bec;
+        const fs::path abs = fs::absolute(blueprint_path, bec).lexically_normal();
+        return (!bec && !abs.parent_path().empty()) ? abs.parent_path() : blueprint_path.parent_path();
+    }();
+    set_program_workspace([&]() -> std::string {
+        if (session) return session->workspace();
+        if (!workspace.empty()) return workspace;
+        return blueprint_dir.string();
+    });
+    ProgramWorkspaceReset reset_program_workspace;
     std::vector<uint8_t> rgba;
     std::vector<std::string> bounds;
     {
@@ -208,6 +222,7 @@ int main(int argc, char** argv) {
                 parsed.blueprint.instrument.title.value_or("blueprint").c_str(), width, height, canvas->renderer_name());
     for (const auto& b : bounds) std::printf("  %s\n", b.c_str());
     canvas.reset();
+    set_program_workspace({});
     if (session) session->close();
     return 0;
 }
