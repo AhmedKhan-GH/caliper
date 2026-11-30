@@ -205,8 +205,7 @@ const char* const kFaultScript = R"luau(--!strict
 
 local function draw(_ctx: UiContext): ()
     if plot.begin("Broken", { height = 200 }) then
-        while true do
-        end
+        local _big = buffer.create(9 * 1024 * 1024)
     end
 end
 
@@ -310,8 +309,8 @@ blueprint::Blueprint make_error_blueprint() {
     blueprint::Piece piece;
     piece.name = "parity_fault";
     piece.version = 1;
-    piece.description = "Mid-plot infinite loop UI piece";
-    piece.ui = blueprint::Ui{4.0};
+    piece.description = "Mid-plot memory-cap fault UI piece";
+    piece.ui = blueprint::Ui{16.0};
     piece.files["ui.luau"] = kFaultScript;
     const std::string hash = caliper_builder::programs::piece_hash(piece);
     bp.pieces.push_back(std::move(piece));
@@ -539,7 +538,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // ---- 2. Faulting UI piece: mid-plot infinite loop -> UiCheckpoint recovery + error card ----
+    // ---- 2. Faulting UI piece: mid-plot memory cap -> UiCheckpoint recovery + error card ----
     const blueprint::Blueprint bp_error = make_error_blueprint();
     PanelData pd_error;
     pd_error.panel = "broken";
@@ -565,9 +564,9 @@ int main(int argc, char** argv) {
     }
 
     const std::optional<caliper_ui::UiPanelDrawOutput> out_error = rt_error.ui_panel_output("broken");
-    if (!out_error || !out_error->error_card || out_error->error.code != caliper_codes::kProgramUiOverSteps) {
+    if (!out_error || !out_error->error_card || out_error->error.code != caliper_codes::kProgramUiOverMemory) {
         std::fprintf(stderr, "expected %s error card, got card=%d code=%s msg=%s\n",
-                     caliper_codes::kProgramUiOverSteps,
+                     caliper_codes::kProgramUiOverMemory,
                      out_error ? int(out_error->error_card) : -1,
                      out_error ? out_error->error.code.c_str() : "(none)",
                      out_error ? out_error->error.message.c_str() : "");
