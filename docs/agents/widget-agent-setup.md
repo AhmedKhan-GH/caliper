@@ -12,7 +12,7 @@ flowchart LR
 
 Settings choose the provider, and a ⌘K request on a panel returns a preview that you accept or reject.
 
-The app locates Caliper Agent through the environment variable `CALIPER_AGENT_PYTHON`. Set it to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper HTTP API, thus start the app with `--api`.
+In a packaged install, Caliper App locates Caliper Agent automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper HTTP API, thus start the app with `--api`.
 
 ## Settings Access
 
@@ -167,3 +167,7 @@ The app cannot detect where an external chat agent runs its model. When your cha
 In settings, choose the preset and then **Remove**. The Key row changes to Not set, the agent started with that key stops at once, and ⌘K offers only Setup and Ask in chat until you enter a key again.
 
 The key also appears in the Keychain Access app as an item under the service `caliper.agent-keys`. Deleting it there has the same effect. If you think someone else saw the key, also revoke it on the keys page of the service. Then it stops working everywhere.
+
+## Python Features
+
+In a packaged install, Settings (**⌘,**) show a **Python Features** section backed by the same private environment as [`caliper setup`](../reference/cli.md#caliper-setup). The list covers **PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**. Each row shows **Installed** when the stack is present, or an **Install** button to add it on demand.

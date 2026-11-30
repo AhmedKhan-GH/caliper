@@ -1733,3 +1733,26 @@ entries:
   ids:
   - SPC-15
   - SPC-54
+- page: docs/development/ci.md#workflows
+  item: Release workflow creating draft Apple Silicon releases with checksums and packaged acceptance checks.
+  ids:
+  - PLT-19
+- page: docs/introduction/installation.md#packaged-install
+  item: One-command Apple Silicon packaged install of Caliper.app, Caliper CLI, private Python environment,
+    feature setup, and uninstall.
+  ids:
+  - PLT-20
+- page: docs/reference/cli.md#caliper-setup
+  item: caliper setup lists, prints, and installs optional Python features into the private environment.
+  ids:
+  - PLT-20
+- page: docs/agents/side-chat.md#agents
+  item: Startup login-shell PATH and environment loading on macOS with a two-second hang guard so coding
+    agents start from Finder or the Dock.
+  ids:
+  - PLT-21
+- page: docs/agents/widget-agent-setup.md#python-features
+  item: Automatic private Python environment discovery for Caliper Agent and the Settings Python Features
+    section.
+  ids:
+  - AGT-10

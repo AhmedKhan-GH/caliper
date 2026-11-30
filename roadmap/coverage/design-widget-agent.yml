@@ -3,22 +3,13 @@ title: Caliper Agent plan page
 kind: page
 source: design/widget-agent.md
 ref: main
-summary: The trimmed plan page design/widget-agent.md on main, keeping the unbuilt standalone Python
-  packaging and open Caliper Agent items after the shipped surface moved to docs/.
+summary: The trimmed plan page design/widget-agent.md on main, keeping the unbuilt Windows credential
+  store and open Caliper Agent items after the shipped surface and runtime packaging moved to docs/.
 entries:
 - heading: Caliper Agent
-  item: The shipped Caliper Agent lives in docs/, and this page holds the remaining packaging and preview items.
+  item: The shipped Caliper Agent and runtime packaging live in docs/, and this page holds the remaining Windows credential store and preview items.
   ids:
   - AGT-05
-- heading: Agent Runtime
-  item: Ship caliper-mcp inside the app bundle and run caliper-agent from a private environment built
-    with uv from uv.lock, keeping CALIPER_AGENT_PYTHON as an override.
-  ids:
-  - AGT-10
-- heading: Agent Runtime
-  item: The install script, the app bundle and the feature setup belong to Packaged Install.
-  ids:
-  - PLT-20
 - heading: Agent Runtime
   item: The Windows Credential Manager store, one entry per provider, belongs to Windows parity.
   ids:

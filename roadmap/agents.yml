@@ -86,12 +86,11 @@ features:
 
   - id: AGT-10
     title: Agent Runtime Packaging
-    status: planned
+    status: shipped
     scope: supporting
     summary: caliper-mcp ships inside the app, and caliper-agent runs from a private Python environment that the installer builds from the lockfile. The app finds that environment without CALIPER_AGENT_PYTHON.
     depends_on: [AGT-02, AGT-05, PLT-20]
-    sprint: 5
-    design: design/widget-agent.md#agent-runtime
+    docs: docs/agents/widget-agent-setup.md#python-features
     issue: null
 
   - id: AGT-11

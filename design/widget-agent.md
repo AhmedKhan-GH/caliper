@@ -1,18 +1,8 @@
 # Caliper Agent
 
-Caliper Agent (`caliper-agent`), its context bundle, stacked previews, provider presets, capability probe, and conformance suite are built. Data Flow and Threads (`docs/development/data-flow-and-threads.md`) and Caliper Agent (`docs/agents/widget-agent.md`) document the shipped architecture. This page records the unbuilt items for Caliper Agent.
+Caliper Agent (`caliper-agent`), its packaged private runtime, context bundle, stacked previews, provider presets, capability probe, and conformance suite are built. Data Flow and Threads (`docs/development/data-flow-and-threads.md`), Caliper Agent (`docs/agents/widget-agent.md`), and Caliper Agent Setup (`docs/agents/widget-agent-setup.md`) document the shipped architecture and setup. This page records the unbuilt items for Caliper Agent.
 
 ## Agent Runtime
-
-Today Caliper App locates `caliper-agent` through `CALIPER_AGENT_PYTHON` and the source package under `python/caliper/agent/`. When `CALIPER_AGENT_PYTHON` is unset, `⌘K` offers only Ask in chat.
-
-For standalone distribution (`AGT-10`), `caliper-mcp` ships inside the app bundle, and `caliper-agent` runs from a private Python environment outside it:
-
-- The installer builds the environment with `uv` from `src/builder/agent/uv.lock`, with pinned wheel hashes, in the app-data folder.
-- The environment stays outside the bundle, because features such as torch install after the first install, and a signed bundle cannot change.
-- `widget_app.h` resolves the interpreter of that environment by default, and `CALIPER_AGENT_PYTHON` stays as a developer override.
-
-The install script, the app bundle and the feature setup belong to Packaged Install (`PLT-20`), the M10 milestone.
 
 The Windows Credential Manager store (`PLT-13`), with one entry per provider matching the macOS Keychain layout, belongs to [Windows Parity](windows-parity.md).
 

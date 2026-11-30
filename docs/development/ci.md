@@ -1,16 +1,17 @@
 # CI
 
-Caliper builds and checks code on GitHub Actions. Seven workflows validate native binaries, Caliper Web, shaders, the WGSL library, interpretability fixtures, and documentation.
+Caliper builds and checks code on GitHub Actions. Eight workflows validate native binaries, Caliper Web, shaders, the WGSL library, interpretability fixtures, packaged releases, and documentation.
 
 ## Workflows
 
 | Workflow | File | Triggers | Scope |
 |---|---|---|---|
-| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Python, builder, parity, and Caliper SDK targets on macOS and Windows. |
+| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Python, builder, parity, packaged install, and Caliper SDK targets on macOS and Windows. |
 | `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper Web at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
 | Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
 | WGSL Library | `.github/workflows/wgsl.yml` | Pull requests and pushes to `main` that change `tools/shaders/caliper-wgsl/`, `cmake/CaliperWgsl.cmake`, `tests/wgsl/`, or generated shaders, plus manual runs | Builds prebuilt `caliper_wgsl` archives on macOS and Windows, runs Rust and C tests, uploads archives, and publishes a release when requested on `main`. |
 | Interpretability | `.github/workflows/interp.yml` | Pull requests and pushes to `main` that change `python/`, `tools/interp/`, `tests/interp/`, library pieces, or `pyproject.toml`, plus manual runs | Runs offline CPU interpretability fixtures on `macos-15` and `windows-latest`. |
+| Release | `.github/workflows/release.yml` | Tag pushes matching `v*` and manual runs | Builds `Caliper.app`, the Caliper Python wheel, WebAssembly views, `install.sh`, and `SHA256SUMS` on `macos-15`, runs `scripts/acceptance_packaged_install.py`, and creates a draft release. |
 | Docs | `.github/workflows/docs.yml` | Pull requests that change `docs/`, `design/`, `roadmap/`, reference sources, or doc scripts, plus manual runs | Runs roadmap, heading, symbol-reference, generated-reference, stale-reference, unit-test, and strict MkDocs checks without publication. |
 | Deploy Pages | `.github/workflows/pages.yml` | Pushes to `main` that change `site/`, `docs/`, `design/`, `roadmap/`, or embedded sources, plus manual runs | Checks headings and roadmap, builds docs and design sites strictly, and deploys `site/` and `build/wiki-site/` to GitHub Pages. |
 
@@ -48,6 +49,8 @@ The macOS lane adds Python, builder, interpretability, and browser-parity checks
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
 - Builds WebAssembly views with pinned Emscripten and runs draw parity and dashboard parity on SwiftShader (`web/test/draw_parity.spec.ts`, `web/test/interp_pieces.spec.ts`, `web/test/draw_parity_dashboard.spec.ts`). The step sets `CALIPER_REQUIRE_PARITY_APP=1`, thus a missing Metal device or a skipped comparison with the app fails the step. The next step writes the `metrics` lines of both browser logs into the job summary and uploads the files `parity-metrics-*.json` as the artifact `macos-parity-metrics`, also when the comparison fails.
+
+A separate `macos-package` job in `.github/workflows/build.yml` runs on `macos-15`. It packages `Caliper.app`, the wheel, and `install.sh` with `scripts/package_macos.py`, then runs the clean-prefix packaged acceptance check (`scripts/acceptance_packaged_install.py`).
 
 Hosted runners do not guarantee a GPU. GPU suites (`gfx`, `embed`, `torch`, `live`) exit with code 77 and report as skipped without a Metal or Vulkan device. On Windows, Caliper has no fallback renderer, so `caliper_gfx_tests`, drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp`, `caliper_cli_shot_data_dir`, and the offscreen run of `caliper_embed_install` skip with explicit reasons. The refusal suites (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl`, and `embed/refusal`) need no GPU and pass on both lanes. Set `CALIPER_REQUIRE_GPU=1` on a dedicated GPU lane to make skips fail.
 

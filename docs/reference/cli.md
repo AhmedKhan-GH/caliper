@@ -17,6 +17,7 @@ usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [
                     [--frames <N>] --out <file.png> [--api [--api-port <n>] [--allow-control]]
                     [--workspace <dir>]
        caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]
+       caliper setup [<feature>...] [--list] [--python] [--json]
        caliper --help
 ```
 
@@ -81,7 +82,7 @@ The app, `caliper dev`, `caliper list` and `caliper shot` search these folders, 
 1. The development folders: the `dev` folder, then the `--instruments` folders in the order given.
 2. The folders in `CALIPER_INSTRUMENT_PATH`, separated by `:` (`;` on Windows), in the order given.
 3. The user instruments folder: `CALIPER_USER_INSTRUMENTS_DIR` when it is set and not empty, otherwise `instruments/` under the app-data folder.
-4. The `instruments/` folder beside the executable, which holds the instruments shipped with the app.
+4. The shipped instruments folder beside the executable. Inside `Caliper.app` on macOS, Caliper App searches `Contents/PlugIns/` when that folder exists. Otherwise it searches `instruments/` beside the executable.
 
 The same folders, and the folders one level down, hold [blueprint-based instruments](../instruments/manifest.md#blueprint-search-order). The app, `caliper dev`, `caliper shot` and `caliper list` also search the `instruments/` folder of the builder's workspace ([Workspace](#workspace)) between items 2 and 3. The workspace is the folder of `--workspace`, else of `CALIPER_WORKSPACE`, else `workspace/` in the app-data folder. They only read it, so a workspace that is not open yet is not created.
 
@@ -98,6 +99,20 @@ Two other pages describe the subcommands:
 - [Instrument Commands](instrument-commands.md) covers `caliper list`, `caliper check`, `caliper install`, `caliper new`, `caliper build` and `caliper info`.
 - [Shot and Serve Commands](shot-and-serve-commands.md) covers `caliper shot` and `caliper serve`.
 
+### `caliper setup`
+
+Manages optional Python features in the private Python environment of a packaged install ([Installation](../introduction/installation.md#feature-setup)). Without operands or with `--list`, `setup` probes the runtime folder, Python interpreter, `caliper`, `caliper.agent`, `uv`, and all four features, then prints their status.
+
+| Option | Meaning |
+|---|---|
+| `--list` | Prints the status of the managed Python environment and optional features. Takes no operands and no value. |
+| `--python` | Prints the path of the managed Python executable and exits with 0, or exits with 1 when no private environment exists. Cannot combine with `--list`, `--json`, or feature names. |
+| `--json` | Prints the status report from `setup` or `setup --list` as a single JSON object. Takes no operands and no value. |
+
+Pass feature names (`torch`, `examples`, `interp`, or `notebook`) to install optional stacks into the private environment with `uv`. Output from `uv` streams directly to standard output and standard error. `setup --list` and `setup --python` create nothing in the app-data folder.
+
+`setup` exits with 0 on success and 2 for an unknown feature, a bad option combination, or extra operands. It exits with 1 when no private Python environment or `uv` binary exists, when installation fails, or on Windows ([Windows Limits](#windows-limits)).
+
 ### `caliper --help`
 
 Prints the usage to standard output and exits with 0. `-h` and `help` do the same.
@@ -107,12 +122,12 @@ Prints the usage to standard output and exits with 0. `-h` and `help` do the sam
 | Code | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | A check failed, nothing was found, or a file operation failed. The app and `dev` also exit with 1 when the renderer cannot start or `CALIPER_RENDERER=gl` is set. `build` also exits with 1 when CMake, a compiler, or Caliper SDK is absent or the build fails. `dev` exits with 1 when its folder is not a folder. `shot` exits with 1 when its instrument cannot launch, enters quarantine, cannot draw offscreen, or when Caliper HTTP API cannot listen. `serve` exits with 1 when it cannot listen or cannot use its token file or assets folder. On Windows, `serve`, `build`, `--api` and `--url` exit with 1 before anything starts ([Windows Limits](#windows-limits)). A test or hidden run that would use your own app-data folder exits with 1 too: the hidden app, and `shot` in a test run, without `CALIPER_DATA_DIR` ([App-Data Folder](folders-and-environment.md#app-data-folder)). |
-| 2 | The command line is wrong. Causes are an unknown command or option, a missing or extra operand, and `--instruments`, `--url`, `--api`, `--api-port`, `--hidden` or `--workspace` with a subcommand that does not take it. More causes are `--url` without a link or given twice, `--workspace` without a folder or given twice, and `--api-port` or `--allow-control` without `--api` when starting the app, `dev` or `shot`. Others are an option of `shot` or `serve` with another subcommand, a missing or unusable value of `--launch`, `--out`, `--size` or `--frames`, a port out of range, a URL given to `install`, and a name that `new` cannot use. For an unknown command or option and for wrong operands, the usage follows the error on standard error. |
+| 1 | A check failed, nothing was found, or a file operation failed. The app and `dev` also exit with 1 when the renderer cannot start or `CALIPER_RENDERER=gl` is set. `build` also exits with 1 when CMake, a compiler, or Caliper SDK is absent or the build fails. `dev` exits with 1 when its folder is not a folder. `shot` exits with 1 when its instrument cannot launch, enters quarantine, cannot draw offscreen, or when Caliper HTTP API cannot listen. `serve` exits with 1 when it cannot listen or cannot use its token file or assets folder. `setup` exits with 1 when no private Python environment or `uv` binary exists or when installation fails. On Windows, `serve`, `build`, `setup`, `--api` and `--url` exit with 1 before anything starts ([Windows Limits](#windows-limits)). A test or hidden run that would use your own app-data folder exits with 1 too: the hidden app, and `shot` in a test run, without `CALIPER_DATA_DIR` ([App-Data Folder](folders-and-environment.md#app-data-folder)). |
+| 2 | The command line is wrong. Causes are an unknown command or option, a missing or extra operand, and `--instruments`, `--url`, `--api`, `--api-port`, `--hidden` or `--workspace` with a subcommand that does not take it. More causes are `--url` without a link or given twice, `--workspace` without a folder or given twice, and `--api-port` or `--allow-control` without `--api` when starting the app, `dev` or `shot`. Others are an option of `shot`, `serve` or `setup` with another subcommand, an unknown `setup` feature name, `--python` with `--list` or `--json`, operands with `setup --list`, `setup --python` or `setup --json`, a missing or unusable value of `--launch`, `--out`, `--size` or `--frames`, a port out of range, a URL given to `install`, and a name that `new` cannot use. For an unknown command or option and for wrong operands, the usage follows the error on standard error. |
 
 ## Windows Limits
 
-The Windows build refuses `caliper serve`, `caliper build`, `--api` (when starting the app, with `dev` and with `shot`) and `--url` before anything starts. It prints one line, such as `caliper: caliper serve is not available on Windows yet`, and exits with 1. A wrong command line is still a usage error with exit code 2. `CALIPER_API=1` is ignored on Windows, and a line on standard error says so. Every other subcommand behaves as this page describes.
+The Windows build refuses `caliper serve`, `caliper build`, `caliper setup`, `--api` (when starting the app, with `dev` and with `shot`) and `--url` before anything starts. It prints one line, such as `caliper: caliper serve is not available on Windows yet` or `caliper: caliper setup is not available on Windows yet`, and exits with 1. A wrong command line is still a usage error with exit code 2. `CALIPER_API=1` is ignored on Windows, and a line on standard error says so. Every other subcommand behaves as this page describes.
 
 ## Environment Variables
 
@@ -129,5 +144,6 @@ The Windows build refuses `caliper serve`, `caliper build`, `--api` (when starti
 | `CALIPER_COMMAND_SCRIPT`, `CALIPER_COMMAND_RESULTS` | A file of commands that the hidden app (`--hidden`, with the app or `dev`) or `shot` runs through the builder session once its workspace is open, and the file that receives their results: a testing and demo aid (see [Command Script](../builder/workspace.md#command-script)). A visible app ignores them. |
 | `CALIPER_SDK_DIR` | The prefix of the installed Caliper SDK that `build` uses when this variable is set and not empty. |
 | `CALIPER_CMAKE` | The cmake that `build` runs, when it is set and not empty. |
+| `CALIPER_LOGIN_SHELL` | Controls startup login-shell environment loading on macOS: `auto` (default, loads when `SHLVL` and `TERM` are unset), `1` to force, or `0` to skip. |
 
 [Folders and Environment](folders-and-environment.md) lists every variable that Caliper App reads.
