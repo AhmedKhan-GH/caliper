@@ -210,6 +210,8 @@ caliper/
 
 **Fetched by CMake at configure time:**
 - [toml++](https://github.com/marzer/tomlplusplus) - Manifest parsing
+- [JSON for Modern C++](https://github.com/nlohmann/json) - Blueprint and command JSON
+- [Luau](https://github.com/luau-lang/luau) - Sandboxed UI piece runtime and strict type checker
 - [doctest](https://github.com/doctest/doctest) - Tests
 - zlib and curl - Windows only, built in-tree
 - Vulkan-Headers, volk and glslang - Windows only
@@ -288,6 +290,7 @@ Caliper uses the following open-source libraries. Their license texts can be fou
 | [stb](https://github.com/nothings/stb) | MIT / public domain | Sean Barrett and contributors | Use, modify, and distribute freely. |
 | [toml++](https://github.com/marzer/tomlplusplus) | MIT | Mark Gillard | Use, modify, and distribute freely provided the license notice is included. |
 | [JSON for Modern C++](https://github.com/nlohmann/json) | MIT | 2013-2026 Niels Lohmann | Use, modify, and distribute freely provided the license notice is included. |
+| [Luau](https://github.com/luau-lang/luau) | MIT | 2019-2026 Roblox Corporation; 1994-2019 Lua.org, PUC-Rio | Use, modify, and distribute freely provided the license notice is included. |
 | [doctest](https://github.com/doctest/doctest) | MIT | Viktor Kirilov | Use, modify, and distribute freely provided the license notice is included. |
 | [nanobind](https://github.com/wjakob/nanobind) | BSD 3-Clause | Wenzel Jakob | Use, modify, and distribute freely provided the license notice is included and the project name is not used for endorsement. |
 | [zlib](https://github.com/madler/zlib) | Zlib | Jean-loup Gailly and Mark Adler | Use, modify, and distribute freely with no attribution required in binaries. |

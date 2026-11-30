@@ -794,6 +794,36 @@ copies = [
     { file = "src/host/draw/draw_runtime.cpp", pattern = 'constexpr std::uint32_t kLateFrames = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_frame_ms_default]
+summary = "Default wall-clock frame watchdog limit in milliseconds for one UI piece panel."
+source = "Estimate of 4 ms in src/host/ui_piece/ui_limits.h so four UI panels fit inside one 60 Hz frame."
+status = "active"
+class = "wait"
+value = 4
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
+]
+
+[limit.piece_ui_frame_ms_max]
+summary = "Maximum configurable wall-clock frame watchdog limit in milliseconds for a UI piece panel."
+source = "Matches one 60 Hz display frame interval (16 ms) and piece_limits::kFrameMsMax in src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "wait"
+value = 16
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsMax = (?P<value>\d+)\.0;' },
+]
+
+[limit.piece_ui_typecheck_ms_max]
+summary = "Maximum wall-clock time in milliseconds for Luau strict static type checking of one ui.luau file."
+source = "Estimate of 500 ms passed to Luau::FrontendOptions::moduleTimeLimitSec in src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "wait"
+value = 500
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTypeCheckMsMax = (?P<value>\d+)\.0;' },
+]
+
 [limit.producer_pass_timeout_floor_ms]
 summary = "Minimum wait in milliseconds before the native GPU producer stops a stuck compute pass."
 source = "Producer hang guard floor of 100 ms in src/host/producer/producer.mm."
@@ -3123,6 +3153,66 @@ class = "input_safety"
 value = 262144
 copies = [
     { file = "src/builder/session/piece_commands.cpp", pattern = 'kManifestBytes = 256 \* 1024;' },
+]
+
+[limit.piece_ui_source_max]
+summary = "Maximum UTF-8 byte length of one ui.luau UI piece script source file."
+source = "Matches piece_limits::kFileBytes (64 KiB) in src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSourceBytesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_memory_bytes_max]
+summary = "Maximum Luau VM heap allocation in bytes enforced by budgeted_alloc for one UI piece."
+source = "Estimate of 8 MiB in src/host/ui_piece/ui_limits.h, about 32 times the measured 251 KiB baseline Luau VM heap."
+status = "active"
+class = "input_safety"
+value = 8388608
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kMemoryBytesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_steps_max]
+summary = "Maximum Luau VM safepoint interrupt ticks allowed during one UI piece frame or load."
+source = "Estimate of 100,000 interrupt ticks in src/host/ui_piece/ui_limits.h enforced by lua_callbacks::interrupt."
+status = "active"
+class = "input_safety"
+value = 100000
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kStepsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_widgets_max]
+summary = "Maximum UI widget calls permitted during one UI piece panel frame."
+source = "Estimate of 512 widgets per frame in src/host/ui_piece/ui_limits.h to bound Dear ImGui vertex buffers."
+status = "active"
+class = "input_safety"
+value = 512
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kWidgetsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_plot_points_max]
+summary = "Maximum total plot points submitted across plot calls during one UI piece panel frame."
+source = "Estimate of 65,536 plot points per frame in src/host/ui_piece/ui_limits.h to bound ImPlot vertex buffers."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kPlotPointsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_commands_per_frame_max]
+summary = "Maximum state writes or outbound commands emitted during one UI piece panel frame."
+source = "Estimate of 8 outbound commands per frame in src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCommandsPerFrameMax = (?P<value>\d+);' },
 ]
 
 [limit.line_diff_max_cells]

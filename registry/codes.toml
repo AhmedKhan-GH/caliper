@@ -3221,6 +3221,30 @@ copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceReadOnly\b' },
 ]
 
+[entries."piece.ui_check_timeout"]
+summary = "Luau static type checking of a `ui.luau` piece exceeds the type-check time limit."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
+]
+
+[entries."piece.ui_parse_error"]
+summary = "A `ui.luau` script exceeds the 64 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiParseError\b' },
+]
+
+[entries."piece.ui_type_error"]
+summary = "A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiTypeError\b' },
+]
+
 [entries."piece.unknown_import"]
 summary = "A piece imports an unknown library module or calls an item absent from that module."
 source = "src/builder/include/caliper_builder/programs/pieces.h"
@@ -3800,6 +3824,46 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramTooLarge\b' },
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramTooLarge\b' },
+]
+
+[entries."program.ui_error"]
+summary = "A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiError\b' },
+]
+
+[entries."program.ui_over_limits"]
+summary = "A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverLimits\b' },
+]
+
+[entries."program.ui_over_memory"]
+summary = "A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverMemory\b' },
+]
+
+[entries."program.ui_over_steps"]
+summary = "A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
+]
+
+[entries."program.ui_over_time"]
+summary = "A sandboxed UI piece frame exceeds its configured wall-clock frame time watchdog."
+source = "src/host/ui_piece/ui_vm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
 ]
 
 [entries."program.unavailable"]

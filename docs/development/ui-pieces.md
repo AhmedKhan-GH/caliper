@@ -240,14 +240,15 @@ Two AST pre-checks run before type analysis starts. First, the checker rejects `
 Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads Caliper's embedded `.d.luau` declaration file for `UiContext`, `CanvasRect`, and every v1 module signature. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
-Planned UI piece refusal codes (registered when the runtime lands):
-  piece.ui_parse_error    Luau syntax error or rejected directive / type function
+Registered UI piece refusal and runtime codes (registry/codes.toml):
+  piece.ui_parse_error    Luau syntax/compile error, source over 64 KiB, or rejected directive / type function
   piece.ui_type_error     Strict Luau type-check diagnostic with 1-based line and column
   piece.ui_check_timeout  Static type check exceeded moduleTimeLimitSec (0.5 s)
-  program.ui_error        Runtime Luau error caught by UiCheckpoint
+  program.ui_error        Runtime Luau error or missing draw export caught by UiCheckpoint
   program.ui_over_memory  VM allocation exceeded the 8 MiB heap cap (LUA_ERRMEM)
   program.ui_over_steps   Frame exceeded the 100,000-step safepoint budget
   program.ui_over_time    Frame exceeded the panel watchdog limit (frame_ms)
+  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), or command (8) cap
 ```
 
 ## Native and WebAssembly Builds

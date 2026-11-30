@@ -28,6 +28,9 @@
 #define CALIPER_VERSION_LIBTORCH_MAJOR 2
 #define CALIPER_VERSION_LIBTORCH_MINOR 5
 #define CALIPER_VERSION_LIBTORCH_PATCH 1
+#define CALIPER_VERSION_LUAU "0.748"
+#define CALIPER_VERSION_LUAU_MAJOR 0
+#define CALIPER_VERSION_LUAU_MINOR 748
 
 namespace caliper_versions {
 
@@ -53,5 +56,8 @@ inline constexpr char kLibtorch[] = "2.5.1";
 inline constexpr int kLibtorchMajor = 2;
 inline constexpr int kLibtorchMinor = 5;
 inline constexpr int kLibtorchPatch = 1;
+inline constexpr char kLuau[] = "0.748";
+inline constexpr int kLuauMajor = 0;
+inline constexpr int kLuauMinor = 748;
 
 }  // namespace caliper_versions

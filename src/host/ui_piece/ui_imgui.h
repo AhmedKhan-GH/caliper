@@ -1,0 +1,90 @@
+#pragma once
+
+#include "ui_piece/ui_vm.h"
+
+#include <imgui.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace caliper_ui {
+
+struct UiLookColors {
+    ImFont* ui_font = nullptr;
+    ImFont* mono_font = nullptr;
+    float ui_size = 15.0f;
+    float small_size = 13.0f;
+    float mono_size = 13.0f;
+    ImU32 ground = 0;
+    ImU32 plate = 0;
+    ImU32 rule_faint = 0;
+    ImU32 text = 0;
+    ImU32 secondary = 0;
+    ImU32 faint = 0;
+    ImU32 accent = 0;
+    ImU32 line = 0;
+};
+
+UiLookColors sternbild_ui_look();
+
+void draw_ui_error_card(
+    ImVec2 rect_min,
+    ImVec2 rect_max,
+    const UiDiagnostic& diag,
+    const UiLookColors& look,
+    std::string_view heading = "UI piece error");
+
+struct UiWidgetRect {
+    std::string kind;                  // "button", "slider", "checkbox", "plot"
+    std::string label;
+    std::array<float, 4> rect = {};    // [x, y, w, h] in window coordinates
+};
+
+struct UiPanelDrawOutput {
+    UiDiagnostic error;
+    bool error_card = false;
+    std::vector<UiStateWrite> state_writes;
+    std::uint64_t frames = 0;
+    std::uint64_t steps_used = 0;
+    std::size_t memory_bytes = 0;
+    std::size_t widgets_drawn = 0;
+    std::size_t plot_points_drawn = 0;
+    std::vector<UiWidgetRect> widgets;
+};
+
+class UiPanelHost {
+public:
+    UiPanelHost();
+    ~UiPanelHost();
+    UiPanelHost(const UiPanelHost&) = delete;
+    UiPanelHost& operator=(const UiPanelHost&) = delete;
+
+    void set_piece(
+        std::string program_id,
+        std::string piece_hash,
+        std::string source,
+        const UiFrameLimits& lim = {});
+
+    void set_refused(std::string program_id, UiDiagnostic refusal);
+
+    UiPanelDrawOutput draw(
+        ImVec2 content_min,
+        ImVec2 content_max,
+        const UiFrameInput& input,
+        const UiLookColors& look);
+
+    const UiDiagnostic& diagnostic() const;
+    std::uint64_t frames_drawn() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace caliper_ui

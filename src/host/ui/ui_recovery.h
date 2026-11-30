@@ -33,8 +33,10 @@
 #include <imgui_internal.h>   // ImGuiErrorRecoveryState, ErrorCallback
 #include <implot.h>
 #include <implot_internal.h>  // ImPlotContext, ResetCtxForNext*
+#if !defined(CALIPER_NO_IMPLOT3D)
 #include <implot3d.h>
 #include <implot3d_internal.h>
+#endif
 
 #include <cstdio>
 #include <string>
@@ -60,9 +62,11 @@ public:
         if (const ImPlotContext* p = ImPlot::GetCurrentContext())
             cp.implot_ = {p->ColorModifiers.Size, p->StyleModifiers.Size,
                           p->ColormapModifiers.Size};
+#if !defined(CALIPER_NO_IMPLOT3D)
         if (const ImPlot3DContext* p = ImPlot3D::GetCurrentContext())
             cp.implot3d_ = {p->ColorModifiers.Size, p->StyleModifiers.Size,
                             p->ColormapModifiers.Size};
+#endif
         return cp;
     }
 
@@ -78,7 +82,9 @@ public:
         // plots were drawn in. Their pushes onto ImGui's ID and clip stacks
         // go with those windows below.
         recover_implot(report);
+#if !defined(CALIPER_NO_IMPLOT3D)
         recover_implot3d(report);
+#endif
 
         // ImGui: End/EndChild/EndTable/... down to the checkpoint, every
         // recoverable error routed to the report instead of IM_ASSERT, the
@@ -191,6 +197,7 @@ private:
                         &ImPlot::PopColormap);
     }
 
+#if !defined(CALIPER_NO_IMPLOT3D)
     // ImPlot3D buffers a plot's triangles in the plot's own draw list until
     // EndPlot sorts them into the window's, so an abandoned plot's buffer is
     // emptied too: otherwise the next plot with that ID (a restarted
@@ -211,6 +218,7 @@ private:
                         &ImPlot3D::PopStyleColor, &ImPlot3D::PopStyleVar,
                         &ImPlot3D::PopColormap);
     }
+#endif
 
     static void pop_plot_stacks(Report& report, const char* lib, PlotStacks at,
                                 int colors, int styles, int colormaps,
@@ -232,7 +240,9 @@ private:
     bool drag_source_ = false;
     bool drag_target_ = false;
     PlotStacks implot_;
+#if !defined(CALIPER_NO_IMPLOT3D)
     PlotStacks implot3d_;
+#endif
 };
 
 }  // namespace caliper_host

@@ -81,6 +81,7 @@ CODES_NON_CODE_EXTENSIONS: frozenset[str] = frozenset(
         "pid",
         "in",
         "cmake",
+        "luau",
     }
 )
 _DISALLOWED_TITLE_LEADING_WORDS: frozenset[str] = frozenset({"a", "an", "the", "your"})

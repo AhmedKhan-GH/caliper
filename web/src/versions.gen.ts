@@ -22,3 +22,6 @@ export const LIBTORCH = '2.5.1';
 export const LIBTORCH_MAJOR = 2;
 export const LIBTORCH_MINOR = 5;
 export const LIBTORCH_PATCH = 1;
+export const LUAU = '0.748';
+export const LUAU_MAJOR = 0;
+export const LUAU_MINOR = 748;

@@ -111,3 +111,14 @@ copies = [
     { file = "docs/development/setup-and-build.md", pattern = 'libtorch-macos-arm64-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.zip' },
     { file = "docs/embed/embedding-api.md", pattern = 'uses the cached LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.' },
 ]
+
+[entries.luau]
+title = "Luau"
+value = "0.748"
+summary = "Pinned upstream Luau release that backs the sandboxed UI piece type checker, compiler, and VM."
+source = "cmake/Dependencies.cmake sets CALIPER_LUAU_VERSION for the shared FetchContent archive across native and WebAssembly builds."
+status = "active"
+copies = [
+    { file = "cmake/Dependencies.cmake", pattern = '^set\(CALIPER_LUAU_VERSION (?P<value>[0-9]+\.[0-9]+)\)$' },
+    { file = "docs/development/ui-pieces.md", pattern = '^\| Version and Git Tag \| `(?P<value>[0-9]+\.[0-9]+)` \|$' },
+]
