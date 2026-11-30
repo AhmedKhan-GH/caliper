@@ -8,6 +8,8 @@
 
   const stage = section.querySelector('.editor-stage');
   const q = (s) => section.querySelector(s);
+  const frameEl = q('[data-editor-frame]') || stage;
+  const headEl = q('[data-editor-head]');
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
   // Timeline layout in abstract seconds. The approach (the window moves in) takes the first A seconds.
@@ -219,15 +221,17 @@
       if (exit > 0.0005) {
         const k = exit * exit * (3 - 2 * exit);
         const op = 1 - clamp01((exit - 0.82) / 0.16);
-        stage.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
-        stage.style.filter = `brightness(${(1 - 0.52 * k).toFixed(3)})`;
-        stage.style.transform = `scale(${(1 - 0.035 * k).toFixed(4)})`;
-        stage.style.pointerEvents = exit > 0.5 ? 'none' : '';
+        frameEl.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
+        frameEl.style.filter = `brightness(${(1 - 0.52 * k).toFixed(3)})`;
+        frameEl.style.transform = `scale(${(1 - 0.035 * k).toFixed(4)})`;
+        frameEl.style.pointerEvents = exit > 0.5 ? 'none' : '';
+        if (headEl) headEl.style.opacity = exit >= 0.9995 ? '0' : '';
       } else {
-        stage.style.opacity = '';
-        stage.style.filter = '';
-        stage.style.transform = '';
-        stage.style.pointerEvents = '';
+        frameEl.style.opacity = '';
+        frameEl.style.filter = '';
+        frameEl.style.transform = '';
+        frameEl.style.pointerEvents = '';
+        if (headEl) headEl.style.opacity = '';
       }
     }
   }
@@ -242,10 +246,11 @@
     gsap.killTweensOf(tl);
     if (reduced) {
       lastExit = -1;
-      stage.style.opacity = '';
-      stage.style.filter = '';
-      stage.style.transform = '';
-      stage.style.pointerEvents = '';
+      frameEl.style.opacity = '';
+      frameEl.style.filter = '';
+      frameEl.style.transform = '';
+      frameEl.style.pointerEvents = '';
+      if (headEl) headEl.style.opacity = '';
       tl.progress(1);
       apply();
     } else settle();
@@ -255,7 +260,10 @@
   new IntersectionObserver((entries) => {
     const now = entries[entries.length - 1].isIntersecting;
     if (now) warm();
-    if (now !== visible) { visible = now; request(); }
+    if (now !== visible) {
+      visible = now;
+      if (!now) settle(); else request();
+    }
   }, { rootMargin: '100% 0px' }).observe(section);
 
   window.addEventListener('scroll', request, { passive: true });

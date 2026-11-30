@@ -768,6 +768,7 @@ function mountScroll(section) {
   const viewEl = section.querySelector('[data-unet]');
   const stage = section.querySelector('.unet-stage');
   const panel = section.querySelector('.unet-panel');
+  const head = section.querySelector('[data-unet-head]');
   if (!viewEl || !stage || !panel) return;
   let view;
   let raf = 0, visible = true, lastView = '', lastHandoff = '';
@@ -796,11 +797,10 @@ function mountScroll(section) {
       if (lastHandoff !== 'R') {
         lastHandoff = 'R';
         panel.style.opacity = '';
+        panel.style.filter = '';
         panel.style.transform = '';
         panel.style.pointerEvents = '';
-        stage.style.opacity = '';
-        stage.style.filter = '';
-        stage.style.transform = '';
+        if (head) head.style.opacity = '';
       }
     } else {
       const { approach: q, pinned: p, exit: x } = progress();
@@ -819,23 +819,25 @@ function mountScroll(section) {
           const eq = ease(q);
           const inOp = clamp01(q / 0.12);
           panel.style.opacity = inOp < 0.9995 ? inOp.toFixed(4) : '';
+          panel.style.filter = '';
           panel.style.transform = eq < 0.9995 ? `scale(${lerp(0.965, 1, eq).toFixed(4)})` : '';
-        } else {
-          panel.style.opacity = '';
-          panel.style.transform = '';
-        }
-        if (x > 0.0005) {
+          panel.style.pointerEvents = '';
+          if (head) head.style.opacity = '0';
+        } else if (x > 0.0005) {
           const ex = ease(x);
           const outOp = 1 - clamp01((x - 0.82) / 0.16);
-          stage.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
-          stage.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
-          stage.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
+          const hOp = 1 - ease(x / 0.30);
+          panel.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
+          panel.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
+          panel.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
           panel.style.pointerEvents = x > 0.5 ? 'none' : '';
+          if (head) head.style.opacity = hOp > 0.0005 ? hOp.toFixed(4) : '0';
         } else {
-          stage.style.opacity = '';
-          stage.style.filter = '';
-          stage.style.transform = '';
+          panel.style.opacity = '';
+          panel.style.filter = '';
+          panel.style.transform = '';
           panel.style.pointerEvents = '';
+          if (head) head.style.opacity = '1';
         }
       }
     }
@@ -867,8 +869,11 @@ function mountScroll(section) {
   }
   window.addEventListener('load', load);
   new IntersectionObserver((entries) => {
-    visible = entries.some((e) => e.isIntersecting);
-    if (visible) request();
+    const now = entries.some((e) => e.isIntersecting);
+    if (now !== visible) {
+      visible = now;
+      if (visible) request(); else unetFrame();
+    }
   }, { rootMargin: '50% 0px' }).observe(section);
   new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) { wantData = true; load(); }

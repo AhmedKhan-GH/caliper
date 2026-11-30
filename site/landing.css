@@ -51,11 +51,19 @@ body { background: transparent; }
 .btn-solid.is-disabled, .btn-solid.is-disabled:hover { background: #665137; color: #151412; }
 .btn-outline.is-disabled, .btn-outline.is-disabled:hover { border-color: #665137; color: #807c73; background: rgba(24, 23, 21, .5); }
 
+/* Shared 1040 px stage column and section heading slot for the pinned demos. */
+.stage-col { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; min-height: 0; }
+.demo-head { flex: none; }
+.demo-head .demo-index { margin-bottom: 10px; }
+.demo-head .demo-title { margin-bottom: 18px; }
+.demo-head.is-spacer { visibility: hidden; pointer-events: none; }
+[data-unet-head] { opacity: 0; }
+
 /* U-Net section: a sticky stage pinned for 400vh of scroll, rising over the editor exit hold
    and holding one stage height at the end for Word Attribution to rise over it. */
-.unet { --unet-top: 61px; position: relative; z-index: 2; height: calc(2 * (100svh - var(--unet-top)) + 400vh); margin-top: calc(var(--unet-top) - 100svh); }
-.unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; pointer-events: none; transform-origin: 50% 0%; }
-.unet-panel { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; max-height: 800px; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); pointer-events: auto; transform-origin: 50% 0%; }
+.unet { --unet-top: 61px; position: relative; z-index: 2; height: calc(2 * (100svh - var(--unet-top)) + 400vh); margin-top: calc(var(--unet-top) - 100svh); pointer-events: none; }
+.unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; pointer-events: none; }
+.unet-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); pointer-events: auto; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
 .unet-head { flex: none; display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #8d836a; font: 12px/1 var(--text); white-space: nowrap; }
 .unet-title { flex: none; color: #8f8672; letter-spacing: .16em; text-transform: uppercase; }
 .unet-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #b4b1ac; }
@@ -84,6 +92,8 @@ body { background: transparent; }
 
 @media (max-width: 760px) {
   .inner { padding: 0 16px; }
+  .demo-head { padding: 0 16px; }
+  .demo-head .demo-index { margin-bottom: 8px; }
   .unet { --unet-top: 93px; }
   .unet-stage { padding: 12px 0; }
   .unet-panel { border-left: 0; border-right: 0; }
@@ -94,6 +104,7 @@ body { background: transparent; }
   .hero-subtitle { font-size: 18px; }
   .demo { min-height: calc(100svh - 93px); padding: 16svh 0; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
+  .demo-head .demo-title { margin-bottom: 12px; }
   .start { padding: 64px 0 96px; }
   .site-foot .inner { flex-direction: column; align-items: flex-start; gap: 20px; }
 }
@@ -103,14 +114,16 @@ body { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .btn, .foot-nav a { transition: none; }
   /* The model shows fully exploded and still, and the section scrolls like any other. */
+  [data-unet-head] { display: none; }
   .unet { height: auto; margin-top: 0; }
   .unet-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--unet-top))); }
 }
 
 /* Python integration: a staged editor window, scrubbed by scroll (editor.js). The markup is the final state. */
 .editor { --editor-top: 61px; position: relative; z-index: 1; height: calc(2 * (100svh - var(--editor-top)) + 300vh); }
-.editor-stage { position: sticky; top: var(--editor-top); height: calc(100svh - var(--editor-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
-.editor-window { --fs: clamp(11.5px, calc(8.5px + .556vh), 13.5px); --lh: calc(var(--fs) * 1.6); display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }
+.editor-stage { position: sticky; top: var(--editor-top); height: calc(100svh - var(--editor-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; }
+.editor-frame { flex: 1; min-height: 0; display: flex; width: 100%; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
+.editor-window { --fs: clamp(11.5px, calc(8.5px + .556vh), 13.5px); --lh: calc(var(--fs) * 1.6); display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }
 .ed-label { color: #8f8672; font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; }
 .ed-title { flex: none; position: relative; display: flex; align-items: center; height: 32px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #393836; }
 .ed-dots { display: flex; gap: 7px; }
@@ -174,14 +187,15 @@ body { background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   .editor { height: auto; }
-  .editor-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--editor-top))); }
+  .editor-stage { position: relative; top: 0; height: min(900px, calc(100svh - var(--editor-top))); }
 }
 
 /* Word Attribution: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js). The Word Attribution
    panel opens over the reef image, and the scroll selects every word. Sticky pin like demo 2. Classes use the at- prefix. */
-.attrib { --attrib-top: 61px; --at-atlas: url("./assets/attribution/frames.jpg"); position: relative; z-index: 3; height: calc(100svh - var(--attrib-top) + 520vh); margin-top: calc(var(--attrib-top) - 100svh); }
-.at-stage { position: sticky; top: var(--attrib-top); height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; overflow-x: clip; pointer-events: none; }
-.at-stack { position: relative; width: 100%; max-width: 1280px; height: 100%; max-height: 780px; }
+.attrib { --attrib-top: 61px; --at-atlas: url("./assets/attribution/frames.jpg"); position: relative; z-index: 3; height: calc(2 * (100svh - var(--attrib-top)) + 520vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
+.at-head-pin { position: sticky; top: var(--attrib-top); z-index: 2; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; opacity: 0; pointer-events: none; }
+.at-stage { position: sticky; top: var(--attrib-top); z-index: 1; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; overflow-x: clip; pointer-events: none; }
+.at-stack { position: relative; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; }
 .at-appwrap { position: absolute; top: 0; bottom: 0; left: 50%; width: min(100%, 1040px); transform: translate3d(-50%, 0, 0); transform-origin: 50% 50%; }
 .at-win { display: flex; flex-direction: column; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; pointer-events: auto; user-select: none; -webkit-user-select: none; }
 .at-app { position: absolute; inset: 0; }
@@ -232,9 +246,16 @@ body { background: transparent; }
 .at-key { margin-left: auto; color: #83827e; }
 .at-legend { flex: none; margin: 0; font: 12px/1.35 var(--text); color: #8f897c; text-wrap: pretty; }
 
+@media (min-width: 761px) and (max-height: 780px) {
+  .editor-stage, .unet-stage, .at-head-pin, .at-stage { padding: 14px 32px 16px; }
+  .demo-head .demo-index { margin-bottom: 6px; }
+  .demo-head .demo-title { margin-bottom: 12px; }
+}
 @media (max-width: 760px) {
   .attrib { --attrib-top: 93px; }
-  .at-stage { padding: 10px 8px; overflow: clip; }
+  .at-head-pin { padding: 12px 0; }
+  .at-stage { padding: 12px 8px; overflow: clip; }
+  .at-stage .demo-head.is-spacer { padding: 0 8px; }
   .at-appwrap { left: 0; width: 100%; transform: none; }
   .at-body { flex-direction: column; }
   .at-agent { width: auto; height: calc(var(--at-ag, 46) * 1%); border-left: 0; border-top: 1px solid #393836; }
@@ -247,5 +268,6 @@ body { background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   .attrib { height: auto; margin-top: 0; }
-  .at-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--attrib-top))); }
+  .at-head-pin { position: absolute; top: 0; left: 0; right: 0; height: auto; opacity: 1; }
+  .at-stage { position: relative; top: 0; height: min(900px, calc(100svh - var(--attrib-top))); }
 }

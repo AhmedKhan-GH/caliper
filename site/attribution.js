@@ -11,6 +11,8 @@ if (gsap && section) {
 
   const q = (s, r = section) => r.querySelector(s);
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  const ease01 = (v) => { const x = clamp01(v); return x * x * (3 - 2 * x); };
+  const headPin = q('[data-attrib-head]');
   const stage = q('.at-stage');
   const stack = q('.at-stack');
   const appWrap = q('.at-appwrap');
@@ -175,9 +177,10 @@ if (gsap && section) {
 
   function handleSelect(idx) {
     const next = (typeof idx === 'number' && idx >= 0 && idx < WORDS) ? idx : -1;
+    const stageH = stage.offsetHeight;
     const curPinned = reduced
       ? 1
-      : clamp01((stickTop - section.getBoundingClientRect().top) / Math.max(1, section.offsetHeight - stage.offsetHeight));
+      : clamp01((stickTop - (section.getBoundingClientRect().top + stageH)) / Math.max(1, section.offsetHeight - 2 * stageH));
     userSel = next;
     userBucket = wordBucketAt(curPinned);
     userScrollY = window.scrollY;
@@ -258,9 +261,16 @@ if (gsap && section) {
     if (reduced) return;
     if (!visible && !force) return;
     const r = section.getBoundingClientRect();
-    const range = Math.max(1, section.offsetHeight - stage.offsetHeight);
-    const approach = clamp01((window.innerHeight - r.top) / Math.max(1, window.innerHeight - stickTop));
-    const pinned = clamp01((stickTop - r.top) / range);
+    const stageH = stage.offsetHeight;
+    const stageTop = r.top + stageH;
+    const range = Math.max(1, section.offsetHeight - 2 * stageH);
+    const approach = clamp01((window.innerHeight - stageTop) / Math.max(1, window.innerHeight - stickTop));
+    const pinned = clamp01((stickTop - stageTop) / range);
+
+    if (headPin) {
+      const hOp = ease01((approach - 0.32) / 0.30);
+      headPin.style.opacity = hOp > 0.0005 ? (hOp < 0.9995 ? hOp.toFixed(4) : '1') : '0';
+    }
 
     // Direct scroll-coupled entrance over the receding #model panel.
     if (approach < 0.9995) {
@@ -314,6 +324,7 @@ if (gsap && section) {
     if (reduced) {
       app.style.opacity = '';
       app.style.transform = '';
+      if (headPin) headPin.style.opacity = '';
       if (userSel >= 0) {
         C.blend = 1;
         for (let i = 0; i < WORDS; i += 1) C[`w${i}`] = i === userSel ? 1 : 0;
@@ -329,7 +340,10 @@ if (gsap && section) {
 
   new IntersectionObserver((entries) => {
     const now = entries[entries.length - 1].isIntersecting;
-    if (now !== visible) { visible = now; request(); }
+    if (now !== visible) {
+      visible = now;
+      if (!now) settle(); else request();
+    }
   }, { rootMargin: '100% 0px' }).observe(section);
 
   if (typeof ResizeObserver !== 'undefined') {
