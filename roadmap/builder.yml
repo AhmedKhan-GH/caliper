@@ -132,7 +132,7 @@ features:
 
   - id: SPC-15
     title: UI Pieces
-    status: planned
+    status: shipped
     scope: core
     summary: Sandboxed Luau scripts draw a panel each frame via an immediate-mode ImGui/ImPlot interface in Caliper App and Caliper Web, read state, sources, picks and linked selection, act via the command table with review and undo, with load-time type checks, instruction and memory caps and panel error cards.
     depends_on: [SPC-44, SPC-50]

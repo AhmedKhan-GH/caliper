@@ -300,9 +300,198 @@ TEST_CASE("the BYOK agent builds the dashboard through caliper-builder-host") {
     for (std::size_t p = 0; (p = requests.find('\n', p)) != std::string::npos; ++p) ++count;
     CHECK(count == steps.size());
     std::size_t function_route = 0;
-    for (std::size_t p = 0; (p = requests.find("\"route\": \"function\"", p)) != std::string::npos; ++p)
+    for (std::size_t p = 0; (std::string::npos != (p = requests.find("\"route\": \"function\"", p))); ++p)
         ++function_route;
     CHECK(function_route == steps.size());
+}
+
+TEST_CASE("the BYOK agent builds the MNIST training-control UI piece instrument through caliper-builder-host") {
+    const std::string python = CALIPER_BUILDER_TEST_PYTHON;
+    if (python.empty()) {
+        std::printf("builder_agent_e2e skipped: set CALIPER_BUILDER_TEST_PYTHON to a Python with pydantic-ai\n");
+        std::fflush(stdout);
+        return;
+    }
+    const std::string root = fresh_dir("byok-mnist-ui-piece");
+    const std::string ws = root + "/workspace";
+    write_parquet(ws + "/data/mnist_loss.parquet",
+                  "SELECT range AS step, 2.3 / CAST(range + 1 AS DOUBLE) AS loss FROM range(20)");
+    std::vector<float> logits(64 * 10, 0.0f);
+    std::vector<float> labels(64, 0.0f);
+    for (int i = 0; i < 64; ++i) {
+        const int d = i % 10;
+        labels[static_cast<std::size_t>(i)] = static_cast<float>(d);
+        for (int c = 0; c < 10; ++c)
+            logits[static_cast<std::size_t>(i * 10 + c)] = (c == d) ? -0.15f : -2.8f;
+    }
+    write_safetensors_f32(ws + "/data/probe_logits.safetensors", "logits", {64, 10}, logits);
+    write_safetensors_f32(ws + "/data/probe_labels.safetensors", "labels", {64}, labels);
+
+    const std::string ui_luau =
+        "--!strict\n"
+        "local function draw(_ctx: UiContext): ()\n"
+        "    local raw_lr = state.get(\"target_lr\")\n"
+        "    local lr_val: number = 1.0\n"
+        "    local parsed = if type(raw_lr) == \"number\" then tonumber(raw_lr) else nil\n"
+        "    if parsed ~= nil then lr_val = parsed end\n"
+        "    local next_lr, changed = ui.slider(\"Learning Rate\", lr_val, 0.005, 2.0, { logarithmic = true })\n"
+        "    if changed then state.set(\"target_lr\", next_lr) end\n"
+        "    ui.row(function()\n"
+        "        if ui.button(\"Apply LR\") then cmd.run(\"run.set_param\", { name = \"lr\", value = next_lr }) end\n"
+        "        if ui.button(\"Pause\") then cmd.run(\"run.pause\", { op = \"pause\" }) end\n"
+        "        if ui.button(\"Step\") then cmd.run(\"run.pause\", { op = \"step\", count = 1 }) end\n"
+        "        if ui.button(\"Resume\") then cmd.run(\"run.pause\", { op = \"resume\" }) end\n"
+        "    end)\n"
+        "    local loss = sources.series(\"loss\")\n"
+        "    if loss ~= nil and plot.begin(\"Training Loss\") then\n"
+        "        plot.line(\"loss\", loss.x, loss.y)\n"
+        "        plot.finish()\n"
+        "    end\n"
+        "    local lg = sources.tensor(\"logits\")\n"
+        "    local lb = sources.tensor(\"labels\")\n"
+        "    if lg ~= nil and lb ~= nil and ui.begin_table(\"digits\", 2, { borders = true }) then\n"
+        "        for d = 0, 9 do\n"
+        "            ui.table_next_row()\n"
+        "            ui.table_next_column()\n"
+        "            ui.text_mono(tostring(d))\n"
+        "            ui.table_next_column()\n"
+        "            if ui.small_button(\"Pick Digit \" .. tostring(d)) then\n"
+        "                picks.select({ index = d, value = d })\n"
+        "            end\n"
+        "        end\n"
+        "        ui.end_table()\n"
+        "    end\n"
+        "end\n"
+        "return { draw = draw }\n";
+
+    const json piece_def = {
+        {"name", "mnist_training_control"},
+        {"description", "MNIST training control UI piece"},
+        {"ui", {{"frame_ms", 8.0}}},
+        {"files", {{"ui", ui_luau}}},
+    };
+
+    int next = 1;
+    auto call = [&](const std::string& command, const json& input) {
+        return tool("toolu_" + std::to_string(next++), tool_name(command), input);
+    };
+
+    json steps = json::array();
+    steps.push_back(step({call("data.import", {{"paths", {"data/mnist_loss.parquet", "data/probe_logits.safetensors",
+                                                          "data/probe_labels.safetensors"}}})},
+                         "tool_use", 0));
+    steps.push_back(step({call("blueprint.new", {{"title", "MNIST Training Control"}}),
+                          call("piece.check", {{"piece", piece_def}}),
+                          call("piece.update", {{"piece", piece_def}})},
+                         "tool_use", 9000));
+    steps.push_back(step({call("state.create", {{"id", "target_lr"}, {"type", "number"}, {"default", 1.0}}),
+                          call("state.create", {{"id", "selected_digit"}, {"type", "integer"}, {"default", 0}}),
+                          call("source.add", {{"id", "loss_tbl"}, {"catalog", "table:mnist_loss"}}),
+                          call("source.add", {{"id", "logits"}, {"catalog", "tensor:probe_logits_logits"}}),
+                          call("source.add", {{"id", "labels"}, {"catalog", "tensor:probe_labels_labels"}}),
+                          call("source.add", {{"id", "digit_logits"},
+                                              {"from", "logits"},
+                                              {"transform", {{{"op", "slice"},
+                                                              {"axis", 0},
+                                                              {"index", {{"selection", "mnist_ctrl"},
+                                                                         {"field", "index"},
+                                                                         {"default", 0}}}}}}})},
+                         "tool_use", 9000));
+    steps.push_back(step({call("panel.create",
+                               {{"id", "mnist_ctrl"},
+                                {"primitive", "ui"},
+                                {"title", "MNIST Training Control"},
+                                {"bind", {{"loss", "loss_tbl.loss"}, {"logits", "logits"}, {"labels", "labels"}}},
+                                {"options", {{"select", {{"state", "selected_digit"}, {"field", "index"}}}}}}),
+                          call("panel.create",
+                               {{"id", "linked_probs"},
+                                {"primitive", "histogram"},
+                                {"title", "Picked Sample Logits"},
+                                {"bind", {{"values", "digit_logits"}}}}),
+                          call("program.create",
+                               {{"id", "mnist_ctrl_prog"},
+                                {"piece", {{"name", "mnist_training_control"}, {"version", 1}, {"from", "workspace"}}},
+                                {"panel", "mnist_ctrl"}}),
+                          call("layout.set",
+                               {{"layout",
+                                 {{"root", "root"},
+                                  {"nodes",
+                                   {{{"id", "root"},
+                                     {"split", "horizontal"},
+                                     {"children", {"mnist_ctrl", "linked_probs"}},
+                                     {"ratio", 0.65}}}}}}}),
+                          call("instrument.save", {{"id", "mnist-ui-control"}})},
+                         "tool_use", 9000));
+    steps.push_back(step({text_block("MNIST training-control UI piece instrument saved.")}, "end_turn", 9000));
+
+    const std::string script = root + "/script.json";
+    write_text(script, json{{"steps", steps}, {"backoff_scale", 0}}.dump());
+
+    acp::SpawnOptions host_options;
+    host_options.argv = {CALIPER_BUILDER_HOST_EXE, "--workspace", ws, "--api-dir", root + "/api",
+                         "--origin", "agent", "--approve", "allow", "--review", "agent,mcp"};
+    Error spawn_error;
+    std::unique_ptr<acp::Process> host = acp::Process::spawn(host_options, &spawn_error);
+    REQUIRE_MESSAGE(host, spawn_error.message);
+    std::string host_out;
+    std::thread host_reader([&] {
+        char buf[16384];
+        for (;;) {
+            std::size_t got = 0;
+            const acp::IoStatus st = host->read_stdout(buf, sizeof buf, &got, 200);
+            if (st == acp::IoStatus::ok) host_out.append(buf, got);
+            else if (st != acp::IoStatus::timeout) break;
+        }
+    });
+    const std::string api_file = root + "/api/api.json";
+    for (int i = 0; i < 400 && !fs::exists(api_file); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    REQUIRE(fs::exists(api_file));
+
+    const std::string builder = CALIPER_BUILDER_SOURCE_DIR;
+    const std::string python_dir = (fs::path(builder) / ".." / ".." / "python").lexically_normal().string();
+    acp::SpawnOptions harness;
+    harness.argv = {CALIPER_ACP_HARNESS,
+                    "--agent",
+                    "'" + python + "' -P -m caliper.agent --command-table '" + builder +
+                        "/commands/command_table.json' --api-file '" + api_file + "'",
+                    "--cwd", ws,
+                    "--env", std::string("ANTHROPIC_API_KEY=") + kFakeKey,
+                    "--env", "CALIPER_AGENT_TEST_SCRIPT=" + script,
+                    "--env", "PYTHONPATH=" + python_dir,
+                    "--env", "PYTHONDONTWRITEBYTECODE=1",
+                    "--env", "CALIPER_AGENT_OFFLINE=1",
+                    "--prompt", "Build the MNIST training-control UI piece instrument and save it.",
+                    "--permission", "allow",
+                    "--timeout", "150"};
+    harness.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CALIPER_DATA_DIR"};
+    acp::RunLimits limits;
+    limits.timeout_ms = 180000;
+    const acp::RunResult run = acp::run_process(harness, limits);
+    REQUIRE_MESSAGE(run.error.ok(), run.error.message);
+    const acp::ExitStatus host_status = host->terminate(10000);
+    host_reader.join();
+    INFO("harness stdout tail: " << run.out.substr(run.out.size() > 6000 ? run.out.size() - 6000 : 0));
+    INFO("harness stderr tail: " << run.err.substr(run.err.size() > 3000 ? run.err.size() - 3000 : 0));
+    REQUIRE(run.status.exited);
+    REQUIRE(run.status.code == 0);
+    CHECK(host_status.exited);
+    CHECK(host_status.code == 0);
+
+    CHECK(fs::exists(ws + "/pieces/mnist_training_control/1/ui.luau"));
+    CHECK(read_text(ws + "/pieces/mnist_training_control/1/ui.luau") == ui_luau);
+    const std::string saved_toml =
+        read_text(ws + "/instruments/mnist-ui-control/mnist-ui-control.blueprint.toml");
+    auto parsed = blueprint::parse_toml(saved_toml);
+    REQUIRE(parsed.ok());
+    const blueprint::Panel* ui_panel = parsed.blueprint.find_panel("mnist_ctrl");
+    REQUIRE(ui_panel != nullptr);
+    CHECK(ui_panel->primitive == blueprint::Primitive::ui);
+    CHECK(ui_panel->bind.count("loss") == 1);
+    CHECK(ui_panel->bind.count("logits") == 1);
+    CHECK(ui_panel->bind.count("labels") == 1);
+    REQUIRE(ui_panel->options.select.has_value());
+    CHECK(ui_panel->options.select->state == "selected_digit");
+    REQUIRE(parsed.blueprint.find_program("mnist_ctrl_prog") != nullptr);
 }
 
 #endif

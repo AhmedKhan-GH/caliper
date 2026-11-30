@@ -973,6 +973,14 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/mnist-agent-work" --ctest)
     set_tests_properties(caliper_mnist_agent_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    add_test(NAME caliper_mnist_ui_piece_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/ui_piece_instrument.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/mnist-ui-piece-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/mnist-ui-piece-work" --ctest)
+    set_tests_properties(caliper_mnist_ui_piece_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 360
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The tests of programmable graphics (design/programmable-graphics.md), each
