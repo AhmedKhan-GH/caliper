@@ -1,9 +1,10 @@
-// Word Attribution section (demo 3). One paused GSAP timeline, set by the scroll position.
-// The Agent works in the main panel while the predicted image sits at the side, streaming its
-// full tool log through preview.commit. Word Attribution then replaces Image in place and grows
-// into the main area while the Agent narrows to a summary sidebar, followed by the 3D stack and
-// all-word selection sequence. The Three.js view (attribution-view.js) loads lazily like demo 1.
+// Native Workspace section (demo 3). One scroll-driven master progress feeds Parts 1 & 2
+// (generate.py: Agent Log + 3D Word Attribution) through a paused GSAP timeline, then
+// transitions the same window in place into Part 3 (finetune.py: Fine-Tune and Fork).
+// Both heavy data bundles (attribution-view.js and assets/finetune/) load lazily when
+// #attribution nears the viewport.
 import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202611302030';
+import { mountFinetune, FINETUNE_BEATS } from './finetune.js?v=202611302300';
 
 const gsap = window.gsap;
 const section = document.querySelector('[data-attrib-scroll]');
@@ -11,6 +12,7 @@ const section = document.querySelector('[data-attrib-scroll]');
 if (gsap && section) {
   const DATA_URL = new URL('assets/attribution/', document.baseURI);
   const VIEW_URL = './attribution-view.js?v=202611300735';
+  const FINETUNE_DATA_URL = new URL('assets/finetune/', document.baseURI);
   const DEFAULT_WORDS = ['a', 'coral', 'reef', 'underwater', 'photograph', 'soft', 'light'];
 
   const q = (s, r = section) => r.querySelector(s);
@@ -21,6 +23,14 @@ if (gsap && section) {
   const stack = q('.at-stack');
   const appWrap = q('.at-appwrap');
   const app = q('.at-app');
+  const bodyEl = q('.at-body');
+  const dockEl = q('.at-dock');
+  const agentEl = q('[data-at-agent]') || q('.at-agent');
+  const winNameEl = q('[data-at-winname]');
+  const appTabEl = q('[data-at-apptab]');
+  const liveEl = q('[data-at-live]');
+  const ftWrap = q('[data-ft-wrap]');
+  const ftRoot = q('[data-ft-root]');
   const imgPanel = q('.at-p-image');
   const attrPanel = q('[data-at-attr]');
   const stage3d = q('[data-at-stage3d]');
@@ -36,7 +46,17 @@ if (gsap && section) {
   const promptText = QUESTION || (userEl ? userEl.textContent.trim() : '');
   app.style.transformOrigin = '50% 0%';
 
-  // Timeline spans the pinned range in abstract seconds; approach is driven directly from scroll.
+  // Master pinned fractions across the 1240vh pin:
+  // [0.000, 0.505]: Parts 1 & 2 (generate.py, ~626vh matching the original 640vh)
+  // [0.505, 0.516]: Hold on final selected word ("light")
+  // [0.516, 0.540]: In-place window transition into finetune.py
+  // [0.540, 1.000]: Part 3 (Fine-Tune and Fork, u in [0, 1])
+  const P1_END = 0.505;
+  const FT_SWAP0 = 0.516;
+  const FT_SWAP_MID = 0.528;
+  const FT_SWAP1 = 0.540;
+
+  // Timeline spans Parts 1 & 2 in abstract seconds; master progress M.p drives both parts.
   const D = 12;
   const P = (x) => x * D;
   const commitFrac = typeof COMMIT_AT === 'number' ? clamp01(COMMIT_AT) : 0.92;
@@ -93,9 +113,15 @@ if (gsap && section) {
   let userScrollY = 0;
   const C = { blend: 0, w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0 };
 
-  // ---- Data, Agent log, and 3D view ----
+  // Master smoothed scroll progress across the full 1240vh pin.
+  const M = { p: 0 };
+  let lastP1 = -1;
+  let isFtCovering = false;
+
+  // ---- Data, Agent log, 3D view, and Part 3 controller ----
   let view = null;
   let data = null;
+  const ftCtrl = ftRoot ? mountFinetune(ftRoot) : null;
 
   const wordName = (i) => {
     const w = data && Array.isArray(data.words) ? data.words[i] : null;
@@ -243,7 +269,70 @@ if (gsap && section) {
       });
     }
 
-    if (view) drive(ev, effFocus, weights, agWKey, agHKey);
+    // In-place handoff into Part 3 (finetune.py): fade generate.py panels out to #181715 ground,
+    // switch window title and tab at FT_SWAP_MID, then fade finetune.py panels in cleanly.
+    const mp = reduced ? 1 : clamp01(M.p);
+    const p12Op = reduced ? 1 : (1 - ease01((mp - FT_SWAP0) / (FT_SWAP_MID - FT_SWAP0)));
+    const ftOp = reduced ? 1 : ease01((mp - FT_SWAP_MID) / (FT_SWAP1 - FT_SWAP_MID));
+    const u = reduced ? 1 : clamp01((mp - FT_SWAP1) / (1 - FT_SWAP1));
+    const ftVisible = reduced || ftOp > 0.001;
+    const p12Hidden = !reduced && p12Op <= 0.001;
+    const ftChrome = !reduced && mp >= FT_SWAP_MID;
+    isFtCovering = p12Hidden;
+
+    put('winName', ftChrome ? 'Caliper - finetune.py' : 'Caliper - generate.py', (v) => {
+      if (winNameEl) winNameEl.textContent = v;
+    });
+    put('appTab', ftChrome ? 'finetune.py' : 'generate.py', (v) => {
+      if (appTabEl) appTabEl.textContent = v;
+    });
+    const liveText = (ftChrome && u >= FINETUNE_BEATS.resultStart) ? 'exited' : '◆ live';
+    put('liveText', liveText, (v) => {
+      if (liveEl) liveEl.textContent = v;
+    });
+
+    put('ftHidden', !ftVisible, (h) => {
+      if (ftWrap) ftWrap.hidden = h;
+    });
+    const ftOpStr = (!reduced && ftOp > 0.001 && ftOp < 0.999) ? ftOp.toFixed(3) : '';
+    put('ftOp', ftOpStr, (v) => {
+      if (ftWrap) ftWrap.style.opacity = v;
+    });
+    const ftPtr = reduced ? 'auto' : (ftOp > 0.5 ? 'auto' : 'none');
+    put('ftPtr', ftPtr, (v) => {
+      if (ftWrap) ftWrap.style.pointerEvents = v;
+    });
+
+    const p12OpStr = (!reduced && p12Op > 0.001 && p12Op < 0.999) ? p12Op.toFixed(3) : '';
+    put('part12Op', p12OpStr, (v) => {
+      if (bodyEl) bodyEl.style.opacity = v;
+    });
+    put('part12Cover', p12Hidden, (c) => {
+      const vis = c ? 'hidden' : '';
+      if (bodyEl) bodyEl.style.visibility = vis;
+      if (dockEl) dockEl.style.visibility = vis;
+      if (agentEl) agentEl.style.visibility = vis;
+    });
+    const part12Ptr = (!reduced && p12Op < 0.5) ? 'none' : '';
+    put('part12Ptr', part12Ptr, (v) => {
+      if (dockEl) dockEl.style.pointerEvents = v;
+      if (agentEl) agentEl.style.pointerEvents = v;
+    });
+
+    if (view && !p12Hidden) drive(ev, effFocus, weights, agWKey, agHKey);
+    if (ftCtrl) {
+      ftCtrl.setProgress(ftVisible ? u : 0, { reduced, active: ftVisible });
+    }
+  }
+
+  function sync() {
+    const mp = reduced ? 1 : clamp01(M.p);
+    const p1 = reduced ? 1 : clamp01(mp / P1_END);
+    if (p1 !== lastP1) {
+      lastP1 = p1;
+      tl.progress(p1);
+    }
+    apply();
   }
 
   function handleSelect(idx) {
@@ -253,7 +342,7 @@ if (gsap && section) {
       ? 1
       : clamp01((stickTop - (section.getBoundingClientRect().top + stageH)) / Math.max(1, section.offsetHeight - 2 * stageH));
     userSel = next;
-    userBucket = wordBucketAt(curPinned);
+    userBucket = wordBucketAt(reduced ? 1 : clamp01(curPinned / P1_END));
     userScrollY = window.scrollY;
     if (view) view.setPinned(userSel);
     if (reduced) {
@@ -282,7 +371,7 @@ if (gsap && section) {
   }
 
   // ---- Timeline ----
-  const tl = gsap.timeline({ paused: true, onUpdate: apply });
+  const tl = gsap.timeline({ paused: true });
   const dur = (a, b) => (b - a) * D;
 
   // 1. Question typing and send.
@@ -325,15 +414,21 @@ if (gsap && section) {
   let raf = 0;
   let stickTop = 0;
   let lastP = -1;
-  const JUMP = 0.2;
+  const JUMP = 0.12;
 
+  // Above the phone layout, the window keeps its 1040px desktop layout and scales down as one unit,
+  // as a picture of the app does, so a narrow window never reflows its panels or its text.
+  const phone = window.matchMedia('(max-width: 760px)');
   function layout() {
+    const fit = phone.matches ? 1 : Math.min(1, stack.clientWidth / 1040);
+    appWrap.style.setProperty('--at-fit', fit < 0.9995 ? fit.toFixed(4) : '1');
     stickTop = parseFloat(getComputedStyle(stage).top) || 0;
     stackW = stack.clientWidth;
     stackH = stack.clientHeight;
     appW = appWrap.offsetWidth;
     dirty = true;
     logDirty = true;
+    if (ftCtrl) ftCtrl.resize();
   }
   function frame() {
     raf = 0;
@@ -366,7 +461,7 @@ if (gsap && section) {
 
     // Release click selection when scroll crosses a word boundary.
     if (userSel >= 0) {
-      const curBucket = wordBucketAt(pinned);
+      const curBucket = wordBucketAt(clamp01(pinned / P1_END));
       if (Math.abs(window.scrollY - userScrollY) > 12 && curBucket !== userBucket) {
         if (curBucket === userSel) {
           userBucket = curBucket;
@@ -380,16 +475,16 @@ if (gsap && section) {
     }
 
     const p = pinned;
-    if (force || Math.abs(p - tl.progress()) > JUMP) {
+    if (force || Math.abs(p - M.p) > JUMP) {
       force = false;
       lastP = p;
-      gsap.killTweensOf(tl);
-      tl.progress(p);
-      apply();
+      gsap.killTweensOf(M);
+      M.p = p;
+      sync();
     } else if (p !== lastP) {
       lastP = p;
-      gsap.to(tl, { progress: p, duration: 0.4, ease: 'power3.out', overwrite: true });
-    } else if (view) {
+      gsap.to(M, { p, duration: 0.4, ease: 'power3.out', overwrite: true, onUpdate: sync });
+    } else if (!isFtCovering && view) {
       view.render();
     }
   }
@@ -400,7 +495,7 @@ if (gsap && section) {
   }
   function motion() {
     reduced = media.matches;
-    gsap.killTweensOf(tl);
+    gsap.killTweensOf(M);
     gsap.killTweensOf(C);
     layout();
     if (reduced) {
@@ -414,9 +509,11 @@ if (gsap && section) {
       } else {
         C.blend = 0;
       }
-      tl.progress(1);
-      apply();
+      M.p = 1;
+      lastP1 = -1;
+      sync();
     } else {
+      lastP1 = -1;
       settle();
     }
   }
@@ -462,18 +559,23 @@ if (gsap && section) {
       onRequest: requestView,
       onSelect: handleSelect,
     });
+    requestView();
   }
   function load() {
     if (loading || !wantData || document.readyState !== 'complete') return;
     loading = true;
     const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
     idle(async () => {
-      let ok = true;
-      try { await loadView(); } catch (e) { ok = false; }
-      if (!ok) fail();
-      section.dataset.attribData = ok ? 'ready' : 'error';
+      const tasks = [loadView()];
+      if (ftCtrl) tasks.push(ftCtrl.load(FINETUNE_DATA_URL));
+      const results = await Promise.allSettled(tasks);
+      const viewOk = results[0].status === 'fulfilled';
+      const ftOk = !ftCtrl || (results[1] && results[1].status === 'fulfilled');
+      if (!viewOk) fail();
+      section.dataset.attribData = viewOk ? 'ready' : 'error';
+      section.dataset.finetuneData = ftOk ? 'ready' : 'error';
       layout();
-      if (reduced) { tl.progress(1); apply(); } else settle();
+      if (reduced) { M.p = 1; lastP1 = -1; sync(); } else settle();
     }, { timeout: 1500 });
   }
   window.addEventListener('load', load);
@@ -482,6 +584,6 @@ if (gsap && section) {
   }, { rootMargin: '100% 0px' }).observe(section);
 
   layout();
-  apply();
+  sync();
   motion();
 }
