@@ -171,7 +171,8 @@ export function drawPanel(ctx: CanvasRenderingContext2D, p: PreparedPanel | null
   const frame = { header, content };
   if (content.w < 8 || content.h < 8) return frame;
   const hasProgress = !!progress?.active;
-  if (hasProgress && !progress!.translucent && p?.primitive !== 'scene') {
+  const isWasmPanel = p?.primitive === 'scene' || p?.primitive === 'ui';
+  if (hasProgress && !progress!.translucent && !isWasmPanel) {
     drawProgressOverlay(ctx, progress!, content, nowMs);
     return frame;
   }
@@ -196,9 +197,12 @@ export function drawPanel(ctx: CanvasRenderingContext2D, p: PreparedPanel | null
     case 'points': drawPoints(ctx, p, content); break;
     case 'table': drawTable(ctx, p, content, key, view); break;
     case 'text': drawText(ctx, p, content); break;
+    case 'scene':
+    case 'ui':
+      break;
   }
   ctx.restore();
-  if (hasProgress && p.primitive !== 'scene') drawProgressOverlay(ctx, progress!, content, nowMs);
+  if (hasProgress && !isWasmPanel) drawProgressOverlay(ctx, progress!, content, nowMs);
   return frame;
 }
 

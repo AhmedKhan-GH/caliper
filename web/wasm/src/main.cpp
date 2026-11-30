@@ -45,6 +45,7 @@
 #include "source_poll.h"
 #include "web_input.h"
 #include "web_programs.h"
+#include "web_ui_piece.h"
 
 #include <caliper_builder/programs/pieces.h>   // kMaxSelected
 
@@ -96,6 +97,7 @@ struct Config {
     bool compat = false;// a compatibility-mode device
     bool page_feed = false;   // feed "page": no stream, the page feeds the programs
     bool frame_feed = false;  // feed "frames": no WebSocket, the page feeds wire v3 frames
+    bool ui_feed = false;     // feed "ui" / kind "ui": no stream, the page feeds one UI piece
     std::string scene;        // feed "page": the scene view's description, JSON
 };
 
@@ -111,6 +113,8 @@ struct Page {
     // draw them (web_programs.h).
     std::unique_ptr<caliper_web::WebPrograms> programs;
     uint64_t programs_published = 0;
+    // feed "ui": one Luau UI piece rendered directly into the panel content canvas.
+    std::unique_ptr<caliper_web::WebUiPieceController> ui_piece;
     // feed "page": the scene that the page's programs draw in, with its own backend.
     std::unique_ptr<caliper_gfx::Backend> page_gfx;
     std::unique_ptr<caliper_live_views::SceneView> page_view;
@@ -237,6 +241,9 @@ void publish() {
     put("sceneParity", g.scene_parity.c_str());
     put("pointsParity", g.points_parity.c_str());
     put("programs", g.programs ? g.programs->status_json().c_str() : "[]");
+    if (g.ui_piece) {
+        put("ui", g.ui_piece->stats_json().c_str());
+    }
     put("state", g.net ? g.net->state_text().c_str() : "starting");
     put("messages", g.net ? (double)g.net->messages() : 0.0);
     put("bytes", g.net ? (double)g.net->bytes() : 0.0);
@@ -871,6 +878,42 @@ void draw_page_scene(float w, float h, float scale) {
     ImGui::PopStyleVar(2);
 }
 
+// feed "ui": one Luau UI piece drawn across the whole canvas. BlueprintPage
+// positions the mount's container directly over frame.content, so [0, w] x [0, h]
+// aligns with native BlueprintRuntime's f.content coordinates pixel for pixel.
+void draw_page_ui(float w, float h) {
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, sternbild::col::ground);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    std::vector<caliper_ui::UiStateWrite> writes;
+    bool changed = false;
+    if (ImGui::Begin("##caliper_web_ui_piece", nullptr, flags)) {
+        ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
+        changed = g.ui_piece->draw(ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, &writes);
+        ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (changed || !writes.empty()) {
+        g.publish_soon = true;
+    }
+    for (const caliper_ui::UiStateWrite& sw : writes) {
+        const std::string val_json = sw.value.dump();
+        EM_ASM({
+            var cb = Module["onUiState"];
+            if (cb) cb(UTF8ToString($0), UTF8ToString($1), UTF8ToString($2));
+        }, g.cfg.view.c_str(), sw.id.c_str(), val_json.c_str());
+    }
+}
+
 void frame() {
     const double t0 = emscripten_get_now();
     if (caliper_web::gfx_selftest_running() && g.renderer && g.renderer->gfx() &&
@@ -921,7 +964,7 @@ void frame() {
         return;
     }
     const float scale = (float)fs.fb_w / fs.css_w;
-    if (g.page_view && g.fb_w > 0 && (fs.fb_w != g.fb_w || fs.fb_h != g.fb_h)) g.publish_soon = true;
+    if ((g.page_view || g.ui_piece) && g.fb_w > 0 && (fs.fb_w != g.fb_w || fs.fb_h != g.fb_h)) g.publish_soon = true;
     g.css_w = fs.css_w;
     g.css_h = fs.css_h;
     g.fb_w = fs.fb_w;
@@ -929,7 +972,9 @@ void frame() {
 
     g.renderer->new_frame();
     ImGui::NewFrame();
-    if (g.page_view) {
+    if (g.ui_piece) {
+        draw_page_ui(fs.css_w, fs.css_h);
+    } else if (g.page_view) {
         draw_page_scene(fs.css_w, fs.css_h, scale);
     } else {
         pin_single_view(fs.css_w, fs.css_h);
@@ -992,7 +1037,9 @@ void start() {
     const caliper_web::EmbeddedFont ui = caliper_web::ui_font(), mono = caliper_web::mono_font();
     sternbild::load_fonts_from_memory(ui.data, ui.size, mono.data, mono.size);
     sternbild::apply_style();
-    caliper_web::apply_page_style(!g.cfg.header);
+    if (!g.cfg.page_feed && !g.cfg.ui_feed) {
+        caliper_web::apply_page_style(!g.cfg.header);
+    }
     caliper_web::input_install();
 
     auto r = std::make_unique<WebGpuRenderer>(g.instance, g.adapter, g.device, "!canvas");
@@ -1005,7 +1052,15 @@ void start() {
     caliper_live_views::set_event_sink(g.core, on_event);
     g.programs = std::make_unique<caliper_web::WebPrograms>(g.device);
 
-    if (g.cfg.page_feed) {
+    if (g.cfg.ui_feed) {
+        if (g.cfg.view.empty()) return fail("feed ui needs caliperConfig.view, the panel's id");
+        g.ui_piece = std::make_unique<caliper_web::WebUiPieceController>();
+        g.ready = true;
+        EM_ASM({
+            var f = Module["onReady"];
+            if (f) f();
+        });
+    } else if (g.cfg.page_feed) {
         // The scene of a panel that holds programs alone, as the app's blueprint runtime makes it
         // (blueprint_runtime.cpp, entity_view): a scene view of its own on a backend of the graphics
         // layer, fitted to its box, with the panel's labels and scale bar.
@@ -1429,12 +1484,37 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_frame(const uint8_t* bytes, int n) {
     return 1;
 }
 
+// feed "ui": one UI piece descriptor JSON from panel.data.
+EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_piece(const char* piece_json) {
+    if (!g.cfg.ui_feed || !g.ui_piece || !piece_json) return 0;
+    if (!g.ui_piece->feed_piece(piece_json)) return 0;
+    g.publish_soon = true;
+    return 1;
+}
+
+// feed "ui": bound panel series slots and active step JSON from panel.data.
+EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_data(const char* data_json) {
+    if (!g.cfg.ui_feed || !g.ui_piece || !data_json) return 0;
+    if (!g.ui_piece->feed_data(data_json)) return 0;
+    g.publish_soon = true;
+    return 1;
+}
+
+// feed "ui": blueprint state JSON {"<state_id>": value, ...}.
+EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_state(const char* state_json) {
+    if (!g.cfg.ui_feed || !g.ui_piece || !state_json) return 0;
+    if (!g.ui_piece->feed_state(state_json)) return 0;
+    g.publish_soon = true;
+    return 1;
+}
+
 EMSCRIPTEN_KEEPALIVE void caliper_views_destroy() {
     if (g.destroyed) return;
     g.destroyed = true;
     emscripten_cancel_main_loop();
     if (g.net) g.net->close(CALIPER_NET_BYE_NORMAL);
     caliper_web::input_uninstall();
+    g.ui_piece.reset();
     g.page_view.reset();                            // the page's scene, before its backend and the feeds
     g.page_gfx.reset();
     if (g.core) {
@@ -1470,13 +1550,16 @@ int main() {
     // "!canvas" names this module instance's own canvas (Module.canvas), so
     // several instances on one page never look a canvas up in the document.
     EM_ASM({ specialHTMLTargets["!canvas"] = Module["canvas"]; });
+    const std::string kind_str = config_string("kind");
+    const std::string feed_str = config_string("feed");
     g.cfg.src = config_string("src");
     g.cfg.view = config_string("view");
-    g.cfg.kind = kind_of(config_string("kind"));
+    g.cfg.kind = kind_of(kind_str);
     g.cfg.header = config_string("header") != "false";
     g.cfg.compat = config_string("compat") == "true";
-    g.cfg.page_feed = config_string("feed") == "page";
-    g.cfg.frame_feed = config_string("feed") == "frames";
+    g.cfg.ui_feed = feed_str == "ui" || kind_str == "ui";
+    g.cfg.page_feed = !g.cfg.ui_feed && feed_str == "page";
+    g.cfg.frame_feed = !g.cfg.ui_feed && feed_str == "frames";
     g.cfg.scene = config_string("scene");
 
     g.instance = wgpuCreateInstance(nullptr);

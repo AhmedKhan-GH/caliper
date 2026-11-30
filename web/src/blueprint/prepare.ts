@@ -28,6 +28,7 @@ import { classRgb } from './look.js';
 import {
   decodeArray, type HeatmapData, type HistogramData, type ImageData, type PanelDataResult, type PointsData,
   type SceneData, type SeriesData, type Blueprint, type BlueprintPanel, type TableData, type TextData,
+  type UiPiecePayload,
 } from './types.js';
 import type { ViewerProgram } from './programs.js';
 
@@ -73,6 +74,8 @@ export interface PreparedPanel {
   /** A scene panel: the instances of pieces it draws (programs.ts), and its live scene's name. */
   programs?: ViewerProgram[];
   scene?: string | null;
+  /** A UI panel: the UI piece payload rendered by UiPieceViews (ui_pieces.ts). */
+  uiPiece?: UiPiecePayload;
   bounds: string[];
 }
 
@@ -347,6 +350,19 @@ export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result
       p.scene = d.scene ?? null;
       if (!p.programs.length)
         p.state = d.scene ? { label: 'Live scene', detail: `${d.scene} shows in the app` } : { label: 'No programs', detail: panel.id };
+      break;
+    }
+    case 'ui': {
+      const d = data as UiPiecePayload;
+      p.uiPiece = {
+        ui_piece: d.ui_piece ?? null,
+        states: d.states && typeof d.states === 'object' ? d.states : {},
+        series: d.series && typeof d.series === 'object' ? d.series : {},
+        step: typeof d.step === 'number' ? d.step : null,
+      };
+      if (!p.uiPiece.ui_piece) {
+        p.state = { label: 'No UI piece', detail: '' };
+      }
       break;
     }
   }

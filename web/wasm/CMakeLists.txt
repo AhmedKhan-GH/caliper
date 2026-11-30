@@ -16,6 +16,9 @@ endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Native WebAssembly exception handling across Luau, UI bindings, and the module
+# so luaL_error, LUA_ERRMEM, and Luau::ParseError unwind C++ RAII cleanly.
+add_compile_options(-fwasm-exceptions)
 
 get_filename_component(CALIPER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(TP "${CALIPER_ROOT}/third_party")
@@ -85,7 +88,16 @@ if(NOT COMMAND caliper_fetch_nlohmann_json)
     unset(CALIPER_DEPENDENCIES_DECLARATIONS_ONLY)
 endif()
 caliper_fetch_nlohmann_json()
-target_link_libraries(caliper_view_layer PUBLIC nlohmann_json::nlohmann_json)
+caliper_fetch_luau()
+foreach(_luau_target Luau.Common Luau.Ast Luau.Bytecode Luau.Compiler Luau.VM Luau.Analysis Luau.Config Luau.EqSat)
+    if(TARGET ${_luau_target})
+        target_compile_options(${_luau_target} PRIVATE -fwasm-exceptions)
+    endif()
+endforeach()
+target_link_libraries(caliper_view_layer PUBLIC nlohmann_json::nlohmann_json PRIVATE Luau.VM Luau.Compiler Luau.Analysis)
+target_sources(caliper_view_layer PRIVATE
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_vm.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui.cpp)
 # The theme and the fonts read the design tokens (generated header and font files) that the
 # native build uses, from the one declaration in cmake/SternbildTokens.cmake.
 include("${CALIPER_ROOT}/cmake/SternbildTokens.cmake")
@@ -129,19 +141,20 @@ add_library(caliper_blueprint_reader STATIC
     ${_blueprint}/state.cpp
     ${_blueprint}/toml_form.cpp)
 target_include_directories(caliper_blueprint_reader PUBLIC ${CALIPER_ROOT}/src/builder/include)
+target_compile_options(caliper_blueprint_reader PRIVATE -fwasm-exceptions)
 target_link_libraries(caliper_blueprint_reader PUBLIC nlohmann_json::nlohmann_json PRIVATE tomlplusplus::tomlplusplus)
 target_sources(caliper_view_layer PRIVATE ${CALIPER_ROOT}/src/host/draw/scene_pieces.cpp)
 set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}/src/host/live/scene_legacy.cpp ${CALIPER_ROOT}/src/host/draw/scene_pieces.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS CALIPER_HAVE_SCENE_PIECES=1)
 target_link_libraries(caliper_view_layer PUBLIC caliper_blueprint_reader)
-target_compile_definitions(caliper_view_layer PUBLIC IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
+target_compile_definitions(caliper_view_layer PUBLIC IMGUI_IMPL_WEBGPU_BACKEND_DAWN CALIPER_NO_IMPLOT3D=1)
 # The scene core's arithmetic without contraction, as natively (the root CMakeLists.txt's caliper_scene),
 # so that both compute the same uniform bytes; WebAssembly has no fused multiply-add, so this only
 # states it.
 set_source_files_properties(${CALIPER_ROOT}/src/host/scene/scene_tree.cpp ${CALIPER_ROOT}/src/host/scene/camera.cpp
     ${CALIPER_ROOT}/src/host/scene/labels.cpp ${CALIPER_ROOT}/src/host/scene/pick.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 # The WebGPU port must be named when compiling too: it provides webgpu.h.
-target_compile_options(caliper_view_layer PUBLIC --use-port=emdawnwebgpu)
+target_compile_options(caliper_view_layer PUBLIC --use-port=emdawnwebgpu -fwasm-exceptions)
 # The points view draws its points with the library piece points@1 (live_points.cpp with
 # CALIPER_HAVE_DRAW and CALIPER_HAVE_LIBRARY_PIECES), as the app's points view does. The pieces come
 # from their piece.toml through src/host/draw/library_pieces.cpp and the blueprint library's reader above,
@@ -173,6 +186,7 @@ add_executable(caliper-views
     src/scene_selftest.cpp
     src/points_parity.cpp
     src/web_programs.cpp
+    src/web_ui_piece.cpp
     src/draw_parity.cpp
     src/scene_parity.cpp
 )
@@ -180,9 +194,11 @@ add_executable(caliper-views
 set_source_files_properties(src/fonts.cpp PROPERTIES
     COMPILE_OPTIONS "--embed-dir=${_sternbild_fonts_dir};-Wno-c23-extensions"
     OBJECT_DEPENDS "${_sternbild_fonts_dir}/IBMPlexSansCondensed-Regular.ttf;${_sternbild_fonts_dir}/SourceCodePro-Regular.ttf")
+target_compile_options(caliper-views PRIVATE -fwasm-exceptions)
 target_link_libraries(caliper-views PRIVATE caliper_view_layer caliper_wire websocket.js)
 target_link_options(caliper-views PRIVATE
     --use-port=emdawnwebgpu
+    -fwasm-exceptions
     -sMODULARIZE=1
     -sEXPORT_ES6=1
     -sEXPORT_NAME=createCaliperViews
@@ -196,7 +212,7 @@ target_link_options(caliper-views PRIVATE
     -sMAXIMUM_MEMORY=2048MB
     -sERROR_ON_UNDEFINED_SYMBOLS=1
     "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$UTF8ToString,$stringToNewUTF8,$stringToUTF8OnStack,$stackSave,$stackRestore,$specialHTMLTargets"
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_caliper_views_set_data_view,_caliper_views_set_toggle,_caliper_views_reset_view,_caliper_views_set_link,_caliper_views_gfx_selftest,_caliper_views_scene_selftest,_caliper_views_draw_parity,_caliper_views_scene_parity,_caliper_views_points_parity,_caliper_views_colormap_keys,_caliper_views_feed_program,_caliper_views_feed_resource,_caliper_views_feed_frame,_caliper_views_select,_caliper_views_set_starting,_caliper_views_destroy"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_caliper_views_set_data_view,_caliper_views_set_toggle,_caliper_views_reset_view,_caliper_views_set_link,_caliper_views_gfx_selftest,_caliper_views_scene_selftest,_caliper_views_draw_parity,_caliper_views_scene_parity,_caliper_views_points_parity,_caliper_views_colormap_keys,_caliper_views_feed_program,_caliper_views_feed_resource,_caliper_views_feed_frame,_caliper_views_select,_caliper_views_set_starting,_caliper_views_feed_ui_piece,_caliper_views_feed_ui_data,_caliper_views_feed_ui_state,_caliper_views_destroy"
     "-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,stringToNewUTF8,HEAPU8"
 )
 if(CALIPER_WEB_CLOSURE AND CMAKE_BUILD_TYPE STREQUAL "Release")
