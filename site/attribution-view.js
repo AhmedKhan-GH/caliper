@@ -41,6 +41,19 @@ const STYLE = `
 .at-wlabel { position: absolute; left: 0; top: 0; white-space: nowrap; font: 12px/1 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .02em; color: #c8c4bc; }
 .at-wlabel.is-selected { color: #b38b59; }
 .at-wlabel.is-dim { color: rgba(165, 164, 162, 0.36); }
+.at-stage3d.is-interactive { cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.at-stage3d.is-interactive[data-hover]:not([data-hover=""]) { cursor: pointer; }
+.at-stage3d.is-interactive.is-dragging { cursor: grabbing; }
+.at-readout { position: absolute; left: 10px; top: 10px; width: 218px; padding: 7px 9px 9px; background: #181715; border: 1px solid #393836; font: 12px/1.35 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; color: #ccc9c4; pointer-events: none; white-space: nowrap; z-index: 2; }
+.at-readout[hidden] { display: none; }
+.at-readout .ro-title { color: #d5d4d0; }
+.at-readout .ro-meta { color: #83827e; }
+.at-readout .ro-bar { display: block; width: 100%; height: 6px; margin-top: 6px; image-rendering: auto; background: #12110f; }
+.at-readout .ro-scale { display: flex; justify-content: space-between; gap: 12px; color: #83827e; }
+.at-readout div:empty { display: none; }
+@media (max-width: 600px) {
+  .at-readout { left: 8px; top: 8px; width: 188px; padding: 5px 7px 7px; font-size: 11px; }
+}
 `;
 
 const OVER = {
@@ -58,6 +71,15 @@ const OVER = {
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const lerp = (a, b, k) => a + (b - a) * k;
 const q = (v) => Math.round(v * 1e4) / 1e4;
+const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(3));
+
+function jetRgb(x) {
+  const t = clamp01(x);
+  const r = clamp01(Math.min((t - 0.35) / 0.31, 1.0 - 0.5 * Math.max(0.0, (t - 0.89) / 0.11)));
+  const g = clamp01(Math.min((t - 0.125) / 0.25, (0.91 - t) / 0.27));
+  const b = clamp01(Math.min(0.5 + 0.5 * (t / 0.11), (0.65 - t) / 0.31));
+  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+}
 
 // ---- Loading ----
 
@@ -323,7 +345,7 @@ function createLabelOverlay(container, words) {
     line.setAttribute('stroke-width', '1');
     svg.append(line);
 
-    items.push({ w, el, line, width: 0 });
+    items.push({ w, el, line, width: 0, lx: 0, ly: 0, ax: 0, ay: 0, colX: 0, placed: false });
   }
   container.append(svg, labelsEl);
   return { svg, labelsEl, items };
@@ -331,7 +353,7 @@ function createLabelOverlay(container, words) {
 
 // ---- View ----
 
-export function createAttributionView(host, data) {
+export function createAttributionView(host, data, { interactive = true, onRequest = null, onSelect = null } = {}) {
   if (!document.getElementById('attrib-view-style')) {
     const style = document.createElement('style');
     style.id = 'attrib-view-style';
@@ -347,6 +369,33 @@ export function createAttributionView(host, data) {
   host.append(canvas);
 
   const primaryOverlay = createLabelOverlay(host, words);
+
+  // Readout card for hovered or pinned word layer, matching unet.js styling.
+  const roBox = document.createElement('div');
+  roBox.className = 'at-readout';
+  roBox.hidden = true;
+  roBox.innerHTML = '<div class="ro-title"></div><div class="ro-meta"></div><canvas class="ro-bar" width="256" height="1"></canvas><div class="ro-scale"><span></span><span></span></div><div class="ro-meta ro-hint"></div>';
+  host.append(roBox);
+  const roTitle = roBox.querySelector('.ro-title');
+  const roMeta = roBox.querySelector('.ro-meta');
+  const roBar = roBox.querySelector('.ro-bar');
+  const [roScaleMin, roScaleMax] = roBox.querySelectorAll('.ro-scale span');
+  const roHint = roBox.querySelector('.ro-hint');
+  {
+    const ctx = roBar.getContext('2d');
+    if (ctx) {
+      const img = ctx.createImageData(256, 1);
+      for (let i = 0; i < 256; i++) {
+        const [r, g, b] = jetRgb(i / 255);
+        const o = i * 4;
+        img.data[o] = r;
+        img.data[o + 1] = g;
+        img.data[o + 2] = b;
+        img.data[o + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+  }
 
   let DPR = Math.min(window.devicePixelRatio || 1, 2);
   const renderer = new THREE.WebGLRenderer({
@@ -533,8 +582,14 @@ export function createAttributionView(host, data) {
 
     group.add(mesh, lines.mesh);
     scene.add(group);
-    layers.push({ w, slot, group, uniforms, mat, lines });
+    layers.push({ w, slot, group, mesh, uniforms, mat, lines });
   }
+  const layerMeshes = layers.map((l) => l.mesh);
+
+  // Bronze highlight outline for hovered and pinned word layers, matching unet.js.
+  const highlight = lineBatch(8);
+  highlight.mesh.renderOrder = 1001;
+  scene.add(highlight.mesh);
 
   // Fixed full-stack camera envelope: x,z in [-1.3, 1.3], y in [-0.04, 2.58].
   const envPts = [];
@@ -573,9 +628,169 @@ export function createAttributionView(host, data) {
   let H = 0;
   let lastKey = '';
   let shownEval = 0;
+  let shownReadout = '';
+  let hasRendered = false;
+  let localRaf = 0;
   let lost = false;
   let disposed = false;
   let mirror = null;
+
+  // ---- Interaction state ----
+  let hover = -1;
+  let pinned = -1;
+  let dragAz = 0;
+  let dragEl = 0;
+  let mouse = null;
+  let dragging = false;
+
+  const ray = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+
+  const request = () => {
+    lastKey = '';
+    if (onRequest) {
+      onRequest();
+    } else if (!localRaf && !disposed) {
+      localRaf = requestAnimationFrame(() => {
+        localRaf = 0;
+        render();
+      });
+    }
+  };
+
+  function layerAt(clientX, clientY) {
+    if (!hasRendered || state.reveal < 0.5 || !W || !H) return -1;
+    const r = host.getBoundingClientRect();
+    if (!r.width || !r.height) return -1;
+    if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return -1;
+    ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObjects(layerMeshes, false)[0];
+    if (hit) {
+      const found = layers.find((l) => l.mesh === hit.object);
+      return found ? found.w : -1;
+    }
+    const lx = ((clientX - r.left) / r.width) * W;
+    const ly = ((clientY - r.top) / r.height) * H;
+    let bestW = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < WORDS; i++) {
+      const it = primaryOverlay.items[i];
+      if (!it.placed || !it.width) continue;
+      if (lx >= it.lx - 6 && lx <= it.lx + it.width + 6 && ly >= it.ly - 8 && ly <= it.ly + 8) {
+        const d = Math.abs(ly - it.ly);
+        if (d < bestDist) {
+          bestDist = d;
+          bestW = it.w;
+        }
+      }
+    }
+    return bestW;
+  }
+
+  function setHover(idx) {
+    if (idx === hover) return;
+    hover = idx;
+    host.dataset.hover = idx >= 0 ? words[idx] : '';
+    request();
+  }
+
+  function setPinned(idx) {
+    const next = (typeof idx === 'number' && idx >= 0 && idx < WORDS) ? idx : -1;
+    if (next === pinned) return;
+    pinned = next;
+    host.dataset.pinned = pinned >= 0 ? words[pinned] : '';
+    lastKey = '';
+  }
+
+  let onPointerDown = null;
+  let onPointerMove = null;
+  let onPointerEnd = null;
+  let onPointerLeave = null;
+  let onKeyDown = null;
+
+  if (interactive) {
+    host.classList.add('is-interactive');
+    let down = null;
+    onPointerDown = (e) => {
+      if (e.button !== 0 || state.reveal < 0.5) return;
+      down = {
+        x: e.clientX,
+        y: e.clientY,
+        az: dragAz,
+        el: dragEl,
+        moved: false,
+        id: e.pointerId,
+        touch: e.pointerType !== 'mouse',
+      };
+    };
+    onPointerMove = (e) => {
+      if (down && down.id === e.pointerId) {
+        const dx = e.clientX - down.x;
+        const dy = e.clientY - down.y;
+        if (!down.moved && Math.hypot(dx, dy) > 5) {
+          down.moved = true;
+          dragging = true;
+          host.classList.add('is-dragging');
+          try { host.setPointerCapture(e.pointerId); } catch {}
+          setHover(-1);
+        }
+        if (down.moved) {
+          // Touch drags orbit horizontally only; vertical swipes scroll the page.
+          dragAz = down.az - dx * 0.35;
+          if (!down.touch) dragEl = Math.max(-24, Math.min(40, down.el + dy * 0.25));
+          request();
+        }
+        return;
+      }
+      if (e.pointerType === 'mouse') {
+        mouse = { x: e.clientX, y: e.clientY };
+        setHover(layerAt(e.clientX, e.clientY));
+      }
+    };
+    onPointerEnd = (e) => {
+      if (!down || down.id !== e.pointerId) return;
+      const click = !down.moved && e.type === 'pointerup';
+      down = null;
+      dragging = false;
+      host.classList.remove('is-dragging');
+      if (click && state.reveal >= 0.5) {
+        const w = layerAt(e.clientX, e.clientY);
+        const next = (w >= 0 && w !== pinned) ? w : -1;
+        setPinned(next);
+        if (onSelect) onSelect(next);
+        else request();
+      } else if (!click && e.type === 'pointerup' && e.pointerType === 'mouse') {
+        const r = host.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+          mouse = { x: e.clientX, y: e.clientY };
+          setHover(layerAt(e.clientX, e.clientY));
+        } else {
+          mouse = null;
+          setHover(-1);
+        }
+      }
+    };
+    onPointerLeave = (e) => {
+      if (e.pointerType === 'mouse') {
+        mouse = null;
+        if (!down) setHover(-1);
+      }
+    };
+    onKeyDown = (e) => {
+      if (e.key === 'Escape' && pinned >= 0) {
+        setPinned(-1);
+        if (onSelect) onSelect(-1);
+        else request();
+      }
+    };
+    host.addEventListener('pointerdown', onPointerDown);
+    host.addEventListener('pointermove', onPointerMove);
+    host.addEventListener('pointerup', onPointerEnd);
+    host.addEventListener('pointercancel', onPointerEnd);
+    host.addEventListener('pointerleave', onPointerLeave);
+    document.addEventListener('keydown', onKeyDown);
+  }
 
   function set(partial) {
     if (!partial || disposed) return;
@@ -597,6 +812,34 @@ export function createAttributionView(host, data) {
     const off = (ev - 1) * WORDS * CELLS;
     heatData.set(data.maps.subarray(off, off + WORDS * CELLS));
     heat.needsUpdate = true;
+  }
+
+  function drawReadout(ev, reveal) {
+    const roWord = reveal >= 0.5 ? (hover >= 0 ? hover : pinned) : -1;
+    if (roWord < 0) {
+      roBox.hidden = true;
+      return;
+    }
+    roBox.hidden = false;
+    roBox.style.opacity = String(reveal);
+    const isPinned = roWord === pinned;
+    const isSmall = W < 600;
+    const roKey = `${roWord}|${ev}|${isPinned ? 1 : 0}|${isSmall ? 1 : 0}`;
+    if (roKey !== shownReadout) {
+      shownReadout = roKey;
+      const wObj = data.bundle.words[roWord];
+      const evObj = data.bundle.evaluations[ev - 1];
+      const maxSteps = data.bundle.evaluations[data.count - 1].inference_step;
+      const rawMin = data.bundle.maps.raw_min[ev - 1][roWord];
+      const rawMax = data.bundle.maps.raw_max[ev - 1][roWord];
+      roTitle.textContent = `${wObj.text} · token ${wObj.token_index} · ${MAP}×${MAP}`;
+      roMeta.textContent = `DAAM sum · eval ${evObj.evaluation} / ${data.count} · step ${evObj.inference_step} / ${maxSteps}`;
+      roScaleMin.textContent = fmt(rawMin);
+      roScaleMax.textContent = fmt(rawMax);
+      roHint.textContent = isPinned
+        ? (isSmall ? 'Tap again to release' : 'Click again or press Esc to release')
+        : '';
+    }
   }
 
   function placeCamera(azDeg, elDeg) {
@@ -673,21 +916,7 @@ export function createAttributionView(host, data) {
     }
   }
 
-  function placeOverlay(overlay, anchors, boxW, boxH, reveal, focus, weights, rightReserve) {
-    const op = String(reveal);
-    const vis = reveal > 0.001 ? '' : 'hidden';
-    overlay.labelsEl.style.opacity = op;
-    overlay.svg.style.opacity = op;
-    overlay.labelsEl.style.visibility = vis;
-    overlay.svg.style.visibility = vis;
-    overlay.svg.setAttribute('viewBox', `0 0 ${boxW} ${boxH}`);
-
-    let maxW = 0;
-    for (let w = 0; w < WORDS; w++) {
-      if (weights[w] > maxW) maxW = weights[w];
-    }
-    const hasSelection = focus > 0.2 && maxW > 0.01;
-
+  function layoutOverlay(overlay, anchors, boxW, boxH, rightReserve) {
     let maxLabelW = 0;
     let maxAnchorX = -Infinity;
     for (let w = 0; w < WORDS; w++) {
@@ -727,19 +956,50 @@ export function createAttributionView(host, data) {
 
     for (let i = 0; i < WORDS; i++) {
       const u = orderScratch[i];
-      const w = u.it.w;
-      const isSelected = hasSelection && weights[w] >= 0.35;
+      u.it.lx = labelX;
+      u.it.ly = u.y;
+      u.it.ax = u.ax;
+      u.it.ay = u.ay;
+      u.it.colX = colX;
+      u.it.placed = true;
+    }
+  }
+
+  function paintOverlay(overlay, boxW, boxH, reveal, focus, weights, hoverIdx, pinnedIdx) {
+    const op = String(reveal);
+    const vis = reveal > 0.001 ? '' : 'hidden';
+    overlay.labelsEl.style.opacity = op;
+    overlay.svg.style.opacity = op;
+    overlay.labelsEl.style.visibility = vis;
+    overlay.svg.style.visibility = vis;
+    overlay.svg.setAttribute('viewBox', `0 0 ${boxW} ${boxH}`);
+
+    let maxW = 0;
+    for (let w = 0; w < WORDS; w++) {
+      if (weights[w] > maxW) maxW = weights[w];
+    }
+    const hasSelection = focus > 0.2 && maxW > 0.01;
+
+    for (let w = 0; w < WORDS; w++) {
+      const it = overlay.items[w];
+      const isActive = w === hoverIdx || w === pinnedIdx;
+      const isSelected = (hasSelection && weights[w] >= 0.35) || isActive;
       const isDim = hasSelection && !isSelected;
 
-      u.it.el.classList.toggle('is-selected', isSelected);
-      u.it.el.classList.toggle('is-dim', isDim);
-      u.it.el.style.transform = `translate(${labelX}px, ${Math.round(u.y - 6)}px)`;
+      it.el.classList.toggle('is-selected', isSelected);
+      it.el.classList.toggle('is-dim', isDim);
+      it.el.style.transform = `translate(${it.lx}px, ${Math.round(it.ly - 6)}px)`;
 
-      const startX = Math.min(u.ax + 4, colX);
-      const kneeX = Math.max(startX, colX - 10);
-      u.it.line.setAttribute('stroke', isSelected ? LEADER_SELECTED : isDim ? LEADER_DIM : LEADER_DEFAULT);
-      u.it.line.setAttribute('points', `${startX.toFixed(1)},${u.ay.toFixed(1)} ${kneeX.toFixed(1)},${u.y.toFixed(1)} ${colX.toFixed(1)},${u.y.toFixed(1)}`);
+      const startX = Math.min(it.ax + 4, it.colX);
+      const kneeX = Math.max(startX, it.colX - 10);
+      it.line.setAttribute('stroke', isSelected ? LEADER_SELECTED : isDim ? LEADER_DIM : LEADER_DEFAULT);
+      it.line.setAttribute('points', `${startX.toFixed(1)},${it.ay.toFixed(1)} ${kneeX.toFixed(1)},${it.ly.toFixed(1)} ${it.colX.toFixed(1)},${it.ly.toFixed(1)}`);
     }
+  }
+
+  function placeOverlay(overlay, anchors, boxW, boxH, reveal, focus, weights, rightReserve, hoverIdx = -1, pinnedIdx = -1) {
+    layoutOverlay(overlay, anchors, boxW, boxH, rightReserve);
+    paintOverlay(overlay, boxW, boxH, reveal, focus, weights, hoverIdx, pinnedIdx);
   }
 
   function resizeMirrorCanvas() {
@@ -798,7 +1058,7 @@ export function createAttributionView(host, data) {
       mirrorAnchors[w].y = oy + hostAnchors[w].y * s;
     }
     // Reserve maxLabelW + 14 so label left (colX + 6) + maxLabelW stays >= 8 px inside mW.
-    placeOverlay(mirror.overlay, mirrorAnchors, mW, mH, reveal, focus, weights, 14);
+    placeOverlay(mirror.overlay, mirrorAnchors, mW, mH, reveal, focus, weights, 14, hover, pinned);
   }
 
   function attachMirror(mirrorHost) {
@@ -846,6 +1106,7 @@ export function createAttributionView(host, data) {
     renderer.setSize(W, H, false);
     renderer.getDrawingBufferSize(lineUniforms.uRes.value);
     for (let i = 0; i < WORDS; i++) primaryOverlay.items[i].width = 0;
+    shownReadout = '';
     resizeMirrorCanvas();
     lastKey = '';
     return true;
@@ -862,20 +1123,26 @@ export function createAttributionView(host, data) {
     const reveal = clamp01(state.reveal);
     const assemble = clamp01(state.assemble);
     const focus = clamp01(state.focus);
-    const az = state.az;
-    const el = Math.max(6, Math.min(80, state.el));
+    const effAz = state.az + dragAz;
+    const effEl = Math.max(6, Math.min(80, state.el + dragEl));
     const weights = state.weights;
     const mW = mirror ? mirror.host.clientWidth : 0;
     const mH = mirror ? mirror.host.clientHeight : 0;
+    let mouseKey = '';
+    if (mouse) {
+      const r = host.getBoundingClientRect();
+      mouseKey = `${Math.round(mouse.x)},${Math.round(mouse.y)},${Math.round(r.left)},${Math.round(r.top)}`;
+    }
 
-    const key = [
-      ev, q(reveal), q(assemble), q(az), q(el), q(focus),
+    const baseKey = [
+      ev, q(reveal), q(assemble), q(effAz), q(effEl), q(focus),
       q(weights[0]), q(weights[1]), q(weights[2]), q(weights[3]),
       q(weights[4]), q(weights[5]), q(weights[6]),
+      q(dragAz), q(dragEl), pinned, mouseKey,
       W, H, DPR, mW, mH,
     ].join('|');
+    const key = `${baseKey}|${hover}`;
     if (key === lastKey) return false;
-    lastKey = key;
 
     if (ev !== shownEval) {
       loadEvaluation(ev);
@@ -901,6 +1168,27 @@ export function createAttributionView(host, data) {
       layerY[w] = y;
       layers[w].group.position.y = y;
     }
+
+    placeCamera(effAz, effEl);
+    scene.updateMatrixWorld();
+    hasRendered = true;
+    updateAnchors();
+    layoutOverlay(primaryOverlay, hostAnchors, W, H, 10);
+
+    // Stationary-pointer re-pick when scroll moves layers under a resting mouse.
+    if (reveal < 0.5) {
+      if (hover >= 0) {
+        hover = -1;
+        host.dataset.hover = '';
+      }
+    } else if (mouse && !dragging) {
+      const hitW = layerAt(mouse.x, mouse.y);
+      if (hitW !== hover) {
+        hover = hitW;
+        host.dataset.hover = hitW >= 0 ? words[hitW] : '';
+      }
+    }
+    lastKey = `${baseKey}|${hover}`;
 
     // Update base plinth, image plane, and frame lines.
     plinthUniforms.uA.value = reveal;
@@ -966,11 +1254,25 @@ export function createAttributionView(host, data) {
       layer.lines.commit();
     }
 
-    placeCamera(az, el);
+    // Bronze highlight frame for hovered and pinned layers.
+    highlight.reset();
+    if (reveal > 0.01) {
+      const activeSet = new Set([hover, pinned].filter((w) => w >= 0));
+      for (const w of activeSet) {
+        const y = layerY[w];
+        for (let i = 0; i < 4; i++) {
+          const a = CORNERS[i];
+          const b = CORNERS[(i + 1) % 4];
+          highlight.add(a[0], y, a[1], b[0], y, b[1], COL_BRONZE[0], COL_BRONZE[1], COL_BRONZE[2], reveal, 1.8);
+        }
+      }
+    }
+    highlight.commit();
+
+    drawReadout(ev, reveal);
     renderer.render(scene, camera);
 
-    updateAnchors();
-    placeOverlay(primaryOverlay, hostAnchors, W, H, reveal, focus, weights, 10);
+    paintOverlay(primaryOverlay, W, H, reveal, focus, weights, hover, pinned);
     syncMirror(reveal, focus, weights);
     return true;
   }
@@ -1005,8 +1307,23 @@ export function createAttributionView(host, data) {
     if (disposed) return;
     disposed = true;
     lost = true;
+    if (localRaf) {
+      cancelAnimationFrame(localRaf);
+      localRaf = 0;
+    }
     canvas.removeEventListener('webglcontextlost', onContextLost);
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
+    if (interactive) {
+      host.removeEventListener('pointerdown', onPointerDown);
+      host.removeEventListener('pointermove', onPointerMove);
+      host.removeEventListener('pointerup', onPointerEnd);
+      host.removeEventListener('pointercancel', onPointerEnd);
+      host.removeEventListener('pointerleave', onPointerLeave);
+      document.removeEventListener('keydown', onKeyDown);
+      host.classList.remove('is-interactive', 'is-dragging');
+      delete host.dataset.hover;
+      delete host.dataset.pinned;
+    }
 
     renderer.dispose();
     plinthGeo.dispose();
@@ -1015,6 +1332,7 @@ export function createAttributionView(host, data) {
     baseMat.dispose();
     baseLines.dispose();
     dropLines.dispose();
+    highlight.dispose();
     for (let w = 0; w < WORDS; w++) {
       layers[w].mat.dispose();
       layers[w].lines.dispose();
@@ -1024,6 +1342,7 @@ export function createAttributionView(host, data) {
     heat.dispose();
 
     canvas.remove();
+    roBox.remove();
     primaryOverlay.svg.remove();
     primaryOverlay.labelsEl.remove();
     if (mirror) {
@@ -1035,5 +1354,5 @@ export function createAttributionView(host, data) {
   }
 
   resize();
-  return { canvas, set, attachMirror, resize, render, dispose };
+  return { canvas, set, setPinned, attachMirror, resize, render, dispose };
 }
