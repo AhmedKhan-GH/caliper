@@ -367,6 +367,8 @@ std::pair<float, float> ImGuiUiBackend::avail_size() {
 // ---- Widgets & controls -----------------------------------------------------
 
 void ImGuiUiBackend::text(std::string_view content, bool muted, bool mono) {
+    const bool wrap = !mono && !manual_same_line_pending_ &&
+        (flow_stack_.empty() || !flow_stack_.back().is_row);
     before_item();
     ImFont* font = mono ? look_.mono_font : look_.ui_font;
     const float size = mono
@@ -380,7 +382,11 @@ void ImGuiUiBackend::text(std::string_view content, bool muted, bool mono) {
     if (pushed_font)
         ImGui::PushFont(font, size);
     ImGui::PushStyleColor(ImGuiCol_Text, color);
+    if (wrap)
+        ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(content.data(), content.data() + content.size());
+    if (wrap)
+        ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
     if (pushed_font)
         ImGui::PopFont();

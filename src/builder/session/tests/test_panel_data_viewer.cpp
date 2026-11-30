@@ -16,8 +16,10 @@
 #include <doctest/doctest.h>
 
 #include <cstring>
+#include <limits>
 
 #include "helpers.h"
+#include "parquet_writer.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -652,4 +654,221 @@ TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbe
     const json& sels = with_pick["data"]["ui_piece"]["selections"];
     REQUIRE(sels.contains("inspector"));
     CHECK(sels["inspector"]["index"] == 4);
+}
+
+TEST_CASE("panel.data delivers bound text fields with and without bind.value and invalidates version on updates") {
+    // 0. Direct panel_data_result check: a text panel with options.bound_text and neither
+    // bind.value nor options.text (or with an all-null value column) is not marked empty.
+    {
+        sp::Blueprint bp;
+        bp.version = 4;
+        sp::Panel p;
+        p.id = "fmt_only";
+        p.primitive = sp::Primitive::text;
+        sp::BoundText bt;
+        bt.format = "Gain {gain:.2f} | Boosts {boosts:d}";
+        sp::Reference gain_ref;
+        gain_ref.kind = sp::Reference::Kind::state;
+        gain_ref.target = "gain";
+        bt.fields["gain"] = gain_ref;
+        sp::Reference boosts_ref;
+        boosts_ref.kind = sp::Reference::Kind::state;
+        boosts_ref.target = "boost_clicks";
+        bt.fields["boosts"] = boosts_ref;
+        p.options.bound_text = bt;
+        bp.panels.push_back(p);
+
+        PanelData empty_pd;
+        empty_pd.panel = "fmt_only";
+        empty_pd.primitive = sp::Primitive::text;
+        const json enc_no_bind = panel_data_result(bp, empty_pd, 1);
+        CHECK(enc_no_bind["error"].is_null());
+        CHECK(enc_no_bind["state"].is_null());
+        REQUIRE(enc_no_bind["data"].is_object());
+        CHECK(enc_no_bind["data"]["value"].is_null());
+
+        PanelData null_col_pd = empty_pd;
+        SlotData null_slot;
+        null_slot.slot = "value";
+        null_slot.binding = "null_signal.raw";
+        null_slot.kind = SlotData::Kind::column;
+        null_slot.values = json::array({nullptr, nullptr});
+        null_col_pd.slots.push_back(std::move(null_slot));
+        const json enc_null_col = panel_data_result(bp, null_col_pd, 1);
+        CHECK(enc_null_col["error"].is_null());
+        CHECK(enc_null_col["state"].is_null());
+        REQUIRE(enc_null_col["data"].is_object());
+        CHECK(enc_null_col["data"]["value"].is_null());
+    }
+
+    const std::string root = fresh_dir("bound-text-panel-data");
+    const std::string ws = root + "/workspace";
+    const std::string pq = root + "/signal.parquet";
+    const std::string null_pq = root + "/null_signal.parquet";
+    write_parquet(pq, "SELECT * FROM (VALUES (0, 0.25), (1, 0.7452)) AS t(step, raw)");
+    write_parquet(null_pq, "SELECT 0 AS step, CAST(NULL AS DOUBLE) AS raw");
+
+    std::unique_ptr<Session> ses = open_session(ws);
+    const json imported = ok(*ses, "data.import", {{"paths", {pq, null_pq}}, {"run", true}});
+    REQUIRE(imported["refused"].empty());
+
+    FakeRun run;
+    run.st.attached = true;
+    RunParam scale_param;
+    scale_param.name = "demo.scale";
+    scale_param.type = "number";
+    scale_param.value = 3.0;
+    run.st.params.push_back(scale_param);
+    ses->set_run_control(&run);
+
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 4
+
+[[source]]
+id = "signal"
+catalog = "table:signal"
+
+[[source]]
+id = "null_signal"
+catalog = "table:null_signal"
+
+[[source]]
+id = "live_scalar"
+catalog = "live:metric.scalar"
+
+[[source]]
+id = "live_matrix"
+catalog = "live:metric.matrix"
+
+[[state]]
+id = "gain"
+title = "Gain"
+type = "number"
+default = 1.5
+min = 0.1
+max = 4.0
+
+[[state]]
+id = "boost_clicks"
+title = "Boost Clicks"
+type = "integer"
+default = 0
+min = 0
+max = 10000
+
+[[control]]
+id = "scale_ctl"
+kind = "slider"
+bind = "param:demo.scale"
+options = { min = 0.0, max = 10.0, value = 1.0 }
+
+[[panel]]
+id = "picker_ui"
+primitive = "ui"
+title = "Picker"
+
+[[panel]]
+id = "summary"
+primitive = "text"
+title = "Shared State"
+bind = { value = "signal.raw" }
+options = { format = "Latest {value:.3f} | Gain {gain:.2f} | Boosts {boosts:d}", fields = { gain = { state = "gain" }, boosts = { state = "boost_clicks" } } }
+
+[[panel]]
+id = "state_only"
+primitive = "text"
+title = "State Only"
+bind = { value = "null_signal.raw" }
+options = { format = "Gain {gain:.2f} | Boosts {boosts:d} | Scale {scale:.1f} | Pick {pick:d} | S {sc:.2f} | M {mat:s}", fields = { gain = { state = "gain" }, boosts = { state = "boost_clicks" }, scale = { control = "scale_ctl", default = 0.5 }, pick = { selection = "picker_ui", field = "index", default = -1 }, sc = "live_scalar", mat = "live_matrix" } }
+)toml"}});
+    ok(*ses, "instrument.save", {{"id", "bound-text-inst"}});
+
+    // 1. Bound text panel WITH bind.value delivers value + fields and updates version on state.set.
+    const json s0 = ok(*ses, "panel.data", {{"panel", "summary"}}, CommandOrigin::viewer);
+    CHECK(s0["primitive"] == "text");
+    CHECK(s0["error"].is_null());
+    CHECK(s0["state"].is_null());
+    REQUIRE(s0["data"].is_object());
+    CHECK(s0["data"]["value"].get<double>() == doctest::Approx(0.7452));
+    REQUIRE(s0["data"]["fields"].is_object());
+    CHECK(s0["data"]["fields"]["gain"].get<double>() == doctest::Approx(1.5));
+    CHECK(s0["data"]["fields"]["boosts"] == 0);
+
+    const json s_same = ok(*ses, "panel.data", {{"panel", "summary"}, {"known", s0["version"]}}, CommandOrigin::viewer);
+    CHECK(s_same["unchanged"] == true);
+
+    ok(*ses, "state.set", {{"id", "gain"}, {"value", 2.25}});
+    ok(*ses, "state.set", {{"id", "boost_clicks"}, {"value", 3}});
+    const json s1 = ok(*ses, "panel.data", {{"panel", "summary"}, {"known", s0["version"]}}, CommandOrigin::viewer);
+    CHECK(s1["unchanged"] == false);
+    CHECK(s1["version"] != s0["version"]);
+    CHECK(s1["data"]["value"].get<double>() == doctest::Approx(0.7452));
+    CHECK(s1["data"]["fields"]["gain"].get<double>() == doctest::Approx(2.25));
+    CHECK(s1["data"]["fields"]["boosts"] == 3);
+
+    // 2. Bound text panel with null value (no options.text) is NOT marked empty ("No data").
+    const json o0 = ok(*ses, "panel.data", {{"panel", "state_only"}}, CommandOrigin::viewer);
+    CHECK(o0["primitive"] == "text");
+    CHECK(o0["error"].is_null());
+    CHECK(o0["state"].is_null());
+    REQUIRE(o0["data"].is_object());
+    CHECK(o0["data"]["value"].is_null());
+    REQUIRE(o0["data"]["fields"].is_object());
+    CHECK(o0["data"]["fields"]["gain"].get<double>() == doctest::Approx(2.25));
+    CHECK(o0["data"]["fields"]["boosts"] == 3);
+    CHECK(o0["data"]["fields"]["scale"].get<double>() == doctest::Approx(3.0));
+    CHECK(o0["data"]["fields"]["pick"] == -1);
+    CHECK(o0["data"]["fields"]["sc"].is_null());
+    CHECK(o0["data"]["fields"]["mat"].is_null());
+
+    const json o_same =
+        ok(*ses, "panel.data", {{"panel", "state_only"}, {"known", o0["version"]}}, CommandOrigin::viewer);
+    CHECK(o_same["unchanged"] == true);
+
+    // Updating state, selection, control param, and history tensors updates fields and version.
+    ok(*ses, "state.set", {{"id", "gain"}, {"value", 3.5}});
+    ok(*ses, "selection.set", {{"panel", "picker_ui"}, {"index", 7}});
+    run.st.params[0].pending = 4.5;
+
+    TensorResult scalar_tr = TensorData::allocate(DType::f32, {1});
+    REQUIRE(scalar_tr.error.ok());
+    *reinterpret_cast<float*>(scalar_tr.tensor.mutable_data()) = 1.75f;
+    ses->history().append("live:metric.scalar", 5, scalar_tr.tensor);
+
+    TensorResult mat_tr = TensorData::allocate(DType::f32, {2, 3});
+    REQUIRE(mat_tr.error.ok());
+    ses->history().append("live:metric.matrix", 5, mat_tr.tensor);
+
+    const json o1 = ok(*ses, "panel.data", {{"panel", "state_only"}, {"known", o0["version"]}}, CommandOrigin::viewer);
+    CHECK(o1["unchanged"] == false);
+    CHECK(o1["version"] != o0["version"]);
+    CHECK(o1["data"]["fields"]["gain"].get<double>() == doctest::Approx(3.5));
+    CHECK(o1["data"]["fields"]["scale"].get<double>() == doctest::Approx(4.5));
+    CHECK(o1["data"]["fields"]["pick"] == 7);
+    CHECK(o1["data"]["fields"]["sc"].get<double>() == doctest::Approx(1.75));
+    CHECK(o1["data"]["fields"]["mat"] == json{{"shape", {2, 3}}});
+
+    // Non-finite scalar source tensor encodes as "NaN".
+    TensorResult nan_tr = TensorData::allocate(DType::f32, {1});
+    REQUIRE(nan_tr.error.ok());
+    *reinterpret_cast<float*>(nan_tr.tensor.mutable_data()) = std::numeric_limits<float>::quiet_NaN();
+    ses->history().append("live:metric.scalar", 6, nan_tr.tensor);
+    const json o_nan =
+        ok(*ses, "panel.data", {{"panel", "state_only"}, {"known", o1["version"]}}, CommandOrigin::viewer);
+    CHECK(o_nan["unchanged"] == false);
+    CHECK(o_nan["data"]["fields"]["sc"] == "NaN");
+
+    // 3. Saved instrument read while not open in app falls back to state initial values and ref fallbacks.
+    ok(*ses, "blueprint.new");
+    const json closed =
+        ok(*ses, "panel.data", {{"instrument", "bound-text-inst"}, {"panel", "state_only"}}, CommandOrigin::viewer);
+    CHECK(closed["error"].is_null());
+    CHECK(closed["state"].is_null());
+    REQUIRE(closed["data"].is_object());
+    CHECK(closed["data"]["fields"]["gain"].get<double>() == doctest::Approx(1.5));
+    CHECK(closed["data"]["fields"]["boosts"] == 0);
+    CHECK(closed["data"]["fields"]["pick"] == -1);
+    CHECK(closed["data"]["fields"]["sc"].is_null());
+
+    ses->set_run_control(nullptr);
 }

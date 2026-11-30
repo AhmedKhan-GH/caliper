@@ -7,6 +7,9 @@
 #include "app_paths.h"
 #include "instrument_loader.h"
 #include "background_process.h"
+#if CALIPER_WITH_BUILDER
+#include "blueprint_runtime/blueprint_runtime.h"
+#endif
 #include "builder/app_hooks.h"
 #include "builder/blueprint_page.h"
 #include "core_lifecycle.h"
@@ -92,6 +95,9 @@ struct ShotSession {
             api->stop();
             api->set_command_gateway(nullptr);
         }
+#if CALIPER_WITH_BUILDER
+        set_program_workspace({});
+#endif
         if (session) {
             // panel.render's canvas shares the shot's font atlas: it goes
             // while the shot's UI context is still there.
@@ -316,6 +322,26 @@ int run_shot(const CommandLine& cl) {
         h.launch = [&launch](const std::string& id, const std::string&) { return launch(id); };
         h.request_capture = [&] { capture_wanted = true; };
         s.session->start(app_session_options(cl, /*scripts_allowed=*/true), std::move(h));   // no window
+#if CALIPER_WITH_BUILDER
+        // Scene and UI pieces pinned to the workspace resolve against the
+        // session's workspace, or an external blueprint instrument's folder
+        // when its pieces live beside the blueprint file.
+        set_program_workspace([&s, workspace, blueprint_file]() -> std::string {
+            if (!blueprint_file.empty()) {
+                std::error_code pec;
+                if (s.session && !s.session->workspace().empty() &&
+                    fs::is_directory(fs::path(s.session->workspace()) / "pieces", pec)) {
+                    return s.session->workspace();
+                }
+                const fs::path bp_dir = fs::path(blueprint_file).parent_path();
+                if (!bp_dir.empty() && fs::is_directory(bp_dir / "pieces", pec)) {
+                    return bp_dir.string();
+                }
+                return (s.session && !s.session->workspace().empty()) ? s.session->workspace() : workspace;
+            }
+            return (s.session && !s.session->workspace().empty()) ? s.session->workspace() : workspace;
+        });
+#endif
         // panel.render draws on a canvas that shares this canvas's font atlas.
         s.session->set_panel_renderer(BlueprintPage::make_panel_renderer([&s] { return s.session->session(); }));
         // A blueprint-based instrument needs the workspace, also the default one.

@@ -10,7 +10,7 @@ import { fmt4 } from './format.js';
 import type { LayoutTabs, Rect } from './layout.js';
 import { COL, ColorKey, ROW, SIZE, classColor, fill, fitText, outline, pointSize, text, textWidth, trackedText, trackedWidth } from './look.js';
 import { Plot2D, fitLimits, logTicks, type Tick } from './plot.js';
-import { lut, type PanelState, type PreparedPanel } from './prepare.js';
+import { lut, resolveBoundText, type BoundTextLive, type PanelState, type PreparedPanel } from './prepare.js';
 
 const AXES = SIZE.axes;               // the live views' axes in a window: mono at 13
 const K = AXES / 10.5;
@@ -146,7 +146,7 @@ export interface PanelView { scroll: number }
 
 export function drawPanel(ctx: CanvasRenderingContext2D, p: PreparedPanel | null, title: string, rect: Rect,
                           showTitle: boolean, key: ColorKey, view: PanelView,
-                          progress?: PanelProgress | null, nowMs = 0): PanelFrame {
+                          progress?: PanelProgress | null, nowMs = 0, live?: BoundTextLive): PanelFrame {
   fill(ctx, rect.x, rect.y, rect.w, rect.h, COL.ground);
   const hh = showTitle ? Math.min(rect.h, Math.round(SIZE.ui + 9)) : 0;
   const header = { x: rect.x, y: rect.y, w: rect.w, h: hh };
@@ -196,7 +196,7 @@ export function drawPanel(ctx: CanvasRenderingContext2D, p: PreparedPanel | null
     case 'image': drawGrid(ctx, p, content, true); break;
     case 'points': drawPoints(ctx, p, content); break;
     case 'table': drawTable(ctx, p, content, key, view); break;
-    case 'text': drawText(ctx, p, content); break;
+    case 'text': drawText(ctx, p, content, live); break;
     case 'scene':
     case 'ui':
       break;
@@ -614,9 +614,19 @@ function drawTable(ctx: CanvasRenderingContext2D, p: PreparedPanel, c: Rect, key
 
 // ---- text ------------------------------------------------------------------------
 
-function drawText(ctx: CanvasRenderingContext2D, p: PreparedPanel, c: Rect): void {
+function drawText(ctx: CanvasRenderingContext2D, p: PreparedPanel, c: Rect, live?: BoundTextLive): void {
   const X = p.text!;
   let y = c.y;
+  if (X.bound) {
+    const t = resolveBoundText(X, live);
+    if (X.text) {
+      text(ctx, 'ui', SIZE.ui, c.x, y, COL.secondary, fitText(ctx, 'ui', SIZE.ui, X.text, c.w));
+      y += SIZE.ui + 6;
+    }
+    const big = Math.round(SIZE.mono * 1.6);
+    text(ctx, 'mono', big, c.x, y, COL.text, fitText(ctx, 'mono', big, t, c.w));
+    return;
+  }
   if (X.text) {
     const size = Math.round(SIZE.ui * (X.hasValue ? 1 : 1.25));
     const wrap = Math.min(c.w, textWidth(ctx, 'ui', size, '0') * 80);

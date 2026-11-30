@@ -29,12 +29,37 @@ export interface BlueprintControl {
 
 export interface BlueprintSource { id: string; catalog?: string; sql?: string; from?: string }
 
+export type StateType = 'number' | 'integer' | 'boolean' | 'text' | 'range' | 'list';
+
+export interface BlueprintStateVar {
+  id: string;
+  title?: string;
+  type: StateType;
+  default?: unknown;
+  min?: number;
+  max?: number;
+  choices?: unknown[];
+}
+
+export interface BlueprintReference {
+  state?: string;
+  selection?: string;
+  control?: string;
+  field?: string;
+  entity?: string;
+  default?: unknown;
+}
+
+export type BoundFieldSpec = string | BlueprintReference;
+
 export interface BlueprintOptions {
   x_label?: string; y_label?: string; z_label?: string;
   x_range?: [number, number]; y_range?: [number, number]; range?: [number, number];
   x_log?: boolean; y_log?: boolean;
   colormap?: BlueprintColormapName;
   bins?: number; columns?: string[]; text?: string;
+  format?: string;
+  fields?: Record<string, BoundFieldSpec>;
   select?: { state: string; field: string; entity?: string };
 }
 
@@ -53,6 +78,7 @@ export interface Blueprint {
   source?: BlueprintSource[];
   panel?: BlueprintPanel[];
   control?: BlueprintControl[];
+  state?: BlueprintStateVar[];
   layout?: LayoutNode;
 }
 
@@ -79,7 +105,8 @@ export type Cell = number | string | boolean | null;
 export interface TableData {
   columns: { name: string; type: string }[]; rows: Cell[][]; total_rows: number; truncated: boolean;
 }
-export interface TextData { value: Cell }
+export type TextValue = Cell | { shape: number[] };
+export interface TextData { value: TextValue; fields?: Record<string, unknown> }
 /** A scene panel: its live scene's name, and the instances of pieces it draws (programs.ts, ViewerProgram). */
 export interface SceneData { scene: string | null; programs?: import('./programs.js').ViewerProgram[] }
 
