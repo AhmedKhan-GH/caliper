@@ -30,12 +30,20 @@ const COL_LAYER_EDGE = rgb(0x56534d);
 const COL_BASE_FRAME = rgb(0x7a756b);
 const COL_BRONZE = rgb(0xb38b59);
 
+// Orientation gizmo colours, the same as the U-Net view's (unet.js GZ).
+const GZ = { disc: '#1e1d19', ring: '#393834',
+  x: { ball: '#67434e', letter: '#2d121b', line: '#885a67', neg: '#7b666b' },
+  y: { ball: '#5aa69f', letter: '#002922', line: '#7baaa4', neg: '#4e5857' },
+  z: { ball: '#5f78a2', letter: '#00143d', line: '#586f8f', neg: '#464d53' } };
+const GZ_AXES = [['X', new THREE.Vector3(1, 0, 0), GZ.x], ['Y', new THREE.Vector3(0, 1, 0), GZ.y], ['Z', new THREE.Vector3(0, 0, 1), GZ.z]];
+
 const LEADER_DEFAULT = '#3a3834';
 const LEADER_SELECTED = '#b38b59';
 const LEADER_DIM = 'rgba(58,56,52,0.38)';
 
 const STYLE = `
 .at-canvas, .at-mirror-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.at-gizmo { position: absolute; top: 14px; right: 18px; width: 112px; height: 112px; pointer-events: none; z-index: 2; }
 .at-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .at-labels { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
 .at-wlabel { position: absolute; left: 0; top: 0; white-space: nowrap; font: 12px/1 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .02em; color: #c8c4bc; }
@@ -52,6 +60,7 @@ const STYLE = `
 .at-readout .ro-scale { display: flex; justify-content: space-between; gap: 12px; color: #83827e; }
 .at-readout div:empty { display: none; }
 @media (max-width: 600px) {
+  .at-gizmo { top: 10px; right: 10px; width: 84px; height: 84px; }
   .at-readout { left: 8px; top: 8px; width: 188px; padding: 5px 7px 7px; font-size: 11px; }
 }
 `;
@@ -376,6 +385,12 @@ export function createAttributionView(host, data, { interactive = true, onReques
   roBox.hidden = true;
   roBox.innerHTML = '<div class="ro-title"></div><div class="ro-meta"></div><canvas class="ro-bar" width="256" height="1"></canvas><div class="ro-scale"><span></span><span></span></div><div class="ro-meta ro-hint"></div>';
   host.append(roBox);
+
+  // Orientation gizmo in the top-right corner, drawn like the U-Net view's and the app's.
+  const gizmo = document.createElement('canvas');
+  gizmo.className = 'at-gizmo';
+  gizmo.setAttribute('aria-hidden', 'true');
+  host.append(gizmo);
   const roTitle = roBox.querySelector('.ro-title');
   const roMeta = roBox.querySelector('.ro-meta');
   const roBar = roBox.querySelector('.ro-bar');
@@ -930,8 +945,15 @@ export function createAttributionView(host, data, { interactive = true, onReques
 
     orderScratch.sort((u, v) => u.ay - v.ay);
 
-    // 2-pass vertical de-overlap (gap = 15 px) clamped within [10, boxH - 10].
-    const topBound = 10;
+    const colX = Math.max(0, Math.min(boxW - maxLabelW - rightReserve, maxAnchorX + 24));
+    const labelX = Math.round(colX + 6);
+    // The column starts below the gizmo where the two would meet, as in the U-Net view.
+    let topBound = 10;
+    if (overlay === primaryOverlay && gizmo.offsetWidth && labelX + maxLabelW > gizmo.offsetLeft - 8) {
+      topBound = gizmo.offsetTop + gizmo.offsetHeight + 12;
+    }
+
+    // 2-pass vertical de-overlap (gap = 15 px) clamped within [topBound, boxH - 10].
     const botBound = Math.max(topBound, boxH - 10);
     let y = topBound - LABEL_GAP;
     for (let i = 0; i < WORDS; i++) {
@@ -950,9 +972,6 @@ export function createAttributionView(host, data, { interactive = true, onReques
         ceil = orderScratch[i].y + LABEL_GAP;
       }
     }
-
-    const colX = Math.max(0, Math.min(boxW - maxLabelW - rightReserve, maxAnchorX + 24));
-    const labelX = Math.round(colX + 6);
 
     for (let i = 0; i < WORDS; i++) {
       const u = orderScratch[i];
@@ -1110,6 +1129,41 @@ export function createAttributionView(host, data, { interactive = true, onReques
     resizeMirrorCanvas();
     lastKey = '';
     return true;
+  }
+
+  // A disc, coloured axis balls with letters, and hollow negatives, sorted by depth (as unet.js drawGizmo).
+  function drawGizmo(reveal) {
+    gizmo.style.opacity = reveal.toFixed(3);
+    const size = gizmo.clientWidth;
+    if (!size || reveal <= 0) return;
+    const k = size / 112, r = 52 * k, ball = 8.5 * k;
+    if (gizmo.width !== Math.round(size * DPR)) { gizmo.width = gizmo.height = Math.round(size * DPR); }
+    const g = gizmo.getContext('2d');
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.clearRect(0, 0, size, size);
+    const cx = size / 2, cy = size / 2;
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fillStyle = GZ.disc; g.fill();
+    g.lineWidth = 1; g.strokeStyle = GZ.ring; g.stroke();
+    const items = [];
+    for (const [n, v, col] of GZ_AXES) {
+      const d = v.clone().transformDirection(camera.matrixWorldInverse);
+      items.push({ n, col, x: d.x, y: d.y, z: d.z, pos: true }, { n, col, x: -d.x, y: -d.y, z: -d.z, pos: false });
+    }
+    items.sort((a, b) => a.z - b.z);
+    const len = r - ball - 4 * k;
+    for (const it of items) {
+      const px = cx + it.x * len, py = cy - it.y * len;
+      if (it.pos) {
+        g.beginPath(); g.moveTo(cx, cy); g.lineTo(px, py); g.strokeStyle = it.col.line; g.lineWidth = 1.2; g.stroke();
+        g.beginPath(); g.arc(px, py, ball, 0, Math.PI * 2); g.fillStyle = it.col.ball; g.fill();
+        g.fillStyle = it.col.letter; g.font = `${Math.round(10 * k)}px "Plex Condensed", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(it.n, px, py + 0.5);
+      } else {
+        g.beginPath(); g.arc(px, py, 5.5 * k, 0, Math.PI * 2); g.fillStyle = GZ.disc; g.fill();
+        g.strokeStyle = it.col.neg; g.lineWidth = 1.2; g.stroke();
+      }
+    }
   }
 
   function render() {
@@ -1271,6 +1325,7 @@ export function createAttributionView(host, data, { interactive = true, onReques
 
     drawReadout(ev, reveal);
     renderer.render(scene, camera);
+    drawGizmo(reveal);
 
     paintOverlay(primaryOverlay, W, H, reveal, focus, weights, hover, pinned);
     syncMirror(reveal, focus, weights);

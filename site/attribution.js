@@ -6,7 +6,7 @@ const section = document.querySelector('[data-attrib-scroll]');
 
 if (gsap && section) {
   const DATA_URL = new URL('assets/attribution/', document.baseURI);
-  const VIEW_URL = './attribution-view.js?v=202611300645';
+  const VIEW_URL = './attribution-view.js?v=202611300735';
   const DEFAULT_WORDS = ['a', 'coral', 'reef', 'underwater', 'photograph', 'soft', 'light'];
 
   const q = (s, r = section) => r.querySelector(s);
