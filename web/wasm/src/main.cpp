@@ -81,6 +81,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -892,17 +893,18 @@ void draw_page_ui(float w, float h) {
                                    ImGuiWindowFlags_NoBringToFrontOnFocus |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     std::vector<caliper_ui::UiStateWrite> writes;
+    std::optional<caliper_ui::UiPickWrite> pick_write;
     bool changed = false;
     if (ImGui::Begin("##caliper_web_ui_piece", nullptr, flags)) {
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
-        changed = g.ui_piece->draw(ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, &writes);
+        changed = g.ui_piece->draw(ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, &writes, &pick_write);
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     }
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
-    if (changed || !writes.empty()) {
+    if (changed || !writes.empty() || pick_write.has_value()) {
         g.publish_soon = true;
     }
     for (const caliper_ui::UiStateWrite& sw : writes) {
@@ -911,6 +913,13 @@ void draw_page_ui(float w, float h) {
             var cb = Module["onUiState"];
             if (cb) cb(UTF8ToString($0), UTF8ToString($1), UTF8ToString($2));
         }, g.cfg.view.c_str(), sw.id.c_str(), val_json.c_str());
+    }
+    if (pick_write.has_value()) {
+        const std::string pick_json = pick_write->clear ? std::string("null") : pick_write->fields.dump();
+        EM_ASM({
+            var cb = Module["onUiPick"];
+            if (cb) cb(UTF8ToString($0), UTF8ToString($1));
+        }, g.cfg.view.c_str(), pick_json.c_str());
     }
 }
 
@@ -1055,6 +1064,7 @@ void start() {
     if (g.cfg.ui_feed) {
         if (g.cfg.view.empty()) return fail("feed ui needs caliperConfig.view, the panel's id");
         g.ui_piece = std::make_unique<caliper_web::WebUiPieceController>();
+        g.ui_piece->set_panel_id(g.cfg.view);
         g.ready = true;
         EM_ASM({
             var f = Module["onReady"];

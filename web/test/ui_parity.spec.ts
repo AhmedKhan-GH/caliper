@@ -94,8 +94,11 @@ interface UiStats {
   widgetsDrawn: number;
   plotPointsDrawn: number;
   canvasPrimitivesDrawn: number;
+  commandsQueued?: number;
   errorCard: boolean;
   stateValues: Record<string, unknown>;
+  pickValue?: Record<string, unknown> | null;
+  selections?: Record<string, Record<string, unknown>>;
   widgets: { kind: string; label: string; rect: [number, number, number, number] }[];
 }
 interface UiComposite {
@@ -662,6 +665,178 @@ test.describe('standalone browser UI pieces', () => {
       }
       expect(errorPixels, `${c.id}: expected Sternbild statusError (#ff664d) pixels on error card`).toBeGreaterThan(200);
     }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('sources.tensor/table/resource, cross-panel picks.select, and cmd.run stay local with zero write commands', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(120_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const inspectorScript = `--!strict
+local function draw(ctx: UiContext): ()
+    if not ctx.viewer_only then
+        error("expected viewer_only in browser")
+    end
+    local w = sources.tensor("weights")
+    if w == nil or #w.shape ~= 2 or w.shape[1] ~= 2 or w.shape[2] ~= 2 or w.values[4] ~= 4.0 then
+        error("unexpected tensor data")
+    end
+    local tb = sources.table("metrics")
+    if tb == nil or #tb.columns ~= 2 or #tb.rows ~= 2 or tb.rows[2][1] ~= "val" or tb.rows[2][2] ~= 0.5 then
+        error("unexpected table data")
+    end
+    local r = sources.resource("scores")
+    if r == nil or r.step ~= 12 or r.count ~= 2 or r.values[1].score ~= 0.75 then
+        error("unexpected resource data")
+    end
+
+    ui.text_mono(string.format("tensor=%dx%d table=%d res=%d", w.shape[1], w.shape[2], #tb.rows, r.count))
+    if ui.button("Pick and Run", 140, 26) then
+        picks.select({ index = 5, value = 0.75, fields = { score = 0.75 } })
+        cmd.run("run.pause", { op = "pause" })
+    end
+end
+return { draw = draw }
+`;
+
+    const followerScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local sel = picks.selection("inspector")
+    local idx: number? = if sel ~= nil then sel.index else nil
+    local score_state = state.get("selected_score")
+    local score_num = if type(score_state) == "number" then tonumber(score_state) else nil
+    if idx ~= nil and idx == 5 and score_num ~= nil then
+        ui.text_mono(string.format("picked=%d score=%.2f", idx, score_num))
+    else
+        ui.text_muted("waiting for pick")
+    end
+end
+return { draw = draw }
+`;
+
+    const blueprint: Json = {
+      caliper_blueprint: 4,
+      instrument: { title: 'UI Sources and Picks' },
+      panel: [
+        {
+          id: 'inspector',
+          primitive: 'ui',
+          title: 'Inspector',
+          options: { select: { state: 'selected_score', field: 'score' } },
+        },
+        { id: 'follower', primitive: 'ui', title: 'Follower' },
+      ],
+      layout: { split: 'horizontal', ratio: 0.5, children: ['inspector', 'follower'] },
+    };
+
+    const inspectorData = ready('inspector', 'ui', {
+      series: {},
+      tensors: {
+        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]), truncated: false },
+      },
+      tables: {
+        metrics: { columns: ['split', 'loss'], rows: [['train', 1.25], ['val', 0.5]], total_rows: 2, truncated: false },
+      },
+      states: { selected_score: 0 },
+      step: 12,
+      ui_piece: {
+        id: 'inspector_prog',
+        title: 'Inspector',
+        piece: { name: 'inspector_piece', version: 1, from: 'inline', hash: 'sha256:' + '1'.repeat(64) },
+        state: 'ready',
+        error: null,
+        frame_ms: 16.0,
+        params: {},
+        source: inspectorScript,
+        resources: {
+          scores: {
+            step: 12,
+            count: 2,
+            stride: 8,
+            width: 0,
+            height: 0,
+            fields: ['id', 'score'],
+            values: [{ id: 5, score: 0.75 }, { id: 8, score: 0.25 }],
+            truncated: false,
+          },
+        },
+        selections: {},
+      },
+    });
+
+    const followerData = ready('follower', 'ui', {
+      series: {},
+      tensors: {},
+      tables: {},
+      states: { selected_score: 0 },
+      step: 12,
+      ui_piece: {
+        id: 'follower_prog',
+        title: 'Follower',
+        piece: { name: 'follower_piece', version: 1, from: 'inline', hash: 'sha256:' + '2'.repeat(64) },
+        state: 'ready',
+        error: null,
+        frame_ms: 16.0,
+        params: {},
+        source: followerScript,
+        resources: {},
+        selections: {},
+      },
+    });
+
+    const mock: MockApp = {
+      blueprints: { ui_sources_picks: blueprint },
+      data: { ui_sources_picks: { inspector: inspectorData, follower: followerData } },
+      requests: [],
+    };
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 900, height: 500 });
+    await openBlueprint(page, 'ui_sources_picks');
+
+    const inspBefore = await waitUiStats(page, 'inspector', { minFrames: 3, expectErrorCard: false }, consoleLines);
+    const folBefore = await waitUiStats(page, 'follower', { minFrames: 3, expectErrorCard: false }, consoleLines);
+    expect(inspBefore.errorCard).toBe(false);
+    expect(folBefore.errorCard).toBe(false);
+    expect(inspBefore.commandsQueued ?? 0).toBe(0);
+
+    const btn = inspBefore.widgets.find((w) => w.kind === 'button' && w.label === 'Pick and Run');
+    expect(btn, 'Pick and Run button reported').toBeDefined();
+
+    const box = await page.evaluate(() => {
+      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('inspector') as HTMLCanvasElement;
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top };
+    });
+    await page.mouse.click(box.left + btn!.rect[0] + btn!.rect[2] * 0.5, box.top + btn!.rect[1] + btn!.rect[3] * 0.5, { delay: 40 });
+    await page.mouse.move(1, 1);
+
+    await page.waitForFunction(() => {
+      const s = (window as any).caliperBlueprint?.debugState();
+      return s?.localState?.selected_score === 0.75 &&
+        s?.uiPieces?.inspector?.stats?.pickValue?.index === 5 &&
+        s?.uiPieces?.follower?.stats?.selections?.inspector?.index === 5;
+    }, null, { timeout: WAIT_MS, polling: 100 });
+
+    const finalState = await page.evaluate(() => (window as any).caliperBlueprint.debugState());
+    expect(finalState.localState.selected_score).toBe(0.75);
+    expect(finalState.uiPieces.inspector.stats.errorCard).toBe(false);
+    expect(finalState.uiPieces.inspector.stats.commandsQueued).toBe(0);
+    expect(finalState.uiPieces.inspector.stats.pickValue.index).toBe(5);
+    expect(finalState.uiPieces.follower.stats.errorCard).toBe(false);
+    expect(finalState.uiPieces.follower.stats.selections.inspector.index).toBe(5);
+
+    const allowed = mock.requests.every((r) =>
+      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+    );
+    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
     expect(pageErrors).toEqual([]);
   });
 });

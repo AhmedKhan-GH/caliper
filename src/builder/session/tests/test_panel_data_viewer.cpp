@@ -15,6 +15,8 @@
 
 #include <doctest/doctest.h>
 
+#include <cstring>
+
 #include "helpers.h"
 
 using namespace caliper_builder;
@@ -440,4 +442,214 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK(p1["unchanged"] == false);
     CHECK(p1["version"] != p0["version"]);
     CHECK(p1["data"]["states"]["gain"] == 2.5);
+}
+
+TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbed resources, and selections") {
+    // 1. Direct panel_data_result check for tensors (normal + truncated) and tables (table + column + truncated).
+    sp::Blueprint enc_bp;
+    enc_bp.version = 4;
+    sp::Panel enc_panel;
+    enc_panel.id = "ui_data";
+    enc_panel.primitive = sp::Primitive::ui;
+    enc_bp.panels.push_back(enc_panel);
+
+    PanelData pd;
+    pd.panel = "ui_data";
+    pd.primitive = sp::Primitive::ui;
+
+    // Rank-2 tensor slot.
+    SlotData t_slot;
+    t_slot.slot = "weights";
+    t_slot.kind = SlotData::Kind::tensor;
+    const std::vector<float> wvals = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+    std::vector<std::uint8_t> wbytes(wvals.size() * sizeof(float));
+    std::memcpy(wbytes.data(), wvals.data(), wbytes.size());
+    TensorResult wr = TensorData::from_bytes(DType::f32, {2, 3}, std::move(wbytes));
+    REQUIRE_FALSE(wr.error);
+    t_slot.tensor = std::move(wr.tensor);
+    pd.slots.push_back(std::move(t_slot));
+
+    // Large tensor exceeding 65,536 values triggers truncation.
+    SlotData big_t;
+    big_t.slot = "big_weights";
+    big_t.kind = SlotData::Kind::tensor;
+    TensorResult br = TensorData::allocate(DType::f32, {65600});
+    REQUIRE_FALSE(br.error);
+    big_t.tensor = std::move(br.tensor);
+    pd.slots.push_back(std::move(big_t));
+
+    // Multi-column table exceeding 1,024 rows triggers truncation.
+    SlotData tbl_slot;
+    tbl_slot.slot = "metrics";
+    tbl_slot.kind = SlotData::Kind::table;
+    tbl_slot.columns = {{"step", "BIGINT"}, {"loss", "DOUBLE"}, {"tag", "VARCHAR"}};
+    for (int i = 0; i < 1030; ++i)
+        tbl_slot.values.push_back(json::array({i, 1.0 / (i + 1), "row" + std::to_string(i)}));
+    pd.slots.push_back(std::move(tbl_slot));
+
+    // Single column slot becomes a 1-column table.
+    SlotData col_slot;
+    col_slot.slot = "loss_col";
+    col_slot.column = "loss";
+    col_slot.kind = SlotData::Kind::column;
+    col_slot.columns = {{"loss", "DOUBLE"}};
+    col_slot.values = json::array({0.9, 0.4, 0.2});
+    pd.slots.push_back(std::move(col_slot));
+
+    const json encoded = panel_data_result(enc_bp, pd, 1);
+    REQUIRE(encoded["error"].is_null());
+    REQUIRE(encoded["state"].is_null());
+    REQUIRE(encoded["data"].is_object());
+
+    const json& tensors = encoded["data"]["tensors"];
+    REQUIRE(tensors.contains("weights"));
+    CHECK(tensors["weights"]["shape"] == json::array({2, 3}));
+    CHECK(tensors["weights"]["dtype"] == "f32");
+    CHECK(tensors["weights"]["truncated"] == false);
+    CHECK(tensors["weights"]["values"]["dtype"] == "f64");
+    CHECK(tensors["weights"]["values"]["shape"] == json::array({6}));
+    CHECK_FALSE(tensors["weights"]["values"]["base64"].get<std::string>().empty());
+
+    REQUIRE(tensors.contains("big_weights"));
+    CHECK(tensors["big_weights"]["truncated"] == true);
+    CHECK(tensors["big_weights"]["values"]["shape"] == json::array({65536}));
+
+    const json& tables = encoded["data"]["tables"];
+    REQUIRE(tables.contains("metrics"));
+    CHECK(tables["metrics"]["columns"] == json::array({"step", "loss", "tag"}));
+    CHECK(tables["metrics"]["rows"].size() == 1024);
+    CHECK(tables["metrics"]["total_rows"] == 1030);
+    CHECK(tables["metrics"]["truncated"] == true);
+    CHECK(tables["metrics"]["rows"][0] == json::array({0, 1.0, "row0"}));
+
+    REQUIRE(tables.contains("loss_col"));
+    CHECK(tables["loss_col"]["columns"] == json::array({"loss"}));
+    CHECK(tables["loss_col"]["rows"] == json::array({json::array({0.9}), json::array({0.4}), json::array({0.2})}));
+    CHECK(tables["loss_col"]["total_rows"] == 3);
+    CHECK(tables["loss_col"]["truncated"] == false);
+
+    // 2. Full Session panel.data check for cursor-scrubbed resources (short, full, bound slot) and selections.
+    sp::Piece ui_piece;
+    ui_piece.name = "res_ui";
+    ui_piece.version = 1;
+    ui_piece.ui = sp::Ui{4.0};
+    ui_piece.files["ui.luau"] =
+        "--!strict\nlocal function draw(_ctx: UiContext): ()\n    ui.text(\"ok\")\nend\nreturn { draw = draw }\n";
+    const std::string ui_hash = programs::piece_hash(ui_piece);
+
+    sp::Piece prod_piece;
+    prod_piece.name = "prod_scores";
+    prod_piece.version = 1;
+    sp::Resource score_res;
+    score_res.id = "scores";
+    score_res.kind = sp::ResourceKind::buffer;
+    score_res.layout.type_name = "Score";
+    score_res.layout.fields = {{"id", "u32"}, {"weight", "f32"}};
+    score_res.count = 8;
+    prod_piece.resources.push_back(score_res);
+    sp::DerivePass dpass;
+    dpass.entry = "run";
+    dpass.writes = {"scores"};
+    prod_piece.derive = sp::Derive{};
+    prod_piece.derive->passes.push_back(dpass);
+    prod_piece.files["derive.wgsl"] =
+        "@compute @workgroup_size(1) fn run(@builtin(global_invocation_id) id: vec3<u32>) {\n"
+        "    scores[0].id = 1u;\n"
+        "    scores[0].weight = 0.5;\n"
+        "}\n";
+    const std::string prod_hash = programs::piece_hash(prod_piece);
+
+    sp::Blueprint bp;
+    bp.version = 4;
+    sp::Panel ui_panel;
+    ui_panel.id = "inspector";
+    ui_panel.primitive = sp::Primitive::ui;
+    bp.panels.push_back(ui_panel);
+    bp.pieces.push_back(ui_piece);
+    bp.pieces.push_back(prod_piece);
+
+    sp::Program prod_prog;
+    prod_prog.id = "producer";
+    prod_prog.piece = sp::PieceRef{"prod_scores", 1, prod_hash, sp::PieceFrom::inline_piece};
+    bp.programs.push_back(prod_prog);
+
+    sp::Program ui_prog;
+    ui_prog.id = "ui_prog";
+    ui_prog.piece = sp::PieceRef{"res_ui", 1, ui_hash, sp::PieceFrom::inline_piece};
+    ui_prog.panel = "inspector";
+    ui_prog.bind["ext_scores"] = "program:producer/scores";
+    bp.programs.push_back(ui_prog);
+
+    const std::string ws = fresh_dir("ui-panel-resources-picks") + "/workspace";
+    std::unique_ptr<Session> ses = open_session(ws);
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(bp)}});
+
+    auto make_score_ver = [](std::int64_t step, std::uint32_t id_val, float w_val) {
+        ResourceVersion v;
+        v.step = step;
+        v.count = 1;
+        v.stride = 8;
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(8, 0);
+        std::memcpy(bytes->data(), &id_val, 4);
+        std::memcpy(bytes->data() + 4, &w_val, 4);
+        v.bytes = std::move(bytes);
+        return v;
+    };
+    const std::vector<ResourceField> score_fields = {{"id", "u32", 0}, {"weight", "f32", 4}};
+    ses->history().append_resource("producer", "scores", 0, score_fields, make_score_ver(10, 7, 0.25f));
+    ses->history().append_resource("producer", "scores", 0, score_fields, make_score_ver(20, 9, 0.75f));
+
+    // Also append a scalar resource owned directly by ui_prog to check short-name registration.
+    auto make_scalar_ver = [](std::int64_t step, float a, float b) {
+        ResourceVersion v;
+        v.step = step;
+        v.count = 2;
+        v.stride = 4;
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(8, 0);
+        std::memcpy(bytes->data(), &a, 4);
+        std::memcpy(bytes->data() + 4, &b, 4);
+        v.bytes = std::move(bytes);
+        return v;
+    };
+    ses->history().append_resource("ui_prog", "norms", 0, {{"", "f32", 0}}, make_scalar_ver(20, 1.5f, 2.5f));
+
+    // Live cursor sees latest step (20) under full key, bound slot, and short name.
+    const json live = ok(*ses, "panel.data", {{"panel", "inspector"}}, CommandOrigin::viewer);
+    const json& live_res = live["data"]["ui_piece"]["resources"];
+    REQUIRE(live_res.contains("producer/scores"));
+    REQUIRE(live_res.contains("ext_scores"));
+    CHECK(live_res["producer/scores"]["step"] == 20);
+    CHECK(live_res["producer/scores"]["fields"] == json::array({"id", "weight"}));
+    CHECK(live_res["producer/scores"]["values"][0]["id"] == 9);
+    CHECK(live_res["producer/scores"]["values"][0]["weight"].get<double>() == doctest::Approx(0.75));
+    CHECK(live_res["ext_scores"] == live_res["producer/scores"]);
+
+    REQUIRE(live_res.contains("ui_prog/norms"));
+    REQUIRE(live_res.contains("norms"));
+    CHECK(live_res["norms"]["values"][0].get<double>() == doctest::Approx(1.5));
+    CHECK(live_res["norms"]["values"][1].get<double>() == doctest::Approx(2.5));
+
+    // Scrubbing cursor to step 10 invalidates panel.data version and serves step 10 resource values.
+    ok(*ses, "cursor.set", {{"live", false}, {"step", 10}});
+    const json scrubbed =
+        ok(*ses, "panel.data", {{"panel", "inspector"}, {"known", live["version"]}}, CommandOrigin::viewer);
+    CHECK(scrubbed["unchanged"] == false);
+    CHECK(scrubbed["version"] != live["version"]);
+    const json& scrub_res = scrubbed["data"]["ui_piece"]["resources"];
+    REQUIRE(scrub_res.contains("producer/scores"));
+    CHECK(scrub_res["producer/scores"]["step"] == 10);
+    CHECK(scrub_res["producer/scores"]["values"][0]["id"] == 7);
+    CHECK(scrub_res["producer/scores"]["values"][0]["weight"].get<double>() == doctest::Approx(0.25));
+    CHECK_FALSE(scrub_res.contains("norms"));
+
+    // Updating a panel selection populates ui_piece.selections and invalidates panel.data version.
+    ok(*ses, "selection.set", {{"panel", "inspector"}, {"index", 4}});
+    const json with_pick =
+        ok(*ses, "panel.data", {{"panel", "inspector"}, {"known", scrubbed["version"]}}, CommandOrigin::viewer);
+    CHECK(with_pick["unchanged"] == false);
+    CHECK(with_pick["version"] != scrubbed["version"]);
+    const json& sels = with_pick["data"]["ui_piece"]["selections"];
+    REQUIRE(sels.contains("inspector"));
+    CHECK(sels["inspector"]["index"] == 4);
 }

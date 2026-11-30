@@ -3265,6 +3265,36 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasPrimitivesMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_tensor_values_max]
+summary = "Maximum scalar elements exposed by sources.tensor(slot) during one UI piece panel frame."
+source = "Estimate of 65,536 elements matching kPlotPointsMax in src/host/ui_piece/ui_limits.h to bound per-frame Luau table allocations."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTensorValuesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_table_rows_max]
+summary = "Maximum tabular rows exposed by sources.table(slot) during one UI piece panel frame."
+source = "Estimate of 1,024 rows in src/host/ui_piece/ui_limits.h matching kReadMax in resource_commands.cpp."
+status = "active"
+class = "input_safety"
+value = 1024
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTableRowsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_resource_elements_max]
+summary = "Maximum decoded resource elements exposed by sources.resource(name) during one UI piece panel frame."
+source = "Matches kResourceKeepMax (4,096) in src/builder/include/caliper_builder/session/history.h and src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "input_safety"
+value = 4096
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kResourceElementsMax = (?P<value>\d+);' },
+]
+
 [limit.line_diff_max_cells]
 summary = "Maximum dynamic-programming matrix cells allowed for a unified line diff."
 source = "Bounds worst-case LCS memory at 4,194,304 cells in src/builder/session/line_diff.cpp."

@@ -327,6 +327,7 @@ struct Session::Impl {
     CommandOutput blueprint_validate(const CommandContext& ctx);
     BlueprintEdit edit_blueprint(const blueprint::Blueprint& s, const std::string& name, nlohmann::json& args);
     CommandOutput blueprint_edit(const CommandContext& ctx);
+    CommandOutput provenance_approve(const CommandContext& ctx);
     CommandOutput instrument_save(const CommandContext& ctx);
     CommandOutput instrument_list(const CommandContext& ctx);
     CommandOutput panel_data(const CommandContext& ctx);

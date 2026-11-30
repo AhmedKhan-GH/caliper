@@ -35,6 +35,7 @@ export interface BlueprintOptions {
   x_log?: boolean; y_log?: boolean;
   colormap?: BlueprintColormapName;
   bins?: number; columns?: string[]; text?: string;
+  select?: { state: string; field: string; entity?: string };
 }
 
 export interface BlueprintPanel {
@@ -96,6 +97,48 @@ export interface UiPieceError {
   column?: number;
 }
 
+export interface UiPieceTensorSlot {
+  shape: number[];
+  dtype: string;
+  values: WireArray | number[];
+  truncated?: boolean;
+}
+
+export interface UiPieceTableSlot {
+  columns: string[];
+  rows: Cell[][];
+  total_rows: number;
+  truncated?: boolean;
+}
+
+export interface UiPieceResourceSlot {
+  step: number;
+  count: number;
+  stride: number;
+  width: number;
+  height: number;
+  fields: string[];
+  values: unknown[];
+  truncated?: boolean;
+}
+
+export interface UiPiecePick {
+  entity?: string;
+  index?: number | number[];
+  row_id?: number;
+  row?: number;
+  column?: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  value?: number;
+  step?: number;
+  annotation?: string;
+  program?: string;
+  item?: number;
+  fields?: Record<string, number>;
+}
+
 export interface UiPieceDescriptor {
   id: string;
   title: string | null;
@@ -105,6 +148,8 @@ export interface UiPieceDescriptor {
   frame_ms?: number;
   params?: Record<string, number>;
   source: string;
+  resources?: Record<string, UiPieceResourceSlot>;
+  selections?: Record<string, UiPiecePick>;
 }
 
 export interface UiPieceSeriesSlot {
@@ -112,11 +157,13 @@ export interface UiPieceSeriesSlot {
   y: WireArray;
 }
 
-/** A UI panel: its UI piece descriptor, blueprint state values, bound series, and active step. */
+/** A UI panel: its UI piece descriptor, blueprint state values, bound sources, and active step. */
 export interface UiPiecePayload {
   ui_piece: UiPieceDescriptor | null;
   states?: Record<string, unknown>;
   series?: Record<string, UiPieceSeriesSlot>;
+  tensors?: Record<string, UiPieceTensorSlot>;
+  tables?: Record<string, UiPieceTableSlot>;
   step?: number | null;
 }
 

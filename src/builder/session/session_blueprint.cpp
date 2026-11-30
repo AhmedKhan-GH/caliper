@@ -15,6 +15,13 @@ using nlohmann::json;
 using namespace session_detail;
 using namespace session_internal;
 
+std::string normalize_sha256_hex(const std::string& sha256) {
+    constexpr std::string_view kPrefix = "sha256:";
+    if (sha256.size() >= kPrefix.size() && sha256.compare(0, kPrefix.size(), kPrefix) == 0)
+        return sha256.substr(kPrefix.size());
+    return sha256;
+}
+
 }  // namespace
 
 // ---- the open blueprint ---------------------------------------------------------
@@ -244,6 +251,65 @@ CommandOutput Session::Impl::blueprint_edit(const CommandContext& ctx) {
     out.recorded_args = camera_args;
     if (args != ctx.invocation.args) out.recorded_args = args;
     return out;
+}
+
+CommandOutput Session::Impl::provenance_approve(const CommandContext& ctx) {
+    if (ctx.invocation.origin != CommandOrigin::ui)
+        return fail(caliper_codes::kCommandNotAllowed, "Only the person in Caliper App may approve a foreign piece.");
+    const std::string target = str_arg(ctx.invocation.args, "target");
+    const std::string sha256 = str_arg(ctx.invocation.args, "sha256");
+    std::lock_guard<std::mutex> lock(doc_mutex);
+    if (!doc) return no_open_blueprint();
+    if (!doc->blueprint.provenance.foreign)
+        return CommandOutput::unchanged({{"approved", true}, {"target", target}, {"sha256", sha256}});
+    const bool found_program =
+        std::any_of(doc->blueprint.programs.begin(), doc->blueprint.programs.end(),
+                    [&](const blueprint::Program& p) { return blueprint::program_target(p) == target; });
+    if (!found_program)
+        return fail(caliper_codes::kProgramNotFound, "The open blueprint has no program for " + target + ".",
+                    "args.target");
+    blueprint::Blueprint after = doc->blueprint;
+    for (const blueprint::ReviewedSource& rp : after.provenance.reviewed)
+        if (rp.target == target && rp.sha256 == sha256)
+            return CommandOutput::unchanged({{"approved", true}, {"target", target}, {"sha256", sha256}});
+    bool updated = false;
+    for (blueprint::ReviewedSource& rp : after.provenance.reviewed) {
+        if (rp.target == target) {
+            rp.sha256 = sha256;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        if (after.provenance.reviewed.size() >= blueprint::program_limits::kPrograms)
+            return fail(caliper_codes::kBlueprintTooMany,
+                        "provenance.reviewed lists " + std::to_string(after.provenance.reviewed.size()) +
+                            " sources; the limit is " + std::to_string(blueprint::program_limits::kPrograms) + ".",
+                        "provenance.reviewed");
+        after.provenance.reviewed.push_back(blueprint::ReviewedSource{target, sha256});
+    }
+    const blueprint::ValidationReport report = blueprint::validate(after, resolver());
+    if (Error e = first_blueprint_error(report.diagnostics)) return CommandOutput::fail(e);
+    const std::size_t bytes = 2 * blueprint::to_toml(after).size() + 256;
+    return CommandOutput::ok({{"approved", true}, {"target", target}, {"sha256", sha256}},
+                             change_blueprint(std::move(after), false, bytes));
+}
+
+Error Session::approve_foreign_piece(const std::string& target, const std::string& sha256) {
+    CommandInvocation inv;
+    inv.name = "provenance.approve";
+    inv.args = {{"target", target}, {"sha256", normalize_sha256_hex(sha256)}};
+    inv.origin = CommandOrigin::ui;
+    const CommandResult r = invoke(std::move(inv));
+    return r.ok ? Error{} : r.error;
+}
+
+std::future<CommandResult> Session::submit_approve_foreign_piece(const std::string& target, const std::string& sha256) {
+    CommandInvocation inv;
+    inv.name = "provenance.approve";
+    inv.args = {{"target", target}, {"sha256", normalize_sha256_hex(sha256)}};
+    inv.origin = CommandOrigin::ui;
+    return impl_->queue->submit(std::move(inv), SubmitOptions{false});
 }
 
 // ---- instruments and panel data --------------------------------------------

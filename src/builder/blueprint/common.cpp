@@ -50,7 +50,7 @@ const std::vector<std::string>& options_of(Primitive p) {
     static const std::vector<std::string> text = {"fields", "format", "text"};
     static const std::vector<std::string> scene = {"axes",    "box",       "exclude", "include", "labels", "legend",
                                                    "scale_bar", "select", "up",      "view_camera", "views"};
-    static const std::vector<std::string> ui = {};
+    static const std::vector<std::string> ui = {"select"};
     switch (p) {
         case Primitive::series: return series;
         case Primitive::heatmap: return heatmap;

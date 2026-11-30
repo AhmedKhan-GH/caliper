@@ -37,6 +37,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <chrono>
@@ -190,6 +191,47 @@ std::string folder_name(const std::string& path) {
     if (!p.has_filename()) p = p.parent_path();
     const std::string name = p.filename().string();
     return name.empty() ? path : name;
+}
+
+cb::PickFields pick_fields_from_ui_write(const std::string& panel_id, const nlohmann::json& f) {
+    cb::PickFields out;
+    out.entity = panel_id;
+    if (!f.is_object()) return out;
+    auto opt_int = [&](const char* k) -> std::optional<std::int64_t> {
+        const auto it = f.find(k);
+        if (it == f.end() || !it->is_number()) return std::nullopt;
+        const double d = it->get<double>();
+        if (!std::isfinite(d) || std::fabs(d) > 9007199254740991.0) return std::nullopt;
+        return static_cast<std::int64_t>(std::llround(d));
+    };
+    auto opt_num = [&](const char* k) -> std::optional<double> {
+        const auto it = f.find(k);
+        if (it == f.end() || !it->is_number()) return std::nullopt;
+        const double d = it->get<double>();
+        if (!std::isfinite(d)) return std::nullopt;
+        return d;
+    };
+    if (const auto it = f.find("entity"); it != f.end() && it->is_string()) out.entity = it->get<std::string>();
+    out.index = opt_int("index");
+    out.row_id = opt_int("row_id");
+    out.row = opt_int("row");
+    out.column = opt_int("column");
+    out.step = opt_int("step");
+    out.value = opt_num("value");
+    const auto x = opt_num("x");
+    const auto y = opt_num("y");
+    const auto z = opt_num("z");
+    if (x || y || z) out.position = std::array<double, 3>{x.value_or(0.0), y.value_or(0.0), z.value_or(0.0)};
+    if (const auto it = f.find("annotation"); it != f.end() && it->is_string())
+        out.annotation = it->get<std::string>();
+    if (const auto it = f.find("fields"); it != f.end() && it->is_object() && !it->empty()) {
+        for (auto fit = it->begin(); fit != it->end() && out.program_fields.size() < 32; ++fit) {
+            if (fit.value().is_number() && std::isfinite(fit.value().get<double>()))
+                out.program_fields.emplace_back(fit.key(), fit.value().get<double>());
+        }
+        if (!out.program_fields.empty()) out.program = out.entity.empty() ? panel_id : out.entity;
+    }
+    return out;
 }
 
 }  // namespace
@@ -917,9 +959,79 @@ struct BlueprintPage::Impl {
                     inv.merge_key = "ui_piece.state." + w.id;
                     ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
                 }
+                for (auto& pw : runtime->take_ui_pick_writes()) {
+                    if (pw.pick.clear) {
+                        ses->values().clear_pick(pw.panel_id);
+                        cb::Event ev;
+                        ev.kind = cb::EventKind::select;
+                        ev.panel = pw.panel_id;
+                        ev.origin = "ui";
+                        ev.fields = {{"entities", nlohmann::json::array()}, {"truncated", false}};
+                        ses->events().push(std::move(ev));
+                    } else {
+                        const cb::PickFields fields = pick_fields_from_ui_write(pw.panel_id, pw.pick.fields);
+                        cb::Event ev;
+                        ev.kind = cb::EventKind::pick;
+                        ev.panel = pw.panel_id;
+                        ev.origin = "ui";
+                        ev.fields = cb::pick_fields_json(fields);
+                        ses->events().push(std::move(ev));
+                        ses->values().record_pick(pw.panel_id, fields, cb::CommandOrigin::ui, &ses->events());
+                    }
+                }
+                if (!from_file) {
+                    for (auto& uc : runtime->take_ui_commands()) {
+                        cb::CommandInvocation inv;
+                        inv.name = std::move(uc.command.name);
+                        inv.args = std::move(uc.command.args);
+                        inv.origin = cb::CommandOrigin::agent;
+                        inv.client = "piece";
+                        ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
+                    }
+                    for (auto& fa : runtime->take_foreign_piece_approvals()) {
+                        ses->submit_approve_foreign_piece(fa.target, fa.sha256);
+                    }
+                } else {
+                    (void)runtime->take_ui_commands();
+                    (void)runtime->take_foreign_piece_approvals();
+                }
             }
-            for (const auto& lp : runtime->layout().panels)
+            for (const auto& lp : runtime->layout().panels) {
                 items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
+                if (const auto uo = runtime->ui_panel_output(lp.id)) {
+                    for (const auto& w : uo->widgets) {
+                        if (!w.label.empty()) {
+                            const ImRect wr(ImVec2(w.rect[0], w.rect[1]),
+                                            ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
+                            items["ui:" + lp.id + ":" + w.label] = wr;
+                            std::string slug = w.label.substr(0, w.label.find("##"));
+                            for (char& ch : slug) {
+                                if (ch == ' ' || ch == '\t') ch = '_';
+                            }
+                            if (!slug.empty() && slug != w.label) items["ui:" + lp.id + ":" + slug] = wr;
+                        }
+                    }
+                    if (uo->error.code == caliper_codes::kProgramNeedsReview) {
+                        for (const auto& w : uo->widgets) {
+                            if (w.label == "Approve piece") {
+                                items["foreign_approve:" + lp.id] =
+                                    ImRect(ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
+                            }
+                        }
+                    }
+                }
+            }
+            const auto& bp_shown = runtime->blueprint();
+            for (const auto& [panel_id, rect] : runtime->foreign_approve_rects()) {
+                items["foreign_approve:" + panel_id] = rect;
+                if (bp_shown) {
+                    for (const cb::blueprint::Program& p : bp_shown->programs) {
+                        if (p.panel.value_or("") == panel_id && !p.id.empty() && p.id != panel_id) {
+                            items["foreign_approve:" + p.id] = rect;
+                        }
+                    }
+                }
+            }
             panel_menu();
             take_remove();
         }

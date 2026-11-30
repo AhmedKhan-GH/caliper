@@ -87,6 +87,7 @@ std::string approval_who(const cb::CommandInvocation& inv) {
     switch (inv.origin) {
         case cb::CommandOrigin::mcp: return std::string(caliper_names::kProductMcpTitle);
         case cb::CommandOrigin::agent:
+            if (inv.client == "piece") return "UI piece";
             return inv.preview.empty() ? std::string("Side chat") : std::string(caliper_names::kProductAgentTitle);
         case cb::CommandOrigin::api: return std::string(caliper_names::kProductHttpApiTitle);
         case cb::CommandOrigin::builder: return "Builder";

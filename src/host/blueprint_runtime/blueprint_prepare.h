@@ -154,6 +154,8 @@ struct PreparedText {
 
 struct PreparedUi {
     std::map<std::string, caliper_ui::UiSeriesData> series;
+    std::map<std::string, caliper_ui::UiTensorData> tensors;
+    std::map<std::string, caliper_ui::UiTableData> tables;
 };
 
 // The ids of the first four colormaps of the format, as the live views number theirs, plus

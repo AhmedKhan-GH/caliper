@@ -81,7 +81,9 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
     Fixture f("open");
     for (const char* dir : {"loaders", "instruments", "journal", "tensors"}) CHECK(fs::is_directory(f.ws + "/" + dir));
     CHECK(fs::exists(f.ws + "/workspace.duckdb"));
-    CHECK(f.s->registry().descriptors().size() == command_table().size());
+    CHECK(f.s->registry().descriptors().size() == command_table().size() + 1);
+    CHECK(f.s->registry().is_bound("provenance.approve"));
+    CHECK(find_command_descriptor("provenance.approve") == nullptr);
     for (const auto& d : command_table()) {
         CAPTURE(d.name);
         const bool app = std::find(session_host_commands().begin(), session_host_commands().end(), d.name) !=

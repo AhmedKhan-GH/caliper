@@ -722,6 +722,61 @@ void prepare_text(PreparedPanel& p, const blueprint::Panel& panel, const PanelDa
 void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) {
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
+
+        if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
+            caliper_ui::UiTensorData td;
+            td.shape = s.tensor.shape();
+            td.dtype = caliper_builder::dtype_name(s.tensor.dtype());
+            const std::uint64_t total = s.tensor.numel();
+            const std::size_t take = static_cast<std::size_t>(
+                std::min<std::uint64_t>(total, caliper_ui::limits::kTensorValuesMax));
+            td.truncated = total > caliper_ui::limits::kTensorValuesMax;
+            if (td.truncated) {
+                p.bounds.push_back(
+                    "tensor " + s.slot + " truncated from " + std::to_string(total) +
+                    " to " + std::to_string(take) + " values");
+            }
+            td.values.reserve(take);
+            for (std::size_t i = 0; i < take; ++i) {
+                td.values.push_back(s.tensor.element(static_cast<std::uint64_t>(i)));
+            }
+            p.ui.tensors[s.slot] = std::move(td);
+        } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {
+            caliper_ui::UiTableData tbl;
+            for (const auto& col : s.columns) {
+                tbl.columns.push_back(col.name);
+            }
+            const std::size_t total_rows = s.values.size();
+            tbl.total_rows = static_cast<std::uint64_t>(total_rows);
+            const std::size_t take_rows = std::min<std::size_t>(total_rows, caliper_ui::limits::kTableRowsMax);
+            tbl.truncated = s.truncated || (total_rows > caliper_ui::limits::kTableRowsMax);
+            if (total_rows > caliper_ui::limits::kTableRowsMax) {
+                p.bounds.push_back(
+                    "table " + s.slot + " truncated from " + std::to_string(total_rows) +
+                    " to " + std::to_string(take_rows) + " rows");
+            }
+            tbl.rows = nlohmann::json::array();
+            for (std::size_t r = 0; r < take_rows; ++r) {
+                tbl.rows.push_back(s.values[r]);
+            }
+            p.ui.tables[s.slot] = std::move(tbl);
+        } else if (s.kind == SlotData::Kind::column && s.values.is_array()) {
+            caliper_ui::UiTableData tbl;
+            std::string col_name = s.column;
+            if (col_name.empty() && !s.columns.empty()) col_name = s.columns[0].name;
+            if (col_name.empty()) col_name = s.slot;
+            tbl.columns.push_back(std::move(col_name));
+            const std::size_t total_rows = s.values.size();
+            tbl.total_rows = static_cast<std::uint64_t>(total_rows);
+            const std::size_t take_rows = std::min<std::size_t>(total_rows, caliper_ui::limits::kTableRowsMax);
+            tbl.truncated = s.truncated || (total_rows > caliper_ui::limits::kTableRowsMax);
+            tbl.rows = nlohmann::json::array();
+            for (std::size_t r = 0; r < take_rows; ++r) {
+                tbl.rows.push_back(nlohmann::json::array({s.values[r]}));
+            }
+            p.ui.tables[s.slot] = std::move(tbl);
+        }
+
         std::vector<double> raw_x;
         std::vector<double> raw_y;
         bool has_x = false;

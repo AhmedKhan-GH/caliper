@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,7 @@ struct UiVm::Impl {
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
+    std::size_t commands_count = 0;
     bool plot_open = false;
     bool canvas_reserved = false;
     int table_depth = 0;
@@ -53,6 +55,8 @@ struct UiVm::Impl {
     UiBackend* active_backend = nullptr;
     nlohmann::json working_states = nlohmann::json::object();
     std::vector<UiStateWrite> state_writes;
+    std::optional<UiPickWrite> pending_pick_write;
+    std::vector<UiCommandCall> pending_commands;
 
     ~Impl();
     void close();

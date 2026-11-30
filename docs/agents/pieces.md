@@ -212,7 +212,11 @@ When the source of a pin lacks the piece, the state of the program is `refused` 
 
 ### Foreign Blueprints
 
-A blueprint that came from outside the workspace has a table `provenance` with `foreign = true`. A program of such a blueprint runs only when `provenance.reviewed` holds the hash of its source. For an instance of a piece, the target is `program:<id>` and the hash is the 64 hex digits of the piece hash. Until then, the state of the program is `review`, and nothing runs, neither the derive half nor the draw half. The `draw` object of the status shows `review` too. No command writes `provenance`, and the app has no review card for pieces yet. Thus a person adds the entry to the blueprint file. A blueprint of the person's own workspace has no `provenance`, and its pieces run at once.
+A blueprint from outside the workspace carries a `provenance` table with `foreign = true`. A program of a foreign blueprint runs only when `provenance.reviewed` holds the hash of its source. For an instance of a piece, the target is `program:<id>` and the hash is the 64 lowercase hex digits of the piece hash. Until a person reviews that hash, the program stays in the `review` state and does not execute its derive, draw, or UI script. The `draw` object of `program.status` also reports `review`.
+
+In Caliper App, a foreign piece in the `review` state displays a Foreign Piece Review Card inside its panel. The card lists the blueprint origin, the piece pin and hash, the active resource limits, and a source preview. When a person clicks the `Approve piece` button, Caliper App writes the target and hash into `provenance.reviewed` as an undoable edit. That approval covers only the exact reviewed hash, and `history.undo` reverts the piece to the `review` state.
+
+No agent, MCP tool, or API caller can approve a foreign piece. Any agent or MCP call to `provenance.approve` fails with `command.not_allowed`. In Caliper Web, `panel.data` withholds the piece source while the piece stays in `review`, and the page shows a read-only review notice. A blueprint from the person's own workspace has no `provenance` table, and its pieces run at once.
 
 ## Piece Sources
 

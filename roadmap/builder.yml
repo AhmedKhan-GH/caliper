@@ -456,10 +456,11 @@ features:
 
   - id: SPC-53
     title: Review Card for Foreign Pieces
-    status: planned
+    status: shipped
     scope: core
-    summary: A card shows the source, the limits and a capture of a piece from a foreign blueprint, and the person's approval writes the hash into the reviewed list, where today a person edits the blueprint file by hand.
+    summary: A review card in Caliper App shows the origin, limits, and source preview of a piece from a foreign blueprint, and the person's approval writes the hash into provenance.reviewed as an undoable edit.
     depends_on: [AGT-17, SPC-52]
+    docs: docs/agents/pieces.md#foreign-blueprints
     issue: null
 
   - id: SPC-54

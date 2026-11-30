@@ -154,6 +154,7 @@ TEST_CASE("the panel schemas take every slot and option of the format") {
     check_passes("panel.create", panel_args({{"y", "m.loss per step.mean"}}, nullptr));
     for (const char* cmap : {"viridis", "magma", "rdbu", "greys"})
         check_passes("panel.create", panel_args({{"values", "h"}}, {{"colormap", cmap}}, "heatmap"));
+    check_passes("panel.create", panel_args({{"wheel", "m.loss"}}, nullptr, "ui"));
 }
 
 TEST_CASE("the table refuses what the blueprint refuses where the schema subset can say so") {
@@ -180,7 +181,7 @@ TEST_CASE("the table refuses what the blueprint refuses where the schema subset 
     check_refused("panel.create", panel_args({{"y", many}}, nullptr), "args.bind.y");
     check_refused("panel.create", panel_args({{"rows", "q.step"}}, nullptr, "table"), "args.bind.rows");
     check_refused("panel.create", panel_args({{"x", std::string(321, 'a')}, {"y", "m.loss"}}, nullptr), "args.bind.x");
-    check_refused("panel.create", panel_args({{"wheel", "m.loss"}}, nullptr), "args.bind.wheel");
+    check_refused("panel.create", panel_args({{"wheel", "M.loss"}}, nullptr, "ui"), "args.bind.wheel");
     // scene is a primitive of blueprint version 1 (design/instruments.md); a name outside the eight is refused.
     check_refused("panel.create", panel_args({{"values", "h"}}, nullptr, "pie"), "args.primitive");
     check_refused("panel.create", panel_args({{"scene", "model"}}, nullptr, "scene"), "args.bind.scene");

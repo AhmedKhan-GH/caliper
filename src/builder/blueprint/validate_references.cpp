@@ -223,10 +223,10 @@ private:
                                   path + ".selection");
                     return std::nullopt;
                 }
-                if (p->primitive != Primitive::scene) {
+                if (p->primitive != Primitive::scene && p->primitive != Primitive::ui) {
                     c_.sink.error(caliper_codes::kBlueprintReferenceType,
                                   "The panel " + quote(r.target) + " is a " + to_string(p->primitive) +
-                                      " panel, and only a scene panel has picks.",
+                                      " panel, and only a scene or ui panel has picks.",
                                   path + ".selection");
                     return std::nullopt;
                 }
