@@ -11,6 +11,8 @@
 // prompt; it is compiled on macOS only.
 #include <caliper_builder/agent/key_store.h>
 
+#include "caliper_codes.gen.h"
+
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 
@@ -43,7 +45,7 @@ CFStringRef make_string(const std::string& s) {
 }
 
 Error status_error(const char* action, OSStatus status) {
-    return {"keystore.failed",
+    return {caliper_codes::kKeystoreFailed,
             std::string("The Keychain could not ") + action + " the key (OSStatus " + std::to_string(status) + ")."};
 }
 
@@ -106,14 +108,14 @@ protected:
         CFDictionarySetValue(query.get(), kSecMatchLimit, kSecMatchLimitOne);
         CfRef<CFTypeRef> result;
         const OSStatus status = SecItemCopyMatching(query.get(), result.out());
-        if (status == errSecItemNotFound) return {"keystore.not_found", "No key is set for " + provider + "."};
+        if (status == errSecItemNotFound) return {caliper_codes::kKeystoreNotFound, "No key is set for " + provider + "."};
         if (status != errSecSuccess) return status_error("read", status);
         if (!result.get() || CFGetTypeID(result.get()) != CFDataGetTypeID())
-            return {"keystore.failed", "The Keychain returned something that is not a key."};
+            return {caliper_codes::kKeystoreFailed, "The Keychain returned something that is not a key."};
         CFDataRef data = static_cast<CFDataRef>(result.get());
         const CFIndex size = CFDataGetLength(data);
         if (size <= 0 || static_cast<std::size_t>(size) > kMaxKeyBytes)
-            return {"keystore.bad_key", "The stored key is not well formed; enter it again."};
+            return {caliper_codes::kKeystoreBadKey, "The stored key is not well formed; enter it again."};
         out->assign(reinterpret_cast<const char*>(CFDataGetBytePtr(data)), static_cast<std::size_t>(size));
         return {};
     }

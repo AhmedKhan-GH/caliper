@@ -1,6 +1,8 @@
 // The app's model runner (model_runner.h, design/hosted-runs.md).
 #include "model_runner.h"
 
+#include "../../caliper_codes.gen.h"
+#include "../env_gen.h"
 #include "run_connection.h"
 
 #include <caliper_builder/catalog/catalog_entry.h>
@@ -424,7 +426,7 @@ public:
         cb::CatalogSampleResult out;
         std::vector<float> values;
         if (!copy(id, &values, nullptr)) {
-            out.error = fail("catalog.not_found", "The run source " + id + " is not there.", id);
+            out.error = fail(caliper_codes::kCatalogNotFound, "The run source " + id + " is not there.", id);
             return out;
         }
         const std::vector<std::int64_t> shape{static_cast<std::int64_t>(values.size())};
@@ -466,11 +468,12 @@ public:
         std::vector<float> values;
         std::uint64_t gen = 0;
         if (!copy(id, &values, &gen)) {
-            out.error = fail("resolve.unavailable", "The run source " + id + " has no data: the run or its series is not there yet.", id);
+            out.error =
+                fail(caliper_codes::kResolveUnavailable, "The run source " + id + " has no data: the run or its series is not there yet.", id);
             return out;
         }
         if (values.size() * sizeof(float) > request.max_bytes) {
-            out.error = fail("resolve.too_large", "The run source " + id + " is past the byte limit of the request.", id);
+            out.error = fail(caliper_codes::kResolveTooLarge, "The run source " + id + " is past the byte limit of the request.", id);
             return out;
         }
         cb::TensorResult t = cb::TensorData::allocate(cb::DType::f32, {static_cast<std::int64_t>(values.size())});
@@ -553,7 +556,7 @@ private:
 std::string runner_python(const ModelRunner::Options& options, std::string* error) {
     std::string configured = options.python;
     if (configured.empty())
-        if (const char* e = std::getenv("CALIPER_RUN_PYTHON"); e && *e) configured = e;
+        if (const char* e = std::getenv(caliper_env::kRunPython); e && *e) configured = e;
     if (configured.empty()) {
 #ifdef _WIN32
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe";
@@ -602,15 +605,15 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
     }
     for (auto& kv : current_environment())
         if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED") spec.env.push_back(kv);
-    spec.env.emplace_back("CALIPER_RUN_ID", r.entry.id);
-    spec.env.emplace_back("CALIPER_RUN_DIR", r.dir);
-    spec.env.emplace_back("CALIPER_RUN_LINK_FILE", r.link_file);
-    spec.env.emplace_back("CALIPER_RUN_APP_PID", std::to_string(current_process_id()));
+    spec.env.emplace_back(caliper_env::kRunId, r.entry.id);
+    spec.env.emplace_back(caliper_env::kRunDir, r.dir);
+    spec.env.emplace_back(caliper_env::kRunLinkFile, r.link_file);
+    spec.env.emplace_back(caliper_env::kRunAppPid, std::to_string(current_process_id()));
     // The private run environment already carries parameters and interventions.
     // Keep the initial prompt separate from fork parameter overrides and argv.
-    if (r.kind == "inference") spec.env.emplace_back("CALIPER_RUN_PROMPT", r.prompt);
-    if (!r.entry.params.empty()) spec.env.emplace_back("CALIPER_RUN_PARAMS", r.entry.params.dump());
-    if (!r.interventions.empty()) spec.env.emplace_back("CALIPER_RUN_INTERVENTIONS", r.interventions);
+    if (r.kind == "inference") spec.env.emplace_back(caliper_env::kRunPrompt, r.prompt);
+    if (!r.entry.params.empty()) spec.env.emplace_back(caliper_env::kRunParams, r.entry.params.dump());
+    if (!r.interventions.empty()) spec.env.emplace_back(caliper_env::kRunInterventions, r.interventions);
     spec.env.insert(spec.env.end(), extra.begin(), extra.end());
     spec.env.emplace_back("PYTHONUNBUFFERED", "1");
     spec.cwd = o.workspace;
@@ -908,7 +911,7 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
             run->offset = std::min<std::uint64_t>(kept_step, s.options.max_series_values);
             std::string err;
             run->proc = start_child(
-                run_spec(s.options, python, *run, {{"CALIPER_RUN_RESUME", resume.u8string()}, {"CALIPER_RUN_PARENT", request.parent}}),
+                run_spec(s.options, python, *run, {{caliper_env::kRunResume, resume.u8string()}, {caliper_env::kRunParent, request.parent}}),
                 &err);
             if (!run->proc) {
                 fs::remove_all(dir, ec);
@@ -1134,7 +1137,7 @@ void ModelRunner::loop() {
                     std::string py_error;
                     const std::string python = runner_python(s.options, &py_error);
                     const ChildSpec spec =
-                        run_spec(s.options, python, f, {{"CALIPER_RUN_RESUME", rep.message}, {"CALIPER_RUN_PARENT", id}});
+                        run_spec(s.options, python, f, {{caliper_env::kRunResume, rep.message}, {caliper_env::kRunParent, id}});
                     // checkpoint-<step>.<ext> (the process contract) gives the step of the checkpoint.
                     const std::string file = fs::u8path(rep.message).filename().u8string();
                     if (file.rfind("checkpoint-", 0) == 0) {

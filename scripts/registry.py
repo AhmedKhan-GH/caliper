@@ -14,6 +14,7 @@ import ast
 import datetime
 import html
 import json
+import math
 import os
 import pathlib
 import re
@@ -23,8 +24,88 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+try:
+    from registry_binding import (
+        REGISTRIES_INDEX_REL,
+        VERSIONS_CMAKE_REL,
+        VERSIONS_CPP_REL,
+        VERSIONS_PYTHON_REL,
+        VERSIONS_TS_REL,
+        render_registries_index,
+        render_versions_cmake,
+        render_versions_cpp,
+        render_versions_python,
+        render_versions_ts,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_binding import (
+        REGISTRIES_INDEX_REL,
+        VERSIONS_CMAKE_REL,
+        VERSIONS_CPP_REL,
+        VERSIONS_PYTHON_REL,
+        VERSIONS_TS_REL,
+        render_registries_index,
+        render_versions_cmake,
+        render_versions_cpp,
+        render_versions_python,
+        render_versions_ts,
+    )
+
+try:
+    from registry_env_binding import (
+        ENV_HEADER_REL,
+        ENV_PYTHON_REL,
+        ENV_TS_REL,
+        env_cpp_const_name,
+        render_env_header,
+        render_env_python,
+        render_env_ts,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_env_binding import (
+        ENV_HEADER_REL,
+        ENV_PYTHON_REL,
+        ENV_TS_REL,
+        env_cpp_const_name,
+        render_env_header,
+        render_env_python,
+        render_env_ts,
+    )
+
+try:
+    from registry_codes import (
+        CODES_DOC_REL,
+        CODES_HEADER_REL,
+        CODES_PYTHON_REL,
+        CODES_TS_REL,
+        check_codes,
+        render_codes_doc,
+        render_codes_header,
+        render_codes_python,
+        render_codes_ts,
+        validate_codes,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_codes import (
+        CODES_DOC_REL,
+        CODES_HEADER_REL,
+        CODES_PYTHON_REL,
+        CODES_TS_REL,
+        check_codes,
+        render_codes_doc,
+        render_codes_header,
+        render_codes_python,
+        render_codes_ts,
+        validate_codes,
+    )
+
+try:
+    from registry_examples import validate_examples, validate_examples_paths
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_examples import validate_examples, validate_examples_paths
+
 REGISTRY_DIR_REL = "registry"
-KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "codes")
+KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "examples", "codes")
 
 ALLOWED_CAPTURE_GROUPS: frozenset[str] = frozenset({"value", "major", "minor", "patch"})
 VALID_STATUSES: frozenset[str] = frozenset({"active", "retired"})
@@ -53,7 +134,17 @@ ENV_SCAN_SUFFIXES: frozenset[str] = frozenset(
 ENV_JS_TS_SUFFIXES: frozenset[str] = frozenset({".ts", ".mts", ".js", ".mjs"})
 ENV_SKIP_DIR_PARTS: frozenset[str] = frozenset({"__pycache__", "node_modules"})
 ENV_SKIP_REL_FILES: frozenset[str] = frozenset(
-    {"src/host/names_gen.h", "python/caliper/_names_gen.py", "web/src/names.gen.ts"}
+    {
+        "src/host/names_gen.h",
+        "python/caliper/_names_gen.py",
+        "web/src/names.gen.ts",
+        ENV_HEADER_REL,
+        ENV_PYTHON_REL,
+        ENV_TS_REL,
+        CODES_HEADER_REL,
+        CODES_PYTHON_REL,
+        CODES_TS_REL,
+    }
 )
 ENV_LITERAL_TOKEN_RE = re.compile(r"\b(CALIPER_[A-Z0-9_]*)\b")
 ENV_JS_PROCESS_ENV_RE = re.compile(r"\bprocess\s*\.\s*env\s*(?:\?\.|\.)\s*(CALIPER_[A-Z0-9_]+)\b")
@@ -107,7 +198,17 @@ NAMES_PRODUCT_KEYS: frozenset[str] = frozenset(
     {"title", "code_names", "glossary", "summary", "source", "status", "copies"}
 )
 NAMES_KIND_KEYS: frozenset[str] = frozenset(
-    {"title", "separator", "pattern", "examples", "summary", "source", "status", "copies"}
+    {
+        "title",
+        "separator",
+        "pattern",
+        "examples",
+        "allowed_exceptions",
+        "summary",
+        "source",
+        "status",
+        "copies",
+    }
 )
 NAMES_FIXED_KEYS: frozenset[str] = frozenset(
     {"category", "value", "summary", "source", "status", "copies"}
@@ -142,10 +243,10 @@ NAMES_MANIFEST_ID_RE = re.compile(
 )
 NAMES_RETIRED_CODE_DIRS: tuple[str, ...] = ("src", "python", "web/src")
 NAMES_CMAKE_SKIP_DIRS: frozenset[str] = frozenset(
-    {"third_party", "site", "docs-theme", ".git", "node_modules", "build"}
+    {"third_party", "site", "docs-theme", ".git", "node_modules", "build", "dist", ".venv", "out"}
 )
 NAMES_WALK_SKIP_DIRS: frozenset[str] = frozenset(
-    {"third_party", ".git", "node_modules", "__pycache__"}
+    {"third_party", ".git", "node_modules", "__pycache__", "build", "dist", ".venv", "out"}
 )
 NAMES_TEST_TARGET_SUFFIXES: tuple[str, ...] = (
     "_tests",
@@ -162,6 +263,113 @@ _CUSTOM_ELEMENTS_DEFINE_RE = re.compile(
     r"""\bcustomElements\s*\.\s*define\s*\(\s*['"]([^'"]+)['"]"""
 )
 _MD_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+LIMITS_DOC_REL = "docs/reference/limits.md"
+LIMITS_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"schema_version", "limit"})
+LIMITS_ENTRY_KEYS: frozenset[str] = frozenset(
+    {
+        "summary",
+        "source",
+        "status",
+        "replaced_by",
+        "class",
+        "value",
+        "derive",
+        "floor",
+        "env",
+        "copies",
+    }
+)
+VALID_LIMIT_CLASSES: tuple[str, ...] = (
+    "memory_budget",
+    "result_cap",
+    "wait",
+    "input_safety",
+    "tuning",
+)
+LIMITS_DYNAMIC_CLASSES: frozenset[str] = frozenset({"memory_budget", "result_cap"})
+LIMITS_MEMORY_BUDGET_RULES: frozenset[str] = frozenset(
+    {"ram_share", "gpu_working_set", "adapter_limit", "memory_pressure", "derived_budget"}
+)
+LIMITS_RESULT_CAP_RULES: frozenset[str] = frozenset(
+    {"cursor_paging", "stream_parts", "retained_ring", "backpressure", "adapter_limit"}
+)
+LIMITS_OTHER_DERIVE_RULES: frozenset[str] = (
+    LIMITS_MEMORY_BUDGET_RULES
+    | LIMITS_RESULT_CAP_RULES
+    | frozenset(
+        {
+            "silence_watchdog",
+            "exponential_backoff",
+            "protocol_multiple",
+            "display_refresh",
+            "derived",
+        }
+    )
+)
+LIMITS_FORBIDDEN_DERIVE_KEYS: frozenset[str] = frozenset(
+    {
+        "value",
+        "bytes",
+        "count",
+        "max_bytes",
+        "max_rows",
+        "max_items",
+        "max_messages",
+        "capacity",
+        "limit",
+        "size",
+        "ceiling",
+    }
+)
+LIMITS_ENTRY_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
+_LIMITS_FIXED_BYTE_OR_COUNT_RE = re.compile(
+    r"^\s*\d+(?:[_,]\d+)*(?:\.\d+)?\s*"
+    r"(?:[KMGT]i?B|B|bytes?|rows?|items?|entries|elements?|records?|frames?|points?|nodes?|messages?|views?|steps?)?\s*\Z",
+    re.IGNORECASE,
+)
+LIMITS_CLASS_SECTIONS: tuple[tuple[str, str, str], ...] = (
+    (
+        "memory_budget",
+        "Memory Budgets",
+        (
+            "Memory budgets derive their byte targets from physical RAM, "
+            "GPU memory, or OS memory pressure with no fixed ceiling."
+        ),
+    ),
+    (
+        "result_cap",
+        "Streaming and Paging",
+        (
+            "Large queries, scenes, and streams use cursor paging, chunked parts, "
+            "retained rings, or backpressure instead of a fixed result cap."
+        ),
+    ),
+    (
+        "wait",
+        "Progress Watchdogs and Waits",
+        (
+            "Waits and silence watchdogs bound stalled peers, reconnect backoff, "
+            "and frame cadence without a fixed ceiling on active work."
+        ),
+    ),
+    (
+        "input_safety",
+        "Input Safety Limits",
+        (
+            "Input safety bounds reject malformed files, oversized frames, "
+            "and abusive requests before they allocate excessive memory."
+        ),
+    ),
+    (
+        "tuning",
+        "Tuning Constants",
+        (
+            "Tuning constants record measured thresholds and capacities "
+            "for graphics, layout, and transport code."
+        ),
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -191,6 +399,7 @@ class RegistryHandler:
     full_targets: tuple[FullTarget, ...] = ()
     block_targets: tuple[BlockTarget, ...] = ()
     check_copies: Callable[[pathlib.Path, dict[str, Any]], list[str]] | None = None
+    validate_paths: Callable[[pathlib.Path, dict[str, Any]], None] | None = None
 
 
 def gen_banner(name: str) -> str:
@@ -347,7 +556,7 @@ def validate_copy_value_parts(
     reg_name: str,
     entry_id: str,
     copies: list[dict[str, Any]],
-    expected_value: str | int | None = None,
+    expected_value: str | float | None = None,
     *,
     section: str = "entries",
 ) -> None:
@@ -373,7 +582,7 @@ def check_entry_copies(
     reg_name: str,
     entry_id: str,
     entry: dict[str, Any],
-    expected_value: str | int | None = None,
+    expected_value: str | float | None = None,
     *,
     section: str = "entries",
 ) -> list[str]:
@@ -541,6 +750,7 @@ def validate_env(data: dict[str, Any]) -> None:
     if not isinstance(entries, dict) or not entries:
         raise ValueError(f"{reg_rel}: [entries] must be a non-empty table")
 
+    seen_cpp_names: dict[str, str] = {}
     for var_name, entry in entries.items():
         if not isinstance(var_name, str) or not ENV_VAR_NAME_RE.fullmatch(var_name):
             raise ValueError(
@@ -580,6 +790,22 @@ def validate_env(data: dict[str, Any]) -> None:
         validate_common_entry("env", var_name, entry)
         if entry["status"] == "active" and not entry["copies"]:
             raise ValueError(f"{ctx}.copies must be non-empty when status is 'active'")
+        if entry["status"] == "active":
+            if var_name == "ENV_VARS":
+                raise ValueError(
+                    f"{ctx}: name {var_name!r} collides with a reserved generated constant"
+                )
+            cpp_name = env_cpp_const_name(var_name)
+            if cpp_name == "k":
+                raise ValueError(
+                    f"{ctx}: cannot derive a C++ constant name from {var_name!r}"
+                )
+            if cpp_name in seen_cpp_names:
+                raise ValueError(
+                    f"{ctx}: C++ constant name {cpp_name!r} collides with "
+                    f"{seen_cpp_names[cpp_name]!r}"
+                )
+            seen_cpp_names[cpp_name] = var_name
         validate_copy_value_parts("env", var_name, entry["copies"], expected_value=var_name)
 
 
@@ -1139,6 +1365,24 @@ def validate_names(data: dict[str, Any]) -> None:
                     f"{ctx}.examples[{idx}] ({example!r}) does not match pattern {pattern!r}"
                 )
 
+        if "allowed_exceptions" in entry:
+            allowed_exceptions = entry["allowed_exceptions"]
+            if not isinstance(allowed_exceptions, list):
+                raise ValueError(
+                    f"{ctx}.allowed_exceptions must be a list of unique non-empty strings"
+                )
+            seen_exceptions: set[str] = set()
+            for idx, item in enumerate(allowed_exceptions):
+                if not isinstance(item, str) or not item.strip() or item != item.strip():
+                    raise ValueError(
+                        f"{ctx}.allowed_exceptions[{idx}] must be a non-empty string"
+                    )
+                if item in seen_exceptions:
+                    raise ValueError(
+                        f"{ctx}.allowed_exceptions contains duplicate entry {item!r}"
+                    )
+                seen_exceptions.add(item)
+
         if entry.get("status") != "active":
             raise ValueError(f"{ctx}.status must be 'active', got {entry.get('status')!r}")
         validate_common_entry("names", entry_id, entry, section="kinds")
@@ -1418,6 +1662,29 @@ def render_names_doc(data: dict[str, Any]) -> str:
         reason_col = md_cell(entry["summary"])
         lines.append(f"| {kind_col} | {sep_col} | {pat_col} | {ex_col} | {reason_col} |")
 
+    exception_kinds = [
+        entry for entry in data["kinds"].values() if entry.get("allowed_exceptions")
+    ]
+    if exception_kinds:
+        lines.extend(
+            [
+                "",
+                "### Allowed Legacy Exceptions",
+                "",
+                (
+                    "Established public names that predate a rule stay valid only when "
+                    "the registry lists them below. New names must match the pattern."
+                ),
+                "",
+                "| Kind | Allowed Exceptions |",
+                "|---|---|",
+            ]
+        )
+        for entry in exception_kinds:
+            kind_col = md_cell(entry["title"])
+            exc_col = ", ".join(md_code(ex) for ex in entry["allowed_exceptions"])
+            lines.append(f"| {kind_col} | {exc_col} |")
+
     lines.extend(
         [
             "",
@@ -1584,6 +1851,12 @@ def _format_line_list(line_numbers: list[int], limit: int = 5) -> str:
     return f"{head} (+{len(line_numbers) - limit} more)"
 
 
+def _should_skip_walk_dir(
+    dirname: str, skip_dirs: frozenset[str] = NAMES_WALK_SKIP_DIRS
+) -> bool:
+    return dirname in skip_dirs or dirname.startswith("cmake-build-")
+
+
 def _iter_retired_markdown_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
     files: list[tuple[pathlib.Path, str]] = []
     readme = root / "README.md"
@@ -1592,7 +1865,7 @@ def _iter_retired_markdown_files(root: pathlib.Path) -> list[tuple[pathlib.Path,
     docs_dir = root / "docs"
     if docs_dir.is_dir():
         for dirpath, dirs, fnames in os.walk(docs_dir):
-            dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+            dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
             dir_path = pathlib.Path(dirpath)
             for fname in sorted(fnames):
                 if not fname.endswith(".md"):
@@ -1644,7 +1917,7 @@ def _iter_retired_code_files(root: pathlib.Path) -> list[tuple[pathlib.Path, str
 
 
 def _scan_retired_names(root: pathlib.Path, retired: dict[str, Any]) -> list[str]:
-    """Scan docs and user-facing code strings for retired names (report mode)."""
+    """Scan docs and user-facing code strings for retired names."""
     compiled: list[tuple[str, str, bool, list[str], re.Pattern[str]]] = []
     for entry in retired.values():
         term = entry["term"]
@@ -1754,9 +2027,14 @@ def _scan_retired_names(root: pathlib.Path, retired: dict[str, Any]) -> list[str
     return violations
 
 
-def _check_structured_separators(root: pathlib.Path) -> list[str]:
-    """Check naming separator rules on the seven structured sources (report mode)."""
+def _check_structured_separators(
+    root: pathlib.Path,
+    allowed_env_exceptions: list[str] | set[str] | None = None,
+) -> list[str]:
+    """Check naming separator rules on the seven structured sources."""
     violations: list[str] = []
+    env_exceptions_list = list(allowed_env_exceptions or ())
+    env_exceptions = set(env_exceptions_list)
 
     # 1. src/builder/commands/command_table.json
     cmd_table_rel = "src/builder/commands/command_table.json"
@@ -1777,7 +2055,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
 
     # 2. Piece folders (**/piece.toml)
     for dirpath, dirs, fnames in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
         if "piece.toml" not in fnames:
             continue
         path = pathlib.Path(dirpath) / "piece.toml"
@@ -1808,9 +2086,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
     # 3. add_executable names (**/CMakeLists.txt and **/*.cmake)
     for dirpath, dirs, fnames in os.walk(root):
         dirs[:] = sorted(
-            d
-            for d in dirs
-            if d not in NAMES_CMAKE_SKIP_DIRS and not d.startswith("cmake-build-")
+            d for d in dirs if not _should_skip_walk_dir(d, NAMES_CMAKE_SKIP_DIRS)
         )
         dir_path = pathlib.Path(dirpath)
         for fname in sorted(fnames):
@@ -1820,7 +2096,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
             if not path.is_file():
                 continue
             rel_path = path.relative_to(root)
-            if "tests" in rel_path.parts:
+            if "tests" in rel_path.parts or "examples" in rel_path.parts:
                 continue
             rel_file = rel_path.as_posix()
             raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -1852,7 +2128,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
     src_dir = root / "src"
     if src_dir.is_dir():
         for dirpath, dirs, fnames in os.walk(src_dir):
-            dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+            dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
             if "pyproject.toml" in fnames:
                 path = pathlib.Path(dirpath) / "pyproject.toml"
                 if path.is_file():
@@ -1904,7 +2180,17 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
             env_data = {}
         env_entries = env_data.get("entries")
         if isinstance(env_entries, dict):
-            for var_name in env_entries:
+            for exc_name in env_exceptions_list:
+                if exc_name not in env_entries:
+                    violations.append(
+                        f"{REGISTRY_DIR_REL}/names.toml: [kinds.env_var].allowed_exceptions "
+                        f"lists {exc_name!r}, which is not in {REGISTRY_DIR_REL}/env.toml"
+                    )
+            for var_name, entry in env_entries.items():
+                if isinstance(entry, dict) and entry.get("status") == "retired":
+                    continue
+                if var_name in env_exceptions:
+                    continue
                 if not NAMES_ENV_VAR_RULE_RE.fullmatch(var_name):
                     violations.append(
                         f"{REGISTRY_DIR_REL}/env.toml: env var {var_name!r} violates "
@@ -1915,6 +2201,8 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
             for tok in tokens:
                 if not ENV_VAR_NAME_RE.fullmatch(tok):
                     continue
+                if tok in env_exceptions:
+                    continue
                 if not NAMES_ENV_VAR_RULE_RE.fullmatch(tok):
                     violations.append(
                         f"{rel_file}: env var {tok!r} violates 'CALIPER_<AREA>_<NAME>' rule"
@@ -1922,7 +2210,7 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
 
     # 7. Manifest IDs against folders (**/*.caliper.toml)
     for dirpath, dirs, fnames in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in NAMES_WALK_SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if not _should_skip_walk_dir(d))
         dir_path = pathlib.Path(dirpath)
         for fname in sorted(fnames):
             if not fname.endswith(".caliper.toml"):
@@ -1977,47 +2265,357 @@ def _check_structured_separators(root: pathlib.Path) -> list[str]:
 
 
 def check_names(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
-    """Check declared copies and print report-mode naming violations to stdout."""
-    copy_issues: list[str] = []
+    """Check declared copies, retired names, and structured separator rules."""
+    issues: list[str] = []
 
     for entry_id, entry in data["products"].items():
         expected_value = entry["code_names"][0] if entry["code_names"] else entry["title"]
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=expected_value, section="products"
             )
         )
     for entry_id, entry in data["kinds"].items():
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=entry_id, section="kinds"
             )
         )
     for entry_id, entry in data["fixed"].items():
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=entry["value"], section="fixed"
             )
         )
     for entry_id, entry in data["retired"].items():
-        copy_issues.extend(
+        issues.extend(
             check_entry_copies(
                 root, "names", entry_id, entry, expected_value=entry["term"], section="retired"
             )
         )
 
+    env_kind = data["kinds"].get("env_var", {})
+    allowed_env_exceptions = env_kind.get("allowed_exceptions", [])
     violations = _scan_retired_names(root, data["retired"])
-    violations.extend(_check_structured_separators(root))
+    violations.extend(_check_structured_separators(root, allowed_env_exceptions))
+    issues.extend(f"names: {violation}" for violation in violations)
 
-    if violations:
-        print(
-            f"names: reported {len(violations)} naming violation(s) (report mode):",
-            file=sys.stdout,
+    return issues
+
+
+# ---------------------------------------------------------------------------
+# Limits registry
+# ---------------------------------------------------------------------------
+
+
+def _is_valid_limit_scalar(val: Any) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, int):
+        return True
+    if isinstance(val, float):
+        return math.isfinite(val)
+    if isinstance(val, str):
+        return bool(val.strip())
+    return False
+
+
+def _allowed_derive_rules(limit_class: str) -> frozenset[str]:
+    if limit_class == "memory_budget":
+        return LIMITS_MEMORY_BUDGET_RULES
+    if limit_class == "result_cap":
+        return LIMITS_RESULT_CAP_RULES
+    return LIMITS_OTHER_DERIVE_RULES
+
+
+def validate_limits(data: dict[str, Any]) -> None:
+    """Validate registry/limits.toml."""
+    validate_schema_version("limits", data)
+    reg_rel = f"{REGISTRY_DIR_REL}/limits.toml"
+
+    unknown_top = sorted(set(data.keys()) - LIMITS_TOP_LEVEL_KEYS)
+    if unknown_top:
+        raise ValueError(f"{reg_rel}: unknown top-level key(s): {', '.join(unknown_top)}")
+
+    limits = data.get("limit")
+    if not isinstance(limits, dict) or not limits:
+        raise ValueError(f"{reg_rel}: [limit] must be a non-empty table")
+
+    for limit_id, entry in limits.items():
+        if not isinstance(limit_id, str) or not LIMITS_ENTRY_ID_RE.fullmatch(limit_id):
+            raise ValueError(
+                f"{reg_rel}: [limit] entry id {limit_id!r} must match ^[a-z][a-z0-9_]*$"
+            )
+        ctx = f"{reg_rel}: [limit.{limit_id}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx} must be a table")  # noqa: TRY004
+
+        unknown = sorted(set(entry.keys()) - LIMITS_ENTRY_KEYS)
+        if unknown:
+            raise ValueError(f"{ctx} has unknown key(s): {', '.join(unknown)}")
+
+        limit_class = entry.get("class")
+        if not isinstance(limit_class, str) or limit_class not in VALID_LIMIT_CLASSES:
+            allowed_classes = ", ".join(VALID_LIMIT_CLASSES)
+            raise ValueError(
+                f"{ctx}.class must be one of {allowed_classes}, got {limit_class!r}"
+            )
+
+        has_value = "value" in entry
+        has_derive = "derive" in entry
+
+        if limit_class in LIMITS_DYNAMIC_CLASSES and has_value:
+            raise ValueError(
+                f"{ctx}: fixed 'value' is forbidden for class {limit_class!r}; "
+                f"use 'derive' instead"
+            )
+
+        if has_value and has_derive:
+            raise ValueError(f"{ctx} must not specify both 'value' and 'derive'")
+
+        validate_common_entry(
+            "limits",
+            limit_id,
+            entry,
+            allow_value_groups=has_value,
+            section="limit",
         )
-        for violation in violations:
-            print(f"  names: {violation}", file=sys.stdout)
+        if entry["status"] == "active" and not entry["copies"]:
+            raise ValueError(f"{ctx}.copies must be non-empty when status is 'active'")
 
-    return copy_issues
+        if entry["status"] == "active":
+            if limit_class in LIMITS_DYNAMIC_CLASSES and not has_derive:
+                raise ValueError(f"{ctx}.derive is required for active {limit_class!r} entries")
+            if not has_value and not has_derive:
+                raise ValueError(
+                    f"{ctx} must specify either 'value' or 'derive' when status is 'active'"
+                )
+
+        if has_value:
+            value = entry["value"]
+            if not _is_valid_limit_scalar(value):
+                raise ValueError(
+                    f"{ctx}.value must be a non-boolean int, finite float, or non-empty string"
+                )
+            validate_copy_value_parts(
+                "limits", limit_id, entry["copies"], expected_value=value, section="limit"
+            )
+
+        if has_derive:
+            derive = entry["derive"]
+            if not isinstance(derive, dict) or not derive:
+                raise ValueError(f"{ctx}.derive must be a non-empty table")
+            rule = derive.get("rule")
+            allowed_rules = _allowed_derive_rules(limit_class)
+            if not isinstance(rule, str) or rule not in allowed_rules:
+                allowed_list = ", ".join(sorted(allowed_rules))
+                raise ValueError(
+                    f"{ctx}.derive.rule must be one of {allowed_list} for class "
+                    f"{limit_class!r}, got {rule!r}"
+                )
+            is_dynamic = limit_class in LIMITS_DYNAMIC_CLASSES
+            for dkey, dval in derive.items():
+                if not isinstance(dkey, str) or not dkey.strip():
+                    raise ValueError(f"{ctx}.derive keys must be non-empty strings")
+                if is_dynamic and dkey in LIMITS_FORBIDDEN_DERIVE_KEYS:
+                    raise ValueError(
+                        f"{ctx}.derive must not contain fixed cap key {dkey!r} "
+                        f"for class {limit_class!r}"
+                    )
+                if not _is_valid_limit_scalar(dval):
+                    raise ValueError(
+                        f"{ctx}.derive.{dkey} must be a non-boolean int, finite float, "
+                        f"or non-empty string"
+                    )
+                if is_dynamic and isinstance(dval, int) and not isinstance(dval, bool):
+                    raise ValueError(
+                        f"{ctx}.derive.{dkey} encodes a fixed integer count or byte value "
+                        f"({dval!r}), which is forbidden for class {limit_class!r}"
+                    )
+                if is_dynamic and isinstance(dval, str) and dkey not in {"rule", "formula"}:
+                    allow_range_key = (
+                        rule == "stream_parts"
+                        and dkey
+                        in {
+                            "base",
+                            "cap",
+                            "part",
+                            "part_size",
+                            "part_bytes",
+                            "chunk",
+                            "chunk_size",
+                            "chunk_bytes",
+                        }
+                    ) or (
+                        rule == "cursor_paging"
+                        and dkey in {"page", "page_size", "default_page"}
+                    )
+                    if not allow_range_key and _LIMITS_FIXED_BYTE_OR_COUNT_RE.fullmatch(dval):
+                        raise ValueError(
+                            f"{ctx}.derive.{dkey} encodes a fixed byte or count value "
+                            f"({dval!r}), which is forbidden for class {limit_class!r}"
+                        )
+            if "share" in derive:
+                share = derive["share"]
+                if (
+                    isinstance(share, bool)
+                    or not isinstance(share, (int, float))
+                    or not math.isfinite(share)
+                    or not (0.0 < float(share) <= 1.0)
+                ):
+                    raise ValueError(
+                        f"{ctx}.derive.share must be a finite number in (0, 1], "
+                        f"got {share!r}"
+                    )
+
+        if "floor" in entry:
+            floor = entry["floor"]
+            if not isinstance(floor, str) or not floor.strip():
+                raise ValueError(f"{ctx}.floor must be a non-empty string when present")
+
+        if "env" in entry:
+            env = entry["env"]
+            if isinstance(env, str):
+                if not ENV_VAR_NAME_RE.fullmatch(env):
+                    raise ValueError(f"{ctx}.env {env!r} must match ^CALIPER_[A-Z0-9_]+$")
+            elif isinstance(env, list) and env:
+                seen_env: set[str] = set()
+                for idx, item in enumerate(env):
+                    if not isinstance(item, str) or not ENV_VAR_NAME_RE.fullmatch(item):
+                        raise ValueError(
+                            f"{ctx}.env[{idx}] ({item!r}) must match ^CALIPER_[A-Z0-9_]+$"
+                        )
+                    if item in seen_env:
+                        raise ValueError(f"{ctx}.env contains duplicate variable {item!r}")
+                    seen_env.add(item)
+            else:
+                raise ValueError(
+                    f"{ctx}.env must be a CALIPER_* string or a non-empty list of "
+                    f"unique CALIPER_* strings"
+                )
+
+
+def _format_limit_rule_or_value(entry: dict[str, Any]) -> str:
+    if "value" in entry:
+        base = md_code(str(entry["value"]))
+        if "floor" in entry:
+            return f"{base}, floor {md_cell(entry['floor'])}"
+        return base
+
+    derive = entry["derive"]
+    rule = str(derive["rule"])
+    extras = [f"{k}={derive[k]}" for k in sorted(derive) if k != "rule"]
+    text = f"{rule} ({', '.join(extras)})" if extras else rule
+    if "floor" in entry:
+        text = f"{text}, floor {entry['floor']}"
+    return md_cell(text)
+
+
+def _format_limit_override(entry: dict[str, Any]) -> str:
+    env = entry.get("env")
+    if env is None:
+        return "None"
+    if isinstance(env, str):
+        return md_code(env)
+    return ", ".join(md_code(name) for name in env)
+
+
+def render_limits_page(data: dict[str, Any]) -> str:
+    """Render docs/reference/limits.md from registry/limits.toml."""
+    limits: dict[str, Any] = data["limit"]
+    lines = [
+        f"<!-- {gen_banner('limits')} -->",
+        "# Product Limits",
+        "",
+        (
+            "Caliper records every product limit in `registry/limits.toml`. "
+            "Memory budgets scale with hardware memory and OS memory pressure, "
+            "and large results use paging or chunked streams. "
+            "Fixed bounds remain only for input safety, silence watchdogs, "
+            "and measured tuning constants. "
+            "The script `scripts/registry.py` validates that file, checks code copies, "
+            "and generates this page."
+        ),
+    ]
+
+    for limit_class, heading, lead_in in LIMITS_CLASS_SECTIONS:
+        active_rows = [
+            (limit_id, entry)
+            for limit_id, entry in limits.items()
+            if entry["status"] == "active" and entry["class"] == limit_class
+        ]
+        if not active_rows:
+            continue
+        lines.extend(
+            [
+                "",
+                f"## {heading}",
+                "",
+                lead_in,
+                "",
+                "| Limit | Rule or Value | Override | Summary | Source |",
+                "|---|---|---|---|---|",
+            ]
+        )
+        for limit_id, entry in active_rows:
+            limit_col = md_code(limit_id)
+            rule_col = _format_limit_rule_or_value(entry)
+            override_col = _format_limit_override(entry)
+            summary_col = md_cell(entry["summary"])
+            source_col = md_cell(entry["source"])
+            lines.append(
+                f"| {limit_col} | {rule_col} | {override_col} | {summary_col} | {source_col} |"
+            )
+
+    retired_rows = [
+        (limit_id, entry)
+        for limit_id, entry in limits.items()
+        if entry["status"] == "retired"
+    ]
+    if retired_rows:
+        lines.extend(
+            [
+                "",
+                "## Retired Limits",
+                "",
+                (
+                    "Retired limits record former fixed caps and name the active rule "
+                    "that replaces each entry."
+                ),
+                "",
+                "| Limit | Class | Replacement | Summary | Source |",
+                "|---|---|---|---|---|",
+            ]
+        )
+        for limit_id, entry in retired_rows:
+            limit_col = md_code(limit_id)
+            class_col = md_code(entry["class"])
+            repl_col = md_code(entry["replaced_by"])
+            summary_col = md_cell(entry["summary"])
+            source_col = md_cell(entry["source"])
+            lines.append(
+                f"| {limit_col} | {class_col} | {repl_col} | {summary_col} | {source_col} |"
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+def check_limits_copies(root: pathlib.Path, data: dict[str, Any]) -> list[str]:
+    """Check all code copies declared in registry/limits.toml."""
+    issues: list[str] = []
+    for limit_id, entry in data["limit"].items():
+        expected_value = entry.get("value")
+        issues.extend(
+            check_entry_copies(
+                root,
+                "limits",
+                limit_id,
+                entry,
+                expected_value=expected_value,
+                section="limit",
+            )
+        )
+    return issues
 
 
 # ---------------------------------------------------------------------------
@@ -2072,6 +2670,12 @@ HANDLERS: dict[str, RegistryHandler] = {
     "versions": RegistryHandler(
         name="versions",
         validate=validate_versions,
+        full_targets=(
+            FullTarget(rel=VERSIONS_CMAKE_REL, render=render_versions_cmake),
+            FullTarget(rel=VERSIONS_CPP_REL, render=render_versions_cpp),
+            FullTarget(rel=VERSIONS_PYTHON_REL, render=render_versions_python),
+            FullTarget(rel=VERSIONS_TS_REL, render=render_versions_ts),
+        ),
         block_targets=(
             BlockTarget(
                 rel=VERSIONS_DOC_REL,
@@ -2085,6 +2689,11 @@ HANDLERS: dict[str, RegistryHandler] = {
     "env": RegistryHandler(
         name="env",
         validate=validate_env,
+        full_targets=(
+            FullTarget(rel=ENV_HEADER_REL, render=render_env_header),
+            FullTarget(rel=ENV_PYTHON_REL, render=render_env_python),
+            FullTarget(rel=ENV_TS_REL, render=render_env_ts),
+        ),
         block_targets=_make_env_block_targets(),
         check_copies=check_env,
     ),
@@ -2107,8 +2716,28 @@ HANDLERS: dict[str, RegistryHandler] = {
         ),
         check_copies=check_names,
     ),
-    "limits": _make_generic_handler("limits"),
-    "codes": _make_generic_handler("codes"),
+    "limits": RegistryHandler(
+        name="limits",
+        validate=validate_limits,
+        full_targets=(FullTarget(rel=LIMITS_DOC_REL, render=render_limits_page),),
+        check_copies=check_limits_copies,
+    ),
+    "examples": RegistryHandler(
+        name="examples",
+        validate=validate_examples,
+        validate_paths=validate_examples_paths,
+    ),
+    "codes": RegistryHandler(
+        name="codes",
+        validate=validate_codes,
+        full_targets=(
+            FullTarget(rel=CODES_HEADER_REL, render=render_codes_header),
+            FullTarget(rel=CODES_PYTHON_REL, render=render_codes_python),
+            FullTarget(rel=CODES_TS_REL, render=render_codes_ts),
+            FullTarget(rel=CODES_DOC_REL, render=render_codes_doc),
+        ),
+        check_copies=check_codes,
+    ),
 }
 
 
@@ -2170,25 +2799,35 @@ def load_registry(root: pathlib.Path, name: str) -> dict[str, Any]:
     except tomllib.TOMLDecodeError as exc:
         exc.add_note(rel)
         raise
-    HANDLERS[name].validate(data)
+    handler = HANDLERS[name]
+    handler.validate(data)
+    if handler.validate_paths is not None:
+        handler.validate_paths(root, data)
     return data
 
 
-def check_registries(root: pathlib.Path, selected: list[str] | None = None) -> list[str]:
+def check_registries(
+    root: pathlib.Path,
+    selected: list[str] | None = None,
+    *,
+    include_index: bool | None = None,
+) -> list[str]:
     """Validate selected registries and report any generated or copy drift."""
     names = selected if selected is not None else resolve_registries(root)
     loaded = [(HANDLERS[name], load_registry(root, name)) for name in names]
 
     issues: list[str] = []
+    rendered_full: dict[str, str] = {}
     for handler, data in loaded:
         source_rel = f"{REGISTRY_DIR_REL}/{handler.name}.toml"
         for target in handler.full_targets:
+            expected = target.render(data)
+            rendered_full[target.rel] = expected
             path = root / target.rel
             if not path.is_file():
                 issues.append(f"{target.rel}: generated file is missing")
                 continue
             actual = path.read_text(encoding="utf-8")
-            expected = target.render(data)
             if actual != expected:
                 issues.append(f"{target.rel}: drifted from {source_rel}")
 
@@ -2211,10 +2850,28 @@ def check_registries(root: pathlib.Path, selected: list[str] | None = None) -> l
         if handler.check_copies is not None:
             issues.extend(handler.check_copies(root, data))
 
+    if include_index is None:
+        include_index = selected is None
+    if include_index:
+        index_names = names if selected is None else resolve_registries(root)
+        index_path = root / REGISTRIES_INDEX_REL
+        expected_index = render_registries_index(
+            root, index_names, HANDLERS, rendered_docs=rendered_full
+        )
+        if not index_path.is_file():
+            issues.append(f"{REGISTRIES_INDEX_REL}: generated file is missing")
+        elif index_path.read_text(encoding="utf-8") != expected_index:
+            issues.append(f"{REGISTRIES_INDEX_REL}: drifted from {REGISTRY_DIR_REL}/")
+
     return issues
 
 
-def write_registries(root: pathlib.Path, selected: list[str] | None = None) -> list[str]:
+def write_registries(
+    root: pathlib.Path,
+    selected: list[str] | None = None,
+    *,
+    include_index: bool | None = None,
+) -> list[str]:
     """Validate selected registries and write all generated files and blocks."""
     names = selected if selected is not None else resolve_registries(root)
     loaded = [(HANDLERS[name], load_registry(root, name)) for name in names]
@@ -2234,6 +2891,14 @@ def write_registries(root: pathlib.Path, selected: list[str] | None = None) -> l
             outputs[target.rel] = _replace_marked_block(
                 existing, target.begin, target.end, target.render(data), target.rel
             )
+
+    if include_index is None:
+        include_index = selected is None
+    if include_index:
+        index_names = names if selected is None else resolve_registries(root)
+        outputs[REGISTRIES_INDEX_REL] = render_registries_index(
+            root, index_names, HANDLERS, rendered_docs=outputs
+        )
 
     changed: list[str] = []
     for rel, content in outputs.items():
@@ -2279,14 +2944,15 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         selected = resolve_registries(root, args.registry)
+        include_index = args.registry is None
         if args.write:
-            changed = write_registries(root, selected)
+            changed = write_registries(root, selected, include_index=include_index)
             if changed:
                 print(f"Updated {len(changed)} file(s): {', '.join(changed)}")
             else:
                 print(f"All generated registry files are already up to date ({', '.join(selected)}).")
             return 0
-        issues = check_registries(root, selected)
+        issues = check_registries(root, selected, include_index=include_index)
     except (FileNotFoundError, ValueError, tomllib.TOMLDecodeError) as exc:
         notes = getattr(exc, "__notes__", ())
         detail = f"{notes[0]}: {exc}" if notes else str(exc)

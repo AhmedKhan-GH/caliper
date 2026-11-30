@@ -8,7 +8,7 @@ features:
     title: macOS on Metal
     status: shipped
     scope: supporting
-    summary: macOS is the primary platform, where the host draws with its own Metal renderer and takes tensors from torch on MPS without a copy.
+    summary: macOS is the primary platform, where Caliper App draws with its own Metal renderer and takes tensors from torch on MPS without a copy.
     depends_on: []
     docs: docs/instruments/rendering.md#backends
     issue: null
@@ -17,7 +17,7 @@ features:
     title: Windows on Vulkan and CUDA
     status: shipped
     scope: supporting
-    summary: On Windows the host draws with a Vulkan renderer and moves CUDA tensors to it through interop, with fallbacks when the fast path is unavailable.
+    summary: On Windows Caliper App draws with a Vulkan renderer and moves CUDA tensors to it through interop, with fallbacks when the fast path is unavailable.
     depends_on: []
     docs: docs/development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability
     issue: null
@@ -26,7 +26,7 @@ features:
     title: Continuous Integration
     status: shipped
     scope: supporting
-    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed Caliper SDK, and checks that the host names no instrument.
+    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed Caliper SDK, and checks that Caliper App names no instrument.
     depends_on: []
     docs: docs/development/ci.md
     issue: null

@@ -7,6 +7,8 @@
 // and records the pick, which runs the panel's `select` write. With `clear` it
 // clears the panel's selection and pushes a `select` event that names no
 // entity. selection.get gives the fields of the panel's last pick.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/interactive_commands.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/piece_commands.h>
@@ -30,7 +32,7 @@ std::string str_arg(const json& args, const char* key) {
     return it != args.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
-Error bad_item(const std::string& message) { return Error("selection.bad_item", message, "args"); }
+Error bad_item(const std::string& message) { return Error(caliper_codes::kSelectionBadItem, message, "args"); }
 
 // The array `name` of a resolved entity: a slot of that name, or a geometry
 // array of that name in any of its slots. Null when there is none.
@@ -145,7 +147,8 @@ CommandOutput program_pick(const CommandContext& ctx, InteractiveContext& ic, co
     const json given = args.value("item", json());
     const bool whole = given.is_number_unsigned() || (given.is_number_integer() && given.get<std::int64_t>() >= 0);
     if (!whole || given.get<std::uint64_t>() > 0xffffffffull)
-        return CommandOutput::fail(Error("selection.bad_item", "The item of a program is a whole number from 0 to 4294967295.",
+        return CommandOutput::fail(Error(caliper_codes::kSelectionBadItem,
+                                         "The item of a program is a whole number from 0 to 4294967295.",
                                          "args.item"));
     const std::uint64_t item = given.get<std::uint64_t>();
     const FoundPiece found = resolve_pin(PieceLibrary::builtin(), ic.workspace, ic.blueprint, *program->piece);
@@ -167,7 +170,7 @@ CommandOutput program_pick(const CommandContext& ctx, InteractiveContext& ic, co
         return CommandOutput::fail(bad_item("The program " + id + " has no version of " + map.resource + " at the cursor yet."));
     // The item against the valid count and the bytes that the version holds, without a wrap.
     if (item >= version->count || item >= version->bytes->size() / layout.stride)
-        return CommandOutput::fail(Error("selection.bad_item",
+        return CommandOutput::fail(Error(caliper_codes::kSelectionBadItem,
                                          "The program " + id + " has " + std::to_string(version->count) + " items in " +
                                              map.resource + " at step " + std::to_string(version->step) + ", and item " +
                                              std::to_string(item) + " is not one of them.",
@@ -220,7 +223,9 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
     const json& args = ctx.invocation.args;
     const std::string panel_id = str_arg(args, "panel");
     const blueprint::Panel* panel = ic.blueprint.find_panel(panel_id);
-    if (!panel) return CommandOutput::fail(Error("panel.not_found", "The open blueprint has no panel " + panel_id + ".", "args.panel"));
+    if (!panel)
+        return CommandOutput::fail(
+            Error(caliper_codes::kPanelNotFound, "The open blueprint has no panel " + panel_id + ".", "args.panel"));
     if (args.value("clear", false)) {
         ic.values.clear_pick(panel_id);
         if (ic.events) {
@@ -245,7 +250,7 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
     const json& given = args["index"];
     if ((given.is_number_unsigned() && given.get<std::uint64_t>() > std::uint64_t(INT64_MAX)) ||
         (!given.is_number_unsigned() && given.get<std::int64_t>() < 0))
-        return CommandOutput::fail(Error("selection.bad_item",
+        return CommandOutput::fail(Error(caliper_codes::kSelectionBadItem,
                                          "The index of an item is a whole number from 0, and it is " + given.dump() + ".",
                                          "args.index"));
     const std::int64_t index = given.get<std::int64_t>();
@@ -289,7 +294,8 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
 CommandOutput selection_get(const CommandContext& ctx, InteractiveContext& ic) {
     const std::string panel_id = str_arg(ctx.invocation.args, "panel");
     if (!ic.blueprint.find_panel(panel_id))
-        return CommandOutput::fail(Error("panel.not_found", "The open blueprint has no panel " + panel_id + ".", "args.panel"));
+        return CommandOutput::fail(
+            Error(caliper_codes::kPanelNotFound, "The open blueprint has no panel " + panel_id + ".", "args.panel"));
     const auto pick = ic.values.last_pick(panel_id);
     return CommandOutput::ok(json{{"fields", pick ? pick_fields_json(*pick) : json()}});
 }
@@ -297,7 +303,8 @@ CommandOutput selection_get(const CommandContext& ctx, InteractiveContext& ic) {
 }  // namespace
 
 CommandOutput selection_command(const CommandContext& ctx, InteractiveContext& ic) {
-    if (!ic.blueprint_open) return CommandOutput::fail(Error("blueprint.no_open_blueprint", "No blueprint is open."));
+    if (!ic.blueprint_open)
+        return CommandOutput::fail(Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open."));
     if (ctx.invocation.name == "selection.set") return selection_set(ctx, ic);
     if (ctx.invocation.name == "selection.get") return selection_get(ctx, ic);
     return CommandOutput::fail(not_implemented(ctx.invocation.name));

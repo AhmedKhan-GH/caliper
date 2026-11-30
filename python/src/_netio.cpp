@@ -235,6 +235,7 @@ struct Link {
     struct QueuedFrame {
         SharedBytes bytes;
         bool scene = false;
+        std::string coalesce_key;             // non-empty: latest frame lives in Link::coalesced
     };
     std::deque<QueuedFrame> control;          // frames before any data
     bool views_pending = false;
@@ -250,13 +251,13 @@ struct Link {
     bool cap_interventions = false;           // 3.2 draft: both sides announced "interventions"
     bool may_control = false;                 // 3.1: a CONTROL from it is accepted
     std::deque<QueuedFrame> after_views;      // 3.1: frames that follow the next VIEWS
+    std::map<std::string, SharedBytes> coalesced;   // key -> latest producer state frame waiting to send
     size_t control_bytes = 0;                 // the bytes in control and after_views, scene frames aside
     size_t scene_bytes = 0;                   // 3.2 draft: the bytes of the scene frames among them
     bool overflow = false;                    // past kMaxControlFrames/Bytes: closed with 1008
     bool pong_pending = false;                // one PONG at most, to the latest PING
     uint32_t pong_nonce = 0;
     std::map<uint32_t, Sub> subs;
-    size_t to_python = 0;                     // its messages waiting in the control queue
     uint64_t frames_out = 0, bytes_out = 0, superseded = 0, snapshots_sent = 0, series_sent = 0;
 };
 
@@ -264,6 +265,7 @@ struct Ctl {                                  // a message for Python
     std::string kind;                         // "msg", "attached", "detached", "closed"
     ConnId conn = 0;
     std::vector<uint8_t> frame;               // "msg": the frame as received
+    bool is_event = false;                    // "msg" carrying CALIPER_NET_MSG_EVENT
 };
 
 struct Asset {
@@ -415,14 +417,7 @@ public:
         ctl_wake_ = false;
         std::vector<Ctl> out(std::make_move_iterator(ctl_.begin()), std::make_move_iterator(ctl_.end()));
         ctl_.clear();
-        lk.unlock();                          // lock order: mu_ before cmu_, never the reverse
-        if (!out.empty()) {
-            std::lock_guard<std::mutex> g(mu_);
-            for (auto& c : out) {
-                auto it = links_.find(c.conn);
-                if (it != links_.end() && c.kind == "msg" && it->second.to_python) --it->second.to_python;
-            }
-        }
+        ctl_per_conn_.clear();
         return out;
     }
 
@@ -881,7 +876,7 @@ private:
 
     void push_ctl(const char* kind, ConnId c, std::vector<uint8_t> frame = {}) {
         std::lock_guard<std::mutex> g(cmu_);
-        ctl_.push_back(Ctl{kind, c, std::move(frame)});
+        ctl_.push_back(Ctl{kind, c, std::move(frame), false});
         ccv_.notify_all();
     }
 
@@ -903,12 +898,60 @@ private:
         return type == CALIPER_NET_MSG_SCENE_UPDATE || type == CALIPER_NET_MSG_SCENE_CLEAR;
     }
 
-    // Queue a control frame (under mu_). Past kMaxControlFrames, max_control_bytes()
-    // or, for scene frames, kMaxSceneBytes the queue is dropped and the connection
-    // marked, and the thread that owns its socket closes it with 1008 at its next pump.
+    // Coalescing key for producer-originated state broadcasts (VIEWS, SESSIONS,
+    // CONTROLS, SELECTION per item space, and unrequested PROGRAM_STATE); empty
+    // for peer-provoked replies, errors, and non-coalescing frames.
+    static std::string coalesce_key(const caliper_net::Bytes& b) {
+        if (b.size() < 24) return {};
+        const uint32_t magic = uint32_t(b[0]) | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) |
+                               (uint32_t(b[3]) << 24);
+        if (magic != CALIPER_NET_MAGIC) return {};
+        const uint16_t type = uint16_t(b[8] | (b[9] << 8));
+        if (type == CALIPER_NET_MSG_CONTROLS) return "C";
+        if (type == CALIPER_NET_MSG_SESSIONS) return "S";
+        if (type == CALIPER_NET_MSG_VIEWS) return "V";
+        if (type != CALIPER_NET_MSG_SELECTION && type != CALIPER_NET_MSG_PROGRAM_STATE) return {};
+        const uint32_t meta_len = uint32_t(b[16]) | (uint32_t(b[17]) << 8) | (uint32_t(b[18]) << 16) |
+                                  (uint32_t(b[19]) << 24);
+        const uint16_t sec_count = uint16_t(b[20] | (b[21] << 8));
+        const size_t meta_off = 24 + 4 * size_t(sec_count);
+        if (meta_off > b.size() || meta_len > b.size() - meta_off) return {};
+        Json meta;
+        std::string err;
+        if (!Json::parse(reinterpret_cast<const char*>(b.data() + meta_off), meta_len, &meta, &err, 16) ||
+            !meta.is_object())
+            return {};
+        if (type == CALIPER_NET_MSG_SELECTION) {
+            const Json* sp = meta.find("space");
+            if (sp && sp->is_string()) return "L:" + sp->as_string();
+            return {};
+        }
+        const Json* req = meta.find("request_id");
+        if (!req || req->is_null()) return "P";
+        return {};
+    }
+
+    // Queue a control frame (under mu_). Producer-originated state broadcasts
+    // coalesce in place so a slow viewer never overflows on rapid producer
+    // updates. Peer-provoked replies and errors stay bounded by
+    // kMaxControlFrames, max_control_bytes(), and kMaxSceneBytes; past those
+    // limits the queue is dropped and the connection closes with 1008.
     bool push_control(Link& l, SharedBytes b, bool after_views = false, bool scene_hint = false) {
         if (l.overflow || l.closing) return false;
         const bool scene = scene_hint || scene_frame(*b);
+        const std::string key = scene ? std::string() : coalesce_key(*b);
+        if (!key.empty()) {
+            auto it = l.coalesced.find(key);
+            if (it != l.coalesced.end()) {
+                l.control_bytes = l.control_bytes - std::min(l.control_bytes, it->second->size()) + b->size();
+                it->second = std::move(b);
+                return true;
+            }
+            l.control_bytes += b->size();
+            l.coalesced.emplace(key, std::move(b));
+            (after_views ? l.after_views : l.control).push_back({nullptr, false, key});
+            return true;
+        }
         size_t& bytes = scene ? l.scene_bytes : l.control_bytes;
         if (l.control.size() + l.after_views.size() >= kMaxControlFrames ||
             bytes + b->size() > (scene ? kMaxSceneBytes : max_control_bytes())) {
@@ -916,13 +959,14 @@ private:
             ++overflow_closed_;
             l.control.clear();
             l.after_views.clear();
+            l.coalesced.clear();
             l.control_bytes = 0;
             l.scene_bytes = 0;
             wake_all();
             return false;
         }
         bytes += b->size();
-        (after_views ? l.after_views : l.control).push_back({std::move(b), scene});
+        (after_views ? l.after_views : l.control).push_back({std::move(b), scene, {}});
         return true;
     }
 
@@ -1222,54 +1266,74 @@ private:
     }
 
     // A message only Python can answer, through a bounded queue: beyond
-    // kMaxControlPerConn waiting, an EVENT is dropped (the protocol keeps the
-    // newest 256 per connection) and a request is refused with `limit` here.
+    // kMaxControlPerConn waiting, an EVENT evicts the oldest waiting EVENT of
+    // that connection (the protocol keeps the newest 256 per connection,
+    // dropping only when non-event requests fill the queue) and a request is
+    // refused with `limit` here.
     void to_python(Link& l, const wire::Message& m, caliper_net::Bytes& data) {
-        if (l.to_python >= kMaxControlPerConn) {
-            ++refused_;
-            if (auto* s = std::get_if<wire::Subscribe>(&m)) {
-                wire::ViewReply rep;
-                rep.request_id = s->request_id;
-                rep.sub = s->sub;
-                rep.view = s->view;
-                Json err = Json::object();
-                err.set("code", CALIPER_NET_ERR_LIMIT);
-                err.set("message", "too many requests waiting");
-                rep.error = err;
-                queue(l, rep);
-            } else if (auto* v = std::get_if<wire::ViewRequest>(&m)) {
-                wire::ViewReply rep;
-                rep.request_id = v->request_id;
-                rep.sub = v->sub;
-                rep.view = v->view;
-                Json err = Json::object();
-                err.set("code", CALIPER_NET_ERR_LIMIT);
-                err.set("message", "too many requests waiting");
-                rep.error = err;
-                queue(l, rep);
-            } else if (auto* c = std::get_if<wire::Control>(&m)) {
-                wire::ControlReply rep;
-                rep.request_id = c->request_id;
-                rep.op = c->op;
-                rep.status = CALIPER_NET_STATUS_ERROR;
-                rep.name = c->name;
-                Json err = Json::object();
-                err.set("code", CALIPER_NET_ERR_LIMIT);
-                err.set("message", "too many requests waiting");
-                rep.error = err;
-                queue(l, rep);
-            } else if (auto* pg = std::get_if<wire::Program>(&m)) {
-                wire::Error err;
-                err.code = CALIPER_NET_ERR_LIMIT;
-                err.message = "too many requests waiting";
-                err.in_reply_to = CALIPER_NET_MSG_PROGRAM;
-                err.request_id = pg->request_id;
-                queue(l, err);
+        const bool is_event = std::holds_alternative<wire::Event>(m);
+        bool queued = false;
+        {
+            std::lock_guard<std::mutex> g(cmu_);
+            size_t& n = ctl_per_conn_[l.id];
+            if (n < kMaxControlPerConn) {
+                ++n;
+                ctl_.push_back(Ctl{"msg", l.id, std::move(data), is_event});
+                ccv_.notify_all();
+                queued = true;
+            } else if (is_event) {
+                auto it = std::find_if(ctl_.begin(), ctl_.end(), [&](const Ctl& c) {
+                    return c.conn == l.id && c.is_event;
+                });
+                if (it != ctl_.end()) {
+                    ctl_.erase(it);
+                    ctl_.push_back(Ctl{"msg", l.id, std::move(data), true});
+                    ccv_.notify_all();
+                    queued = true;
+                }
             }
-            return;
         }
-        ++l.to_python;
-        push_ctl("msg", l.id, std::move(data));
+        if (queued) return;
+        ++refused_;
+        if (auto* s = std::get_if<wire::Subscribe>(&m)) {
+            wire::ViewReply rep;
+            rep.request_id = s->request_id;
+            rep.sub = s->sub;
+            rep.view = s->view;
+            Json err = Json::object();
+            err.set("code", CALIPER_NET_ERR_LIMIT);
+            err.set("message", "too many requests waiting");
+            rep.error = err;
+            queue(l, rep);
+        } else if (auto* v = std::get_if<wire::ViewRequest>(&m)) {
+            wire::ViewReply rep;
+            rep.request_id = v->request_id;
+            rep.sub = v->sub;
+            rep.view = v->view;
+            Json err = Json::object();
+            err.set("code", CALIPER_NET_ERR_LIMIT);
+            err.set("message", "too many requests waiting");
+            rep.error = err;
+            queue(l, rep);
+        } else if (auto* c = std::get_if<wire::Control>(&m)) {
+            wire::ControlReply rep;
+            rep.request_id = c->request_id;
+            rep.op = c->op;
+            rep.status = CALIPER_NET_STATUS_ERROR;
+            rep.name = c->name;
+            Json err = Json::object();
+            err.set("code", CALIPER_NET_ERR_LIMIT);
+            err.set("message", "too many requests waiting");
+            rep.error = err;
+            queue(l, rep);
+        } else if (auto* pg = std::get_if<wire::Program>(&m)) {
+            wire::Error err;
+            err.code = CALIPER_NET_ERR_LIMIT;
+            err.message = "too many requests waiting";
+            err.in_reply_to = CALIPER_NET_MSG_PROGRAM;
+            err.request_id = pg->request_id;
+            queue(l, err);
+        }
     }
 
     void attach(Link& l, const std::string& session) {
@@ -1330,11 +1394,19 @@ private:
                 l.views_pending = false;
                 l.control.swap(l.after_views);    // the state that follows the VIEWS
             } else if (!l.control.empty()) {
-                const bool scene = l.control.front().scene;
-                f = std::move(l.control.front().bytes);
+                Link::QueuedFrame qf = std::move(l.control.front());
                 l.control.pop_front();
-                size_t& bytes = scene ? l.scene_bytes : l.control_bytes;
-                bytes -= std::min(bytes, f->size());
+                if (!qf.coalesce_key.empty()) {
+                    auto it = l.coalesced.find(qf.coalesce_key);
+                    if (it == l.coalesced.end()) continue;
+                    f = std::move(it->second);
+                    l.coalesced.erase(it);
+                    l.control_bytes -= std::min(l.control_bytes, f->size());
+                } else {
+                    f = std::move(qf.bytes);
+                    size_t& bytes = qf.scene ? l.scene_bytes : l.control_bytes;
+                    bytes -= std::min(bytes, f->size());
+                }
             } else {
                 f = next_data(l, now, final);
             }
@@ -1590,13 +1662,14 @@ private:
     std::mutex cmu_;                          // the queue to Python
     std::condition_variable ccv_;
     std::deque<Ctl> ctl_;
+    std::map<ConnId, size_t> ctl_per_conn_;   // "msg" entries waiting in ctl_ per connection
     bool ctl_wake_ = false;
 };
 
 }  // namespace
 
 NB_MODULE(_netio, m) {
-    m.doc() = "The native sender of caliper.serve() (wire protocol v3); internal.";
+    m.doc() = "The native sender of caliper.serve() (Caliper Wire Protocol v3); internal.";
     m.attr("MAX_CONTROL_PER_CONNECTION") = kMaxControlPerConn;
     m.attr("MAX_CONTROL_FRAMES") = kMaxControlFrames;
     m.attr("MAX_CONTROL_BYTES") = max_control_bytes();

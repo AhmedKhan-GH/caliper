@@ -49,7 +49,7 @@ namespace caliper_builder {
 
 struct StoreOptions {
     int threads = 2;
-    std::string memory_limit = "1GB";
+    std::string memory_limit;  // empty derives from kWorkspaceDuckDBLimits (10% RAM, 1000 MB floor)
     ReaderLimits limits;
     uint64_t max_sources_per_run = 10000;
     PythonProcessOptions python;       // how a Python loader's process starts
@@ -154,10 +154,11 @@ public:
     TensorResult load_tensor(const std::string& source_id);
 
     // Read-only SQL over the workspace database: exactly one SELECT, rolled
-    // back, at most row_limit rows (clamped to 1..100,000), interrupted when
-    // the query makes no progress for timeout_ms (0 uses default_query_silence_ms()).
+    // back, up to row_limit rows (at least 1) starting at zero-based row offset
+    // cursor, interrupted when the query makes no progress for timeout_ms
+    // (0 uses default_query_silence_ms()).
     QueryResult query(const std::string& sql, uint64_t row_limit = 1000,
-                      uint32_t timeout_ms = default_query_silence_ms());
+                      uint32_t timeout_ms = default_query_silence_ms(), uint64_t cursor = 0);
 
     // Recreates the database rows from the workspace files: drops the
     // relations loaders made, empties both tables, reads every loader file and

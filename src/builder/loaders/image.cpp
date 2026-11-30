@@ -5,6 +5,7 @@
 // decoders. The dimensions are read and checked before anything is decoded.
 #include <caliper_builder/loaders/tensor_readers.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 
 #include <climits>
@@ -39,13 +40,13 @@ using namespace detail;
 TensorReadResult read_image(const std::string& path, int channels, const ReaderLimits& limits) {
     TensorReadResult result;
     if (channels < 0 || channels > 4) {
-        result.error = Error("loader.bad_value", "`channels` is 0, 1, 2, 3 or 4.", path);
+        result.error = Error(caliper_codes::kLoaderBadValue, "`channels` is 0, 1, 2, 3 or 4.", path);
         return result;
     }
     InputFile f;
     if ((result.error = f.open(path))) return result;
     if (f.size() > limits.max_image_file || f.size() > static_cast<uint64_t>(INT_MAX)) {
-        result.error = Error("loader.too_large", "The image file is larger than the reader's limit.", path);
+        result.error = Error(caliper_codes::kLoaderTooLarge, "The image file is larger than the reader's limit.", path);
         return result;
     }
     std::vector<uint8_t> bytes;
@@ -54,7 +55,7 @@ TensorReadResult read_image(const std::string& path, int channels, const ReaderL
     const bool is_png = bytes.size() >= 8 && std::memcmp(bytes.data(), png, 8) == 0;
     const bool is_jpeg = bytes.size() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
     if (!is_png && !is_jpeg) {
-        result.error = Error("loader.malformed", "The file is not a PNG or a JPEG image.", path);
+        result.error = Error(caliper_codes::kLoaderMalformed, "The file is not a PNG or a JPEG image.", path);
         return result;
     }
     // A PNG states its size in the IHDR chunk, which must come first; check it before stb reads anything.
@@ -65,7 +66,7 @@ TensorReadResult read_image(const std::string& path, int channels, const ReaderL
         };
         const uint64_t pw = be32(16), ph = be32(20);
         if (pw > limits.max_image_side || ph > limits.max_image_side || pw * ph > limits.max_image_pixels) {
-            result.error = Error("loader.too_large", "The image's size exceeds the reader's limits.", path);
+            result.error = Error(caliper_codes::kLoaderTooLarge, "The image's size exceeds the reader's limits.", path);
             return result;
         }
     }
@@ -74,19 +75,19 @@ TensorReadResult read_image(const std::string& path, int channels, const ReaderL
     if (!stbi_info_from_memory(bytes.data(), len, &w, &h, &comp)) {
         const std::string reason = stbi_failure_reason() ? stbi_failure_reason() : "unknown";
         result.error = reason == "too large"
-                           ? Error("loader.too_large", "The image's size exceeds the decoder's limits.", path)
-                           : Error("loader.malformed", "The image header could not be read: " + reason + ".", path);
+                           ? Error(caliper_codes::kLoaderTooLarge, "The image's size exceeds the decoder's limits.", path)
+                           : Error(caliper_codes::kLoaderMalformed, "The image header could not be read: " + reason + ".", path);
         return result;
     }
     const uint64_t uw = static_cast<uint64_t>(w), uh = static_cast<uint64_t>(h);
     if (w < 1 || h < 1 || uw > limits.max_image_side || uh > limits.max_image_side ||
         uw * uh > limits.max_image_pixels) {
-        result.error = Error("loader.too_large", "The image's size exceeds the reader's limits.", path);
+        result.error = Error(caliper_codes::kLoaderTooLarge, "The image's size exceeds the reader's limits.", path);
         return result;
     }
     const int out_channels = channels ? channels : comp;
     if (out_channels < 1 || out_channels > 4 || uw * uh * static_cast<uint64_t>(out_channels) > limits.max_derived_bytes) {
-        result.error = Error("loader.too_large", "The decoded image would exceed the reader's limit.", path);
+        result.error = Error(caliper_codes::kLoaderTooLarge, "The decoded image would exceed the reader's limit.", path);
         return result;
     }
     const bool sixteen = stbi_is_16_bit_from_memory(bytes.data(), len) != 0;
@@ -94,12 +95,12 @@ TensorReadResult read_image(const std::string& path, int channels, const ReaderL
     stbi_uc* pixels = stbi_load_from_memory(bytes.data(), len, &w2, &h2, &comp2, out_channels);
     if (!pixels) {
         const std::string reason = stbi_failure_reason() ? stbi_failure_reason() : "unknown";
-        result.error = Error("loader.malformed", "The image could not be decoded: " + reason + ".", path);
+        result.error = Error(caliper_codes::kLoaderMalformed, "The image could not be decoded: " + reason + ".", path);
         return result;
     }
     if (w2 != w || h2 != h) {
         stbi_image_free(pixels);
-        result.error = Error("loader.malformed", "The image's size changed while it was decoded.", path);
+        result.error = Error(caliper_codes::kLoaderMalformed, "The image's size changed while it was decoded.", path);
         return result;
     }
     const std::size_t n = static_cast<std::size_t>(uw * uh * static_cast<uint64_t>(out_channels));
@@ -108,7 +109,7 @@ TensorReadResult read_image(const std::string& path, int channels, const ReaderL
         data.assign(pixels, pixels + n);
     } catch (...) {
         stbi_image_free(pixels);
-        result.error = Error("loader.too_large", "Memory for the image could not be allocated.", path);
+        result.error = Error(caliper_codes::kLoaderTooLarge, "Memory for the image could not be allocated.", path);
         return result;
     }
     stbi_image_free(pixels);

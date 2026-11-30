@@ -356,11 +356,7 @@ def test_fetch_refuses_a_build_that_is_not_the_module(github, checkout, tmp_path
 
 
 def test_fetch_offline_fails_with_a_clear_message(checkout, tmp_path):
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()                                       # nothing listens there now
+    port = 9                                        # discard port: nothing listens and ephemeral binds skip it
     r = subprocess.run([sys.executable, str(FETCH_WASM), "--api", f"http://127.0.0.1:{port}", "--repo", "o/r",
                         "--checkout", str(checkout), "--out", str(tmp_path / "out")],
                        capture_output=True, text=True, timeout=60)  # hang guard

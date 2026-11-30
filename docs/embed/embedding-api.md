@@ -1,8 +1,8 @@
-# Caliper Embed
+# Caliper Embed Reference
 
 Caliper Embed is the framework core. It holds the instrument loader, the service registry, the host-neutral services, `HostRenderer` (Metal or Vulkan), and the tensor bridge. Its code is the static library `libcaliper`. The `caliper-embed` package installs it as one shared library, `libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows. A small C interface sits in front of the library. Thus a host binary runs the instrument canvas inside a view it owns without linking ImGui, torch, or any renderer type.
 
-The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). The guide [Program Embedding](program-embedding.md) shows the steps.
+The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). Start with [Program Embedding](program-embedding.md), then see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 
 This page describes the Caliper Embed interface, not Instrument ABI. Instruments link Caliper SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper SDK. Install the two packages into separate prefixes for full separation.
 
@@ -128,7 +128,7 @@ The header states a thread rule for each service:
 | `caliper.tensor_bridge.v1`, `v1_1`, `v1_2` | Frame thread only. They upload to the GPU. |
 | `caliper.ui.v1` | Frame thread only. It wraps the ImGui and ImPlot contexts, which a host has no use for. |
 
-A host pushes parameters, and an instrument worker produces device tensors, because there is one torch per process and it is never the host torch. The host-side use of the bridge is CPU-staged uploads on the frame thread.
+A host pushes parameters, and an instrument worker produces device tensors. One LibTorch runs per process, and it is never the embedding program's LibTorch. The host-side use of the bridge is CPU-staged uploads on the frame thread.
 
 ## Built-In Tensor Views
 
@@ -158,7 +158,7 @@ Both layouts must be row-major contiguous (strides in elements), with each dimen
 - **CPU.** A CPU-staged upload of the bytes at `data + byte_offset` (path `cpu-staged`). The core copies the bytes before the call returns, so the caller may free or rewrite them at once.
 - **METAL.** Zero-copy. `tensor->data` is an in-process `id<MTLBuffer>` (DLPack `kDLMetal` `data`, the buffer object pointer of the storage). `desc->byte_offset` is the DLPack `byte_offset`, a multiple of 4. The view imports the buffer with a strong retain through `tensor_bridge.v1_2` `import_allocation`. It caches the import per view and imports again when the buffer pointer changes. The renderer reads the buffer in place at `byte_offset` on the GPU. It uses the colormap compute kernel for f32 (path `compute-imported`) and a blit for u8 (`blit-imported`), and sets `info.imported = 1`.
 
-If the device path refuses, the call **fails**. A refusal happens when the active renderer is not Metal, the buffer lives on another GPU, the buffer is shorter than `byte_offset + extent`, or the renderer cannot import. The core never quietly downloads a METAL tensor to the host. A refusal is an error, not a slower success.
+If the device path refuses, the call **fails**. A refusal happens when the active renderer is not Metal, the buffer lives on another GPU, the buffer is shorter than `byte_offset + extent`, or the renderer cannot import. The core never quietly downloads a METAL tensor to CPU memory. A refusal is an error, not a slower success.
 
 `tensor->stream` is passed through. A non-NULL `MTLCommandQueue*` orders the GPU read after the committed work of that queue (bridge v1_1). NULL is the normal case for a caller that made sure the producer finished first.
 
@@ -273,7 +273,7 @@ cmake -S <work>/embed_host -B <work>/embed_host-build -DCMAKE_PREFIX_PATH=<prefi
 cmake --build <work>/embed_host-build
 ```
 
-The `CMakeLists.txt` of `examples/embed_host` calls `cmake_minimum_required`, `project`, and `find_package(caliper-embed 2.0 CONFIG REQUIRED)` only when it is the top-level project, as `examples/hello_world` does with Caliper SDK. It links the same target in both builds. The frameworks serve the window code of the host:
+The `CMakeLists.txt` of `examples/embed_host` calls `cmake_minimum_required`, `project`, and `find_package(caliper-embed 2.0 CONFIG REQUIRED)` only when it is the top-level project, as `examples/hello_world` does with Caliper SDK. It links the same target in both builds. The frameworks serve the window code of the embedding program:
 
 ```cmake
 target_link_libraries(embed_host PRIVATE
@@ -305,12 +305,12 @@ In a torch-free build the core carries no libtorch at all. The libtorch row of t
 | `CALIPER_WITH_TORCH` | ON | OFF skips the PyTorch dependency block (no download, no `find_package(Torch)`) and every target that links torch: `examples/mnist`, `caliper_torch_tests`, and the MSVC torch-DLL copy. No binary carries a libtorch rpath. |
 | `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist`) inside the core build. Each also builds on its own against the installed Caliper SDK. |
 | `CALIPER_BUILD_PYTHON` | OFF | Adds the nanobind extensions `caliper._native` and `caliper._live`. The wheel build sets it ON. |
-| `CALIPER_BUILD_VIEWER` | ON | Builds Caliper Viewer (`caliper_viewer`), the live viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
-| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into the host DuckDB, so `libcaliper`, the embed library, and the `caliper` executable carry that extension. The wheel sets it OFF. |
+| `CALIPER_BUILD_VIEWER` | ON | Builds Caliper Viewer (`caliper-viewer`), the live viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
+| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into core DuckDB, thus `libcaliper`, the embed library, and the `caliper` executable carry that extension. The wheel sets it OFF. |
 
 Three `FetchContent` downloads run in `cmake/Dependencies.cmake`: `sternbild_tokens` (`sternbild::tokens`), `tomlplusplus` (`caliper_host_lib`), and `doctest` (`caliper::sdk_testing` and tests). With `CALIPER_WITH_BUILDER` on, `cmake/Dependencies.cmake` also downloads the `nlohmann/json` archive.
 
-The wheel build sets `CALIPER_BUILD_PYTHON` ON. It sets `CALIPER_WITH_TORCH`, `CALIPER_BUILD_INSTRUMENTS`, `CALIPER_BUILD_EXAMPLES`, `BUILD_TESTS`, `USE_CUDA`, and `CALIPER_WITH_BUILDER` OFF. It builds only the `_native`, `_live`, `_netio` and `caliper_viewer` targets.
+The wheel build sets `CALIPER_BUILD_PYTHON` ON. It sets `CALIPER_WITH_TORCH`, `CALIPER_BUILD_INSTRUMENTS`, `CALIPER_BUILD_EXAMPLES`, `BUILD_TESTS`, `USE_CUDA`, and `CALIPER_WITH_BUILDER` OFF. It builds only the `_native`, `_live`, `_netio` and `caliper-viewer` targets.
 
 ### Embedder Link Lists
 

@@ -87,6 +87,21 @@ from pydantic_ai.messages import (CompactionPart, FunctionToolResultEvent, Model
                                   PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta, ThinkingPart,
                                   SystemPromptPart, ThinkingPartDelta, ToolCallPart, ToolReturnPart)
 
+from caliper._codes_gen import (
+    AGENT_API_ERROR,
+    AGENT_BAD_REQUEST,
+    AGENT_BILLING,
+    AGENT_DENIED,
+    AGENT_FORBIDDEN,
+    AGENT_INTERNAL,
+    AGENT_KEY_REJECTED,
+    AGENT_MODEL_ERROR,
+    AGENT_MODEL_UNAVAILABLE,
+    AGENT_OUT_OF_SCOPE,
+    AGENT_REQUEST_TOO_LARGE,
+    AGENT_RETRIES_EXHAUSTED,
+    AGENT_STREAM_INTERRUPTED,
+)
 from caliper._names_gen import PRODUCT_TITLES, PROGRAM_AGENT
 
 from .acp import Connection, PeerClosed, RpcError
@@ -478,21 +493,21 @@ def classify(error: BaseException, service: str, model_id: str) -> Retry:
     status = getattr(error, "status_code", None)
     detail = _error_message(error)
     if isinstance(error, ModelAuthenticationError) or status == 401:
-        raise AgentError("agent.key_rejected",
+        raise AgentError(AGENT_KEY_REJECTED,
                          f"{service} did not accept the API key (HTTP 401). "
                          "Check or replace the key in the agent pane's settings.", rpc_code=-32000,
                          data={"http_status": 401})
     if isinstance(error, ModelQuotaExceededError) or status == 402:
-        raise AgentError("agent.billing", f"{service} refused the request for billing reasons: {detail}",
+        raise AgentError(AGENT_BILLING, f"{service} refused the request for billing reasons: {detail}",
                          data={"http_status": status})
     if status == 403:
-        raise AgentError("agent.forbidden", f"{service} refused the request for this key (HTTP 403): {detail}",
+        raise AgentError(AGENT_FORBIDDEN, f"{service} refused the request for this key (HTTP 403): {detail}",
                          data={"http_status": 403})
     if isinstance(error, ModelNotFoundError) or status == 404:
-        raise AgentError("agent.model_unavailable",
+        raise AgentError(AGENT_MODEL_UNAVAILABLE,
                          f"The model {model_id} is not available (HTTP 404): {detail}", data={"http_status": 404})
     if status == 413:
-        raise AgentError("agent.request_too_large",
+        raise AgentError(AGENT_REQUEST_TOO_LARGE,
                          "The conversation is too large for one request (HTTP 413). Start a new session.",
                          data={"http_status": 413})
     retry_after = getattr(error, "retry_after", None)
@@ -510,12 +525,12 @@ def classify(error: BaseException, service: str, model_id: str) -> Retry:
     if isinstance(error, ModelConnectionError):
         return Retry("connection", "could not be reached")
     if isinstance(error, ModelRequestRejectedError) or status == 400:
-        raise AgentError("agent.bad_request", f"{service} refused the request (HTTP 400): {detail}",
+        raise AgentError(AGENT_BAD_REQUEST, f"{service} refused the request (HTTP 400): {detail}",
                          data={"http_status": 400})
     if isinstance(error, ModelAPIError):
-        raise AgentError("agent.api_error", f"{service} answered with an error: {detail}",
+        raise AgentError(AGENT_API_ERROR, f"{service} answered with an error: {detail}",
                          data={"http_status": status})
-    raise AgentError("agent.internal", f"The request failed: {type(error).__name__}: {detail}")
+    raise AgentError(AGENT_INTERNAL, f"The request failed: {type(error).__name__}: {detail}")
 
 
 def _backoff(kind: str, attempt: int, scale: float) -> float:
@@ -681,13 +696,13 @@ class TurnRunner:
             # repeat what the pane already shows.
             self._keep_failed_turn()
             retry = classify(exc, self._provider.name, model_id)
-            raise AgentError("agent.stream_interrupted",
+            raise AgentError(AGENT_STREAM_INTERRUPTED,
                              f"The reply broke off because {self._provider.name} {retry.text}. "
                              "Send the prompt again to retry.", retryable=True,
                              data={"http_status": retry.http_status}) from None
         except UnexpectedModelBehavior as exc:
             self._keep_failed_turn()
-            raise AgentError("agent.model_error", f"The model's reply could not be used: {scrub(str(exc))[:500]}")
+            raise AgentError(AGENT_MODEL_ERROR, f"The model's reply could not be used: {scrub(str(exc))[:500]}")
         finally:
             self._run = None
 
@@ -868,7 +883,7 @@ class TurnRunner:
         retry = classify(error, provider.name, model_id)
         attempt = request_context.attempt
         if attempt >= MAX_ATTEMPTS:
-            raise AgentError("agent.retries_exhausted",
+            raise AgentError(AGENT_RETRIES_EXHAUSTED,
                              f"{provider.name} {retry.text}; Caliper tried {attempt} times. Try again later.",
                              retryable=True, data={"http_status": retry.http_status, "attempts": attempt})
         delay = retry.delay if retry.delay is not None else _backoff(retry.kind, attempt, provider.backoff_scale)
@@ -890,7 +905,8 @@ class TurnRunner:
         group = self._group
         command = spec.command
         sink.tool_started(call_id, spec.name, command.name)
-        # As the command layer reads it: a null on an optional argument is the argument left out.
+        # As the command layer reads it: a null or blank string on an optional
+        # argument whose schema excludes it is the argument left out.
         args, _ = drop_null_optionals(args, command.args)
         problem = validate(args, command.args)
         sink.update({"sessionUpdate": "tool_call_update", "toolCallId": call_id,
@@ -931,7 +947,7 @@ class TurnRunner:
             if decision == "rejected":
                 sink.finish(call_id, "failed", [text_content("Denied by the user.")])
                 raise ToolFailed(json.dumps({"error": {
-                    "code": "agent.denied",
+                    "code": AGENT_DENIED,
                     "message": "The user denied this call. Do not try it again in another form; "
                                "say what you wanted to do and ask how to go on."}}))
 
@@ -968,7 +984,7 @@ class TurnRunner:
             # call path itself, whatever the model names.
             sink.finish(call_id, "failed", [text_content("Not run: the command is outside this target's scope.")])
             raise ToolFailed(json.dumps({"error": {
-                "code": "agent.out_of_scope",
+                "code": AGENT_OUT_OF_SCOPE,
                 "message": f"{command.name} is not one of this widget session's tools. Use the handoff tool when "
                            "the request needs more than this target."}}))
         if self.handoff_info is not None:

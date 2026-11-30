@@ -1,10 +1,13 @@
 // agent_settings.cpp: the widget agent's settings in the app (agent_settings.h).
 #include "builder/agent_settings.h"
 
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <caliper_builder/agent/key_store.h>
+#include <caliper_builder/mcp/loopback_http.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -52,7 +55,7 @@ std::string strip_slashes(std::string s) {
 
 struct UrlParts {
     bool ok = false;
-    std::string scheme, host;
+    std::string scheme, host, port, path;
 };
 
 UrlParts parse_url(const std::string& u) {
@@ -89,6 +92,8 @@ UrlParts parse_url(const std::string& u) {
             return p;
     }
     p.host = lower(host);
+    p.port = port;
+    p.path = rest;
     p.ok = (p.scheme == "http" || p.scheme == "https") && !p.host.empty();
     return p;
 }
@@ -151,8 +156,8 @@ std::string list_key(const AgentChoice& c) { return c.preset ? c.preset->id + " 
 
 // Why the key store could not place a key, as the probe's tag.
 std::string key_failure(const caliper_builder::Error& e) {
-    if (e.code == "keystore.not_found") return "No key";
-    if (e.code == "keystore.bad_key") return "Malformed key";
+    if (e.code == caliper_codes::kKeystoreNotFound) return "No key";
+    if (e.code == caliper_codes::kKeystoreBadKey) return "Malformed key";
     return "Unreadable key";
 }
 
@@ -358,18 +363,99 @@ agent::KeyStore* app_key_store(bool hidden) {
     return system.get();
 }
 
+// ---- local Ollama first-run detection -----------------------------------------------------
+
+namespace {
+
+bool is_default_ollama_url(const std::string& url) {
+    const UrlParts p = parse_url(url);
+    return p.ok && p.scheme == "http" && (p.host == "localhost" || p.host == "127.0.0.1") && p.port == "11434" &&
+           strip_slashes(p.path) == "/v1";
+}
+
+}  // namespace
+
+LocalOllamaOffer probe_local_ollama(const std::string& address, int timeout_ms, const std::atomic<bool>* cancel) {
+    LocalOllamaOffer out;
+    const UrlParts u = parse_url(address);
+    // Strict local-only guard: plain HTTP on 127.0.0.1 or localhost only, never DNS or remote hosts.
+    if (!u.ok || u.scheme != "http" || (u.host != "127.0.0.1" && u.host != "localhost") || u.port.empty()) return out;
+    const int port = std::stoi(u.port);
+    if (port < 1 || port > 65535) return out;
+    std::string base = "http://" + u.host + ":" + u.port;
+    std::string path = strip_slashes(u.path);
+    if (path.empty()) path = "/v1";
+    else if (path.size() < 3 || path.compare(path.size() - 3, 3, "/v1") != 0) path += "/v1";
+    const std::string normalized_base = base + path;
+
+    caliper_builder::mcp::HttpLimits lim;
+    const int total = std::clamp(timeout_ms, 50, 5000);
+    lim.connect_timeout_ms = std::min(total, 250);
+    lim.read_timeout_ms = total;
+    lim.total_timeout_ms = total;
+    lim.max_body_bytes = 1u << 20;
+
+    caliper_builder::mcp::HttpRequest req;
+    req.method = "GET";
+    req.target = "/api/tags";
+    const caliper_builder::mcp::HttpResponse resp =
+        caliper_builder::mcp::loopback_http_request("127.0.0.1", port, req, lim, cancel);
+    if (resp.ok() && resp.status == 200) {
+        const json j = json::parse(resp.body, nullptr, false);
+        if (!j.is_object() || !j.contains("models") || !j["models"].is_array()) return out;
+        out.detected = true;
+        out.base_url = normalized_base;
+        std::string tool_candidate;
+        std::string any_candidate;
+        for (const json& item : j["models"]) {
+            if (!item.is_object()) continue;
+            std::string name;
+            if (item.contains("name") && item["name"].is_string()) name = item["name"].get<std::string>();
+            else if (item.contains("model") && item["model"].is_string()) name = item["model"].get<std::string>();
+            if (name.empty() || name.size() > 256) continue;
+            if (out.models.size() < 256) out.models.push_back(name);
+            bool has_caps = false;
+            bool supports_tools = false;
+            if (item.contains("capabilities") && item["capabilities"].is_array()) {
+                has_caps = true;
+                for (const json& cap : item["capabilities"])
+                    if (cap.is_string() && cap.get_ref<const std::string&>() == "tools") supports_tools = true;
+            }
+            if (supports_tools && tool_candidate.empty()) tool_candidate = name;
+            if (!has_caps && any_candidate.empty()) any_candidate = name;
+        }
+        out.model = !tool_candidate.empty() ? tool_candidate : any_candidate;
+        return out;
+    }
+    // Fallback when a very large /api/tags reply uses chunked transfer encoding:
+    // GET /api/version is ~20 bytes with Content-Length and confirms Ollama.
+    if (resp.error.code == caliper_codes::kHttpBadResponse && resp.error.message.find("transfer coding") != std::string::npos) {
+        req.target = "/api/version";
+        const caliper_builder::mcp::HttpResponse ver =
+            caliper_builder::mcp::loopback_http_request("127.0.0.1", port, req, lim, cancel);
+        if (ver.ok() && ver.status == 200) {
+            const json j = json::parse(ver.body, nullptr, false);
+            if (j.is_object() && j.contains("version") && j["version"].is_string()) {
+                out.detected = true;
+                out.base_url = normalized_base;
+            }
+        }
+    }
+    return out;
+}
+
 // ---- the probe's answer -------------------------------------------------------------------
 
 std::string probe_problem_name(const std::string& code) {
-    if (code == "probe.unreachable") return "Server unreachable";
-    if (code == "probe.timeout") return "Timeout";
-    if (code == "probe.key_rejected") return "Key rejected";
-    if (code == "probe.forbidden") return "Access refused";
-    if (code == "probe.model_unavailable") return "Model unavailable";
-    if (code == "probe.server_error") return "Server error";
-    if (code == "probe.cut_off") return "Reply cut off";
-    if (code == "probe.no_key") return "No key";
-    if (code == "agent.offline") return "Offline";
+    if (code == caliper_codes::kProbeUnreachable) return "Server unreachable";
+    if (code == caliper_codes::kProbeTimeout) return "Timeout";
+    if (code == caliper_codes::kProbeKeyRejected) return "Key rejected";
+    if (code == caliper_codes::kProbeForbidden) return "Access refused";
+    if (code == caliper_codes::kProbeModelUnavailable) return "Model unavailable";
+    if (code == caliper_codes::kProbeServerError) return "Server error";
+    if (code == caliper_codes::kProbeCutOff) return "Reply cut off";
+    if (code == caliper_codes::kProbeNoKey) return "No key";
+    if (code == caliper_codes::kAgentOffline) return "Offline";
     return "Probe failed";
 }
 
@@ -478,6 +564,18 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
     if (in.note) {
         L.note = {fx, y, std::min(fw, bw("Shared GPU")), m.line};
         y += m.line + m.gap;
+    }
+    if (in.ollama_offer) {
+        const float tw = std::min(fw, bw("Ollama detected"));
+        const float uw = std::min(fw, bw("Use Ollama"));
+        L.ollama_tag = {fx, y, tw, m.row};
+        if (tw + m.gap + uw <= fw) {
+            L.use_ollama = {fx + tw + m.gap, y, uw, m.row};
+        } else {
+            y += m.row + m.gap;
+            L.use_ollama = {fx, y, uw, m.row};
+        }
+        y += m.row + m.gap;
     }
     y += m.gap;
 
@@ -756,6 +854,13 @@ void run_probe_child(const std::shared_ptr<ProbeShared>& shared, const acp::Spaw
 
 }  // namespace
 
+struct AgentSettings::OllamaDetectShared {
+    std::mutex m;
+    std::atomic<bool> cancel{false};
+    bool done = false;
+    LocalOllamaOffer offer;
+};
+
 struct AgentSettings::Runner {
     std::shared_ptr<ProbeShared> shared;
     bool list_only = false;
@@ -768,10 +873,47 @@ AgentSettings::AgentSettings() = default;
 AgentSettings::~AgentSettings() { shutdown(); }
 
 void AgentSettings::start(Options o) {
+    shutdown();
     options_ = std::move(o);
+    ollama_offer_ = {};
     std::string why;
     if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log)
         options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
+    // First run with no provider set up: one short local-only probe on loopback.
+    if (data_.preset.empty() && !options_.ollama_detect_url.empty()) {
+        auto shared = std::make_shared<OllamaDetectShared>();
+        ollama_detect_ = shared;
+        const std::string url = options_.ollama_detect_url;
+        const int timeout_ms = options_.ollama_detect_timeout_ms;
+        std::thread([shared, url, timeout_ms] {
+            LocalOllamaOffer found = probe_local_ollama(url, timeout_ms, &shared->cancel);
+            std::lock_guard<std::mutex> lock(shared->m);
+            if (!shared->cancel.load()) shared->offer = std::move(found);
+            shared->done = true;
+        }).detach();
+    }
+}
+
+bool AgentSettings::ollama_detecting() const {
+    if (!ollama_detect_) return false;
+    std::lock_guard<std::mutex> lock(ollama_detect_->m);
+    return !ollama_detect_->done;
+}
+
+bool AgentSettings::accept_ollama_offer() {
+    if (!ollama_offer_.detected) return false;
+    cancel_key();
+    data_.preset = "ollama";
+    AgentProviderChoice& pc = data_.providers["ollama"];
+    if (!is_default_ollama_url(ollama_offer_.base_url)) pc.base_url = ollama_offer_.base_url;
+    else pc.base_url.clear();
+    if (!ollama_offer_.model.empty() && pc.model.empty()) pc.model = ollama_offer_.model;
+    const AgentChoice c = choice();
+    if (!ollama_offer_.models.empty()) listed_[list_key(c)] = ollama_offer_.models;
+    answer_ = {};
+    changed();
+    if (options_.log) options_.log("provider", "Ollama", "first-run offer");
+    return true;
 }
 
 void AgentSettings::set_open(bool open) {
@@ -874,7 +1016,7 @@ bool AgentSettings::save_key() {
     const caliper_builder::Error e = options_.keys->set(c.account, key_text_);
     agent::wipe(&key_text_);
     if (e) {
-        key_problem_ = e.code == "keystore.bad_key" ? "Malformed key" : "Not saved";
+        key_problem_ = e.code == caliper_codes::kKeystoreBadKey ? "Malformed key" : "Not saved";
         return false;
     }
     key_problem_.clear();
@@ -943,9 +1085,9 @@ void AgentSettings::run_probe(std::vector<std::string> extra, bool list_only) {
         const fs::path source(options_.source);
         spawn.env = {{"PYTHONPATH", (source / "python").string()},
                      {"PYTHONDONTWRITEBYTECODE", "1"},
-                     {"CALIPER_PROBE_HEARTBEAT", "1"}};
+                     {caliper_env::kProbeHeartbeat, "1"}};
     } else {
-        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}, {"CALIPER_PROBE_HEARTBEAT", "1"}};
+        spawn.env = {{"PYTHONDONTWRITEBYTECODE", "1"}, {caliper_env::kProbeHeartbeat, "1"}};
     }
     for (const auto& v : options_.probe_env) spawn.env.push_back(v);
     spawn.env_remove = options_.probe_env_remove;
@@ -997,6 +1139,21 @@ void AgentSettings::set_override(const std::string& name, const std::string& val
 }
 
 void AgentSettings::frame() {
+    if (ollama_detect_) {
+        bool ready = false;
+        LocalOllamaOffer found;
+        {
+            std::lock_guard<std::mutex> lock(ollama_detect_->m);
+            if (ollama_detect_->done) {
+                ready = true;
+                found = std::move(ollama_detect_->offer);
+            }
+        }
+        if (ready) {
+            ollama_detect_.reset();
+            if (data_.preset.empty() && found.detected) ollama_offer_ = std::move(found);
+        }
+    }
     if (!runner_ || !runner_->shared) return;
     acp::RunResult r;
     {
@@ -1111,6 +1268,10 @@ std::vector<std::string> AgentSettings::visible_text() const {
     for (const auto& p : agent::provider_presets()) out.push_back(p.name);
     const std::string note = gpu_note();
     if (!note.empty()) out.push_back(note);
+    if (has_ollama_offer()) {
+        out.push_back("Ollama detected");
+        out.push_back("Use Ollama");
+    }
     if (c.preset) out.push_back(c.preset->api == "claude" ? c.preset->base_url : c.base_url);
     for (const auto& w : warnings()) out.push_back(w);
     out.push_back(c.model.empty() && c.preset && c.preset->api == "claude" ? model_name(c, kClaudeWidgetModel)
@@ -1171,6 +1332,7 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
     in.key_set = ks == KeyStatus::set;
     in.key_field = in.key_row && (key_editing_ || ks == KeyStatus::not_set);
     in.note = !gpu_note().empty();
+    in.ollama_offer = has_ollama_offer();
     in.problems = (int)answer_.problems.size() + (answer_.failure.empty() ? 0 : 1);
     in.state = !state().empty();
     in.cache_note = cache_note();
@@ -1184,6 +1346,10 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
 
 void AgentSettings::shutdown() {
     cancel_key();
+    if (ollama_detect_) {
+        ollama_detect_->cancel.store(true);
+        ollama_detect_.reset();
+    }
     if (runner_ && runner_->shared) {
         // A probe still running: its child, which may hold the key in its
         // environment, ends now; its thread reaps it. Nothing here waits.
@@ -1314,6 +1480,9 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
             choose_preset(presets[i].id);
     }
     if (!lay.note.empty()) tag(L, dl, lay.note, gpu_note(), L.accent);
+    if (!lay.ollama_tag.empty()) tag(L, dl, lay.ollama_tag, "Ollama detected", L.accent);
+    if (!lay.use_ollama.empty() && house_button(L, dl, lay.use_ollama, "##settings.use_ollama", "Use Ollama", true, true))
+        accept_ollama_offer();
 
     // Base URL.
     label(lay.base_url_label, "Base URL");

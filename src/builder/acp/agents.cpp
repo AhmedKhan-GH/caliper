@@ -1,5 +1,7 @@
 #include <caliper_builder/acp/agents.h>
 
+#include "caliper_codes.gen.h"
+
 namespace caliper_builder::acp {
 
 const std::vector<AgentPreset>& known_agents() {
@@ -26,13 +28,13 @@ const AgentPreset* find_agent_preset(const std::string& id) {
 
 Error split_command_line(const std::string& text, std::vector<std::string>* argv) {
     argv->clear();
-    if (text.size() > 64 * 1024) return {"acp.bad_command", "The command is longer than 64 KiB."};
+    if (text.size() > 64 * 1024) return {caliper_codes::kAcpBadCommand, "The command is longer than 64 KiB."};
     std::string word;
     bool in_word = false;
     enum { plain, single_quoted, double_quoted } mode = plain;
     for (std::size_t i = 0; i < text.size(); ++i) {
         const char c = text[i];
-        if (c == '\0') return {"acp.bad_command", "The command contains a NUL byte."};
+        if (c == '\0') return {caliper_codes::kAcpBadCommand, "The command contains a NUL byte."};
         switch (mode) {
             case plain:
                 if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
@@ -48,7 +50,7 @@ Error split_command_line(const std::string& text, std::vector<std::string>* argv
                     mode = double_quoted;
                     in_word = true;
                 } else if (c == '\\') {
-                    if (i + 1 >= text.size()) return {"acp.bad_command", "The command ends with a backslash."};
+                    if (i + 1 >= text.size()) return {caliper_codes::kAcpBadCommand, "The command ends with a backslash."};
                     word += text[++i];
                     in_word = true;
                 } else {
@@ -72,9 +74,9 @@ Error split_command_line(const std::string& text, std::vector<std::string>* argv
                 break;
         }
     }
-    if (mode != plain) return {"acp.bad_command", "The command has a quote that is not closed."};
+    if (mode != plain) return {caliper_codes::kAcpBadCommand, "The command has a quote that is not closed."};
     if (in_word) argv->push_back(word);
-    if (argv->empty()) return {"acp.bad_command", "The command is empty."};
+    if (argv->empty()) return {caliper_codes::kAcpBadCommand, "The command is empty."};
     return {};
 }
 

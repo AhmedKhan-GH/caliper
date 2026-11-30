@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 
+from ._codes_gen import PROGRAM_OVER_LIMITS
 from ._programs_types import _OutputRemoval, _Program
 
 
@@ -44,7 +45,7 @@ def _check_output_capacity(program_id) -> None:
         return
     removals = sum(isinstance(args[0], _OutputRemoval) for _, args in _mod._OUTPUT_EVENTS)
     if len(_mod._PROGS) + len(_mod._DRAWN) + removals >= _mod._OUTPUT_CONTROL_MAX:
-        raise RuntimeError("program.over_limits: installed programs and pending output removals "
+        raise RuntimeError(f"{PROGRAM_OVER_LIMITS}: installed programs and pending output removals "
                            f"occupy all {_mod._OUTPUT_CONTROL_MAX} slots; retry after removal completes")
 
 

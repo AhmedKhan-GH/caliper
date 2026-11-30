@@ -61,6 +61,35 @@ test.describe('run controls and the controls panel', () => {
     }
   });
 
+  test('the controls panel dispatches caliper-controls-change when controls arrive', async ({ page }) => {
+    prod = await startProducer(['--controls']);
+    await page.addInitScript(() => {
+      const seen: { type: string; detail: unknown }[] = [];
+      (window as unknown as { __controlsChangeEvents: typeof seen }).__controlsChangeEvents = seen;
+      for (const name of ['caliper-controls-change', 'caliper-controls']) {
+        document.addEventListener(name, (e) => seen.push({ type: e.type, detail: (e as CustomEvent).detail }));
+      }
+    });
+    await open(page, prod.url, 6);
+    await roundTrip(panel(page)).toBeVisible();
+    await roundTrip.poll(async () => page.evaluate(() =>
+      (window as unknown as { __controlsChangeEvents: { type: string; detail: unknown }[] }).__controlsChangeEvents.length,
+    )).toBeGreaterThan(0);
+    const events = await page.evaluate(() =>
+      (window as unknown as {
+        __controlsChangeEvents: {
+          type: string;
+          detail: { type?: string; run?: { state?: string }; params?: unknown[]; actions?: unknown[] } | null;
+        }[];
+      }).__controlsChangeEvents,
+    );
+    expect(events.some((e) => e.type === 'caliper-controls')).toBe(false);
+    const latest = events.filter((e) => e.type === 'caliper-controls-change').at(-1)?.detail;
+    expect(latest).toMatchObject({ type: 'controls', run: { state: 'running' } });
+    expect(Array.isArray(latest?.params) && latest.params.length > 0).toBe(true);
+    expect(Array.isArray(latest?.actions) && latest.actions.length > 0).toBe(true);
+  });
+
   test('a header with run-controls pauses and resumes too', async ({ page }) => {
     prod = await startProducer(['--controls']);
     await open(page, prod.url, 6);

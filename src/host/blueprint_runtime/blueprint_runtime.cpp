@@ -2,6 +2,7 @@
 // textures, the drawing of each primitive and the runtime that lays a blueprint
 // out and keeps its panels' data.
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_live_host.h"
 #include "blueprint_runtime/blueprint_shortcuts.h"
@@ -1819,8 +1820,8 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
                                                                    content.GetSize(), so, scenes_->by_panel[panel], sink);
         // An entity that draws nothing says why, over the picture: its path and its code.
         for (const EntityDraw& d : blueprint_scene_content(ep.scene).draws)
-            if (d.error && d.error.code != "entity.no_data") {
-                const char* label = d.error.code == "entity.limit" ? "Over limit" : "Wrong shape";
+            if (d.error && d.error.code != caliper_codes::kEntityNoData) {
+                const char* label = d.error.code == caliper_codes::kEntityLimit ? "Over limit" : "Wrong shape";
                 ImGui::GetWindowDrawList()->AddText(ImVec2(content.Min.x + 8, content.Max.y - 22), sternbild::col::error_text,
                                                     (std::string(label) + " " + d.entity + " (" + d.error.code + ")").c_str());
                 break;
@@ -1911,7 +1912,7 @@ void BlueprintRuntime::invalidate() {
 
 namespace {
 
-bool out_of_range(const caliper_builder::Error& e) { return e && e.code == "resolve.out_of_range"; }
+bool out_of_range(const caliper_builder::Error& e) { return e && e.code == caliper_codes::kResolveOutOfRange; }
 
 }  // namespace
 
@@ -2011,7 +2012,7 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
             data = source_->resolve(*blueprint_, e.panel.id);
         } else {
             data.panel = e.panel.id;
-            data.error = caliper_builder::Error("resolve.unavailable", "No source of data is attached.", "");
+            data.error = caliper_builder::Error(caliper_codes::kResolveUnavailable, "No source of data is attached.", "");
         }
         prepare(e, data);
         if (!source_) e.view.data.state = {PanelStateKind::offline, "No data source", ""};
@@ -2210,7 +2211,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         data = source_->resolve(*blueprint_preview_, lp.id);
                     } else {
                         data.panel = lp.id;
-                        data.error = caliper_builder::Error("resolve.unavailable", "No source of data is attached.", "");
+                        data.error = caliper_builder::Error(caliper_codes::kResolveUnavailable, "No source of data is attached.", "");
                     }
                     prepare(e, data, &*blueprint_preview_);
                 }

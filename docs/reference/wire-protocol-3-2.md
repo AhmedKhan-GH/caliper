@@ -269,7 +269,7 @@ The hub announces `scenes` to producers and viewers. It removes the views of kin
 | `CALIPER_NET_SCENE_DEFAULT_MAX_EXTENT` | 1,024 | Default `max_extent` |
 | `CALIPER_NET_SCENE_LIMIT_MAX_EXTENT` | 8,192 | Largest `max_extent` |
 
-A batch must also fit in one 64 MiB frame because Caliper Python sends no split updates yet. It refuses a larger batch at the call.
+A scene batch can hold up to `CALIPER_NET_MAX_UPDATE_BYTES` (512 MiB), and Caliper Python refuses a larger batch at the call. In the piece form (`scene_pieces`), Caliper Python splits each resource above 8 MiB into RESOURCE parts. Each buffer resource holds up to 128 MiB (`CALIPER_NET_RESOURCE_VERSION_MAX_BYTES`), and each texture resource holds up to 256 MiB (`CALIPER_NET_RESOURCE_TEXTURE_VERSION_MAX_BYTES`). For array-form SCENE_UPDATE messages above 64 MiB, `caliper._wire.split_update` splits an update into up to `CALIPER_NET_MAX_PIECES` (16) pieces.
 
 ## Error Codes and Check Order
 
@@ -294,7 +294,7 @@ A receiver of this version handles the rest of the 3.2 draft by the rules of [Ve
 | A section the viewer does not use, such as `stamp` | Ignores the section, says so in the scene view, and draws the rest of the message |
 | An unknown part, a bad entity path, a section of the wrong dtype or shape, strip lengths that do not add up, or a batch over a limit | Answers ERROR `bad_request` |
 
-A 3.1 peer announces no `scenes`, so it receives no scene view and no scene message; a 3.1 decoder finds the 3.2 frames well formed, with their types unknown to it. A viewer that announces `scenes` without `scene_pieces` receives every batch with its arrays from a producer. Behind a hub, which takes the piece form from the producer, such a viewer receives the structure of a scene alone for the batches that came in the piece form: cameras, entity transforms, the class table and clears.
+A 3.1 peer does not announce `scenes`, thus it receives no scene view and no scene message. A 3.1 decoder finds the 3.2 frames well formed, with their message types unknown to it. Caliper Python sends drawable batches in the piece form (`scene_pieces`). A viewer that announces `scenes` without `scene_pieces` receives scene structure only: cameras, entity transforms, class tables, and clears. This rule applies both directly from Caliper Python and behind a hub. Codecs and `SplitUpdates` continue to decode and assemble per-shape and split updates.
 
 ## Readings of the Draft
 
@@ -367,7 +367,7 @@ An update whose frame would pass 64 MiB travels as 2 to 16 SCENE_UPDATE pieces w
 | `first` | An object from the name of each array section of this piece to the first row of the whole array that it holds |
 | `rows` | Piece 0 only: an object from the name of each array of the update to its rows |
 
-A piece holds a contiguous range of rows of some arrays, cut along their first axis, and the stamp whole; piece 0 carries the part's keys. The codecs check a piece's `split` and that `first` names exactly its arrays, and put the update together: `SplitUpdates` in Python and TypeScript and `wire::SplitUpdates` in C++ allocate each array when its first rows arrive, refuse a whole update over 512 MiB (`CALIPER_NET_MAX_UPDATE_BYTES`), overlapping rows, a piece twice or a piece that differs from piece 0, and check the whole update as an unsplit one once every piece and row has arrived. A newer update of the same entity part discards an incomplete one, and at most 2 incomplete updates are held per subscription, the oldest going first. The test encoder creates these legacy pieces for recording fixtures. Production senders use RESOURCE parts.
+A piece holds a contiguous range of rows of some arrays, cut along their first axis, and the stamp whole; piece 0 carries the part's keys. The codecs check a piece's `split` and that `first` names exactly its arrays, and put the update together: `SplitUpdates` in Python and TypeScript and `wire::SplitUpdates` in C++ allocate each array when its first rows arrive, refuse a whole update over 512 MiB (`CALIPER_NET_MAX_UPDATE_BYTES`), overlapping rows, a piece twice or a piece that differs from piece 0, and check the whole update as an unsplit one once every piece and row has arrived. A newer update of the same entity part discards an incomplete one, and at most 2 incomplete updates are held per subscription, the oldest going first. In Caliper Python, `caliper._wire.split_update` creates these pieces for array-form updates and recording fixtures. Production senders use RESOURCE parts.
 
 ### Recording Messages
 

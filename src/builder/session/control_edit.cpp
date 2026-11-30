@@ -11,6 +11,8 @@
 // row when there is none. An edit that adds a control to a version 0 blueprint
 // raises the version to 1 in the same edit, so the edit and the number are
 // one undo step.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/blueprint_edit.h>
 
 #include <caliper_builder/blueprint/control.h>
@@ -271,9 +273,9 @@ Error merge_options(blueprint::ControlOptions& options, const json& patch, const
         options = blueprint::ControlOptions{};
         return {};
     }
-    if (!patch.is_object()) return fail("blueprint.wrong_type", "options is a table.", where);
+    if (!patch.is_object()) return fail(caliper_codes::kBlueprintWrongType, "options is a table.", where);
     auto wrong = [&](const std::string& key, const char* what) {
-        return fail("blueprint.wrong_type", "The option " + key + " is " + what + ".", where + "." + key);
+        return fail(caliper_codes::kBlueprintWrongType, "The option " + key + " is " + what + ".", where + "." + key);
     };
     auto text = [&](std::optional<std::string>& slot, const json& v) {
         if (v.is_null()) slot.reset();
@@ -287,7 +289,9 @@ Error merge_options(blueprint::ControlOptions& options, const json& patch, const
             std::optional<double>& slot = key == "min" ? options.min : options.max;
             if (blueprint::looks_like_reference(v)) {
                 auto r = blueprint::parse_reference(v);
-                if (!r) return fail("blueprint.bad_reference", "The option " + key + " is not a binding reference.", at);
+                if (!r)
+                    return fail(caliper_codes::kBlueprintBadReference,
+                                "The option " + key + " is not a binding reference.", at);
                 slot.reset();
                 options.references[key] = *r;
                 continue;
@@ -318,8 +322,10 @@ Error merge_options(blueprint::ControlOptions& options, const json& patch, const
                     ch.table = true;
                     for (const auto& [k, x] : item.items())
                         if (k != "value" && k != "label" && k != "key")
-                            return fail("blueprint.unknown_key", "A choice has the keys value, label and key.", at);
-                    if (!item.contains("value")) return fail("blueprint.missing_key", "A choice needs its value.", at);
+                            return fail(caliper_codes::kBlueprintUnknownKey,
+                                        "A choice has the keys value, label and key.", at);
+                    if (!item.contains("value"))
+                        return fail(caliper_codes::kBlueprintMissingKey, "A choice needs its value.", at);
                     ch.value = item["value"];
                     if (item.contains("label") && !item["label"].is_string()) return wrong(key, "a list of choices");
                     if (item.contains("key") && !item["key"].is_string()) return wrong(key, "a list of choices");
@@ -358,7 +364,7 @@ Error merge_options(blueprint::ControlOptions& options, const json& patch, const
                 } else if (auto r = blueprint::parse_reference(field)) {
                     options.bound_text->fields[name] = *r;
                 } else {
-                    return fail("blueprint.bad_reference",
+                    return fail(caliper_codes::kBlueprintBadReference,
                                 "The field " + name + " is a source id or a binding reference.", at + "." + name);
                 }
             }
@@ -366,7 +372,7 @@ Error merge_options(blueprint::ControlOptions& options, const json& patch, const
             if (!v.is_null() && !v.is_object()) return wrong(key, "an extension table");
             options.x = v;
         } else {
-            return fail("blueprint.unknown_option", "A control has no option " + key + ".", at);
+            return fail(caliper_codes::kBlueprintUnknownOption, "A control has no option " + key + ".", at);
         }
     }
     return {};
@@ -375,7 +381,7 @@ Error merge_options(blueprint::ControlOptions& options, const json& patch, const
 Error set_kind(Control& c, const json& v, const std::string& where) {
     const auto kind = v.is_string() ? blueprint::control_kind_from_name(v.get<std::string>()) : std::nullopt;
     if (!kind)
-        return fail("blueprint.unknown_control_kind",
+        return fail(caliper_codes::kBlueprintUnknownControlKind,
                     "A control's kind is slider, button, range, toggle, picker, text, segmented, readout or transport.",
                     where);
     c.kind = *kind;
@@ -445,15 +451,16 @@ json control_result_json(const Control& c) {
 
 BlueprintEdit control_create(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     if (s.instrument.layout_locked.value_or(false))
-        return refuse(fail("layout.locked",
+        return refuse(fail(caliper_codes::kLayoutLocked,
                            "The instrument's layout is locked, so you cannot add a control; unlock the layout with "
                            "layout.lock first.",
                            "instrument.layout_locked"));
     const std::string id = str_arg(args, "id");
     if (s.find_control(id))
-        return refuse(fail("control.exists", "The blueprint already has a control " + id + "; choose another id.", "args.id"));
+        return refuse(fail(caliper_codes::kControlExists,
+                           "The blueprint already has a control " + id + "; choose another id.", "args.id"));
     if (s.find_panel(id))
-        return refuse(fail("blueprint.duplicate_id",
+        return refuse(fail(caliper_codes::kBlueprintDuplicateId,
                            "The blueprint has a panel " + id + ", and panels and controls share one set of ids; choose "
                            "another id.",
                            "args.id"));
@@ -464,7 +471,8 @@ BlueprintEdit control_create(const blueprint::Blueprint& s, const json& args, co
     if (args.contains("title") && args["title"].is_string()) c.title = args["title"].get<std::string>();
     if (args.contains("closable")) {
         if (!args["closable"].is_boolean())
-            return refuse(fail("blueprint.wrong_type", "A control's closable flag is true or false.", "args.closable"));
+            return refuse(fail(caliper_codes::kBlueprintWrongType, "A control's closable flag is true or false.",
+                               "args.closable"));
         c.closable = args["closable"].get<bool>();
     }
     if (args.contains("options"))
@@ -480,7 +488,7 @@ BlueprintEdit control_create(const blueprint::Blueprint& s, const json& args, co
         const std::string where = str_arg(place, "where");
         const double share = place.contains("ratio") && place["ratio"].is_number() ? place["ratio"].get<double>() : 0.5;
         if (!layout || !layout_places(*layout, target))
-            return refuse(fail(s.find_control(target) ? "control.not_found" : "panel.not_found",
+            return refuse(fail(s.find_control(target) ? caliper_codes::kControlNotFound : caliper_codes::kPanelNotFound,
                                "The layout has no panel or control " + target + " to place the new control next to.",
                                "args.place.target"));
         place_next_to(*layout, target, id, where, share);
@@ -494,7 +502,8 @@ BlueprintEdit control_create(const blueprint::Blueprint& s, const json& args, co
 BlueprintEdit control_patch(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const std::string id = str_arg(args, "id");
     const std::size_t index = control_index(s, id);
-    if (index == s.controls.size()) return refuse(fail("control.not_found", "The blueprint has no control " + id + ".", "args.id"));
+    if (index == s.controls.size())
+        return refuse(fail(caliper_codes::kControlNotFound, "The blueprint has no control " + id + ".", "args.id"));
     const json patch = args.contains("patch") && args["patch"].is_object() ? args["patch"] : json::object();
     blueprint::Blueprint next = s;
     Control& c = next.controls[index];
@@ -505,20 +514,22 @@ BlueprintEdit control_patch(const blueprint::Blueprint& s, const json& args, con
         } else if (key == "title") {
             if (v.is_null()) c.title.reset();
             else if (v.is_string()) c.title = v.get<std::string>();
-            else return refuse(fail("blueprint.wrong_type", "A control's title is text.", where));
+            else return refuse(fail(caliper_codes::kBlueprintWrongType, "A control's title is text.", where));
         } else if (key == "closable") {
             if (v.is_null()) c.closable.reset();
             else if (v.is_boolean()) c.closable = v.get<bool>();
-            else return refuse(fail("blueprint.wrong_type", "A control's closable flag is true or false.", where));
+            else return refuse(fail(caliper_codes::kBlueprintWrongType, "A control's closable flag is true or false.", where));
         } else if (key == "bind") {
-            if (!v.is_string()) return refuse(fail("blueprint.wrong_type", "A control's bind is a target string.", where));
+            if (!v.is_string())
+                return refuse(fail(caliper_codes::kBlueprintWrongType, "A control's bind is a target string.", where));
             c.bind = v.get<std::string>();
         } else if (key == "options") {
             if (Error e = merge_options(c.options, v, where)) return refuse(std::move(e));
         } else if (key == "id") {
-            return refuse(fail("control.id_immutable", "A control's id cannot change; remove it and create another.", where));
+            return refuse(fail(caliper_codes::kControlIdImmutable,
+                               "A control's id cannot change; remove it and create another.", where));
         } else {
-            return refuse(fail("blueprint.unknown_key", "A control has no key " + key + ".", where));
+            return refuse(fail(caliper_codes::kBlueprintUnknownKey, "A control has no key " + key + ".", where));
         }
     }
     raise_version(next);
@@ -529,14 +540,15 @@ BlueprintEdit control_patch(const blueprint::Blueprint& s, const json& args, con
 BlueprintEdit control_remove(const blueprint::Blueprint& s, const json& args, const blueprint::SourceResolver& resolver) {
     const std::string id = str_arg(args, "id");
     const std::size_t index = control_index(s, id);
-    if (index == s.controls.size()) return refuse(fail("control.not_found", "The blueprint has no control " + id + ".", "args.id"));
+    if (index == s.controls.size())
+        return refuse(fail(caliper_codes::kControlNotFound, "The blueprint has no control " + id + ".", "args.id"));
     if (s.instrument.layout_locked.value_or(false))
-        return refuse(fail("layout.locked",
+        return refuse(fail(caliper_codes::kLayoutLocked,
                            "The instrument's layout is locked, so you cannot remove a control; unlock the layout with "
                            "layout.lock first.",
                            "instrument.layout_locked"));
     if (!s.controls[index].closable.value_or(true))
-        return refuse(fail("control.not_closable",
+        return refuse(fail(caliper_codes::kControlNotClosable,
                            "The control " + id + " is not closable; set closable to true before removing it.",
                            "args.id"));
     blueprint::Blueprint next = s;
@@ -557,7 +569,9 @@ BlueprintEdit apply_control_edit(const blueprint::Blueprint& blueprint, std::str
     if (name == "control.create") return control_create(blueprint, args, resolver);
     if (name == "control.patch") return control_patch(blueprint, args, resolver);
     if (name == "control.remove") return control_remove(blueprint, args, resolver);
-    return refuse(fail("command.unknown", "This is not a command that edits the blueprint's controls.", std::string(name)));
+    return refuse(
+        fail(caliper_codes::kCommandUnknown, "This is not a command that edits the blueprint's controls.",
+             std::string(name)));
 }
 
 }  // namespace caliper_builder

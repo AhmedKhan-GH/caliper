@@ -453,17 +453,17 @@ void Hub::Impl::resync_scene(Session& s, Channel& ch, VSub& v) {
     v.transforms_pending.clear();
     if (ch.scene_forgotten && ch.up_sub && !ch.up_request && s.producer) {
         ch.scene_forgotten = false;
-        send_subscribe(s, ch);
+        if (!send_subscribe(s, ch)) ch.scene_forgotten = true;
     }
 }
 
-bool Hub::Impl::send_scene_frame(Peer& p, VSub& v, const ScenePtr& msg, bool state) {
+SendStatus Hub::Impl::send_scene_frame(Peer& p, VSub& v, const ScenePtr& msg, bool state) {
     if (msg->raw) {   // a scene program's RESOURCE, as it came
-        if (!server.send(p.conn, msg->frame)) {
-            overflow(p.conn);
-            return false;
+        if (!can_queue(p.conn, msg->frame->size()) || !server.send(p.conn, msg->frame)) {
+            ++c.backpressured;
+            return SendStatus::Backpressured;
         }
-        return true;
+        return SendStatus::Sent;
     }
     Json meta = msg->meta;
     meta.set("sub", v.sub);
@@ -472,22 +472,24 @@ bool Hub::Impl::send_scene_frame(Peer& p, VSub& v, const ScenePtr& msg, bool sta
         std::vector<uint8_t> head;
         if (!wire::encode_head(msg->type, meta, msg->lens, msg->tail_len(), &head, nullptr,
                                CALIPER_NET_PROTOCOL_MINOR, msg->flags))
-            return false;
-        if (!server.send(p.conn, std::move(head), msg->frame, msg->tail, msg->tail_len())) {
-            overflow(p.conn);
-            return false;
+            return SendStatus::Failed;
+        const size_t frame_bytes = head.size() + msg->tail_len();
+        if (!can_queue(p.conn, frame_bytes) ||
+            !server.send(p.conn, std::move(head), msg->frame, msg->tail, msg->tail_len())) {
+            ++c.backpressured;
+            return SendStatus::Backpressured;
         }
     } else {
         meta.erase("sections");
         std::vector<uint8_t> b;
-        if (!wire::encode_frame(msg->type, meta, {}, &b)) return false;
-        if (!server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
-            overflow(p.conn);
-            return false;
+        if (!wire::encode_frame(msg->type, meta, {}, &b)) return SendStatus::Failed;
+        if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+            ++c.backpressured;
+            return SendStatus::Backpressured;
         }
     }
     ++c.scenes_out;
-    return true;
+    return SendStatus::Sent;
 }
 
 // Expand only the next scene message, then send one frame. The socket's
@@ -505,7 +507,12 @@ bool Hub::Impl::send_scene_part(Peer& p, VSub& v) {
             for (auto it = msg->pieces.rbegin(); it != msg->pieces.rend(); ++it)
                 p.sending_scene.push_front(*it);
         } else {
-            return send_scene_frame(p, v, msg, p.sending_scene_state);
+            const SendStatus st = send_scene_frame(p, v, msg, p.sending_scene_state);
+            if (st == SendStatus::Backpressured) {
+                p.sending_scene.push_front(std::move(msg));
+                return false;
+            }
+            return st == SendStatus::Sent;
         }
     }
     p.dirty = true;   // An empty transform set leaves the next data message ready.

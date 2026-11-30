@@ -13,6 +13,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { CALIPER_COLORMAP_CASES, CALIPER_VIEWS_COMPAT, CALIPER_VIEWS_REFERENCE } from '../src/env.gen.js';
 import { colormapLut, lutIndex } from '../src/render/colormap.js';
 import { readColormapCases } from './colormap_cases.js';
 import { decodePng, drawn, expect, REPO, roundTrip, serve, shotPath, WEB, wireModule } from './util.js';
@@ -20,7 +21,7 @@ import { decodePng, drawn, expect, REPO, roundTrip, serve, shotPath, WEB, wireMo
 const PYTHON = process.env.CALIPER_PYTHON ?? path.join(REPO, '.venv', 'bin', 'python');
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const FILES = ['caliper-views-loader.js', 'caliper-views.js', 'caliper-views.wasm'];
-const COMPAT = process.env.CALIPER_VIEWS_COMPAT === '1';
+const COMPAT = process.env[CALIPER_VIEWS_COMPAT] === '1';
 
 /** A producer; events holds every EVENT a viewer sent it, as mock_server.py prints them. */
 interface Server { url: string; ws: string; proc: ChildProcess; events: ProducerEvent[] }
@@ -320,8 +321,8 @@ test('the graphics layer draws an indexed quad and instanced draws, dispatches a
 // former, so both builds of the reference must agree on every key of every boundary range.
 test('the WebAssembly views derive the same colormap keys as the native case file', async ({ page }, info) => {
   test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
-  const CASES = process.env.CALIPER_COLORMAP_CASES;
-  test.skip(!CASES, 'needs CALIPER_COLORMAP_CASES, the file that caliper_colormap_cases writes');
+  const CASES = process.env[CALIPER_COLORMAP_CASES];
+  test.skip(!CASES, `needs ${CALIPER_COLORMAP_CASES}, the file that caliper_colormap_cases writes`);
   const cases = readColormapCases(CASES!);
   const site = await serve(WEB, (name) => (FILES.includes(name.slice(1)) ? path.join(WASM, name.slice(1)) : null));
   try {
@@ -395,7 +396,7 @@ test('the fixed heatmaps and points draw the same pixels as the reference set', 
     const f0 = await Promise.all(views.map(frames));
     for (const [i, v] of views.entries())
       await expect.poll(() => frames(v), { timeout: 20_000 }).toBeGreaterThanOrEqual(f0[i] + 30); // hang guard
-    const ref = process.env.CALIPER_VIEWS_REFERENCE;
+    const ref = process.env[CALIPER_VIEWS_REFERENCE];
     for (const v of ['h', 'ha', 'p']) {
       const shot = await page.locator(`caliper-view[view="${v}"] .body .wasm canvas`).screenshot();
       const file = shotPath(info, `fixed-${v}`);

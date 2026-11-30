@@ -144,6 +144,15 @@ void Hub::Impl::write_replies() {
 }
 
 // ---- sending ------------------------------------------------------------------
+bool Hub::Impl::can_queue(ConnId conn, size_t frame_bytes) const {
+    if (!server.is_open(conn)) return false;
+    if (opt.max_queued_bytes <= kWsFrameOverhead) return false;
+    const size_t max_payload = opt.max_queued_bytes - kWsFrameOverhead;
+    if (frame_bytes > max_payload) return false;
+    const size_t queued = server.queued_bytes(conn);
+    return queued <= max_payload - frame_bytes;
+}
+
 bool Hub::Impl::send_bytes(ConnId conn, std::vector<uint8_t>&& b) {
     auto shared = std::make_shared<const Bytes>(std::move(b));
     if (server.send(conn, shared)) return true;
@@ -157,10 +166,12 @@ bool Hub::Impl::send(ConnId conn, const wire::Message& m) {
     return send_bytes(conn, std::move(b));
 }
 
-// A send queue past max_queued_bytes: the peer reads far too slowly.
+// A send queue past max_queued_bytes: input-safety close when a peer floods
+// requests or pings without reading its replies.
 void Hub::Impl::overflow(ConnId conn) {
     auto it = peers.find(conn);
     if (it == peers.end() || it->second.closing) return;
+    ++c.overflow_closes;
     close(conn, kCloseOverflow, "send queue full");
 }
 
@@ -265,7 +276,9 @@ void Hub::Impl::on_hello(Peer& p, const wire::Hello& h) {
     wire::Welcome w = hub_welcome(p.cap_controls);
     if (p.cap_controls && p.watch_only) w.control = false;
     send(p.conn, w);
-    send(p.conn, sessions_msg());
+    std::vector<uint8_t> sb;
+    if (wire::encode(sessions_msg(), &sb))
+        offer_sessions(p, std::make_shared<const Bytes>(std::move(sb)));
     reconsider_defaults();
 }
 
@@ -350,13 +363,12 @@ void Hub::Impl::handle(Event& e) {
             break;
         case Event::Type::Writable: {
             auto pt = peers.find(e.conn);
-            if (pt != peers.end() && pt->second.in_flight && server.queued_bytes(e.conn) == 0) {
-                pt->second.in_flight = false;
-                pt->second.dirty = true;
+            if (pt != peers.end()) {
+                if (pt->second.in_flight && server.queued_bytes(e.conn) == 0)
+                    pt->second.in_flight = false;
+                if (pt->second.role == Peer::Role::Viewer)
+                    pt->second.dirty = true;
             }
-            // CONTROLS and SELECTIONs that waited for room (3.1).
-            if (pt != peers.end() && (pt->second.pending_controls || !pt->second.pending_selections.empty()))
-                pt->second.dirty = true;
             break;
         }
         case Event::Type::Pong:
@@ -395,8 +407,11 @@ void Hub::Impl::tick() {
         if (ms - last >= (uint64_t)opt.idle_timeout_ms) {
             close(p.conn, CALIPER_NET_CLOSE_IDLE_TIMEOUT, "idle");
         } else if (ms - last >= (uint64_t)opt.ping_interval_ms && p.pinged_at != last) {
-            p.pinged_at = last;
-            send(p.conn, wire::Ping{++p.nonce});
+            std::vector<uint8_t> pb;
+            if (wire::encode(wire::Ping{++p.nonce}, &pb) && can_queue(p.conn, pb.size())) {
+                p.pinged_at = last;
+                server.send(p.conn, std::make_shared<const Bytes>(std::move(pb)));
+            }
         }
     }
     // CONTROL requests whose answer never came (3.1).
@@ -532,7 +547,9 @@ void Hub::Impl::run(const std::atomic<bool>& stop) {
             wire::Bye b;
             b.reason = CALIPER_NET_BYE_SHUTDOWN;
             b.message = "the hub is shutting down";
-            send(kv.first, b);
+            std::vector<uint8_t> bytes;
+            if (wire::encode(b, &bytes) && can_queue(kv.first, bytes.size()))
+                server.send(kv.first, std::make_shared<const Bytes>(std::move(bytes)));
         }
     server.shutdown(CALIPER_NET_CLOSE_GOING_AWAY, opt.shutdown_timeout_ms);
     peers.clear();
@@ -554,7 +571,7 @@ bool Hub::listen(std::string* err) {
     if (!m.server.listen(m.opt.port, err, m.opt.host)) return false;
     const std::string note =
         "This is a Caliper hub. It serves no viewer page because it was started without --assets.\n"
-        "The Python package ships the viewer page in caliper/_web/; start the hub with\n"
+        "Caliper Python ships the viewer page in caliper/_web/; start the hub with\n"
         "--assets <that folder> to open the stream in a browser at this address.\n";
     m.door = std::make_unique<HttpDoor>(m.opt.token, m.server.port(), &m.files, note,
                                         m.opt.stream_path, m.opt.on_request, m.opt.stream_alias);

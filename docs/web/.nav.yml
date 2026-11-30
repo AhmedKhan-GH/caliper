@@ -1,7 +1,11 @@
 nav:
   - index.md
+  - Quickstart: getting-started.md
+  - Concepts:
+      - WebGPU and Renderers: webgpu-and-renderers.md
   - Guides:
-      - program-embedding.md
+      - Live View Pages: live-page-embed.md
+      - Recording Replay: recording-replay.md
+      - Hub Streams: hub-streaming.md
   - Reference:
-      - embedding-api.md
-      - browser-elements.md
+      - Caliper Web Elements: browser-elements.md

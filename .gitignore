@@ -103,3 +103,7 @@ tools/shaders/naga-driver/target/
 # Font trial files and the local comparison page. Trial licenses forbid publishing them.
 site/font-trials/
 site/font-trials.html
+
+# Generated during the Pages build by site/build_examples.py
+site/examples/index.html
+site/examples/media/

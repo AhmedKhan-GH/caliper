@@ -17,6 +17,8 @@
 //
 // Threads: the commands are frame_thread commands, as the run commands are;
 // a ModelRunner is safe to call from any thread. Nothing here throws.
+#include "../../../../caliper_codes.gen.h"
+
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/session/run_control.h>
@@ -35,13 +37,13 @@ namespace caliper_builder {
 inline constexpr const char* kUserRunId = "user";
 
 // The error codes of the runner commands, besides command.not_available.
-inline constexpr const char* kRunScriptRefused = "run.script_refused";  // outside the workspace, or not a file
-inline constexpr const char* kRunBadId = "run.bad_id";                  // not [a-z0-9-]{1,40}
-inline constexpr const char* kRunExists = "run.exists";                 // a run of this id exists in the workspace
-inline constexpr const char* kRunNotFound = "run.not_found";            // no run of this id
-inline constexpr const char* kRunNotReady = "run.not_ready";            // no connection yet, or the run ended
-inline constexpr const char* kRunNotManaged = "run.not_managed";        // `user` where a managed run is needed
-inline constexpr const char* kRunStartFailed = "run.start_failed";      // the interpreter or the process failed
+inline constexpr const char* kRunScriptRefused = caliper_codes::kRunScriptRefused;  // outside the workspace, or not a file
+inline constexpr const char* kRunBadId = caliper_codes::kRunBadId;                  // not [a-z0-9-]{1,40}
+inline constexpr const char* kRunExists = caliper_codes::kRunExists;                // a run of this id exists in the workspace
+inline constexpr const char* kRunNotFound = caliper_codes::kRunNotFound;            // no run of this id
+inline constexpr const char* kRunNotReady = caliper_codes::kRunNotReady;            // no connection yet, or the run ended
+inline constexpr const char* kRunNotManaged = caliper_codes::kRunNotManaged;        // `user` where a managed run is needed
+inline constexpr const char* kRunStartFailed = caliper_codes::kRunStartFailed;      // the interpreter or the process failed
 
 // The most arguments and parameters of a start, and the longest run id.
 inline constexpr std::size_t kRunMaxArgs = 64;

@@ -12,7 +12,7 @@
 ONE set of calls, routed by context (training code never changes):
 
 * Attach to the app (primary). The script's first call opens a local live
-  session (shared memory + a session file, caliper.live). The Caliper app or
+  session (shared memory + a session file, caliper.live). Caliper App or
   caliper-viewer attaches to it; with no viewer attached a call returns after
   a check, no snapshot, no GPU work.
 * Own window. ``caliper.window()`` opens a Caliper window in this process (a
@@ -42,9 +42,11 @@ import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from . import _env_gen
+
 # A process that the app's model runner started ends when the app ends, also when the app crashes
 # before the script calls watch() or param(). Without CALIPER_RUN_APP_PID nothing of this loads.
-if os.environ.get("CALIPER_RUN_APP_PID"):
+if os.environ.get(_env_gen.CALIPER_RUN_APP_PID):
     from . import _managed
     _managed.watch_parent()
 
@@ -54,6 +56,7 @@ from . import _dataview
 from ._dataview import DataViewError
 from ._ring import (DEFAULT_RATE_HZ, KIND_HEATMAP, KIND_HISTOGRAM, KIND_IMAGE, KIND_POINTS,
                     KIND_SERIES, LOCK, Publisher, SnapshotRing, rate_interval)
+from ._versions_gen import PYTHON_PACKAGE
 
 if TYPE_CHECKING:
     # Scene is imported on first use (__getattr__ below); this names it for type checkers and the API reference.
@@ -66,7 +69,7 @@ __all__ = [
     "live_view_info", "live_view_values", "live_view_readback", "live_pause", "live_paused",
     "ShowStats", "CMAPS", "SERIES_CAPACITY", "DEFAULT_RATE_HZ",
 ]
-__version__ = "0.1.0"
+__version__ = PYTHON_PACKAGE
 
 _KIND_NAMES = {KIND_HEATMAP: "heatmap", KIND_IMAGE: "image", KIND_POINTS: "points",
                KIND_SERIES: "series", KIND_HISTOGRAM: "histogram"}
@@ -178,7 +181,7 @@ def _auto_routes() -> tuple:
         if _auto_tried:
             return _routes
         _auto_tried = True
-        if os.environ.get("CALIPER_SESSION", "1") == "0":
+        if os.environ.get(_env_gen.CALIPER_SESSION, "1") == "0":
             return _routes
         try:
             session()
@@ -522,8 +525,8 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
 
     With an optimizer, `watch()` also does these things:
 
-    1. It starts the stream server with [`serve`][caliper.serve] when no server runs, so that the
-       Caliper app can attach with control. The shared-memory session does not open, so no view
+    1. It starts the stream server with [`serve`][caliper.serve] when no server runs, so that
+       Caliper App can attach with control. The shared-memory session does not open, so no view
        appears twice in the app.
     2. It makes each `optimizer.step()` the checkpoint of the run, through a step pre-hook that
        calls [`step`][caliper.step]. Pending parameter values apply and queued actions run there,
@@ -532,7 +535,7 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
     3. It registers the parameter `lr` and publishes the series `loss` and `lr` and the scene
        `model`.
 
-    In a managed run, which the model runner of the Caliper app starts with the environment variable
+    In a managed run, which the model runner of Caliper App starts with the environment variable
     `CALIPER_RUN_DIR` set, `watch()` also starts the server when it is not started. It loads the
     checkpoint of `CALIPER_RUN_RESUME` into the model and the optimizer before the first step and
     continues the step count. It applies the values of `CALIPER_RUN_PARAMS` and of the checkpoint
@@ -908,7 +911,7 @@ def session(auto_launch: bool = False, viewer_path: str | None = None,
             script_name: str | None = None):
     """Open the live session, or return the open one.
 
-    Attach to the session from the Caliper app (F4 Attach to process) or from
+    Attach to the session from Caliper App (F4 Attach to process) or from
     `caliper-viewer`. The first view call of a script opens it implicitly with
     `auto_launch=False`, unless `CALIPER_SESSION=0`.
 
@@ -1465,7 +1468,7 @@ def serve(port: int = 0, *, control: bool = True):
     """Start the stream server of this process, print its link, and return the server.
 
     The link is `http://127.0.0.1:<port>/?token=<token>`. Viewers on this machine use it: the
-    browser page, the notebook widget and the Caliper app. A second call while the server runs
+    browser page, the notebook widget and Caliper App. A second call while the server runs
     returns the same server. [`close`][caliper.close] stops it.
 
     The server listens on 127.0.0.1 only and makes a new random session token. While it listens,
@@ -1475,7 +1478,7 @@ def serve(port: int = 0, *, control: bool = True):
     session id, the script name, the start time, the port, the stream link with its token,
     `control` and the view names. The server rewrites the file when the views change.
 
-    The Caliper app lists the stream from this file in `F4 Attach to process`, so it attaches
+    Caliper App lists the stream from this file in `F4 Attach to process`, so it attaches
     without a pasted link. `close()` removes the file, and the next listing of the app removes
     the file of a killed script. A file that cannot be written leaves the server running, and the
     printed link still attaches.

@@ -1,7 +1,10 @@
 // The API file of Caliper API (api_file.h).
 #include <caliper_builder/mcp/api_file.h>
 
+#include "../../caliper_versions.gen.h"
+#include "caliper_codes.gen.h"
 #include "codec.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <nlohmann/json.hpp>
@@ -31,7 +34,7 @@ std::string env(const char* name) {
 // A test or hidden run by the app's rule (src/app_paths.h, THE GUARD):
 // CALIPER_HIDDEN=1, or a CALIPER_TEST_* variable that is set and not empty.
 bool test_or_hidden_run() {
-    if (env("CALIPER_HIDDEN") == "1") return true;
+    if (env(caliper_env::kHidden) == "1") return true;
 #if defined(_WIN32)
     char** e = _environ;
 #elif defined(__APPLE__)
@@ -54,7 +57,7 @@ bool token_char(char c) {
 
 std::string default_api_file_path() {
     namespace fs = std::filesystem;
-    const std::string data_dir = env("CALIPER_DATA_DIR");
+    const std::string data_dir = env(caliper_env::kDataDir);
     if (!data_dir.empty()) return (fs::path(data_dir) / "api.json").string();
     // A test or hidden run never reads your own app's API file, so it never
     // drives the app you are using.
@@ -80,7 +83,7 @@ ApiFileRead parse_api_file(const std::string& text, const std::string& where) {
     ApiFileRead out;
     auto bad = [&](const std::string& why) {
         out.endpoint = ApiEndpoint{};
-        out.error = {"mcp.bad_api_file", "The API file is not one Caliper writes: " + why + ".", where};
+        out.error = {caliper_codes::kMcpBadApiFile, "The API file is not one Caliper writes: " + why + ".", where};
         return out;
     };
     if (!detail::json_depth_ok(text, 16)) return bad("it nests too deeply");
@@ -104,7 +107,7 @@ ApiFileRead parse_api_file(const std::string& text, const std::string& where) {
     out.endpoint.token = t;
     const auto url = j.find("url");
     if (url == j.end() || !url->is_string()) return bad("it has no url");
-    const std::string expected = "http://127.0.0.1:" + std::to_string(p) + "/v0";
+    const std::string expected = "http://127.0.0.1:" + std::to_string(p) + "/" CALIPER_VERSION_HTTP_API_PREFIX;
     if (url->get_ref<const std::string&>() != expected)
         return bad("its url is not " + expected + "; caliper-mcp talks only to 127.0.0.1 on the file's port");
     out.endpoint.url = expected;
@@ -125,11 +128,13 @@ ApiFileRead parse_api_file(const std::string& text, const std::string& where) {
 ApiFileRead read_api_file(const std::string& path) {
     ApiFileRead out;
     if (path.empty()) {
-        out.error = {"mcp.no_api_file",
+        out.error = {caliper_codes::kMcpNoApiFile,
                      test_or_hidden_run()
-                         ? "No API file path is known: a test or hidden run reads no API file of your own app; set "
-                           "CALIPER_DATA_DIR or pass --api-file."
-                         : "No API file path is known: set CALIPER_DATA_DIR or pass --api-file.",
+                         ? std::string("No API file path is known: a test or hidden run reads no API file of your own "
+                                       "app; set ") +
+                               caliper_env::kDataDir + " or pass --api-file."
+                         : std::string("No API file path is known: set ") + caliper_env::kDataDir +
+                               " or pass --api-file.",
                      ""};
         return out;
     }
@@ -139,7 +144,7 @@ ApiFileRead read_api_file(const std::string& path) {
         std::string text, why;
         std::error_code ec;
         if (!std::filesystem::exists(path, ec)) {
-            out.error = {"mcp.no_api_file",
+            out.error = {caliper_codes::kMcpNoApiFile,
                          std::string(caliper_names::kProductHttpApiTitle) +
                              " is not running: there is no API file. Start the app with --api, or pass "
                              "--api-file with the file it writes.",
@@ -147,7 +152,7 @@ ApiFileRead read_api_file(const std::string& path) {
             return out;
         }
         if (!detail::read_small_file(path, 64u << 10, &text, &why)) {
-            out.error = {"mcp.bad_api_file", "The API file cannot be read: " + why + ".", path};
+            out.error = {caliper_codes::kMcpBadApiFile, "The API file cannot be read: " + why + ".", path};
             return out;
         }
         out = parse_api_file(text, path);

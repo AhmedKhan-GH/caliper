@@ -2,6 +2,7 @@
 // bridges, and journal replay. Domain command groups live in
 // session_catalog.cpp, session_blueprint.cpp, session_preview.cpp, and
 // session_permissions.cpp.
+#include "caliper_codes.gen.h"
 #include "session_internal.h"
 
 #include <cctype>
@@ -73,24 +74,28 @@ LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, 
     bool dotdot = false;
     for (const auto& part : p) dotdot = dotdot || part == "..";
     if (rel_path.empty() || p.is_absolute() || p.has_root_name() || p.has_root_directory() || dotdot) {
-        out.error =
-            Error("blueprint.path_refused", "A blueprint path is relative to the workspace and has no .. segment.", "args.path");
+        out.error = Error(caliper_codes::kBlueprintPathRefused,
+                          "A blueprint path is relative to the workspace and has no .. segment.", "args.path");
         return out;
     }
     std::error_code ec;
     const fs::path canonical = fs::canonical(ws() / p, ec);
     if (ec || !fs::is_regular_file(canonical, ec)) {
-        out.error = Error("blueprint.not_found", "The workspace has no blueprint file " + rel_path + ".", "args.path");
+        out.error = Error(caliper_codes::kBlueprintNotFound, "The workspace has no blueprint file " + rel_path + ".",
+                          "args.path");
         return out;
     }
     if (!path_within(canonical.u8string(), workspace)) {
-        out.error = Error("blueprint.path_refused", "The blueprint file lies outside the workspace.", "args.path");
+        out.error =
+            Error(caliper_codes::kBlueprintPathRefused, "The blueprint file lies outside the workspace.", "args.path");
         return out;
     }
     std::string text;
-    if (Error e = read_file_bounded(canonical.u8string(), blueprint::limits::kTextBytes, &text, "blueprint.too_large")) {
-        out.error =
-            e.code == "session.io" ? Error("blueprint.not_found", "The blueprint file could not be read.", "args.path") : e;
+    if (Error e = read_file_bounded(canonical.u8string(), blueprint::limits::kTextBytes, &text,
+                                    caliper_codes::kBlueprintTooLarge)) {
+        out.error = e.code == caliper_codes::kSessionIo
+                        ? Error(caliper_codes::kBlueprintNotFound, "The blueprint file could not be read.", "args.path")
+                        : e;
         return out;
     }
     BlueprintTextCheck checked = check_blueprint_text(text, res);
@@ -133,9 +138,9 @@ LoadedBlueprint Session::Impl::load_instrument(const std::string& id, const blue
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     std::error_code ec;
     if (!valid_id(id) || !fs::is_regular_file(manifest, ec)) {
-        out.error =
-            Error("instrument.not_found", "The workspace has no instrument " + id + "; instrument.list shows the saved ones.",
-                  "args.id");
+        out.error = Error(caliper_codes::kInstrumentNotFound,
+                          "The workspace has no instrument " + id + "; instrument.list shows the saved ones.",
+                          "args.id");
         return out;
     }
     ManifestInfo m = read_manifest(manifest.u8string());
@@ -145,9 +150,9 @@ LoadedBlueprint Session::Impl::load_instrument(const std::string& id, const blue
         return out;
     }
     if (m.kind != "blueprint" || !plain_file_name(m.blueprint)) {
-        out.error =
-            Error("instrument.not_blueprint", "The instrument " + id + " is not written as a blueprint, so it cannot be edited here.",
-                  "args.id");
+        out.error = Error(caliper_codes::kInstrumentNotBlueprint,
+                          "The instrument " + id + " is not written as a blueprint, so it cannot be edited here.",
+                          "args.id");
         return out;
     }
     LoadedBlueprint loaded = load_blueprint_file(rel(folder / fs::u8path(m.blueprint)), res);
@@ -272,7 +277,7 @@ std::string Session::Impl::default_save_id(const Document& d) const {
 
 CommandOutput Session::Impl::panel_render(const CommandContext& ctx) {
     std::shared_ptr<SessionHost> h = current_host();
-    if (!h) return fail("command.not_bound", "panel.render needs the app.");
+    if (!h) return fail(caliper_codes::kCommandNotBound, "panel.render needs the app.");
     blueprint::Blueprint s;
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
@@ -286,7 +291,7 @@ CommandOutput Session::Impl::panel_render(const CommandContext& ctx) {
     }
     const std::string id = str_arg(ctx.invocation.args, "id");
     if (!s.find_panel(id))
-        return fail("panel.not_found",
+        return fail(caliper_codes::kPanelNotFound,
                     std::string("The ") + (ctx.invocation.preview.empty() ? "open blueprint" : "preview") +
                         " has no panel " + id + ".",
                     "args.id");
@@ -465,7 +470,7 @@ void Session::Impl::bind_all() {
             const std::string& n = ctx.invocation.name;
             if (!ctx.invocation.preview.empty() && ctx.descriptor.mutates && !is_blueprint_edit_command(n) &&
                 n != "preview.commit") {
-                CommandOutput out = fail("preview.not_previewable",
+                CommandOutput out = fail(caliper_codes::kPreviewNotPreviewable,
                                          n + " changes the workspace beyond the open blueprint, so it cannot run in a "
                                              "preview; send it without the preview.",
                                          "preview");
@@ -572,7 +577,7 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         };
         const std::string journal_file = (im.ws() / "journal" / "commands.jsonl").u8string();
         if (touches_protected_file(journal_file)) {
-            out.error = Error("session.protected_file",
+            out.error = Error(caliper_codes::kSessionProtectedFile,
                               "The command journal would be written into a protected settings file, so the workspace "
                               "was not opened.",
                               journal_file);
@@ -615,8 +620,8 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.queue = std::make_unique<CommandQueue>(*im.registry, im.options.queue);
         out.session = std::move(s);
     } catch (const std::exception& e) {
-        out.error =
-            Error("session.open_failed", std::string("The workspace could not be opened: ") + e.what(), workspace);
+        out.error = Error(caliper_codes::kSessionOpenFailed,
+                          std::string("The workspace could not be opened: ") + e.what(), workspace);
     }
     return out;
 }
@@ -632,7 +637,8 @@ CommandResult Session::invoke(CommandInvocation invocation) {
     {
         std::lock_guard<std::mutex> lock(impl_->close_mutex);
         if (impl_->closed)
-            return CommandResult::failure(invocation.id, Error("command.shutdown", "The session is closed."));
+            return CommandResult::failure(invocation.id,
+                                          Error(caliper_codes::kCommandShutdown, "The session is closed."));
     }
     return impl_->registry->invoke(std::move(invocation));
 }
@@ -664,24 +670,24 @@ void Session::set_host(std::shared_ptr<SessionHost> host) {
         im.registry->bind(name, [raw](const CommandContext& ctx) {
             auto h = raw->current_host();
             return h ? h->camera_command(ctx.invocation.name, ctx.invocation.args)
-                     : fail("command.not_bound", ctx.invocation.name + " needs the app.");
+                     : fail(caliper_codes::kCommandNotBound, ctx.invocation.name + " needs the app.");
         });
     im.registry->bind("app.info", [raw](const CommandContext&) {
         auto h = raw->current_host();
-        return h ? h->app_info() : fail("command.not_bound", "app.info needs the app.");
+        return h ? h->app_info() : fail(caliper_codes::kCommandNotBound, "app.info needs the app.");
     });
     im.registry->bind("app.instruments", [raw](const CommandContext&) {
         auto h = raw->current_host();
-        return h ? h->app_instruments() : fail("command.not_bound", "app.instruments needs the app.");
+        return h ? h->app_instruments() : fail(caliper_codes::kCommandNotBound, "app.instruments needs the app.");
     });
     im.registry->bind("app.launch", [raw](const CommandContext& ctx) {
         auto h = raw->current_host();
         return h ? h->app_launch(str_arg(ctx.invocation.args, "id"), ctx.invocation.origin)
-                 : fail("command.not_bound", "app.launch needs the app.");
+                 : fail(caliper_codes::kCommandNotBound, "app.launch needs the app.");
     });
     im.registry->bind("capture.frame", [raw](const CommandContext&) {
         auto h = raw->current_host();
-        return h ? h->capture_frame() : fail("command.not_bound", "capture.frame needs the app.");
+        return h ? h->capture_frame() : fail(caliper_codes::kCommandNotBound, "capture.frame needs the app.");
     });
     im.registry->bind("panel.render", [raw](const CommandContext& ctx) { return raw->panel_render(ctx); });
 }
@@ -702,7 +708,7 @@ PanelData Session::resolve(std::string_view panel_id, std::string_view preview) 
         PanelData out;
         out.panel = std::string(panel_id);
         if (!impl_->doc) {
-            out.error = Error("blueprint.no_open_blueprint", "No blueprint is open.");
+            out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
             return out;
         }
         s = impl_->doc->blueprint;
@@ -724,7 +730,7 @@ PreviewState Session::preview(std::string_view id) const {
     out.id = std::string(id);
     std::lock_guard<std::mutex> lock(impl_->doc_mutex);
     if (!impl_->doc) {
-        out.error = Error("blueprint.no_open_blueprint", "No blueprint is open.");
+        out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
         return out;
     }
     Preview* p = nullptr;
@@ -761,7 +767,7 @@ BlueprintReplay replay_blueprint_journal(const std::string& workspace) {
         std::error_code ec;
         const fs::path canonical = fs::canonical(fs::u8path(workspace), ec);
         if (ec) {
-            out.error = Error("session.io", "The workspace folder does not exist.", workspace);
+            out.error = Error(caliper_codes::kSessionIo, "The workspace folder does not exist.", workspace);
             return out;
         }
         const JournalRead read = read_journal((canonical / "journal" / "commands.jsonl").u8string());
@@ -789,7 +795,8 @@ BlueprintReplay replay_blueprint_journal(const std::string& workspace) {
                 return {};
             }
             if (!is_blueprint_edit_command(e.name) || bool_arg(args, "dry_run", false)) return {};
-            if (!current) return Error("journal.apply_failed", e.name + " ran with no open blueprint.");
+            if (!current)
+                return Error(caliper_codes::kJournalApplyFailed, e.name + " ran with no open blueprint.");
             BlueprintEdit edit = apply_blueprint_edit(*current, e.name, args, none);
             if (edit.error) return edit.error;
             current = std::move(edit.blueprint);
@@ -800,7 +807,7 @@ BlueprintReplay replay_blueprint_journal(const std::string& workspace) {
         out.error = r.error;
         out.blueprint = std::move(current);
     } catch (const std::exception& e) {
-        out.error = Error("journal.apply_failed", e.what());
+        out.error = Error(caliper_codes::kJournalApplyFailed, e.what());
     }
     return out;
 }

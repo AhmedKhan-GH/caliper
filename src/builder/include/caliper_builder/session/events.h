@@ -36,6 +36,8 @@
 // The ring, the handler and the feeds are in src/builder/session/event_ring.cpp.
 // The blueprint runtime and its controls push picks, selections, control changes and
 // run changes through EventSink.
+#include "../../../../caliper_codes.gen.h"
+
 #include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/queue.h>
 #include <caliper_builder/commands/registry.h>
@@ -136,7 +138,7 @@ CommandOutput events_wait_command(const CommandContext& context, EventRing& ring
 // (ApiOptions::max_commands) for up to 60 s, so 8 leave 24 slots for other
 // commands. A call over the bound fails at once with kEventsTooManyWaits.
 inline constexpr std::size_t kMaxEventWaits = 8;
-inline constexpr const char* kEventsTooManyWaits = "events.too_many_waits";
+inline constexpr const char* kEventsTooManyWaits = caliper_codes::kEventsTooManyWaits;
 
 // events.wait for a caller that may block its own thread: submits the
 // invocation to the queue; when it answers with no event and timeout_s is

@@ -4,6 +4,8 @@
 // that would run on a device answers CALIPER_PRODUCER_UNSUPPORTED.
 #include "producer/caliper_producer.h"
 
+#include "../../caliper_codes.gen.h"
+
 #include <cstdlib>
 #include <cstring>
 
@@ -12,7 +14,7 @@ namespace {
 caliper_producer_status unsupported(caliper_producer_error* error) {
     if (error) {
         error->status = CALIPER_PRODUCER_UNSUPPORTED;
-        error->code = "program.unavailable";
+        error->code = caliper_codes::kProgramUnavailable;
         error->line = 0;
         error->column = 0;
         static const char kText[] = "This platform has no producer runtime yet; it runs on Metal only.";

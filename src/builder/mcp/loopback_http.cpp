@@ -1,6 +1,7 @@
 // The loopback HTTP/1.1 client (loopback_http.h).
 #include <caliper_builder/mcp/loopback_http.h>
 
+#include "caliper_codes.gen.h"
 #include "progress_watchdog.h"
 
 #include <algorithm>
@@ -53,25 +54,25 @@ bool value_ok(const std::string& v) {
 
 Error check_request(const std::string& host, int port, const HttpRequest& r) {
     if (host != "127.0.0.1")
-        return {"http.refused_host", "This client connects only to 127.0.0.1.", "host"};
-    if (port < 1 || port > 65535) return {"http.bad_request", "The port is not between 1 and 65535.", "port"};
-    if (r.method.empty() || r.method.size() > 16) return {"http.bad_request", "The method is not a token.", "method"};
+        return {caliper_codes::kHttpRefusedHost, "This client connects only to 127.0.0.1.", "host"};
+    if (port < 1 || port > 65535) return {caliper_codes::kHttpBadRequest, "The port is not between 1 and 65535.", "port"};
+    if (r.method.empty() || r.method.size() > 16) return {caliper_codes::kHttpBadRequest, "The method is not a token.", "method"};
     for (char c : r.method)
-        if (c < 'A' || c > 'Z') return {"http.bad_request", "The method is not an upper-case token.", "method"};
+        if (c < 'A' || c > 'Z') return {caliper_codes::kHttpBadRequest, "The method is not an upper-case token.", "method"};
     if (r.target.empty() || r.target[0] != '/' || r.target.size() > 8192)
-        return {"http.bad_request", "The target must start with '/' and have at most 8192 characters.", "target"};
+        return {caliper_codes::kHttpBadRequest, "The target must start with '/' and have at most 8192 characters.", "target"};
     for (unsigned char c : r.target)
-        if (c <= 0x20 || c >= 0x7f) return {"http.bad_request", "The target holds a character that is not visible ASCII.", "target"};
+        if (c <= 0x20 || c >= 0x7f) return {caliper_codes::kHttpBadRequest, "The target holds a character that is not visible ASCII.", "target"};
     for (const auto& h : r.headers) {
-        if (h.name.empty() || h.name.size() > 256) return {"http.bad_request", "A header name is empty or too long.", "headers"};
+        if (h.name.empty() || h.name.size() > 256) return {caliper_codes::kHttpBadRequest, "A header name is empty or too long.", "headers"};
         for (char c : h.name)
-            if (!is_tchar(c)) return {"http.bad_request", "A header name is not a token.", "headers"};
+            if (!is_tchar(c)) return {caliper_codes::kHttpBadRequest, "A header name is not a token.", "headers"};
         const std::string n = lower(h.name);
         if (n == "host" || n == "connection" || n == "content-length" || n == "transfer-encoding")
-            return {"http.bad_request", "The client sets Host, Connection and Content-Length itself.", "headers"};
+            return {caliper_codes::kHttpBadRequest, "The client sets Host, Connection and Content-Length itself.", "headers"};
         // The value is never quoted in a message: it may be a token.
         if (!value_ok(h.value) || h.value.size() > 8192)
-            return {"http.bad_request", "A header value holds a control character or is too long.", "headers"};
+            return {caliper_codes::kHttpBadRequest, "A header value holds a control character or is too long.", "headers"};
     }
     return {};
 }
@@ -85,7 +86,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     HttpResponse out;
     out.error = check_request(host, port, request);
     if (out.error) return out;
-    out.error = {"http.unsupported", "The loopback HTTP client is not available on Windows yet.", ""};
+    out.error = {caliper_codes::kHttpUnsupported, "The loopback HTTP client is not available on Windows yet.", ""};
     return out;
 }
 
@@ -224,11 +225,11 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
 
     Fd sock;
     sock.fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (sock.fd < 0) return fail("http.connect_failed", std::string("No socket: ") + std::strerror(errno) + ".");
+    if (sock.fd < 0) return fail(caliper_codes::kHttpConnectFailed, std::string("No socket: ") + std::strerror(errno) + ".");
     (void)fcntl(sock.fd, F_SETFD, FD_CLOEXEC);
     const int fl = fcntl(sock.fd, F_GETFL);
     if (fl < 0 || fcntl(sock.fd, F_SETFL, fl | O_NONBLOCK) != 0)
-        return fail("http.connect_failed", "The socket cannot be made non-blocking.");
+        return fail(caliper_codes::kHttpConnectFailed, "The socket cannot be made non-blocking.");
 #ifdef SO_NOSIGPIPE
     {
         int one = 1;
@@ -247,26 +248,26 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     addr.sin_port = htons(static_cast<uint16_t>(port));
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (::connect(sock.fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) {
-        if (errno == ECONNREFUSED) return fail("http.connect_refused", "Nothing listens on " + where + ".");
+        if (errno == ECONNREFUSED) return fail(caliper_codes::kHttpConnectRefused, "Nothing listens on " + where + ".");
         if (errno != EINPROGRESS && errno != EINTR)
-            return fail("http.connect_failed", "The connection to " + where + " failed: " + std::strerror(errno) + ".");
+            return fail(caliper_codes::kHttpConnectFailed, "The connection to " + where + " failed: " + std::strerror(errno) + ".");
         auto connect_deadline = start + std::chrono::milliseconds(std::max(1, limits.connect_timeout_ms));
         if (has_total_cap) connect_deadline = std::min(deadline, connect_deadline);
         for (;;) {
-            if (cancelled()) return fail("http.cancelled", "The request was cancelled.");
+            if (cancelled()) return fail(caliper_codes::kHttpCancelled, "The request was cancelled.");
             const int left = ms_left(connect_deadline);
-            if (left == 0) return fail("http.connect_timeout", "No connection to " + where + " in time.");
+            if (left == 0) return fail(caliper_codes::kHttpConnectTimeout, "No connection to " + where + " in time.");
             pollfd p{sock.fd, POLLOUT, 0};
             const int r = ::poll(&p, 1, std::min(left, 100));
-            if (r < 0 && errno != EINTR) return fail("http.connect_failed", std::string("poll failed: ") + std::strerror(errno) + ".");
+            if (r < 0 && errno != EINTR) return fail(caliper_codes::kHttpConnectFailed, std::string("poll failed: ") + std::strerror(errno) + ".");
             if (r > 0) break;
         }
         int soerr = 0;
         socklen_t len = sizeof soerr;
         if (getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, &soerr, &len) != 0) soerr = errno;
-        if (soerr == ECONNREFUSED) return fail("http.connect_refused", "Nothing listens on " + where + ".");
+        if (soerr == ECONNREFUSED) return fail(caliper_codes::kHttpConnectRefused, "Nothing listens on " + where + ".");
         if (soerr != 0)
-            return fail("http.connect_failed", "The connection to " + where + " failed: " + std::strerror(soerr) + ".");
+            return fail(caliper_codes::kHttpConnectFailed, "The connection to " + where + " failed: " + std::strerror(soerr) + ".");
     }
     watchdog.touch();
 
@@ -275,20 +276,20 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     std::size_t sent = 0;
     bool send_broken = false;
     while (sent < wire.size()) {
-        if (cancelled()) return fail("http.cancelled", "The request was cancelled.");
+        if (cancelled()) return fail(caliper_codes::kHttpCancelled, "The request was cancelled.");
         int wait_ms = 100;
         if (has_total_cap) {
             const int left_total = ms_left(deadline);
-            if (left_total == 0) return fail("http.timeout", "The request to " + where + " was not sent in time.");
+            if (left_total == 0) return fail(caliper_codes::kHttpTimeout, "The request to " + where + " was not sent in time.");
             wait_ms = std::min(wait_ms, left_total);
         }
-        if (watchdog.expired()) return fail("http.timeout", "Sending the request to " + where + " stalled.");
+        if (watchdog.expired()) return fail(caliper_codes::kHttpTimeout, "Sending the request to " + where + " stalled.");
         wait_ms = std::min(wait_ms, static_cast<int>(std::clamp<int64_t>(watchdog.remaining_ms(), 1, 100)));
         pollfd p{sock.fd, POLLOUT, 0};
         const int r = ::poll(&p, 1, wait_ms);
         if (r < 0) {
             if (errno == EINTR) continue;
-            return fail("http.io_error", std::string("poll failed: ") + std::strerror(errno) + ".");
+            return fail(caliper_codes::kHttpIoError, std::string("poll failed: ") + std::strerror(errno) + ".");
         }
         if (r == 0) continue;
         const ssize_t n = ::send(sock.fd, wire.data() + sent, wire.size() - sent, send_flags);
@@ -314,20 +315,20 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     bool reset = false;
     char chunk[16384];
     while (!eof) {
-        if (cancelled()) return fail("http.cancelled", "The request was cancelled.");
+        if (cancelled()) return fail(caliper_codes::kHttpCancelled, "The request was cancelled.");
         int wait_ms = 100;
         if (has_total_cap) {
             const int left_total = ms_left(deadline);
-            if (left_total == 0) return fail("http.timeout", "No complete answer from " + where + " in time.");
+            if (left_total == 0) return fail(caliper_codes::kHttpTimeout, "No complete answer from " + where + " in time.");
             wait_ms = std::min(wait_ms, left_total);
         }
-        if (watchdog.expired()) return fail("http.read_timeout", "The answer from " + where + " stalled.");
+        if (watchdog.expired()) return fail(caliper_codes::kHttpReadTimeout, "The answer from " + where + " stalled.");
         wait_ms = std::min(wait_ms, static_cast<int>(std::clamp<int64_t>(watchdog.remaining_ms(), 1, 100)));
         pollfd p{sock.fd, POLLIN, 0};
         const int r = ::poll(&p, 1, wait_ms);
         if (r < 0) {
             if (errno == EINTR) continue;
-            return fail("http.io_error", std::string("poll failed: ") + std::strerror(errno) + ".");
+            return fail(caliper_codes::kHttpIoError, std::string("poll failed: ") + std::strerror(errno) + ".");
         }
         if (r == 0) continue;
         const ssize_t n = ::recv(sock.fd, chunk, sizeof chunk, 0);
@@ -341,7 +342,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
                 reset = true;
                 break;
             }
-            return fail("http.io_error", std::string("Reading the answer failed: ") + std::strerror(errno) + ".");
+            return fail(caliper_codes::kHttpIoError, std::string("Reading the answer failed: ") + std::strerror(errno) + ".");
         }
         watchdog.touch(static_cast<uint64_t>(n));
         buf.append(chunk, std::size_t(n));
@@ -349,45 +350,45 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
             head_end = buf.find("\r\n\r\n");
             if (head_end == std::string::npos) {
                 if (buf.size() > limits.max_head_bytes)
-                    return fail("http.too_large", "The response head exceeds " + std::to_string(limits.max_head_bytes) + " bytes.");
+                    return fail(caliper_codes::kHttpTooLarge, "The response head exceeds " + std::to_string(limits.max_head_bytes) + " bytes.");
                 continue;
             }
             if (head_end > limits.max_head_bytes)
-                return fail("http.too_large", "The response head exceeds " + std::to_string(limits.max_head_bytes) + " bytes.");
+                return fail(caliper_codes::kHttpTooLarge, "The response head exceeds " + std::to_string(limits.max_head_bytes) + " bytes.");
             std::string why;
             if (!parse_head(buf.substr(0, head_end), limits, &out, &why))
-                return fail("http.bad_response", "The response from " + where + " is malformed: " + why + ".");
+                return fail(caliper_codes::kHttpBadResponse, "The response from " + where + " is malformed: " + why + ".");
             head_end += 4;
             head_parsed = true;
             if (!out.header("transfer-encoding").empty())
-                return fail("http.bad_response", "The response uses a transfer coding, which this client does not take.");
+                return fail(caliper_codes::kHttpBadResponse, "The response uses a transfer coding, which this client does not take.");
             declared = content_length(out);
-            if (declared == -2) return fail("http.bad_response", "The response has a malformed Content-Length.");
+            if (declared == -2) return fail(caliper_codes::kHttpBadResponse, "The response has a malformed Content-Length.");
             if (declared >= 0 && std::size_t(declared) > limits.max_body_bytes)
-                return fail("http.too_large", "The response body exceeds " + std::to_string(limits.max_body_bytes) + " bytes.");
+                return fail(caliper_codes::kHttpTooLarge, "The response body exceeds " + std::to_string(limits.max_body_bytes) + " bytes.");
         }
         const std::size_t body_now = buf.size() - head_end;
         if (body_now > limits.max_body_bytes)
-            return fail("http.too_large", "The response body exceeds " + std::to_string(limits.max_body_bytes) + " bytes.");
+            return fail(caliper_codes::kHttpTooLarge, "The response body exceeds " + std::to_string(limits.max_body_bytes) + " bytes.");
         if (declared >= 0 && body_now > std::size_t(declared))
-            return fail("http.bad_response", "The response holds more bytes than its Content-Length.");
+            return fail(caliper_codes::kHttpBadResponse, "The response holds more bytes than its Content-Length.");
     }
 
     if (!head_parsed) {
         if (buf.empty() && (reset || send_broken))
-            return fail("http.io_error", "The connection to " + where + " was closed before an answer.");
-        return fail("http.bad_response", buf.empty() ? "The server closed the connection without an answer."
+            return fail(caliper_codes::kHttpIoError, "The connection to " + where + " was closed before an answer.");
+        return fail(caliper_codes::kHttpBadResponse, buf.empty() ? "The server closed the connection without an answer."
                                                      : "The response ended inside its head.");
     }
     out.body = buf.substr(head_end);
     if (declared >= 0 && out.body.size() != std::size_t(declared)) {
-        if (reset) return fail("http.io_error", "The connection was reset before the whole body arrived.");
-        return fail("http.bad_response", "The response body is shorter than its Content-Length.");
+        if (reset) return fail(caliper_codes::kHttpIoError, "The connection was reset before the whole body arrived.");
+        return fail(caliper_codes::kHttpBadResponse, "The response body is shorter than its Content-Length.");
     }
-    if (out.status < 200) return fail("http.bad_response", "An interim (1xx) response was not expected.");
+    if (out.status < 200) return fail(caliper_codes::kHttpBadResponse, "An interim (1xx) response was not expected.");
     if (out.status >= 300 && out.status < 400) {
         out.body.clear();
-        return fail("http.redirect", "The server answered with a redirect (" + std::to_string(out.status) +
+        return fail(caliper_codes::kHttpRedirect, "The server answered with a redirect (" + std::to_string(out.status) +
                                          "), which this client does not follow.");
     }
     return out;

@@ -1,4 +1,6 @@
 // The context bundle of the widget agent (context_bundle.h).
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/context_bundle.h>
 
 #include <caliper_builder/session/session.h>
@@ -419,7 +421,8 @@ std::set<std::string> name_set(const json& doc, const char* key, Error* error) {
     std::set<std::string> out;
     const json v = doc.contains(key) ? doc[key] : json::array();
     if (!v.is_array()) {
-        *error = Error("bundle.bad_rule", std::string("The widget scope rule's ") + key + " is not a list.");
+        *error =
+            Error(caliper_codes::kBundleBadRule, std::string("The widget scope rule's ") + key + " is not a list.");
         return out;
     }
     for (const json& n : v)
@@ -433,7 +436,8 @@ const ScopeRule& scope_rule() {
         const json doc = json::parse(widget_scope_rule_text(), nullptr, false);
         if (doc.is_discarded() || !doc.is_object() || doc.value("version", -1) != 0 || !doc.contains("targets") ||
             !doc["targets"].is_object()) {
-            r.error = Error("bundle.bad_rule", "The embedded widget scope rule is not version 0 of the rule.");
+            r.error =
+                Error(caliper_codes::kBundleBadRule, "The embedded widget scope rule is not version 0 of the rule.");
             return r;
         }
         r.never = name_set(doc, "never", &r.error);
@@ -509,7 +513,7 @@ std::vector<std::string> widget_tool_scope(const std::vector<CommandDescriptor>&
     }
     const auto it = rule.targets.find(key);
     if (it == rule.targets.end()) {
-        if (error) *error = Error("bundle.bad_target", "The widget scope rule has no target " + key + ".");
+        if (error) *error = Error(caliper_codes::kBundleBadTarget, "The widget scope rule has no target " + key + ".");
         return out;
     }
     const auto& [reads, edits] = it->second;
@@ -545,24 +549,31 @@ ContextBundle build_context_bundle(Session& session, const WidgetTarget& target,
         switch (t.kind) {
             case WidgetTargetKind::panel:
             case WidgetTargetKind::selection:
-                if (!blueprint_id_ok(t.panel)) return fail(Error("bundle.bad_target", "The target needs a panel id.", "panel"));
+                if (!blueprint_id_ok(t.panel))
+                    return fail(Error(caliper_codes::kBundleBadTarget, "The target needs a panel id.", "panel"));
                 break;
             case WidgetTargetKind::dropped_file:
                 if (!loader_id_ok(t.loader))
-                    return fail(Error("bundle.bad_target", "The target needs the id of the loader the drop made.", "loader"));
+                    return fail(Error(caliper_codes::kBundleBadTarget,
+                                      "The target needs the id of the loader the drop made.", "loader"));
                 if (t.catalog.size() > 16 || !std::all_of(t.catalog.begin(), t.catalog.end(), catalog_id_ok))
-                    return fail(Error("bundle.bad_target", "The target's catalog ids are not catalog ids.", "catalog"));
+                    return fail(Error(caliper_codes::kBundleBadTarget,
+                                      "The target's catalog ids are not catalog ids.", "catalog"));
                 break;
             case WidgetTargetKind::property:
                 if (t.panel.empty() == t.source.empty() || !(t.panel.empty() ? blueprint_id_ok(t.source) : blueprint_id_ok(t.panel)))
-                    return fail(Error("bundle.bad_target", "A property belongs to one panel or one source.", "panel"));
+                    return fail(Error(caliper_codes::kBundleBadTarget,
+                                      "A property belongs to one panel or one source.", "panel"));
                 if (!path_ok(t.path))
-                    return fail(Error("bundle.bad_target", "The property path must be dotted names, such as "
-                                                           "options.colormap.", "path"));
+                    return fail(Error(caliper_codes::kBundleBadTarget,
+                                      "The property path must be dotted names, such as "
+                                      "options.colormap.",
+                                      "path"));
                 break;
         }
         if (options.selection && t.kind != WidgetTargetKind::selection)
-            return fail(Error("bundle.bad_target", "Only a selection target takes a selection.", "selection"));
+            return fail(Error(caliper_codes::kBundleBadTarget, "Only a selection target takes a selection.",
+                              "selection"));
 
         Gathered g;
         g.target = t;
@@ -575,18 +586,21 @@ ContextBundle build_context_bundle(Session& session, const WidgetTarget& target,
                 g.blueprint = std::move(p.blueprint.blueprint);
             } else {
                 std::optional<OpenBlueprint> open = session.open_blueprint();
-                if (!open) return fail(Error("blueprint.no_open_blueprint", "No blueprint is open."));
+                if (!open) return fail(Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open."));
                 g.blueprint = std::move(open->blueprint);
             }
             g.have_blueprint = true;
             std::vector<std::string> starts;
             if (!t.panel.empty()) {
                 const blueprint::Panel* panel = g.blueprint.find_panel(t.panel);
-                if (!panel) return fail(Error("panel.not_found", "The blueprint has no panel " + t.panel + ".", "panel"));
+                if (!panel)
+                    return fail(Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + t.panel + ".",
+                                      "panel"));
                 starts = bound_sources(*panel);
             } else {
                 if (!g.blueprint.find_source(t.source))
-                    return fail(Error("source.not_found", "The blueprint has no source " + t.source + ".", "source"));
+                    return fail(Error(caliper_codes::kSourceNotFound, "The blueprint has no source " + t.source + ".",
+                                      "source"));
                 starts = {t.source};
             }
             std::vector<std::string> roots;
@@ -750,11 +764,12 @@ ContextBundle build_context_bundle(Session& session, const WidgetTarget& target,
         return bundle;
     } catch (const std::exception& e) {
         ContextBundle failed;
-        failed.error = Error("bundle.failed", std::string("The context bundle could not be built: ") + e.what());
+        failed.error =
+            Error(caliper_codes::kBundleFailed, std::string("The context bundle could not be built: ") + e.what());
         return failed;
     } catch (...) {
         ContextBundle failed;
-        failed.error = Error("bundle.failed", "The context bundle could not be built.");
+        failed.error = Error(caliper_codes::kBundleFailed, "The context bundle could not be built.");
         return failed;
     }
 }

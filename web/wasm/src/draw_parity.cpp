@@ -1,6 +1,7 @@
 // draw_parity.cpp: the browser's side of the pixel comparison (draw_parity.h).
 #include "draw_parity.h"
 
+#include "../../../src/caliper_codes.gen.h"
 #include "../../../tests/draw_parity/parity_draw.h"
 #include "program_frames.h"
 #include "web_programs.h"
@@ -66,7 +67,7 @@ void draw(caliper_gfx::Backend& b, const Run& r, Entry& e) {
     e.target = std::make_unique<dp::Target>(b, r.plan.size);
     if (!e.target->ok) {
         cd::Verdict t;
-        t.code = "parity.target";
+        t.code = caliper_codes::kParityTarget;
         t.message = "the host target was refused: " + b.last_error();
         return finish(e, t);
     }
@@ -77,7 +78,7 @@ void draw(caliper_gfx::Backend& b, const Run& r, Entry& e) {
                              &why)) {
             cd::Verdict f = e.runtime->status().error;
             if (f.ok()) {
-                f.code = "parity.frame";
+                f.code = caliper_codes::kParityFrame;
                 f.message = why;
             }
             return finish(e, f);
@@ -89,7 +90,7 @@ void draw(caliper_gfx::Backend& b, const Run& r, Entry& e) {
     e.id_rb = b.read_texture(e.target->host.id, 0, 0, r.plan.size, r.plan.size);
     if (!e.color_rb || !e.id_rb) {
         cd::Verdict f;
-        f.code = "parity.readback";
+        f.code = caliper_codes::kParityReadback;
         f.message = "no readback: " + b.last_error();
         return finish(e, f);
     }

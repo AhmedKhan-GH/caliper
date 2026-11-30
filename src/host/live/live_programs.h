@@ -25,7 +25,9 @@
 // Threads: want(), poll() and take_changes() run on the frame thread;
 // records() may run on any thread.
 #pragma once
+#include "../../caliper_codes.gen.h"
 #include "live/live_net_source.h"
+#include "names_gen.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -110,7 +112,7 @@ private:
 // relay its draw half to the viewers. The same string as
 // caliper_builder::programs::kProgramNeedsReview, which this part of the
 // header cannot include.
-inline constexpr const char* kNeedsReview = "program.needs_review";
+inline constexpr const char* kNeedsReview = caliper_codes::kProgramNeedsReview;
 
 // One wanted program as the app shows it.
 struct ProgramRecord {
@@ -373,7 +375,7 @@ inline void ProgramSync::poll(ProgramLink& link) {
                 if (!a.request_id || e.pending != *a.request_id) continue;
                 e.pending = 0;
                 e.rec.state = "refused";
-                e.rec.error_code = "program.unavailable";
+                e.rec.error_code = caliper_codes::kProgramUnavailable;
                 e.rec.error_message = "The stream refused the program (" + a.error_code + ")" +
                                       (a.error_message.empty() ? std::string(".") : ": " + a.error_message);
                 e.rec.line = e.rec.column = 0;
@@ -417,14 +419,15 @@ inline void ProgramSync::poll(ProgramLink& link) {
         if (w.instance()) {
             // An instance goes only to a script that takes pieces; until then it shows why.
             if (!link.takes_pieces()) {
-                if (e.rec.error_code != "program.resources_unavailable") {
+                if (e.rec.error_code != caliper_codes::kProgramResourcesUnavailable) {
                     e.rec.host = "none";
                     e.rec.state = "refused";
                     e.rec.item = caliper_net::Json();
-                    e.rec.error_code = "program.resources_unavailable";
+                    e.rec.error_code = caliper_codes::kProgramResourcesUnavailable;
                     e.rec.error_message = "The attached script takes no pieces: it and the server must announce the "
-                                          "capability resources, which Caliper LIB does under "
-                                          "caliper.watch(model, optimizer).";
+                                          "capability resources, which " +
+                                          std::string(caliper_names::kProductPythonTitle) +
+                                          " does under caliper.watch(model, optimizer).";
                     e.rec.line = e.rec.column = 0;
                     e.rec.warning_code.clear();
                     e.rec.warning_message.clear();
@@ -748,12 +751,12 @@ public:
             caliper_net::Json::parse(ptext.data(), ptext.size(), &w.params, &err);
         }
         if (p.id.size() > CALIPER_NET_PROGRAM_ID_MAX) {
-            w.refused_code = "program.bad_target";
+            w.refused_code = caliper_codes::kProgramBadTarget;
             w.refused_message = "A program id is at most " + std::to_string(CALIPER_NET_PROGRAM_ID_MAX) +
                                 " bytes on the wire, so that its view program.<id> fits a view name" +
                                 (p.builtin ? "; give the operator's source a shorter id." : ".");
         } else if (geometry && w.scene.empty()) {
-            w.refused_code = "program.bad_target";
+            w.refused_code = caliper_codes::kProgramBadTarget;
             w.refused_message = "The panel " + p.output.panel + " is not a scene panel bound to a live scene.";
         }
         return w;
@@ -789,11 +792,12 @@ public:
         };
         const std::string pin = ref.name + "@" + std::to_string(ref.version);
         if (p.id.size() > CALIPER_NET_PROGRAM_ID_MAX)
-            return refuse("program.bad_target", "A program id is at most " + std::to_string(CALIPER_NET_PROGRAM_ID_MAX) +
-                                                    " bytes on the wire.");
+            return refuse(caliper_codes::kProgramBadTarget,
+                          "A program id is at most " + std::to_string(CALIPER_NET_PROGRAM_ID_MAX) + " bytes on the wire.");
         // A pin needs its hash, which the editor writes only into the pins of
         // its commands: a pin of a blueprint file without one is a missing key.
-        if (ref.hash.empty()) return refuse("blueprint.missing_key", caliper_builder::pin_without_hash_message(ref));
+        if (ref.hash.empty())
+            return refuse(caliper_codes::kBlueprintMissingKey, caliper_builder::pin_without_hash_message(ref));
         if (!piece)
             return refuse(pg::kPieceMissing, "The piece " + pin + " that the program " + p.id + " pins is not in " +
                                                  sp::piece_from_name(ref.from) + ".");
@@ -1071,7 +1075,7 @@ private:
             if (op.shape.empty()) continue;
             WantedProgram w = wanted_program(blueprint_, p);
             if (p.output.shape.empty()) {
-                w.refused_code = "blueprint.operator_shape";
+                w.refused_code = caliper_codes::kBlueprintOperatorShape;
                 w.refused_message = "The operator " + std::string(sp::to_string(op.source.transforms[0].op)) +
                                     " takes a tensor of rank 2, and " + op.source.catalog.value_or("its input") +
                                     " has rank " + std::to_string(op.shape.size()) + ".";

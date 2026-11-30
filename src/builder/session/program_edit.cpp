@@ -12,6 +12,8 @@
 // `where` (args.wgsl:<line>:<column>). Without the compiler library an edit
 // applies with the warning program.not_checked, in `messages` and in
 // `warnings`, because the hosts check each source again before it runs.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/programs/pieces.h>
 #include "program_checks.h"
 
@@ -200,8 +202,8 @@ Error add_inline_piece(blueprint::Blueprint& next, const json& args, json& item)
     const json& pin = item["piece"];
     if (!pin.is_object() || pin.value("name", "") != piece.name || pin.value("version", std::int64_t(1)) != std::int64_t(piece.version) ||
         pin.value("from", "library") != "inline")
-        return fail("blueprint.bad_value", "A program with inline pins that piece: from inline, with its name and version.",
-                    "args.piece");
+        return fail(caliper_codes::kBlueprintBadValue,
+                    "A program with inline pins that piece: from inline, with its name and version.", "args.piece");
     for (const blueprint::Piece& p : next.pieces) {
         if (p.name != piece.name || p.version != piece.version) continue;
         if (p == piece) return {};
@@ -249,8 +251,8 @@ BlueprintEdit program_patch(const blueprint::Blueprint& s, const json& args, con
         return refuse(fail(programs::kProgramNotFound, "The blueprint has no program " + id + ".", "args.id"));
     const json patch = args.contains("patch") && args["patch"].is_object() ? args["patch"] : json::object();
     if (patch.contains("id"))
-        return refuse(fail("blueprint.bad_patch", "A program's id cannot change; remove it and create another.",
-                           "args.patch.id"));
+        return refuse(fail(caliper_codes::kBlueprintBadPatch,
+                           "A program's id cannot change; remove it and create another.", "args.patch.id"));
     json current = blueprint::to_json(s.programs[index]);
     json effective = patch;
     // A patch that changes the output's kind replaces the output, because the
@@ -293,7 +295,7 @@ BlueprintEdit apply_program_edit(const blueprint::Blueprint& blueprint, std::str
     if (name == "program.create") return program_create(blueprint, args, resolver);
     if (name == "program.patch") return program_patch(blueprint, args, resolver);
     if (name == "program.remove") return program_remove(blueprint, args, resolver);
-    return refuse(fail("command.unknown", "This is not a command that edits the blueprint's programs.",
+    return refuse(fail(caliper_codes::kCommandUnknown, "This is not a command that edits the blueprint's programs.",
                        std::string(name)));
 }
 

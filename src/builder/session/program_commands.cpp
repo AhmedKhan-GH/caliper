@@ -4,6 +4,8 @@
 // program.status lists the open blueprint's programs in order, each with the item
 // its host reports. An item that no host reports has host none, and its state
 // is review in a foreign blueprint whose provenance lacks its hash, else waiting.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/program_commands.h>
@@ -232,7 +234,7 @@ CommandOutput program_command(const CommandContext& context, const blueprint::Bl
                               const DrawStatusHost* draws, const std::string& workspace) {
     const std::string& name = context.invocation.name;
     if (name == "program.status") return program_status(context.invocation.args, blueprint, programs, draws, workspace);
-    return CommandOutput::fail(Error("command.unknown", name + " is not a program read command."));
+    return CommandOutput::fail(Error(caliper_codes::kCommandUnknown, name + " is not a program read command."));
 }
 
 }  // namespace caliper_builder

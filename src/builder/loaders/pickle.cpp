@@ -3,6 +3,7 @@
 #include <caliper_builder/loaders/pickle.h>
 #include <caliper_builder/loaders/readers.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 #include "npy_format.h"
 #include "refusals.h"
@@ -39,7 +40,7 @@ Error check_npy_header(const std::string& path, const std::string& label, std::v
     if (read_prefix(total, &prefix) || prefix.size() != total) return {};
     NpyHeader h;
     Error e = parse_npy_header(prefix.data(), prefix.size(), &h, path);
-    if (e.code == "loader.pickle_refused") return pickle_refused(path, label + " has the object dtype");
+    if (e.code == caliper_codes::kLoaderPickleRefused) return pickle_refused(path, label + " has the object dtype");
     return {};
 }
 

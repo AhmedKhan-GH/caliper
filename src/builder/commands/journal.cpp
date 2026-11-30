@@ -2,6 +2,8 @@
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/commands/sha256.h>
 
+#include "../../caliper_codes.gen.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -229,7 +231,7 @@ json journal_event_to_json(const JournalEvent& e) {
 JournalEventParse journal_event_from_json(const json& v) {
     JournalEventParse out;
     auto fail = [&](std::string message, std::string where) {
-        out.error = Error("journal.bad_event", std::move(message), std::move(where));
+        out.error = Error(caliper_codes::kJournalBadEvent, std::move(message), std::move(where));
         return out;
     };
     if (!v.is_object()) return fail("An event is a JSON object.", "");
@@ -293,7 +295,7 @@ CommandJournal::~CommandJournal() { close(); }
 CommandJournal::Open CommandJournal::open(const std::string& path, JournalOptions options) {
     Open out;
     if (path.empty()) {
-        out.error = Error("journal.open_failed", "The journal needs a path.", "");
+        out.error = Error(caliper_codes::kJournalOpenFailed, "The journal needs a path.", "");
         return out;
     }
     if (options.keep < 0) options.keep = 0;
@@ -303,12 +305,12 @@ CommandJournal::Open CommandJournal::open(const std::string& path, JournalOption
     std::error_code ec;
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
     if (ec) {
-        out.error = Error("journal.open_failed", "The journal's folder could not be made: " + ec.message(),
+        out.error = Error(caliper_codes::kJournalOpenFailed, "The journal's folder could not be made: " + ec.message(),
                           from_path(p.filename()));
         return out;
     }
     if (fs::exists(p, ec) && !fs::is_regular_file(p, ec)) {
-        out.error = Error("journal.open_failed", "The journal's path is not a file.", from_path(p.filename()));
+        out.error = Error(caliper_codes::kJournalOpenFailed, "The journal's path is not a file.", from_path(p.filename()));
         return out;
     }
     std::unique_ptr<CommandJournal> j(new CommandJournal(path, options));
@@ -317,7 +319,7 @@ CommandJournal::Open CommandJournal::open(const std::string& path, JournalOption
     const bool end_line = !ends_with_newline(p);
     j->file_ = open_file(p, "ab");
     if (!j->file_) {
-        out.error = Error("journal.open_failed", "The journal could not be opened for writing.", from_path(p.filename()));
+        out.error = Error(caliper_codes::kJournalOpenFailed, "The journal could not be opened for writing.", from_path(p.filename()));
         return out;
     }
     if (end_line) {
@@ -361,11 +363,11 @@ Error CommandJournal::rotate() {
     } else {
         fs::remove(p, ec);
     }
-    if (ec) result = Error("journal.rotate_failed", "The journal could not be rotated: " + ec.message(), "");
+    if (ec) result = Error(caliper_codes::kJournalRotateFailed, "The journal could not be rotated: " + ec.message(), "");
     file_ = open_file(p, "ab");
     size_ = fs::file_size(p, ec);
     if (ec) size_ = 0;
-    if (!file_) result = Error("journal.write_failed", "The journal could not be reopened after rotation.", "");
+    if (!file_) result = Error(caliper_codes::kJournalWriteFailed, "The journal could not be reopened after rotation.", "");
     return result;
 }
 
@@ -373,7 +375,7 @@ CommandJournal::Append CommandJournal::append(JournalEvent event) {
     Append out;
     std::lock_guard<std::mutex> lock(mutex_);
     if (!file_) {
-        out.error = Error("journal.closed", "The journal is closed.", "");
+        out.error = Error(caliper_codes::kJournalClosed, "The journal is closed.", "");
         return out;
     }
     event.seq = last_seq_ + 1;
@@ -390,7 +392,7 @@ CommandJournal::Append CommandJournal::append(JournalEvent event) {
     const std::size_t written = std::fwrite(line.data(), 1, line.size(), file_);
     const bool flushed = std::fflush(file_) == 0;
     if (written != line.size() || !flushed) {
-        out.error = Error("journal.write_failed", "The journal line could not be written.", "");
+        out.error = Error(caliper_codes::kJournalWriteFailed, "The journal line could not be written.", "");
         return out;
     }
     size_ += line.size();
@@ -421,7 +423,7 @@ JournalRead read_journal(const std::string& path, JournalReadOptions options) {
     const fs::path current = to_path(path);
     if (fs::is_regular_file(current, ec)) files.push_back(current);
     if (files.empty()) {
-        out.error = Error("journal.not_found", "No journal file was found.", from_path(current.filename()));
+        out.error = Error(caliper_codes::kJournalNotFound, "No journal file was found.", from_path(current.filename()));
         return out;
     }
 
@@ -498,7 +500,7 @@ JournalReplay replay_journal(const std::vector<JournalEvent>& events,
     JournalReplay out;
     if (events.empty()) return out;
     if (events.front().seq != 1) {
-        out.error = Error("journal.incomplete",
+        out.error = Error(caliper_codes::kJournalIncomplete,
                           "The journal starts at seq " + std::to_string(events.front().seq) +
                               ", so the events before it are missing and the state cannot be rebuilt.",
                           "seq " + std::to_string(events.front().seq));
@@ -506,8 +508,8 @@ JournalReplay replay_journal(const std::vector<JournalEvent>& events,
     }
     std::map<std::uint64_t, bool> active;
     for (const auto& e : events) {
-        if (!e.ok && e.error == "history.inconsistent") {
-            out.error = Error("journal.unreplayable",
+        if (!e.ok && e.error == caliper_codes::kHistoryInconsistent) {
+            out.error = Error(caliper_codes::kJournalUnreplayable,
                               "The history was left inconsistent here, so the state after it is unknown.",
                               "seq " + std::to_string(e.seq));
             return out;
@@ -528,7 +530,7 @@ JournalReplay replay_journal(const std::vector<JournalEvent>& events,
         const auto it = active.find(e.seq);
         if (it == active.end() || !it->second) continue;
         if (journal_args_redacted(e.args)) {
-            out.error = Error("journal.redacted",
+            out.error = Error(caliper_codes::kJournalRedacted,
                               "The arguments of " + e.name + " were redacted, so it cannot be applied again.",
                               "seq " + std::to_string(e.seq));
             return out;
@@ -537,9 +539,9 @@ JournalReplay replay_journal(const std::vector<JournalEvent>& events,
         try {
             err = apply(e);
         } catch (const std::exception& ex) {
-            err = Error("journal.apply_failed", ex.what());
+            err = Error(caliper_codes::kJournalApplyFailed, ex.what());
         } catch (...) {
-            err = Error("journal.apply_failed", "The apply function threw.");
+            err = Error(caliper_codes::kJournalApplyFailed, "The apply function threw.");
         }
         if (err) {
             if (err.where.empty()) err.where = "seq " + std::to_string(e.seq);

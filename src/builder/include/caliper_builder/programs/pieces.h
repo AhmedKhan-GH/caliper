@@ -37,47 +37,49 @@
 #include <string_view>
 #include <vector>
 
+#include "../../../../caliper_codes.gen.h"
+
 namespace caliper_builder::programs {
 
 // ---- codes (design/programmable-graphics.md, Check Codes and Host Errors)
 // A part of programmable graphics that this build does not have yet.
-inline constexpr const char* kProgramNotBuilt = "program.not_built";
+inline constexpr const char* kProgramNotBuilt = caliper_codes::kProgramNotBuilt;
 // Pieces: names, files, sources and pins.
-inline constexpr const char* kPieceBadName = "piece.bad_name";             // a name or version outside its form
-inline constexpr const char* kPieceBadManifest = "piece.bad_manifest";     // a key, count or value of piece.toml
-inline constexpr const char* kPieceBadPath = "piece.bad_path";             // a file outside its folder, a link, or another name
-inline constexpr const char* kPieceUnknownImport = "piece.unknown_import"; // no such lib module, or m::item names none
-inline constexpr const char* kPieceNotFound = "piece.not_found";           // a command names no such piece
-inline constexpr const char* kPieceMissing = "piece.missing";              // a program pins a piece that its source lacks
-inline constexpr const char* kPieceHashMismatch = "piece.hash_mismatch";   // the pinned hash differs from the piece's
-inline constexpr const char* kPieceExists = "piece.exists";                // that name and version exist in the workspace
-inline constexpr const char* kPieceReadOnly = "piece.read_only";           // a library piece
-inline constexpr const char* kPieceInUse = "piece.in_use";                 // the open blueprint pins that version
-inline constexpr const char* kPieceBadBinding = "piece.bad_binding";       // an input unbound, or bound to another dtype, rank or layout
-inline constexpr const char* kPieceCycle = "piece.cycle";                  // buffer inputs of programs form a cycle
+inline constexpr const char* kPieceBadName = caliper_codes::kPieceBadName;             // a name or version outside its form
+inline constexpr const char* kPieceBadManifest = caliper_codes::kPieceBadManifest;     // a key, count or value of piece.toml
+inline constexpr const char* kPieceBadPath = caliper_codes::kPieceBadPath;             // a file outside its folder, a link, or another name
+inline constexpr const char* kPieceUnknownImport = caliper_codes::kPieceUnknownImport; // no such lib module, or m::item names none
+inline constexpr const char* kPieceNotFound = caliper_codes::kPieceNotFound;           // a command names no such piece
+inline constexpr const char* kPieceMissing = caliper_codes::kPieceMissing;              // a program pins a piece that its source lacks
+inline constexpr const char* kPieceHashMismatch = caliper_codes::kPieceHashMismatch;   // the pinned hash differs from the piece's
+inline constexpr const char* kPieceExists = caliper_codes::kPieceExists;                // that name and version exist in the workspace
+inline constexpr const char* kPieceReadOnly = caliper_codes::kPieceReadOnly;           // a library piece
+inline constexpr const char* kPieceInUse = caliper_codes::kPieceInUse;                 // the open blueprint pins that version
+inline constexpr const char* kPieceBadBinding = caliper_codes::kPieceBadBinding;       // an input unbound, or bound to another dtype, rank or layout
+inline constexpr const char* kPieceCycle = caliper_codes::kPieceCycle;                  // buffer inputs of programs form a cycle
 // The manifest and the sources; the editor, the script and the browser give them.
-inline constexpr const char* kProgramFormMixed = "program.form_mixed";             // keys of the one-pass form and a pin
-inline constexpr const char* kProgramBadResource = "program.bad_resource";         // kind, count, size or a duplicate id
-inline constexpr const char* kProgramBadLayout = "program.bad_layout";             // a field's name or type, or a stride
-inline constexpr const char* kProgramUnknownResource = "program.unknown_resource"; // a pass, a pick or a text names none
-inline constexpr const char* kProgramBadPass = "program.bad_pass";                 // a pass's kind, entry, target or values
-inline constexpr const char* kProgramTargetCycle = "program.target_cycle";         // a pass reads its own target, or before a write
-inline constexpr const char* kProgramBadPick = "program.bad_pick";                 // the item map names no field or no pick pass
-inline constexpr const char* kProgramBadText = "program.bad_text";                 // the text table's anchors or strings
-inline constexpr const char* kProgramCameraConflict = "program.camera_conflict";   // two programs of a panel select two cameras
-inline constexpr const char* kProgramBindingNotAllowed = "program.binding_not_allowed";  // a file declares @group or @binding
-inline constexpr const char* kProgramReservedName = "program.reserved_name";       // a caliper_ or Caliper name, or a name with "__"
-inline constexpr const char* kProgramEntryStage = "program.entry_stage";           // an entry point of the wrong stage, or none
-inline constexpr const char* kProgramInterfaceMismatch = "program.interface_mismatch";  // stage interfaces, or a fragment's outputs and its target, disagree
-inline constexpr const char* kProgramOverWebLimits = "program.over_web_limits";    // over a default limit of WebGPU
-inline constexpr const char* kProgramWorkgroupMemory = "program.workgroup_memory"; // a compute entry uses var<workgroup>
+inline constexpr const char* kProgramFormMixed = caliper_codes::kProgramFormMixed;             // keys of the one-pass form and a pin
+inline constexpr const char* kProgramBadResource = caliper_codes::kProgramBadResource;         // kind, count, size or a duplicate id
+inline constexpr const char* kProgramBadLayout = caliper_codes::kProgramBadLayout;             // a field's name or type, or a stride
+inline constexpr const char* kProgramUnknownResource = caliper_codes::kProgramUnknownResource; // a pass, a pick or a text names none
+inline constexpr const char* kProgramBadPass = caliper_codes::kProgramBadPass;                 // a pass's kind, entry, target or values
+inline constexpr const char* kProgramTargetCycle = caliper_codes::kProgramTargetCycle;         // a pass reads its own target, or before a write
+inline constexpr const char* kProgramBadPick = caliper_codes::kProgramBadPick;                 // the item map names no field or no pick pass
+inline constexpr const char* kProgramBadText = caliper_codes::kProgramBadText;                 // the text table's anchors or strings
+inline constexpr const char* kProgramCameraConflict = caliper_codes::kProgramCameraConflict;   // two programs of a panel select two cameras
+inline constexpr const char* kProgramBindingNotAllowed = caliper_codes::kProgramBindingNotAllowed;  // a file declares @group or @binding
+inline constexpr const char* kProgramReservedName = caliper_codes::kProgramReservedName;       // a caliper_ or Caliper name, or a name with "__"
+inline constexpr const char* kProgramEntryStage = caliper_codes::kProgramEntryStage;           // an entry point of the wrong stage, or none
+inline constexpr const char* kProgramInterfaceMismatch = caliper_codes::kProgramInterfaceMismatch;  // stage interfaces, or a fragment's outputs and its target, disagree
+inline constexpr const char* kProgramOverWebLimits = caliper_codes::kProgramOverWebLimits;    // over a default limit of WebGPU
+inline constexpr const char* kProgramWorkgroupMemory = caliper_codes::kProgramWorkgroupMemory; // a compute entry uses var<workgroup>
 // The hosts' codes.
-inline constexpr const char* kProgramResourcesUnavailable = "program.resources_unavailable";  // no capability "resources"
-inline constexpr const char* kProgramResourceTooLarge = "program.resource_too_large";        // a version over its bytes
-inline constexpr const char* kProgramDrawOverTime = "program.draw_over_time";      // over frame_ms for 30 frames in a row, or heavy or late frames of a workspace or inline piece
-inline constexpr const char* kProgramDrawTimeout = "program.draw_timeout";         // a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard
-inline constexpr const char* kProgramDrawOverMemory = "program.draw_over_memory";  // over draw.memory_mb
-inline constexpr const char* kProgramBrowserRefused = "program.browser_refused";   // WebGPU refused a module or a pipeline
+inline constexpr const char* kProgramResourcesUnavailable = caliper_codes::kProgramResourcesUnavailable;  // no capability "resources"
+inline constexpr const char* kProgramResourceTooLarge = caliper_codes::kProgramResourceTooLarge;        // a version over its bytes
+inline constexpr const char* kProgramDrawOverTime = caliper_codes::kProgramDrawOverTime;      // over frame_ms for 30 frames in a row, or heavy or late frames of a workspace or inline piece
+inline constexpr const char* kProgramDrawTimeout = caliper_codes::kProgramDrawTimeout;         // a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard
+inline constexpr const char* kProgramDrawOverMemory = caliper_codes::kProgramDrawOverMemory;  // over draw.memory_mb
+inline constexpr const char* kProgramBrowserRefused = caliper_codes::kProgramBrowserRefused;   // WebGPU refused a module or a pipeline
 
 // ---- bind groups of a composed module (design/programmable-graphics.md, Generated Header)
 inline constexpr std::uint32_t kPreludeVersion = 1;

@@ -1,5 +1,6 @@
 #include "catalog_providers/live_catalog.h"
 
+#include "../../caliper_codes.gen.h"
 #include "catalog_providers/catalog_util.h"
 
 #include <caliper/live.h>
@@ -102,7 +103,7 @@ TensorResult copy_payload(const LiveCatalog::ViewFrame& f) {
     if (!dst || n == 0) return out;
     if (f.cells == 0) {
         if (f.payload_bytes < n) {
-            out.error = Error("resolve.unavailable", "The live view's payload is smaller than its shape.");
+            out.error = Error(caliper_codes::kResolveUnavailable, "The live view's payload is smaller than its shape.");
             return out;
         }
         std::memcpy(dst, f.data, n);
@@ -112,7 +113,7 @@ TensorResult copy_payload(const LiveCatalog::ViewFrame& f) {
     // of the mosaic, each cell_h x cell_w f32 values.
     const std::int64_t mosaic_w = f.tile_cols * f.cell_w;
     if (f.payload_bytes < static_cast<std::uint64_t>(f.tile_rows * f.cell_h * mosaic_w) * 4u) {
-        out.error = Error("resolve.unavailable", "The live view's mosaic is smaller than its tiles.");
+        out.error = Error(caliper_codes::kResolveUnavailable, "The live view's mosaic is smaller than its tiles.");
         return out;
     }
     const float* src = reinterpret_cast<const float*>(f.data);
@@ -450,7 +451,7 @@ CatalogSampleResult LiveCatalog::sample(const std::string& id, const CatalogSamp
             const std::optional<std::string> name = view_name(id);
             known = attached_ && name && views_.count(*name);
         }
-        out.error = Error(known ? "catalog.no_data" : "catalog.not_found", why, "id");
+        out.error = Error(known ? caliper_codes::kCatalogNoData : caliper_codes::kCatalogNotFound, why, "id");
         return out;
     }
     const TensorData& t = v.copy;
@@ -489,13 +490,13 @@ ServedData LiveCatalog::read(const std::string& id, const ServedRequest& request
     View v;
     std::string why;
     if (!find_copy(id, &v, &why)) {
-        out.error = Error("resolve.unavailable", why);
+        out.error = Error(caliper_codes::kResolveUnavailable, why);
         return out;
     }
     if (v.copy.nbytes() > request.max_bytes) {
-        out.error = Error("resolve.too_large", "The live view " + v.name + "'s snapshot of " +
-                                                   std::to_string(v.copy.nbytes()) + " bytes is past the limit of " +
-                                                   std::to_string(request.max_bytes) + " bytes.");
+        out.error = Error(caliper_codes::kResolveTooLarge, "The live view " + v.name + "'s snapshot of " +
+                                                               std::to_string(v.copy.nbytes()) + " bytes is past the limit of " +
+                                                               std::to_string(request.max_bytes) + " bytes.");
         return out;
     }
     out.tensor = v.copy;

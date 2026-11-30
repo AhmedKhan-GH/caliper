@@ -4,8 +4,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "caliper"
-version = "0.1.0"
-description = "Live tensor views for PyTorch: caliper.show/points/series/histogram stream GPU snapshots to the Caliper app or an in-process window, zero-copy for MPS tensors"
+dynamic = ["version"]
+description = "Live tensor views for PyTorch: caliper.show/points/series/histogram stream GPU snapshots to Caliper App or an in-process window, zero-copy for MPS tensors"
 requires-python = ">=3.12"
 dependencies = ["numpy", "websockets", "Pillow"]
 classifiers = [
@@ -25,6 +25,7 @@ docs = [
     "mkdocs==1.6.1",
     "mkdocs-material==9.8.2",
     "mkdocs-awesome-nav==3.3.0",
+    "mkdocs-gen-files==0.6.1",
     "pymdown-extensions==13.1.2",
     "mkdocstrings==1.0.8",
     "mkdocstrings-python==2.0.11",
@@ -35,6 +36,7 @@ docs = [
 ]
 test = [
     "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
     "jsonschema",
     "anywidget",
     "pyyaml",
@@ -78,7 +80,7 @@ cmake.build-type = "Release"
 # Source dir is the repo root (the root CMake uses ${CMAKE_SOURCE_DIR}); only the
 # module and its transitive deps are built, and only the "python" install
 # component (the root's SDK install rules stay out of the wheel).
-build.targets = ["_native", "_live", "_netio", "_producer", "caliper_viewer"]
+build.targets = ["_native", "_live", "_netio", "_producer", "caliper-viewer"]
 install.components = ["python"]
 wheel.packages = ["python/caliper"]
 # The browser's WebAssembly views (python/caliper/_web/caliper-views*) are git-ignored
@@ -92,6 +94,11 @@ sdist.include = [
     "src/builder/commands/widget_scopes.json",
 ]
 sdist.exclude = ["build", "dist", ".venv", "cmake-build-*", "site", "dump"]
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "python/caliper/_versions_gen.py"
+regex = '^PYTHON_PACKAGE = "(?P<value>[^"]+)"$'
 
 [tool.scikit-build.cmake.define]
 CALIPER_BUILD_PYTHON = "ON"
@@ -123,4 +130,5 @@ markers = [
     "window: requires a macOS window server and Metal GPU",
     "notebook: requires JupyterLab, ipykernel, Playwright Chromium, and WebGPU",
     "timing: wall-clock timing or stress check sensitive to hosted-runner contention",
+    "serial: wall-clock microbenchmark requiring an uncontended CPU (run outside pytest-xdist)",
 ]

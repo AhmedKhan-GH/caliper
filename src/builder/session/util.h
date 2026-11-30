@@ -1,5 +1,7 @@
 #pragma once
 // Small helpers shared by the session module's sources. Not a public header.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/query.h>
 
@@ -29,7 +31,7 @@ std::optional<std::string> file_mtime_utc(const std::string& path);
 // Reads a whole file of at most `max` bytes. Fails with `too_large_code` when
 // it is larger, and with session.io when it cannot be read.
 Error read_file_bounded(const std::string& path, std::size_t max, std::string* out,
-                        const std::string& too_large_code = "session.too_large");
+                        const std::string& too_large_code = caliper_codes::kSessionTooLarge);
 
 // Writes a file through a temporary name in the same folder and a rename, so
 // a reader sees the old text or the new one, never a mix.

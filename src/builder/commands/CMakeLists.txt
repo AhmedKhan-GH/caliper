@@ -16,9 +16,9 @@ target_link_libraries(caliper_builder_commands PUBLIC nlohmann_json::nlohmann_js
 target_compile_features(caliper_builder_commands PUBLIC cxx_std_17)
 
 # Prints the descriptor table, or regenerates command_table.json:
-#   caliper_builder_command_table --write src/builder/commands/command_table.json
-add_executable(caliper_builder_command_table tools/dump_command_table.cpp)
-target_link_libraries(caliper_builder_command_table PRIVATE caliper_builder_commands)
+#   caliper-builder-command-table --write src/builder/commands/command_table.json
+add_executable(caliper-builder-command-table tools/dump_command_table.cpp)
+target_link_libraries(caliper-builder-command-table PRIVATE caliper_builder_commands)
 
 caliper_builder_add_tests(commands
     SOURCES

@@ -41,14 +41,14 @@ Run the Caliper Python tests with `PYTHONPATH=python`. Use the marker filter bel
 
 ```sh
 PYTHONPATH=python CALIPER_TEST_CALIPER_EXE="$PWD/cmake-build-release/caliper" \
-  CALIPER_VIEWER="$PWD/cmake-build-release/caliper_viewer" \
+  CALIPER_VIEWER="$PWD/cmake-build-release/caliper-viewer" \
   .venv/bin/python -m pytest -q python/tests \
   -m "not gpu and not window and not notebook and not timing" --strict-markers
 ```
 
 The shaders of the graphics layer are written once in WGSL under `src/host/gfx/shaders/`, and their MSL and SPIR-V are generated and committed. After changing one, run `python3 tools/shaders/generate.py` (it needs a Rust toolchain) and commit the generated files with it. [Graphics and Pieces](docs/development/graphics-and-pieces.md) describes the generator and its checks.
 
-To check the documentation, create `.docs-venv` from the pinned `[docs]` extra in `pyproject.toml` (`[project.optional-dependencies].docs`). Install those packages directly into the virtual environment so `scikit-build-core` does not compile the C++ extension. The first `mkdocs` command builds the docs site, whose Python reference and C reference come from the code. The `mkdocstrings` plugin renders Python calls from Caliper Python docstrings, and `docs-theme/hooks/c_reference.py` renders C tables from header `/** */` comments. `python3 scripts/check_api_reference.py` fails when a public symbol has no docstring, comment, or page. The second `mkdocs` command checks the design pages, which build apart from the docs site and remain unpublished.
+To check the documentation, create `.docs-venv` from the pinned `[docs]` extra in `pyproject.toml` (`[project.optional-dependencies].docs`). Install those packages directly into the virtual environment so `scikit-build-core` does not compile the C++ extension. The first `mkdocs` command builds the docs site, whose Python reference, C reference, and packages catalog come from repository sources. The `mkdocstrings` plugin renders Python calls from Caliper Python docstrings, and `docs-theme/hooks/c_reference.py` renders C tables from header `/** */` comments. The `mkdocs-gen-files` plugin renders [Packages and Dependencies](docs/reference/packages-and-dependencies.md) from repository manifests through `docs-theme/gen_packages_reference.py`. `python3 scripts/check_api_reference.py` fails when a public symbol has no docstring, comment, or page. The second `mkdocs` command checks the design pages, which build apart from the docs site and remain unpublished.
 
 ```sh
 uv venv --python 3.12 .docs-venv
@@ -65,7 +65,7 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 
 - One logical change per commit. Code, its tests and its documentation go in the same commit.
 - Every pull request updates the documentation that its change affects, or states in the pull request description why no documentation page changes.
-- When a change updates `src/builder/commands/command_table.json`, `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json`, `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, or `web/wasm/emscripten-version.txt`, regenerate the matching reference page (`scripts/generate_mcp_reference.py --write`, `scripts/generate_piece_reference.py --write`, or `scripts/generate_packages_reference.py --write`) in the same pull request.
+- When a change updates `src/builder/commands/command_table.json`, `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, or `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json`, regenerate the matching reference page (`scripts/generate_mcp_reference.py --write` or `scripts/generate_piece_reference.py --write`) in the same pull request.
 - The subject line says what changed, in plain words. Start it with the area when that helps, as in `Site: ...`, `CI: ...` or `Docs: ...`.
 - The body says why, and anything a reviewer cannot see in the diff.
 
@@ -80,7 +80,7 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 | `tests/` | Test suites, including the pixel-exact `tests/gfx` suite |
 | `docs/` | Documentation, published as the docs site (`mkdocs.yml`) |
 | `design/` | Proposals for unbuilt work, built separately (`design/mkdocs.yml`) and not published |
-| `docs-theme/` | C reference hook, Python reference templates, and docstring extension. The theme and roadmap come from `sternbild-docs` (pinned under `docs` in `pyproject.toml`). |
+| `docs-theme/` | C reference hook, build-time packages page script, Python reference templates, and docstring extension. The theme and roadmap come from `sternbild-docs` (pinned under `docs` in `pyproject.toml`). |
 | `site/` | Landing page, published with the docs |
 | `.github/workflows/` | Seven GitHub Actions workflows: `Build`, `Browser views`, `Shaders`, `WGSL Library`, `Interpretability`, `Docs`, and `Deploy Pages` |
 

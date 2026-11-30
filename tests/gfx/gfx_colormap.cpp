@@ -18,6 +18,7 @@
 // renderer compiles it), on 1,024 x 1,024 and 2,048 x 2,048 heatmaps, and the integer pass with the
 // other math mode. Compiled as Objective-C++ with ARC on Apple.
 #include <doctest/doctest.h>
+#include "../../src/host/env_gen.h"
 #include "../gpu_skip.h"
 
 #ifdef CALIPER_HAVE_METAL
@@ -78,7 +79,7 @@ std::vector<uint8_t> read_back(Backend& gfx, Texture t, uint32_t w, uint32_t h) 
 
 // A PNG of a readback in CALIPER_GFX_CAPTURE_DIR, scaled up four times with nearest sampling.
 void capture(const char* name, const std::vector<uint8_t>& rgba, int w, int h) {
-    const char* dir = std::getenv("CALIPER_GFX_CAPTURE_DIR");
+    const char* dir = std::getenv(caliper_env::kGfxCaptureDir);
     if (dir == nullptr || *dir == 0) return;
     const std::string path = std::string(dir) + "/" + name;
     const int s = 4;
@@ -306,7 +307,7 @@ double pct(std::vector<double> v, double p) {
 }  // namespace
 
 TEST_CASE("gfx/Metal colormap: timing — GPU time of the integer-decision pass against the float pass") {
-    if (std::getenv("CALIPER_GFX_CMAP_BENCH") == nullptr) return;
+    if (std::getenv(caliper_env::kGfxCmapBench) == nullptr) return;
     caliper_host::HostRenderer* renderer = gfx_metal_renderer();
     if (renderer == nullptr) CALIPER_SKIP_NO_GPU("no Metal device");
     id<MTLDevice> device = (__bridge id<MTLDevice>)renderer->native_device();
@@ -358,7 +359,7 @@ TEST_CASE("gfx/Metal colormap: timing — GPU time of the integer-decision pass 
     // Each sample is one command buffer of kPerBuffer dispatches of one pass, so that the GPU
     // stays busy and its clock settles; the passes take turns, each first in turn.
     const int kPerBuffer = 16, kWarm = 5;
-    const char* samples_env = std::getenv("CALIPER_GFX_CMAP_BENCH_SAMPLES");
+    const char* samples_env = std::getenv(caliper_env::kGfxCmapBenchSamples);
     const int kSamples = samples_env ? std::max(1, std::atoi(samples_env)) : 40;
     const char* fields[2] = {"smooth field", "uniform random values"};
     for (uint32_t size : {1024u, 2048u}) {

@@ -15,6 +15,16 @@ import math
 import weakref
 
 from . import _intervention_protocol as metadata
+from ._codes_gen import (
+    INTERVENE_BAD_RANGE,
+    INTERVENE_BAD_REQUEST,
+    INTERVENE_HOOK_FAILED,
+    INTERVENE_NOT_SUPPORTED,
+    INTERVENE_OP_RESERVED,
+    INTERVENE_UNKNOWN_DICTIONARY,
+    INTERVENE_UNKNOWN_FEATURE,
+    INTERVENE_UNKNOWN_POINT,
+)
 from ._intervention_protocol import (
      FIELDS,
     KINDS,
@@ -72,7 +82,7 @@ def _indices(value, name: str, *, limit: int | None = None) -> tuple[int, ...]:
     return tuple(value)
 
 
-def _text_checked(value, name: str, maximum: int, *, code: str = "intervene.bad_request") -> str:
+def _text_checked(value, name: str, maximum: int, *, code: str = INTERVENE_BAD_REQUEST) -> str:
     if not metadata.text(value, maximum, False):
         raise InterventionError(f"{name} must contain 1 to {maximum} UTF-8 bytes", code)
     return value
@@ -666,7 +676,7 @@ class InterventionExecutor:
         if resource_guard is not None and not callable(getattr(resource_guard, "check", None)):
             raise InterventionError("resource_guard must provide check(stage, **kwargs)")
         if dictionary is None and dictionary_id is not None:
-            raise InterventionError("dictionary identifier requires a dictionary", "intervene.unknown_dictionary")
+            raise InterventionError("dictionary identifier requires a dictionary", INTERVENE_UNKNOWN_DICTIONARY)
         if tokenizer is not None and not callable(tokenizer) and not hasattr(tokenizer, "encode"):
             raise InterventionError("tokenizer must be callable")
         if dictionary is not None and dictionary_id is None:
@@ -714,7 +724,7 @@ class InterventionExecutor:
         except ValueError as error:
             raise InterventionError(str(error)) from None
         except KeyError:
-            raise InterventionError("unknown intervention point", "intervene.unknown_point") from None
+            raise InterventionError("unknown intervention point", INTERVENE_UNKNOWN_POINT) from None
         if head_spec is not None:
             if head_spec[0] == "channel":
                 raise InterventionError("channel points support ablate only")
@@ -741,7 +751,7 @@ class InterventionExecutor:
         d_transcoder = getattr(self.dictionary, "d_transcoder", None)
         if isinstance(d_transcoder, int) and d_transcoder > 0:
             return d_transcoder
-        raise InterventionError("dictionary does not expose feature count for point", "intervene.unknown_dictionary")
+        raise InterventionError("dictionary does not expose feature count for point", INTERVENE_UNKNOWN_DICTIONARY)
 
     def _resolve_feature_layer(self, point: str, semantic) -> int:
         if self.backend is not None and hasattr(self.backend, "resolve_feature_layer"):
@@ -767,21 +777,21 @@ class InterventionExecutor:
             raise InterventionError("op and kind conflict")
         kind = kind if kind is not None else op
         if not isinstance(kind, str) or kind not in KINDS:
-            raise InterventionError("unsupported intervention kind", "intervene.op_reserved")
+            raise InterventionError("unsupported intervention kind", INTERVENE_OP_RESERVED)
         allowed = {"point", "op", "kind", "from_step", "until_step"} | FIELDS[kind]
         if set(request) - allowed:
             raise InterventionError("unexpected intervention fields")
         point = request.get("point")
-        _text_checked(point, "point", 255, code="intervene.unknown_point")
+        _text_checked(point, "point", 255, code=INTERVENE_UNKNOWN_POINT)
         spec = deepcopy(request)
         spec.update(op=kind, kind=kind)
         for key in ("from_step", "until_step"):
             value = spec.get(key)
             if value is not None and (type(value) is not int or not 0 <= value < 2**53):
-                raise InterventionError("schedule values must be nonnegative steps", "intervene.bad_range")
+                raise InterventionError("schedule values must be nonnegative steps", INTERVENE_BAD_RANGE)
         if (spec.get("from_step") is not None and spec.get("until_step") is not None
                 and spec["until_step"] <= spec["from_step"]):
-            raise InterventionError("until_step must exceed from_step", "intervene.bad_range")
+            raise InterventionError("until_step must exceed from_step", INTERVENE_BAD_RANGE)
         if not metadata.specification(spec):
             raise InterventionError("intervention metadata exceeds the wire bounds")
         if not resources:
@@ -792,7 +802,7 @@ class InterventionExecutor:
                 listed = points(self.model) if self.adapter is None else self.adapter.points(self.model)
                 names = frozenset(p["point"] for p in listed)
             if point not in names:
-                raise InterventionError("unknown intervention point", "intervene.unknown_point")
+                raise InterventionError("unknown intervention point", INTERVENE_UNKNOWN_POINT)
             if point.endswith(".attn_pattern") or point.endswith(".hook_pattern"):
                 raise InterventionError("attention patterns are read-only points")
             return spec
@@ -809,12 +819,12 @@ class InterventionExecutor:
                 raise InterventionError("scaled vector must be finite")
         elif kind in ("scale", "clamp"):
             if self.dictionary is None or spec.get("dictionary", self.dictionary_id) != self.dictionary_id:
-                raise InterventionError("unknown or absent dictionary", "intervene.unknown_dictionary")
+                raise InterventionError("unknown or absent dictionary", INTERVENE_UNKNOWN_DICTIONARY)
             layer = self._resolve_feature_layer(point, semantic)
             n_features = self._feature_count(layer, point)
             feature = spec.get("feature")
             if type(feature) is not int or not 0 <= feature < n_features:
-                raise InterventionError("unknown dictionary feature", "intervene.unknown_feature")
+                raise InterventionError("unknown dictionary feature", INTERVENE_UNKNOWN_FEATURE)
             key = "multiplier" if kind == "scale" else "value"
             spec[key] = _finite_checked(spec.get(key), key)
             spec["dictionary"] = self.dictionary_id
@@ -931,7 +941,7 @@ class InterventionExecutor:
                 self._hooks.add(hook)
                 return hook
             raise InterventionError("feature interventions require an interpretability backend",
-                                    "intervene.not_supported")
+                                    INTERVENE_NOT_SUPPORTED)
         if spec["op"] == "patch":
             source = self._source(spec)
             positions = spec.get("positions")
@@ -990,7 +1000,7 @@ class InterventionReplay:
                 for _, hook in self._effects:
                     if getattr(hook, "error", None) is not None:
                         raise InterventionError("snapshot hook failed: " + hook.error,
-                                                "intervene.hook_failed")
+                                                INTERVENE_HOOK_FAILED)
             finally:
                 try:
                     self.executor.close()

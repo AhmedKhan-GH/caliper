@@ -28,7 +28,7 @@ int run_new(const CommandLine& cl, const CliContext& ctx, std::ostream& out,
     }
     std::error_code ec;
     const fs::path dir = fs::absolute(
-        cl.operands.size() > 1 ? fs::path(cl.operands[1]) : fs::path(n.short_name), ec)
+        cl.operands.size() > 1 ? fs::path(cl.operands[1]) : fs::path(n.stem), ec)
         .lexically_normal();
     if (fs::exists(dir, ec) || fs::is_symlink(dir, ec)) {
         err << "caliper: " << dir.string() << " already exists; nothing written\n";
@@ -41,7 +41,7 @@ int run_new(const CommandLine& cl, const CliContext& ctx, std::ostream& out,
     }
     std::string upper_stem = n.stem;
     for (char& c : upper_stem) c = (char)std::toupper((unsigned char)c);
-    // A known SDK version becomes the find_package() floor; "0.3.0 " keeps
+    // A known SDK version becomes the find_package() floor; "<version> " keeps
     // the template's spacing when it is there and when it is not.
     const std::string sdk = ctx.sdk_version.empty() ? "" : ctx.sdk_version + " ";
     auto fill = [&](std::string_view sv) {

@@ -1,7 +1,7 @@
 # The model runner of Hosted Runs (src/host/runner/model_runner.h,
 # design/hosted-runs.md), included from the top-level CMakeLists.txt with the
 # builder session. The caliper executable links it; its tests start real child
-# processes and, with a Python that imports Caliper LIB, the stand-in run
+# processes and, with a Python that imports Caliper Python, the stand-in run
 # src/host/runner/tests/stand_in_run.py.
 #
 #   caliper_runner         the child processes, the runner's connection and
@@ -24,7 +24,7 @@ endif()
 target_link_libraries(caliper PRIVATE caliper_runner)
 
 if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
-    # A Python that imports Caliper LIB from this checkout: the acceptance Python, else
+    # A Python that imports Caliper Python from this checkout: the acceptance Python, else
     # the builder's test Python; without one the runs of the stand-in skip.
     set(_runner_python "${CALIPER_ACCEPTANCE_PYTHON}")
     if(NOT _runner_python)
@@ -40,12 +40,12 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     set_target_properties(caliper_runner_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_runner COMMAND caliper_runner_tests)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_runner PROPERTIES LABELS "builder" TIMEOUT 300
-        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
+    set_tests_properties(caliper_runner PROPERTIES LABELS "builder" TIMEOUT 300 COST 42
+        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_runner")
 endif()
 
 if(BUILD_TESTS AND NOT WIN32)
-    add_executable(caliper_interpret_command_host ${CMAKE_SOURCE_DIR}/tests/interp/command_host.cpp)
-    target_link_libraries(caliper_interpret_command_host PRIVATE caliper_runner caliper_builder_session_host)
-    target_compile_features(caliper_interpret_command_host PRIVATE cxx_std_17)
+    add_executable(caliper-interpret-command-host ${CMAKE_SOURCE_DIR}/tests/interp/command_host.cpp)
+    target_link_libraries(caliper-interpret-command-host PRIVATE caliper_runner caliper_builder_session_host)
+    target_compile_features(caliper-interpret-command-host PRIVATE cxx_std_17)
 endif()

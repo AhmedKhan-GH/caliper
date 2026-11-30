@@ -13,6 +13,7 @@
 
 #if !defined(_WIN32) && defined(CALIPER_MCP_EXE)
 
+#include "../../env_gen.h"
 #include "mcp_child.h"
 #include "blueprint_test_workspace.h"
 #include "test_proc.h"
@@ -49,9 +50,9 @@ void decide(const std::string& path, const std::string& line) {
 
 TEST_SUITE("app") {
 TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the hidden app, is approved and lands") {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        MESSAGE("CALIPER_TEST_CALIPER_EXE is not set: run the ctest entry caliper_approval_cards_app");
+        MESSAGE(caliper_env::kTestCaliperExe << " is not set: run the ctest entry caliper_approval_cards_app");
         return;
     }
     const std::string root = blueprint_test::fresh_dir("cards-app");
@@ -78,14 +79,16 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
 
     Proc p;
     REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--workspace", ws},
-                    {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + root + "/user-instruments",
-                     "CALIPER_WINDOW_SIZE=800x500", "CALIPER_AGENT_OFFLINE=1",
-                     "CALIPER_COMMAND_SCRIPT=" + root + "/build.jsonl",
-                     "CALIPER_COMMAND_RESULTS=" + root + "/build-results.jsonl",
-                     "CALIPER_TEST_APPROVALS=" + decisions}));
+                    {std::string(caliper_env::kDataDir) + "=" + data,
+                     std::string(caliper_env::kUserInstrumentsDir) + "=" + root + "/user-instruments",
+                     std::string(caliper_env::kWindowSize) + "=800x500",
+                     std::string(caliper_env::kAgentOffline) + "=1",
+                     std::string(caliper_env::kCommandScript) + "=" + root + "/build.jsonl",
+                     std::string(caliper_env::kCommandResults) + "=" + root + "/build-results.jsonl",
+                     std::string(caliper_env::kTestApprovals) + "=" + decisions}));
     REQUIRE_MESSAGE(p.read_until("[api] Caliper HTTP API on ", 60000), p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
-        const char* require = std::getenv("CALIPER_REQUIRE_GPU");
+        const char* require = std::getenv(caliper_env::kRequireGpu);
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
         ::kill(p.pid, SIGTERM);
@@ -95,7 +98,7 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
     REQUIRE_MESSAGE(p.read_until("[session] script done: 6 commands, 0 failed", 60000), p.text);
 
     {
-        McpChild child({"--api-file", data + "/api.json"}, {{"CALIPER_AGENT_OFFLINE", "1"}});
+        McpChild child({"--api-file", data + "/api.json"}, {{caliper_env::kAgentOffline, "1"}});
         // panel.create from mcp: the app reviews it, so the call is held and
         // a card waits.
         send_call(child, 2, "panel_create",

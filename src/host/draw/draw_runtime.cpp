@@ -1156,7 +1156,7 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
     const cs::Draw& draw = *piece.draw;
     for (std::size_t k = 0; k < draw.passes.size(); ++k)
         if (draw.passes[k].pick && offscreen(draw.passes[k]))
-            return refuse(refusal(cp::kProgramBadPass, "A pass with pick writes the host target only.",
+            return refuse(refusal(cp::kProgramBadPass, "A pass with pick writes target \"host\" only.",
                                   pass_where(k) + ".pick"));
 
     m.status.frame_limit_ms = std::min(pl::kFrameMsMax, draw.frame_ms.value_or(pl::kFrameMsDefault));

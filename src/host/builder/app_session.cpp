@@ -1,5 +1,7 @@
 // The builder session in the app (app_session.h).
 #include "builder/app_session.h"
+#include "../../caliper_codes.gen.h"
+#include "env_gen.h"
 
 #if defined(__APPLE__) && defined(CALIPER_HAVE_METAL)
 #include "gfx/metal_backend.h"
@@ -389,7 +391,8 @@ cb::CommandOutput AppRunControl::interpret(const std::string& method, const json
     const auto result = from_net_json(link_->interpret(method, to_net_json(params), request));
     if (result.contains("error")) {
         const auto& error = result["error"];
-        return cb::CommandOutput::fail(cb::Error(error.value("code", "interpret.refused"), error.value("message", "The request failed.")));
+        return cb::CommandOutput::fail(
+            cb::Error(error.value("code", caliper_codes::kInterpretRefused), error.value("message", "The request failed.")));
     }
     return cb::CommandOutput::ok(result);
 }
@@ -543,7 +546,7 @@ struct AppSession::Impl {
         // The session always says who asked (app_launch(id, origin) below);
         // a launch with no origin is refused rather than taken as the person's.
         cb::CommandOutput app_launch(const std::string&) override {
-            return failed("command.not_available", "app.launch needs the origin of whoever asked.");
+            return failed(caliper_codes::kCommandNotAvailable, "app.launch needs the origin of whoever asked.");
         }
         cb::CommandOutput app_launch(const std::string& id, cb::CommandOrigin origin) override {
             return im->app_launch(id, cb::command_origin_name(origin));
@@ -928,28 +931,28 @@ struct AppSession::Impl {
     // ---- SessionHost --------------------------------------------------------
 
     cb::CommandOutput app_info() {
-        if (!hooks.info_json) return failed("command.not_available", "app.info is not available here.");
+        if (!hooks.info_json) return failed(caliper_codes::kCommandNotAvailable, "app.info is not available here.");
         json j = parse_object(hooks.info_json());
-        if (j.is_null()) return failed("command.failed", "The app's information could not be read.");
+        if (j.is_null()) return failed(caliper_codes::kCommandFailed, "The app's information could not be read.");
         return cb::CommandOutput::ok(std::move(j));
     }
 
     cb::CommandOutput app_instruments() {
-        if (!hooks.instruments_json) return failed("command.not_available", "app.instruments is not available here.");
+        if (!hooks.instruments_json) return failed(caliper_codes::kCommandNotAvailable, "app.instruments is not available here.");
         json j = parse_object(hooks.instruments_json());
-        if (j.is_null()) return failed("command.failed", "The app's instruments could not be listed.");
+        if (j.is_null()) return failed(caliper_codes::kCommandFailed, "The app's instruments could not be listed.");
         return cb::CommandOutput::ok(std::move(j));
     }
 
     cb::CommandOutput app_launch(const std::string& id, const std::string& origin) {
-        if (!hooks.launch) return failed("command.not_available", "app.launch is not available here.");
+        if (!hooks.launch) return failed(caliper_codes::kCommandNotAvailable, "app.launch is not available here.");
         const LaunchOutcome o = hooks.launch(id, origin);
         if (o.status == 200) {
             json j = parse_object(o.body);
-            if (j.is_null()) return failed("app.launch_failed", "The launch gave no result.", "args.id");
+            if (j.is_null()) return failed(caliper_codes::kAppLaunchFailed, "The launch gave no result.", "args.id");
             return cb::CommandOutput::ok(std::move(j));
         }
-        return failed(o.code.empty() ? "app.launch_failed" : o.code, o.body, "args.id");
+        return failed(o.code.empty() ? caliper_codes::kAppLaunchFailed : o.code, o.body, "args.id");
     }
 
     cb::CommandOutput render_panel(const cb::blueprint::Blueprint& blueprint, const cb::PanelData& data, int width, int height) {
@@ -959,7 +962,7 @@ struct AppSession::Impl {
             r = renderer;
         }
         if (!r)
-            return failed("command.not_available",
+            return failed(caliper_codes::kCommandNotAvailable,
                           "panel.render needs the blueprint runtime, which this build of the app does not have yet.");
         return r->render_panel(blueprint, data, width, height);
     }
@@ -970,7 +973,8 @@ struct AppSession::Impl {
             std::lock_guard<std::mutex> lock(renderer_m);
             seam = camera_seam;
         }
-        if (!seam) return failed("command.not_available", name + " needs the blueprint page of the app, which is not open.");
+        if (!seam)
+            return failed(caliper_codes::kCommandNotAvailable, name + " needs the blueprint page of the app, which is not open.");
         return seam(name, args);
     }
 
@@ -982,12 +986,12 @@ struct AppSession::Impl {
             const std::vector<uint8_t> px = std::move(cap_px);
             cap_px.clear();
             if (!hooks.encode_png || !hooks.encode_png(px.data(), cap_w, cap_h, &png))
-                return failed("capture.unavailable", "The frame could not be encoded as a PNG.");
+                return failed(caliper_codes::kCaptureUnavailable, "The frame could not be encoded as a PNG.");
             return cb::CommandOutput::ok({{"png_base64", base64(png)}, {"width", cap_w}, {"height", cap_h}});
         }
-        if (c == Capture::failed) return failed("capture.unavailable", cap_why);
-        if (!hooks.capture_unavailable.empty()) return failed("capture.unavailable", hooks.capture_unavailable);
-        return failed("capture.unavailable",
+        if (c == Capture::failed) return failed(caliper_codes::kCaptureUnavailable, cap_why);
+        if (!hooks.capture_unavailable.empty()) return failed(caliper_codes::kCaptureUnavailable, hooks.capture_unavailable);
+        return failed(caliper_codes::kCaptureUnavailable,
                       "capture.frame waits for the next frame, so it runs only through the command queue.");
     }
 
@@ -1028,7 +1032,7 @@ struct AppSession::Impl {
             cb::CommandResult r;
             if (j.is_discarded() || !j.is_object()) {
                 r = cb::CommandResult::failure(
-                    "", cb::Error("command.invalid_invocation", "The line is not a JSON object.", ""));
+                    "", cb::Error(caliper_codes::kCommandInvalidInvocation, "The line is not a JSON object.", ""));
             } else {
                 if (!j.contains("origin")) j["origin"] = "ui";
                 if (j.contains("name") && j["name"].is_string()) name = j["name"].get<std::string>();
@@ -1048,7 +1052,7 @@ struct AppSession::Impl {
                     cb::SubmitOptions so;
                     so.wait_for_approval = false;
                     r = s.queue().submit(std::move(p.invocation), so).get();
-                    if (approve && !r.ok && r.error.code == "command.needs_approval" && !r.approval.empty()) {
+                    if (approve && !r.ok && r.error.code == caliper_codes::kCommandNeedsApproval && !r.approval.empty()) {
                         approved = r.approval;
                         r = s.queue().approve(approved).get();
                     }
@@ -1065,7 +1069,7 @@ struct AppSession::Impl {
             line["name"] = name;
             if (!approved.empty()) line["approved"] = approved;
             write(line);
-            if (r.error.code == "command.shutdown") break;
+            if (r.error.code == caliper_codes::kCommandShutdown) break;
         }
         write({{"done", true}, {"commands", count}, {"failed", failures}});
         say("script done: " + std::to_string(count) + " commands, " + std::to_string(failures) + " failed");
@@ -1121,7 +1125,7 @@ struct AppSession::Impl {
 namespace {
 
 std::string shutdown_envelope(const std::string& id) {
-    return caliper_api::command_error_json(id, "command.shutdown", "The app's builder session has closed.", "");
+    return caliper_api::command_error_json(id, caliper_codes::kCommandShutdown, "The app's builder session has closed.", "");
 }
 
 // A command from Caliper API: handed to the session's queue as soon as the
@@ -1143,7 +1147,7 @@ public:
                 const std::string why = core_->im->open_failure();
                 if (why.empty()) return false;   // still opening
                 inner_ = caliper_api::ready_command(caliper_api::command_error_json(
-                    inv_.id, "command.not_available", "The workspace could not be opened: " + why, ""));
+                    inv_.id, caliper_codes::kCommandNotAvailable, "The workspace could not be opened: " + why, ""));
             }
         }
         return inner_->ready();
@@ -1461,7 +1465,7 @@ void gate_command_script(AppSession::Options* o, bool scripts_allowed, std::stri
     if (scripts_allowed || o->script.empty()) return;
     o->script.clear();
     o->results.clear();
-    if (refused) *refused = "CALIPER_COMMAND_SCRIPT runs only in the hidden app (--hidden) and in caliper shot; ignored";
+    if (refused) *refused = std::string(caliper_env::kCommandScript) + " runs only in the hidden app (--hidden) and in caliper shot; ignored";
 }
 
 }  // namespace caliper_host

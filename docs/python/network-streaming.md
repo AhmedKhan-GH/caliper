@@ -51,6 +51,8 @@ Reduction must stay on the device because reading the full tensor back to host m
 
 Each snapshot carries the newest state of one view together with a sequence number. The sender delivers one data frame at a time per connection and keeps at most one pending snapshot per subscription. When a newer snapshot arrives before the previous one leaves, the newer snapshot replaces the pending one. A slow viewer receives fewer frames rather than stale frames, and producer memory stays bounded.
 
+Producer state updates for controls, selections, view lists, program states, and session lists also coalesce in place while a slow socket drains. Slow viewers thus stay connected instead of a disconnect with close code 1008.
+
 Series views form the one exception because loss curves require every point. A series message transmits a delta with its starting absolute index and all new values appended after the previous send. The sender coalesces unsent values into one pending chunk and never drops them.
 
 The producer retains the newest 1,048,576 values per series whether or not a viewer subscribes, exceeding the protocol minimum of 4,096. A viewer that joins late receives that retained history first and then continues with live deltas. Because every delta carries an absolute index, a late viewer draws the exact same curve.
@@ -81,7 +83,7 @@ Network streaming delivers reduced snapshots over loopback on one machine with t
 | Browsers | Headless Chromium is tested on SwiftShader and Apple GPU at DPR 1 and 2. Without WebGPU, Canvas 2D renders. |
 | Widget Traits | Notebook `selection` and `data_view` traits sync over Jupyter messages between cells, while widget pickers work live over the stream. |
 | Stream Order | One WebSocket delivers frames in order, so a large snapshot delays frames behind it. |
-| Queued Requests | The native sender queues at most 256 viewer requests per connection and closes stalled connections with code 1008. |
+| Queued Requests | The native sender queues at most 256 viewer requests per connection and closes peers that flood unread replies with code 1008. |
 | Throughput Kept | 95.4 to 99.0 % of a commit-matched control with one or two viewers ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). |
 
 ## Security

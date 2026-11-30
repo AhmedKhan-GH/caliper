@@ -1,4 +1,8 @@
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/command_server.h>
+
+#include "../../caliper_versions.gen.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/commands/command_table.h>
@@ -85,13 +89,13 @@ CommandServer::CommandServer(CommandQueue&, CommandServerOptions options) : impl
 }
 CommandServer::~CommandServer() = default;
 Error CommandServer::start() {
-    return Error("server.unsupported", "The stand-in command server runs on macOS and Linux only for now.");
+    return Error(caliper_codes::kServerUnsupported, "The stand-in command server runs on macOS and Linux only for now.");
 }
 std::uint16_t CommandServer::port() const { return 0; }
 void CommandServer::stop() {}
 std::uint64_t CommandServer::served() const { return 0; }
 Error write_api_file(const std::string&, std::uint16_t, const std::string&, std::string*) {
-    return Error("server.unsupported", "The stand-in command server runs on macOS and Linux only for now.");
+    return Error(caliper_codes::kServerUnsupported, "The stand-in command server runs on macOS and Linux only for now.");
 }
 void remove_api_file(const std::string&) {}
 
@@ -457,18 +461,18 @@ struct CommandServer::Impl {
     }
 
     Response handle(int fd, Request& req) {
-        if (!host_ok(req)) return error_response(403, "The Host header is refused.");
+        if (!host_ok(req)) return error_response(403, "HTTP Host header is refused.");
         const auto origin = req.headers.find("origin");
         if (origin != req.headers.end() && !loopback_origin(origin->second))
             return error_response(403, "The Origin header is refused.");
         if (req.headers.count("transfer-encoding"))
             return error_response(501, "Transfer-Encoding is not accepted; send the body with Content-Length.");
 
-        const std::string prefix = "/v0/commands/";
+        const std::string prefix = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands/";
         std::string name;
-        if (req.path == "/v0/commands") {
+        if (req.path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands") {
             if (req.method != "GET") {
-                Response r = error_response(405, "GET /v0/commands lists the commands.");
+                Response r = error_response(405, "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/commands lists the commands.");
                 r.headers.emplace_back("Allow", "GET");
                 return r;
             }
@@ -476,7 +480,7 @@ struct CommandServer::Impl {
             name = req.path.substr(prefix.size());
             if (name.find('/') != std::string::npos || name.size() > 128) return error_response(404, "No such endpoint.");
             if (req.method != "POST") {
-                Response r = error_response(405, "POST /v0/commands/{name} runs a command.");
+                Response r = error_response(405, "POST /" CALIPER_VERSION_HTTP_API_PREFIX "/commands/{name} runs a command.");
                 r.headers.emplace_back("Allow", "POST");
                 return r;
             }
@@ -518,10 +522,12 @@ struct CommandServer::Impl {
 
         const std::string id = "http-" + std::to_string(next_id.fetch_add(1));
         if (json_depth(req.body, kMaxJsonDepth) > kMaxJsonDepth)
-            return envelope_error(id, "command.invalid_args", "The arguments nest more than 64 levels deep.", "args");
+            return envelope_error(id, caliper_codes::kCommandInvalidArgs,
+                                  "The arguments nest more than 64 levels deep.", "args");
         json args = json::parse(req.body, nullptr, false);
         if (args.is_discarded()) return error_response(400, "The body is not JSON.");
-        if (!args.is_object()) return envelope_error(id, "command.invalid_args", "The arguments are a JSON object.", "args");
+        if (!args.is_object())
+            return envelope_error(id, caliper_codes::kCommandInvalidArgs, "The arguments are a JSON object.", "args");
 
         CommandInvocation inv;
         inv.id = id;
@@ -628,16 +634,16 @@ CommandServer::~CommandServer() { stop(); }
 
 Error CommandServer::start() {
     Impl& im = *impl_;
-    if (im.listener >= 0) return Error("server.started", "The server is running already.");
-    if (im.options.token.empty()) return Error("server.no_token", "The server needs a session token.");
+    if (im.listener >= 0) return Error(caliper_codes::kServerStarted, "The server is running already.");
+    if (im.options.token.empty()) return Error(caliper_codes::kServerNoToken, "The server needs a session token.");
     if (im.options.origin != CommandOrigin::mcp && im.options.origin != CommandOrigin::agent &&
         im.options.origin != CommandOrigin::api)
-        return Error("server.bad_origin", "The server's origin is mcp, agent or api.");
-    if (::pipe(im.wake) != 0) return Error("server.io", "The server could not make its wake pipe.");
+        return Error(caliper_codes::kServerBadOrigin, "The server's origin is mcp, agent or api.");
+    if (::pipe(im.wake) != 0) return Error(caliper_codes::kServerIo, "The server could not make its wake pipe.");
     ::fcntl(im.wake[0], F_SETFD, FD_CLOEXEC);
     ::fcntl(im.wake[1], F_SETFD, FD_CLOEXEC);
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return Error("server.io", "The server could not make a socket.");
+    if (fd < 0) return Error(caliper_codes::kServerIo, "The server could not make a socket.");
     ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -647,7 +653,8 @@ Error CommandServer::start() {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || ::listen(fd, 64) != 0) {
         ::close(fd);
-        return Error("server.port_taken", "The port " + std::to_string(im.options.port) + " cannot be bound on 127.0.0.1.");
+        return Error(caliper_codes::kServerPortTaken,
+                     "The port " + std::to_string(im.options.port) + " cannot be bound on 127.0.0.1.");
     }
     socklen_t len = sizeof addr;
     ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
@@ -679,26 +686,27 @@ void CommandServer::stop() {
 }
 
 Error write_api_file(const std::string& dir, std::uint16_t port, const std::string& token, std::string* path) {
-    if (dir.empty()) return Error("server.io", "The API folder is not given.");
+    if (dir.empty()) return Error(caliper_codes::kServerIo, "The API folder is not given.");
     std::string folder = dir;
     while (folder.size() > 1 && folder.back() == '/') folder.pop_back();
     struct stat st;
     if (::stat(folder.c_str(), &st) != 0) {
-        if (::mkdir(folder.c_str(), 0700) != 0) return Error("server.io", "The API folder could not be created.", folder);
+        if (::mkdir(folder.c_str(), 0700) != 0)
+            return Error(caliper_codes::kServerIo, "The API folder could not be created.", folder);
     } else if (!S_ISDIR(st.st_mode)) {
-        return Error("server.io", "The API folder is not a folder.", folder);
+        return Error(caliper_codes::kServerIo, "The API folder is not a folder.", folder);
     }
     const std::string target = folder + "/api.json";
     const std::string temp = folder + "/.api.json." + std::to_string(::getpid()) + ".tmp";
     ::unlink(temp.c_str());
     const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return Error("server.io", "The API file could not be written.", target);
+    if (fd < 0) return Error(caliper_codes::kServerIo, "The API file could not be written.", target);
     ::fchmod(fd, 0600);
     const std::string text = json{{"version", 1},
                                   {"pid", static_cast<std::int64_t>(::getpid())},
                                   {"port", port},
                                   {"token", token},
-                                  {"url", "http://127.0.0.1:" + std::to_string(port) + "/v0"}}
+                                  {"url", "http://127.0.0.1:" + std::to_string(port) + "/" CALIPER_VERSION_HTTP_API_PREFIX}}
                                  .dump() +
                              "\n";
     std::size_t written = 0;
@@ -712,7 +720,7 @@ Error write_api_file(const std::string& dir, std::uint16_t port, const std::stri
     ::close(fd);
     if (written != text.size() || ::rename(temp.c_str(), target.c_str()) != 0) {
         ::unlink(temp.c_str());
-        return Error("server.io", "The API file could not be written.", target);
+        return Error(caliper_codes::kServerIo, "The API file could not be written.", target);
     }
     if (path) *path = target;
     return {};

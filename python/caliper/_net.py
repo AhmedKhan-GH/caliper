@@ -52,6 +52,13 @@ from typing import Any, Callable
 from urllib.parse import parse_qs
 
 from . import _wire
+from ._env_gen import (
+    CALIPER_DATA_DIR,
+    CALIPER_HIDDEN,
+    CALIPER_HUB_FILE,
+    CALIPER_HUB_URL,
+    CALIPER_NETIO,
+)
 from ._machine_budget import control_queue_bytes
 from ._names_gen import PRODUCT_TITLES
 from ._net_ring import Group, NetRing, canonical
@@ -285,7 +292,36 @@ def _resolve(f) -> None:
 # one connection's protocol (no sockets)
 # ===========================================================================
 _VIEWS = object()                            # control-queue marker: send the current view list
+_COALESCED = object()                        # control-queue marker: send latest coalesced state frame
 _link_ids = itertools.count(1)
+
+
+def _coalesce_key(frame) -> tuple | None:
+    """Coalescing key for a producer-originated state broadcast frame, or None
+    for peer-provoked replies, errors, and non-coalescing frames."""
+    if not isinstance(frame, (bytes, bytearray, memoryview)) or len(frame) < _wire.HEADER_BYTES:
+        return None
+    magic, _, _, msg_type, _, _, meta_len, sec_count, _ = _wire.HEADER.unpack_from(frame, 0)
+    if magic != _wire.MAGIC:
+        return None
+    if msg_type in (_wire.MsgType.CONTROLS, _wire.MsgType.SESSIONS, _wire.MsgType.VIEWS):
+        return (int(msg_type),)
+    if msg_type not in (_wire.MsgType.SELECTION, _wire.MsgType.PROGRAM_STATE):
+        return None
+    meta_off = _wire.HEADER_BYTES + 4 * sec_count
+    meta_end = meta_off + meta_len
+    if meta_end > len(frame):
+        return None
+    try:
+        meta = json.loads(bytes(frame[meta_off:meta_end]).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    if msg_type == _wire.MsgType.SELECTION:
+        space = meta.get("space")
+        return (int(msg_type), space) if isinstance(space, str) else None
+    return (int(msg_type),) if meta.get("request_id") is None else None
 
 
 class Link:
@@ -306,6 +342,7 @@ class Link:
         self.id = next(_link_ids)
         self.peer = peer
         self.control: collections.deque = collections.deque()
+        self._coalesced: dict[tuple, bytes] = {} # latest producer-originated state frame per key
         self.control_bytes = 0                   # the bytes of the frames in control
         self.overflow = False                    # past the limits below: closed with 1008
         self.pong: int | None = None             # the PONG to send, to the latest PING only
@@ -326,15 +363,33 @@ class Link:
         return self.control_bytes
 
     def push(self, frame) -> bool:
-        """Queue an encoded control frame (from any thread). A peer that keeps
-        sending while it reads nothing fills the queue: past MAX_CONTROL_FRAMES
-        frames or MAX_CONTROL_BYTES bytes it is dropped and the connection is
-        closed with 1008, as the hub closes an overflowing send queue."""
+        """Queue an encoded control frame (from any thread). Producer-originated
+        state broadcasts (VIEWS, SESSIONS, CONTROLS, SELECTION per item space,
+        and unrequested PROGRAM_STATE) coalesce in place so a slow viewer never
+        closes with 1008 on rapid producer updates. A peer that keeps sending
+        requests while it reads nothing fills the non-coalesced control queue:
+        past MAX_CONTROL_FRAMES frames or MAX_CONTROL_BYTES bytes it is dropped
+        and the connection is closed with 1008."""
         if self.overflow:
             return False
+        key = _coalesce_key(frame)
+        if key is not None:
+            old = self._coalesced.get(key)
+            if old is not None:
+                self._coalesced[key] = frame
+                self.control_bytes += len(frame) - len(old)
+                self.stats["coalesced"] += 1
+                self.wake.set()
+                return True
+            self._coalesced[key] = frame
+            self.control.append((_COALESCED, key))
+            self.control_bytes += len(frame)
+            self.wake.set()
+            return True
         if len(self.control) >= MAX_CONTROL_FRAMES or self.control_bytes + len(frame) > MAX_CONTROL_BYTES:
             self.overflow = True
             self.control.clear()
+            self._coalesced.clear()
             self.control_bytes = 0
             self.p.counters["overflow_closed"] += 1
             self.wake.set()
@@ -503,11 +558,17 @@ class Link:
         if self.pong is not None:
             nonce, self.pong = self.pong, None
             return _wire.encode(_wire.Pong(nonce)), None
-        if self.control:
+        while self.control:
             item = self.control.popleft()
             if item is _VIEWS:
                 msg = self.p.views_msg(self) if self.attached else _wire.Views([], None)
                 return _wire.encode(msg), None
+            if type(item) is tuple and item[0] is _COALESCED:
+                frame = self._coalesced.pop(item[1], None)
+                if frame is None:
+                    continue
+                self.control_bytes -= len(frame)
+                return frame, None
             self.control_bytes -= len(item)
             return item, None
         wait = None
@@ -1526,7 +1587,7 @@ def _make_server(port: int, control: bool = True) -> NetServer:
     sender, which says once what that costs. ``CALIPER_NETIO=0`` forces the
     Python sender."""
     global _said_python_sender
-    if os.environ.get("CALIPER_NETIO", "1") != "0":
+    if os.environ.get(CALIPER_NETIO, "1") != "0":
         try:
             from . import _netio  # noqa: F401
         except ImportError:
@@ -1599,8 +1660,8 @@ def _test_run_reason() -> str:
     app's rule (src/app_paths.h, THE GUARD): CALIPER_HIDDEN=1, or a
     CALIPER_TEST_* variable that is set and not empty, such as the
     CALIPER_TEST_RUN=1 that ctest and the package's own tests set."""
-    if os.environ.get("CALIPER_HIDDEN") == "1":
-        return "the hidden app (CALIPER_HIDDEN=1)"
+    if os.environ.get(CALIPER_HIDDEN) == "1":
+        return f"the hidden app ({CALIPER_HIDDEN}=1)"
     for k in sorted(os.environ):
         if k.startswith("CALIPER_TEST_") and os.environ[k]:
             return f"a test run ({k} is set)"
@@ -1613,7 +1674,7 @@ def app_data_dir() -> str:
     A test or hidden run never gets the folder of the OS: it raises
     AppDataRefused, so that serve() and connect() fail with that message
     rather than writing into your own app-data folder."""
-    d = os.environ.get("CALIPER_DATA_DIR")
+    d = os.environ.get(CALIPER_DATA_DIR)
     if d:
         return d
     home = os.path.expanduser("~")
@@ -1627,7 +1688,7 @@ def app_data_dir() -> str:
     why = _test_run_reason()
     if why:
         raise AppDataRefused(f"caliper: {why} has no data folder of its own and would use your app-data "
-                             f"folder {folder}; set CALIPER_DATA_DIR to a folder of its own")
+                             f"folder {folder}; set {CALIPER_DATA_DIR} to a folder of its own")
     return folder
 
 
@@ -1766,7 +1827,7 @@ def _host_name() -> str:
 def hub_file() -> str:
     """Where `caliper serve` writes its hub file: $CALIPER_HUB_FILE, else
     hub.json in Caliper's app-data folder (the hub's own rule)."""
-    p = os.environ.get("CALIPER_HUB_FILE")
+    p = os.environ.get(CALIPER_HUB_FILE)
     if p:
         return p
     return os.path.join(app_data_dir(), "hub.json")
@@ -1776,7 +1837,7 @@ def hub_stream_url(url: str | None = None) -> str:
     """The hub's stream URL with its token: ``url`` (a ws:// stream URL, or the
     http:// viewer link the hub prints), else $CALIPER_HUB_URL, else the hub file."""
     from urllib.parse import parse_qs, urlsplit
-    src = url or os.environ.get("CALIPER_HUB_URL")
+    src = url or os.environ.get(CALIPER_HUB_URL)
     if not src:
         path = hub_file()
         try:
@@ -1820,7 +1881,7 @@ def connect(url: str | None = None):
             _add_route(p)
         elif not hasattr(p, "connect_hub"):
             raise RuntimeError("caliper.connect() needs the native sender, and caliper.serve() runs "
-                               "on the Python sender (CALIPER_NETIO=0)")
+                               f"on the Python sender ({CALIPER_NETIO}=0)")
         return p.connect_hub(ws_url)
 
 

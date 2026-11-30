@@ -6,6 +6,7 @@
 #include <caliper_builder/loaders/pickle.h>
 #include <caliper_builder/loaders/tensor_ops.h>
 
+#include "caliper_codes.gen.h"
 #include "db.h"
 #include "file_io.h"
 #include "tabular.h"
@@ -51,10 +52,10 @@ std::string dump(const json& j) { return j.dump(-1, ' ', false, json::error_hand
 Error read_text(const fs::path& p, std::size_t max, std::string* out) {
     std::error_code ec;
     const uintmax_t size = fs::file_size(p, ec);
-    if (ec) return Error("loader.io", "The file could not be read.", p.u8string());
-    if (size > max) return Error("loader.too_large", "The file is larger than its limit.", p.u8string());
+    if (ec) return Error(caliper_codes::kLoaderIo, "The file could not be read.", p.u8string());
+    if (size > max) return Error(caliper_codes::kLoaderTooLarge, "The file is larger than its limit.", p.u8string());
     std::ifstream in(p, std::ios::binary);
-    if (!in) return Error("loader.io", "The file could not be opened.", p.u8string());
+    if (!in) return Error(caliper_codes::kLoaderIo, "The file could not be opened.", p.u8string());
     std::ostringstream s;
     s << in.rdbuf();
     *out = s.str();
@@ -62,7 +63,7 @@ Error read_text(const fs::path& p, std::size_t max, std::string* out) {
 }
 
 Error protected_error(const fs::path& p) {
-    return Error("loader.protected_file", "The file is, or leads to, a protected settings file, so it was not written.",
+    return Error(caliper_codes::kLoaderProtectedFile, "The file is, or leads to, a protected settings file, so it was not written.",
                  p.u8string());
 }
 
@@ -81,17 +82,17 @@ Error write_text_atomic(const fs::path& p, const std::string& text) {
     if (touches_protected_file(p.u8string()) || touches_protected_file(tmp.u8string())) return protected_error(p);
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return Error("loader.io", "The file could not be created.", p.u8string());
+        if (!out) return Error(caliper_codes::kLoaderIo, "The file could not be created.", p.u8string());
         out << text;
         out.close();
-        if (!out) return Error("loader.io", "The file could not be written.", p.u8string());
+        if (!out) return Error(caliper_codes::kLoaderIo, "The file could not be written.", p.u8string());
     }
     std::error_code ec;
     fs::rename(tmp, p, ec);
     if (ec) {
         fs::remove(p, ec);
         fs::rename(tmp, p, ec);
-        if (ec) return Error("loader.io", "The file could not be replaced.", p.u8string());
+        if (ec) return Error(caliper_codes::kLoaderIo, "The file could not be replaced.", p.u8string());
     }
     return {};
 }
@@ -313,32 +314,32 @@ struct LoaderStore::Impl {
         try {
             t = toml::parse(text);
         } catch (const toml::parse_error& e) {
-            return Error("loader.parse", "inputs.toml is not valid TOML: " + std::string(e.description()) + ".",
+            return Error(caliper_codes::kLoaderParse, "inputs.toml is not valid TOML: " + std::string(e.description()) + ".",
                          std::to_string(e.source().begin.line) + ":" + std::to_string(e.source().begin.column));
         }
 #else
         toml::parse_result parsed = toml::parse(text);
-        if (!parsed) return Error("loader.parse", "inputs.toml is not valid TOML.", p.u8string());
+        if (!parsed) return Error(caliper_codes::kLoaderParse, "inputs.toml is not valid TOML.", p.u8string());
         t = std::move(parsed).table();
 #endif
         for (auto&& [k, v] : t) {
             const std::string key(k.str());
             if (key == "caliper_inputs") {
                 if (v.value<int64_t>().value_or(-1) != 0) {
-                    return Error("loader.unsupported", "This Caliper reads inputs.toml version 0 only.", "inputs.toml");
+                    return Error(caliper_codes::kLoaderUnsupported, "This Caliper reads inputs.toml version 0 only.", "inputs.toml");
                 }
             } else if (key == "files" || key == "folders") {
                 const toml::array* a = v.as_array();
-                if (!a) return Error("loader.bad_value", "`" + key + "` in inputs.toml is a list of paths.", "inputs.toml");
+                if (!a) return Error(caliper_codes::kLoaderBadValue, "`" + key + "` in inputs.toml is a list of paths.", "inputs.toml");
                 for (const toml::node& n : *a) {
                     std::optional<std::string> s = n.value<std::string>();
                     if (!s || !fs::u8path(*s).is_absolute()) {
-                        return Error("loader.bad_value", "`" + key + "` in inputs.toml lists absolute paths.", "inputs.toml");
+                        return Error(caliper_codes::kLoaderBadValue, "`" + key + "` in inputs.toml lists absolute paths.", "inputs.toml");
                     }
                     (key == "files" ? granted_files : granted_folders).push_back(*s);
                 }
             } else {
-                return Error("loader.unknown_key", "The key `" + key + "` is not part of inputs.toml.", "inputs.toml");
+                return Error(caliper_codes::kLoaderUnknownKey, "The key `" + key + "` is not part of inputs.toml.", "inputs.toml");
             }
         }
         return {};
@@ -443,7 +444,7 @@ struct LoaderStore::Impl {
         std::string title = id;
         Error problem = parsed.error;
         if (!problem && parsed.loader.id != id) {
-            problem = Error("loader.bad_id", "The loader's id differs from its file name.", loader_file(id).u8string());
+            problem = Error(caliper_codes::kLoaderBadId, "The loader's id differs from its file name.", loader_file(id).u8string());
         }
         if (!problem) title = parsed.loader.title.empty() ? parsed.loader.id : parsed.loader.title;
         if (Error e = upsert_loader(id, title, text, now)) return e;
@@ -528,10 +529,10 @@ struct LoaderStore::Impl {
                      const std::vector<std::string>& extra_warnings, const std::string& now,
                      std::set<std::string>* names, std::vector<LoadedSource>* out, std::vector<PendingFile>* pending) {
         if (!names->insert(name).second) {
-            return Error("loader.name_collision", "Two tensors of the loader become the source tensor:" + name + ".");
+            return Error(caliper_codes::kLoaderNameCollision, "Two tensors of the loader become the source tensor:" + name + ".");
         }
         if (out->size() >= options.max_sources_per_run) {
-            return Error("loader.too_large", "The run makes more sources than its limit of " +
+            return Error(caliper_codes::kLoaderTooLarge, "The run makes more sources than its limit of " +
                                                  std::to_string(options.max_sources_per_run) + ".");
         }
         TensorData data = t.data;
@@ -587,12 +588,12 @@ struct LoaderStore::Impl {
                     const std::vector<std::string>& extra_warnings, const std::string& now,
                     std::vector<LoadedSource>* made) {
         if (!db->relation_type(name).empty() || !select_sources("\"id\" = " + lit("table:" + name)).empty()) {
-            return Error("loader.source_exists",
+            return Error(caliper_codes::kLoaderSourceExists,
                          "A table or view named " + name + " exists already and is not this loader's.",
                          "output[" + std::to_string(i) + "].name");
         }
         if (made->size() >= options.max_sources_per_run) {
-            return Error("loader.too_large", "The run makes more sources than its limit of " +
+            return Error(caliper_codes::kLoaderTooLarge, "The run makes more sources than its limit of " +
                                                  std::to_string(options.max_sources_per_run) + ".");
         }
         TableMade table;
@@ -650,7 +651,7 @@ struct LoaderStore::Impl {
                 case ReaderKind::hdf5:
                     read = read_hdf5(file, l.reader_options.value("dataset", std::string()), filter, limits);
                     break;
-                default: return Error("loader.bad_value", "The reader does not make tensors.");
+                default: return Error(caliper_codes::kLoaderBadValue, "The reader does not make tensors.");
             }
             if (read.error) return read.error;
             const std::string shown = display_path(file, workspace);
@@ -665,7 +666,7 @@ struct LoaderStore::Impl {
                     if (!o.tensor || star || t.name == *o.tensor) chosen.push_back(&t);
                 }
                 if (o.tensor && !star && chosen.empty()) {
-                    return Error("loader.tensor_not_found", "The file has no tensor named " + *o.tensor + ".", shown);
+                    return Error(caliper_codes::kLoaderTensorNotFound, "The file has no tensor named " + *o.tensor + ".", shown);
                 }
                 for (const ReadTensor* t : chosen) {
                     std::string name;
@@ -747,7 +748,7 @@ struct LoaderStore::Impl {
         fs::path p = fs::u8path(script);
         for (const fs::path& part : p) {
             if (part == "..") {
-                return Error("loader.path_not_allowed", "The script path of a Python loader may not use `..`.",
+                return Error(caliper_codes::kLoaderPathNotAllowed, "The script path of a Python loader may not use `..`.",
                              "reader.script");
             }
         }
@@ -756,20 +757,20 @@ struct LoaderStore::Impl {
         const fs::path c = fs::canonical(p, ec);
         if (ec) {
             if (must_exist) {
-                return Error("loader.io", "The Python loader's script " + script + " does not exist.", "reader.script");
+                return Error(caliper_codes::kLoaderIo, "The Python loader's script " + script + " does not exist.", "reader.script");
             }
             if (!path_within(p.lexically_normal().u8string(), workspace)) {
-                return Error("loader.path_not_allowed", "The script of a Python loader must lie inside the workspace.",
+                return Error(caliper_codes::kLoaderPathNotAllowed, "The script of a Python loader must lie inside the workspace.",
                              "reader.script");
             }
             return {};
         }
         if (!path_within(c.u8string(), workspace)) {
-            return Error("loader.path_not_allowed", "The script of a Python loader must lie inside the workspace.",
+            return Error(caliper_codes::kLoaderPathNotAllowed, "The script of a Python loader must lie inside the workspace.",
                          "reader.script");
         }
         if (!fs::is_regular_file(c, ec)) {
-            return Error("loader.io", "The Python loader's script " + script + " is not a regular file.",
+            return Error(caliper_codes::kLoaderIo, "The Python loader's script " + script + " is not a regular file.",
                          "reader.script");
         }
         if (canonical) *canonical = c.u8string();
@@ -799,7 +800,7 @@ struct LoaderStore::Impl {
                 std::error_code ec;
                 const fs::path c = fs::canonical(kept / fs::u8path(mo.file), ec);
                 if (ec || !path_within(c.u8string(), workspace)) {
-                    return Error("loader.path_not_allowed", "A Python loader's output lies outside the workspace.",
+                    return Error(caliper_codes::kLoaderPathNotAllowed, "A Python loader's output lies outside the workspace.",
                                  mo.file);
                 }
                 const std::string file = c.u8string();
@@ -814,7 +815,7 @@ struct LoaderStore::Impl {
                     if (read.error) return read.error;
                     if (read.tensors.size() != 1 || !mo.dtype || !mo.shape ||
                         read.tensors[0].data.dtype() != *mo.dtype || read.tensors[0].data.shape() != *mo.shape) {
-                        return Error("loader.malformed",
+                        return Error(caliper_codes::kLoaderMalformed,
                                      "The tensor file " + mo.file + " does not hold the dtype and shape that the "
                                                                     "Python loader's manifest declares.",
                                      mo.file);
@@ -833,7 +834,7 @@ struct LoaderStore::Impl {
                         read.csv_columns = std::move(header.columns);
                     }
                     if (!table_names.insert(name).second) {
-                        return Error("loader.name_collision", "Two tables of the loader become the source table:" +
+                        return Error(caliper_codes::kLoaderNameCollision, "Two tables of the loader become the source table:" +
                                                                   name + ".");
                     }
                     if (Error e = add_table(l, oi, o, name, title, read, static_cast<int64_t>(mo.bytes), extra, now,
@@ -843,7 +844,7 @@ struct LoaderStore::Impl {
                 }
             }
             if (!star && !found) {
-                return Error(want_tensor ? "loader.tensor_not_found" : "loader.table_not_found",
+                return Error(want_tensor ? caliper_codes::kLoaderTensorNotFound : caliper_codes::kLoaderTableNotFound,
                              "The Python loader's script wrote no " + kind + " named " + wanted + ".",
                              "output[" + std::to_string(oi) + "]." + kind);
             }
@@ -893,7 +894,7 @@ struct LoaderStore::Impl {
             if (Error e = make(&made, &pending, &res.warnings)) return e;
             for (const LoadedSource& s : made) {
                 if (s.kind == "tensor" && !select_sources("\"id\" = " + lit(s.id)).empty()) {
-                    return Error("loader.source_exists", "The source " + s.id + " belongs to another loader.");
+                    return Error(caliper_codes::kLoaderSourceExists, "The source " + s.id + " belongs to another loader.");
                 }
             }
             for (const LoadedSource& s : made) {
@@ -961,7 +962,7 @@ struct LoaderStore::Impl {
             return r;
         }
         if (!run_options.allow_python) {
-            res.error = Error("loader.python_needs_approval",
+            res.error = Error(caliper_codes::kLoaderPythonNeedsApproval,
                               "Running the Python loader " + id +
                                   " runs its script with your privileges, so each run needs your approval.",
                               id);
@@ -971,7 +972,7 @@ struct LoaderStore::Impl {
         if (expanded.error) return failed(id, now, expanded.error);
         if (expanded.files.size() != 1) {
             return failed(id, now,
-                          Error("loader.bad_value",
+                          Error(caliper_codes::kLoaderBadValue,
                                 "A Python loader reads one file, and `input.path` matches " +
                                     std::to_string(expanded.files.size()) + ".",
                                 "input.path"));
@@ -996,7 +997,7 @@ struct LoaderStore::Impl {
             }
         }
         if (tmp.empty()) {
-            return failed(id, now, Error("loader.io", "A folder for the Python loader's run could not be created.",
+            return failed(id, now, Error(caliper_codes::kLoaderIo, "A folder for the Python loader's run could not be created.",
                                          root.u8string()));
         }
         const fs::path out_dir = tmp / "out";
@@ -1014,7 +1015,7 @@ struct LoaderStore::Impl {
         }
         if (ec) {
             cleanup();
-            return failed(id, now, Error("loader.io", "A folder for the Python loader's run could not be created.",
+            return failed(id, now, Error(caliper_codes::kLoaderIo, "A folder for the Python loader's run could not be created.",
                                          tmp.u8string()));
         }
         PythonScriptRun args;
@@ -1026,7 +1027,7 @@ struct LoaderStore::Impl {
         args.timeout_s = po.timeout_s;
         if (ec) {
             cleanup();
-            return failed(id, now, Error("loader.io", "The Python loader's output folder could not be resolved.",
+            return failed(id, now, Error(caliper_codes::kLoaderIo, "The Python loader's output folder could not be resolved.",
                                          out_dir.u8string()));
         }
 
@@ -1040,14 +1041,14 @@ struct LoaderStore::Impl {
         }
         if (!loader_row(id, nullptr)) {
             cleanup();
-            res.error = Error("loader.not_found", "The loader " + id + " was removed while its script ran.");
+            res.error = Error(caliper_codes::kLoaderNotFound, "The loader " + id + " was removed while its script ran.");
             return res;
         }
         // The checked files move to run-<n>, with the manifest as the host wrote it.
         const fs::path kept = root / fs::u8path("run-" + std::to_string(n));
         if (!fs::create_directory(kept, ec) || ec) {
             cleanup();
-            return failed(id, now, Error("loader.io", "The Python loader's outputs could not be kept.", kept.u8string()));
+            return failed(id, now, Error(caliper_codes::kLoaderIo, "The Python loader's outputs could not be kept.", kept.u8string()));
         }
         Error moved;
         for (const PythonOutput& o : ran.manifest.outputs) {
@@ -1057,7 +1058,7 @@ struct LoaderStore::Impl {
             }
             fs::rename(out_dir / fs::u8path(o.file), kept / fs::u8path(o.file), ec);
             if (ec) {
-                moved = Error("loader.io", "The Python loader's output " + o.file + " could not be kept.", o.file);
+                moved = Error(caliper_codes::kLoaderIo, "The Python loader's output " + o.file + " could not be kept.", o.file);
                 break;
             }
         }
@@ -1083,7 +1084,7 @@ struct LoaderStore::Impl {
         RunResult res;
         const std::string now = now_utc();
         if (!valid_id(id) || !loader_row(id, nullptr)) {
-            res.error = Error("loader.not_found", "There is no saved loader " + id + ".");
+            res.error = Error(caliper_codes::kLoaderNotFound, "There is no saved loader " + id + ".");
             return res;
         }
         auto fail = [&](Error e) { return failed(id, now, std::move(e)); };
@@ -1092,7 +1093,7 @@ struct LoaderStore::Impl {
         LoaderParse parsed = parse_loader(text);
         if (parsed.error) return fail(parsed.error);
         const Loader& l = parsed.loader;
-        if (l.id != id) return fail(Error("loader.bad_id", "The loader's id differs from its file name."));
+        if (l.id != id) return fail(Error(caliper_codes::kLoaderBadId, "The loader's id differs from its file name."));
         // A Python loader names its reader, and its input is handed to the
         // script, never to a native reader, so the pickle check does not apply.
         if (l.reader && *l.reader == ReaderKind::python) return run_python(l, now, run_options, lock, reuse_kept);
@@ -1113,7 +1114,7 @@ struct LoaderStore::Impl {
                 ReaderInference other = infer_reader(expanded.files[i], options.limits);
                 if (other.error) return fail(other.error);
                 if (other.reader != reader) {
-                    return fail(Error("loader.reader_mismatch",
+                    return fail(Error(caliper_codes::kLoaderReaderMismatch,
                                       "The files of the glob call for different readers; name the reader in the loader.",
                                       expanded.files[i]));
                 }
@@ -1157,7 +1158,7 @@ StoreOpen LoaderStore::open(const std::string& workspace, const StoreOptions& op
     fs::create_directories(fs::u8path(workspace), ec);
     const fs::path canonical = fs::canonical(fs::u8path(workspace), ec);
     if (ec || !fs::is_directory(canonical, ec)) {
-        r.error = Error("loader.io", "The workspace folder could not be created or opened.", workspace);
+        r.error = Error(caliper_codes::kLoaderIo, "The workspace folder could not be created or opened.", workspace);
         return r;
     }
     im.workspace = canonical.u8string();
@@ -1181,12 +1182,12 @@ Error LoaderStore::grant(const std::string& path) {
     Impl& im = *impl_;
     std::error_code ec;
     const fs::path canonical = fs::canonical(fs::u8path(path), ec);
-    if (ec) return Error("loader.io", "The path to grant does not exist.", path);
+    if (ec) return Error(caliper_codes::kLoaderIo, "The path to grant does not exist.", path);
     const std::string c = canonical.u8string();
     if (path_within(c, im.workspace)) return {};
     if (fs::is_directory(canonical, ec)) {
         if (canonical == canonical.root_path()) {
-            return Error("loader.path_not_allowed", "The root folder cannot be granted.", c);
+            return Error(caliper_codes::kLoaderPathNotAllowed, "The root folder cannot be granted.", c);
         }
         if (std::find(im.granted_folders.begin(), im.granted_folders.end(), c) != im.granted_folders.end()) return {};
         im.granted_folders.push_back(c);
@@ -1194,7 +1195,7 @@ Error LoaderStore::grant(const std::string& path) {
         if (std::find(im.granted_files.begin(), im.granted_files.end(), c) != im.granted_files.end()) return {};
         im.granted_files.push_back(c);
     } else {
-        return Error("loader.io", "Only a regular file or a folder can be granted.", c);
+        return Error(caliper_codes::kLoaderIo, "Only a regular file or a folder can be granted.", c);
     }
     if (Error e = im.write_inputs()) return e;
     return im.open_db();
@@ -1216,7 +1217,7 @@ Error LoaderStore::save(const Loader& loader) {
     LoaderParse checked = loader_from_json(loader.to_json());
     if (checked.error) return checked.error;
     ExpandResult expanded = expand_input(loader.path, im.roots());
-    if (expanded.error && expanded.error.code != "loader.no_match") return expanded.error;
+    if (expanded.error && expanded.error.code != caliper_codes::kLoaderNoMatch) return expanded.error;
     if (checked.loader.reader && *checked.loader.reader == ReaderKind::python) {
         PythonReaderOptions po;
         if (Error e = parse_python_options(checked.loader.reader_options, &po)) return e;
@@ -1231,7 +1232,7 @@ LoaderStore::LoaderGet LoaderStore::get(const std::string& id) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     LoaderGet r;
     if (!valid_id(id) || !impl_->loader_row(id, &r.record)) {
-        r.error = Error("loader.not_found", "There is no saved loader " + id + ".");
+        r.error = Error(caliper_codes::kLoaderNotFound, "There is no saved loader " + id + ".");
         return r;
     }
     LoaderParse parsed = parse_loader(r.record.recipe);
@@ -1257,7 +1258,7 @@ Error LoaderStore::remove(const std::string& id) {
     std::error_code ec;
     const bool has_file = valid_id(id) && fs::exists(im.loader_file(id), ec);
     if (!valid_id(id) || (!im.loader_row(id, nullptr) && !has_file)) {
-        return Error("loader.not_found", "There is no saved loader " + id + ".");
+        return Error(caliper_codes::kLoaderNotFound, "There is no saved loader " + id + ".");
     }
     if (Error e = im.db->begin()) return e;
     Error e = im.remove_sources_of(id);
@@ -1286,14 +1287,14 @@ std::vector<LoaderStore::ImportItem> LoaderStore::import_files(const std::vector
         std::error_code ec;
         const fs::path canonical = fs::canonical(fs::u8path(path), ec);
         if (ec || !fs::is_regular_file(canonical, ec)) {
-            item.error = Error("loader.io", "The dropped path is not a readable file.", path);
+            item.error = Error(caliper_codes::kLoaderIo, "The dropped path is not a readable file.", path);
             items.push_back(std::move(item));
             continue;
         }
         const std::string c = canonical.u8string();
         if (!path_within(c, workspace())) {
             if (!grant_outside) {
-                item.error = Error("loader.path_not_allowed", "The file lies outside the workspace and is not granted.", c);
+                item.error = Error(caliper_codes::kLoaderPathNotAllowed, "The file lies outside the workspace and is not granted.", c);
                 items.push_back(std::move(item));
                 continue;
             }
@@ -1332,7 +1333,7 @@ LoaderStore::SourceGet LoaderStore::describe(const std::string& source_id) {
     SourceGet r;
     std::vector<LoadedSource> found = impl_->select_sources("\"id\" = " + lit(source_id));
     if (found.empty()) {
-        r.error = Error("catalog.not_found", "There is no source " + source_id + ".");
+        r.error = Error(caliper_codes::kCatalogNotFound, "There is no source " + source_id + ".");
         return r;
     }
     r.source = std::move(found[0]);
@@ -1344,14 +1345,14 @@ TensorResult LoaderStore::load_tensor(const std::string& source_id) {
     if (got.error) return {got.error, {}};
     const LoadedSource& s = got.source;
     if (s.kind != "tensor" || !s.dtype || !s.shape) {
-        return {Error("catalog.not_a_tensor", "The source " + source_id + " is not a tensor."), {}};
+        return {Error(caliper_codes::kCatalogNotATensor, "The source " + source_id + " is not a tensor."), {}};
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::error_code ec;
     const std::string canonical = fs::canonical(fs::u8path(s.data_file), ec).u8string();
-    if (ec) return {Error("loader.io", "The tensor's file is missing; run its loader again.", s.data_file), {}};
+    if (ec) return {Error(caliper_codes::kLoaderIo, "The tensor's file is missing; run its loader again.", s.data_file), {}};
     if (!path_allowed(canonical, impl_->roots())) {
-        return {Error("loader.path_not_allowed", "The tensor's file lies outside the workspace and the grants.",
+        return {Error(caliper_codes::kLoaderPathNotAllowed, "The tensor's file lies outside the workspace and the grants.",
                       canonical),
                 {}};
     }
@@ -1383,9 +1384,9 @@ LoaderStore::Sample LoaderStore::sample(const std::string& source_id, uint64_t l
     return r;
 }
 
-QueryResult LoaderStore::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms) {
+QueryResult LoaderStore::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms, uint64_t cursor) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->db->query(sql, row_limit, timeout_ms);
+    return impl_->db->query(sql, row_limit, timeout_ms, cursor);
 }
 
 Error LoaderStore::rebuild() {

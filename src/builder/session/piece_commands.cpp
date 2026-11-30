@@ -9,9 +9,12 @@
 // hidden folder beside the version's folder and become the version with one
 // rename, so that a reader never sees half a piece; a mutex orders the
 // writes of this process.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/blueprint/format.h>
+#include "names_gen.h"
 
 #include <algorithm>
 #include <atomic>
@@ -135,7 +138,8 @@ Error pieces_root(const std::string& workspace, bool create, fs::path* root) {
     const fs::path p = w / kPiecesFolder;
     fs::file_status st = fs::symlink_status(p, ec);
     if (fs::is_symlink(st))
-        return fail(cp::kPieceBadPath, "The workspace's pieces folder is a link; the host refuses links there.");
+        return fail(cp::kPieceBadPath, "The workspace's pieces folder is a link; " +
+                                           std::string(caliper_names::kProductAppTitle) + " refuses links there.");
     if (!fs::exists(st) && create) {
         fs::create_directory(p, ec);
         if (ec) return fail(cp::kPieceBadPath, "The workspace's pieces folder cannot be made: " + ec.message() + ".");
@@ -183,7 +187,8 @@ Error no_links(const fs::path& folder) {
             return fail(cp::kPieceBadPath, "The piece's folder holds more entries than a piece has.");
         if (it->is_symlink(ec))
             return fail(cp::kPieceBadPath, "The piece's folder holds the link " + it->path().filename().u8string() +
-                                               "; the host refuses links in a piece.");
+                                               "; " + std::string(caliper_names::kProductAppTitle) +
+                                               " refuses links in a piece.");
         if (it.depth() >= 1) it.disable_recursion_pending();
     }
     if (ec) return fail(cp::kPieceBadPath, "The piece's folder cannot be listed.");
@@ -248,7 +253,9 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
     const fs::path folder = root / name / std::to_string(version);
     std::error_code ec;
     if (is_link(root / name) || is_link(folder)) {
-        f.error = fail(cp::kPieceBadPath, "The piece's folder is a link; the host refuses links in the pieces folder.");
+        f.error = fail(cp::kPieceBadPath, "The piece's folder is a link; " +
+                                              std::string(caliper_names::kProductAppTitle) +
+                                              " refuses links in the pieces folder.");
         return f;
     }
     if (!fs::is_directory(fs::symlink_status(folder, ec))) {
@@ -323,7 +330,9 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
     if (Error e = pieces_root(workspace, true, &root)) return e;
     std::error_code ec;
     const fs::path dir = root / piece.name;
-    if (is_link(dir)) return fail(cp::kPieceBadPath, "The piece's folder is a link; the host refuses links there.");
+    if (is_link(dir))
+        return fail(cp::kPieceBadPath, "The piece's folder is a link; " +
+                                           std::string(caliper_names::kProductAppTitle) + " refuses links there.");
     if (!fs::exists(fs::symlink_status(dir, ec))) fs::create_directory(dir, ec);
     if (ec || !fs::is_directory(fs::symlink_status(dir, ec)))
         return fail(cp::kPieceBadPath, "The folder of the piece " + piece.name + " cannot be made.");
@@ -382,7 +391,9 @@ Error remove_workspace_piece(const std::string& workspace, const std::string& na
     const fs::path folder = dir / std::to_string(version);
     std::error_code ec;
     if (is_link(dir) || is_link(folder))
-        return fail(cp::kPieceBadPath, "The piece's folder is a link; the host refuses links in the pieces folder.");
+        return fail(cp::kPieceBadPath, "The piece's folder is a link; " +
+                                           std::string(caliper_names::kProductAppTitle) +
+                                           " refuses links in the pieces folder.");
     if (!fs::is_directory(fs::symlink_status(folder, ec)))
         return fail(cp::kPieceNotFound, "The workspace has no piece " + name + " version " + std::to_string(version) + ".");
     fs::remove_all(folder, ec);  // removes a link inside as a link, never what it names
@@ -544,7 +555,8 @@ Given given_piece(const json& args) {
         if (!file.empty() && m.value("line", 0) > 0)
             text += " (" + file + ", line " + std::to_string(m.value("line", 0)) + ", column " +
                     std::to_string(m.value("column", 0)) + ")";
-        g.error = fail(m.value("code", "piece.bad_manifest"), text, "args.piece" + (m.contains("where") ? "." + m["where"].get<std::string>() : std::string()));
+        g.error = fail(m.value("code", caliper_codes::kPieceBadManifest), text,
+                       "args.piece" + (m.contains("where") ? "." + m["where"].get<std::string>() : std::string()));
         return g;
     }
     // Each sample's bytes match its shape: 4 bytes an element of a tensor
@@ -865,7 +877,7 @@ FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string&
                             const blueprint::PieceRef& pin) {
     if (pin.hash.empty()) {
         FoundPiece f;
-        f.error = fail("blueprint.missing_key", pin_without_hash_message(pin), "piece.hash");
+        f.error = fail(caliper_codes::kBlueprintMissingKey, pin_without_hash_message(pin), "piece.hash");
         return f;
     }
     return resolve_pin(library, workspace, blueprint, pin);
@@ -934,8 +946,8 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
                         "The piece " + piece.name + " has no parameter " + quote(kv.first) + ".", "params." + kv.first);
     }
     if (piece.draw && !program.panel)
-        return fail("blueprint.missing_key", "The piece " + piece.name + " draws, so its program names a scene panel.",
-                    "panel");
+        return fail(caliper_codes::kBlueprintMissingKey,
+                    "The piece " + piece.name + " draws, so its program names a scene panel.", "panel");
     return {};
 }
 
@@ -1084,7 +1096,7 @@ PieceSave save_inline_piece(const std::string& workspace, const blueprint::Bluep
     const json check = check_piece_json(blueprint::to_json(piece), false, nullptr);
     for (const json& m : check["messages"]) {
         if (m.value("severity", "") != "error") continue;
-        out.error = fail(m.value("code", "piece.bad_manifest"), m.value("message", ""), "args.name");
+        out.error = fail(m.value("code", caliper_codes::kPieceBadManifest), m.value("message", ""), "args.name");
         return out;
     }
     fs::path root;
@@ -1143,9 +1155,10 @@ CommandOutput piece_command(const CommandContext& context, const blueprint::Blue
         if (name == "piece.update") return piece_update(args, workspace);
         if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library);
     } catch (const std::exception& e) {
-        return CommandOutput::fail(fail("piece.internal", std::string("The piece command failed: ") + e.what()));
+        return CommandOutput::fail(
+            fail(caliper_codes::kPieceInternal, std::string("The piece command failed: ") + e.what()));
     }
-    return CommandOutput::fail(fail("command.unknown", name + " is not a piece command."));
+    return CommandOutput::fail(fail(caliper_codes::kCommandUnknown, name + " is not a piece command."));
 }
 
 }  // namespace caliper_builder

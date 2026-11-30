@@ -20,6 +20,7 @@
 // CALIPER_GFX_CAPTURE_DIR=<folder> writes scene-view-row.png and scene-view-row-update.png there.
 // Compiled as Objective-C++ with ARC on Apple.
 #include <doctest/doctest.h>
+#include "../../src/host/env_gen.h"
 #include "../gpu_skip.h"
 
 #ifdef CALIPER_HAVE_METAL
@@ -84,7 +85,7 @@ std::unique_ptr<Backend> view_layer() {
 }
 
 void capture_png(const char* name, const std::vector<uint8_t>& rgba, int w, int h) {
-    const char* dir = std::getenv("CALIPER_GFX_CAPTURE_DIR");
+    const char* dir = std::getenv(caliper_env::kGfxCaptureDir);
     if (dir == nullptr || *dir == 0) return;
     const std::string path = std::string(dir) + "/" + name;
     CHECK(stbi_write_png(path.c_str(), w, h, 4, rgba.data(), w * 4) != 0);
@@ -917,7 +918,7 @@ TEST_CASE("gfx/Metal scene view: a 2-D scene has no up-axis switch and an exact 
 }
 
 TEST_CASE("gfx/Metal scene view: timing — the demo scene's cost per frame and of applying one mesh update") {
-    const char* on = std::getenv("CALIPER_GFX_SCENE_VIEW_BENCH");
+    const char* on = std::getenv(caliper_env::kGfxSceneViewBench);
     if (!on || std::string(on) != "1") return;   // opt-in, like the other timing rows
     ViewRig rig;
     if (!rig.init()) CALIPER_SKIP_NO_GPU("no Metal device");

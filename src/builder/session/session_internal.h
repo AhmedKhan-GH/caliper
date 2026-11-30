@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+#include "caliper_codes.gen.h"
 #include "instrument_files.h"
 #include "util.h"
 
@@ -84,7 +85,7 @@ inline std::vector<std::int64_t> int_list_arg(const json& args, const char* key)
 }
 
 inline Error conflict(const std::string& what) {
-    return Error("history.conflict",
+    return Error(caliper_codes::kHistoryConflict,
                  "The open blueprint changed since this step, so " + what + " would overwrite a change it never saw.");
 }
 

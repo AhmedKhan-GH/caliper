@@ -2,6 +2,8 @@
 // sidecar (widget_agent_acp.h).
 #include "builder/widget_agent_acp.h"
 
+#include "../../caliper_codes.gen.h"
+
 #include <caliper_builder/acp/acp_client.h>
 #include <caliper_builder/agent/key_store.h>
 
@@ -215,7 +217,7 @@ void AcpWidgetAgent::start(const WidgetTarget& target, const std::string& previe
                         *options_.keys, options_.provider, &spawn))
                     return failed(e);
             } else if (options_.key_required) {
-                return failed({"keystore.not_found", "No key store is set up.", ""});
+                return failed({caliper_codes::kKeystoreNotFound, "No key store is set up.", ""});
             }
             acp::AcpClientOptions o;
             o.agent_argv = spawn.argv;
@@ -340,7 +342,7 @@ bool AcpWidgetAgent::poll(WidgetAgentEvent* out) {
         if (ev.kind == K::agent_exited) {
             WidgetAgentEvent e;
             e.kind = WidgetAgentEvent::Kind::exited;
-            e.error = ev.error ? ev.error : caliper_builder::Error("acp.agent_exited", "The agent stopped.", "");
+            e.error = ev.error ? ev.error : caliper_builder::Error(caliper_codes::kAcpAgentExited, "The agent stopped.", "");
             *out = std::move(e);
             return true;
         }

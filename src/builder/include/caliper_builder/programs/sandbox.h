@@ -41,37 +41,39 @@
 #include <utility>
 #include <vector>
 
+#include "../../../../caliper_codes.gen.h"
+
 namespace caliper_builder::programs {
 
 // ---- codes (design/gpu-programs.md, Command Errors and Host Errors)
 // The editor's codes.
-inline constexpr const char* kProgramExists = "program.exists";
-inline constexpr const char* kProgramNotFound = "program.not_found";
-inline constexpr const char* kProgramBadTarget = "program.bad_target";
-inline constexpr const char* kProgramTooLarge = "program.too_large";
-inline constexpr const char* kProgramDirectiveNotAllowed = "program.directive_not_allowed";
-inline constexpr const char* kProgramCompileFailed = "program.compile_failed";
-inline constexpr const char* kProgramNoEntry = "program.no_entry";
-inline constexpr const char* kProgramBindingUndeclared = "program.binding_undeclared";
-inline constexpr const char* kProgramWritesInput = "program.writes_input";
-inline constexpr const char* kProgramOutputMismatch = "program.output_mismatch";
-inline constexpr const char* kProgramOverLimits = "program.over_limits";
-inline constexpr const char* kProgramCompilerUnavailable = "program.compiler_unavailable";
-inline constexpr const char* kProgramNotChecked = "program.not_checked";   // a warning
+inline constexpr const char* kProgramExists = caliper_codes::kProgramExists;
+inline constexpr const char* kProgramNotFound = caliper_codes::kProgramNotFound;
+inline constexpr const char* kProgramBadTarget = caliper_codes::kProgramBadTarget;
+inline constexpr const char* kProgramTooLarge = caliper_codes::kProgramTooLarge;
+inline constexpr const char* kProgramDirectiveNotAllowed = caliper_codes::kProgramDirectiveNotAllowed;
+inline constexpr const char* kProgramCompileFailed = caliper_codes::kProgramCompileFailed;
+inline constexpr const char* kProgramNoEntry = caliper_codes::kProgramNoEntry;
+inline constexpr const char* kProgramBindingUndeclared = caliper_codes::kProgramBindingUndeclared;
+inline constexpr const char* kProgramWritesInput = caliper_codes::kProgramWritesInput;
+inline constexpr const char* kProgramOutputMismatch = caliper_codes::kProgramOutputMismatch;
+inline constexpr const char* kProgramOverLimits = caliper_codes::kProgramOverLimits;
+inline constexpr const char* kProgramCompilerUnavailable = caliper_codes::kProgramCompilerUnavailable;
+inline constexpr const char* kProgramNotChecked = caliper_codes::kProgramNotChecked;   // a warning
 // The struct Params of a program differs from the names of its `params` (design/instrument-interface.md, Program
 // Parameters).
-inline constexpr const char* kProgramParamsMismatch = "program.params_mismatch";
+inline constexpr const char* kProgramParamsMismatch = caliper_codes::kProgramParamsMismatch;
 // The hosts' codes.
-inline constexpr const char* kProgramNeedsReview = "program.needs_review";   // state review, not an error event
-inline constexpr const char* kProgramUnknownInput = "program.unknown_input";
-inline constexpr const char* kProgramImportRefused = "program.import_refused";
-inline constexpr const char* kProgramOverMemory = "program.over_memory";
-inline constexpr const char* kProgramLayerRefused = "program.layer_refused";
-inline constexpr const char* kProgramOverTime = "program.over_time";
-inline constexpr const char* kProgramOverBudget = "program.over_budget";   // warning: passes exceed the training-time budget at the ceiling
-inline constexpr const char* kProgramTimeout = "program.timeout";
-inline constexpr const char* kProgramDeviceLost = "program.device_lost";
-inline constexpr const char* kProgramUnavailable = "program.unavailable";
+inline constexpr const char* kProgramNeedsReview = caliper_codes::kProgramNeedsReview;   // state review, not an error event
+inline constexpr const char* kProgramUnknownInput = caliper_codes::kProgramUnknownInput;
+inline constexpr const char* kProgramImportRefused = caliper_codes::kProgramImportRefused;
+inline constexpr const char* kProgramOverMemory = caliper_codes::kProgramOverMemory;
+inline constexpr const char* kProgramLayerRefused = caliper_codes::kProgramLayerRefused;
+inline constexpr const char* kProgramOverTime = caliper_codes::kProgramOverTime;
+inline constexpr const char* kProgramOverBudget = caliper_codes::kProgramOverBudget;   // warning: passes exceed the training-time budget at the ceiling
+inline constexpr const char* kProgramTimeout = caliper_codes::kProgramTimeout;
+inline constexpr const char* kProgramDeviceLost = caliper_codes::kProgramDeviceLost;
+inline constexpr const char* kProgramUnavailable = caliper_codes::kProgramUnavailable;
 
 // ---- reflection, verdict and compile result: programs/reflection.h
 

@@ -91,7 +91,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     add_test(NAME caliper_side_chat_gpu COMMAND caliper_side_chat_tests --test-suite=gpu)
     set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES LABELS "builder;chat")
     set_tests_properties(caliper_side_chat PROPERTIES TIMEOUT 240)
-    set_tests_properties(caliper_side_chat_gpu PROPERTIES TIMEOUT 300)
+    set_tests_properties(caliper_side_chat_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
     # No test of the chat may reach a model or an agent off this machine; the
     # agents here are the stubs, and the switch keeps caliper-agent offline.
     set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
@@ -124,14 +124,14 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32 AND TARGET caliper)
     add_test(NAME caliper_chat_pane COMMAND caliper_chat_pane_tests --test-suite-exclude=app)
     set(_chat_app_env "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>")
     if(APPLE AND TARGET caliper_net)
-        # caliper_attention_producer is defined later, under the same condition.
-        add_dependencies(caliper_chat_pane_tests caliper_attention_producer)
-        list(APPEND _chat_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper_attention_producer>"
+        # caliper-attention-producer is defined later, under the same condition.
+        add_dependencies(caliper_chat_pane_tests caliper-attention-producer)
+        list(APPEND _chat_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper-attention-producer>"
             "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments")
     endif()
     add_test(NAME caliper_side_chat_app COMMAND caliper_chat_pane_tests --test-suite=app)
     set_tests_properties(caliper_chat_pane PROPERTIES LABELS "builder;chat" TIMEOUT 240
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
-    set_tests_properties(caliper_side_chat_app PROPERTIES LABELS "builder;chat;cli" TIMEOUT 500
+    set_tests_properties(caliper_side_chat_app PROPERTIES LABELS "builder;chat;cli" TIMEOUT 500 COST 59
         ENVIRONMENT "${_chat_app_env}" SKIP_REGULAR_EXPRESSION "caliper_side_chat_app skipped")
 endif()

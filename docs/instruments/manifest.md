@@ -1,8 +1,8 @@
 # Manifest
 
-Every instrument ships a manifest, a TOML file named `<stem>.caliper.toml`. Caliper App parses it before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of a library build, an optional minimum host version, and required framework services. The host is strict about required fields and their formats, and lenient about everything else.
+Every instrument ships a manifest, a TOML file named `<stem>.caliper.toml`. Caliper App parses it before it loads any code. The manifest declares the instrument identity, the Instrument ABI epoch of a library build, an optional minimum host version, and required framework services. The app is strict about required fields and their formats, and lenient about everything else.
 
-The key `[instrument].kind` declares how the instrument is built. The default, `"library"`, is an instrument written in C++ as a shared library that the host opens and calls. The value `"blueprint"` is an instrument written as a blueprint file with no library, which the app draws as a page and never executes. [Blueprint-Based Instruments](#blueprint-based-instruments) describes the manifest for `kind = "blueprint"`, and the rest of this page describes the manifest for `kind = "library"`.
+The key `[instrument].kind` declares how the instrument is built. The default, `"library"`, is an instrument written in C++ as a shared library that the app opens and calls. The value `"blueprint"` is an instrument written as a blueprint file with no library, which the app draws as a page and never executes. [Blueprint-Based Instruments](#blueprint-based-instruments) describes the manifest for `kind = "blueprint"`, and the rest of this page describes the manifest for `kind = "library"`.
 
 ## Search Order
 
@@ -15,17 +15,17 @@ mnist.dll                (Windows)
 libmnist.so              (Linux)
 ```
 
-The layout is flat. One folder holds any number of library instruments, and there are no subfolders or bundles. The loader parses each file that ends in `.caliper.toml` and looks beside it for the library, with or without the `lib` prefix. The host shows a library manifest without its library as a failed instrument.
+The layout is flat. One folder holds any number of library instruments, and there are no subfolders or bundles. The loader parses each file that ends in `.caliper.toml` and looks beside it for the library, with or without the `lib` prefix. Caliper App shows a library manifest without its library as a failed instrument.
 
-The host scans these folders at startup, in this order:
+The app scans these folders at startup, in this order:
 
 1. The development folders: the `caliper dev` folder and those given with `--instruments <dir>`, then those in `CALIPER_INSTRUMENT_PATH`.
 2. The user instruments folder, `instruments/` under the app-data root.
 3. `instruments/` next to the `caliper` executable.
 
-The host also finds blueprint-based instruments one folder down, as [Blueprint Search Order](#blueprint-search-order) says.
+The app also finds blueprint-based instruments one folder down, as [Blueprint Search Order](#blueprint-search-order) says.
 
-To install a library or blueprint instrument into the user instruments folder, run `caliper install <folder>`. For a library instrument, you can also put its manifest and library in that folder directly. When several folders hold copies of one instrument id, the host loads one of them, as [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) describes. [Caliper CLI](../reference/cli.md#search-order) gives the search order in full, and [Folders and Environment](../reference/folders-and-environment.md) gives the folders on each platform.
+To install a library or blueprint instrument into the user instruments folder, run `caliper install <folder>`. For a library instrument, you can also put its manifest and library in that folder directly. When several folders hold copies of one instrument id, the app loads one of them, as [Several Copies of One Instrument](../development/compatibility-and-epochs.md#several-copies-of-one-instrument) describes. [Caliper CLI](../reference/cli.md#search-order) gives the search order in full, and [Folders and Environment](../reference/folders-and-environment.md) gives the folders on each platform.
 
 ## Schema
 
@@ -48,13 +48,13 @@ To install a library or blueprint instrument into the user instruments folder, r
 
 Notes:
 
-- **Strict semver** means exactly three dot-separated numeric parts. The host rejects `1.0` and `v1.0.0`.
-- **Unknown keys and tables are ignored.** The host skips extra fields, such as `authors` or a whole `[future]` table, so manifests for newer schema revisions still load on older hosts.
-- **A missing or malformed required field is a hard error.** The host lists the instrument as `FAILED` on the landing screen, under the manifest's file name, and does not load it. The Inspector shows the reason.
-- **`[services].required` is checked twice.** The host checks it before loading, against this list, and after loading, against the `required_services` of the binary (the `.services` of the `CALIPER_INSTRUMENT` macro). The host refuses the instrument if the binary requires a service that the manifest omits and the host lacks. Keep the two lists the same.
-- **`[compat].torch` must match exactly.** The host refuses the instrument when the value differs from the version of the libtorch that the host provides, or when the host provides no libtorch. `caliper_add_instrument(... TORCH)` writes the key into the built manifest. A value that is not a non-empty string is a manifest error. See [Instrument Versions and Requirements](../development/compatibility-and-epochs.md#instrument-versions-and-requirements).
-- **The `[build]` table is written by the build, never by hand.** `caliper_add_instrument()` adds the table to a copy of the manifest beside the built library. It refuses a source manifest that already has the table ([Stamped Manifest](sdk-package.md#stamped-manifest)). The host shows `sdk` in the Inspector and never compares it. The host refuses the instrument unless `ui_stack`, when present, is a non-empty string equal to the host's own hash. See [Caliper SDK Version](../development/compatibility-and-epochs.md#caliper-sdk-version).
-- **`[data].schema` versions the instrument's stored data.** The host refuses an instrument whose schema is lower than the highest schema that has opened its data folder. It never checks an instrument without the key. A value that is not an integer of at least 1 is a manifest error. See [Stored Data Versions](../development/compatibility-and-epochs.md#stored-data-versions).
+- **Strict semver** means exactly three dot-separated numeric parts. Caliper App rejects `1.0` and `v1.0.0`.
+- **Unknown keys and tables are ignored.** The app skips extra fields, such as `authors` or a whole `[future]` table. Thus manifests for newer schema revisions still load on older hosts.
+- **A missing or malformed required field is a hard error.** The app lists the instrument as `FAILED` on the landing screen, under the manifest file name, and does not load it. The Inspector shows the reason.
+- **`[services].required` is checked twice.** Caliper App checks this list before loading. After loading, it checks the `required_services` of the binary (the `.services` of the `CALIPER_INSTRUMENT` macro). The app refuses the instrument if the binary requires a service that the manifest omits and the app lacks. Keep the two lists the same.
+- **`[compat].torch` must match exactly.** Caliper App refuses the instrument when the value differs from the libtorch version that the app provides, or when it provides no libtorch. `caliper_add_instrument(... TORCH)` writes the key into the built manifest. A value that is not a non-empty string is a manifest error. See [Instrument Versions and Requirements](../development/compatibility-and-epochs.md#instrument-versions-and-requirements).
+- **The `[build]` table is written by the build, never by hand.** `caliper_add_instrument()` adds the table to a copy of the manifest beside the built library. It refuses a source manifest that already has the table ([Stamped Manifest](sdk-package.md#stamped-manifest)). Caliper App shows `sdk` in the Inspector and never compares it. The app refuses the instrument unless `ui_stack`, when present, is a non-empty string equal to the hash of the app. See [Caliper SDK Version](../development/compatibility-and-epochs.md#caliper-sdk-version).
+- **`[data].schema` versions the instrument's stored data.** Caliper App refuses an instrument whose schema is lower than the highest schema that opened its data folder. It never checks an instrument without the key. A value that is not an integer of at least 1 is a manifest error. See [Stored Data Versions](../development/compatibility-and-epochs.md#stored-data-versions).
 
 ## Blueprint-Based Instruments
 
@@ -82,11 +82,11 @@ The keys have the same meaning as for a library instrument, with these differenc
 | `[compat]` | `abi_epoch`, `torch` | Refused | An instrument with `kind = "blueprint"` has no library, so there is no binary to check. Either key is a manifest error. |
 | `[build]` | any | Refused | The build of a library writes this table. Its presence is a manifest error. |
 | `[services]` | any | Refused | An instrument with `kind = "blueprint"` calls no service. The table's presence is a manifest error. |
-| `[data]` | `schema` | Refused | An instrument with `kind = "blueprint"` keeps no data of its own, and the host gives it no data folder. The table's presence is a manifest error. |
+| `[data]` | `schema` | Refused | An instrument with `kind = "blueprint"` keeps no data of its own, and Caliper App gives it no data folder. The table's presence is a manifest error. |
 
-The host refuses the keys that only a library can honor instead of ignoring them. Thus a library manifest with `kind = "blueprint"` added by mistake is never taken for a blueprint-based instrument. A manifest without `kind`, or with `kind = "library"`, is an instrument with a library, and a `blueprint` key in it is an unknown key.
+Caliper App refuses keys that only a library can honor and does not ignore them. Thus a library manifest with `kind = "blueprint"` added by mistake is never taken for a blueprint-based instrument. A manifest without `kind`, or with `kind = "library"`, is an instrument with a library, and a `blueprint` key in it is an unknown key.
 
-A blueprint names the version of the blueprint format that it needs with the key `caliper_blueprint`, written before its first table, as `caliper_blueprint = 4`. The host reads that line when it lists the instrument. It refuses a version that it cannot read (see [Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
+A blueprint names the version of the blueprint format that it needs with the key `caliper_blueprint`, written before its first table, as `caliper_blueprint = 4`. The app reads that line when it lists the instrument. It refuses a version that it cannot read (see [Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
 
 ### Workspace Instrument IDs
 
@@ -105,9 +105,9 @@ Outside a workspace, the loader does not look at any other manifest one folder d
 
 Run `caliper install <folder>` to install a blueprint instrument into `<user instruments>/<stem>/`. The command copies `<stem>.caliper.toml`, its blueprint file, and any optional `assets/<stem>` folder.
 
-A host with an open workspace also searches the workspace's `instruments/` folder, after the development folders and before the user instruments folder. A workspace is data that anyone may hand to the user, so that folder holds blueprint-based instruments only. The host lists a library instrument's manifest there, at any depth that the loader looks at, as refused and never opens its library.
+A host with an open workspace also searches the workspace's `instruments/` folder, after the development folders and before the user instruments folder. A workspace is data that anyone may hand to the user, so that folder holds blueprint-based instruments only. Caliper App lists a library instrument manifest there, at any depth that the loader inspects, as refused and never opens its library.
 
-Before it parses a manifest read one folder down or in the workspace's folder, the host limits the manifest to 64 KiB and each dotted key to 32 parts. The blueprint file must be a regular file in the manifest's folder, not a symbolic link, and at most 512 KiB, the limit of the blueprint format. When it lists the instrument, the host reads only the first lines of the blueprint, up to `caliper_blueprint`. It parses and validates the whole blueprint when the instrument is launched or checked with `caliper check`.
+The app applies size limits before it parses a manifest one folder down or in a workspace folder. It limits the manifest to 64 KiB and each dotted key to 32 parts. The blueprint file must be a regular file in the manifest's folder, not a symbolic link, and at most 512 KiB, the limit of the blueprint format. When it lists the instrument, the app reads only the first lines of the blueprint, up to `caliper_blueprint`. It parses and validates the whole blueprint when the instrument is launched or checked with `caliper check`.
 
 ## Instrument IDs
 
@@ -117,7 +117,7 @@ The `id` names the instrument's data folder (`data/<id>/` under the app-data roo
 - Dot-separated segments, none empty: no leading or trailing dot, no `..`.
 - At most 128 characters.
 
-`ai.caliperapp.mnist` is valid. `Dev.Example.App` (uppercase), `dev.example.my_app` (underscore), `dev/app`, `a..b` and `../../escape` are not. A manifest with an invalid id is listed as `FAILED` with the message `instrument.id is not a valid instrument id (lowercase reverse-DNS, [a-z0-9.-]): <id>` (see [Refusal Messages](../reference/refusal-messages.md#failed-messages)). The host creates no data folder for it.
+`ai.caliperapp.mnist` is valid. `Dev.Example.App` (uppercase), `dev.example.my_app` (underscore), `dev/app`, `a..b` and `../../escape` are not. A manifest with an invalid id is listed as `FAILED` with the message `instrument.id is not a valid instrument id (lowercase reverse-DNS, [a-z0-9.-]): <id>` (see [Refusal Messages](../reference/refusal-messages.md#failed-messages)). Caliper App creates no data folder for it.
 
 ## Worked Example
 

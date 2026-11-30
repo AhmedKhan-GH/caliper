@@ -28,12 +28,15 @@ import json
 import pathlib
 import re
 import sys
+import tomllib
 
 import yaml
 from markdown.extensions.toc import slugify
 
 HOOK_REL = "docs-theme/hooks/c_reference.py"
 COMMAND_TABLE_REL = "src/builder/commands/command_table.json"
+CODES_REGISTRY_REL = "registry/codes.toml"
+EXAMPLES_REGISTRY_REL = "registry/examples.toml"
 HOST_CLI_REL = "src/host/host_cli.h"
 
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -125,7 +128,9 @@ NATIVE_PYTHON_ATTRS = frozenset(
         "_native",
         "_live",
         "_producer",
+        "_env_gen",
         "_names_gen",
+        "_codes_gen",
         "live",
         "interp",
         "agent",
@@ -225,10 +230,7 @@ def expand_c_api(root: pathlib.Path, hook, text: str, header_cache: dict) -> str
     return hook.DIRECTIVE.sub(repl, text)
 
 
-def page_anchors(root: pathlib.Path, hook, header_cache: dict, path: pathlib.Path) -> set[str] | None:
-    if not path.is_file():
-        return None
-    raw = expand_c_api(root, hook, path.read_text(encoding="utf-8"), header_cache)
+def markdown_anchors(raw: str) -> set[str]:
     anchors: set[str] = set()
     seen: set[str] = set()
     for _, line in outside_fences(raw):
@@ -248,8 +250,34 @@ def page_anchors(root: pathlib.Path, hook, header_cache: dict, path: pathlib.Pat
     return anchors
 
 
+def page_anchors(root: pathlib.Path, hook, header_cache: dict, path: pathlib.Path) -> set[str] | None:
+    if not path.is_file():
+        return None
+    raw = expand_c_api(root, hook, path.read_text(encoding="utf-8"), header_cache)
+    return markdown_anchors(raw)
+
+
 def virtual_docs_pages(root: pathlib.Path) -> set[str]:
-    virt = {"docs/contents.md", "docs/roadmap/index.md"}
+    virt = {
+        "docs/contents.md",
+        "docs/examples/index.md",
+        "docs/reference/packages-and-dependencies.md",
+        "docs/roadmap/index.md",
+    }
+    examples_path = root / EXAMPLES_REGISTRY_REL
+    if examples_path.is_file():
+        try:
+            examples_data = tomllib.loads(examples_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            examples_data = {}
+        entries = examples_data.get("entries")
+        if isinstance(entries, dict):
+            for key, entry in entries.items():
+                if not isinstance(key, str) or not isinstance(entry, dict):
+                    continue
+                if entry.get("status", "active") != "active":
+                    continue
+                virt.add(f"docs/examples/{key.replace('_', '-')}.md")
     rm_dir = root / "roadmap"
     if rm_dir.is_dir():
         for p in rm_dir.glob("*.yml"):
@@ -264,6 +292,26 @@ def virtual_docs_pages(root: pathlib.Path) -> set[str]:
         for p in cand_dir.glob("*.yml"):
             virt.add("docs/roadmap/candidates/%s.md" % p.stem)
     return virt
+
+
+def virtual_docs_anchors(root: pathlib.Path) -> dict[str, set[str]]:
+    anchors: dict[str, set[str]] = {}
+    if not (root / EXAMPLES_REGISTRY_REL).is_file():
+        return anchors
+    try:
+        import generate_examples_docs as gen_examples
+    except ModuleNotFoundError:  # pragma: no cover - package import fallback
+        try:
+            from scripts import generate_examples_docs as gen_examples
+        except ModuleNotFoundError:
+            return anchors
+    problems, rendered_files, _ = gen_examples.generate(root)
+    if problems:
+        return anchors
+    for rel, content in rendered_files.items():
+        if rel.endswith(".md"):
+            anchors["docs/" + rel] = markdown_anchors(content)
+    return anchors
 
 
 def load_known_commands_and_codes(root: pathlib.Path) -> tuple[set[str], set[str]]:
@@ -294,6 +342,15 @@ def load_known_commands_and_codes(root: pathlib.Path) -> tuple[set[str], set[str
                 tok = m.group(1) or m.group(2)
                 if tok.split(".", 1)[0] in groups:
                     known.add(tok)
+    codes_path = root / CODES_REGISTRY_REL
+    if codes_path.is_file():
+        try:
+            codes_data = tomllib.loads(codes_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            codes_data = {}
+        entries = codes_data.get("entries")
+        if isinstance(entries, dict):
+            known.update(key for key in entries if isinstance(key, str))
     return groups, known
 
 
@@ -403,6 +460,7 @@ def check(root: pathlib.Path) -> list[str]:
     header_cache: dict = {}
     anchor_cache: dict[pathlib.Path, set[str] | None] = {}
     virt_pages = virtual_docs_pages(root)
+    virt_anchors = virtual_docs_anchors(root)
     cmd_groups, known_cmds = load_known_commands_and_codes(root)
     cli_subcmds = load_cli_subcommands(root)
     py_modules, service_ids = load_python_symbols(root)
@@ -449,6 +507,10 @@ def check(root: pathlib.Path) -> list[str]:
                     problems.append("%s:%d: link `%s` leaves repository root" % (rel_file, line_no, target))
                     continue
                 if target_rel in virt_pages:
+                    if anchor and target_rel in virt_anchors and anchor not in virt_anchors[target_rel]:
+                        problems.append(
+                            f"{rel_file}:{line_no}: broken anchor `#{anchor}` on `{target_rel}`"
+                        )
                     continue
                 if not target_path.exists():
                     problems.append("%s:%d: broken link `%s` (%s does not exist)" % (rel_file, line_no, target, target_rel))
@@ -482,11 +544,15 @@ def check(root: pathlib.Path) -> list[str]:
                         )
                     continue
 
-                # 4. Python `caliper.*` symbols (excluding C service IDs and blueprint/TOML keys).
+                # 4. Python `caliper.*` symbols (excluding C service IDs, registered codes, and blueprint/TOML keys).
                 m_py = py_re.match(code)
                 if m_py:
                     sym = m_py.group(1)
-                    if sym in service_ids or sym.endswith((".toml", ".json", ".h", ".hpp", ".cpp", ".py")):
+                    if (
+                        sym in service_ids
+                        or sym in known_cmds
+                        or sym.endswith((".toml", ".json", ".h", ".hpp", ".cpp", ".py"))
+                    ):
                         continue
                     parts = sym.split(".")
                     if len(parts) == 2:

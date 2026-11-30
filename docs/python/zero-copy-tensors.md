@@ -13,7 +13,7 @@ An Instrument hands a tensor descriptor to the bridge, and a GPU pass turns that
 
 ## Terms
 
-Caliper App (the host) reports zero-copy only when a zero-copy path drew that frame ([Design Decisions](../introduction/architecture.md#design-decisions)). Two phrases carry strict, distinct meanings:
+Caliper App reports zero-copy only when a zero-copy path drew that frame ([Design Decisions](../introduction/architecture.md#design-decisions)). Two phrases carry strict, distinct meanings:
 
 - **Zero-copy:** The tensor bytes do not copy into host memory and do not copy to a second GPU buffer. A GPU conversion pass, such as a colormap dispatch or buffer-to-texture write, transforms data into pixels and does not count as a copy.
 - **GPU-resident, no CPU staging:** The bytes never reach host memory, but the GPU copies them at least once inside VRAM.
@@ -22,7 +22,7 @@ Status lines in Instruments and host logs follow this exact terminology. An Inst
 
 ## Tensor Texture Paths
 
-An Instrument never calls a graphics backend directly. It fills a C `CaliperTensor` struct whose `device` field names the byte location, and passes it to [`tensor_bridge.v1`](../instruments/services/caliper-tensor-bridge-v1.md). The host backend turns the tensor into a texture in the native way and returns an `ImTextureID` for `ImGui::Image`. Instrument ABI never mentions Metal or Vulkan.
+An Instrument never calls a graphics backend directly. It fills a C `CaliperTensor` struct whose `device` field names the byte location, and passes it to [`tensor_bridge.v1`](../instruments/services/caliper-tensor-bridge-v1.md). Caliper App turns the tensor into a texture through its native backend and returns an `ImTextureID` for `ImGui::Image`. Instrument ABI never mentions Metal or Vulkan.
 
 ### Apple Silicon
 
@@ -40,7 +40,7 @@ A discrete GPU separates VRAM from host RAM across PCIe. Zero-copy on Windows re
 
 PyTorch's default caching allocator does not create exportable allocations, so Vulkan cannot import an arbitrary PyTorch tensor. Instead, a CUDA kernel in PyTorch's primary context reads the tensor device pointer and writes directly into an exportable Vulkan image that Caliper allocates. Update rungs and timeline semaphore synchronization are documented in [Platform and Memory](../development/platform-and-memory.md#windows-vulkan-and-cuda-interoperability).
 
-The host needs no CUDA toolkit install. It loads the CUDA driver interface dynamically from `nvcuda.dll`, and the GPU driver supplies the Vulkan loader.
+Caliper App needs no CUDA toolkit install. It loads the CUDA driver interface dynamically from `nvcuda.dll`, and the GPU driver supplies the Vulkan loader.
 
 ### CPU Tensors
 
@@ -82,15 +82,15 @@ A `NULL` stream on CUDA still forms a valid handoff because `CUDAStream::stream(
 
 The stream-ordered rung does not speed up a training loop that already synchronizes every step, such as a loop with `loss.item()`. Its primary gain is that the frame thread stops stalling on the training queue.
 
-Two practices keep frame times smooth. Keep I/O off the frame thread, because the host forbids blocking I/O there ([Frame Loop](../introduction/architecture.md#frame-loop)). Create each texture once and reuse it with `update_texture`, because updates cost far less than allocations.
+Two practices keep frame times smooth. Keep I/O off the frame thread, because Caliper App forbids blocking I/O there ([Frame Loop](../introduction/architecture.md#frame-loop)). Create each texture once and reuse it with `update_texture`, because updates cost far less than allocations.
 
 ## Imported Allocations
 
-An imported allocation lets an Instrument export a device memory block once and lets the host import it once. Subsequent texture updates address sub-tensors by allocation ID plus byte offset through [`caliper.tensor_bridge.v1_2`](../instruments/services/caliper-tensor-bridge-v1.md). This mechanism is opt-in per allocation.
+An imported allocation lets an Instrument export a device memory block once and lets Caliper App import it once. Subsequent texture updates address sub-tensors by allocation ID plus byte offset through [`caliper.tensor_bridge.v1_2`](../instruments/services/caliper-tensor-bridge-v1.md). This mechanism is opt-in per allocation.
 
-On Windows, an Instrument allocates CUDA tensors from `caliper::adapters::ExportablePool`, a PyTorch `MemPool` backed by `cuMemCreate` shareable handles. The host imports each block into Vulkan on first use, and `update_texture_from_alloc` runs the colormap or blit pass directly at the tensor byte offset. Tensors from PyTorch's default allocator remain unshareable and take the standard update path.
+On Windows, an Instrument allocates CUDA tensors from `caliper::adapters::ExportablePool`, a PyTorch `MemPool` backed by `cuMemCreate` shareable handles. Caliper App imports each block into Vulkan on first use, and `update_texture_from_alloc` runs the colormap or blit pass directly at the tensor byte offset. Tensors from PyTorch's default allocator remain unshareable and take the standard update path.
 
-On Metal, handle kind `CALIPER_ALLOC_HANDLE_MTLBUFFER` passes an in-process `id<MTLBuffer>` directly with no OS handle export. The renderer retains a strong reference, verifies device ownership, and rejects undersized buffers. On MPS, `ExportablePool` works with any tensor because `to_bridge` imports the tensor's underlying buffer. Keep the source tensor alive until the import releases, or PyTorch's MPS allocator can reuse that buffer while the host still draws it.
+On Metal, handle kind `CALIPER_ALLOC_HANDLE_MTLBUFFER` passes an in-process `id<MTLBuffer>` directly with no OS handle export. The renderer retains a strong reference, verifies device ownership, and rejects undersized buffers. On MPS, `ExportablePool` works with any tensor because `to_bridge` imports the tensor's underlying buffer. Keep the source tensor alive until the import releases. Without a live tensor, the MPS allocator can reuse that buffer while Caliper App draws it.
 
 Any refusal returns `false` so the caller falls back cleanly to a copying path. Refusals cover missing capabilities, rejected imports, misaligned offsets, out-of-bounds windows, and released IDs. Allocation IDs never reuse, and a refusal never corrupts pixels or crashes. Do not overwrite imported bytes until the next texture update completes.
 

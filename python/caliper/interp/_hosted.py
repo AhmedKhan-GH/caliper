@@ -11,7 +11,9 @@ from pathlib import Path
 import threading
 import time
 
+from .._codes_gen import INTERPRET_MISSING_TRACE
 from .._controls_spec import RUN_PAUSING, RUN_STEPPING, intervention_key
+from .._env_gen import CALIPER_FIXTURE_DISPLAY_MPS
 from .._intervention_protocol import internal_forward, specification
 from ._graph import LARGE_NODE_CAP
 from ._hosted_controls import _HostedControlsMixin
@@ -105,7 +107,7 @@ class HostedInference(_HostedProgressMixin, _HostedControlsMixin, _HostedPresets
         self.tokenizer = self.backend.tokenizer
         self.dictionary = self.backend.dictionary
         self.backend.progress_callback = self._on_backend_progress
-        mps_display = os.environ.get("CALIPER_FIXTURE_DISPLAY_MPS", "0") == "1" and self.model_name == "tiny-lm"
+        mps_display = os.environ.get(CALIPER_FIXTURE_DISPLAY_MPS, "0") == "1" and self.model_name == "tiny-lm"
         self.fixture_display = _FixtureDisplay(MemoryGuard(device="mps")) if mps_display else None
         prompt_inputs(self.backend, self.tokenizer, self.initial_prompt)
         self.backend.record_prompt(self.initial_prompt)
@@ -579,7 +581,7 @@ class HostedInference(_HostedProgressMixin, _HostedControlsMixin, _HostedPresets
     def validate(self) -> dict:
         from ._validate import validate_trace
         if self.service.graph is None:
-            raise Refused("interpret.missing_trace", "No completed trace is available.")
+            raise Refused(INTERPRET_MISSING_TRACE, "No completed trace is available.")
         with internal_forward(), self.interventions.temporary_state(self.traced_state or []) as replay:
             return validate_trace(
                 self.backend, replay, self.service.graph,

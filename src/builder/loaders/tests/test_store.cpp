@@ -588,23 +588,95 @@ TEST_CASE("query silence watchdog: default override, stalled timeout, and multi-
     CHECK(stalled.error.code == "query.timeout");
     CHECK(stalled.error.message.find("silence limit") != std::string::npos);
     CHECK(stalled.elapsed_ms < 5000);
+    CHECK(stalled.total_rows == 0);
+    CHECK_FALSE(stalled.truncated);
+    CHECK_FALSE(stalled.next_cursor.has_value());
     CHECK(store->query("SELECT 1").rows == json::parse("[[1]]"));
 
     // A multi-chunk query making steady forward progress completes past a short
     // silence window without timing out.
+    constexpr uint64_t kSteadyRows = 100000;
     QueryResult steady = store->query(
         "SELECT i, md5(CAST(i AS VARCHAR)), md5(CAST(i + 1 AS VARCHAR)) FROM range(100000) t(i)",
-        kMaxQueryRows, 500);
+        kSteadyRows, 500);
     REQUIRE_MESSAGE(steady.error.ok(), steady.error.code << ": " << steady.error.message);
-    CHECK(steady.rows.size() == kMaxQueryRows);
+    CHECK(steady.rows.size() == kSteadyRows);
+    CHECK(steady.total_rows == kSteadyRows);
     CHECK_FALSE(steady.truncated);
+    CHECK_FALSE(steady.next_cursor.has_value());
 
-    // Zero uses default_query_silence_ms(), and values above legacy kMaxQueryTimeoutMs are accepted.
+    // Zero uses default_query_silence_ms(), and silence windows above 60 s are accepted.
     QueryResult zero_default = store->query("SELECT 42", 10, 0);
     REQUIRE_MESSAGE(zero_default.error.ok(), zero_default.error.message);
     CHECK(zero_default.rows == json::parse("[[42]]"));
 
-    QueryResult long_silence = store->query("SELECT 43", 10, kMaxQueryTimeoutMs + 60000);
+    QueryResult long_silence = store->query("SELECT 43", 10, 120000);
     REQUIRE_MESSAGE(long_silence.error.ok(), long_silence.error.message);
     CHECK(long_silence.rows == json::parse("[[43]]"));
+}
+
+TEST_CASE("query cursor paging and total_rows past 100,000 rows") {
+    const std::string ws = fresh_dir("query_paging");
+    std::unique_ptr<LoaderStore> store = open_store(ws);
+
+    // Page 1: request 150,000 rows from a 250,000-row result (no 100k cap).
+    QueryResult p1 = store->query("SELECT i FROM range(250000) t(i)", 150000, default_query_silence_ms(), 0);
+    REQUIRE_MESSAGE(p1.error.ok(), p1.error.code << ": " << p1.error.message);
+    REQUIRE(p1.rows.size() == 150000);
+    CHECK(p1.total_rows == 250000);
+    CHECK(p1.truncated);
+    REQUIRE(p1.next_cursor.has_value());
+    CHECK(*p1.next_cursor == 150000);
+    CHECK(p1.rows.front() == json::array({0}));
+    CHECK(p1.rows.back() == json::array({149999}));
+    const json p1_json = p1.to_json();
+    CHECK(p1_json["total_rows"] == 250000);
+    CHECK(p1_json["next_cursor"] == 150000);
+    CHECK(p1_json["truncated"] == true);
+
+    // Page 2: resume from next_cursor to collect the remaining 100,000 rows.
+    QueryResult p2 =
+        store->query("SELECT i FROM range(250000) t(i)", 150000, default_query_silence_ms(), *p1.next_cursor);
+    REQUIRE_MESSAGE(p2.error.ok(), p2.error.code << ": " << p2.error.message);
+    REQUIRE(p2.rows.size() == 100000);
+    CHECK(p2.total_rows == 250000);
+    CHECK_FALSE(p2.truncated);
+    CHECK_FALSE(p2.next_cursor.has_value());
+    CHECK(p2.rows.front() == json::array({150000}));
+    CHECK(p2.rows.back() == json::array({249999}));
+    const json p2_json = p2.to_json();
+    CHECK(p2_json["total_rows"] == 250000);
+    CHECK(p2_json["next_cursor"].is_null());
+    CHECK(p2_json["truncated"] == false);
+
+    // Verify exact row continuity across both pages.
+    for (uint64_t i = 0; i < 150000; ++i) REQUIRE(p1.rows[i][0] == i);
+    for (uint64_t i = 0; i < 100000; ++i) REQUIRE(p2.rows[i][0] == 150000 + i);
+
+    // Mid-chunk cursor crossing a DuckDB chunk boundary (2048 rows).
+    QueryResult mid = store->query("SELECT i FROM range(5000) t(i)", 20, default_query_silence_ms(), 2040);
+    REQUIRE_MESSAGE(mid.error.ok(), mid.error.code << ": " << mid.error.message);
+    REQUIRE(mid.rows.size() == 20);
+    CHECK(mid.total_rows == 5000);
+    CHECK(mid.truncated);
+    CHECK(mid.next_cursor == std::optional<uint64_t>(2060));
+    for (uint64_t i = 0; i < 20; ++i) CHECK(mid.rows[i][0] == 2040 + i);
+
+    // Cursor at or past the end returns an empty page with total_rows intact.
+    for (uint64_t off : {uint64_t(250000), uint64_t(300000)}) {
+        QueryResult past = store->query("SELECT i FROM range(250000) t(i)", 100, default_query_silence_ms(), off);
+        REQUIRE_MESSAGE(past.error.ok(), past.error.code << ": " << past.error.message);
+        CHECK(past.rows.empty());
+        CHECK(past.total_rows == 250000);
+        CHECK_FALSE(past.truncated);
+        CHECK_FALSE(past.next_cursor.has_value());
+    }
+
+    // Empty result set.
+    QueryResult empty = store->query("SELECT i FROM range(0) t(i)", 100, default_query_silence_ms(), 0);
+    REQUIRE_MESSAGE(empty.error.ok(), empty.error.code << ": " << empty.error.message);
+    CHECK(empty.rows.empty());
+    CHECK(empty.total_rows == 0);
+    CHECK_FALSE(empty.truncated);
+    CHECK_FALSE(empty.next_cursor.has_value());
 }

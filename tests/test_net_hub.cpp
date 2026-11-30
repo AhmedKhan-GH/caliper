@@ -2191,7 +2191,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     // that of the last change of state).
     int64_t step = 0, state_step = 0;
     p->send_controls(CALIPER_NET_RUN_RUNNING, 0.001, state_step);
-    const fs::path dir = fs::temp_directory_path() / (std::string("caliper-app-live-") + (allow_control ? "a" : "b"));
+    const fs::path dir = caliper_test::unique_temp_path(std::string("caliper-app-live-") + (allow_control ? "a" : "b"));
     fs::remove_all(dir);
     fs::create_directories(dir / "data");
     fs::create_directories(dir / "user");
@@ -2520,4 +2520,161 @@ TEST_CASE("net/hub: interpretation refuses a producer without the capability") {
     REQUIRE(world.until([&] { return reader->control_replies(1).size() == 1; }));
     CHECK(reader->control_replies(1)[0]->error.find("code")->as_string() == "interpret.unsupported");
     CHECK(producer_link->controls_in.empty());
+}
+
+TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coalesces without 1008") {
+    HubOptions o;
+    o.max_queued_bytes = 64 * 1024;
+    o.allow_control = true;
+    HubRunner h(o);
+    World w;
+    auto p = producer(w, h, "clp-bp", 70, 1763200000000ull, kProducer31, true);
+    auto slow = viewer(w, h, kCaps31);
+    REQUIRE(w.until([&] { return slow->views() && slow->views()->session && slow->last<wire::Controls>(); }));
+    slow->subscribe(1, "heat", 1, Json(), 240);
+    slow->subscribe(2, "loss", 2, Json(), 240);
+    REQUIRE(w.until([&] { return slow->reply(1) && slow->reply(2) && p->subs_of("heat").size() == 1; }));
+
+    // Stop reading on `slow` and fill its TCP buffer plus hub send queue with 48 KiB snapshots
+    // (each fits inside the 64 KiB max_queued_bytes individually, leaving ~15 KiB of queue room).
+    w.peers.erase(std::find(w.peers.begin(), w.peers.end(), slow.get()));
+    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    for (int i = 0;
+         (h.stats().queued_bytes < 32 * 1024 || h.stats().snapshots_superseded < 3) &&
+         std::chrono::steady_clock::now() < stall_limit;
+         ++i) {
+        p->snapshot((float)i, 96, 128);
+        p->poll(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.stats().queued_bytes >= 32 * 1024);
+    REQUIRE(h.stats().snapshots_superseded >= 3);
+
+    // Burst controls, selections (~600 B each so > 64 KiB total), views, sessions, series,
+    // and snapshots while `slow` is stalled.
+    std::vector<uint64_t> many_items(128);
+    for (int k = 1; k <= 120; ++k) {
+        for (size_t j = 0; j < many_items.size(); ++j) many_items[j] = (uint64_t)(k * 1000 + j);
+        p->send_controls("running", 0.001 * k, 100 + k);
+        p->send_selection("samples", many_items, "heat");
+        p->send_selection("step", {(uint64_t)(100 + k)}, "loss");
+        if (k % 2 == 0) p->send_views();
+        if (k % 4 == 0) p->snapshot((float)(200 + k), 96, 128);
+    }
+    p->send_selection("samples", {40, 41}, "heat");
+    p->send_selection("step", {140}, "loss");
+    p->send_controls("running", 0.04, 140);
+    std::vector<float> vals(20000);
+    for (size_t i = 0; i < vals.size(); ++i) vals[i] = (float)i;
+    p->append(vals);
+    p->snapshot(999.0f, 96, 128);
+    const uint64_t final_seq = p->seq;
+
+    // Trigger SESSIONS broadcasts from a second producer joining and ending while `slow` is stalled.
+    auto extra = producer(w, h, "clp-extra", 71, 1763200000001ull);
+    extra->close(1000);
+    REQUIRE(w.until([&] { return h.stats().sessions_ended == 1; }));
+    sync(w, *p);
+
+    // The slow viewer must stay connected, count backpressure, and never close with 1008.
+    const auto stalled = h.stats();
+    CHECK(stalled.viewers == 1);
+    CHECK(stalled.overflow_closes == 0);
+    CHECK(stalled.backpressured > 0);
+
+    // Resume reading on `slow`: it drains the latest coalesced state, snapshots, and all series values.
+    w.add(slow.get());
+    REQUIRE(w.until([&] {
+        const auto* ctl = slow->last<wire::Controls>();
+        const auto snaps = slow->snapshots(1);
+        const auto* sess = find_session(*slow, "clp-extra");
+        bool got_samples = false, got_step = false;
+        for (const auto* sel : slow->all<wire::Selection>()) {
+            if (sel->space == "samples" && sel->items.size() == 2 && sel->items.at(0).as_double() == 40.0)
+                got_samples = true;
+            if (sel->space == "step" && sel->items.size() == 1 && sel->items.at(0).as_double() == 140.0)
+                got_step = true;
+        }
+        return ctl && step_of(*ctl) == 140 && !snaps.empty() && snaps.back()->seq == final_seq &&
+               slow->series(2).size() == vals.size() && got_samples && got_step && sess &&
+               sess->state == CALIPER_NET_SESSION_ENDED;
+    }, 15000));
+    CHECK_FALSE(slow->closed);
+    CHECK(slow->snapshots(1).back()->stats[0] == 999.0);
+    CHECK(slow->series(2).at(vals.size() - 1) == (float)(vals.size() - 1));
+    CHECK(h.stats().overflow_closes == 0);
+    CHECK(h.stats().backpressured > 0);
+}
+
+TEST_CASE("net/hub: a hostile peer flooding unanswered requests without reading still closes with 1008") {
+    HubOptions o;
+    o.max_queued_bytes = 32 * 1024;
+    HubRunner h(o);
+
+    raw_sock fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd != RAW_BAD);
+    int rcvbuf = 4096;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char*)&rcvbuf, sizeof rcvbuf);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(h.port());
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    REQUIRE(::connect(fd, (sockaddr*)&addr, sizeof addr) == 0);
+
+    const std::string req =
+        "GET /v3/stream?token=" + kToken + " HTTP/1.1\r\n"
+        "Host: 127.0.0.1:" + std::to_string(h.port()) + "\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    auto send_all = [&](const uint8_t* p, size_t n) -> bool {
+        while (n > 0) {
+            const int w = (int)::send(fd, (const char*)p, (int)n, 0);
+            if (w <= 0) return false;
+            p += w;
+            n -= (size_t)w;
+        }
+        return true;
+    };
+    REQUIRE(send_all(reinterpret_cast<const uint8_t*>(req.data()), req.size()));
+
+    auto send_ws_binary = [&](const std::vector<uint8_t>& payload) -> bool {
+        std::vector<uint8_t> f;
+        f.push_back(0x82);   // FIN + binary
+        const size_t n = payload.size();
+        if (n < 126) {
+            f.push_back(uint8_t(0x80 | n));
+        } else if (n <= 0xffff) {
+            f.push_back(uint8_t(0x80 | 126));
+            f.push_back(uint8_t(n >> 8));
+            f.push_back(uint8_t(n));
+        } else {
+            return false;
+        }
+        const uint8_t mask[4] = {0x12, 0x34, 0x56, 0x78};
+        f.insert(f.end(), mask, mask + 4);
+        for (size_t i = 0; i < n; ++i) f.push_back(payload[i] ^ mask[i & 3]);
+        return send_all(f.data(), f.size());
+    };
+
+    wire::Hello hello;
+    hello.role = CALIPER_NET_ROLE_VIEWER;
+    std::vector<uint8_t> hb, ab;
+    REQUIRE(wire::encode(hello, &hb));
+    wire::Attach bad;
+    bad.session = std::string("no-such-session");
+    REQUIRE(wire::encode(bad, &ab));
+    REQUIRE(send_ws_binary(hb));
+
+    // Flood invalid ATTACH requests without ever reading replies from `fd`.
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    while (h.stats().overflow_closes == 0 && std::chrono::steady_clock::now() < limit) {
+        if (!send_ws_binary(ab)) break;
+    }
+    const auto wait_end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (h.stats().overflow_closes == 0 && std::chrono::steady_clock::now() < wait_end)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(h.stats().overflow_closes == 1);
+    raw_close(fd);
 }

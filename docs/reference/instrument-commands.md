@@ -24,7 +24,7 @@ The status is `READY`, `REFUSED`, `FAILED` or `SHADOWED`, and the reasons are th
 
 ## `caliper check`
 
-Runs the checks that the host makes before it opens a library on every instrument in one folder, and only that folder. It uses this host's capabilities (see `caliper info`) and opens no library. The data-schema check reads the stamps in the app-data folder. The output is the same lines as `list`, then a summary:
+Runs the checks that Caliper App makes on every instrument in one folder before it opens a library. It checks only that folder. It uses the capabilities of Caliper App (see `caliper info`) and opens no library. The data-schema check reads the stamps in the app-data folder. The output is the same lines as `list`, then a summary:
 
 ```text
 READY  ai.caliperapp.mnist  0.1.0  library  <folder>
@@ -61,7 +61,7 @@ An instrument passes when it is `READY` or `SHADOWED`. `check` exits with 0 when
 
 Runs the same checks on a local folder and installs both `kind = "library"` and `kind = "blueprint"` instruments into the user instruments folder. For a library instrument, `install` copies its library, its optional `assets/<stem>/` folder beside the library, and its manifest directly into the user instruments folder. For a blueprint instrument, `install` copies `<stem>.caliper.toml`, its blueprint file, and any optional `assets/<stem>/` folder into `<user instruments folder>/<stem>/`. An instrument that reads files from beside its library or blueprint keeps them in `assets/<stem>/`. An installed asset folder replaces the old one as a whole. Other files beside the instrument are not copied. A build folder resolves as for `check`, with the same `using the instruments in` line.
 
-The install is all or nothing for the whole folder. Every file and asset folder is first copied to a hidden temporary name beside its destination. Then each one is renamed into place, each manifest after its library or blueprint file and assets, so the host never sees a partial install. If a step fails, `install` removes what it placed, puts back what it replaced, and leaves the user instruments folder as it was. The output is the lines of `check`, then one line per instrument:
+The install is all or nothing for the whole folder. Every file and asset folder is first copied to a hidden temporary name beside its destination. Then `install` renames each item into place, with each manifest after its library or blueprint file and assets. Thus Caliper App never sees a partial install. If a step fails, `install` removes what it placed, puts back what it replaced, and leaves the user instruments folder as it was. The output is the lines of `check`, then one line per instrument:
 
 ```text
 installed ai.caliperapp.mnist 0.1.0 in <user instruments folder>
@@ -79,7 +79,7 @@ Creates an instrument project from the `examples/hello_world/` template embedded
 - The stem names the CMake targets `<stem>` and `<stem>_tests`. Thus the stem may not be a name that CMake or one of its generators reserves (`all`, `all_build`, `clean`, `depend`, `edit_cache`, `help`, `install`, `list_install_components`, `package`, `package_source`, `preinstall`, `rebuild_cache`, `run_tests`, `test` and `zero_check`). It may not start with `caliper_`, which Caliper SDK uses. `new` refuses such a name with `caliper: not a usable instrument name: <name> (the CMake target "<target>" is reserved; choose another name)`.
 - A full id, such as `com.example.my-viewer`, is used as given, and its last part is the short name.
 
-From the short name, `new` derives the stem (hyphens become underscores: `my_viewer`), the display name (`My Viewer`) and the class name (`MyViewerInstrument`). The project goes into `<dir>`, or into a folder named after the short name in the current folder. `new` writes nothing and exits with 1 when the folder already exists. It exits with 2 for a name that breaks the rules above.
+From the short name, `new` derives the stem (hyphens become underscores: `my_viewer`), the display name (`My Viewer`) and the class name (`MyViewerInstrument`). `new` writes the project into `<dir>`, or into a default folder named after the stem (`my_viewer`) in the current folder. `new` writes nothing and exits with 1 when the folder already exists. It exits with 2 for a name that breaks the rules above.
 
 | File | Contents |
 |---|---|
@@ -109,12 +109,12 @@ caliper check <folder>/build
 ```
 
 ```text
-caliper build my-viewer
+caliper build my_viewer
 using the Caliper SDK in /home/me/caliper-sdk
-configuring /home/me/my-viewer/build with /usr/local/bin/cmake
+configuring /home/me/my_viewer/build with /usr/local/bin/cmake
 ...
-using the instruments in /home/me/my-viewer/build/instruments
-READY  dev.example.my-viewer  0.1.0  /home/me/my-viewer/build/instruments
+using the instruments in /home/me/my_viewer/build/instruments
+READY  dev.example.my-viewer  0.1.0  /home/me/my_viewer/build/instruments
 1 of 1 instruments pass the checks
 ```
 
@@ -140,7 +140,7 @@ When none of them holds Caliper SDK, `build` prints where it looked and lets CMa
 
 ## `caliper info`
 
-Prints the host version, Instrument ABI epoch, Caliper SDK version, libtorch version, and UI-stack hash. It then prints one line for each service in sorted order. An undefined build value prints as `unknown` for Caliper SDK and `none` for libtorch and the UI-stack hash. This output comes from a release build:
+Prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, libtorch version, and UI-stack hash. It then prints one line for each service in sorted order. An undefined build value prints as `unknown` for Caliper SDK and `none` for libtorch and the UI-stack hash. This output comes from a release build:
 
 ```text
 host 0.6.0

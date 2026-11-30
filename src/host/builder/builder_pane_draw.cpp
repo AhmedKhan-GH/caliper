@@ -4,6 +4,7 @@
 // and the keys turned into the pane's gestures.
 #include "builder/builder_pane.h"
 
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
 
@@ -405,7 +406,7 @@ void BuilderPane::page_bar(float max_width) {
         else if (name == "bar:save") save();
     }
     // The last refusal or failure: its code, with the message in its tooltip.
-    if (build_ && error_ && error_.code != "builder.nothing") {
+    if (build_ && error_ && error_.code != caliper_codes::kBuilderNothing) {
         ImGui::SameLine(0.0f, 14.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::faint);
         ImGui::TextUnformatted(error_.code.c_str());
@@ -845,7 +846,8 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                     d.item("refused:" + std::filesystem::path(f.path).filename().string(), rr_);
                     if (hovered) ldl->AddRectFilled(rr_.Min, rr_.Max, L.plate_hover);
                     std::string code = f.code;
-                    if (code.rfind("loader.", 0) == 0) code = code.substr(7);
+                    if (code.rfind(caliper_codes::kPrefixLoader, 0) == 0)
+                        code = code.substr(sizeof(caliper_codes::kPrefixLoader) - 1);
                     const float cw = std::min(extent(L.mono, L.mono_size, code).x, w * 0.5f);
                     const float x = rr_.Min.x + pad + std::round(18.0f * s);
                     put(ldl, L.ui, L.ui_size, v2(x, rr_.Min.y + (row - d.ui_h()) * 0.5f), L.secondary,

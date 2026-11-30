@@ -10,6 +10,8 @@
 // `interventions`, the connection takes control for a change, the op is
 // built, the point is one the script listed (when it listed any), and the
 // step range is not empty or past. The script checks again.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/intervene_commands.h>
 
 #include <caliper_builder/commands/command_table.h>
@@ -171,7 +173,7 @@ CommandOutput clear(const json& args, RunControl& control) {
     const std::string point = str_arg(args, "point");
     if (all == !point.empty())
         return CommandOutput::fail(
-            fail("command.invalid_args", "intervene.clear takes point or all true, and not both.", "args"));
+            fail(caliper_codes::kCommandInvalidArgs, "intervene.clear takes point or all true, and not both.", "args"));
     if (!all)
         if (Error e = check_point(control.intervention_points(), point, "args.point"))
             return CommandOutput::fail(std::move(e));
@@ -191,7 +193,7 @@ Error check_intervention_spec(const nlohmann::json& spec, const std::string& whe
     if (auto error = validate_command_value(descriptor->args, spec, where)) return error;
     const std::string op = str_arg(spec,"op"), kind = str_arg(spec,"kind");
     if ((!op.empty() && !kind.empty() && op != kind) || (op.empty() && kind.empty()))
-        return fail("command.invalid_args", "Supply matching op or kind discriminators.", where);
+        return fail(caliper_codes::kCommandInvalidArgs, "Supply matching op or kind discriminators.", where);
     const std::string name = kind.empty() ? op : kind;
     if (name == "steer") return fail(kInterveneOpReserved, "Steer remains reserved.", where);
     std::set<std::string> fields = {"point","op","kind","from_step","until_step"};
@@ -201,44 +203,56 @@ Error check_intervention_spec(const nlohmann::json& spec, const std::string& whe
     if (name == "clamp") { fields.insert({"feature","value","positions","dictionary"}); required = {"feature","value"}; }
     if (name == "patch") { fields.insert({"source_prompt","source_position","positions"}); required = {"source_prompt"}; }
     for (const auto& key : required)
-        if (!spec.contains(key)) return fail("command.invalid_args", "The operation requires " + key + ".", where + "." + key);
+        if (!spec.contains(key))
+            return fail(caliper_codes::kCommandInvalidArgs, "The operation requires " + key + ".", where + "." + key);
     for (auto it = spec.begin(); it != spec.end(); ++it)
-        if (!fields.count(it.key())) return fail("command.invalid_args", "The operation does not accept " + it.key() + ".", where + "." + it.key());
+        if (!fields.count(it.key()))
+            return fail(caliper_codes::kCommandInvalidArgs, "The operation does not accept " + it.key() + ".",
+                        where + "." + it.key());
     for (const auto* key : {"from_step","until_step","feature","source_position"})
         if (spec.contains(key) && !spec[key].is_null() && !spec[key].is_number_integer())
-            return fail("command.invalid_args", "The field requires an integer.", where + "." + key);
+            return fail(caliper_codes::kCommandInvalidArgs, "The field requires an integer.", where + "." + key);
     const auto finite = [](const json& value) {
         return value.is_number() && std::isfinite(value.get<double>()) &&
             (!value.is_number_integer() || std::abs(value.get<double>()) <= 9007199254740991.);
     };
     for (const auto* key : {"coefficient","multiplier","value"})
         if (spec.contains(key) && !finite(spec[key]))
-            return fail("command.invalid_args", "The value must be finite and representable.", where + "." + key);
+            return fail(caliper_codes::kCommandInvalidArgs, "The value must be finite and representable.",
+                        where + "." + key);
     if (spec.contains("vector"))
         for (const auto& value : spec["vector"])
-            if (!finite(value)) return fail("command.invalid_args", "Vector values must be finite and representable.", where + ".vector");
+            if (!finite(value))
+                return fail(caliper_codes::kCommandInvalidArgs, "Vector values must be finite and representable.",
+                            where + ".vector");
     if (spec.contains("positions")) {
         std::set<int> seen;
         for (const auto& value : spec["positions"])
-            if (!value.is_number_integer() || !seen.insert(value.get<int>()).second) return fail("command.invalid_args", "Positions must be unique.", where + ".positions");
+            if (!value.is_number_integer() || !seen.insert(value.get<int>()).second)
+                return fail(caliper_codes::kCommandInvalidArgs, "Positions must be unique.", where + ".positions");
     }
     for (const auto* key : {"point","dictionary","source_prompt"}) {
         if (!spec.contains(key)) continue;
         const auto& value = spec[key].get_ref<const std::string&>();
         const std::size_t limit = std::string(key) == "source_prompt" ? 4096 : 255;
         if (value.size() > limit || value.find('\0') != std::string::npos)
-            return fail("command.invalid_args", "Text exceeds its UTF-8 byte limit or contains a zero character.", where + "." + key);
+            return fail(caliper_codes::kCommandInvalidArgs,
+                        "Text exceeds its UTF-8 byte limit or contains a zero character.", where + "." + key);
     }
     try {
-        if (spec.dump().size() > 262144) return fail("command.invalid_args", "The specification exceeds 256 KiB.", where);
-    } catch (const std::exception&) { return fail("command.invalid_args", "The specification must contain valid UTF-8.", where); }
+        if (spec.dump().size() > 262144)
+            return fail(caliper_codes::kCommandInvalidArgs, "The specification exceeds 256 KiB.", where);
+    } catch (const std::exception&) {
+        return fail(caliper_codes::kCommandInvalidArgs, "The specification must contain valid UTF-8.", where);
+    }
     const auto start = step_arg(spec,"from_step"), end = step_arg(spec,"until_step");
     if (start && end && *end <= *start) return fail(kInterveneBadRange,"until_step must exceed from_step.",where);
     return {};
 }
 
 CommandOutput interpretation_command(const CommandContext& context, RunControl* control) {
-    if (!control) return CommandOutput::fail(fail("interpret.unsupported", "This session has no run transport."));
+    if (!control)
+        return CommandOutput::fail(fail(caliper_codes::kInterpretUnsupported, "This session has no run transport."));
     const auto state = control->state();
     if (!state.attached) return CommandOutput::fail(fail(kRunNotAttached, "No run is attached."));
     const auto& name = context.invocation.name;
@@ -248,44 +262,51 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     const auto request = params.value("request_id", std::uint32_t(0));
     params.erase("request_id");
     if (request && !params.empty())
-        return CommandOutput::fail(fail("command.invalid_args", "A reply query accepts only request_id."));
+        return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id."));
     if (!request && (name == "feature.show" || name == "feature.examples")) {
         const bool node = params.contains("node"), layer = params.contains("layer"), feature = params.contains("feature");
         if (!((node && !layer && !feature) || (!node && layer && feature)))
-            return CommandOutput::fail(fail("command.invalid_args", "Supply node or both layer and feature."));
+            return CommandOutput::fail(
+                fail(caliper_codes::kCommandInvalidArgs, "Supply node or both layer and feature."));
     }
     if (!request && name == "trace.run" && !params.contains("prompt"))
-        return CommandOutput::fail(fail("command.invalid_args", "A trace requires a prompt."));
+        return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs, "A trace requires a prompt."));
     if (!request && name == "trace.run") {
         for (const auto* key : {"max_targets", "max_nodes", "max_edges", "max_n_logits", "batch_size", "update_interval"}) {
             const auto it = params.find(key);
             if (it == params.end() || (std::string(key) == "batch_size" && it->is_null())) continue;
             if (!it->is_number_integer())
-                return CommandOutput::fail(fail("command.invalid_args", "Use an integer count.", std::string("args.") + key));
+                return CommandOutput::fail(
+                    fail(caliper_codes::kCommandInvalidArgs, "Use an integer count.", std::string("args.") + key));
         }
     }
     if (!request && name == "patch.sweep") {
         if (!params.contains("clean_prompt") || !params.contains("corrupted_prompt") || !params.contains("metric"))
-            return CommandOutput::fail(fail("command.invalid_args", "A sweep requires both prompts and its metric."));
+            return CommandOutput::fail(
+                fail(caliper_codes::kCommandInvalidArgs, "A sweep requires both prompts and its metric."));
         if (params["metric"]["positive_token"] == params["metric"]["negative_token"])
-            return CommandOutput::fail(fail("command.invalid_args", "The metric token IDs must differ."));
+            return CommandOutput::fail(
+                fail(caliper_codes::kCommandInvalidArgs, "The metric token IDs must differ."));
     }
     for (const auto* key : {"prompt", "clean_prompt", "corrupted_prompt"}) {
         const auto it = params.find(key);
         if (it == params.end()) continue;
         if (!it->is_string())
-            return CommandOutput::fail(fail("command.invalid_args", "The prompt must be text.", std::string("args.") + key));
+            return CommandOutput::fail(
+                fail(caliper_codes::kCommandInvalidArgs, "The prompt must be text.", std::string("args.") + key));
         const auto& text = it->get_ref<const std::string&>();
         if (text.empty() || text.size() > CALIPER_NET_INTERPRET_STRING_MAX || text.find('\0') != std::string::npos)
-            return CommandOutput::fail(fail("command.invalid_args",
+            return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
                 "Use a nonempty UTF-8 prompt without NUL and at most " +
                     std::to_string(CALIPER_NET_INTERPRET_STRING_MAX) + " bytes.", std::string("args.") + key));
     }
     try {
         if (params.dump().size() > CALIPER_NET_INTERPRET_MAX_BYTES)
-            return CommandOutput::fail(fail("command.invalid_args", "Reduce the interpretation request to 256 KiB."));
+            return CommandOutput::fail(
+                fail(caliper_codes::kCommandInvalidArgs, "Reduce the interpretation request to 256 KiB."));
     } catch (const json::exception&) {
-        return CommandOutput::fail(fail("command.invalid_args", "The interpretation request must contain valid UTF-8."));
+        return CommandOutput::fail(
+            fail(caliper_codes::kCommandInvalidArgs, "The interpretation request must contain valid UTF-8."));
     }
     auto output = control->interpret(name, params, request);
     if (request) output.no_effect = true;
@@ -295,7 +316,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
 CommandOutput intervene_command(const CommandContext& context, RunControl* control) {
     const std::string& name = context.invocation.name;
     if (!control)
-        return CommandOutput::fail(fail("command.not_available",
+        return CommandOutput::fail(fail(caliper_codes::kCommandNotAvailable,
                                         "Intervention commands act on the script that " +
                                             std::string(caliper_names::kProductAppTitle) +
                                             " is attached to, and this session has no app with a script.",
@@ -306,7 +327,8 @@ CommandOutput intervene_command(const CommandContext& context, RunControl* contr
         if (name == "intervene.list") return list(*control);
         if (name == "intervene.set") return set(args, *control);
         if (name == "intervene.clear") return clear(args, *control);
-        return CommandOutput::fail(fail("command.unknown", "This is not an intervention command.", name));
+        return CommandOutput::fail(
+            fail(caliper_codes::kCommandUnknown, "This is not an intervention command.", name));
     } catch (const std::exception& e) {
         return CommandOutput::fail(fail(kRunRefused, std::string("The request could not be sent: ") + e.what(), name));
     }

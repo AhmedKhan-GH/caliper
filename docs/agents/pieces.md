@@ -6,15 +6,15 @@ The sandbox checks both halves before anything runs. Every access of a piece to 
 
 ## Piece Folder
 
-A piece is a folder with the manifest `piece.toml` and up to three WGSL files. The file `common.wgsl` holds structs, constants and functions that both halves include. The file `derive.wgsl` holds the entry points of the derive half, and `draw.wgsl` holds the entry points of the draw half. The optional folder `sample/` holds one file `sample/<input>.bin` for each input that the manifest names in `sample`. The host reads no other file name.
+A piece is a folder with the manifest `piece.toml` and up to three WGSL files. The file `common.wgsl` holds structs, constants and functions that both halves include. The file `derive.wgsl` holds the entry points of the derive half, and `draw.wgsl` holds the entry points of the draw half. The optional folder `sample/` holds one file `sample/<input>.bin` for each input that the manifest names in `sample`. Caliper App reads no other file name.
 
-A workspace piece lives in `<workspace>/pieces/<name>/<version>/`. A name matches `[a-z][a-z0-9_]{0,31}`, and a version is a whole number from 1 to 1,000,000. Thus no path that the host builds can leave the folder `pieces/`. The host refuses a link anywhere in a piece folder, and it opens a file only when its real path lies inside `pieces/`. Each WGSL file holds at most 64 KiB. The samples of one piece hold at most 1 MiB together. A breach gives `piece.bad_path`.
+A workspace piece lives in `<workspace>/pieces/<name>/<version>/`. A name matches `[a-z][a-z0-9_]{0,31}`, and a version is a whole number from 1 to 1,000,000. Thus no path that Caliper App builds can leave the folder `pieces/`. The app refuses a link anywhere in a piece folder, and it opens a file only when its real path lies inside `pieces/`. Each WGSL file holds at most 64 KiB. The samples of one piece hold at most 1 MiB together. A breach gives `piece.bad_path`.
 
 An inline piece lives in one blueprint, in the top-level array `piece`. It has the keys of `piece.toml`, and its table `files` holds the WGSL under the keys `common`, `derive` and `draw`. A blueprint holds an inline piece for a quick experiment, and `piece.save` moves it into the workspace.
 
 ## Piece Manifest
 
-The manifest names the piece, its inputs, its parameters, its resources, its imports and the passes of each half. The files of a piece declare no `@group` and no `@binding`. The host writes every binding from the manifest, as the section Generated Header shows.
+The manifest names the piece, its inputs, its parameters, its resources, its imports and the passes of each half. The files of a piece declare no `@group` and no `@binding`. Caliper writes every binding from the manifest, as the section Generated Header shows.
 
 | Key | Value |
 |---|---|
@@ -29,7 +29,7 @@ The manifest names the piece, its inputs, its parameters, its resources, its imp
 | `derive` | The passes and limits of the derive half. It is absent for a piece that only draws. |
 | `draw` | The camera, buffers, targets, passes, item map, text table and limits of the draw half. It is absent for a piece that only publishes. |
 | `sample` | A small input for each named input, as `input` and `shape` |
-| `hash` | `sha256:` and 64 lowercase hex digits. The host computes it, and a given value must match. |
+| `hash` | `sha256:` and 64 lowercase hex digits. Caliper computes it, and a given value must match. |
 
 ### Inputs and Parameters
 
@@ -140,24 +140,24 @@ A pass has these keys. A compute pass uses `entry`, `workgroups` and `writes`. A
 | `depth` | `none`, `test` or `write`. The default is `write` with a vertex entry and `none` for a full-screen triangle. |
 | `pick` | The fragment returns `CaliperPicked` and writes the item ID at location 1. Only a pass into `host` may do this. |
 
-The passes of one frame run in their declared order. A pass whose `instances` names a resource with no version yet, or with a valid count of zero, is skipped. An offscreen target is `rgba8unorm` at `scale` of the panel size, and it clears to `clear` at the start of each frame. A pass samples a target that an earlier pass of the frame wrote, and never its own target. No pass reads the host target. The ID never blends.
+The passes of one frame run in their declared order. A pass whose `instances` names a resource with no version yet, or with a valid count of zero, is skipped. An offscreen target is `rgba8unorm` at `scale` of the panel size, and it clears to `clear` at the start of each frame. A pass samples a target that an earlier pass of the frame wrote, and never its own target. No pass reads the `host` target. The ID never blends.
 
-A draw buffer keeps its contents from frame to frame, thus motion comes from the draw half. `caliper_view.frame.x` counts the frames since the last reset, and `caliper_view.frame.y` is 1 on the first frame after a reset. The host zeroes every draw buffer at an install, at a new attachment and at a new epoch. A buffer with `reset = "cursor"` also returns to zero when the cursor moves by a command, a key or the transport. A buffer with `reset = "resource"` also returns to zero when a resource of the frame changes its version. A change of a parameter never resets a buffer.
+A draw buffer keeps its contents from frame to frame, thus motion comes from the draw half. `caliper_view.frame.x` counts the frames since the last reset, and `caliper_view.frame.y` is 1 on the first frame after a reset. The draw runtime zeroes every draw buffer at an install, at a new attachment, and at a new epoch. A buffer with `reset = "cursor"` also returns to zero when the cursor moves by a command, a key or the transport. A buffer with `reset = "resource"` also returns to zero when a resource of the frame changes its version. A change of a parameter never resets a buffer.
 
-An indexed pass has a vertex entry and the topology `triangle_list`, `line_list`, or `point_list`, because a strip would read the index 4,294,967,295 as a restart. Each index becomes the `vertex_index` of the vertex entry. The render graph binds no vertex buffer, thus an index is only a number that the vertex entry reads, and every read of a buffer stays bounds-checked. An index past the valid elements of a resource thus reads zero or an element of the binding, and never memory outside it. The host checks no index on the CPU, which costs nothing per index. It only holds the index count to the elements of the version, which the buffer holds. A pass whose index resource has no version, or no valid element, is skipped.
+An indexed pass has a vertex entry and the topology `triangle_list`, `line_list`, or `point_list`, because a strip would read the index 4,294,967,295 as a restart. Each index becomes the `vertex_index` of the vertex entry. The render graph binds no vertex buffer, thus an index is only a number that the vertex entry reads, and every read of a buffer stays bounds-checked. An index past the valid elements of a resource thus reads zero or an element of the binding, and never memory outside it. The draw runtime checks no index on the CPU, which costs nothing per index. It only holds the index count to the elements of the version, which the buffer holds. A pass whose index resource has no version, or no valid element, is skipped.
 
 The render graph has no custom blend factors, no culling, no storage texture, no multisampling, and no indirect draw or dispatch. A compute pass of the draw half never changes an instance count, because the count comes from the CPU copy of a resource.
 
 ## Draw Prelude
 
-The host puts one fixed WGSL text, the draw prelude, before every pass of a draw half. It is the same in Caliper App and in Caliper Web. It declares these names, which all start with `caliper_` or `Caliper`.
+The draw runtime puts one fixed WGSL text, the draw prelude, before every pass of a draw half. It is the same in Caliper App and in Caliper Web. It declares these names, which all start with `caliper_` or `Caliper`.
 
 | Name | Meaning |
 |---|---|
 | `caliper_view` | The uniform `CaliperView` of the frame: the matrices `clip_from_world`, `world_from_clip` and `view_from_world`, the eye, the viewport, the pointer, the time, the step cursor and the frame counters |
 | `caliper_selection` | A read-only array of at most 256 entries of the linked selection. Each entry holds the pick ID of a program, the item and the first four integer fields of its item map as tensor indices. |
 | `caliper_linear`, `caliper_nearest` | Two samplers |
-| `caliper_colormaps` | The colormaps of the host as one texture |
+| `caliper_colormaps` | The Caliper colormaps as one texture |
 | `CaliperFullscreen`, `CaliperPicked` | The input of a full-screen fragment and the output of a pass with `pick` |
 
 Inside `caliper_view`, `step` holds the step of the cursor, the newest step, the step of the resources that the frame shows and 1 when the cursor is live. `time` holds the seconds since the install, the seconds since the previous frame and the pixel ratio. `pointer` holds the pointer position in pixels, its buttons and 1 when the pointer is over the panel. A piece reads no state variable by name, thus a piece stays independent of the blueprint that uses it. A parameter carries any value that comes from a state.
@@ -185,12 +185,12 @@ A shader module is a WGSL file of helpers that pieces import by name and version
 
 | Module | Items |
 |---|---|
-| `colormap@1` | `sample(map, t)`, `viridis(t)`, `magma(t)` and the rows `VIRIDIS`, `MAGMA`, `RDBU` and `GREYS` of the host colormaps |
+| `colormap@1` | `sample(map, t)`, `viridis(t)`, `magma(t)` and the rows `VIRIDIS`, `MAGMA`, `RDBU` and `GREYS` of the Caliper colormaps |
 | `pick@1` | `id(item)`, the ID of a pick pass, and `selected(item)` and `selected_index(index)` for the linked selection |
 | `camera@1` | `clip(world)`, `pixel_direction(a, b)` and `offset_pixels(clip, pixels)` |
 | `easing@1` | `smooth(t)` and `out_cubic(t)` |
 
-A piece lists a module in `imports` and calls its items as `<module>::<item>`, for example `colormap::magma(t)`. The host resolves the imports before the compiler runs. It checks that each `<module>::<item>` names an imported module and one of its items, and else it gives `piece.unknown_import`. It then rewrites each `::` to `__` and puts the text of the modules, in the order of `imports`, before `common.wgsl`.
+A piece lists a module in `imports` and calls its items as `<module>::<item>`, for example `colormap::magma(t)`. Caliper resolves the imports before the compiler runs. It checks that each `<module>::<item>` names an imported module and one of its items, and else it gives `piece.unknown_import`. It then rewrites each `::` to `__` and puts the text of the modules, in the order of `imports`, before `common.wgsl`.
 
 The rewrite keeps the length of every line. Thus every line and column of the author files stay where they were. The composed module records its segments, which are the prelude, the generated header, each module, `common.wgsl` and the file of the half. A message of the compiler on a line of the composed text maps back to its file and its line, with the same column. The messages of `piece.check` and the status name that file.
 
@@ -442,9 +442,9 @@ The blueprint saves the pins, the bindings, the params and the inline pieces, an
 
 ## Selection and Picking
 
-A pass with `pick = true` writes `pick::id(item)` at location 1 of the host target in every frame. The ID holds the pick ID of the program and the item. The pick ID of a program starts above the IDs of the entities of the scene. The scene view reads a 16 by 16 window around the pointer from the newest completed frame, with its ID and depth. A hit of a built-in entity wins only when its depth is nearer.
+A pass with `pick = true` writes `pick::id(item)` at location 1 of the `host` target in every frame. The ID holds the pick ID of the program and the item. The pick ID of a program starts above the IDs of the entities of the scene. The scene view reads a 16 by 16 window around the pointer from the newest completed frame, with its ID and depth. A hit of a built-in entity wins only when its depth is nearer.
 
-The item is the index of an element of the resource that the item map names. The item map lists 1 to 8 fields of that element, and each field is an `f32`, `i32` or `u32` field. The item map of a texture names its one field: `rgba` for an `rgba8unorm` texel or the declared scalar field for an `r32uint` texel, or `value` when absent. Its item is a texel of the version in row order. An `r8unorm` texture and a narrow buffer have no item map. The host reads the element from the CPU copy of the version that the frame showed. It then makes a `pick` event with these keys beside the common ones.
+The item is the index of an element of the resource that the item map names. The item map lists 1 to 8 fields of that element, and each field is an `f32`, `i32` or `u32` field. The item map of a texture names its one field: `rgba` for an `rgba8unorm` texel or the declared scalar field for an `r32uint` texel, or `value` when absent. Its item is a texel of the version in row order. An `r8unorm` texture and a narrow buffer have no item map. The viewer reads the element from the CPU copy of the version that the frame showed. It then makes a `pick` event with these keys beside the common ones.
 
 | Key | Value |
 |---|---|
@@ -466,11 +466,11 @@ A pick in a panel with the option `select` writes a state variable from a field.
 
 ## Program Text
 
-The host owns text. A piece publishes the anchors of its labels in a buffer resource, and its text table names them. The table has `anchors`, the resource, and `position`, a `vec4<f32>` field whose xyz is the world position of the label. It has `string`, a `u32` field that indexes `strings`, and an optional `priority`, an `f32` field. The list `strings` holds at most 4,096 strings of at most 64 bytes each.
+The viewer owns text. A piece publishes the anchors of its labels in a buffer resource, and its text table names them. The table has `anchors`, the resource, and `position`, a `vec4<f32>` field whose xyz is the world position of the label. It has `string`, a `u32` field that indexes `strings`, and an optional `priority`, an `f32` field. The list `strings` holds at most 4,096 strings of at most 64 bytes each.
 
-The strings can also come from the run. With `strings_from`, the table names a published buffer resource or buffer input in place of `strings`, and each of its valid elements is one string. The layout of that buffer holds only `u32`, `vec2<u32>` and `vec4<u32>` fields, at most 64 bytes, and a resource of it holds at most 4,096 elements. The bytes of an element are UTF-8 text, and the first zero byte ends the string before the end of the element. The host reads the version of that buffer that the frame shows, and it checks each string again. A string that is not valid UTF-8 leaves its labels out. Thus the strings of a table are at most 4,096, each of at most 64 bytes and 256 KiB together, whichever source they come from. A derive half writes the strings of a run, such as the label of each box, from a tensor of packed bytes.
+The strings can also come from the run. With `strings_from`, the table names a published buffer resource or buffer input in place of `strings`, and each of its valid elements is one string. The layout of that buffer holds only `u32`, `vec2<u32>` and `vec4<u32>` fields, at most 64 bytes, and a resource of it holds at most 4,096 elements. The bytes of an element are UTF-8 text, and the first zero byte ends the string before the end of the element. The viewer reads the version of that buffer that the frame shows, and it checks each string again. A string that is not valid UTF-8 leaves its labels out. Thus the strings of a table are at most 4,096, each of at most 64 bytes and 256 KiB together, whichever source they come from. A derive half writes the strings of a run, such as the label of each box, from a tensor of packed bytes.
 
-The key `align` says where the host puts each label. With `placed`, the default, the placer chooses one of eight places around the anchor, as for the other labels of the panel. With `left`, `right` or `center`, the host pins each label at its anchor, with the start, the end or the middle of its text there and the text centered on the anchor vertically. A pinned label does not move away from a label that it overlaps, and the labels that the placer places after it keep clear of it. Axis labels use it.
+The key `align` says where the viewer puts each label. With `placed`, the default, the placer chooses one of eight places around the anchor, as for the other labels of the panel. With `left`, `right`, or `center`, the viewer pins each label at its anchor. The start, end, or middle of the text sits on the anchor, and the text centers vertically. A pinned label does not move away from a label that it overlaps, and the labels that the placer places after it keep clear of it. Axis labels use it.
 
 The scene view reads the anchors of the version that the frame shows and projects them with the camera. It places at most 512 labels with the overlap rule and the leader lines of the other labels of the panel. A label of a higher priority wins an overlap. When more than 512 anchors are valid, the anchors of the highest priority stay. A position or a priority that is not a finite number leaves the anchor out. A string index outside the table leaves it out too. The anchors come from a derive half only, because only the derive half output reaches the CPU. A table that breaks its limits gives `program.bad_text`.
 
@@ -479,7 +479,7 @@ The scene view reads the anchors of the version that the frame shows and project
 The optional `text.hover` table maps a local pointer hit to one label.
 For example, `hover = { anchor = 33, string_offset = 32 }` uses anchor 33 and string `32 + item`.
 The anchor retains its published position, priority, and alignment.
-The host hides this anchor when the pointer has no current hit in that program.
+The viewer hides this anchor when the pointer has no current hit in that program.
 The anchor's stored string index does not control a hover label.
 
 The `anchor` field is required, and `string_offset` defaults to zero.
@@ -513,13 +513,13 @@ The anchor and string limits for hover labels also apply to selected labels.
 
 ## Camera
 
-The host owns the camera. A piece selects `orbit` for the 3-D orbit camera of the panel, `pan_zoom` for its 2-D camera, or `none`. The camera `none` gives identity matrices, for a piece that draws in clip space. The programs of one panel must agree. The first program of the panel sets the camera. `program.create` and `program.patch` refuse a program that selects another one with `program.camera_conflict`, and `blueprint.validate` names each later program of a blueprint that holds such a panel. The viewer also refuses the later program with the same code. The saved views of the panel and the commands `camera.get`, `camera.set` and `camera.save` work as they do for entities. A panel that holds programs alone frames their box, -1 to 1 on each axis, and opens at its `view_camera`: the angles of an orbit with the fit of the box at those angles, and its target and distance when it gives them.
+The viewer owns the camera. A piece selects `orbit` for the 3-D orbit camera of the panel, `pan_zoom` for its 2-D camera, or `none`. The camera `none` gives identity matrices, for a piece that draws in clip space. The programs of one panel must agree. The first program of the panel sets the camera. `program.create` and `program.patch` refuse a program that selects another one with `program.camera_conflict`, and `blueprint.validate` names each later program of a blueprint that holds such a panel. The viewer also refuses the later program with the same code. The saved views of the panel and the commands `camera.get`, `camera.set` and `camera.save` work as they do for entities. A panel that holds programs alone frames their box, -1 to 1 on each axis, and opens at its `view_camera`: the angles of an orbit with the fit of the box at those angles, and its target and distance when it gives them.
 
 ## Draw Budget and Removal
 
-A draw half writes only the color, ID and depth of its panel and its own targets. The host records the passes of each program in a submit of its own after the frame of the scene. The GPU time of that submit is the frame time of the program. Where the backend has no timestamps, the host measures the time from the submit until the work is done, which is an upper bound.
+A draw half writes only the color, ID and depth of its panel and its own targets. The draw runtime records the passes of each program in its own submit after the frame of the scene. The GPU time of that submit is the frame time of the program. Where the backend has no timestamps, the draw runtime measures the time from the submit until the work finishes, which is an upper bound.
 
-A training run on the same GPU can delay a correct frame by a second or more. A frame that is not done 1 s after its submit is late, and the program submits no new frame until it is done. A late frame draws late, and the host does not discard it. While a program of a view is late, the view keeps its last picture. When the frame is done, the view draws its whole picture again. A view whose target has no picture yet, for example after a resize, draws what it can and draws the late program when its frame is done.
+A training run on the same GPU can delay a correct frame by a second or more. A frame that is not done 1 s after its submit is late, and the program submits no new frame until it is done. A late frame draws late, and the draw runtime does not discard it. While a program of a view is late, the view keeps its last picture. When the frame is done, the view draws its whole picture again. A view whose target has no picture yet, for example after a resize, draws what it can and draws the late program when its frame is done.
 
 The source of the piece selects the time rules of its draw. The pin names the source with `from`, as [Piece Sources](#piece-sources) describes. A `PROGRAM` frame whose pin has no `from` gets the rules of a workspace piece. A frame over 250 ms of GPU time is heavy, which is more than 15 times the largest `frame_ms`. Each source has these rules:
 
@@ -529,7 +529,7 @@ The source of the piece selects the time rules of its draw. The pin names the so
 
 The 30 s is a hang guard and not a frame budget. It comes from the GPU watchdog of Chromium, the constant `kGpuWatchdogTimeout` in `gpu/ipc/common/gpu_watchdog_timeout.h`. Its base value is 30 s on Windows, 25 s on macOS and 15 s on other platforms. After this time, Chromium treats a GPU thread without progress as hung. The guard uses the largest of these values.
 
-The host cannot stop a pass that runs on the GPU. A draw that goes over its frame budget records a warning in status and events while it keeps drawing. The warning clears when the frame time returns within the limit. A draw that the driver ended, a hung draw of a workspace or inline piece and a draw that passes its memory budget stop and release their objects. Other programs of the panel keep drawing, and the derive half keeps its own limits.
+The draw runtime cannot stop a pass that runs on the GPU. A draw that goes over its frame budget records a warning in status and events while it keeps drawing. The warning clears when the frame time returns within the limit. A draw that the driver ended, a hung draw of a workspace or inline piece and a draw that passes its memory budget stop and release their objects. Other programs of the panel keep drawing, and the derive half keeps its own limits.
 
 | Condition | Result |
 |---|---|
@@ -574,7 +574,7 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `program.bad_text` | The anchors lack their fields, the strings break their limits, both `strings` and `strings_from` are given, or the buffer of `strings_from` has another layout or more than 4,096 elements |
 | `program.camera_conflict` | Two programs of a panel select two cameras. The editor, `blueprint.validate` and the viewer give it. |
 | `program.binding_not_allowed` | A file declares a binding, or a pass writes a tensor input |
-| `program.reserved_name` | A file declares a name of the host or a name with a double underscore |
+| `program.reserved_name` | A file declares a reserved Caliper name or a name with a double underscore |
 | `program.entry_stage` | An entry point of the wrong stage, none, or the name `main` |
 | `program.interface_mismatch` | A fragment entry reads a location that the vertex entry does not write, or with another type or interpolation, or a vertex entry reads a vertex attribute |
 | `program.over_web_limits` | A pass goes over a default limit of WebGPU, such as a derive pass that binds more than 8 storage buffers |
@@ -622,4 +622,4 @@ Two points need care when a piece is written. Without multisampling, geometry th
 
 ## Tests
 
-[Testing](../development/testing.md) lists the tests of pieces. The test `tests/piece_path/driver.py` follows one piece from its command to a pick on MNIST `live:fc1.weight`. The test `tests/draw_parity/` compares Caliper App and Caliper Web on a recorded MNIST dashboard (`tests/draw_parity/dashboard/`). The tests `caliper_programmable_graphics_acceptance` and `caliper_dashboard_viewer_acceptance` build and inspect the MNIST probe dashboard through `caliper-mcp`. Each refusal of this page has a test in `src/builder/programs/tests/test_pieces.cpp` or in the suite of the host that gives it.
+[Testing](../development/testing.md) lists the tests of pieces. The test `tests/piece_path/driver.py` follows one piece from its command to a pick on MNIST `live:fc1.weight`. The test `tests/draw_parity/` compares Caliper App and Caliper Web on a recorded MNIST dashboard (`tests/draw_parity/dashboard/`). The tests `caliper_programmable_graphics_acceptance` and `caliper_dashboard_viewer_acceptance` build and inspect the MNIST probe dashboard through `caliper-mcp`. Each refusal of this page has a test in `src/builder/programs/tests/test_pieces.cpp` or in the suite of the runtime that gives it.

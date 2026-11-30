@@ -650,6 +650,22 @@ TEST_CASE("agent settings: the layout at two sizes") {
     }
 }
 
+TEST_CASE("agent settings: probe_local_ollama enforces loopback-only addresses without network calls") {
+    for (const std::string& bad : {"", "http://example.com:11434/v1", "https://localhost:11434/v1",
+                                   "http://user:pass@127.0.0.1:11434/v1", "http://192.168.1.5:11434/v1",
+                                   "http://10.0.0.1:11434", "ftp://127.0.0.1:11434"}) {
+        CAPTURE(bad);
+        const LocalOllamaOffer offer = probe_local_ollama(bad, 200);
+        CHECK_FALSE(offer.detected);
+        CHECK(offer.models.empty());
+        CHECK(offer.model.empty());
+    }
+    // Loopback port with nothing listening fails cleanly within the short timeout.
+    const LocalOllamaOffer none = probe_local_ollama("http://127.0.0.1:9/v1", 200);
+    CHECK_FALSE(none.detected);
+    CHECK(none.models.empty());
+}
+
 TEST_CASE("agent settings: probe timeout defaults to the progress watchdog silence limit") {
     EnvGuard env;
     env.set("CALIPER_PROBE_SILENCE_MS", nullptr);
@@ -685,7 +701,7 @@ TEST_CASE("agent settings: List and Probe through caliper-agent on a fake local 
     const std::string agent_dir = std::string(CALIPER_BUILDER_SOURCE_DIR) + "/agent";
     std::string why;
     auto server = test::FakeModelServer::start(
-        python, agent_dir, {"--models", "local-a,local-b", "--context", "32768", "--ollama-show"}, &why);
+        python, agent_dir, {"--models", "local-a,local-b", "--context", "65536", "--ollama-show"}, &why);
     REQUIRE_MESSAGE(server, why);
     const std::string dir = tmp_dir("probe");
     agent::MemoryKeyStore keys;
@@ -709,12 +725,12 @@ TEST_CASE("agent settings: List and Probe through caliper-agent on a fake local 
     CHECK(c.tools_source == "probe");
     CHECK(c.vision == std::optional<bool>(true));
     // The Ollama preset loads the model with its own context length, not the
-    // 32,768 the server lists, and the probe read the cache a token takes.
-    CHECK(c.context == std::optional<long long>(16384));
+    // 65,536 the server lists, and the probe read the cache a token takes.
+    CHECK(c.context == std::optional<long long>(32768));
     CHECK(c.context_source == "preset");
     CHECK(c.kv_bytes_per_token == std::optional<long long>(17 * 4 * 512 * 2));
     CHECK(s.state().empty());
-    CHECK(s.cache_note().empty());   // 16,384 tokens: about 1.1 GB
+    CHECK(s.cache_note().empty());   // 32,768 tokens: about 2.3 GB
     // The person raises the context length: the note says what it costs.
     s.set_override("context_length", "262144");
     settle(s);
@@ -935,6 +951,78 @@ TEST_CASE("agent settings: a late answer for a model no longer chosen leaves the
     CHECK(s.probe_answer().problems == std::vector<std::string>{"Server unreachable"});
     CHECK(s.capabilities().tools == std::optional<bool>(false));
     CHECK(s.state() == "No tool calling");
+}
+
+TEST_CASE("agent settings: first-run local Ollama detection and offer against a fake local server") {
+    const std::string python = CALIPER_BUILDER_TEST_PYTHON;
+    if (python.empty()) {
+        MESSAGE("caliper_agent_settings_agent skipped: no CALIPER_BUILDER_TEST_PYTHON");
+        return;
+    }
+    const std::string agent_dir = std::string(CALIPER_BUILDER_SOURCE_DIR) + "/agent";
+    std::string why;
+    auto ollama = test::FakeModelServer::start(
+        python, agent_dir, {"--models", "local-qwen,local-llama", "--ollama-tags"}, &why);
+    REQUIRE_MESSAGE(ollama, why);
+    auto non_ollama = test::FakeModelServer::start(python, agent_dir, {"--models", "other"}, &why);
+    REQUIRE_MESSAGE(non_ollama, why);
+
+    // Direct loopback probe: succeeds on an Ollama server and rejects a plain OpenAI server.
+    const LocalOllamaOffer hit = probe_local_ollama(ollama->base_url(), 2000);
+    CHECK(hit.detected);
+    CHECK(hit.base_url == ollama->base_url());
+    CHECK(hit.models == std::vector<std::string>{"local-qwen", "local-llama"});
+    CHECK(hit.model == "local-qwen");
+
+    const LocalOllamaOffer miss = probe_local_ollama(non_ollama->base_url(), 1000);
+    CHECK_FALSE(miss.detected);
+
+    // AgentSettings detects local Ollama asynchronously on first run when no provider is set up.
+    const std::string dir = tmp_dir("ollama-first-run");
+    agent::MemoryKeyStore keys;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.ollama_detect_url = ollama->base_url();
+    o.ollama_detect_timeout_ms = 2000;
+    s.start(o);
+    REQUIRE(wait_until([&] {
+        s.frame();
+        return !s.ollama_detecting();
+    }, std::chrono::seconds(10)));
+    s.frame();
+    CHECK(s.has_ollama_offer());
+    CHECK(s.state() == "No provider");   // still not auto-activated until accepted
+    CHECK(contains(s.visible_text(), "Ollama detected"));
+    CHECK(contains(s.visible_text(), "Use Ollama"));
+    const WidgetMeasure meas = [](const std::string& t, WidgetFont) { return (float)t.size() * 7.0f; };
+    const AgentSettingsLayout lay = layout_agent_settings(s.layout_input({0, 0, 1280, 800}),
+                                                          AgentSettingsMetrics::for_text_scale(1.0f), meas);
+    CHECK(lay.ollama_tag.w > 0);
+    CHECK(lay.use_ollama.w > 0);
+
+    // Accepting the offer writes widget-agent.json and prepares a usable launch.
+    const int rev = s.revision();
+    REQUIRE(s.accept_ollama_offer());
+    CHECK(s.revision() == rev + 1);
+    CHECK_FALSE(s.has_ollama_offer());
+    CHECK(s.data().preset == "ollama");
+    CHECK(s.choice().model == "local-qwen");
+    CHECK(s.model_choices() == std::vector<std::string>{"local-qwen", "local-llama"});
+    CHECK(s.state().empty());
+    const AgentLaunch launch = agent_launch(s.data(), &keys, dir, 1000.0);
+    CHECK(launch.usable);
+    CHECK(launch.local);
+    CHECK(std::find(launch.args.begin(), launch.args.end(), "ollama") != launch.args.end());
+    CHECK(std::find(launch.args.begin(), launch.args.end(), "local-qwen") != launch.args.end());
+
+    // Restarting with widget-agent.json already configured skips detection.
+    AgentSettings second;
+    second.start(o);
+    CHECK_FALSE(second.ollama_detecting());
+    second.frame();
+    CHECK_FALSE(second.has_ollama_offer());
+    CHECK(second.data().preset == "ollama");
+    CHECK(second.choice().model == "local-qwen");
 }
 
 TEST_CASE("agent settings: probe child stays alive on stderr heartbeats and times out on silence") {

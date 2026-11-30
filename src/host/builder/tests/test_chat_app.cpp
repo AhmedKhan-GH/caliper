@@ -10,7 +10,7 @@
 //     chat starts Caliper API, on 127.0.0.1 whatever its settings file says,
 //     and stops it when the agent ends.
 //   - The acceptance case "plot attention entropy per layer while it trains":
-//     the app attached to caliper_attention_producer's stream and started
+//     the app attached to caliper-attention-producer's stream and started
 //     with --api, and the person's message is that sentence. The agent is a
 //     script (caliper_chat_stub_agent): it lists the live sources and builds
 //     the blueprint through caliper-mcp, each edit approved on the cards, and
@@ -23,6 +23,8 @@
 // device, and the second the producer (CALIPER_TEST_PRODUCER_EXE) and the
 // test instruments (CALIPER_TEST_INSTRUMENTS); without them they say they are skipped.
 #include <stb_image.h>
+
+#include "../../env_gen.h"
 
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/commands/journal.h>
@@ -115,12 +117,12 @@ bool metal(const std::string& err) { return err.find("[renderer] metal") != std:
 
 TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the cards, Ask in chat and the API it starts" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_side_chat_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_side_chat_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const fs::path root = fresh("chat-app");
     const fs::path ws = root / "ws", data = root / "data", gates = root / "gates", shots = root / "shots";
@@ -173,16 +175,16 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
         "type Compare the first and the last layer; wait 3; key enter; chat until exited; wait 10; quit";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", ws.string()};
-    o.env = {{"CALIPER_DATA_DIR", data.string()},
-             {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_COMMAND_SCRIPT", (root / "build.jsonl").string()},
-             {"CALIPER_TEST_APPROVALS", decisions.string()},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", ui},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
-             {"CALIPER_EXIT_AFTER", "150"}};
-    o.env_remove = {"CALIPER_API", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
+    o.env = {{caliper_env::kDataDir, data.string()},
+             {caliper_env::kUserInstrumentsDir, (root / "apps").string()},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kCommandScript, (root / "build.jsonl").string()},
+             {caliper_env::kTestApprovals, decisions.string()},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, ui},
+             {caliper_env::kTestBlueprintUiShots, shots.string()},
+             {caliper_env::kExitAfter, "150"}};
+    o.env_remove = {caliper_env::kApi, "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 200000;
     const auto run = acp::run_process(o, lim);
@@ -261,12 +263,12 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
 
 TEST_CASE("chat app: plot attention entropy per layer while it trains, from the in-app chat (the agent is a script)" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
-    const char* producer_exe = std::getenv("CALIPER_TEST_PRODUCER_EXE");
-    const char* instruments = std::getenv("CALIPER_TEST_INSTRUMENTS");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const char* producer_exe = std::getenv(caliper_env::kTestProducerExe);
+    const char* instruments = std::getenv(caliper_env::kTestInstruments);
     if (!exe || !*exe || !producer_exe || !*producer_exe || !instruments || !*instruments) {
-        std::printf("caliper_side_chat_app skipped: needs CALIPER_TEST_CALIPER_EXE, CALIPER_TEST_PRODUCER_EXE and "
-                    "CALIPER_TEST_INSTRUMENTS\n");
+        std::printf("caliper_side_chat_app skipped: needs %s, %s and %s\n", caliper_env::kTestCaliperExe,
+                    caliper_env::kTestProducerExe, caliper_env::kTestInstruments);
         return;
     }
     const fs::path root = fresh("chat-live");
@@ -318,14 +320,14 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
         "type Compare the first and the last layer; wait 3; key enter; chat until exited; wait 30; quit";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--instruments", instruments, "--url", link, "--api", "--api-port", "0", "--workspace", ws.string()};
-    o.env = {{"CALIPER_DATA_DIR", data.string()},
-             {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_TEST_APPROVALS", decisions.string()},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", ui},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
-             {"CALIPER_EXIT_AFTER", "150"}};
+    o.env = {{caliper_env::kDataDir, data.string()},
+             {caliper_env::kUserInstrumentsDir, (root / "apps").string()},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kTestApprovals, decisions.string()},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, ui},
+             {caliper_env::kTestBlueprintUiShots, shots.string()},
+             {caliper_env::kExitAfter, "150"}};
     o.env_remove = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 200000;
@@ -362,12 +364,12 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
 
 TEST_CASE("chat app: the Shared GPU note while a live run is attached and the agent is marked as local" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
-    const char* producer_exe = std::getenv("CALIPER_TEST_PRODUCER_EXE");
-    const char* instruments = std::getenv("CALIPER_TEST_INSTRUMENTS");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const char* producer_exe = std::getenv(caliper_env::kTestProducerExe);
+    const char* instruments = std::getenv(caliper_env::kTestInstruments);
     if (!exe || !*exe || !producer_exe || !*producer_exe || !instruments || !*instruments) {
-        std::printf("caliper_side_chat_app skipped: needs CALIPER_TEST_CALIPER_EXE, CALIPER_TEST_PRODUCER_EXE and "
-                    "CALIPER_TEST_INSTRUMENTS\n");
+        std::printf("caliper_side_chat_app skipped: needs %s, %s and %s\n", caliper_env::kTestCaliperExe,
+                    caliper_env::kTestProducerExe, caliper_env::kTestInstruments);
         return;
     }
     const fs::path root = fresh("chat-gpu-note");
@@ -410,13 +412,13 @@ TEST_CASE("chat app: the Shared GPU note while a live run is attached and the ag
         "key cmd+d; page landing; chat note none; quit";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--instruments", instruments, "--url", link, "--workspace", ws.string()};
-    o.env = {{"CALIPER_DATA_DIR", data.string()},
-             {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
-             {"CALIPER_WINDOW_SIZE", "960x600"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", ui},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
-             {"CALIPER_EXIT_AFTER", "100"}};
+    o.env = {{caliper_env::kDataDir, data.string()},
+             {caliper_env::kUserInstrumentsDir, (root / "apps").string()},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, ui},
+             {caliper_env::kTestBlueprintUiShots, shots.string()},
+             {caliper_env::kExitAfter, "100"}};
     o.env_remove = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 150000;
@@ -450,9 +452,9 @@ TEST_CASE("chat app: the Shared GPU note while a live run is attached and the ag
 // script's `patience <seconds>` sets how long the steps after it may wait.
 TEST_CASE("chat app: a step of the input script waits as long as patience says, then stops the script" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_side_chat_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_side_chat_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
     const fs::path root = fresh("chat-patience");
@@ -464,13 +466,13 @@ TEST_CASE("chat app: a step of the input script waits as long as patience says, 
                            gate.string() + "; wait-file " + never.string() + "; quit";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", ws.string()};
-    o.env = {{"CALIPER_DATA_DIR", data.string()},
-             {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
-             {"CALIPER_WINDOW_SIZE", "640x400"},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", ui},
-             {"CALIPER_EXIT_AFTER", "20"}};
-    o.env_remove = {"CALIPER_API", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
+    o.env = {{caliper_env::kDataDir, data.string()},
+             {caliper_env::kUserInstrumentsDir, (root / "apps").string()},
+             {caliper_env::kWindowSize, "640x400"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, ui},
+             {caliper_env::kExitAfter, "20"}};
+    o.env_remove = {caliper_env::kApi, "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 90000;
     const auto run = acp::run_process(o, lim);
@@ -495,8 +497,8 @@ TEST_CASE("chat app: a step of the input script waits as long as patience says, 
 
     // A value that is not a number of seconds stops the script at once.
     for (auto& v : o.env) {
-        if (v.name == "CALIPER_TEST_BLUEPRINT_UI") v.value = "patience soon; quit";
-        if (v.name == "CALIPER_EXIT_AFTER") v.value = "5";
+        if (v.name == caliper_env::kTestBlueprintUi) v.value = "patience soon; quit";
+        if (v.name == caliper_env::kExitAfter) v.value = "5";
     }
     const auto bad = acp::run_process(o, lim);
     REQUIRE(bad.error.ok());
@@ -506,15 +508,15 @@ TEST_CASE("chat app: a step of the input script waits as long as patience says, 
 TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answers, the settings' rules and a saved "
           "Allow all" *
           doctest::test_suite("app")) {
-    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
-        std::printf("caliper_side_chat_app skipped: needs CALIPER_TEST_CALIPER_EXE\n");
+        std::printf("caliper_side_chat_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
         return;
     }
-    const char* offline = std::getenv("CALIPER_AGENT_OFFLINE");
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     // A capture run gives the window's size and a folder for its frames.
-    const char* size_env = std::getenv("CALIPER_TEST_MODES_SIZE");
+    const char* size_env = std::getenv(caliper_env::kTestModesSize);
     const std::string size = size_env && *size_env ? size_env : "960x600";
     const fs::path root = fresh("chat-modes");
     const fs::path ws = root / "ws", data = root / "data", shots = root / "shots";
@@ -585,16 +587,16 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
         "wait 5; quit";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", ws.string()};
-    o.env = {{"CALIPER_DATA_DIR", data.string()},
-             {"CALIPER_USER_INSTRUMENTS_DIR", (root / "apps").string()},
-             {"CALIPER_WINDOW_SIZE", size},
-             {"CALIPER_COMMAND_SCRIPT", (root / "build.jsonl").string()},
-             {"CALIPER_TEST_APPROVALS", decisions.string()},
-             {"CALIPER_AGENT_OFFLINE", "1"},
-             {"CALIPER_TEST_BLUEPRINT_UI", ui},
-             {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots.string()},
-             {"CALIPER_EXIT_AFTER", "200"}};
-    o.env_remove = {"CALIPER_API", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
+    o.env = {{caliper_env::kDataDir, data.string()},
+             {caliper_env::kUserInstrumentsDir, (root / "apps").string()},
+             {caliper_env::kWindowSize, size},
+             {caliper_env::kCommandScript, (root / "build.jsonl").string()},
+             {caliper_env::kTestApprovals, decisions.string()},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, ui},
+             {caliper_env::kTestBlueprintUiShots, shots.string()},
+             {caliper_env::kExitAfter, "200"}};
+    o.env_remove = {caliper_env::kApi, "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
     acp::RunLimits lim;
     lim.timeout_ms = 240000;
     const auto run = acp::run_process(o, lim);
@@ -608,7 +610,7 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
     CHECK(run.status.success());
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK(run.err.find("[ui] stopped") == std::string::npos);
-    if (const char* out = std::getenv("CALIPER_TEST_MODES_SHOTS"); out && *out)
+    if (const char* out = std::getenv(caliper_env::kTestModesShots); out && *out)
         for (const char* n :
              {"m-allow-all-status", "m-allow-all-settings", "m-card", "m-settings", "m-header", "m-banner", "m-bound"})
             fs::copy_file(shots / (std::string(n) + ".png"), fs::path(out) / (std::string(n) + "-" + size + ".png"),

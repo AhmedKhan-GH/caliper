@@ -160,7 +160,7 @@ Verdict check_interfaces(const Reflection& r, const blueprint::DrawPass& p, cons
     id.components = 2;
     std::vector<ReflectedIo> wanted = {color};
     if (p.pick) wanted.push_back(id);
-    const std::string target = p.target == "host" ? std::string("the host target") : "the target " + p.target;
+    const std::string target = p.target == "host" ? std::string("target \"host\"") : "the target " + p.target;
     for (const ReflectedIo& w : wanted) {
         const std::string what = w.location == 0 ? "color" : "pick ID";
         const ReflectedIo* out = at_location(fs->outputs, w.location);

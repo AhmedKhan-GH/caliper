@@ -3,6 +3,7 @@
 #include <caliper_builder/loaders/paths.h>
 #include <caliper_builder/loaders/pickle.h>
 
+#include "caliper_codes.gen.h"
 #include "file_io.h"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ ReaderInference infer_reader(const std::string& path, const ReaderLimits& limits
     const bool has_bytes = reader_for_format(r.format, &by_bytes);
     if (has_ext) {
         if (has_bytes && by_bytes != by_ext) {
-            r.error = Error("loader.reader_mismatch",
+            r.error = Error(caliper_codes::kLoaderReaderMismatch,
                             std::string("The file's extension says ") + reader_name(by_ext) + ", but its bytes are " +
                                 r.format + "; rename the file or name the reader in the loader.",
                             path);
@@ -38,7 +39,7 @@ ReaderInference infer_reader(const std::string& path, const ReaderLimits& limits
         r.reader = by_bytes;
         return r;
     }
-    r.error = Error("loader.no_reader",
+    r.error = Error(caliper_codes::kLoaderNoReader,
                     "No native reader knows this file; convert it to a supported format, or use the Python loader.",
                     path);
     return r;

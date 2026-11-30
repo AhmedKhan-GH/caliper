@@ -47,6 +47,8 @@
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
+#include "caliper_codes.gen.h"
+#include "env_gen.h"
 #include "names_gen.h"
 
 #include <duckdb.hpp>
@@ -407,10 +409,10 @@ std::string real_refusal() {
                " is set: a test run never reaches a hosted provider";
     if (set("CTEST_INTERACTIVE_DEBUG_MODE") || set("PYTEST_CURRENT_TEST"))
         return "--real is refused under ctest or pytest: a test run never reaches a hosted provider";
-    const char* opt_in = std::getenv("CALIPER_CONFORMANCE_REAL");
+    const char* opt_in = std::getenv(caliper_env::kConformanceReal);
     if (!opt_in || std::string(opt_in) != "1")
-        return "--real also needs CALIPER_CONFORMANCE_REAL=1 in the environment, set by the person who runs it on "
-               "purpose";
+        return std::string("--real also needs ") + caliper_env::kConformanceReal +
+               "=1 in the environment, set by the person who runs it on purpose";
     return {};
 }
 
@@ -500,10 +502,10 @@ bool sidecar_env(const Provider& p, acp::SpawnOptions* spawn, std::string* secre
 class RenderHost final : public SessionHost {
 public:
     std::atomic<int> colour{0};
-    CommandOutput app_info() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
-    CommandOutput app_instruments() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
-    CommandOutput app_launch(const std::string&) override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
-    CommandOutput capture_frame() override { return CommandOutput::fail({"command.not_bound", "No app here."}); }
+    CommandOutput app_info() override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
+    CommandOutput app_instruments() override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
+    CommandOutput app_launch(const std::string&) override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
+    CommandOutput capture_frame() override { return CommandOutput::fail({caliper_codes::kCommandNotBound, "No app here."}); }
     // The suite's stand-in for drawing a panel: a small picture of one colour,
     // which the vision task asks the model to name.
     CommandOutput render_panel(const blueprint::Blueprint&, const PanelData&, int, int) override {
@@ -870,11 +872,11 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
         write_file(script, json{{"steps", script_steps(task[o.scripted], colour)},
                                 {"capabilities", {{"vision", caps.vision}}},
                                 {"backoff_scale", 0}}.dump());
-        spawn.env.push_back({"CALIPER_AGENT_TEST_SCRIPT", script});
-        spawn.env_remove.erase(std::remove(spawn.env_remove.begin(), spawn.env_remove.end(), "CALIPER_AGENT_TEST_SCRIPT"),
+        spawn.env.push_back({caliper_env::kAgentTestScript, script});
+        spawn.env_remove.erase(std::remove(spawn.env_remove.begin(), spawn.env_remove.end(), caliper_env::kAgentTestScript),
                                spawn.env_remove.end());
     } else {
-        spawn.env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
+        spawn.env_remove.push_back(caliper_env::kAgentTestScript);
     }
     acp::AcpClientOptions co;
     co.agent_argv = {o.python, "-P", "-m", "caliper.agent", "--command-table",
@@ -911,7 +913,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
             if (!client.wait(&ev, 500)) {
                 if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(o.timeout_s)) {
                     client.cancel();
-                    failure = {"conformance.timeout", "no answer within the time limit"};
+                    failure = {caliper_codes::kConformanceTimeout, "no answer within the time limit"};
                     done = true;
                 }
                 continue;
@@ -934,7 +936,7 @@ TaskRun run_once(const Options& o, const Provider& p, const ModelCaps& caps, Wor
                     break;
                 case acp::AcpEventKind::agent_exited:
                 case acp::AcpEventKind::stalled:
-                    failure = ev.error.ok() ? Error{"conformance.agent_ended", "the agent ended or stalled"} : ev.error;
+                    failure = ev.error.ok() ? Error{caliper_codes::kConformanceAgentEnded, "the agent ended or stalled"} : ev.error;
                     done = true;
                     break;
                 default: break;
@@ -979,7 +981,7 @@ bool probe(const Options& o, const Provider& p, ModelCaps* caps, std::string* se
     }
     acp::SpawnOptions spawn;
     if (!sidecar_env(p, &spawn, secret, problem)) return false;
-    spawn.env_remove.push_back("CALIPER_AGENT_TEST_SCRIPT");
+    spawn.env_remove.push_back(caliper_env::kAgentTestScript);
     spawn.argv = {o.python, "-P", "-m", "caliper.agent", "probe"};
     for (const auto& a : provider_args(o, p)) spawn.argv.push_back(a);
     if (o.model.empty()) spawn.argv.insert(spawn.argv.end(), {"--model", "claude-haiku-5-5"});

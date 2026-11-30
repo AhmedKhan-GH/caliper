@@ -4,6 +4,7 @@
 // never a crash; registered datasets round-trip.
 #include <doctest/doctest.h>
 
+#include "../src/host/env_gen.h"
 #include "data_store.h"
 #include "duckdb_sizing.h"
 
@@ -110,9 +111,9 @@ TEST_CASE("data_store: DuckDB opens with explicit thread and memory limits") {
     // datasets), not DuckDB's every-core / 80%-of-RAM. memory_limit reads back
     // as a display string; format_bytes renders through the same formatter,
     // so b is an exact comparison. Read through the existing two-column drain.
-    for (const char* k : {"CALIPER_DUCKDB_THREADS", "CALIPER_DUCKDB_MEMORY_LIMIT",
-                          "CALIPER_DUCKDB_DATA_THREADS",
-                          "CALIPER_DUCKDB_DATA_MEMORY_LIMIT"})
+    for (const char* k : {caliper_env::kDuckdbThreads, caliper_env::kDuckdbMemoryLimit,
+                          caliper_env::kDuckdbDataThreads,
+                          caliper_env::kDuckdbDataMemoryLimit})
         unsetenv(k);
     const caliper_host::DuckDBLimits want = caliper_host::duckdb_default_limits(
         caliper_host::kDataDuckDBLimits, caliper_host::machine_resources());

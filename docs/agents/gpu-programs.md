@@ -81,13 +81,13 @@ Without the compiler library, `program.create` applies the edit with the warning
 
 | Key | Value |
 |---|---|
-| `id`, `kind`, `host`, `state` | The id, the kind (`geometry`, `pixels`, `tensor`, `operator` or `piece`), the host and the state (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`) |
+| `id`, `kind`, `host`, `state` | The id, the kind (`geometry`, `pixels`, `tensor`, `operator` or `piece`), the `host` role and the state (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`) |
 | `every`, `every_min` | The steps between two passes of the program, which is the shared cadence N or a multiple of N for a larger declared `every`, and the `every` of the declaration |
 | `last_pass_ms`, `last_cost_ms`, `step_ms` | The GPU time of the last pass, the pass cost `D` (in training runs, the overhead added to the wall clock, and in interpretability runs, the program work time), and the base training step time `b` (null in interpretability runs) |
 | `overhead_share`, `passes_per_s` | The measured share `D / (N * b)` of training time (null in interpretability runs or before measurement), and the passes a second over the last 8 passes |
 | `last_step`, `runs` | The step of the last pass, and the count of passes |
 | `memory_bytes`, `memory_limit_bytes` | The memory in use and its budget |
-| `error`, `warning`, `sha256` | The last error and any active warning as `code`, `message`, `line` and `column`, and the SHA-256 of the source that the host runs |
+| `error`, `warning`, `sha256` | The last error and any active warning as `code`, `message`, `line` and `column`, and the SHA-256 of the source that the runtime executes |
 
 The state `review` belongs to a blueprint from someone else. The object `provenance` of the blueprint marks such a blueprint, and a program in it runs only when its SHA-256 is in the list `reviewed`. No command writes `provenance`. The review card that adds a hash is not built yet.
 

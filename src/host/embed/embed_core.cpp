@@ -30,6 +30,7 @@
 #include <imgui.h>
 
 #include "app_paths.h"
+#include "../env_gen.h"
 #include "instrument_loader.h"
 #include "core_lifecycle.h"
 #include "host_services.h"
@@ -240,7 +241,7 @@ CaliperCore* caliper_core_create(const CaliperCoreDesc* desc) {
         if (desc->instruments_dir && desc->instruments_dir[0])
             dev_dirs.push_back(desc->instruments_dir);
         core->loader->scan(instrument_search_dirs(dev_dirs,
-                                                  std::getenv("CALIPER_INSTRUMENT_PATH"),
+                                                  std::getenv(caliper_env::kInstrumentPath),
                                                   caliper::user_instruments_dir(),
                                                   caliper::shipped_instruments_dir()));
     }

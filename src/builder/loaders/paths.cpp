@@ -1,6 +1,8 @@
 // Path confinement and glob expansion for loader inputs.
 #include <caliper_builder/loaders/paths.h>
 
+#include "caliper_codes.gen.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <functional>
@@ -29,13 +31,13 @@ struct Walk {
         if (ec || !fs::is_regular_file(canonical, ec)) return;
         const std::string c = canonical.u8string();
         if (!path_allowed(c, roots)) {
-            error = Error("loader.path_not_allowed",
+            error = Error(caliper_codes::kLoaderPathNotAllowed,
                           "The path lies outside the workspace and the files and folders the user granted.", c);
             return;
         }
         matches.push_back(c);
         if (matches.size() > limits.max_matches) {
-            error = Error("loader.too_many_files", "The glob matches more than " +
+            error = Error(caliper_codes::kLoaderTooManyFiles, "The glob matches more than " +
                                                        std::to_string(limits.max_matches) + " files.");
         }
     }
@@ -49,7 +51,7 @@ struct Walk {
         for (; it != fs::directory_iterator(); it.increment(ec)) {
             if (ec) break;
             if (++visited > limits.max_visited) {
-                error = Error("loader.too_many_files", "The glob visits more than " +
+                error = Error(caliper_codes::kLoaderTooManyFiles, "The glob visits more than " +
                                                            std::to_string(limits.max_visited) + " entries.");
                 return {};
             }
@@ -61,7 +63,7 @@ struct Walk {
     void match(const fs::path& dir, std::size_t i, int depth) {
         if (error) return;
         if (depth > limits.max_depth) {
-            error = Error("loader.too_many_files", "The glob goes more than " + std::to_string(limits.max_depth) +
+            error = Error(caliper_codes::kLoaderTooManyFiles, "The glob goes more than " + std::to_string(limits.max_depth) +
                                                        " folders deep.");
             return;
         }
@@ -144,12 +146,12 @@ bool glob_match(const std::string& pattern, const std::string& name) {
 ExpandResult expand_input(const std::string& pattern, const AllowedRoots& roots, const GlobLimits& limits) {
     ExpandResult r;
     if (pattern.empty() || pattern.size() > 4096 || pattern.find('\0') != std::string::npos) {
-        r.error = Error("loader.bad_value", "The input path is empty, too long or holds a NUL.");
+        r.error = Error(caliper_codes::kLoaderBadValue, "The input path is empty, too long or holds a NUL.");
         return r;
     }
     for (unsigned char c : pattern) {
         if (c < 0x20) {
-            r.error = Error("loader.bad_value", "The input path holds a control character.");
+            r.error = Error(caliper_codes::kLoaderBadValue, "The input path holds a control character.");
             return r;
         }
     }
@@ -161,7 +163,7 @@ ExpandResult expand_input(const std::string& pattern, const AllowedRoots& roots,
         const std::string s = part.u8string();
         if (s.empty() || s == ".") continue;
         if (s == "..") {
-            r.error = Error("loader.path_not_allowed", "The input path has a \"..\" segment.", pattern);
+            r.error = Error(caliper_codes::kLoaderPathNotAllowed, "The input path has a \"..\" segment.", pattern);
             return r;
         }
         if (!started && !has_wildcard(s)) {
@@ -173,7 +175,7 @@ ExpandResult expand_input(const std::string& pattern, const AllowedRoots& roots,
     }
     const fs::path root = pat.is_absolute() ? pat.root_path() : fs::u8path(roots.workspace);
     if (roots.workspace.empty() && !pat.is_absolute()) {
-        r.error = Error("loader.bad_value", "A relative input path needs a workspace.", pattern);
+        r.error = Error(caliper_codes::kLoaderBadValue, "A relative input path needs a workspace.", pattern);
         return r;
     }
     const fs::path fixed = root / base;
@@ -182,12 +184,12 @@ ExpandResult expand_input(const std::string& pattern, const AllowedRoots& roots,
         std::error_code ec;
         const fs::path canonical = fs::canonical(fixed, ec);
         if (ec || !fs::is_regular_file(canonical, ec)) {
-            r.error = Error("loader.no_match", "The input file does not exist or is not a regular file.", pattern);
+            r.error = Error(caliper_codes::kLoaderNoMatch, "The input file does not exist or is not a regular file.", pattern);
             return r;
         }
         const std::string c = canonical.u8string();
         if (!path_allowed(c, roots)) {
-            r.error = Error("loader.path_not_allowed",
+            r.error = Error(caliper_codes::kLoaderPathNotAllowed,
                             "The path lies outside the workspace and the files and folders the user granted.", c);
             return r;
         }
@@ -195,12 +197,12 @@ ExpandResult expand_input(const std::string& pattern, const AllowedRoots& roots,
         return r;
     }
     if (segments.back() == "**") {
-        r.error = Error("loader.bad_value", "A glob ends with a file name pattern, not with **.", pattern);
+        r.error = Error(caliper_codes::kLoaderBadValue, "A glob ends with a file name pattern, not with **.", pattern);
         return r;
     }
     std::error_code ec;
     if (!fs::is_directory(fixed, ec)) {
-        r.error = Error("loader.no_match", "The glob's folder does not exist.", pattern);
+        r.error = Error(caliper_codes::kLoaderNoMatch, "The glob's folder does not exist.", pattern);
         return r;
     }
     Walk walk{roots, limits, segments, {}, 0, {}};
@@ -212,7 +214,7 @@ ExpandResult expand_input(const std::string& pattern, const AllowedRoots& roots,
     std::sort(walk.matches.begin(), walk.matches.end());
     walk.matches.erase(std::unique(walk.matches.begin(), walk.matches.end()), walk.matches.end());
     if (walk.matches.empty()) {
-        r.error = Error("loader.no_match", "The glob matches no file.", pattern);
+        r.error = Error(caliper_codes::kLoaderNoMatch, "The glob matches no file.", pattern);
         return r;
     }
     r.files = std::move(walk.matches);

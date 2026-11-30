@@ -29,6 +29,8 @@ import threading
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
+from ._env_gen import CALIPER_WEB_DIR
+
 BUILD_COMMAND = "python scripts/build_web.py"
 # Required, checked in: the files every build of web/ has (fonts and other
 # files the page references come beside them and are found the same way).
@@ -69,7 +71,7 @@ class AssetMissing(FileNotFoundError):
 
 def asset_dir() -> Path:
     """The folder that holds the built browser assets."""
-    override = os.environ.get("CALIPER_WEB_DIR")
+    override = os.environ.get(CALIPER_WEB_DIR)
     if override:
         return Path(override).resolve()
     return (Path(__file__).resolve().parent / "_web")

@@ -74,6 +74,14 @@ import time
 import warnings
 
 from . import _controls
+from ._codes_gen import (
+    PROGRAM_BAD_TARGET,
+    PROGRAM_IMPORT_REFUSED,
+    PROGRAM_OUTPUT_MISMATCH,
+    PROGRAM_OVER_LIMITS,
+    PROGRAM_UNAVAILABLE,
+    PROGRAM_UNKNOWN_INPUT,
+)
 from ._programs_cadence import (
     _Cadence,
     _clear_over_budget_warnings,
@@ -361,7 +369,7 @@ def _runtime():
             try:
                 from . import _producer
             except ImportError as e:
-                raise _Refused("program.unavailable",
+                raise _Refused(PROGRAM_UNAVAILABLE,
                                f"The producer runtime caliper._producer cannot load here: {e}") from e
             _STATE["mod"] = _producer
         try:
@@ -375,7 +383,7 @@ def _refusal(e) -> _Refused:
     args = getattr(e, "args", ())
     if len(args) >= 4 and isinstance(args[0], str):
         return _Refused(args[0], args[1], args[2] or None, args[3] or None)
-    return _Refused("program.unavailable", str(e))
+    return _Refused(PROGRAM_UNAVAILABLE, str(e))
 
 
 def _import(name: str, t) -> _Import:
@@ -385,16 +393,16 @@ def _import(name: str, t) -> _Import:
     if im is not None and im.key == key:
         return im
     if str(t.device).split(":")[0] != "mps":
-        raise _Refused("program.import_refused",
+        raise _Refused(PROGRAM_IMPORT_REFUSED,
                        f"The tensor {name} is on {t.device}; the producer runtime reads MPS tensors in "
                        "place only.")
     rt = _runtime()
     try:
         cap = _torch_adapter().export(t)
     except ValueError as e:
-        raise _Refused("program.import_refused", f"The tensor {name}: {e}.") from e
+        raise _Refused(PROGRAM_IMPORT_REFUSED, f"The tensor {name}: {e}.") from e
     except RuntimeError as e:
-        raise _Refused("program.unavailable", f"The tensor {name}: {e}.") from e
+        raise _Refused(PROGRAM_UNAVAILABLE, f"The tensor {name}: {e}.") from e
     try:
         h = rt.bind(name, cap)
     except RuntimeError as e:
@@ -420,34 +428,34 @@ def _check(p: _Program) -> None:
     """The facade's part of the declaration: what the native call needs to take its arguments."""
     out = p.output
     if p.kind not in ("geometry", "pixels", "tensor"):
-        raise _Refused("program.output_mismatch", "The output is of kind geometry, pixels or tensor.")
+        raise _Refused(PROGRAM_OUTPUT_MISMATCH, "The output is of kind geometry, pixels or tensor.")
     if len(p.params) > PARAMS_MAX:
-        raise _Refused("program.over_limits", f"A program has at most {PARAMS_MAX} params.")
+        raise _Refused(PROGRAM_OVER_LIMITS, f"A program has at most {PARAMS_MAX} params.")
     if p.kind == "tensor":
         shape = p.shape
         ok = (isinstance(shape, (list, tuple)) and len(shape) >= 1
               and all(isinstance(n, int) and not isinstance(n, bool) and n >= 1 for n in shape))
         if not ok:
-            raise _Refused("program.output_mismatch",
+            raise _Refused(PROGRAM_OUTPUT_MISMATCH,
                            "A tensor output has a non-empty shape of integers of at least 1.")
     if len(p.inputs) > INPUTS_MAX:
-        raise _Refused("program.over_limits", f"A program has at most {INPUTS_MAX} inputs.")
+        raise _Refused(PROGRAM_OVER_LIMITS, f"A program has at most {INPUTS_MAX} inputs.")
     if not (1 <= p.every_min <= EVERY_MAX):
-        raise _Refused("program.over_limits", f"limits.every is between 1 and {EVERY_MAX}.")
+        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.every is between 1 and {EVERY_MAX}.")
     if not (0 < p.time_ms <= TIME_MS_MAX):
-        raise _Refused("program.over_limits", f"limits.time_ms is above 0 and at most {TIME_MS_MAX:g}.")
+        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.time_ms is above 0 and at most {TIME_MS_MAX:g}.")
     if not (1 <= p.memory_mb <= MEMORY_MB_MAX):
-        raise _Refused("program.over_limits", f"limits.memory_mb is between 1 and {MEMORY_MB_MAX}.")
+        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.memory_mb is between 1 and {MEMORY_MB_MAX}.")
     if p.kind == "geometry":
         if not p.scene:
-            raise _Refused("program.bad_target", "A geometry output needs the scene of its panel.")
+            raise _Refused(PROGRAM_BAD_TARGET, "A geometry output needs the scene of its panel.")
         arrays = list(out.get("arrays") or [])
         if "positions" not in arrays or any(a not in _ARRAYS for a in arrays):
-            raise _Refused("program.output_mismatch",
+            raise _Refused(PROGRAM_OUTPUT_MISMATCH,
                            "A geometry output declares positions and any of colors, values and radii.")
     for var, src in p.inputs:
         if not src.startswith("live:"):
-            raise _Refused("program.unknown_input", f"The input {var} has the source {src!r}, "
+            raise _Refused(PROGRAM_UNKNOWN_INPUT, f"The input {var} has the source {src!r}, "
                            "which is not live:<name>.")
 
 
@@ -462,7 +470,7 @@ def _resolve_inputs(inputs):
             waiting = exc
             continue
         if tensor is None:
-            raise _Refused("program.unknown_input", f"The script has no tensor named {name}.")
+            raise _Refused(PROGRAM_UNKNOWN_INPUT, f"The script has no tensor named {name}.")
         tensors[var] = tensor
     if waiting is not None:
         raise waiting

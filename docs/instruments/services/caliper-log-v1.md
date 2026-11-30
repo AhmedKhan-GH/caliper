@@ -18,6 +18,6 @@ Service id `caliper.log.v1` sends timestamped log lines from an instrument to Ca
 
 The service has these rules:
 
-- **Pre-formatted lines.** The host does not interpret a `printf` format string, so format the text in the instrument and pass the result.
-- **Where it goes.** The `caliper` executable adds a local `HH:MM:SS` timestamp and the level tag to each line. It then writes the line to **stderr**. A program that embeds the core through Caliper Embed can set `log_fn` in its `CaliperCoreDesc`. That program receives the instrument lines through the callback, tagged `[instrument] `, and nothing goes to stderr. See [Caliper Embed](../../web/embedding-api.md).
+- **Pre-formatted lines.** Caliper App does not interpret a `printf` format string. Format the text in the instrument and pass the result.
+- **Where it goes.** The `caliper` executable adds a local `HH:MM:SS` timestamp and the level tag to each line. It then writes the line to **stderr**. A program that embeds the core through Caliper Embed can set `log_fn` in its `CaliperCoreDesc`. That program receives the instrument lines through the callback, tagged `[instrument] `, and nothing goes to stderr. See [Caliper Embed Reference](../../embed/embedding-api.md).
 - **Threading.** Unlike `caliper.ui.v1`, `log()` can run on any thread the instrument owns, for example a background worker. The instrument must get the `CaliperLogV1*` table pointer with `get_service(CALIPER_LOG_V1)` during `initialize()` on the UI thread. It then caches the pointer and uses it from any thread.

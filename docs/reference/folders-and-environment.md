@@ -4,7 +4,7 @@ Caliper keeps its files in one app-data folder. It reads the environment variabl
 
 ## App-Data Folder
 
-The host keeps everything it writes under one folder.
+Caliper App stores all files that it writes under one folder.
 
 | OS | Folder |
 |---|---|
@@ -12,20 +12,20 @@ The host keeps everything it writes under one folder.
 | Windows | `%APPDATA%\Caliper\` (the Roaming AppData known folder). If Windows cannot resolve it, `caliper-data/` under the current directory. |
 | Linux | `$XDG_DATA_HOME/caliper/` when `XDG_DATA_HOME` is set and not empty, otherwise `~/.local/share/caliper/`. The folder name is lowercase. |
 
-`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. Caliper App, Caliper CLI subcommands, Caliper Embed, Caliper Viewer, and Caliper Python all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for files under `live/`. See [Caliper Embed](../web/embedding-api.md#per-core-settings-and-limits).
+`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. Caliper App, Caliper CLI subcommands, Caliper Embed, Caliper Viewer, and Caliper Python all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for files under `live/`. See [Caliper Embed Reference](../embed/embedding-api.md#per-core-settings-and-limits).
 
 A test or hidden run never uses the folder of the OS. These runs are the app with `--hidden` or `CALIPER_HIDDEN=1`, every process with a `CALIPER_TEST_*` variable that is set and not empty, and the test binaries. If such a run would use the folder of the OS, it prints `caliper: <the run> has no data folder of its own and would use your app-data folder <folder>; set CALIPER_DATA_DIR to a folder of its own` on standard error. It then exits with code 1 before it creates anything. Caliper Python raises `caliper._net.AppDataRefused` with the same text from `caliper.serve()` and `caliper.connect()`. Thus a test never drives the app you are running. A folder given explicitly is used as given, even the folder of the OS.
 
 A visible app, the core of an embedding host and `caliper shot` are not test runs by themselves. Without `CALIPER_DATA_DIR`, `shot` keeps its stores and `api.json` in a temporary folder. It only reads the user instruments folder, so you can take a shot of your own instruments.
 
-The host creates the folder on first use. The read-only subcommands `list`, `check`, `info`, `new` and `--help` create nothing in it. `caliper install` writes only the user instruments folder. See [Caliper CLI](cli.md).
+Caliper App creates the folder on first use. The read-only subcommands `list`, `check`, `info`, `new` and `--help` create nothing in it. `caliper install` writes only the user instruments folder. See [Caliper CLI](cli.md).
 
 The folder holds these items:
 
 | Path | What it holds |
 |---|---|
-| `instruments/` | The user instruments folder: library instruments and their `.caliper.toml` manifests, plus installed blueprint instruments in `<stem>/` subfolders, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. The host searches it after the development folders and before the `instruments/` folder next to the executable, and `caliper install` copies into it. See [Caliper CLI](cli.md#search-order). |
-| `data/<id>/` | One folder per library instrument, named by the manifest `id`. The host passes it to the instrument as `host.data_dir()`. For an instrument that declares `[data].schema`, `.caliper-data.toml` records the highest schema that has opened the folder. |
+| `instruments/` | The user instruments folder: library instruments and their `.caliper.toml` manifests, plus installed blueprint instruments in `<stem>/` subfolders, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. Caliper App searches this folder after development folders and before the `instruments/` folder next to the executable. The `caliper install` subcommand copies instruments into it. See [Caliper CLI](cli.md#search-order). |
+| `data/<id>/` | One folder per library instrument, named by the manifest `id`. Caliper App passes it to the instrument as `host.data_dir()`. For an instrument that declares `[data].schema`, `.caliper-data.toml` records the highest schema that has opened the folder. |
 | `hub.json` | The hub file, while `caliper serve` runs: the hub's port and session token, for producers on this machine (mode 0600). See [Shot and Serve Commands](shot-and-serve-commands.md#caliper-serve). |
 | `api.json` | The Caliper HTTP API file while the app or `caliper shot` serves [Caliper HTTP API](../agents/http-api.md) (mode 0600). It holds the address, an outside-agent token for reviewed commands, and the blueprint page link. The process removes it on exit, and it never holds your session token. Without `CALIPER_DATA_DIR`, `shot` writes it in its temporary folder. |
 | `api-agent-<pid>-<n>.json` | The Caliper HTTP API file for an external ACP chat agent or Caliper Agent sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper HTTP API](../agents/http-api.md#app-startup). |
@@ -136,6 +136,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper HTTP A
 | `CALIPER_TEST_BLUEPRINT_UI` | `string` | Unset | Sends semicolon-delimited mouse, key, chat, and frame-capture steps into hidden Caliper App across landing, blueprint, and live pages. |
 | `CALIPER_TEST_BLUEPRINT_UI_SHOTS` | `path` | `.` | Sets the output folder for PNG captures that `CALIPER_TEST_BLUEPRINT_UI` writes in hidden runs of Caliper App. |
 | `CALIPER_TEST_APPROVALS` | `path` | Unset | Names a line-delimited decision file that approves or denies builder approval cards in hidden Caliper App. |
+| `CALIPER_TEST_OLLAMA_URL` | `string` | Unset | Sets the loopback Ollama address that hidden Caliper App probes on first run when no provider is configured. |
 | `CALIPER_TEST_OPEN_URL` | `path` | Unset | Names the output file where hidden Caliper App writes a browser viewer URL in place of a real browser launch. |
 | `CALIPER_COMMAND_SCRIPT` | `path` | Unset | Names a JSON Lines file of builder commands that hidden Caliper App or `caliper shot` runs when the workspace opens. |
 | `CALIPER_COMMAND_RESULTS` | `path` | Unset | Names the JSON Lines file where hidden Caliper App or `caliper shot` writes one result per `CALIPER_COMMAND_SCRIPT` command. |
@@ -155,7 +156,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper HTTP A
 | `CALIPER_REQUIRE_WEB_VIEWS` | `bool` | Unset | Fails wheel builds and `python/tests/test_assets.py` when equal to `1` and WebAssembly assets are absent. Value `0` turns CI errors into warnings. |
 | `CALIPER_TEST_RENDERER_FAIL` | `bool` | Unset | Causes Metal or Vulkan renderer startup to fail before device initialization when equal to `1`, for refusal tests on GPU machines. |
 | `CALIPER_TEST_CALIPER_EXE` | `path` | Unset | Names the `caliper` executable that C++ and Caliper Python tests launch. When unset, those tests skip. |
-| `CALIPER_TEST_PRODUCER_EXE` | `path` | Unset | Names the `caliper_attention_producer` executable that live integration tests launch alongside Caliper App. When unset, live tests skip. |
+| `CALIPER_TEST_PRODUCER_EXE` | `path` | Unset | Names the `caliper-attention-producer` executable that live integration tests launch alongside Caliper App. When unset, live tests skip. |
 | `CALIPER_TEST_INSTRUMENTS` | `path` | Unset | Names the folder of built test instruments that app integration tests pass to Caliper App. When unset, those tests skip. |
 | `CALIPER_TEST_INFERENCE_HOLD` | `path` | Unset | Names a sentinel file that pauses `src/host/runner/tests/inference_probe.py` until the native runner test deletes that file. |
 | `CALIPER_TEST_MODES_SHOTS` | `path` | Unset | Sets the output folder where `src/host/builder/tests/test_chat_app.cpp` copies mode-capture PNG screenshots from its agent-modes case. |
@@ -264,4 +265,4 @@ On Windows the Vulkan renderer reports how each tensor update traveled. Each dis
 
 Other host lines carry a tag: `[jobs]`, `[ui]`, `[metrics]`, `[artifacts]`, `[data]`, `[duckdb]`, `[live]` and `[session]`. A program that embeds the core through Caliper Embed receives its own `renderer: <name>` line through `log_fn`, and instrument log lines tagged `[instrument] `.
 
-The host finds the device that `caliper.device.v1` reports at startup: Metal on Apple, and the CUDA driver interface elsewhere. See [`caliper.device.v1`](../instruments/services/caliper-device-v1.md).
+Caliper App finds the device that `caliper.device.v1` reports at startup: Metal on Apple, and the CUDA driver interface elsewhere. See [`caliper.device.v1`](../instruments/services/caliper-device-v1.md).

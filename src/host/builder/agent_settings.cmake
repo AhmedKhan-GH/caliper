@@ -29,7 +29,7 @@ set(_settings_dir ${CMAKE_SOURCE_DIR}/src/host/builder)
 add_library(caliper_agent_settings STATIC ${_settings_dir}/agent_settings.cpp)
 target_include_directories(caliper_agent_settings PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_agent_settings PUBLIC caliper_blueprint_runtime caliper_builder_session caliper_builder_acp
-    caliper_builder_agent)
+    caliper_builder_agent caliper_builder_mcp)
 set_target_properties(caliper_agent_settings PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_agent_settings PRIVATE -Wall -Wextra)
@@ -68,7 +68,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         PROPERTIES LABELS "builder;widget")
     set_tests_properties(caliper_agent_settings_agent PROPERTIES TIMEOUT 300
         SKIP_REGULAR_EXPRESSION "caliper_agent_settings_agent skipped")
-    set_tests_properties(caliper_agent_settings_gpu PROPERTIES TIMEOUT 300
+    set_tests_properties(caliper_agent_settings_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu
         SKIP_REGULAR_EXPRESSION "caliper_agent_settings_gpu skipped")
     # No test of the settings may reach a model off this machine or touch the
     # system's key store: the switch keeps caliper-agent offline.
@@ -78,13 +78,13 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         add_dependencies(caliper_agent_settings_tests caliper)
         set(_settings_app_env "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>")
         if(APPLE AND TARGET caliper_net)
-            # caliper_attention_producer is defined later, under the same condition.
-            add_dependencies(caliper_agent_settings_tests caliper_attention_producer)
-            list(APPEND _settings_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper_attention_producer>"
+            # caliper-attention-producer is defined later, under the same condition.
+            add_dependencies(caliper_agent_settings_tests caliper-attention-producer)
+            list(APPEND _settings_app_env "CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper-attention-producer>"
                 "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments")
         endif()
         add_test(NAME caliper_agent_settings_app COMMAND caliper_agent_settings_tests --test-suite=app)
-        set_tests_properties(caliper_agent_settings_app PROPERTIES LABELS "builder;widget;cli" TIMEOUT 400
+        set_tests_properties(caliper_agent_settings_app PROPERTIES LABELS "builder;widget;cli" TIMEOUT 400 COST 106
             ENVIRONMENT "${_settings_app_env}" SKIP_REGULAR_EXPRESSION "caliper_agent_settings_app skipped")
     endif()
 endif()

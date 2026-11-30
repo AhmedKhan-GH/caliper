@@ -14,6 +14,8 @@
 // move of the cursor adds none.
 //
 // Events are pushed after the store's lock is released.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/values.h>
 
 #include <caliper_builder/session/history.h>
@@ -300,7 +302,7 @@ struct ValueStore::Impl {
     Error fit(const blueprint::Control& c, const json& in, json* out) const {
         const blueprint::ControlOptions& o = c.options;
         auto bad = [&](const std::string& what) {
-            return Error("state.bad_value", "The control " + c.id + " takes " + what + ".", "args.value");
+            return Error(caliper_codes::kStateBadValue, "The control " + c.id + " takes " + what + ".", "args.value");
         };
         auto is_choice = [&](const json& v) {
             for (const auto& ch : o.choices)
@@ -373,8 +375,8 @@ struct ValueStore::Impl {
             }
             default: break;
         }
-        return Error("control.not_settable", "The control " + c.id + " holds no value that control.set can set.",
-                     "args.id");
+        return Error(caliper_codes::kControlNotSettable,
+                     "The control " + c.id + " holds no value that control.set can set.", "args.id");
     }
 
     // Stores a state's value; returns the event when it changed.
@@ -593,13 +595,15 @@ Error ValueStore::set_state(const std::string& id, const nlohmann::json& value, 
         std::lock_guard<std::mutex> lock(impl_->mutex);
         Impl& m = *impl_;
         if (id == blueprint::kCursorState)
-            return Error("state.read_only",
+            return Error(caliper_codes::kStateReadOnly,
                          "The state cursor is the time cursor; move it with cursor.set or cursor.step.", "args.id");
         const auto s = m.states.find(id);
-        if (s == m.states.end()) return Error("state.not_found", "The open blueprint has no state variable " + id + ".", "args.id");
+        if (s == m.states.end())
+            return Error(caliper_codes::kStateNotFound, "The open blueprint has no state variable " + id + ".",
+                         "args.id");
         const std::string why = blueprint::state_value_problem(s->second, value);
         if (!why.empty())
-            return Error("state.bad_value", "The value for the state " + id + " " + why + ".", "args.value");
+            return Error(caliper_codes::kStateBadValue, "The value for the state " + id + " " + why + ".", "args.value");
         if (auto e = m.store_state(id, value, writer, origin)) out.push_back(std::move(*e));
         m.refresh_follows();
     }
@@ -614,7 +618,8 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
         std::lock_guard<std::mutex> lock(impl_->mutex);
         Impl& m = *impl_;
         const auto c = m.controls.find(id);
-        if (c == m.controls.end()) return Error("control.not_found", "The open blueprint has no control " + id + ".", "args.id");
+        if (c == m.controls.end())
+            return Error(caliper_codes::kControlNotFound, "The open blueprint has no control " + id + ".", "args.id");
         const auto t = target_of(c->second);
         if (t && t->kind == ControlTarget::Kind::param) {
             // The value the script reported, which a reference to the control
@@ -627,7 +632,7 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
             return {};
         }
         if (!t || (t->kind != ControlTarget::Kind::value && t->kind != ControlTarget::Kind::state))
-            return Error("control.not_settable",
+            return Error(caliper_codes::kControlNotSettable,
                          "The control " + id + " binds " + c->second.bind +
                              "; control.set sets a control bound to value or to a state.",
                          "args.id");
@@ -641,10 +646,11 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
                                             : fitted);
             const std::string why = blueprint::state_value_problem(s, fitted);
             if (!why.empty())
-                return Error("state.bad_value", "The value for the state " + s.id + " " + why + ".", "args.value");
+                return Error(caliper_codes::kStateBadValue, "The value for the state " + s.id + " " + why + ".",
+                             "args.value");
         } else if (t->kind != ControlTarget::Kind::value) {
-            return Error("control.not_settable", "The control " + id + " binds a state that the blueprint does not have.",
-                         "args.id");
+            return Error(caliper_codes::kControlNotSettable,
+                         "The control " + id + " binds a state that the blueprint does not have.", "args.id");
         }
         Event e;
         e.kind = EventKind::control;
@@ -860,7 +866,7 @@ std::vector<blueprint::Diagnostic> DependencyIndex::cycles() const {
                 }
                 if (!reported.insert(key).second) continue;
                 blueprint::Diagnostic d;
-                d.code = "blueprint.reference_cycle";
+                d.code = caliper_codes::kBlueprintReferenceCycle;
                 d.message = "The options of a control read the value that it writes, through " + names + ".";
                 d.path = items.front();
                 out.push_back(std::move(d));

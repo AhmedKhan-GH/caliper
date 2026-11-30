@@ -1,6 +1,8 @@
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/commands/schema.h>
 
+#include "../../caliper_codes.gen.h"
+
 #include <utility>
 
 namespace caliper_builder {
@@ -19,7 +21,7 @@ bool id_char(char c) {
 bool key_char(char c) { return id_char(c) || c == '/'; }
 
 Error invalid(std::string message, std::string where) {
-    return Error("command.invalid_invocation", std::move(message), std::move(where));
+    return Error(caliper_codes::kCommandInvalidInvocation, std::move(message), std::move(where));
 }
 
 // A string that is safe to dump: invalid UTF-8 is replaced.
@@ -70,7 +72,7 @@ std::optional<CommandEffect> command_effect_from_name(std::string_view name) {
 }
 
 Error check_command_name(std::string_view name) {
-    const Error bad("command.invalid_invocation",
+    const Error bad(caliper_codes::kCommandInvalidInvocation,
                     "A command name is group.verb: a group of [a-z][a-z0-9]*, a dot and a verb of [a-z][a-z0-9_]*, "
                     "at most 64 characters.",
                     "name");
@@ -89,9 +91,9 @@ Error check_command_name(std::string_view name) {
 
 Error check_command_descriptor(const CommandDescriptor& d) {
     auto bad = [&](std::string message, std::string where) {
-        return Error("command.bad_descriptor", std::move(message), d.name + (where.empty() ? "" : "." + where));
+        return Error(caliper_codes::kCommandBadDescriptor, std::move(message), d.name + (where.empty() ? "" : "." + where));
     };
-    if (Error err = check_command_name(d.name)) return Error("command.bad_descriptor", err.message, d.name);
+    if (Error err = check_command_name(d.name)) return Error(caliper_codes::kCommandBadDescriptor, err.message, d.name);
     if (d.summary.empty()) return bad("A descriptor has a summary.", "summary");
     if (Error err = check_command_schema(d.args)) return bad(err.message, "args" + err.where.substr(6));
     if (!d.args.contains("type") || d.args["type"] != json("object"))
@@ -243,7 +245,7 @@ CommandResult CommandResult::failure(std::string id, Error error) {
     r.id = std::move(id);
     r.ok = false;
     r.error = std::move(error);
-    if (r.error.code.empty()) r.error.code = "command.failed";
+    if (r.error.code.empty()) r.error.code = caliper_codes::kCommandFailed;
     return r;
 }
 
@@ -266,7 +268,7 @@ json command_result_to_json(const CommandResult& r) {
 CommandResultParse command_result_from_json(const json& v) {
     CommandResultParse out;
     auto fail = [&](std::string message, std::string where) {
-        out.error = Error("command.invalid_result", std::move(message), std::move(where));
+        out.error = Error(caliper_codes::kCommandInvalidResult, std::move(message), std::move(where));
         return out;
     };
     if (!v.is_object()) return fail("A result is a JSON object.", "");

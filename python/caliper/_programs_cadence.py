@@ -5,6 +5,7 @@ from collections import deque
 import math
 
 from . import _controls
+from ._codes_gen import PROGRAM_OVER_BUDGET
 from ._programs_types import _Program
 
 
@@ -322,7 +323,7 @@ def _clear_over_budget_warnings() -> list:
 
     changed = []
     for p in _mod._PROGS.values():
-        if p.warning is not None and p.warning.get("code") == "program.over_budget":
+        if p.warning is not None and p.warning.get("code") == PROGRAM_OVER_BUDGET:
             p.warning = None
             changed.append(p)
     return changed
@@ -349,17 +350,17 @@ def _update_over_budget() -> list:
                f"at least {cad.want} steps between passes to stay under {cad.target:.0%} of the "
                f"training time, more than the ceiling of {cad.ceiling} steps ({cad.ceiling * b:.3g} s) "
                "on this run. The programs keep running.")
-    warning = {"code": "program.over_budget", "message": message, "line": None, "column": None}
+    warning = {"code": PROGRAM_OVER_BUDGET, "message": message, "line": None, "column": None}
     changed = []
     for p in _mod._PROGS.values():
         if p.state not in ("waiting", "compiled", "running"):
             continue
         if _mod._is_builtin_library_piece(p):
-            if p.warning is not None and p.warning.get("code") == "program.over_budget":
+            if p.warning is not None and p.warning.get("code") == PROGRAM_OVER_BUDGET:
                 p.warning = None
                 changed.append(p)
             continue
-        was_warned = p.warning is not None and p.warning.get("code") == "program.over_budget"
+        was_warned = p.warning is not None and p.warning.get("code") == PROGRAM_OVER_BUDGET
         p.warning = dict(warning)
         if not was_warned:
             changed.append(p)

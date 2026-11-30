@@ -60,6 +60,7 @@
 #include <caliper/live_views.h>
 
 #include "embed/render_stats.h"   // copy counters and frame statistics (host-internal)
+#include "env_gen.h"
 #include "live/live_activity.h"
 #include "names_gen.h"
 
@@ -753,13 +754,13 @@ int main(int argc, const char* argv[]) {
     // Resolve the session-file root now: the core's private data_dir override
     // (below) would otherwise redirect caliper::app_data_dir().
     if (g_opt.data_root.empty()) g_opt.data_root = caliper_live_data_root();
-    setenv("CALIPER_DATA_DIR", g_opt.data_root.c_str(), 1);   // every later default lookup agrees
+    setenv(caliper_env::kDataDir, g_opt.data_root.c_str(), 1);   // every later default lookup agrees
     if (!g_opt.session.empty() && !g_opt.url.empty()) {
         std::fprintf(stderr, "caliper-viewer: give --session or --url, not both\n");
         return 64;
     }
     // --stats turns on the renderer's frame statistics before the core exists.
-    if (g_opt.stats) setenv("CALIPER_METAL_STATS", "1", 0);
+    if (g_opt.stats) setenv(caliper_env::kMetalStats, "1", 0);
     if (g_opt.headless && g_opt.session.empty() && g_opt.url.empty()) {
         std::fprintf(stderr, "caliper-viewer: --headless needs --session or --url\n");
         return 64;

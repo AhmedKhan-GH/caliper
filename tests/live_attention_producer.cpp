@@ -1,4 +1,4 @@
-// caliper_attention_producer: a test and demo tool, not installed. It stands
+// caliper-attention-producer: a test and demo tool, not installed. It stands
 // in for a training script that streams its attention over wire protocol v3
 // (docs/reference/wire-protocol.md), with no torch and no Python: a hub of
 // its own on 127.0.0.1 (the hub of `caliper serve`, src/host/net/hub.h) and a
@@ -6,7 +6,7 @@
 // attention of a model whose heads sharpen as it trains, deeper layers
 // sooner, so that the entropy falls layer by layer and over the steps.
 //
-//   caliper_attention_producer [--layers 6] [--heads 8] [--tokens 64] [--hz 8]
+//   caliper-attention-producer [--layers 6] [--heads 8] [--tokens 64] [--hz 8]
 //                              [--stream-file <data dir>]
 //
 // It prints `[producer] hub <link>` once its hub listens; the app attaches to
@@ -428,7 +428,7 @@ int main(int argc, char** argv) {
         else if (a == "--hz") hz = std::max(0.5, std::min(60.0, std::atof(argv[i + 1])));
         else if (a == "--stream-file") stream_dir = argv[i + 1];
         else {
-            std::fprintf(stderr, "usage: caliper_attention_producer [--layers N] [--heads N] [--tokens N] [--hz F] "
+            std::fprintf(stderr, "usage: caliper-attention-producer [--layers N] [--heads N] [--tokens N] [--hz F] "
                                  "[--stream-file DIR]\n");
             return 2;
         }

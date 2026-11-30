@@ -169,6 +169,7 @@ execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env --unset=CALIPER_INSTRUMENT_PATH
         CALIPER_EMBED_OFFSCREEN=1 CALIPER_EMBED_EXIT_AFTER=1
         "CALIPER_EMBED_INSTRUMENTS=${instruments}"
+        "CALIPER_DATA_DIR=${WORK_DIR}/data"
         "CALIPER_USER_INSTRUMENTS_DIR=${WORK_DIR}/user-instruments"
         "HOME=${WORK_DIR}/home"
         "${host_exe}" ai.caliperapp.hello-world

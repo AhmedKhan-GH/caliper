@@ -17,8 +17,9 @@ theme:
     - content.code.copy
     - search.suggest
 extra:
-  # The header logo opens the full docs tree (docs/contents.md, filled by the sternbild plugin).
-  homepage: /caliper/docs/contents/
+  # The header logo and the product name open the Caliper site. "Documentation" at the top of the sidebar opens
+  # the docs home (docs-theme/hooks/header_links.py).
+  homepage: https://ahmedkhan-gh.github.io/caliper/
 # The navigation follows the folders under docs/; a .nav.yml in a folder sets its order.
 # The sternbild plugin supplies the theme, brand icon, contents tree, and the roadmap and candidate pages.
 hooks:
@@ -26,15 +27,30 @@ hooks:
   - docs-theme/hooks/c_reference.py
   # Serves <caliper-replay>, the recorded MNIST run, fallback capture, and built WASM views under assets/caliper-replay/.
   - docs-theme/hooks/replay_assets.py
-# A local `mkdocs serve` rebuilds when the registry, Caliper Python, or the C headers change.
+  # Links the header product name to the Caliper site, and adds "Documentation" (the docs home) atop the sidebar.
+  - docs-theme/hooks/header_links.py
+  # Keeps legacy URLs working after documentation moves.
+  - docs-theme/hooks/redirects.py
+# A local `mkdocs serve` rebuilds when the registry, Caliper Python, C headers, or dependency manifests change.
 watch:
   - roadmap
   - candidates
+  - registry
   - python/caliper
   - sdk/include/caliper
   - include/caliper
+  - pyproject.toml
+  - .gitmodules
+  - cmake/Dependencies.cmake
+  - web/package.json
+  - web/wasm/emscripten-version.txt
 plugins:
   - search
+  # Generates reference/packages-and-dependencies.md and examples docs during the build.
+  - gen-files:
+      scripts:
+        - docs-theme/gen_packages_reference.py
+        - docs-theme/gen_examples.py
   - awesome-nav
   # The roadmap pages and graph come from the registry in roadmap/, with its coverage ledger, and the
   # candidate pages from candidates/.

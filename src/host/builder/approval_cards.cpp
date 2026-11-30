@@ -6,6 +6,7 @@
 #include <iostream>
 
 #if CALIPER_WITH_BUILDER
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "names_gen.h"
 #include "ui/sternbild_theme.h"
@@ -419,13 +420,13 @@ void ApprovalCards::settle(cb::Session& s, ApprovalCard& c, double now) {
     if (const auto it = decisions_made_.find(c.id); it != decisions_made_.end()) {
         if (it->second.valid() && it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             r = it->second.get();
-            if (r->error.code == "command.unknown_approval") r.reset();
+            if (r->error.code == caliper_codes::kCommandUnknownApproval) r.reset();
         }
         decisions_made_.erase(it);
     }
     if (!r) r = s.queue().approval_outcome(c.id);
     std::string detail;
-    if (r && r->error.code == "command.needs_approval" && !r->approval.empty() && r->approval != c.id) {
+    if (r && r->error.code == caliper_codes::kCommandNeedsApproval && !r->approval.empty() && r->approval != c.id) {
         // What the card showed changed while it waited, so the approval is
         // void and the command waits again on a new card, for the new
         // content, which the pending approvals already list: this card goes
@@ -442,19 +443,19 @@ void ApprovalCards::settle(cb::Session& s, ApprovalCard& c, double now) {
     } else if (r->ok) {
         c.state = ApprovalState::approved;
         detail = "approved";
-    } else if (r->error.code == "command.denied") {
+    } else if (r->error.code == caliper_codes::kCommandDenied) {
         c.state = ApprovalState::denied;
         detail = "denied";
-    } else if (r->error.code == "command.approval_timeout") {
+    } else if (r->error.code == caliper_codes::kCommandApprovalTimeout) {
         c.state = ApprovalState::timed_out;
         detail = "timed out";
-    } else if (r->error.code == "command.shutdown") {
+    } else if (r->error.code == caliper_codes::kCommandShutdown) {
         c.state = ApprovalState::withdrawn;
         detail = "withdrawn";
     } else {
         // Approved, and then the command failed, such as an edit whose change
         // is no longer the one shown.
-        c.state = r->error.code == "history.conflict" ? ApprovalState::conflict : ApprovalState::failed;
+        c.state = r->error.code == caliper_codes::kHistoryConflict ? ApprovalState::conflict : ApprovalState::failed;
         c.error = r->error.code;
         detail = r->error.code;
     }

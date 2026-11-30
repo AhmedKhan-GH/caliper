@@ -1,3 +1,5 @@
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/resolve.h>
 
 #include <caliper_builder/catalog/catalog_entry.h>
@@ -54,18 +56,18 @@ Chain chain_of(const blueprint::Blueprint& blueprint, const std::string& id, con
     Chain c;
     const blueprint::Source* cur = blueprint.find_source(id);
     if (!cur) {
-        c.error = Error("resolve.unknown_source", "The blueprint has no source " + id + ".", id);
+        c.error = Error(caliper_codes::kResolveUnknownSource, "The blueprint has no source " + id + ".", id);
         return c;
     }
     std::vector<const blueprint::Source*> rev{cur};
     while (cur->from) {
         if (rev.size() > blueprint::limits::kSources) {
-            c.error = Error("resolve.cycle", "The chain of from that starts at " + id + " does not end.", id);
+            c.error = Error(caliper_codes::kResolveCycle, "The chain of from that starts at " + id + " does not end.", id);
             return c;
         }
         const blueprint::Source* next = blueprint.find_source(*cur->from);
         if (!next) {
-            c.error = Error("resolve.unknown_source", "The blueprint has no source " + *cur->from + ".", cur->id);
+            c.error = Error(caliper_codes::kResolveUnknownSource, "The blueprint has no source " + *cur->from + ".", cur->id);
             return c;
         }
         rev.push_back(next);
@@ -78,12 +80,12 @@ Chain chain_of(const blueprint::Blueprint& blueprint, const std::string& id, con
         return c;
     }
     if (!root.catalog) {
-        c.error = Error("resolve.unknown_source", "The source " + root.id + " names no data.", root.id);
+        c.error = Error(caliper_codes::kResolveUnknownSource, "The source " + root.id + " names no data.", root.id);
         return c;
     }
     const CatalogIdParse parsed = parse_catalog_id(*root.catalog);
     if (parsed.error) {
-        c.error = Error("resolve.unknown_source", "The catalog id " + *root.catalog + " is not valid.", root.id);
+        c.error = Error(caliper_codes::kResolveUnknownSource, "The catalog id " + *root.catalog + " is not valid.", root.id);
         return c;
     }
     c.catalog_kind = parsed.kind;
@@ -100,7 +102,7 @@ Chain chain_of(const blueprint::Blueprint& blueprint, const std::string& id, con
     }
     if (!sources || !sources->get(parsed.kind)) {
         c.kind = RootKind::unavailable;
-        c.error = Error("resolve.unavailable",
+        c.error = Error(caliper_codes::kResolveUnavailable,
                         "The source " + root.id + " is a " + catalog_kind_name(parsed.kind) +
                             " source, which the app serves, and no data source for that kind is registered.",
                         root.id);
@@ -169,7 +171,8 @@ Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx
         *out = v.get<std::string>();
         return {};
     }
-    return Error("resolve.waiting", "The slot reads " + ref.target + ", which has no source id yet.", ref.target);
+    return Error(caliper_codes::kResolveWaiting,
+                 "The slot reads " + ref.target + ", which has no source id yet.", ref.target);
 }
 
 // Each binding of a panel's slots in slot order, list slots in their order,
@@ -300,7 +303,7 @@ public:
         out.panel = std::string(panel_id);
         const blueprint::Panel* panel = blueprint_.find_panel(panel_id);
         if (!panel) {
-            out.error = Error("panel.not_found", "The open blueprint has no panel " + out.panel + ".", out.panel);
+            out.error = Error(caliper_codes::kPanelNotFound, "The open blueprint has no panel " + out.panel + ".", out.panel);
             return out;
         }
         out.primitive = panel->primitive;
@@ -421,7 +424,7 @@ private:
             }
             // A source id: each geometry array binds the slot of its name.
             if (data.geometry.empty()) {
-                errors[i] = Error("entity.shape",
+                errors[i] = Error(caliper_codes::kEntityShape,
                                   "The source " + data.source +
                                       " gives a tensor, not geometry; end it with surface or path, or bind the "
                                       "entity's slots in a table.",
@@ -475,7 +478,7 @@ private:
             const std::uint64_t bytes = values > kLimit ? kLimit + 1 : values * 4;
             if (bytes > kLimit - total) {
                 e.slots.clear();
-                e.error = Error("entity.limit",
+                e.error = Error(caliper_codes::kEntityLimit,
                                 "The arrays of the panel " + panel.id + " pass the limit of 64 MiB at the entity " +
                                     e.path + ", which adds " + std::to_string(bytes) + " bytes to " +
                                     std::to_string(total) + ".",
@@ -514,16 +517,16 @@ private:
                     data.tensor = std::move(v.tensor);
                     return {};
                 }
-                return Error("resolve.not_tabular", "The source " + data.source + " is a tensor and has no columns.",
-                             data.binding);
+                return Error(caliper_codes::kResolveNotTabular,
+                             "The source " + data.source + " is a tensor and has no columns.", data.binding);
             }
             data.tensor = std::move(v.tensor);
             return {};
         }
         for (const blueprint::Source* s : chain.path)
             if (!s->transforms.empty())
-                return Error("resolve.not_a_tensor", "The source " + s->id + " is tabular, so it takes no transforms.",
-                             s->id);
+                return Error(caliper_codes::kResolveNotATensor,
+                             "The source " + s->id + " is tabular, so it takes no transforms.", s->id);
         const QueryResult* q = nullptr;
         if (Error err = table_of(chain, &q)) return err;
         // While the cursor is held, a table with a step column shows its rows
@@ -553,8 +556,8 @@ private:
                     *out = c;
                     return {};
                 }
-            return Error("resolve.unknown_column", "The source " + data.source + " has no column " + name + ".",
-                         data.binding);
+            return Error(caliper_codes::kResolveUnknownColumn,
+                         "The source " + data.source + " has no column " + name + ".", data.binding);
         };
         data.truncated = q->truncated || truncated_.count(chain.path.front()->id) > 0;
         if (*served) data.generation = table_generations_[chain.path.front()->id];
@@ -601,7 +604,8 @@ private:
         const blueprint::Source& root = *chain.path.front();
         std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind);
         if (!source)
-            return Error("resolve.unavailable", "No data source is registered for the source " + root.id + ".", root.id);
+            return Error(caliper_codes::kResolveUnavailable,
+                         "No data source is registered for the source " + root.id + ".", root.id);
         bool cached_form = true;
         for (const ChainStep& s : steps) cached_form = cached_form && !is_operator(s.op());
         const std::string key = cached_form ? chain_key(chain, chain_) : std::string();
@@ -621,9 +625,10 @@ private:
             return err;
         }
         if (data.tabular || !data.tensor.valid())
-            return Error("resolve.not_a_tensor", "The served source " + chain.catalog + " gave no tensor.", root.id);
+            return Error(caliper_codes::kResolveNotATensor,
+                         "The served source " + chain.catalog + " gave no tensor.", root.id);
         if (data.tensor.nbytes() > limits_.max_tensor_bytes)
-            return Error("resolve.too_large",
+            return Error(caliper_codes::kResolveTooLarge,
                          "The source " + *root.catalog + " gave a tensor of " + std::to_string(data.tensor.nbytes()) +
                              " bytes, past the limit of " + std::to_string(limits_.max_tensor_bytes) + ".",
                          root.id);
@@ -729,9 +734,10 @@ private:
             if (Error err = literal_step(s, &literal)) return err;
             const blueprint::TransformOp op = literal.op;
             if (op == blueprint::TransformOp::window)
-                return Error("blueprint.bad_transform", "A window is the first step of a source.", where);
+                return Error(caliper_codes::kBlueprintBadTransform, "A window is the first step of a source.", where);
             if (!v.geometry.empty())
-                return Error("blueprint.bad_transform", "A step after an operator has no tensor to read.", where);
+                return Error(caliper_codes::kBlueprintBadTransform, "A step after an operator has no tensor to read.",
+                             where);
             if (is_operator(op)) {
                 if (Error err = apply_operator(literal, v.tensor, v.steps.valid() ? &v.steps : nullptr, &v.geometry)) {
                     if (err.where.empty()) err.where = where;
@@ -762,7 +768,7 @@ private:
                 return err;
             }
             if (nbytes > limits_.max_tensor_bytes)
-                return Error("resolve.too_large",
+                return Error(caliper_codes::kResolveTooLarge,
                              "The transform would make a tensor of " + std::to_string(nbytes) +
                                  " bytes, past the limit of " + std::to_string(limits_.max_tensor_bytes) + ".",
                              where);
@@ -801,12 +807,12 @@ private:
             return {};
         }
         QueryResult q;
-        const std::uint64_t max_rows = std::max<std::uint64_t>(1, std::min<std::uint64_t>(limits_.max_rows, kMaxQueryRows));
+        const std::uint64_t max_rows = std::max<std::uint64_t>(1, limits_.max_rows);
         if (chain.kind == RootKind::served_table) {
             std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind);
             if (!source)
-                return Error("resolve.unavailable", "No data source is registered for the source " + root.id + ".",
-                             root.id);
+                return Error(caliper_codes::kResolveUnavailable,
+                             "No data source is registered for the source " + root.id + ".", root.id);
             ServedRequest request;
             request.max_rows = std::max<std::uint64_t>(1, limits_.max_rows);
             request.max_cells = std::max<std::uint64_t>(1, limits_.max_cells);
@@ -818,7 +824,8 @@ private:
                 return err;
             }
             if (!data.tabular || !data.rows.is_array())
-                return Error("resolve.not_tabular", "The served source " + *root.catalog + " gave no table.", root.id);
+                return Error(caliper_codes::kResolveNotTabular,
+                             "The served source " + *root.catalog + " gave no table.", root.id);
             q.columns = std::move(data.columns);
             q.rows = std::move(data.rows);
             q.truncated = data.truncated;
@@ -826,11 +833,12 @@ private:
         } else if (chain.kind == RootKind::table) {
             LoaderStore::SourceGet got = store_.describe(*root.catalog);
             if (got.error)
-                return Error("resolve.unknown_source",
+                return Error(caliper_codes::kResolveUnknownSource,
                              "The catalog has no table " + *root.catalog + "; import the file or run its loader.",
                              root.id);
             if (got.source.kind != "table")
-                return Error("resolve.not_tabular", "The catalog source " + *root.catalog + " is not a table.", root.id);
+                return Error(caliper_codes::kResolveNotTabular,
+                             "The catalog source " + *root.catalog + " is not a table.", root.id);
             std::string select;
             std::size_t ncols = got.source.columns ? got.source.columns->size() : 1;
             if (whole_.count(root.id) || !needed_.count(root.id)) {
@@ -851,9 +859,11 @@ private:
         }
         if (q.error) {
             Error err = q.error;
-            if (err.code.rfind("loader.", 0) == 0 || err.code.rfind("query.", 0) == 0) {
+            if (err.code.rfind(caliper_codes::kPrefixLoader, 0) == 0 ||
+                err.code.rfind(caliper_codes::kPrefixQuery, 0) == 0) {
                 err.message = "The query of the source " + root.id + " failed: " + err.message;
-                err.code = err.code == "query.timeout" ? "resolve.timeout" : "resolve.query_failed";
+                err.code = err.code == caliper_codes::kQueryTimeout ? caliper_codes::kResolveTimeout
+                                                                    : caliper_codes::kResolveQueryFailed;
             }
             err.where = root.id;
             return err;
@@ -1049,7 +1059,8 @@ PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id
     } catch (const std::exception& e) {
         PanelData out;
         out.panel = std::string(panel_id);
-        out.error = Error("resolve.failed", std::string("The panel's data could not be resolved: ") + e.what());
+        out.error = Error(caliper_codes::kResolveFailed,
+                          std::string("The panel's data could not be resolved: ") + e.what());
         return out;
     }
 }

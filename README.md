@@ -56,8 +56,8 @@ Caliper organizes its desktop application, libraries, web components, and automa
 | **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
 | **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
 | **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
-| **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/web/embedding-api.md) |
-| **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`) and WebAssembly views | [Caliper Web Elements](docs/web/browser-elements.md) |
+| **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/embed/index.md) |
+| **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper Web](docs/web/index.md) |
 | **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |
 | **Caliper HTTP API** | Local HTTP interface (`/v0/...`) to a running Caliper App instance | [Caliper HTTP API](docs/agents/http-api.md) |
 | **Caliper Wire Protocol** | Stream format (`version 3.2`, `/v3/stream`) between producers, hubs, and viewers | [Caliper Wire Protocol](docs/reference/wire-protocol.md) |
@@ -116,7 +116,7 @@ The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build
 | `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist`) inside the core build |
 | `CALIPER_BUILD_PYTHON` | OFF | Build the Caliper Python extension (nanobind) |
 | `CALIPER_WGSL_FROM_SOURCE` | OFF | Build the runtime WGSL compiler from source with cargo. The `release`, `debug`, and `release-notorch` presets set it ON unless `CALIPER_WGSL_LIBRARY` is set. |
-| `CALIPER_BUILD_VIEWER` | ON | Build Caliper Viewer (`caliper_viewer`), the live viewer process (macOS) |
+| `CALIPER_BUILD_VIEWER` | ON | Build Caliper Viewer (`caliper-viewer`), the live viewer process (macOS) |
 | `CALIPER_BUILD_EXAMPLES` | ON | Build the Caliper Embed example, `examples/embed_host`. The example instruments build with the tests instead. |
 | `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Build the builder under `src/builder/` (its libraries, Caliper MCP as `caliper-mcp`, `caliper-acp-harness`, `caliper-builder-host`, and their tests) and link DuckDB's json extension into the app's DuckDB. The Caliper Python wheel sets it OFF. |
 | `CALIPER_STATIC_CRT` | OFF | Use the static MSVC runtime (`/MT`) instead of the dynamic one |
@@ -267,7 +267,7 @@ model.to(device);
 
 ## License
 
-Caliper is licensed under the [Apache License 2.0](LICENSE), the host and the SDK alike. Copyright 2026 Ahmed Khan; `NOTICE` holds the copyright line. Instrument authors need a permissive licence, and Apache 2.0 is as permissive as the MIT licence of ImGui and ImPlot, adds an explicit patent grant and gives no rights to the Caliper name.
+Caliper is licensed under the [Apache License 2.0](LICENSE), Caliper App and Caliper SDK alike. Copyright 2026 Ahmed Khan; `NOTICE` holds the copyright line. Instrument authors need a permissive licence, and Apache 2.0 is as permissive as the MIT licence of ImGui and ImPlot, adds an explicit patent grant and gives no rights to the Caliper name.
 
 ## Third-Party Licenses
 

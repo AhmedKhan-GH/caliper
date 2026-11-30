@@ -1,6 +1,10 @@
 // session_catalog.cpp: catalog, data query/import, and loader command handlers
 // of Session::Impl (session_internal.h).
+#include "caliper_codes.gen.h"
 #include "session_internal.h"
+
+#include <algorithm>
+#include <limits>
 
 namespace caliper_builder {
 
@@ -21,23 +25,23 @@ Error Session::Impl::check_loader_input(const Loader& l, CommandOrigin origin) {
     const auto [fixed, wildcard] = fixed_part(pattern);
     std::error_code ec;
     const fs::path canonical = fs::weakly_canonical(fixed, ec);
-    if (ec) return Error("loader.path_refused", "The input path cannot be resolved.", "input.path");
+    if (ec) return Error(caliper_codes::kLoaderPathRefused, "The input path cannot be resolved.", "input.path");
     const std::string c = canonical.u8string();
     if (path_within(c, workspace)) return {};
     const AllowedRoots roots{workspace, store->granted_folders(), store->granted_files()};
     if (path_allowed(c, roots)) return {};
     if (!user_origin(origin))
-        return Error("loader.path_refused",
+        return Error(caliper_codes::kLoaderPathRefused,
                      "The input path lies outside the workspace and outside every file and folder the person "
                      "granted; only the person can add one, by dropping it on Caliper.",
                      "input.path");
     (void)wildcard;  // a glob grants its fixed folder; a plain path grants the file or folder itself
-    if (Error e = store->grant(c)) return Error("loader.path_refused", e.message, "input.path");
+    if (Error e = store->grant(c)) return Error(caliper_codes::kLoaderPathRefused, e.message, "input.path");
     return {};
 }
 
 Error Session::Impl::loader_save_error(Error e) {
-    if (e.code == "loader.path_not_allowed") e.code = "loader.path_refused";
+    if (e.code == caliper_codes::kLoaderPathNotAllowed) e.code = caliper_codes::kLoaderPathRefused;
     return e;
 }
 
@@ -87,7 +91,8 @@ CommandOutput Session::Impl::catalog_describe(const CommandContext& ctx) {
     CatalogDescribeResult r = catalog->describe(id);
     if (r.error) return CommandOutput::fail(r.error);
     if (!r.entry)
-        return fail("catalog.not_found", "The catalog has no source " + id + "; catalog.list shows them.", "args.id");
+        return fail(caliper_codes::kCatalogNotFound, "The catalog has no source " + id + "; catalog.list shows them.",
+                    "args.id");
     return CommandOutput::ok({{"entry", catalog_entry_to_json(*r.entry)}});
 }
 
@@ -104,14 +109,22 @@ CommandOutput Session::Impl::catalog_sample(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::data_query(const CommandContext& ctx) {
     const json& a = ctx.invocation.args;
-    QueryResult q = store->query(str_arg(a, "sql"), static_cast<std::uint64_t>(int_arg(a, "limit", 1000)),
-                                 static_cast<std::uint32_t>(int_arg(a, "timeout_ms", 5000)));
+    const std::uint64_t cursor = static_cast<std::uint64_t>(std::max<std::int64_t>(0, int_arg(a, "cursor", 0)));
+    const std::uint64_t limit = static_cast<std::uint64_t>(std::max<std::int64_t>(1, int_arg(a, "limit", 1000)));
+    const std::uint32_t timeout_ms =
+        a.contains("timeout_ms")
+            ? static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                  int_arg(a, "timeout_ms", 0), 0,
+                  static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())))
+            : default_query_silence_ms();
+    QueryResult q = store->query(str_arg(a, "sql"), limit, timeout_ms, cursor);
     if (q.error) {
         Error e = q.error;
-        if (e.code == "loader.sql_not_select") e.code = "data.not_select";
-        else if (e.code == "query.timeout") e.code = "data.timeout";
-        else if (e.code == "loader.sql" || e.code == "loader.path_not_allowed") e.code = "data.sql_error";
-        else e.code = "data.unavailable";
+        if (e.code == caliper_codes::kLoaderSqlNotSelect) e.code = caliper_codes::kDataNotSelect;
+        else if (e.code == caliper_codes::kQueryTimeout) e.code = caliper_codes::kDataTimeout;
+        else if (e.code == caliper_codes::kLoaderSql || e.code == caliper_codes::kLoaderPathNotAllowed)
+            e.code = caliper_codes::kDataSqlError;
+        else e.code = caliper_codes::kDataUnavailable;
         e.where = "args.sql";
         return CommandOutput::fail(e);
     }
@@ -120,17 +133,18 @@ CommandOutput Session::Impl::data_query(const CommandContext& ctx) {
     for (const auto& c : q.columns) columns.push_back(c.to_json());
     json rows = json::array();
     std::size_t bytes = 0;
-    bool truncated = q.truncated;
     for (auto& row : q.rows) {
         bytes += row.dump(-1, ' ', false, json::error_handler_t::replace).size() + 1;
-        if (bytes > kMaxQueryJson) {
-            truncated = true;
-            break;
-        }
+        if (!rows.empty() && bytes > kMaxQueryJson) break;
         rows.push_back(std::move(row));
     }
+    const std::uint64_t returned = static_cast<std::uint64_t>(rows.size());
+    const bool truncated = q.total_rows > cursor && returned < (q.total_rows - cursor);
+    const json next_cursor_json = truncated ? json(cursor + returned) : json(nullptr);
     return CommandOutput::ok({{"columns", std::move(columns)},
                               {"rows", std::move(rows)},
+                              {"total_rows", q.total_rows},
+                              {"next_cursor", next_cursor_json},
                               {"truncated", truncated},
                               {"elapsed_ms", q.elapsed_ms}});
 }
@@ -143,8 +157,9 @@ UndoRecord Session::Impl::made_loaders_undo(std::vector<MadeLoader> made) {
     auto undo = [this, made]() -> Error {
         for (const auto& m : made) {
             LoaderStore::LoaderGet got = store->get(m.id);
-            if (got.error.code == "loader.not_found" || got.record.recipe != m.recipe)
-                return Error("history.conflict", "The loader " + m.id + " changed since it was created.", m.id);
+            if (got.error.code == caliper_codes::kLoaderNotFound || got.record.recipe != m.recipe)
+                return Error(caliper_codes::kHistoryConflict,
+                             "The loader " + m.id + " changed since it was created.", m.id);
         }
         for (const auto& m : made)
             if (Error e = store->remove(m.id)) return e;
@@ -153,8 +168,8 @@ UndoRecord Session::Impl::made_loaders_undo(std::vector<MadeLoader> made) {
     };
     auto redo = [this, made]() -> Error {
         for (const auto& m : made)
-            if (store->get(m.id).error.code != "loader.not_found")
-                return Error("history.conflict", "A loader " + m.id + " exists again.", m.id);
+            if (store->get(m.id).error.code != caliper_codes::kLoaderNotFound)
+                return Error(caliper_codes::kHistoryConflict, "A loader " + m.id + " exists again.", m.id);
         for (const auto& m : made) {
             LoaderParse p = parse_loader(m.recipe);
             if (p.error) return p.error;
@@ -181,12 +196,13 @@ CommandOutput Session::Impl::data_import(const CommandContext& ctx) {
         std::error_code ec;
         const fs::path canonical = fs::canonical(path, ec);
         if (ec || !fs::is_regular_file(canonical, ec)) {
-            refused.push_back({{"path", p}, {"code", "loader.io"}, {"message", "The path is not a readable file."}});
+            refused.push_back(
+                {{"path", p}, {"code", caliper_codes::kLoaderIo}, {"message", "The path is not a readable file."}});
             continue;
         }
         if (!user && !path_within(canonical.u8string(), workspace)) {
             refused.push_back({{"path", p},
-                               {"code", "loader.path_refused"},
+                               {"code", caliper_codes::kLoaderPathRefused},
                                {"message",
                                 "Only the person can import a file from outside the workspace, by dropping it on "
                                 "Caliper or picking it in a file dialog; an agent imports files inside the workspace."}});
@@ -252,8 +268,9 @@ CommandOutput Session::Impl::loader_list(const CommandContext&) {
 CommandOutput Session::Impl::loader_describe(const CommandContext& ctx) {
     const std::string id = str_arg(ctx.invocation.args, "id");
     LoaderStore::LoaderGet got = store->get(id);
-    if (got.error.code == "loader.not_found")
-        return fail("loader.not_found", "There is no saved loader " + id + "; loader.list shows them.", "args.id");
+    if (got.error.code == caliper_codes::kLoaderNotFound)
+        return fail(caliper_codes::kLoaderNotFound, "There is no saved loader " + id + "; loader.list shows them.",
+                    "args.id");
     const auto outputs = outputs_by_loader();
     json out = loader_summary(got.record, outputs);
     out.erase("updated_at");
@@ -274,11 +291,12 @@ CommandOutput Session::Impl::loader_create(const CommandContext& ctx) {
     const json& a = ctx.invocation.args;
     LoaderParse parsed = parse_loader(str_arg(a, "text"));
     if (parsed.error)
-        return fail("loader.invalid", parsed.error.message + " (" + parsed.error.code + ")",
+        return fail(caliper_codes::kLoaderInvalid, parsed.error.message + " (" + parsed.error.code + ")",
                     parsed.error.where.empty() ? "args.text" : "args.text " + parsed.error.where);
     const Loader& l = parsed.loader;
-    if (store->get(l.id).error.code != "loader.not_found")
-        return fail("loader.exists", "A loader " + l.id + " exists already; loader.update changes it.", "args.text");
+    if (store->get(l.id).error.code != caliper_codes::kLoaderNotFound)
+        return fail(caliper_codes::kLoaderExists,
+                    "A loader " + l.id + " exists already; loader.update changes it.", "args.text");
     if (Error e = check_loader_input(l, ctx.invocation.origin)) return CommandOutput::fail(e);
     if (Error e = store->save(l)) return CommandOutput::fail(loader_save_error(e));
     provider->touch();
@@ -303,15 +321,16 @@ CommandOutput Session::Impl::loader_update(const CommandContext& ctx) {
     const json& a = ctx.invocation.args;
     const std::string id = str_arg(a, "id");
     LoaderStore::LoaderGet before = store->get(id);
-    if (before.error.code == "loader.not_found")
-        return fail("loader.not_found", "There is no saved loader " + id + "; loader.list shows them.", "args.id");
+    if (before.error.code == caliper_codes::kLoaderNotFound)
+        return fail(caliper_codes::kLoaderNotFound, "There is no saved loader " + id + "; loader.list shows them.",
+                    "args.id");
     LoaderParse parsed = parse_loader(str_arg(a, "text"));
     if (parsed.error)
-        return fail("loader.invalid", parsed.error.message + " (" + parsed.error.code + ")",
+        return fail(caliper_codes::kLoaderInvalid, parsed.error.message + " (" + parsed.error.code + ")",
                     parsed.error.where.empty() ? "args.text" : "args.text " + parsed.error.where);
     if (parsed.loader.id != id)
-        return fail("loader.id_mismatch", "The recipe's [loader] id is " + parsed.loader.id + ", not " + id + ".",
-                    "args.text");
+        return fail(caliper_codes::kLoaderIdMismatch,
+                    "The recipe's [loader] id is " + parsed.loader.id + ", not " + id + ".", "args.text");
     if (Error e = check_loader_input(parsed.loader, ctx.invocation.origin)) return CommandOutput::fail(e);
     const std::string previous = before.record.recipe;
     if (Error e = store->save(parsed.loader)) return CommandOutput::fail(loader_save_error(e));
@@ -334,7 +353,7 @@ CommandOutput Session::Impl::loader_update(const CommandContext& ctx) {
     if (old.error) return CommandOutput::ok(std::move(result));  // a broken recipe cannot be saved back
     auto undo = [this, id, previous, now]() -> Error {
         if (store->get(id).record.recipe != now)
-            return Error("history.conflict", "The loader " + id + " changed since it was updated.", id);
+            return Error(caliper_codes::kHistoryConflict, "The loader " + id + " changed since it was updated.", id);
         LoaderParse p = parse_loader(previous);
         if (p.error) return p.error;
         Error e = store->save(p.loader);
@@ -343,7 +362,8 @@ CommandOutput Session::Impl::loader_update(const CommandContext& ctx) {
     };
     auto redo = [this, id, previous, now, run]() -> Error {
         if (store->get(id).record.recipe != previous)
-            return Error("history.conflict", "The loader " + id + " changed since its update was undone.", id);
+            return Error(caliper_codes::kHistoryConflict,
+                         "The loader " + id + " changed since its update was undone.", id);
         LoaderParse p = parse_loader(now);
         if (p.error) return p.error;
         if (Error e = store->save(p.loader)) return e;
@@ -361,7 +381,7 @@ CommandOutput Session::Impl::loader_run(const CommandContext& ctx) {
     RunResult r = run_loader(id, python_approved(ctx.invocation), &ms);
     if (r.error) {
         Error e = r.error;
-        if (e.code == "loader.not_found") e.where = "args.id";
+        if (e.code == caliper_codes::kLoaderNotFound) e.where = "args.id";
         return CommandOutput::fail(e);
     }
     json outputs = json::array();
@@ -376,13 +396,14 @@ CommandOutput Session::Impl::loader_delete(const CommandContext& ctx) {
     const json& a = ctx.invocation.args;
     const std::string id = str_arg(a, "id");
     if (bool_arg(a, "keep_outputs", false))
-        return fail("loader.unsupported",
+        return fail(caliper_codes::kLoaderUnsupported,
                     "Keeping the outputs of a deleted loader is not available yet; delete it without keep_outputs, "
                     "or keep the loader.",
                     "args.keep_outputs");
     LoaderStore::LoaderGet got = store->get(id);
-    if (got.error.code == "loader.not_found")
-        return fail("loader.not_found", "There is no saved loader " + id + "; loader.list shows them.", "args.id");
+    if (got.error.code == caliper_codes::kLoaderNotFound)
+        return fail(caliper_codes::kLoaderNotFound, "There is no saved loader " + id + "; loader.list shows them.",
+                    "args.id");
     const auto outputs = outputs_by_loader();
     const auto it = outputs.find(id);
     const json removed = it == outputs.end() ? json::array() : json(it->second);
@@ -392,8 +413,8 @@ CommandOutput Session::Impl::loader_delete(const CommandContext& ctx) {
     json result{{"id", id}, {"removed", removed}};
     if (got.error) return CommandOutput::ok(std::move(result));  // a broken recipe cannot be saved back
     auto undo = [this, id, recipe]() -> Error {
-        if (store->get(id).error.code != "loader.not_found")
-            return Error("history.conflict", "A loader " + id + " exists again.", id);
+        if (store->get(id).error.code != caliper_codes::kLoaderNotFound)
+            return Error(caliper_codes::kHistoryConflict, "A loader " + id + " exists again.", id);
         LoaderParse p = parse_loader(recipe);
         if (p.error) return p.error;
         Error e = store->save(p.loader);
@@ -402,8 +423,9 @@ CommandOutput Session::Impl::loader_delete(const CommandContext& ctx) {
     };
     auto redo = [this, id, recipe]() -> Error {
         LoaderStore::LoaderGet now = store->get(id);
-        if (now.error.code == "loader.not_found" || now.record.recipe != recipe)
-            return Error("history.conflict", "The loader " + id + " changed since its deletion was undone.", id);
+        if (now.error.code == caliper_codes::kLoaderNotFound || now.record.recipe != recipe)
+            return Error(caliper_codes::kHistoryConflict,
+                         "The loader " + id + " changed since its deletion was undone.", id);
         Error e = store->remove(id);
         provider->touch();
         return e;

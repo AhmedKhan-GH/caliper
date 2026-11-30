@@ -78,7 +78,7 @@ if(APPLE AND TARGET caliper_producer)
             "CALIPER_WGSL_FROM_SOURCE=ON, which needs Rust, and CALIPER_WITH_BUILDER=ON.")
     endif()
     nanobind_add_module(_producer NB_STATIC src/_producer.mm)
-    target_include_directories(_producer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(_producer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src)
     target_compile_options(_producer PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     set_target_properties(_producer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
@@ -100,9 +100,8 @@ endif()
 install(TARGETS _netio LIBRARY DESTINATION caliper COMPONENT python)
 
 # The viewer process ships inside the wheel as caliper/bin/caliper-viewer.
-if(TARGET caliper_viewer)
-    set_target_properties(caliper_viewer PROPERTIES OUTPUT_NAME caliper-viewer)
-    install(TARGETS caliper_viewer RUNTIME DESTINATION caliper/bin COMPONENT python)
+if(TARGET caliper-viewer)
+    install(TARGETS caliper-viewer RUNTIME DESTINATION caliper/bin COMPONENT python)
 endif()
 
 # The widget agent sidecar (caliper[agent]) ships the command table and widget scope

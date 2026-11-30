@@ -3,6 +3,7 @@
 // The report holds the fixture name, piece count, nonempty pixels, notes, and device level.
 #include "scene_selftest.h"
 
+#include "../../../src/caliper_codes.gen.h"
 #include "../../../tests/scene/primitive_rows.h"
 #include "renderer/webgpu_backend.h"
 #include "draw/draw_runtime.h"
@@ -102,7 +103,7 @@ bool scene_selftest_poll(caliper_gfx::Backend& b, std::string* report) {
         errors.push(std::move(error));
         const std::string note = entity + ": " + status.error.code + ": " + status.error.message;
         explicit_refusals &= status.state == caliper_draw::DrawState::refused &&
-                             status.error.code == "program.browser_refused" &&
+                             status.error.code == caliper_codes::kProgramBrowserRefused &&
                              std::find(r.view->notes().begin(), r.view->notes().end(), note) != r.view->notes().end();
     }
     for (const auto& note : r.view->notes()) notes.push(Json(note));

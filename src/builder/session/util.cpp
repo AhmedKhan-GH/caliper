@@ -1,3 +1,4 @@
+#include "caliper_codes.gen.h"
 #include "util.h"
 
 #include <caliper_builder/loaders/paths.h>
@@ -71,14 +72,15 @@ Error read_file_bounded(const std::string& path, std::size_t max, std::string* o
     std::error_code ec;
     const fs::path p = fs::u8path(path);
     const auto size = fs::file_size(p, ec);
-    if (ec) return Error("session.io", "The file could not be read.", path);
+    if (ec) return Error(caliper_codes::kSessionIo, "The file could not be read.", path);
     if (size > max)
         return Error(too_large_code, "The file is larger than its limit of " + std::to_string(max) + " bytes.", path);
     std::ifstream in(p, std::ios::binary);
-    if (!in) return Error("session.io", "The file could not be opened.", path);
+    if (!in) return Error(caliper_codes::kSessionIo, "The file could not be opened.", path);
     std::string text(static_cast<std::size_t>(size), '\0');
     in.read(text.data(), static_cast<std::streamsize>(text.size()));
-    if (static_cast<std::size_t>(in.gcount()) != text.size()) return Error("session.io", "The file could not be read.", path);
+    if (static_cast<std::size_t>(in.gcount()) != text.size())
+        return Error(caliper_codes::kSessionIo, "The file could not be read.", path);
     // A file that grew since its size was taken is refused rather than read in part.
     if (in.peek() != std::ifstream::traits_type::eof())
         return Error(too_large_code, "The file changed while it was read.", path);
@@ -91,8 +93,8 @@ Error write_file_atomic(const std::string& path, const std::string& text) {
     const fs::path target = fs::u8path(path);
     std::error_code ec;
     if (touches_protected_file(path))
-        return Error("session.protected_file", "The file is, or leads to, a protected settings file, so it was not written.",
-                     path);
+        return Error(caliper_codes::kSessionProtectedFile,
+                     "The file is, or leads to, a protected settings file, so it was not written.", path);
     fs::create_directories(target.parent_path(), ec);
 #ifdef _WIN32
     const long pid = static_cast<long>(_getpid());
@@ -104,17 +106,17 @@ Error write_file_atomic(const std::string& path, const std::string& text) {
     // A name that is already there, such as a link, is removed, not written through.
     fs::remove(temp, ec);
     if (touches_protected_file(temp.u8string()))
-        return Error("session.protected_file", "The file is, or leads to, a protected settings file, so it was not written.",
-                     path);
+        return Error(caliper_codes::kSessionProtectedFile,
+                     "The file is, or leads to, a protected settings file, so it was not written.", path);
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out) return Error("session.io", "The file could not be written.", path);
+        if (!out) return Error(caliper_codes::kSessionIo, "The file could not be written.", path);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
         out.flush();
         if (!out) {
             out.close();
             fs::remove(temp, ec);
-            return Error("session.io", "The file could not be written.", path);
+            return Error(caliper_codes::kSessionIo, "The file could not be written.", path);
         }
     }
     fs::rename(temp, target, ec);
@@ -125,7 +127,7 @@ Error write_file_atomic(const std::string& path, const std::string& text) {
         fs::rename(temp, target, ec2);
         if (ec2) {
             fs::remove(temp, ec2);
-            return Error("session.io", "The file could not be put in place.", path);
+            return Error(caliper_codes::kSessionIo, "The file could not be put in place.", path);
         }
     }
     return {};

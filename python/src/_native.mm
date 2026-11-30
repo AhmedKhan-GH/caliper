@@ -67,6 +67,7 @@
 
 #include "dlpack.h"
 #include "embed/render_stats.h"   // copy counters and frame statistics (host-internal, in-tree)
+#include "env_gen.h"
 
 #include <pthread.h>
 #include <signal.h>
@@ -487,9 +488,9 @@ constexpr int kMaxStats = 8;
 class Core {
 public:
     explicit Core(std::optional<std::string> data_dir) {
-        const char* e = std::getenv("CALIPER_PY_LOG");
+        const char* e = std::getenv(caliper_env::kPyLog);
         log_.echo = e && *e && std::strcmp(e, "0") != 0;
-        const char* la = std::getenv("CALIPER_PY_LIVE_APPLY");
+        const char* la = std::getenv(caliper_env::kPyLiveApply);
         heatmap_live_apply_ = la && *la ? std::strcmp(la, "0") != 0 : kHeatmapImageViaLiveApply;
         if (data_dir) data_dir_ = *data_dir;
         CaliperCoreDesc d{};

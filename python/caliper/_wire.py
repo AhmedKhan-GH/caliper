@@ -46,6 +46,8 @@ else:
         spec.loader.exec_module(module)
         return module
 
+    _codes_gen = _load_sibling("_codes_gen")
+    _versions_gen = _load_sibling("_versions_gen")
     _interpret_protocol = _load_sibling("_interpret_protocol")
     _intervention_protocol = _load_sibling("_intervention_protocol")
     _wire_frame = _load_sibling("_wire_frame")
@@ -62,7 +64,7 @@ def _export(module):
     for name, value in vars(module).items():
         if name.startswith("__") or name in ("np", "dataclass", "field", "Any", "ClassVar",
                                             "enum", "json", "math", "re", "struct",
-                                            "_f", "_p", "_r", "_s", "_sys", "_prefix"):
+                                            "_f", "_p", "_r", "_s", "_v", "_sys", "_prefix"):
             continue
         g[name] = value
 
@@ -88,7 +90,7 @@ __all__ = [
     "SceneUpdate", "SceneTransforms", "SceneClear", "SceneClasses", "entity_path_ok",
     "scene_view_info", "resolve_scene_data_view",
     "Text", "Recordings", "RecordingOpen", "Cursor", "TimeState", "stamp_text_ok",
-    "SplitUpdates",
+    "SplitUpdates", "split_update",
     "Program", "ProgramState", "Resource", "SplitResources", "resource_parts",
 ]
 

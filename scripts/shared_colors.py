@@ -240,7 +240,7 @@ def render_colormap_tables_h(data: dict[str, Any]) -> str:
         lines.append("")
     lines += [
         "// The 256-entry table of a built-in colormap id, or nullptr for an id outside 0 to 15.",
-        "// Ids 0 to 2 are the host's viridis, magma and rdbu, id 3 is greys, ids 4 to 15 are the",
+        "// Ids 0 to 2 are built-in viridis, magma and rdbu, id 3 is greys, ids 4 to 15 are the",
         "// tables above.",
         "inline const uint32_t* builtin_lut(int32_t id) {",
         "    static const struct Greys {",
@@ -566,7 +566,7 @@ def render_page_index_html_block(data: dict[str, Any]) -> str:
     lines = []
     for css_name, tok_name in css_entries:
         r, g, b = by_name[tok_name]
-        lines.append(f"    --{css_name}: #{r:02x}{g:02x}{b:02x};")
+        lines.append(f"    --caliper-{css_name}: #{r:02x}{g:02x}{b:02x};")
     return "\n".join(lines) + "\n"
 
 
@@ -576,7 +576,7 @@ def render_blueprint_index_html_block(data: dict[str, Any]) -> str:
     lines = []
     for name in css_order:
         r, g, b = by_name[name]
-        lines.append(f"    --{name}: #{r:02x}{g:02x}{b:02x};")
+        lines.append(f"    --caliper-{name}: #{r:02x}{g:02x}{b:02x};")
     return "\n".join(lines) + "\n"
 
 

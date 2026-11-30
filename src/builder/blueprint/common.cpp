@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -307,12 +308,12 @@ bool check_values(const json& v, const std::string& path, int depth, std::size_t
                   bool allow_null) {
     const std::string where = path.empty() ? std::string("the document") : path;
     if (++count > limits::kValues) {
-        sink.error("blueprint.too_many", "The document holds more than " + std::to_string(limits::kValues) + " values.",
+        sink.error(caliper_codes::kBlueprintTooMany, "The document holds more than " + std::to_string(limits::kValues) + " values.",
                    path);
         return false;
     }
     if ((v.is_array() || v.is_object()) && depth > limits::kDepth) {
-        sink.error("blueprint.too_deep",
+        sink.error(caliper_codes::kBlueprintTooDeep,
                    where + " nests more than " + std::to_string(limits::kDepth) + " levels of tables and arrays.",
                    path);
         return false;
@@ -320,37 +321,37 @@ bool check_values(const json& v, const std::string& path, int depth, std::size_t
     switch (v.type()) {
         case json::value_t::null:
             if (allow_null) return true;
-            sink.error("blueprint.wrong_type", where + " is null, which a blueprint cannot hold.", path);
+            sink.error(caliper_codes::kBlueprintWrongType, where + " is null, which a blueprint cannot hold.", path);
             return false;
         case json::value_t::boolean: return true;
         case json::value_t::number_integer: {
             const std::int64_t i = v.get<std::int64_t>();
             if (i > limits::kMaxSafeInteger || i < -limits::kMaxSafeInteger) {
-                sink.error("blueprint.out_of_range", where + " is an integer outside +-(2^53 - 1).", path);
+                sink.error(caliper_codes::kBlueprintOutOfRange, where + " is an integer outside +-(2^53 - 1).", path);
                 return false;
             }
             return true;
         }
         case json::value_t::number_unsigned:
             if (v.get<std::uint64_t>() > static_cast<std::uint64_t>(limits::kMaxSafeInteger)) {
-                sink.error("blueprint.out_of_range", where + " is an integer outside +-(2^53 - 1).", path);
+                sink.error(caliper_codes::kBlueprintOutOfRange, where + " is an integer outside +-(2^53 - 1).", path);
                 return false;
             }
             return true;
         case json::value_t::number_float:
             if (!std::isfinite(v.get<double>())) {
-                sink.error("blueprint.out_of_range", where + " is not a finite number.", path);
+                sink.error(caliper_codes::kBlueprintOutOfRange, where + " is not a finite number.", path);
                 return false;
             }
             return true;
         case json::value_t::string: {
             const auto& s = v.get_ref<const std::string&>();
             if (!valid_utf8(s)) {
-                sink.error("blueprint.bad_value", where + " is not valid UTF-8.", path);
+                sink.error(caliper_codes::kBlueprintBadValue, where + " is not valid UTF-8.", path);
                 return false;
             }
             if (s.size() > limits::kStringChars && code_points(s) > limits::kStringChars) {
-                sink.error("blueprint.string_too_long",
+                sink.error(caliper_codes::kBlueprintStringTooLong,
                            where + " is longer than " + std::to_string(limits::kStringChars) + " characters.", path);
                 return false;
             }
@@ -358,7 +359,7 @@ bool check_values(const json& v, const std::string& path, int depth, std::size_t
         }
         case json::value_t::binary:
         case json::value_t::discarded:
-            sink.error("blueprint.wrong_type", where + " is not a value a blueprint can hold.", path);
+            sink.error(caliper_codes::kBlueprintWrongType, where + " is not a value a blueprint can hold.", path);
             return false;
         case json::value_t::array: {
             bool ok = true;
@@ -377,12 +378,12 @@ bool check_values(const json& v, const std::string& path, int depth, std::size_t
                 const std::string& key = it.key();
                 const std::string child = key_path(path, key);
                 if (!valid_utf8(key)) {
-                    sink.error("blueprint.bad_value", "A key in " + where + " is not valid UTF-8.", path);
+                    sink.error(caliper_codes::kBlueprintBadValue, "A key in " + where + " is not valid UTF-8.", path);
                     ok = false;
                     continue;
                 }
                 if (key.size() > limits::kStringChars && code_points(key) > limits::kStringChars) {
-                    sink.error("blueprint.string_too_long", "A key in " + where + " is too long.", path);
+                    sink.error(caliper_codes::kBlueprintStringTooLong, "A key in " + where + " is too long.", path);
                     ok = false;
                     continue;
                 }

@@ -29,11 +29,12 @@ import time
 import weakref
 
 from . import _wire
+from ._codes_gen import PROGRAM_UNAVAILABLE
 
 __all__ = ["enable", "disable", "enabled", "capabilities", "ProgramsPort", "LINGER_S"]
 
 LINGER_S = 5.0                     # programs outlive the last viewer with ``programs`` this long
-UNAVAILABLE = "program.unavailable"
+UNAVAILABLE = PROGRAM_UNAVAILABLE
 _PERIOD_S = 1.0 / _wire.PROGRAM_STATE_RATE_HZ
 
 _lock = threading.Lock()

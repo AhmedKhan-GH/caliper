@@ -6,7 +6,12 @@ on:
     # The docs, the design pages, their theme, and the sources the docs embed as snippets.
     paths: ['site/**', 'docs/**', 'design/**', 'docs-theme/**', 'mkdocs.yml',
             'sdk/include/**', 'include/caliper/**', 'python/caliper/**', 'examples/**', 'roadmap/**',
-            'candidates/**', 'pyproject.toml', 'web/docs-embed/**', '.github/workflows/pages.yml']
+            'candidates/**', 'pyproject.toml', '.gitmodules', 'third_party/*',
+            'cmake/Dependencies.cmake', 'web/package.json', 'web/docs-embed/**',
+            'web/wasm/emscripten-version.txt', 'registry/**',
+            'scripts/registry.py', 'scripts/registry_examples.py',
+            'scripts/generate_examples_docs.py', 'scripts/generate_packages_reference.py',
+            '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   actions: read
@@ -36,6 +41,7 @@ jobs:
       # The docs (MkDocs Material) are served under /docs/ on the same Pages
       # site; --strict keeps the snippet-embedded headers honest.
       # awesome-nav builds the navigation from the docs/ folders and their .nav.yml files.
+      # mkdocs-gen-files generates the Packages and Dependencies page from repository manifests.
       # mkdocstrings and its Python handler render the Python API reference from the docstrings.
       # The sternbild-docs package supplies the theme, the roadmap pages and the docs checks.
       # Pinned in [project.optional-dependencies].docs in pyproject.toml, as in the Docs workflow,
@@ -53,10 +59,12 @@ jobs:
       # The design pages are checked, not published: they build into
       # build/design-site, which the Pages artifact below leaves out.
       - run: mkdocs build --strict -f design/mkdocs.yml
-      # Assemble the Pages artifact: landing page at /, wiki at /docs/.
+      - run: python site/build_examples.py
+      # Assemble the Pages artifact: landing page at /, examples at /examples/, wiki at /docs/.
       - run: |
           mkdir -p _pages
           cp -r site/. _pages/
+          rm -rf _pages/build_examples.py _pages/templates _pages/__pycache__
           cp -r build/wiki-site _pages/docs
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

@@ -1,3 +1,5 @@
 nav:
   - index.md
   - MNIST: mnist.md
+  - glob: "*.md"
+    ignore_no_matches: true

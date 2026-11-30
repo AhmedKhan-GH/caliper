@@ -12,6 +12,8 @@
 // then stops it with SIGTERM and reads what it left in the workspace.
 #include <doctest/doctest.h>
 
+#include "../src/caliper_versions.gen.h"
+
 #include "api/command_gateway.h"
 #include "builder/app_session.h"
 #include "builder/panel_renderer.h"
@@ -551,8 +553,9 @@ TEST_CASE("app session: the host serves app.info, app.instruments, app.launch, c
     FrameLoop loop;
     AppSession::Hooks h;
     h.info_json = [] {
-        return std::string(R"({"abi_epoch":4,"host":"0.6.0","libtorch":null,"sdk":"0.3.0",)"
-                           R"("services":["caliper.log.v1"],"ui_stack":null})");
+        return std::string(R"({"abi_epoch":)" CALIPER_VERSION_ABI_EPOCH_STR
+                           R"(,"host":"0.6.0","libtorch":null,"sdk":")" CALIPER_VERSION_SDK_VERSION
+                           R"(","services":["caliper.log.v1"],"ui_stack":null})");
     };
     h.instruments_json = [] {
         return std::string(R"({"instruments":[{"status":"READY","id":"dev.example.one","version":"1.0.0",)"

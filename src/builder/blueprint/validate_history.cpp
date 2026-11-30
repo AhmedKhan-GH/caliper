@@ -6,6 +6,7 @@
 #include "validate_additions.h"
 
 #include <set>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -70,15 +71,15 @@ void validate_history(const AdditionsCheck& c) {
         const std::vector<const Source*> chain = chain_path(s, src);
         if (src.history) {
             if (*src.history < 0 || *src.history > kMaxHistory)
-                c.sink.error("blueprint.out_of_range", "history must be an integer from 0 to 65,536.", path + ".history");
+                c.sink.error(caliper_codes::kBlueprintOutOfRange, "history must be an integer from 0 to 65,536.", path + ".history");
             else if (!chain.empty() && !live_root(chain))
-                c.sink.error("blueprint.history_not_allowed",
+                c.sink.error(caliper_codes::kBlueprintHistoryNotAllowed,
                              "The source " + src.id +
                                  " does not come from a live tensor, so the app keeps no steps of it; history "
                                  "applies to a source whose root is a live: catalog source.",
                              path + ".history");
             else if (has_window(chain))
-                c.sink.error("blueprint.history_not_allowed",
+                c.sink.error(caliper_codes::kBlueprintHistoryNotAllowed,
                              "The source " + src.id +
                                  " reads kept steps through a window, so it keeps no steps of its own.",
                              path + ".history");
@@ -88,11 +89,11 @@ void validate_history(const AdditionsCheck& c) {
             if (t.op != TransformOp::window) continue;
             const std::string tp = index_path(path + ".transform", j);
             if (j != 0) {
-                c.sink.error("blueprint.bad_transform", "A window is the first step of a source.", tp);
+                c.sink.error(caliper_codes::kBlueprintBadTransform, "A window is the first step of a source.", tp);
                 continue;
             }
             if (!src.from) {
-                c.sink.error("blueprint.bad_transform",
+                c.sink.error(caliper_codes::kBlueprintBadTransform,
                              "A window stacks the kept steps of the source that from names, and " + src.id +
                                  " has no from.",
                              tp);
@@ -100,10 +101,10 @@ void validate_history(const AdditionsCheck& c) {
             }
             const bool ends = t.start || t.stop || t.references.count("start") || t.references.count("stop");
             if ((t.steps || t.references.count("steps")) && ends)
-                c.sink.error("blueprint.bad_transform", "A window takes steps, or start and stop, but not both.", tp);
+                c.sink.error(caliper_codes::kBlueprintBadTransform, "A window takes steps, or start and stop, but not both.", tp);
             // The range of steps, start and stop: validate.cpp, through integer_places().
             if (t.start && t.stop && *t.start > *t.stop)
-                c.sink.error("blueprint.out_of_range", "start must not be after stop.", tp + ".start");
+                c.sink.error(caliper_codes::kBlueprintOutOfRange, "start must not be after stop.", tp + ".start");
             const Source* from = find_source(s, *src.from);
             if (!from) continue;   // the validator reports the unknown source
             const std::vector<const Source*> kept = chain_path(s, *from);
@@ -111,13 +112,13 @@ void validate_history(const AdditionsCheck& c) {
             for (const Source* p : kept)
                 for (const Transform& k : p->transforms) reads_reference = reads_reference || !k.references.empty();
             if (reads_reference)
-                c.sink.error("blueprint.reference_in_history",
+                c.sink.error(caliper_codes::kBlueprintReferenceInHistory,
                              "The window reads the kept steps of " + from->id +
                                  ", whose own steps read a reference; the app keeps values before such a step, so a "
                                  "window cannot stack them. Move the referenced step after the window.",
                              tp);
             else if (!kept.empty() && !keeps_steps(s, *from))
-                c.sink.error("blueprint.no_history",
+                c.sink.error(caliper_codes::kBlueprintNoHistory,
                              "The source " + from->id +
                                  " keeps no steps, so the window has nothing to stack. Give it history, or read a "
                                  "live tensor source without from.",
@@ -131,16 +132,16 @@ void validate_history(const AdditionsCheck& c) {
         const std::string path = index_path("control", i);
         if (ctl.kind == ControlKind::transport) {
             if (transport)
-                c.sink.error("blueprint.too_many", "A blueprint has at most one transport control.", path);
+                c.sink.error(caliper_codes::kBlueprintTooMany, "A blueprint has at most one transport control.", path);
             transport = true;
         }
         if (o.speed && ctl.kind != ControlKind::transport)
-            c.sink.error("blueprint.unknown_option", "speed is an option of a transport control.", path + ".options.speed");
+            c.sink.error(caliper_codes::kBlueprintUnknownOption, "speed is an option of a transport control.", path + ".options.speed");
         else if (o.speed && !(*o.speed >= 0.1 && *o.speed <= 1000.0))
-            c.sink.error("blueprint.out_of_range", "speed must be from 0.1 to 1,000 steps a second.",
+            c.sink.error(caliper_codes::kBlueprintOutOfRange, "speed must be from 0.1 to 1,000 steps a second.",
                          path + ".options.speed");
         if (o.keys && ctl.kind != ControlKind::transport)
-            c.sink.error("blueprint.unknown_option", "keys is an option of a transport control.", path + ".options.keys");
+            c.sink.error(caliper_codes::kBlueprintUnknownOption, "keys is an option of a transport control.", path + ".options.keys");
     }
 }
 

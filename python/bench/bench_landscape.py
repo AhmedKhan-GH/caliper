@@ -43,6 +43,8 @@ import sys
 import time
 from pathlib import Path
 
+from caliper._env_gen import CALIPER_BENCH_GRID, CALIPER_NOTEBOOK_STEPS, CALIPER_SESSION
+
 REPO = Path(__file__).resolve().parents[2]
 NOTEBOOK = REPO / "demos" / "loss_landscape" / "loss_landscape.ipynb"
 
@@ -53,11 +55,11 @@ def load() -> float:
 
 def notebook(steps: int) -> dict:
     """The notebook's namespace after its setup cells."""
-    os.environ["CALIPER_SESSION"] = "0"
-    os.environ["CALIPER_NOTEBOOK_STEPS"] = str(steps)
+    os.environ[CALIPER_SESSION] = "0"
+    os.environ[CALIPER_NOTEBOOK_STEPS] = str(steps)
     sys.path.insert(0, str(NOTEBOOK.parent))
     ns = {"__name__": "loss_landscape"}
-    grid = int(os.environ.get("CALIPER_BENCH_GRID", "0"))
+    grid = int(os.environ.get(CALIPER_BENCH_GRID, "0"))
     for cell in json.loads(NOTEBOOK.read_text())["cells"]:
         if cell["cell_type"] == "code" and cell["id"] not in ("widgets", "run", "random", "close"):
             exec(compile("".join(cell["source"]), f"{NOTEBOOK.name}:{cell['id']}", "exec"), ns)
@@ -345,7 +347,7 @@ def main() -> None:
     ap.add_argument("--picture", action="store_true")
     args = ap.parse_args()
     if args.grid:
-        os.environ["CALIPER_BENCH_GRID"] = str(args.grid)        # read by every child
+        os.environ[CALIPER_BENCH_GRID] = str(args.grid)        # read by every child
     if args.drain:
         return drain(args.drain)
     if args.run:
@@ -388,10 +390,10 @@ def main() -> None:
                     f"step {r['step_ms_median']:.2f} ms median")
             if mode == "events":
                 line += (f"; device {r['device_step_ms_when_behind']:.2f} ms a step while behind"
-                         f" the host, {r['lag_end_s']:.2f} s behind at the last step")
+                         f" the CPU, {r['lag_end_s']:.2f} s behind at the last step")
             if variant == "with" and mode in ("events", "sync"):
                 line += (f"; surfaces {sum(r['surface_s']):.2f} s in all ({min(r['surface_s']):.3f}"
-                         f" to {max(r['surface_s']):.3f} s each); the host step holding a surface "
+                         f" to {max(r['surface_s']):.3f} s each); the CPU step holding a surface "
                          f"{min(r['surface_step_ms']):.0f} to {max(r['surface_step_ms']):.0f} ms")
             if variant == "with" and mode == "events":
                 line += (f"; device lag after a surface {min(r['lag_after_surface_s']):.3f} to "

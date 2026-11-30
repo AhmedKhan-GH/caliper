@@ -2,6 +2,8 @@
 // the one file of the module that includes duckdb.hpp.
 #include "db.h"
 
+#include "caliper_codes.gen.h"
+#include "duckdb_sizing.h"
 #include "progress_watchdog.h"
 
 #include <duckdb.hpp>
@@ -44,10 +46,10 @@ std::string message_of(const std::exception& e) {
 
 Error error_of(duckdb::ExceptionType type, const std::string& message) {
     if (type == duckdb::ExceptionType::PERMISSION) {
-        return Error("loader.path_not_allowed", "The database refused to read a path: " + message);
+        return Error(caliper_codes::kLoaderPathNotAllowed, "The database refused to read a path: " + message);
     }
-    if (type == duckdb::ExceptionType::INTERRUPT) return Error("query.timeout", "The query was interrupted.");
-    return Error("loader.sql", message);
+    if (type == duckdb::ExceptionType::INTERRUPT) return Error(caliper_codes::kQueryTimeout, "The query was interrupted.");
+    return Error(caliper_codes::kLoaderSql, message);
 }
 
 Error error_of(duckdb::QueryResult& r) { return error_of(r.GetErrorType(), r.GetError()); }
@@ -57,7 +59,7 @@ Error error_of(const std::exception& e) {
         duckdb::ErrorData data(e);
         return error_of(data.Type(), data.Message());
     } catch (...) {
-        return Error("loader.sql", e.what());
+        return Error(caliper_codes::kLoaderSql, e.what());
     }
 }
 
@@ -117,8 +119,16 @@ Error Db::open(const std::string& path, const DbOptions& options, std::unique_pt
         if (!options.temp_directory.empty()) {
             config.SetOptionByName("temp_directory", duckdb::Value(options.temp_directory));
         }
+        const std::string mem_limit =
+            options.memory_limit.empty()
+                ? caliper_host::duckdb_limits_for(
+                      "DATA", caliper_host::duckdb_default_limits(
+                                  caliper_host::kWorkspaceDuckDBLimits,
+                                  caliper_host::machine_resources()))
+                      .memory_limit
+                : options.memory_limit;
         config.SetOptionByName("threads", duckdb::Value::BIGINT(options.threads));
-        config.SetOptionByName("memory_limit", duckdb::Value(options.memory_limit));
+        config.SetOptionByName("memory_limit", duckdb::Value(mem_limit));
         config.SetOptionByName("autoinstall_known_extensions", duckdb::Value::BOOLEAN(false));
         config.SetOptionByName("autoload_known_extensions", duckdb::Value::BOOLEAN(false));
         config.SetOptionByName("allow_community_extensions", duckdb::Value::BOOLEAN(false));
@@ -135,7 +145,7 @@ Error Db::open(const std::string& path, const DbOptions& options, std::unique_pt
         db->impl_->db = std::make_unique<duckdb::DuckDB>(path.empty() ? nullptr : path.c_str(), &config);
         db->impl_->con = std::make_unique<duckdb::Connection>(*db->impl_->db);
     } catch (const std::exception& e) {
-        return Error("loader.database", "The workspace database could not be opened: " + message_of(e), path);
+        return Error(caliper_codes::kLoaderDatabase, "The workspace database could not be opened: " + message_of(e), path);
     }
     *out = std::move(db);
     return {};
@@ -180,7 +190,7 @@ Error Db::scalar(const std::string& sql, int64_t* out) {
     json r;
     if (Error e = rows(sql, &r)) return e;
     if (r.empty() || r[0].empty() || !r[0][0].is_number_integer()) {
-        return Error("loader.sql", "The query did not return an integer.");
+        return Error(caliper_codes::kLoaderSql, "The query did not return an integer.");
     }
     *out = r[0][0].get<int64_t>();
     return {};
@@ -204,10 +214,10 @@ Error check_one(duckdb::Connection& con, const std::string& sql, duckdb::Stateme
     try {
         auto statements = con.ExtractStatements(sql);
         if (statements.size() != 1 || statements[0]->type != type) {
-            return Error("loader.sql_not_select", std::string("The SQL must be exactly one ") + what + " statement.");
+            return Error(caliper_codes::kLoaderSqlNotSelect, std::string("The SQL must be exactly one ") + what + " statement.");
         }
     } catch (const std::exception& e) {
-        return Error("loader.sql", "The SQL does not parse: " + message_of(e));
+        return Error(caliper_codes::kLoaderSql, "The SQL does not parse: " + message_of(e));
     }
     return {};
 }
@@ -222,22 +232,21 @@ Error Db::check_create(const std::string& sql) {
     return check_one(*impl_->con, sql, duckdb::StatementType::CREATE_STATEMENT, "CREATE");
 }
 
-QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms) {
+QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms, uint64_t cursor) {
     QueryResult result;
     const auto start = std::chrono::steady_clock::now();
     if (row_limit < 1) row_limit = 1;
-    if (row_limit > kMaxQueryRows) row_limit = kMaxQueryRows;
     if (timeout_ms == 0) timeout_ms = default_query_silence_ms();
     duckdb::Connection& con = *impl_->con;
     std::vector<duckdb::unique_ptr<duckdb::SQLStatement>> statements;
     try {
         statements = con.ExtractStatements(sql);
     } catch (const std::exception& e) {
-        result.error = Error("loader.sql", "The SQL does not parse: " + message_of(e));
+        result.error = Error(caliper_codes::kLoaderSql, "The SQL does not parse: " + message_of(e));
         return result;
     }
     if (statements.size() != 1 || statements[0]->type != duckdb::StatementType::SELECT_STATEMENT) {
-        result.error = Error("loader.sql_not_select", "The SQL must be exactly one SELECT statement.");
+        result.error = Error(caliper_codes::kLoaderSqlNotSelect, "The SQL must be exactly one SELECT statement.");
         return result;
     }
     try {
@@ -312,28 +321,47 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
             for (duckdb::idx_t i = 0; i < r->ColumnCount(); ++i) {
                 result.columns.push_back({r->names[i], r->types[i].ToString()});
             }
-            uint64_t count = 0;
-            bool full = false;
-            while (!full) {
+            uint64_t seen = 0;
+            uint64_t materialized = 0;
+            while (true) {
                 auto chunk = r->Fetch();
                 if (!chunk || chunk->size() == 0) {
                     if (r->HasError()) result.error = error_of(*r);
                     break;
                 }
-                watchdog.touch(static_cast<uint64_t>(chunk->size()));
-                for (duckdb::idx_t row = 0; row < chunk->size(); ++row) {
-                    if (count == row_limit) {
-                        result.truncated = true;
-                        full = true;
-                        break;
-                    }
+                const uint64_t chunk_rows = static_cast<uint64_t>(chunk->size());
+                watchdog.touch(chunk_rows);
+                // Skip materializing cells when the chunk lies strictly before
+                // `cursor` or after the requested page is already full.
+                if (result.rows.size() >= row_limit || (cursor > seen && chunk_rows <= cursor - seen)) {
+                    seen += chunk_rows;
+                    continue;
+                }
+                const uint64_t start_row = cursor > seen ? (cursor - seen) : 0;
+                const uint64_t remaining = row_limit - static_cast<uint64_t>(result.rows.size());
+                const uint64_t take = std::min(chunk_rows - start_row, remaining);
+                const duckdb::idx_t begin_idx = static_cast<duckdb::idx_t>(start_row);
+                const duckdb::idx_t end_idx = static_cast<duckdb::idx_t>(start_row + take);
+                for (duckdb::idx_t row = begin_idx; row < end_idx; ++row) {
                     json values = json::array();
                     for (duckdb::idx_t col = 0; col < chunk->ColumnCount(); ++col) {
                         values.push_back(value_json(chunk->GetValue(col, row)));
                     }
                     result.rows.push_back(std::move(values));
-                    ++count;
-                    if ((count & 1023u) == 0) watchdog.touch(1024);
+                    ++materialized;
+                    if ((materialized & 1023u) == 0) watchdog.touch(1024);
+                }
+                seen += chunk_rows;
+            }
+            if (!result.error) {
+                result.total_rows = seen;
+                const uint64_t returned = static_cast<uint64_t>(result.rows.size());
+                if (seen > cursor && returned < (seen - cursor)) {
+                    result.truncated = true;
+                    result.next_cursor = cursor + returned;
+                } else {
+                    result.truncated = false;
+                    result.next_cursor.reset();
                 }
             }
         }
@@ -351,13 +379,15 @@ QueryResult Db::query(const std::string& sql, uint64_t row_limit, uint32_t timeo
     } catch (...) {
     }
     if (result.error && fired) {
-        result.error = Error("query.timeout",
+        result.error = Error(caliper_codes::kQueryTimeout,
                              "The query made no progress within its silence limit of " + std::to_string(timeout_ms) + " ms.");
     }
     if (result.error) {
         result.rows = json::array();
         result.columns.clear();
+        result.total_rows = 0;
         result.truncated = false;
+        result.next_cursor.reset();
     }
     result.elapsed_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

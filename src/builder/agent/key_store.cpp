@@ -5,6 +5,9 @@
 #include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/presets_json.h>
 
+#include "caliper_codes.gen.h"
+#include "env_gen.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -33,14 +36,14 @@ const char* const kOverrideVariables[] = {
     "PYDANTIC_AI_GATEWAY_API_KEY", "LOGFIRE_TOKEN",
     // The sidecar's test switch, which replaces the Claude API with a scripted
     // file; the app never passes it on.
-    "CALIPER_AGENT_TEST_SCRIPT",
+    caliper_env::kAgentTestScript,
 };
 
 // The variables a key reaches the sidecar in; each spawn keeps only the one of
 // the provider chosen.
-const char* const kKeyVariables[] = {"ANTHROPIC_API_KEY", "CALIPER_MODEL_API_KEY"};
+const char* const kKeyVariables[] = {"ANTHROPIC_API_KEY", caliper_env::kModelApiKey};
 constexpr const char* kCustomPrefix = "custom-";
-constexpr const char* kCustomKeyVariable = "CALIPER_MODEL_API_KEY";
+constexpr const char* kCustomKeyVariable = caliper_env::kModelApiKey;
 
 bool is_custom_account(const std::string& provider) {
     static const std::regex kCustom("^custom-[0-9a-f]{12}$");
@@ -50,9 +53,9 @@ bool is_custom_account(const std::string& provider) {
 Error check_provider(const std::string& provider) {
     static const std::regex kProvider("^[a-z][a-z0-9_-]{0,31}$");
     if (provider.size() > 32 || !std::regex_match(provider, kProvider))
-        return {"keystore.bad_provider", "A provider id is 1 to 32 characters of a-z, 0-9, _ and -, starting with a letter."};
+        return {caliper_codes::kKeystoreBadProvider, "A provider id is 1 to 32 characters of a-z, 0-9, _ and -, starting with a letter."};
     if (!is_provider(provider))
-        return {"keystore.bad_provider", "Caliper knows no provider called " + provider + "."};
+        return {caliper_codes::kKeystoreBadProvider, "Caliper knows no provider called " + provider + "."};
     return {};
 }
 
@@ -63,11 +66,11 @@ KeyNeed parse_need(const std::string& s) {
 }
 
 Error check_key(const std::string& key) {
-    if (key.empty()) return {"keystore.bad_key", "The key is empty."};
-    if (key.size() > kMaxKeyBytes) return {"keystore.bad_key", "The key is longer than 1024 bytes."};
+    if (key.empty()) return {caliper_codes::kKeystoreBadKey, "The key is empty."};
+    if (key.size() > kMaxKeyBytes) return {caliper_codes::kKeystoreBadKey, "The key is longer than 1024 bytes."};
     for (unsigned char c : key)
         if (c < 0x21 || c > 0x7E)
-            return {"keystore.bad_key", "The key holds a space, a control character or a non-ASCII character."};
+            return {caliper_codes::kKeystoreBadKey, "The key holds a space, a control character or a non-ASCII character."};
     return {};
 }
 
@@ -76,9 +79,9 @@ class UnsupportedKeyStore final : public KeyStore {
 protected:
     static Error unsupported() {
 #ifdef _WIN32
-        return {"keystore.unsupported", "Keeping a key in the Windows Credential Manager is planned but not built yet."};
+        return {caliper_codes::kKeystoreUnsupported, "Keeping a key in the Windows Credential Manager is planned but not built yet."};
 #else
-        return {"keystore.unsupported", "This system has no credential store that Caliper supports yet."};
+        return {caliper_codes::kKeystoreUnsupported, "This system has no credential store that Caliper supports yet."};
 #endif
     }
     Error do_set(const std::string&, const std::string&) override { return unsupported(); }
@@ -165,7 +168,7 @@ Error KeyStore::set(const std::string& provider, const std::string& key) {
     if (Error e = check_provider(provider)) return e;
     if (key_need(provider) == KeyNeed::none) {
         const ProviderPreset* p = find_preset(provider);
-        return {"keystore.no_key_needed", "The " + (p ? p->name : provider) + " preset is a server on this machine and needs no key."};
+        return {caliper_codes::kKeystoreNoKeyNeeded, "The " + (p ? p->name : provider) + " preset is a server on this machine and needs no key."};
     }
     if (Error e = check_key(key)) return e;
     return do_set(provider, key);
@@ -184,7 +187,7 @@ Error KeyStore::remove(const std::string& provider) {
 }
 
 Error place_key_in_environment(KeyStore& store, const std::string& provider, acp::SpawnOptions* spawn) {
-    if (!spawn) return {"keystore.failed", "No spawn options were given."};
+    if (!spawn) return {caliper_codes::kKeystoreFailed, "No spawn options were given."};
     if (Error e = check_provider(provider)) return e;
     const KeyNeed need = key_need(provider);
     std::string key;
@@ -193,10 +196,10 @@ Error place_key_in_environment(KeyStore& store, const std::string& provider, acp
         if (e) {
             wipe(&key);
             // A Custom entry may have no key: then none is placed.
-            if (!(need == KeyNeed::optional && e.code == "keystore.not_found")) return e;
+            if (!(need == KeyNeed::optional && e.code == caliper_codes::kKeystoreNotFound)) return e;
         } else if (Error bad = check_key(key)) {
             wipe(&key);
-            return {"keystore.bad_key", "The stored key is not well formed; enter it again."};
+            return {caliper_codes::kKeystoreBadKey, "The stored key is not well formed; enter it again."};
         }
     }
     const std::string variable = key.empty() ? std::string() : std::string(key_variable(provider));
@@ -283,7 +286,7 @@ Error MemoryKeyStore::do_remove(const std::string& provider) {
 
 Error MemoryKeyStore::do_read(const std::string& provider, std::string* out) {
     auto it = keys_.find(provider);
-    if (it == keys_.end()) return {"keystore.not_found", "No key is set for " + provider + "."};
+    if (it == keys_.end()) return {caliper_codes::kKeystoreNotFound, "No key is set for " + provider + "."};
     *out = it->second;
     return {};
 }

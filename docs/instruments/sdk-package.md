@@ -55,7 +55,7 @@ cmake --build build
 | Target | What it gives |
 |---|---|
 | `caliper::sdk` | The headers under `include/caliper/`. It compiles nothing. |
-| `caliper::ui_stack` | A static library compiled inside the build of the instrument from the pinned sources, with position-independent code and the UI-stack definitions of the host. It holds no GLFW or ImGui backend, because an instrument draws into the ImGui context of the host and never talks to a window or a graphics backend. |
+| `caliper::ui_stack` | A static library compiled inside the build of the instrument from the pinned sources, with position-independent code and the UI-stack definitions of Caliper App. It holds no GLFW or ImGui backend. An instrument draws into the ImGui context of the app and never talks to a window or a graphics backend. |
 | `caliper::sdk_testing` | The fixture host and doctest, for the tests of an instrument without a window. See [C++ Sugar](cpp-sugar.md). |
 
 The UI stack ships as sources because a prebuilt static library would tie every instrument to the compiler, standard library, build type and runtime library of the Caliper SDK build. For example, on Windows a Release `/MD` library does not link into a Debug instrument, and ImGuiFileDialog uses the STL. The instrument compiles the sources with its own toolchain, which avoids these problems. The UI-stack hash names the commits, the `imconfig.h` and the definitions that the compile used.
@@ -67,8 +67,8 @@ The UI stack ships as sources because a prebuilt static library would tie every 
 | `CALIPER_SDK_VERSION` | The Caliper SDK version, `0.3.0` |
 | `CALIPER_SDK_ABI_EPOCH` | The Instrument ABI epoch that the headers target, `4` |
 | `CALIPER_UI_STACK_HASH` | The [UI-stack hash](#ui-stack-hash) |
-| `CALIPER_TORCH_VERSION` | The libtorch version of the host, or empty when the package builds without libtorch |
-| `CALIPER_MACOS_MIN` | The minimum macOS of the host, `14.0` by default. On macOS it becomes `CMAKE_OSX_DEPLOYMENT_TARGET` unless the project, `-DCMAKE_OSX_DEPLOYMENT_TARGET` or the environment variable `MACOSX_DEPLOYMENT_TARGET` chose one. |
+| `CALIPER_TORCH_VERSION` | The libtorch version of Caliper App, or empty when the package builds without libtorch |
+| `CALIPER_MACOS_MIN` | The minimum macOS of Caliper App, `14.0` by default. On macOS it becomes `CMAKE_OSX_DEPLOYMENT_TARGET` unless the project, `-DCMAKE_OSX_DEPLOYMENT_TARGET` or the environment variable `MACOSX_DEPLOYMENT_TARGET` chose one. |
 | `CALIPER_TORCH_DIR` | Where that libtorch is. It defaults to the absolute path of the libtorch of the build that installed the package, recorded in the package. It is a cache variable, so `-DCALIPER_TORCH_DIR=<libtorch root>` points it at another copy of the same version. |
 
 ## `caliper_add_instrument()`
@@ -120,7 +120,7 @@ With `TORCH`, the copy also gets `torch = "<version>"` in its `[compat]` table, 
 
 Under the Ninja and Makefile generators, a changed copy also relinks the library through `LINK_DEPENDS`. Thus the manifest beside the library never falls behind. The Xcode and Visual Studio generators ignore `LINK_DEPENDS`. After a change to the manifest alone, the copy beside the library stays stale until the next link, so delete the library or rebuild with `--clean-first`.
 
-[Manifest](manifest.md#schema) describes the keys. [Compatibility and Epochs](../development/compatibility-and-epochs.md#versioning) describes how the host uses them.
+[Manifest](manifest.md#schema) describes the keys. [Compatibility and Epochs](../development/compatibility-and-epochs.md#versioning) describes how Caliper App uses them.
 
 ### `libtorch` Linking
 
@@ -129,9 +129,9 @@ With `TORCH`, `caliper_add_instrument()` does these steps:
 - It fails at configure time when the package has no libtorch.
 - It finds libtorch at `CALIPER_TORCH_DIR`, and it fails unless the version equals `CALIPER_TORCH_VERSION`.
 - It links libtorch. On macOS it also sets the build rpath to the `lib` folder of libtorch and links `libobjc`, which the torch adapter needs.
-- It copies no libtorch DLL on Windows, because the host executable carries them and an instrument never brings a second copy.
+- It copies no libtorch DLL on Windows, because the Caliper App executable carries them and an instrument never brings a second copy.
 
-A process holds one libtorch, so an instrument links the version of the host or none (see [Caliper Embed](../introduction/architecture.md#caliper-embed)). See [MNIST Example](mnist-example.md#manifest-and-build) for a complete standalone build with `TORCH`.
+A process holds one libtorch, thus an instrument links the version of Caliper App or none (see [Caliper Embed](../introduction/architecture.md#caliper-embed)). See [MNIST Example](mnist-example.md#manifest-and-build) for a complete standalone build with `TORCH`.
 
 ## UI-Stack Hash
 
@@ -149,4 +149,4 @@ definitions=<the UI-stack definitions, sorted and joined with ",">
 
 A commit is the checked-out commit of the git checkout of the library. Without one, it is the commit that the superproject pins. Without that, it is `sha256:` followed by the SHA-256 of the main source file of the library.
 
-Thus the hash covers the ImGui version number, the committed state of each library, the content of `imconfig.h` and the definitions. An uncommitted edit to the sources of ImGui, ImPlot, ImPlot3D or ImGuiFileDialog does not change it, so commit a pin first if you change it on purpose. The core build compiles the hash into the host and installs the lines as `share/caliper-sdk/ui_stack/ui_stack.txt`.
+Thus the hash covers the ImGui version number, the committed state of each library, the content of `imconfig.h` and the definitions. An uncommitted edit to the sources of ImGui, ImPlot, ImPlot3D or ImGuiFileDialog does not change it, so commit a pin first if you change it on purpose. The core build compiles the hash into Caliper App and installs the lines as `share/caliper-sdk/ui_stack/ui_stack.txt`.

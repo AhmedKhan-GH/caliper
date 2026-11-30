@@ -45,6 +45,7 @@ import threading
 import time
 
 from . import _controls, _net_programs, _wire
+from ._codes_gen import INTERPRET_UNSUPPORTED
 
 __all__ = ["ControlsPort", "capabilities"]
 
@@ -163,7 +164,7 @@ class ControlsPort:
             return
         if msg.op == _wire.OP_INTERPRET and _wire.CAP_INTERPRETATION not in link.caps:
             link.queue(_wire.ControlReply(msg.request_id, msg.op, _wire.STATUS_ERROR,
-                                          error={"code": "interpret.unsupported",
+                                          error={"code": INTERPRET_UNSUPPORTED,
                                                  "message": "The peer did not announce interpretation."}))
             return
         if msg.op == _wire.OP_SET and _wire.CAP_TEXT_PARAMS not in link.caps:

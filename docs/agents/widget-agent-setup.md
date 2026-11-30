@@ -95,7 +95,7 @@ Beside the model, **Capabilities** shows three entries, each with its source:
 | Vision | Whether the model reads images. Without vision, Caliper Agent works without a panel image |
 | Context length | How many tokens the model accepts. The app budgets its context bundle to a quarter of this limit |
 
-**Probe** tests the model with two short requests. One asks the model to call a tool, and one asks it to name the color of a small image. For Claude, Probe queries the Anthropic models endpoint and spends no tokens. Context length comes from the server when it reports one. Otherwise, the app assumes 8,192 tokens. For Ollama, the preset sets 16,384 tokens (see [Local Models](#local-models)). The app caches probe results for 30 days.
+**Probe** tests the model with two short requests. One asks the model to call a tool, and one asks it to name the color of a small image. For Claude, Probe queries the Anthropic models endpoint and spends no tokens. Context length comes from the server when it reports one. Otherwise, the app assumes 8,192 tokens. For Ollama, the preset sets 32,768 tokens (see [Local Models](#local-models)). The app caches probe results for 30 days.
 
 Each row offers **Yes**, **No**, and **Auto**, and context length provides a text field. A manual override takes precedence over the probe until you choose Auto again. A short tag reports probe errors, such as **Server unreachable**, **Timeout**, or **Key rejected**. Each probe request uses a 30-second silence watchdog (`CALIPER_PROBE_SILENCE_S` or `CALIPER_PROBE_SILENCE_MS`) instead of a fixed total cap. The watchdog resets when tokens arrive, thus slow local models complete while they produce output.
 
@@ -125,20 +125,22 @@ A settings change takes effect at once. An open ⌘K prompt closes, its preview 
 
 A local model costs nothing per request and keeps your data on your machine. It uses local GPU and memory resources, and small models perform less reliably than large ones. Local models also run slower, and the first request takes extra time while Ollama loads the model.
 
+When no provider is set up and Ollama answers on `http://localhost:11434`, Caliper detects it at startup with a short loopback probe. No network request leaves this machine. ⌘K, settings, and the side chat then offer **Use Ollama**. That action selects the Ollama preset and an installed model with no settings-file edit. To configure a local server manually:
+
 1. Install a model server, such as Ollama or LM Studio, and download a model with tool support.
 2. In settings, choose the Ollama or LM Studio preset. Edit the address if your server listens elsewhere.
 3. Choose **List**, then select the model.
 4. Choose **Probe**. If the model lacks tool support, choose another model.
 5. For LM Studio, type the loaded context length into the Context length field. Requests may fail to fit below 8,192 tokens.
 
-Ollama loads a model with room for its full context length unless you ask for less. That context cache takes memory on top of the model. The app thus asks Ollama for 16,384 tokens for ⌘K and 32,768 tokens for Caliper Agent (`caliper-agent`) in the side chat. Ollama unloads the model one minute after its last request.
+Ollama loads a model with room for its full context length unless you ask for less. That context cache takes memory on top of the model. The app thus asks Ollama for 32,768 tokens for ⌘K and 81,920 tokens for Caliper Agent (`caliper-agent`) in the side chat. Ollama unloads the model one minute after its last request.
 
 To change the length, type another value into the Context length field (for ⌘K) or pass `--context-length` to `caliper-agent` (for the side chat). The tag **Context cache about N GB** shows the memory cost of a large context. If a conversation does not fit, the agent refuses to send it and explains why.
 
 If you reach Ollama through the Custom preset, the app cannot set the length, thus you set it yourself. Use one of these methods:
 
-- Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`. This setting applies to every model.
-- Create a copy of the model with a Modelfile that holds `FROM <model>` and `PARAMETER num_ctx 16384`. Then run `ollama create <name> -f Modelfile`.
+- Start Ollama with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`. This setting applies to every model.
+- Create a copy of the model with a Modelfile that holds `FROM <model>` and `PARAMETER num_ctx 32768`. Then run `ollama create <name> -f Modelfile`.
 
 [Caliper Agent Conformance](widget-agent-conformance.md) lists model results on the widget test tasks and explains how to test your own model. A server on another computer works through the Ollama, LM Studio, or Custom address. Your data then leaves your machine, and settings show Remote address.
 
@@ -156,7 +158,7 @@ On a computer with a separate graphics card, model weights consume video memory 
 
 ## Side Chat Local Models
 
-The side chat runs your own chat agent, thus it uses any model that your agent supports, local models included. Caliper Agent (`caliper-agent`) can serve as that agent. Give the side chat the custom command in [Side Chat](side-chat.md#agents), with the Ollama preset and your model. The chat then runs on the local model with no account.
+The side chat runs your own chat agent, thus it uses any model that your agent supports, local models included. Caliper Agent (`caliper-agent`) can serve as that agent. When local Ollama answers on first run, or when settings select the Ollama preset with a model, the side chat offers **Use Ollama** directly. You can also enter the custom command in [Side Chat](side-chat.md#agents) manually. The chat then runs on the local model with no account.
 
 The app cannot detect where an external chat agent runs its model. When your chat agent uses a local model, choose **Local model** in the chat agent picker. While a training run attaches, the chat header then shows **Shared GPU**, and the advice above applies ([Side Chat](side-chat.md#local-models)).
 

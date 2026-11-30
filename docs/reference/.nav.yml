@@ -9,6 +9,7 @@ nav:
   - Graphics:
       - Piece Format: piece-format.md
   - Packages and Dependencies: packages-and-dependencies.md
+  - Registries: registries.md
   - Caliper Wire Protocol:
       - Overview: wire-protocol.md
       - Frames: wire-frames.md
@@ -20,6 +21,8 @@ nav:
       - Version 3.2 Changes: wire-protocol-3-2.md
   - Files and Settings:
       - Folders and Environment: folders-and-environment.md
+      - Product Limits: limits.md
+      - Refusal Codes: refusal-codes.md
       - Refusal Messages: refusal-messages.md
   - Naming: naming.md
   - Glossary: glossary.md

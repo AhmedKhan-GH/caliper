@@ -12,6 +12,7 @@
 
 #include <caliper_builder/blueprint/annotation.h>
 #include <caliper_builder/text/bound_text.h>
+#include "../../caliper_codes.gen.h"
 
 namespace caliper_builder::blueprint::detail {
 
@@ -70,7 +71,7 @@ std::optional<Reference> read_place_reference(const AdditionsCheck& c, const nlo
     int inputs = 0;
     for (const char* k : kReferenceInputKeys) inputs += v.contains(k) ? 1 : 0;
     const auto refuse = [&](const std::string& why) {
-        c.sink.error("blueprint.bad_reference", path + " is not a reference: " + why, path);
+        c.sink.error(caliper_codes::kBlueprintBadReference, path + " is not a reference: " + why, path);
         return std::nullopt;
     };
     if (inputs != 1) return refuse("it needs exactly one of control, selection and state.");
@@ -104,14 +105,14 @@ std::string reference_value_type(const AdditionsCheck& c, const Reference& r, co
     switch (r.kind) {
         case Reference::Kind::control: {
             const Control* ctl = c.blueprint.find_control(r.target);
-            if (!ctl) return fail("blueprint.unknown_control", path + " reads the control " + quote(r.target) + ", which the blueprint does not have.");
+            if (!ctl) return fail(caliper_codes::kBlueprintUnknownControl, path + " reads the control " + quote(r.target) + ", which the blueprint does not have.");
             const std::string type = control_value_type(*ctl);
             if (type == "none")
-                return fail("blueprint.reference_type", path + " reads the control " + quote(r.target) + ", a " +
+                return fail(caliper_codes::kBlueprintReferenceType, path + " reads the control " + quote(r.target) + ", a " +
                                                        control_kind_name(ctl->kind) + ", which holds no value.");
             if (r.field) {
                 if (ctl->kind != ControlKind::range || (*r.field != "lo" && *r.field != "hi"))
-                    return fail("blueprint.unknown_field", path + " reads the field " + quote(*r.field) + " of the control " +
+                    return fail(caliper_codes::kBlueprintUnknownField, path + " reads the field " + quote(*r.field) + " of the control " +
                                                           quote(r.target) + "; only a range has the fields lo and hi.");
                 return "number";
             }
@@ -123,14 +124,14 @@ std::string reference_value_type(const AdditionsCheck& c, const Reference& r, co
                 if (f == "step" || f == "first" || f == "latest") return "integer";
                 if (f == "live" || f == "playing") return "boolean";
                 if (f == "speed") return "number";
-                return fail("blueprint.unknown_field", path + " reads the cursor's field " + quote(f) +
+                return fail(caliper_codes::kBlueprintUnknownField, path + " reads the cursor's field " + quote(f) +
                                                       "; the fields are step, first, latest, live, playing and speed.");
             }
             const StateVar* s = c.blueprint.find_state(r.target);
-            if (!s) return fail("blueprint.unknown_state", path + " reads the state " + quote(r.target) + ", which the blueprint does not have.");
+            if (!s) return fail(caliper_codes::kBlueprintUnknownState, path + " reads the state " + quote(r.target) + ", which the blueprint does not have.");
             if (r.field) {
                 if (s->type != StateType::range || (*r.field != "lo" && *r.field != "hi"))
-                    return fail("blueprint.unknown_field", path + " reads the field " + quote(*r.field) + " of the state " +
+                    return fail(caliper_codes::kBlueprintUnknownField, path + " reads the field " + quote(*r.field) + " of the state " +
                                                           quote(r.target) + "; only a range state has the fields lo and hi.");
                 return "number";
             }
@@ -138,12 +139,12 @@ std::string reference_value_type(const AdditionsCheck& c, const Reference& r, co
         }
         case Reference::Kind::selection: {
             const Panel* p = c.blueprint.find_panel(r.target);
-            if (!p) return fail("blueprint.unknown_panel", path + " reads a pick of the panel " + quote(r.target) + ", which the blueprint does not have.");
+            if (!p) return fail(caliper_codes::kBlueprintUnknownPanel, path + " reads a pick of the panel " + quote(r.target) + ", which the blueprint does not have.");
             if (r.entity) {
                 bool found = false;
                 for (const Entity& e : p->entities) found = found || e.path == *r.entity;
                 if (!found)
-                    return fail("blueprint.unknown_field", path + " counts picks on the entity " + quote(*r.entity) +
+                    return fail(caliper_codes::kBlueprintUnknownField, path + " counts picks on the entity " + quote(*r.entity) +
                                                           ", which the panel " + quote(r.target) + " does not draw.");
             }
             if (!r.field) return "pick";
@@ -152,7 +153,7 @@ std::string reference_value_type(const AdditionsCheck& c, const Reference& r, co
             if (f == "index" || f == "row_id" || f == "row" || f == "column" || f == "step") return "integer";
             if (f == "value" || f == "x" || f == "y" || f == "z") return "number";
             if (f == "position") return "position";
-            return fail("blueprint.unknown_field", path + " reads the pick field " + quote(f) +
+            return fail(caliper_codes::kBlueprintUnknownField, path + " reads the pick field " + quote(f) +
                                                   "; the fields are entity, index, row_id, row, column, x, y, z, "
                                                   "position, value, step and annotation.");
         }
@@ -169,21 +170,21 @@ void check_bound_text(const AdditionsCheck& c, const BoundText& t, const std::st
                       const std::vector<std::string>& extra) {
     const std::string fp = key_path(path, "fields");
     if (t.fields.size() > limits::kFormatFields)
-        c.sink.error("blueprint.bad_format",
+        c.sink.error(caliper_codes::kBlueprintBadFormat,
                      fp + " has " + std::to_string(t.fields.size()) + " fields, and a bound text has at most 16.", fp);
     std::vector<std::string> names = extra;
     std::map<std::string, std::string> types;
     for (const auto& [name, field] : t.fields) {
         const std::string ep = key_path(fp, name);
         if (!valid_field_name(name)) {
-            c.sink.error("blueprint.bad_value",
+            c.sink.error(caliper_codes::kBlueprintBadValue,
                          quote(name) + " is not a field name; a name is a letter or an underscore, then letters, digits "
                                        "and underscores.",
                          ep);
             continue;
         }
         if (contains(extra, name)) {
-            c.sink.error("blueprint.bad_value", ep + " repeats the field " + quote(name) + ", which the panel's bound slot gives.", ep);
+            c.sink.error(caliper_codes::kBlueprintBadValue, ep + " repeats the field " + quote(name) + ", which the panel's bound slot gives.", ep);
             continue;
         }
         names.push_back(name);
@@ -191,7 +192,7 @@ void check_bound_text(const AdditionsCheck& c, const BoundText& t, const std::st
             // A source id, or "<source>.<column>" for one column of a table.
             const std::size_t dot = source->find('.');
             if (!c.blueprint.find_source(*source) && (dot == std::string::npos || !c.blueprint.find_source(source->substr(0, dot))))
-                c.sink.error("blueprint.unknown_source", ep + " names the source " + quote(*source) + ", which the blueprint does not have.", ep);
+                c.sink.error(caliper_codes::kBlueprintUnknownSource, ep + " names the source " + quote(*source) + ", which the blueprint does not have.", ep);
             continue;
         }
         const Reference& r = std::get<Reference>(field);
@@ -200,7 +201,7 @@ void check_bound_text(const AdditionsCheck& c, const BoundText& t, const std::st
         if (!ok) continue;
         if (!r.fallback.is_null() && (r.fallback.is_object() || r.fallback.is_array()) && type != "pair" &&
             type != "list" && type != "position")
-            c.sink.error("blueprint.bad_reference", ep + ".default must be a number, a text or a boolean.", key_path(ep, "default"));
+            c.sink.error(caliper_codes::kBlueprintBadReference, ep + ".default must be a number, a text or a boolean.", key_path(ep, "default"));
         types[name] = type;
     }
     text::ParsedText parsed;   // the type, from bound_text.h
@@ -214,7 +215,7 @@ void check_bound_text(const AdditionsCheck& c, const BoundText& t, const std::st
         const auto it = types.find(f.name);
         if (it == types.end()) continue;
         if (it->second == "text" || it->second == "boolean")
-            c.sink.error("blueprint.bad_format",
+            c.sink.error(caliper_codes::kBlueprintBadFormat,
                          formp + " formats the field " + quote(f.name) + " as a number, and it reads a " + it->second +
                              "; use the format s.",
                          formp);
@@ -227,7 +228,7 @@ void validate_bound_text(const AdditionsCheck& c) {
         if (!p.options.bound_text) continue;
         const std::string op = index_path("panel", i) + ".options";
         if (p.options.text)
-            c.sink.error("blueprint.bad_value",
+            c.sink.error(caliper_codes::kBlueprintBadValue,
                          op + " has both text and format; a text panel shows a static text or a bound text.",
                          op + ".format");
         std::vector<std::string> extra;
@@ -238,7 +239,7 @@ void validate_bound_text(const AdditionsCheck& c) {
         const Control& ctl = c.blueprint.controls[i];
         const std::string op = index_path("control", i) + ".options";
         if (ctl.kind == ControlKind::readout && !ctl.options.bound_text) {
-            c.sink.error("blueprint.missing_key", "A readout needs the option format.", op + ".format");
+            c.sink.error(caliper_codes::kBlueprintMissingKey, "A readout needs the option format.", op + ".format");
             continue;
         }
         if (ctl.options.bound_text) check_bound_text(c, *ctl.options.bound_text, op, "format", {});

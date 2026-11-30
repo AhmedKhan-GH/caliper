@@ -21,7 +21,16 @@
 // control changes the run or the app's values and the viewer origin only
 // reads (controls.ts).
 
+import {
+  CONTROL_NOT_CLOSABLE,
+  CONTROL_NOT_FOUND,
+  INSTRUMENT_NOT_FOUND,
+  LAYOUT_LOCKED,
+  PANEL_NOT_CLOSABLE,
+  PANEL_NOT_FOUND,
+} from '../codes.gen.js';
 import { PRODUCTS } from '../names.gen.js';
+import { HTTP_API_PREFIX } from '../versions.gen.js';
 import { computeLayout, effectiveLayout, findControl, findPanel, leafId, metricsForTextScale, panelTitle, type Rect, type BlueprintLayout, type TabChoice } from './layout.js';
 import { drawControl, formatProgressStatus, progressElapsedSeconds, type ControlData } from './controls.js';
 import { ProgramViews, type ProgramPick } from './programs.js';
@@ -54,7 +63,7 @@ function pruneClosed(node: LayoutNode | null, closed: Set<string>): LayoutNode |
 
 /** POST /v0/commands/<name> from the viewer origin. */
 export async function command(base: URL, token: string, name: string, args: Record<string, unknown>): Promise<CommandEnvelope> {
-  const res = await fetch(new URL(`/v0/commands/${name}`, base), {
+  const res = await fetch(new URL(`/${HTTP_API_PREFIX}/commands/${name}`, base), {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Caliper-Origin': 'viewer' },
     body: JSON.stringify(args),
@@ -164,13 +173,13 @@ export class BlueprintPage {
   closePanel(id: string): CloseResult {
     const panel = this.blueprint ? findPanel(this.blueprint, id) : undefined;
     if (!panel || this.closed.has(id)) {
-      return { ok: false, error: { code: 'panel.not_found', message: `The blueprint has no panel ${id}.`, where: 'args.id' } };
+      return { ok: false, error: { code: PANEL_NOT_FOUND, message: `The blueprint has no panel ${id}.`, where: 'args.id' } };
     }
     if (this.layoutLocked) {
-      return { ok: false, error: { code: 'layout.locked', message: "The instrument's layout is locked; unlock Lock Layout first.", where: 'instrument.layout_locked' } };
+      return { ok: false, error: { code: LAYOUT_LOCKED, message: "The instrument's layout is locked; unlock Lock Layout first.", where: 'instrument.layout_locked' } };
     }
     if (panel.closable === false) {
-      return { ok: false, error: { code: 'panel.not_closable', message: `The panel ${id} is not closable.`, where: 'args.id' } };
+      return { ok: false, error: { code: PANEL_NOT_CLOSABLE, message: `The panel ${id} is not closable.`, where: 'args.id' } };
     }
     this.closed.add(id);
     if (this.hoverPanel === id) this.hoverPanel = '';
@@ -183,13 +192,13 @@ export class BlueprintPage {
   closeControl(id: string): CloseResult {
     const control = this.blueprint ? findControl(this.blueprint, id) : undefined;
     if (!control || this.closed.has(id)) {
-      return { ok: false, error: { code: 'control.not_found', message: `The blueprint has no control ${id}.`, where: 'args.id' } };
+      return { ok: false, error: { code: CONTROL_NOT_FOUND, message: `The blueprint has no control ${id}.`, where: 'args.id' } };
     }
     if (this.layoutLocked) {
-      return { ok: false, error: { code: 'layout.locked', message: "The instrument's layout is locked; unlock Lock Layout first.", where: 'instrument.layout_locked' } };
+      return { ok: false, error: { code: LAYOUT_LOCKED, message: "The instrument's layout is locked; unlock Lock Layout first.", where: 'instrument.layout_locked' } };
     }
     if (control.closable === false) {
-      return { ok: false, error: { code: 'control.not_closable', message: `The control ${id} is not closable.`, where: 'args.id' } };
+      return { ok: false, error: { code: CONTROL_NOT_CLOSABLE, message: `The control ${id} is not closable.`, where: 'args.id' } };
     }
     this.closed.add(id);
     this.redraw();
@@ -278,9 +287,9 @@ export class BlueprintPage {
     }
     if (!env.ok) {
       const code = env.error?.code ?? '';
-      const label = code === 'instrument.not_found' ? 'Missing instrument'
+      const label = code === INSTRUMENT_NOT_FOUND ? 'Missing instrument'
         : code === 'http.401' || code === 'http.403' ? 'Access refused' : code === 'http.404' ? 'No command layer' : 'No blueprint';
-      this.whole = { label, detail: code === 'instrument.not_found' ? this.instrument : code };
+      this.whole = { label, detail: code === INSTRUMENT_NOT_FOUND ? this.instrument : code };
       this.blueprint = null;
       this.blueprintText = '';
       this.layoutLocked = false;

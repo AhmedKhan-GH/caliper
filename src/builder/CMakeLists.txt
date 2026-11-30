@@ -96,7 +96,7 @@ function(caliper_builder_add_tests module)
         caliper_builder_test_main doctest::doctest ${ARG_LIBS})
     target_compile_definitions(caliper_builder_${module}_tests PRIVATE
         CALIPER_BUILDER_SOURCE_DIR="${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
-        CALIPER_BUILDER_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+        CALIPER_BUILDER_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/test-tmp-${module}")
     add_test(NAME builder_${module} COMMAND caliper_builder_${module}_tests)
 endfunction()
 
@@ -195,6 +195,8 @@ if(BUILD_TESTS)
         endif()
     endif()
 endif()
+
+include_directories("${_caliper_repo_root}/src")
 
 foreach(_module blueprint programs text operators catalog commands loaders acp session mcp agent)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_module}/CMakeLists.txt")

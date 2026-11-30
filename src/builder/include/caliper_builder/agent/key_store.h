@@ -51,6 +51,8 @@
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/error.h>
 
+#include "../../../../host/env_gen.h"
+
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -63,7 +65,7 @@ namespace caliper_builder::agent {
 constexpr const char* kAnthropicProvider = "anthropic";
 constexpr const char* kKeychainService = "caliper.agent-keys";
 constexpr std::size_t kMaxKeyBytes = 1024;
-constexpr const char* kOfflineVariable = "CALIPER_AGENT_OFFLINE";
+constexpr const char* kOfflineVariable = caliper_env::kAgentOffline;
 
 // Whether a provider takes a key.
 enum class KeyNeed { required, optional, none };

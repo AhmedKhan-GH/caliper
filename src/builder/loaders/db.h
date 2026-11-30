@@ -29,7 +29,7 @@ struct DbOptions {
     std::vector<std::string> allowed_files;        // canonical paths
     std::string temp_directory;                    // empty: DuckDB's default
     int threads = 2;
-    std::string memory_limit = "1GB";
+    std::string memory_limit;  // empty derives from kWorkspaceDuckDBLimits (10% RAM, 1000 MB floor)
 };
 
 class Db {
@@ -51,8 +51,9 @@ public:
     Error check_select(const std::string& sql);
     // Exactly one CREATE statement.
     Error check_create(const std::string& sql);
-    // Read-only: one SELECT, rolled back, at most row_limit rows, interrupted after timeout_ms.
-    QueryResult query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms);
+    // Read-only: one SELECT, rolled back, up to row_limit rows starting at cursor,
+    // interrupted after timeout_ms of silence without progress.
+    QueryResult query(const std::string& sql, uint64_t row_limit, uint32_t timeout_ms, uint64_t cursor = 0);
 
     Error begin();
     Error commit();

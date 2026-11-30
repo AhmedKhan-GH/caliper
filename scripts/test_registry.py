@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,31 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import registry_binding
+
 import registry
+from test_registry_codes import CodesRegistryTest  # noqa: F401
+from test_registry_env_binding import EnvBindingTest  # noqa: F401
+from test_registry_examples import ExamplesRegistryTest  # noqa: F401
+
+SAMPLE_MINIMAL_CODES_TOML = """\
+schema_version = 1
+
+[prefixes.blueprint]
+title = "Blueprint Validation"
+summary = "Blueprint parse and validation codes."
+source = "src/blueprint_validate.cpp"
+status = "active"
+copies = []
+
+[entries."blueprint.bad_binding"]
+summary = "A panel binding references a missing source."
+source = "src/blueprint_validate.cpp"
+status = "active"
+copies = [
+    { file = "src/blueprint_validate.cpp", pattern = '"(?P<value>blueprint\\.bad_binding)"' },
+]
+"""
 
 SAMPLE_VERSIONS_TOML = """\
 schema_version = 1
@@ -388,7 +413,12 @@ class DriftDetectionTest(RegistryFixtureMixin, unittest.TestCase):
             ),
             check_copies=registry.HANDLERS["codes"].check_copies,
         )
-        self._write(self.root, "registry/codes.toml", "schema_version = 1\n")
+        self._write(self.root, "registry/codes.toml", SAMPLE_MINIMAL_CODES_TOML)
+        self._write(
+            self.root,
+            "src/blueprint_validate.cpp",
+            'const char* kBadBinding = "blueprint.bad_binding";\n',
+        )
         original = registry.HANDLERS["codes"]
         registry.HANDLERS["codes"] = custom
         try:
@@ -410,6 +440,49 @@ class DriftDetectionTest(RegistryFixtureMixin, unittest.TestCase):
             self.assertIn("generated/codes.txt: drifted from registry/codes.toml", stderr)
         finally:
             registry.HANDLERS["codes"] = original
+
+    def test_generated_version_files_missing_drifted_and_recovered(self):
+        version_files = (
+            registry.VERSIONS_CMAKE_REL,
+            registry.VERSIONS_CPP_REL,
+            registry.VERSIONS_PYTHON_REL,
+            registry.VERSIONS_TS_REL,
+        )
+        for rel in version_files:
+            with self.subTest(missing=rel):
+                (self.root / rel).unlink()
+                self._assert_drift(f"{rel}: generated file is missing")
+                code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+                self.assertEqual(code, 0, stderr)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+                self.assertEqual(code, 0, stderr)
+
+            with self.subTest(drifted=rel):
+                self._write(self.root, rel, "tampered content\n")
+                self._assert_drift(f"{rel}: drifted from registry/versions.toml")
+                code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+                self.assertEqual(code, 0, stderr)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+                self.assertEqual(code, 0, stderr)
+
+    def test_registries_index_missing_drifted_and_recovered(self):
+        index_path = self.root / registry.REGISTRIES_INDEX_REL
+        index_path.unlink()
+        self._assert_drift(f"{registry.REGISTRIES_INDEX_REL}: generated file is missing")
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue(index_path.is_file())
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+
+        self._write(self.root, registry.REGISTRIES_INDEX_REL, "# Stale Registries\n")
+        self._assert_drift(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/")
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
 
 
 class BadInputTest(RegistryFixtureMixin, unittest.TestCase):
@@ -666,77 +739,609 @@ class ForwardCompatibilityTest(RegistryFixtureMixin, unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_limits_and_codes_registries_work_without_code_changes(self):
+    def test_generic_handler_works_for_future_registries(self):
+        synthetic_toml = """\
+schema_version = 1
+
+[entries.E_NOT_FOUND]
+summary = "Requested resource does not exist."
+source = "Returned by lookup helpers."
+status = "active"
+copies = [
+    { file = "src/synthetic.cpp", pattern = 'kSyntheticNotFound = "([^"]+)"' },
+]
+
+[entries.E_LIMIT]
+value = 429
+summary = "Too many requests."
+source = "Returned when rate controls trip."
+status = "active"
+copies = [
+    { file = "src/synthetic.cpp", pattern = 'kSyntheticLimit = (\\d+);' },
+]
+"""
+        self._write(self.root, "registry/synthetic.toml", synthetic_toml)
+        self._write(
+            self.root,
+            "src/synthetic.cpp",
+            'inline constexpr const char* kSyntheticNotFound = "E_NOT_FOUND";\n'
+            "inline constexpr int kSyntheticLimit = 429;\n",
+        )
+
+        # Direct verification of _make_generic_handler("synthetic").
+        generic = registry._make_generic_handler("synthetic")
+        parsed = tomllib.loads(synthetic_toml)
+        generic.validate(parsed)
+        self.assertEqual(generic.check_copies(self.root, parsed), [])
+
+        with self.assertRaises(ValueError):
+            generic.validate({"schema_version": 1, "entries": "not-a-table"})
+        with self.assertRaises(ValueError):
+            generic.validate(
+                {
+                    "schema_version": 1,
+                    "entries": {
+                        "E_BAD": {
+                            "value": True,
+                            "summary": "Bool value.",
+                            "source": "Synthetic.",
+                            "status": "active",
+                            "copies": [],
+                        }
+                    },
+                }
+            )
+
+        original_known = registry.KNOWN_REGISTRIES
+        registry.KNOWN_REGISTRIES = (*original_known, "synthetic")
+        registry.HANDLERS["synthetic"] = generic
+        try:
+            # Discovery respects KNOWN_REGISTRIES order.
+            self.assertEqual(
+                registry.resolve_registries(self.root),
+                ["versions", "synthetic"],
+            )
+
+            # Before --write regenerates docs/reference/registries.md, full --check
+            # reports index drift while targeted single-registry checks still pass.
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+            self.assertEqual(code, 1)
+            self.assertIn(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/", stderr)
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 0, stderr)
+
+            # Full --write updates docs/reference/registries.md in KNOWN_REGISTRIES order.
+            code, stdout, stderr = self._run_main(["--root", str(self.root), "--write"])
+            self.assertEqual(code, 0, stderr)
+            self.assertIn(registry.REGISTRIES_INDEX_REL, stdout)
+
+            index_text = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+            versions_pos = index_text.index("registry/versions.toml")
+            synthetic_pos = index_text.index("registry/synthetic.toml")
+            self.assertLess(versions_pos, synthetic_pos)
+            self.assertIn("None (verified in place)", index_text)
+
+            # Full check and targeted checks pass.
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+            self.assertEqual(code, 0, stderr)
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 0, stderr)
+
+            # Drift in synthetic.toml value entry fails both targeted and full checks.
+            self._write(
+                self.root,
+                "src/synthetic.cpp",
+                'inline constexpr const char* kSyntheticNotFound = "E_NOT_FOUND";\n'
+                "inline constexpr int kSyntheticLimit = 500;\n",
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/synthetic.cpp: E_LIMIT is '500', expected '429' from registry/synthetic.toml",
+                stderr,
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+            self.assertEqual(code, 1)
+            self.assertIn("registry/synthetic.toml", stderr)
+
+            # Drift in synthetic.toml (no value field -> uses entry_id) fails check.
+            self._write(
+                self.root,
+                "src/synthetic.cpp",
+                'inline constexpr const char* kSyntheticNotFound = "E_MISSING";\n'
+                "inline constexpr int kSyntheticLimit = 429;\n",
+            )
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "synthetic"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/synthetic.cpp: E_NOT_FOUND is 'E_MISSING', expected 'E_NOT_FOUND' from registry/synthetic.toml",
+                stderr,
+            )
+        finally:
+            registry.HANDLERS.pop("synthetic", None)
+            registry.KNOWN_REGISTRIES = original_known
+
+
+CANONICAL_VERSIONS_DATA = {
+    "schema_version": 1,
+    "entries": {
+        "abi_epoch": {
+            "title": "Instrument ABI Epoch",
+            "value": 4,
+            "summary": "ABI epoch.",
+            "source": "abi.h",
+            "status": "active",
+            "copies": [],
+        },
+        "sdk_version": {
+            "title": "Caliper SDK",
+            "value": "0.3.0",
+            "summary": "SDK version.",
+            "source": "CMakeLists.txt",
+            "status": "active",
+            "copies": [],
+        },
+        "embed_api": {
+            "title": "Caliper Embed API",
+            "value": 2,
+            "summary": "Embed API.",
+            "source": "embed.h",
+            "status": "active",
+            "copies": [],
+        },
+        "wire_protocol": {
+            "title": "Wire Protocol",
+            "value": "3.2",
+            "summary": "Wire protocol.",
+            "source": "live_net.h",
+            "status": "active",
+            "copies": [],
+        },
+        "wire_protocol_3_1": {
+            "title": "Wire Protocol (3.1 Baseline)",
+            "value": "3.1",
+            "summary": "Wire baseline.",
+            "source": "live_net.h",
+            "status": "active",
+            "copies": [],
+        },
+        "blueprint_format": {
+            "title": "Blueprint Format",
+            "value": 3,
+            "summary": "Blueprint format.",
+            "source": "blueprint.h",
+            "status": "active",
+            "copies": [],
+        },
+        "python_package": {
+            "title": "Caliper Python",
+            "value": "0.1.0",
+            "summary": "Python version.",
+            "source": "versions.toml",
+            "status": "active",
+            "copies": [],
+        },
+        "http_api_prefix": {
+            "title": "Caliper HTTP API Prefix",
+            "value": "v0",
+            "summary": "HTTP prefix.",
+            "source": "versions.toml",
+            "status": "active",
+            "copies": [],
+        },
+        "legacy_socket_v1": {
+            "title": "Legacy Socket v1",
+            "value": 1,
+            "summary": "Retired protocol.",
+            "source": "Replaced.",
+            "status": "retired",
+            "replaced_by": "wire_protocol",
+            "copies": [],
+        },
+        "retired_semver": {
+            "title": "Retired Semver",
+            "value": "9.8.7",
+            "summary": "Retired version string.",
+            "source": "Replaced.",
+            "status": "retired",
+            "replaced_by": "sdk_version",
+            "copies": [],
+        },
+    },
+}
+
+
+class VersionBindingRenderersTest(unittest.TestCase):
+    def test_constant_name_conversions(self):
+        cases = (
+            ("abi_epoch", "ABI_EPOCH", "kAbiEpoch"),
+            ("sdk_version", "SDK_VERSION", "kSdkVersion"),
+            ("embed_api", "EMBED_API", "kEmbedApi"),
+            ("wire_protocol", "WIRE_PROTOCOL", "kWireProtocol"),
+            ("wire_protocol_3_1", "WIRE_PROTOCOL_3_1", "kWireProtocol3_1"),
+            ("blueprint_format", "BLUEPRINT_FORMAT", "kBlueprintFormat"),
+            ("python_package", "PYTHON_PACKAGE", "kPythonPackage"),
+            ("http_api_prefix", "HTTP_API_PREFIX", "kHttpApiPrefix"),
+            ("v3_2_beta", "V3_2_BETA", "kV3_2Beta"),
+        )
+        for entry_id, want_upper, want_cpp in cases:
+            with self.subTest(entry_id=entry_id):
+                self.assertEqual(registry_binding.upper_const_name(entry_id), want_upper)
+                self.assertEqual(registry_binding.cpp_const_name(entry_id), want_cpp)
+
+    def test_render_versions_cmake_canonical_and_retired(self):
+        out = registry_binding.render_versions_cmake(CANONICAL_VERSIONS_DATA)
+        expected = """\
+# Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+
+set(CALIPER_VERSION_ABI_EPOCH "4")
+set(CALIPER_VERSION_SDK_VERSION "0.3.0")
+set(CALIPER_VERSION_SDK_VERSION_MAJOR "0")
+set(CALIPER_VERSION_SDK_VERSION_MINOR "3")
+set(CALIPER_VERSION_SDK_VERSION_PATCH "0")
+set(CALIPER_VERSION_EMBED_API "2")
+set(CALIPER_VERSION_WIRE_PROTOCOL "3.2")
+set(CALIPER_VERSION_WIRE_PROTOCOL_MAJOR "3")
+set(CALIPER_VERSION_WIRE_PROTOCOL_MINOR "2")
+set(CALIPER_VERSION_WIRE_PROTOCOL_3_1 "3.1")
+set(CALIPER_VERSION_WIRE_PROTOCOL_3_1_MAJOR "3")
+set(CALIPER_VERSION_WIRE_PROTOCOL_3_1_MINOR "1")
+set(CALIPER_VERSION_BLUEPRINT_FORMAT "3")
+set(CALIPER_VERSION_PYTHON_PACKAGE "0.1.0")
+set(CALIPER_VERSION_PYTHON_PACKAGE_MAJOR "0")
+set(CALIPER_VERSION_PYTHON_PACKAGE_MINOR "1")
+set(CALIPER_VERSION_PYTHON_PACKAGE_PATCH "0")
+set(CALIPER_VERSION_HTTP_API_PREFIX "v0")
+
+set(CALIPER_SDK_ABI_EPOCH "4")
+set(CALIPER_SDK_VERSION "0.3.0")
+set(CALIPER_EMBED_API_VERSION "2")
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("RETIRED_SEMVER", out)
+        self.assertNotIn("HTTP_API_PREFIX_MAJOR", out)
+
+    def test_render_versions_cmake_omits_absent_aliases(self):
+        data = tomllib.loads(SAMPLE_VERSIONS_TOML)
+        out = registry_binding.render_versions_cmake(data)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION "0.1.0")', out)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION_MAJOR "0")', out)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION_MINOR "1")', out)
+        self.assertIn('set(CALIPER_VERSION_PACKAGE_VERSION_PATCH "0")', out)
+        self.assertIn('set(CALIPER_VERSION_LIVE_WIRE_PROTOCOL "3")', out)
+        self.assertNotIn("CALIPER_SDK_ABI_EPOCH", out)
+        self.assertNotIn("CALIPER_SDK_VERSION", out)
+        self.assertNotIn("CALIPER_EMBED_API_VERSION", out)
+        self.assertNotIn("LEGACY_SOCKET", out)
+
+    def test_render_versions_cpp_canonical_and_retired(self):
+        out = registry_binding.render_versions_cpp(CANONICAL_VERSIONS_DATA)
+        expected = """\
+// Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+#pragma once
+
+#include <cstdint>
+
+#define CALIPER_VERSION_ABI_EPOCH 4
+#define CALIPER_VERSION_ABI_EPOCH_STR "4"
+#define CALIPER_VERSION_SDK_VERSION "0.3.0"
+#define CALIPER_VERSION_SDK_VERSION_MAJOR 0
+#define CALIPER_VERSION_SDK_VERSION_MINOR 3
+#define CALIPER_VERSION_SDK_VERSION_PATCH 0
+#define CALIPER_VERSION_EMBED_API 2
+#define CALIPER_VERSION_EMBED_API_STR "2"
+#define CALIPER_VERSION_WIRE_PROTOCOL "3.2"
+#define CALIPER_VERSION_WIRE_PROTOCOL_MAJOR 3
+#define CALIPER_VERSION_WIRE_PROTOCOL_MINOR 2
+#define CALIPER_VERSION_WIRE_PROTOCOL_3_1 "3.1"
+#define CALIPER_VERSION_WIRE_PROTOCOL_3_1_MAJOR 3
+#define CALIPER_VERSION_WIRE_PROTOCOL_3_1_MINOR 1
+#define CALIPER_VERSION_BLUEPRINT_FORMAT 3
+#define CALIPER_VERSION_BLUEPRINT_FORMAT_STR "3"
+#define CALIPER_VERSION_PYTHON_PACKAGE "0.1.0"
+#define CALIPER_VERSION_PYTHON_PACKAGE_MAJOR 0
+#define CALIPER_VERSION_PYTHON_PACKAGE_MINOR 1
+#define CALIPER_VERSION_PYTHON_PACKAGE_PATCH 0
+#define CALIPER_VERSION_HTTP_API_PREFIX "v0"
+
+namespace caliper_versions {
+
+inline constexpr std::int64_t kAbiEpoch = 4;
+inline constexpr char kSdkVersion[] = "0.3.0";
+inline constexpr int kSdkVersionMajor = 0;
+inline constexpr int kSdkVersionMinor = 3;
+inline constexpr int kSdkVersionPatch = 0;
+inline constexpr std::int64_t kEmbedApi = 2;
+inline constexpr char kWireProtocol[] = "3.2";
+inline constexpr int kWireProtocolMajor = 3;
+inline constexpr int kWireProtocolMinor = 2;
+inline constexpr char kWireProtocol3_1[] = "3.1";
+inline constexpr int kWireProtocol3_1Major = 3;
+inline constexpr int kWireProtocol3_1Minor = 1;
+inline constexpr std::int64_t kBlueprintFormat = 3;
+inline constexpr char kPythonPackage[] = "0.1.0";
+inline constexpr int kPythonPackageMajor = 0;
+inline constexpr int kPythonPackageMinor = 1;
+inline constexpr int kPythonPackagePatch = 0;
+inline constexpr char kHttpApiPrefix[] = "v0";
+
+}  // namespace caliper_versions
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("kLegacySocket", out)
+        self.assertNotIn("kHttpApiPrefixMajor", out)
+
+    def test_render_versions_python_canonical_and_pyproject_regex(self):
+        out = registry_binding.render_versions_python(CANONICAL_VERSIONS_DATA)
+        expected = """\
+# Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+
+ABI_EPOCH = 4
+SDK_VERSION = "0.3.0"
+SDK_VERSION_MAJOR = 0
+SDK_VERSION_MINOR = 3
+SDK_VERSION_PATCH = 0
+EMBED_API = 2
+WIRE_PROTOCOL = "3.2"
+WIRE_PROTOCOL_MAJOR = 3
+WIRE_PROTOCOL_MINOR = 2
+WIRE_PROTOCOL_3_1 = "3.1"
+WIRE_PROTOCOL_3_1_MAJOR = 3
+WIRE_PROTOCOL_3_1_MINOR = 1
+BLUEPRINT_FORMAT = 3
+PYTHON_PACKAGE = "0.1.0"
+PYTHON_PACKAGE_MAJOR = 0
+PYTHON_PACKAGE_MINOR = 1
+PYTHON_PACKAGE_PATCH = 0
+HTTP_API_PREFIX = "v0"
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("HTTP_API_PREFIX_MAJOR", out)
+        match = re.search(r'^PYTHON_PACKAGE = "(?P<value>[^"]+)"$', out, re.MULTILINE)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group("value"), "0.1.0")
+
+    def test_render_versions_ts_canonical_and_retired(self):
+        out = registry_binding.render_versions_ts(CANONICAL_VERSIONS_DATA)
+        expected = """\
+// Generated by scripts/registry.py from registry/versions.toml; do not edit by hand.
+
+export const ABI_EPOCH = 4;
+export const SDK_VERSION = '0.3.0';
+export const SDK_VERSION_MAJOR = 0;
+export const SDK_VERSION_MINOR = 3;
+export const SDK_VERSION_PATCH = 0;
+export const EMBED_API = 2;
+export const WIRE_PROTOCOL = '3.2';
+export const WIRE_PROTOCOL_MAJOR = 3;
+export const WIRE_PROTOCOL_MINOR = 2;
+export const WIRE_PROTOCOL_3_1 = '3.1';
+export const WIRE_PROTOCOL_3_1_MAJOR = 3;
+export const WIRE_PROTOCOL_3_1_MINOR = 1;
+export const BLUEPRINT_FORMAT = 3;
+export const PYTHON_PACKAGE = '0.1.0';
+export const PYTHON_PACKAGE_MAJOR = 0;
+export const PYTHON_PACKAGE_MINOR = 1;
+export const PYTHON_PACKAGE_PATCH = 0;
+export const HTTP_API_PREFIX = 'v0';
+"""
+        self.assertEqual(out, expected)
+        self.assertNotIn("LEGACY_SOCKET", out)
+        self.assertNotIn("HTTP_API_PREFIX_MAJOR", out)
+
+
+class RegistriesIndexTest(RegistryFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._stage_versions_repo(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_index_lists_versions_and_reference_pages_without_missing_toml_paths(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+
+        index = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+        self.assertTrue(index.startswith("<!-- Generated by scripts/registry.py. Do not edit by hand. -->\n"))
+        self.assertIn(
+            "[`registry/versions.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/versions.toml)",
+            index,
+        )
+        self.assertIn("[Compatibility and Epochs](../development/compatibility-and-epochs.md)", index)
+        self.assertIn("Edit `registry/versions.toml`, then run `python scripts/registry.py --write`.", index)
+
+        # Generated version code targets are listed.
+        for rel in (
+            registry.VERSIONS_CMAKE_REL,
+            registry.VERSIONS_CPP_REL,
+            registry.VERSIONS_PYTHON_REL,
+            registry.VERSIONS_TS_REL,
+        ):
+            self.assertIn(f"`{rel}`", index)
+
+        # Non-existent TOML files must not appear in inline code paths.
+        for absent in ("registry/env.toml", "registry/names.toml", "registry/limits.toml", "registry/codes.toml"):
+            self.assertNotIn(absent, index)
+
+        # Existing generated reference pages are listed.
+        self.assertIn("| MCP Commands |", index)
+        self.assertIn("[MCP Command Reference](mcp-commands.md)", index)
+        self.assertIn("| Piece Format |", index)
+        self.assertIn("[Piece Format Reference](piece-format.md)", index)
+        self.assertIn("| Packages and Dependencies |", index)
+        self.assertIn("[Packages and Dependencies](packages-and-dependencies.md)", index)
+        self.assertIn("The MkDocs build generates this page from the updated sources.", index)
+        self.assertNotIn("generate_packages_reference.py --write", index)
+
+    def test_index_discovers_all_five_registries_and_generated_doc_targets(self):
+        self._write(self.root, "registry/codes.toml", SAMPLE_MINIMAL_CODES_TOML)
+        self._write(
+            self.root,
+            "src/blueprint_validate.cpp",
+            'const char* kBadBinding = "blueprint.bad_binding";\n',
+        )
         self._write(
             self.root,
             "registry/limits.toml",
             """\
 schema_version = 1
 
-[entries.max_views]
-value = 64
-summary = "Maximum simultaneous views in one host session."
-source = "Bounded by descriptor table sizing."
+[limit.history_budget]
+summary = "Memory that step history may hold."
+source = "Share of physical RAM."
 status = "active"
-copies = [
-    { file = "include/limits.h", pattern = 'kMaxViews = (\\d+);' },
-]
+class = "memory_budget"
+floor = "768 MiB"
+derive = { rule = "ram_share", share = 0.02 }
+env = "CALIPER_HISTORY_BUDGET"
+copies = [{ file = "src/host/machine_budget.h", pattern = "CALIPER_HISTORY_BUDGET" }]
 """,
         )
-        self._write(self.root, "include/limits.h", "inline constexpr int kMaxViews = 64;\n")
 
         self._write(
             self.root,
+            "registry/names.toml",
+            SAMPLE_NAMES_TOML
+            + '\n[kinds.env_var]\n'
+            + 'title = "Environment Variables"\n'
+            + 'separator = "_"\n'
+            + 'pattern = "^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$"\n'
+            + 'examples = ["CALIPER_DATA_DIR"]\n'
+            + 'allowed_exceptions = ["CALIPER_THEME", "CALIPER_SESSION"]\n'
+            + 'summary = "Environment variables use CALIPER_<AREA>_<NAME>."\n'
+            + 'source = "Registered in registry/env.toml."\n'
+            + 'status = "active"\n'
+            + 'copies = []\n',
+        )
+        self._write(self.root, registry.NAMES_GLOSSARY_DOC_REL, SAMPLE_GLOSSARY_DOC_TEMPLATE)
+        self._write(
+            self.root,
+            "src/agent_name.h",
+            'inline constexpr const char* kAgentBin = "caliper-agent";\n',
+        )
+        self._write(
+            self.root,
+            "src/manifest_id.h",
+            'inline constexpr const char* kIdPrefix = "ai.caliperapp.";\n'
+            'inline constexpr const char* kEnvPrefix = "CALIPER_";\n'
+            'inline constexpr const char* kManifestExt = ".caliper.toml";\n',
+        )
+        self._write(
+            self.root,
+            "web/src/element.ts",
+            "customElements.define('caliper-view', class extends HTMLElement {});\n",
+        )
+
+        self._write(
+            self.root,
+            "registry/env.toml",
+            SAMPLE_ENV_TOML.replace(
+                "schema_version = 1\n",
+                'schema_version = 1\n\n[false_positives]\nCALIPER_ = "Shared prefix from names registry."\n',
+                1,
+            ),
+        )
+        self._write(self.root, registry.ENV_DOC_REL, SAMPLE_ENV_DOC_TEMPLATE)
+        self._write(self.root, "src/app_paths.cpp", 'const char* dir = std::getenv("CALIPER_DATA_DIR");\n')
+        self._write(self.root, "src/hub.cpp", 'const char* url = std::getenv("CALIPER_HUB_URL");\n')
+        self._write(self.root, "src/theme.cpp", 'const char* theme = std::getenv("CALIPER_THEME");\n')
+        self._write(self.root, "src/metal_renderer.mm", 'bool stats = std::getenv("CALIPER_METAL_STATS") != nullptr;\n')
+        self._write(self.root, "src/embed_example.cpp", 'const char* off = std::getenv("CALIPER_EMBED_OFFSCREEN");\n')
+        self._write(self.root, "include/test_guard.h", 'inline bool f() { return std::getenv("CALIPER_TEST_RUN") != nullptr; }\n')
+        self._write(self.root, "python/caliper/__init__.py", 'import os\nSESSION = os.environ.get("CALIPER_SESSION", "1")\n')
+        self._write(self.root, "src/host/machine_budget.h", 'inline constexpr const char* kHistoryEnv = "CALIPER_HISTORY_BUDGET";\n')
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+
+        index = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
+        positions = [
+            index.index(f"[`registry/{name}.toml`]")
+            for name in ("versions", "env", "names", "limits", "codes")
+        ]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("[Folders and Environment](folders-and-environment.md)", index)
+        self.assertIn("[Naming](naming.md), [Glossary](glossary.md)", index)
+        self.assertIn("[Product Limits](limits.md)", index)
+        self.assertIn("[Refusal Codes](refusal-codes.md)", index)
+        self.assertNotIn("None (verified in place)", index)
+        self.assertTrue((self.root / registry.CODES_DOC_REL).is_file())
+        self.assertIn(
+            f"- From `registry/env.toml`, `scripts/registry.py` generates "
+            f"`{registry.ENV_HEADER_REL}`, `{registry.ENV_PYTHON_REL}`, and `{registry.ENV_TS_REL}`.",
+            index,
+        )
+        for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
+            self.assertTrue((self.root / rel).is_file())
+        self.assertIn(
+            f"- From `registry/codes.toml`, `scripts/registry.py` generates "
+            f"`{registry.CODES_HEADER_REL}`, `{registry.CODES_PYTHON_REL}`, and `{registry.CODES_TS_REL}`.",
+            index,
+        )
+        for rel in (registry.CODES_HEADER_REL, registry.CODES_PYTHON_REL, registry.CODES_TS_REL):
+            self.assertTrue((self.root / rel).is_file())
+        for name in ("versions", "env", "names", "limits", "codes"):
+            self.assertIn(
+                f"[`registry/{name}.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/{name}.toml)",
+                index,
+            )
+            self.assertIn(
+                f"Edit `registry/{name}.toml`, then run `python scripts/registry.py --write`.",
+                index,
+            )
+
+    def test_single_registry_cli_skips_index_write_and_check(self):
+        # Targeted --write versions should not create docs/reference/registries.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "versions"])
+        self.assertEqual(code, 0, stderr)
+        self.assertFalse((self.root / registry.REGISTRIES_INDEX_REL).exists())
+
+        # Targeted --check versions passes even when docs/reference/registries.md is missing.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "versions"])
+        self.assertEqual(code, 0, stderr)
+
+        # Generate everything including the index, then add codes.toml without updating index.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self._write(self.root, "registry/codes.toml", SAMPLE_MINIMAL_CODES_TOML)
+        self._write(
+            self.root,
+            "src/blueprint_validate.cpp",
+            'const char* kBadBinding = "blueprint.bad_binding";\n',
+        )
+
+        # Targeted --write codes writes generated code bindings and refusal-codes.md without touching registries.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "codes"])
+        self.assertEqual(code, 0, stderr)
+        for rel in (
+            registry.CODES_HEADER_REL,
+            registry.CODES_PYTHON_REL,
+            registry.CODES_TS_REL,
+            registry.CODES_DOC_REL,
+        ):
+            self.assertTrue((self.root / rel).is_file())
+        self.assertNotIn(
             "registry/codes.toml",
-            """\
-schema_version = 1
-
-[entries.E_NOT_FOUND]
-summary = "Requested resource does not exist."
-source = "Returned by host lookup helpers."
-status = "active"
-copies = [
-    { file = "src/codes.cpp", pattern = 'kCodeNotFound = "([^"]+)"' },
-]
-""",
-        )
-        self._write(self.root, "src/codes.cpp", 'inline constexpr const char* kCodeNotFound = "E_NOT_FOUND";\n')
-
-        # Discovery respects KNOWN_REGISTRIES order.
-        self.assertEqual(
-            registry.resolve_registries(self.root),
-            ["versions", "limits", "codes"],
+            (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8"),
         )
 
-        # Full check and targeted checks pass.
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
-        self.assertEqual(code, 0, stderr)
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
-        self.assertEqual(code, 0, stderr)
+        # Targeted --check codes and --write versions stay scoped and pass.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
         self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "versions"])
+        self.assertEqual(code, 0, stderr)
 
-        # Drift in limits.toml copy fails both full and targeted checks.
-        self._write(self.root, "include/limits.h", "inline constexpr int kMaxViews = 32;\n")
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
-        self.assertEqual(code, 1)
-        self.assertIn(
-            "include/limits.h: max_views is '32', expected '64' from registry/limits.toml",
-            stderr,
-        )
+        # Full --check fails until full --write regenerates docs/reference/registries.md.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
         self.assertEqual(code, 1)
-        self.assertIn("registry/limits.toml", stderr)
-
-        # Drift in codes.toml (no value field -> uses entry_id) fails check.
-        self._write(self.root, "include/limits.h", "inline constexpr int kMaxViews = 64;\n")
-        self._write(self.root, "src/codes.cpp", 'inline constexpr const char* kCodeNotFound = "E_MISSING";\n')
-        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "codes"])
-        self.assertEqual(code, 1)
-        self.assertIn(
-            "src/codes.cpp: E_NOT_FOUND is 'E_MISSING', expected 'E_NOT_FOUND' from registry/codes.toml",
-            stderr,
-        )
+        self.assertIn(f"{registry.REGISTRIES_INDEX_REL}: drifted from registry/", stderr)
 
 
 SAMPLE_ENV_TOML = """\
@@ -957,16 +1562,21 @@ class EnvRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         )
 
     def test_write_and_check_round_trip_all_six_areas(self):
-        # Before --write, stale blocks fail --check with exit 1.
+        # Before --write, missing generated env files and stale blocks fail --check with exit 1.
         code, _, stderr = self._run_main(["--root", str(self.root), "--check", "env"])
         self.assertEqual(code, 1)
         self.assertIn(registry.ENV_DOC_REL, stderr)
+        for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
+            self.assertIn(f"{rel}: generated file is missing", stderr)
 
-        # --write regenerates all 6 blocks and exits 0.
+        # --write regenerates all 3 generated env files and all 6 blocks and exits 0.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
         self.assertIn(registry.ENV_DOC_REL, stdout)
+        for rel in (registry.ENV_HEADER_REL, registry.ENV_PYTHON_REL, registry.ENV_TS_REL):
+            self.assertIn(rel, stdout)
+            self.assertTrue((self.root / rel).is_file())
 
         # Second --write is idempotent.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "env"])
@@ -1492,7 +2102,7 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertIn(registry.NAMES_DOC_REL, stderr)
         self.assertIn(registry.NAMES_GLOSSARY_DOC_REL, stderr)
 
-        # --write generates all 5 targets and exits 0 without printing report-mode output.
+        # --write generates all 5 targets and exits 0 without printing naming-check output.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
@@ -1517,6 +2127,8 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
 
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
         code, _, stderr = self._run_main(["--root", str(self.root)])
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stderr, "")
@@ -1916,6 +2528,48 @@ status = "active"
 copies = []
 """
             ),
+            "kind_allowed_exceptions_not_list": _build_toml(
+                kind_section="""\
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = "CALIPER_API"
+summary = "Env vars."
+source = "env.toml."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_allowed_exceptions_empty_item": _build_toml(
+                kind_section="""\
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = ["CALIPER_API", ""]
+summary = "Env vars."
+source = "env.toml."
+status = "active"
+copies = []
+"""
+            ),
+            "kind_allowed_exceptions_duplicate": _build_toml(
+                kind_section="""\
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = ["CALIPER_API", "CALIPER_API"]
+summary = "Env vars."
+source = "env.toml."
+status = "active"
+copies = []
+"""
+            ),
             "fixed_empty_copies": _build_toml(
                 fixed_section="""\
 [fixed.id_prefix]
@@ -2053,7 +2707,7 @@ copies = []
                 if case_name == "product_section_error_context":
                     self.assertIn("[products.app]", stderr)
 
-    def test_report_mode_retired_names_and_structured_separators_exit_zero(self):
+    def test_retired_names_and_structured_separators_fail_check(self):
         code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
         self.assertEqual(code, 0, stderr)
 
@@ -2133,7 +2787,7 @@ const char* old_id = "dev.caliper.fenced";
             "src/pieces/flat_piece/piece.toml",
             'name = "mismatched_flat"\n',
         )
-        # 3. CMakeLists.txt add_executable (plus skipped test/imported/variable targets)
+        # 3. CMakeLists.txt add_executable (plus skipped test/example/imported/variable targets)
         self._write(
             self.root,
             "CMakeLists.txt",
@@ -2153,6 +2807,11 @@ add_executable(alias_tool ALIAS caliper)
             self.root,
             "tests/CMakeLists.txt",
             "add_executable(probe probe.cpp)\n",
+        )
+        self._write(
+            self.root,
+            "examples/embed_host/CMakeLists.txt",
+            "add_executable(embed_host main.cpp)\n",
         )
         # 4. pyproject.toml [project.scripts]
         self._write(
@@ -2197,56 +2856,55 @@ add_executable(alias_tool ALIAS caliper)
             "caliper_blueprint = 3\n",
         )
 
-        # --check prints all expected violations to stdout and still exits 0!
+        # --check reports all expected violations to stderr and exits 1.
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(stderr, "")
-        self.assertIn("names: reported ", stdout)
-        self.assertIn("naming violation(s) (report mode):", stdout)
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertNotIn("report mode", stderr)
 
         # Retired-name violations expected
-        self.assertIn("retired name 'applet' (-> 'instrument') in README.md:3", stdout)
-        self.assertIn("retired name 'spec' (-> 'blueprint') in docs/guide.md:3", stdout)
-        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in docs/guide.md:4", stdout)
-        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in docs/guide.md:5", stdout)
-        self.assertIn("retired name 'applet' (-> 'instrument') in src/msg.cpp (1 string literal(s))", stdout)
-        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in src/msg.cpp (1 string literal(s))", stdout)
-        self.assertIn("retired name 'spec' (-> 'blueprint') in python/mod.py (1 string literal(s))", stdout)
-        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in web/src/ui.ts (1 string literal(s))", stdout)
+        self.assertIn("retired name 'applet' (-> 'instrument') in README.md:3", stderr)
+        self.assertIn("retired name 'spec' (-> 'blueprint') in docs/guide.md:3", stderr)
+        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in docs/guide.md:4", stderr)
+        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in docs/guide.md:5", stderr)
+        self.assertIn("retired name 'applet' (-> 'instrument') in src/msg.cpp (1 string literal(s))", stderr)
+        self.assertIn("retired name 'dev.caliper.' (-> 'ai.caliperapp.') in src/msg.cpp (1 string literal(s))", stderr)
+        self.assertIn("retired name 'spec' (-> 'blueprint') in python/mod.py (1 string literal(s))", stderr)
+        self.assertIn("retired name 'Caliper LIB' (-> 'Caliper Python') in web/src/ui.ts (1 string literal(s))", stderr)
 
         # Allowed paths, comments, fenced blocks, test files, and inline code must NOT be reported
-        self.assertNotIn("docs/legacy.md", stdout)
-        self.assertNotIn("docs/archive/old.md", stdout)
-        self.assertNotIn("docs/reference/naming.md", stdout)
-        self.assertNotIn("src/compat_ids.cpp", stdout)
-        self.assertNotIn("src/tests/test_ui.cpp", stdout)
-        self.assertNotIn("python/test_helper.py", stdout)
-        self.assertNotIn("web/src/wasm.spec.ts", stdout)
-        self.assertNotIn("docs/guide.md:6", stdout)
-        self.assertNotIn("docs/guide.md:8", stdout)
-        self.assertNotIn("docs/guide.md:9", stdout)
+        self.assertNotIn("docs/legacy.md", stderr)
+        self.assertNotIn("docs/archive/old.md", stderr)
+        self.assertNotIn("docs/reference/naming.md", stderr)
+        self.assertNotIn("src/compat_ids.cpp", stderr)
+        self.assertNotIn("src/tests/test_ui.cpp", stderr)
+        self.assertNotIn("python/test_helper.py", stderr)
+        self.assertNotIn("web/src/wasm.spec.ts", stderr)
+        self.assertNotIn("docs/guide.md:6", stderr)
+        self.assertNotIn("docs/guide.md:8", stderr)
+        self.assertNotIn("docs/guide.md:9", stderr)
 
         # Structured separator violations expected
         self.assertIn(
             "src/builder/commands/command_table.json: command 'bad-cmd' violates dot-hierarchy rule",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "src/pieces/bad-piece/1/piece.toml: piece folder 'bad-piece' violates underscore rule",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "src/pieces/bad-piece/1/piece.toml: piece name 'wrong_name' does not match folder 'bad-piece'",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "src/pieces/flat_piece/piece.toml: piece name 'mismatched_flat' does not match folder 'flat_piece'",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("good_piece", stdout)
+        self.assertNotIn("good_piece", stderr)
         self.assertIn(
             "CMakeLists.txt: add_executable 'caliper_viewer' violates program dash rule 'caliper-<word>'",
-            stdout,
+            stderr,
         )
         for skipped_target in (
             "commented_out",
@@ -2255,35 +2913,106 @@ add_executable(alias_tool ALIAS caliper)
             "external_tool",
             "alias_tool",
             "probe",
+            "embed_host",
         ):
-            self.assertNotIn(skipped_target, stdout)
+            self.assertNotIn(skipped_target, stderr)
         self.assertIn(
             "pyproject.toml: [project.scripts] 'caliper_bad' violates program dash rule 'caliper-<word>'",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("caliper-agent", stdout)
+        self.assertNotIn("caliper-agent", stderr)
         self.assertIn(
             "web/src/el.ts: customElements.define 'bad_element' violates custom element rule 'caliper-<word>'",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("ignored_comment", stdout)
+        self.assertNotIn("ignored_comment", stderr)
         self.assertIn(
             "src/env_use.cpp: env var 'CALIPER_SINGLE' violates 'CALIPER_<AREA>_<NAME>' rule",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("CALIPER_HOST_PORT", stdout)
+        self.assertNotIn("CALIPER_HOST_PORT", stderr)
         self.assertIn(
             "examples/mnist/instrument/mnist.caliper.toml: manifest folder 'instrument' does not match stem 'mnist'",
-            stdout,
+            stderr,
         )
         self.assertIn(
             "examples/my_tool/my_tool.caliper.toml: instrument id leaf 'other-tool' does not match stem 'my_tool' (expected 'my-tool')",
-            stdout,
+            stderr,
         )
-        self.assertNotIn("hello_world.caliper.toml", stdout)
-        self.assertNotIn("workspace.blueprint.toml", stdout)
+        self.assertNotIn("hello_world.caliper.toml", stderr)
+        self.assertNotIn("workspace.blueprint.toml", stderr)
 
         # When registry/env.toml exists, check 6 reads [entries] from env.toml instead of scanning source dirs.
+        self._write(
+            self.root,
+            "registry/env.toml",
+            """\
+schema_version = 1
+
+[entries.CALIPER_FOO]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Enables foo."
+source = "Read at startup."
+status = "active"
+copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
+""",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(
+            "registry/env.toml: env var 'CALIPER_FOO' violates 'CALIPER_<AREA>_<NAME>' rule",
+            stderr,
+        )
+        self.assertNotIn("CALIPER_SINGLE", stderr)
+
+    def test_examples_add_executable_exempted_while_root_and_src_fail(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        self._write(
+            self.root,
+            "examples/embed_host/CMakeLists.txt",
+            "add_executable(embed_host main.mm)\n",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn("All registry checks passed", stdout)
+
+        self._write(
+            self.root,
+            "src/tool/CMakeLists.txt",
+            "add_executable(bad_name main.cpp)\n",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(
+            "src/tool/CMakeLists.txt: add_executable 'bad_name' violates program dash rule 'caliper-<word>'",
+            stderr,
+        )
+        self.assertNotIn("embed_host", stderr)
+
+    def test_env_var_allowed_exceptions_and_stale_exception_check(self):
+        names_with_env_kind = (
+            SAMPLE_NAMES_TOML
+            + """
+[kinds.env_var]
+title = "Environment Variables"
+separator = "_"
+pattern = '^CALIPER_[A-Z0-9]+(?:_[A-Z0-9]+)+$'
+examples = ["CALIPER_DATA_DIR"]
+allowed_exceptions = ["CALIPER_API", "CALIPER_SESSION"]
+summary = "Env vars use CALIPER_ plus area and name."
+source = "registry/env.toml."
+status = "active"
+copies = []
+"""
+        )
+        self._write(self.root, "registry/names.toml", names_with_env_kind)
         self._write(
             self.root,
             "registry/env.toml",
@@ -2294,19 +3023,138 @@ schema_version = 1
 type = "bool"
 default = "0"
 area = "host"
-summary = "Enables the HTTP API."
+summary = "Enables Caliper HTTP API."
 source = "Read at startup."
 status = "active"
-copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
+copies = []
+
+[entries.CALIPER_SESSION]
+type = "bool"
+default = "1"
+area = "python"
+summary = "Controls live sessions."
+source = "Read on import."
+status = "active"
+copies = []
+
+[entries.CALIPER_DATA_DIR]
+type = "path"
+default = ""
+area = "host"
+summary = "Overrides data directory."
+source = "Read at startup."
+status = "active"
+copies = []
+
+[entries.CALIPER_LEGACY]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Retired single-word variable."
+source = "Removed."
+status = "retired"
+replaced_by = "CALIPER_DATA_DIR"
+copies = []
+""",
+        )
+
+        # --write renders the Allowed Legacy Exceptions table into docs/reference/naming.md.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+        naming_doc = (self.root / registry.NAMES_DOC_REL).read_text(encoding="utf-8")
+        self.assertIn("### Allowed Legacy Exceptions\n", naming_doc)
+        self.assertIn("| Environment Variables | `CALIPER_API`, `CALIPER_SESSION` |", naming_doc)
+
+        # Listed legacy vars and retired entries pass --check.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+
+        # Adding an unlisted single-word var fails with exit 1.
+        env_text = (self.root / "registry/env.toml").read_text(encoding="utf-8")
+        self._write(
+            self.root,
+            "registry/env.toml",
+            env_text
+            + """
+[entries.CALIPER_FOO]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Unlisted short var."
+source = "Test."
+status = "active"
+copies = []
 """,
         )
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
-        self.assertEqual(code, 0, stderr)
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
         self.assertIn(
-            "registry/env.toml: env var 'CALIPER_API' violates 'CALIPER_<AREA>_<NAME>' rule",
-            stdout,
+            "registry/env.toml: env var 'CALIPER_FOO' violates 'CALIPER_<AREA>_<NAME>' rule",
+            stderr,
         )
-        self.assertNotIn("CALIPER_SINGLE", stdout)
+        self.assertNotIn("CALIPER_API", stderr)
+        self.assertNotIn("CALIPER_SESSION", stderr)
+        self.assertNotIn("CALIPER_LEGACY", stderr)
+
+        # Removing a listed exception from registry/env.toml fails --check as a stale exception.
+        self._write(
+            self.root,
+            "registry/env.toml",
+            """\
+schema_version = 1
+
+[entries.CALIPER_API]
+type = "bool"
+default = "0"
+area = "host"
+summary = "Enables Caliper HTTP API."
+source = "Read at startup."
+status = "active"
+copies = []
+""",
+        )
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(
+            "registry/names.toml: [kinds.env_var].allowed_exceptions lists 'CALIPER_SESSION', "
+            "which is not in registry/env.toml",
+            stderr,
+        )
+
+    def test_build_trees_skipped_during_manifest_and_piece_walks(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
+        self.assertEqual(code, 0, stderr)
+
+        for skipped_manifest in (
+            "cmake-build-release/test-tmp/wrong_folder/foo.caliper.toml",
+            "cmake-build-debug/test-tmp/wrong_folder/bar.caliper.toml",
+            "build/tmp/wrong_folder/baz.caliper.toml",
+            "dist/pkg/wrong_folder/qux.caliper.toml",
+            ".venv/tmp/wrong_folder/venv.caliper.toml",
+            "out/tmp/wrong_folder/out.caliper.toml",
+        ):
+            self._write(
+                self.root,
+                skipped_manifest,
+                '[instrument]\nid = "dev.bad.manifest"\n',
+            )
+        for skipped_piece in (
+            "cmake-build-release/tmp/bad-piece/piece.toml",
+            "build/tmp/bad-piece/piece.toml",
+            ".venv/tmp/bad-piece/piece.toml",
+        ):
+            self._write(
+                self.root,
+                skipped_piece,
+                'name = "mismatch"\n',
+            )
+
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
 
     def test_inline_code_wasm_spec_ts_does_not_trigger_retired_spec(self):
         code, _, stderr = self._run_main(["--root", str(self.root), "--write", "names"])
@@ -2319,7 +3167,569 @@ copies = [{ file = "src/env_use.cpp", pattern = "CALIPER_SINGLE" }]
         )
         code, stdout, stderr = self._run_main(["--root", str(self.root), "--check", "names"])
         self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
         self.assertNotIn("retired name 'spec'", stdout)
+        self.assertNotIn("retired name 'spec'", stderr)
+
+
+SAMPLE_LIMITS_TOML = """\
+schema_version = 1
+
+[limit.history_budget]
+summary = "Memory that step history may hold."
+source = "Share of physical RAM; floor is the previous fixed 768 MiB."
+status = "active"
+class = "memory_budget"
+floor = "768 MiB"
+derive = { rule = "ram_share", share = 0.02 }
+env = "CALIPER_HISTORY_BUDGET"
+copies = [
+    { file = "src/host/machine_budget.h", pattern = '(?:kHistoryBudgetRule|kHistoryRamShare)' },
+]
+
+[limit.gpu_working_set_budget]
+summary = "GPU staging pool derived from device working-set memory."
+source = "Scales with Metal working set or CUDA VRAM."
+status = "active"
+class = "memory_budget"
+derive = { rule = "gpu_working_set", share = 0.5 }
+env = ["CALIPER_GPU_MEMORY_BYTES", "CALIPER_MACHINE_RAM_BYTES"]
+copies = [
+    { file = "src/host/machine_budget.h", pattern = 'metal_working_set_bytes' },
+]
+
+[limit.query_row_paging]
+summary = "Workspace queries stream pages through cursors."
+source = "Cursor paging replaces the former 100k query row ceiling."
+status = "active"
+class = "result_cap"
+derive = { rule = "cursor_paging" }
+copies = [
+    { file = "src/builder/loaders/db.cpp", pattern = 'next_cursor' },
+]
+
+[limit.scene_batch_stream]
+summary = "Large scene updates split into streamed parts."
+source = "Wire protocol 3.2 resource streaming."
+status = "active"
+class = "result_cap"
+derive = { rule = "stream_parts", cap = "512 MiB", base = "64 MiB" }
+copies = [
+    { file = "python/caliper/_wire_scenes.py", pattern = 'split_update' },
+]
+
+[limit.peer_silence_watchdog]
+summary = "Silence window before Caliper closes an unresponsive peer."
+source = "Bounds silent TCP stalls without capping active work."
+status = "active"
+class = "wait"
+value = "30 s"
+env = "CALIPER_SILENCE_TIMEOUT"
+copies = [
+    { file = "src/host/net/watchdog.h", pattern = 'kSilenceTimeout = "(?P<value>[^"]+)"' },
+]
+
+[limit.reconnect_backoff]
+summary = "Delay between viewer reconnect attempts."
+source = "Exponential backoff avoids reconnect storms."
+status = "active"
+class = "wait"
+derive = { rule = "exponential_backoff", cap = "5 s", base = "250 ms" }
+copies = [
+    { file = "src/host/net/watchdog.h", pattern = 'kReconnectBackoff' },
+]
+
+[limit.max_ws_frame_bytes]
+summary = "Single WebSocket frame size ceiling for untrusted input."
+source = "Prevents a malformed header from allocating unbounded memory."
+status = "active"
+class = "input_safety"
+value = 67108864
+copies = [
+    { file = "src/host/net/frame_bounds.h", pattern = 'kMaxWsFrameBytes = (\\d+);' },
+]
+
+[limit.shader_cache_buckets]
+summary = "Hash bucket count for compiled pipeline lookups."
+source = "Measured against standard shader suites."
+status = "active"
+class = "tuning"
+value = 256
+copies = [
+    { file = "src/host/renderer/cache.h", pattern = 'kShaderCacheBuckets = (?P<value>\\d+);' },
+]
+
+[limit.legacy_query_row_cap]
+summary = "Former fixed 100k row limit on workspace queries."
+source = "Replaced by cursor paging in PR 3."
+status = "retired"
+replaced_by = "query_row_paging"
+class = "result_cap"
+copies = []
+"""
+
+
+class LimitsRegistryTest(RegistryFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._stage_limits_repo(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _stage_limits_repo(self, root: Path, limits_toml: str = SAMPLE_LIMITS_TOML) -> None:
+        self._write(root, "registry/limits.toml", limits_toml)
+        self._write(
+            root,
+            "src/host/machine_budget.h",
+            "inline constexpr double kHistoryBudgetRule = 0.02;\n"
+            "uint64_t metal_working_set_bytes = 0;\n",
+        )
+        self._write(root, "src/builder/loaders/db.cpp", "std::string next_cursor;\n")
+        self._write(root, "python/caliper/_wire_scenes.py", "def split_update():\n    pass\n")
+        self._write(
+            root,
+            "src/host/net/watchdog.h",
+            'inline constexpr const char* kSilenceTimeout = "30 s";\n'
+            "inline constexpr int kReconnectBackoff = 250;\n",
+        )
+        self._write(
+            root,
+            "src/host/net/frame_bounds.h",
+            "inline constexpr size_t kMaxWsFrameBytes = 67108864;\n",
+        )
+        self._write(
+            root,
+            "src/host/renderer/cache.h",
+            "inline constexpr int kShaderCacheBuckets = 256;\n",
+        )
+
+    def test_write_then_check_round_trip_and_default_mode(self):
+        # Before --write, generated docs/reference/limits.md is missing -> exit 1.
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"{registry.LIMITS_DOC_REL}: generated file is missing", stderr)
+
+        # --write generates docs/reference/limits.md and exits 0.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn(registry.LIMITS_DOC_REL, stdout)
+        self.assertTrue((self.root / registry.LIMITS_DOC_REL).is_file())
+
+        # Second --write is idempotent.
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("already up to date", stdout)
+
+        # Targeted --check and default mode pass before full index write; full --write updates index.
+        for argv in (
+            ["--root", str(self.root), "--check", "limits"],
+            ["--root", str(self.root), "limits"],
+        ):
+            code, _, stderr = self._run_main(argv)
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(stderr, "")
+
+        code, stdout, stderr = self._run_main(["--root", str(self.root), "--write"])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn(registry.REGISTRIES_INDEX_REL, stdout)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check"])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+
+    def test_rendered_limits_page_sections_and_formatting(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])
+        self.assertEqual(code, 0, stderr)
+
+        doc = (self.root / registry.LIMITS_DOC_REL).read_text(encoding="utf-8")
+        self.assertTrue(
+            doc.startswith(
+                f"<!-- {registry.gen_banner('limits')} -->\n"
+                "# Product Limits\n"
+            )
+        )
+
+        # All five active class sections appear in order, followed by Retired Limits.
+        headings = [
+            "## Memory Budgets\n",
+            "## Streaming and Paging\n",
+            "## Progress Watchdogs and Waits\n",
+            "## Input Safety Limits\n",
+            "## Tuning Constants\n",
+            "## Retired Limits\n",
+        ]
+        positions = [doc.index(h) for h in headings]
+        self.assertEqual(positions, sorted(positions))
+
+        # Verify table rows across classes, derive formatting, floor, env single/list, and retired.
+        self.assertIn(
+            "| `history_budget` | ram_share (share=0.02), floor 768 MiB | "
+            "`CALIPER_HISTORY_BUDGET` | Memory that step history may hold. | "
+            "Share of physical RAM; floor is the previous fixed 768 MiB. |",
+            doc,
+        )
+        self.assertIn(
+            "| `gpu_working_set_budget` | gpu_working_set (share=0.5) | "
+            "`CALIPER_GPU_MEMORY_BYTES`, `CALIPER_MACHINE_RAM_BYTES` |",
+            doc,
+        )
+        self.assertIn(
+            "| `scene_batch_stream` | stream_parts (base=64 MiB, cap=512 MiB) | None |",
+            doc,
+        )
+        self.assertIn(
+            "| `peer_silence_watchdog` | `30 s` | `CALIPER_SILENCE_TIMEOUT` |",
+            doc,
+        )
+        self.assertIn(
+            "| `reconnect_backoff` | exponential_backoff (base=250 ms, cap=5 s) | None |",
+            doc,
+        )
+        self.assertIn(
+            "| `max_ws_frame_bytes` | `67108864` | None |",
+            doc,
+        )
+        self.assertIn(
+            "| `shader_cache_buckets` | `256` | None |",
+            doc,
+        )
+        self.assertIn(
+            "| `legacy_query_row_cap` | `result_cap` | `query_row_paging` | "
+            "Former fixed 100k row limit on workspace queries. | "
+            "Replaced by cursor paging in PR 3. |",
+            doc,
+        )
+
+    def test_partial_classes_omit_empty_and_retired_sections(self):
+        self._write(
+            self.root,
+            "registry/limits.toml",
+            """\
+schema_version = 1
+
+[limit.history_budget]
+summary = "Memory that step history may hold."
+source = "Share of physical RAM."
+status = "active"
+class = "memory_budget"
+floor = "768 MiB"
+derive = { rule = "ram_share", share = 0.02 }
+copies = [
+    { file = "src/host/machine_budget.h", pattern = 'kHistoryBudgetRule' },
+]
+""",
+        )
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])
+        self.assertEqual(code, 0, stderr)
+
+        doc = (self.root / registry.LIMITS_DOC_REL).read_text(encoding="utf-8")
+        self.assertIn("## Memory Budgets\n", doc)
+        self.assertNotIn("## Streaming and Paging", doc)
+        self.assertNotIn("## Progress Watchdogs and Waits", doc)
+        self.assertNotIn("## Input Safety Limits", doc)
+        self.assertNotIn("## Tuning Constants", doc)
+        self.assertNotIn("## Retired Limits", doc)
+
+    def test_formula_and_stream_parts_base_cap_allowed(self):
+        self._write(
+            self.root,
+            "registry/limits.toml",
+            """\
+schema_version = 1
+
+[limit.derived_pool]
+summary = "Pool derived from history budget."
+source = "Scales with physical RAM."
+status = "active"
+class = "memory_budget"
+derive = { rule = "derived_budget", formula = "max(384 MiB, 50% of history_budget)" }
+copies = [
+    { file = "src/host/machine_budget.h", pattern = 'kHistoryBudgetRule' },
+]
+
+[limit.scene_parts]
+summary = "Streamed scene parts."
+source = "Wire protocol 3.2 resource parts."
+status = "active"
+class = "result_cap"
+derive = { rule = "stream_parts", base = "64 MiB", cap = "512 MiB" }
+copies = [
+    { file = "python/caliper/_wire_scenes.py", pattern = 'split_update' },
+]
+""",
+        )
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+        self.assertEqual(code, 0, stderr)
+
+    def test_drift_in_doc_and_copies_exits_one(self):
+        code, _, stderr = self._run_main(["--root", str(self.root), "--write", "limits"])
+        self.assertEqual(code, 0, stderr)
+
+        # 1. Drifted generated docs/reference/limits.md -> exit 1.
+        doc_path = self.root / registry.LIMITS_DOC_REL
+        original_doc = doc_path.read_text(encoding="utf-8")
+        try:
+            doc_path.write_text(original_doc.replace("768 MiB", "512 MiB"), encoding="utf-8")
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+            self.assertEqual(code, 1)
+            self.assertIn(f"{registry.LIMITS_DOC_REL}: drifted from registry/limits.toml", stderr)
+        finally:
+            doc_path.write_text(original_doc, encoding="utf-8")
+
+        # 2. Unmatched pattern on derived entry -> exit 1.
+        budget_h = self.root / "src/host/machine_budget.h"
+        original_budget = budget_h.read_text(encoding="utf-8")
+        try:
+            budget_h.write_text("uint64_t metal_working_set_bytes = 0;\n", encoding="utf-8")
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+            self.assertEqual(code, 1)
+            self.assertIn("src/host/machine_budget.h: copy pattern", stderr)
+            self.assertIn("did not match", stderr)
+        finally:
+            budget_h.write_text(original_budget, encoding="utf-8")
+
+        # 3. Drifted unnamed capture group on value entry -> exit 1.
+        frame_h = self.root / "src/host/net/frame_bounds.h"
+        original_frame = frame_h.read_text(encoding="utf-8")
+        try:
+            frame_h.write_text("inline constexpr size_t kMaxWsFrameBytes = 1024;\n", encoding="utf-8")
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/host/net/frame_bounds.h: max_ws_frame_bytes is '1024', "
+                "expected '67108864' from registry/limits.toml",
+                stderr,
+            )
+        finally:
+            frame_h.write_text(original_frame, encoding="utf-8")
+
+        # 4. Drifted named (?P<value>...) group on value entry -> exit 1.
+        cache_h = self.root / "src/host/renderer/cache.h"
+        original_cache = cache_h.read_text(encoding="utf-8")
+        try:
+            cache_h.write_text("inline constexpr int kShaderCacheBuckets = 128;\n", encoding="utf-8")
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+            self.assertEqual(code, 1)
+            self.assertIn(
+                "src/host/renderer/cache.h: shader_cache_buckets (value) is '128', "
+                "expected '256' from registry/limits.toml",
+                stderr,
+            )
+        finally:
+            cache_h.write_text(original_cache, encoding="utf-8")
+
+        # 5. Missing copy file -> exit 1.
+        cache_h.unlink()
+        try:
+            code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+            self.assertEqual(code, 1)
+            self.assertIn("src/host/renderer/cache.h: file is missing", stderr)
+        finally:
+            cache_h.write_text(original_cache, encoding="utf-8")
+
+    def test_bad_input_and_ci_rules_exit_two(self):
+        def _entry_toml(
+            *,
+            schema_version: str = "1",
+            extra_top: str = "",
+            section: str = "limit",
+            limit_id: str = "sample_limit",
+            limit_class: str = '"memory_budget"',
+            summary: str = '"Sample summary."',
+            source: str = '"Measured or derived source."',
+            status: str = '"active"',
+            value_line: str = "",
+            derive_line: str = 'derive = { rule = "ram_share", share = 0.02 }\n',
+            extra_entry: str = "",
+            copies: str = '[{ file = "src/host/machine_budget.h", pattern = "kHistoryBudgetRule" }]',
+        ) -> str:
+            return (
+                f"schema_version = {schema_version}\n"
+                f"{extra_top}"
+                f"\n[{section}.{limit_id}]\n"
+                f"class = {limit_class}\n"
+                f"summary = {summary}\n"
+                f"source = {source}\n"
+                f"status = {status}\n"
+                f"{value_line}"
+                f"{derive_line}"
+                f"{extra_entry}"
+                f"copies = {copies}\n"
+            )
+
+        bad_cases = {
+            "wrong_schema_version": _entry_toml(schema_version="2"),
+            "entries_instead_of_limit": _entry_toml(section="entries"),
+            "unknown_top_level_key": _entry_toml(extra_top='extra = "bad"\n'),
+            "empty_limit_table": "schema_version = 1\n[limit]\n",
+            "bad_limit_id_uppercase": _entry_toml(limit_id="BadLimit"),
+            "unknown_entry_key": _entry_toml(extra_entry='typo = "oops"\n'),
+            "invalid_class": _entry_toml(limit_class='"unknown_class"'),
+            "empty_source": _entry_toml(source='""'),
+            "whitespace_source": _entry_toml(source='"   "'),
+            "empty_summary": _entry_toml(summary='"  "'),
+            "retired_without_replaced_by": _entry_toml(
+                status='"retired"', derive_line="", copies="[]"
+            ),
+            "active_with_replaced_by": _entry_toml(extra_entry='replaced_by = "other"\n'),
+            "fixed_string_value_in_memory_budget": _entry_toml(
+                limit_class='"memory_budget"',
+                value_line='value = "768 MiB"\n',
+                derive_line="",
+            ),
+            "fixed_int_value_in_memory_budget": _entry_toml(
+                limit_class='"memory_budget"',
+                value_line="value = 805306368\n",
+                derive_line="",
+            ),
+            "fixed_int_value_in_result_cap": _entry_toml(
+                limit_class='"result_cap"',
+                value_line="value = 100000\n",
+                derive_line="",
+            ),
+            "fixed_string_value_in_result_cap": _entry_toml(
+                limit_class='"result_cap"',
+                value_line='value = "100000 rows"\n',
+                derive_line="",
+            ),
+            "retired_memory_budget_with_fixed_value": _entry_toml(
+                limit_class='"memory_budget"',
+                status='"retired"',
+                extra_entry='replaced_by = "history_budget"\n',
+                value_line='value = "768 MiB"\n',
+                derive_line="",
+                copies="[]",
+            ),
+            "active_memory_budget_missing_derive": _entry_toml(
+                limit_class='"memory_budget"', derive_line=""
+            ),
+            "active_result_cap_missing_derive": _entry_toml(
+                limit_class='"result_cap"', derive_line=""
+            ),
+            "active_tuning_missing_value_and_derive": _entry_toml(
+                limit_class='"tuning"', derive_line=""
+            ),
+            "both_value_and_derive": _entry_toml(
+                limit_class='"wait"',
+                value_line='value = "30 s"\n',
+                derive_line='derive = { rule = "silence_watchdog" }\n',
+            ),
+            "invalid_derive_rule_for_memory_budget": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "cursor_paging" }\n',
+            ),
+            "invalid_derive_rule_for_result_cap": _entry_toml(
+                limit_class='"result_cap"',
+                derive_line='derive = { rule = "ram_share", share = 0.02 }\n',
+            ),
+            "fixed_rule_name_in_memory_budget": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "fixed_bytes" }\n',
+            ),
+            "invalid_derive_rule_for_wait": _entry_toml(
+                limit_class='"wait"',
+                derive_line='derive = { rule = "not_a_rule" }\n',
+            ),
+            "forbidden_derive_key_value": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "ram_share", share = 0.02, value = 768 }\n',
+            ),
+            "forbidden_derive_key_bytes": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "ram_share", share = 0.02, bytes = 768 }\n',
+            ),
+            "forbidden_derive_key_max_bytes": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "ram_share", share = 0.02, max_bytes = 768 }\n',
+            ),
+            "forbidden_derive_key_ceiling": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "ram_share", share = 0.02, ceiling = "2 GiB" }\n',
+            ),
+            "forbidden_derive_key_count": _entry_toml(
+                limit_class='"result_cap"',
+                derive_line='derive = { rule = "cursor_paging", count = 100000 }\n',
+            ),
+            "forbidden_derive_key_max_rows": _entry_toml(
+                limit_class='"result_cap"',
+                derive_line='derive = { rule = "cursor_paging", max_rows = 100000 }\n',
+            ),
+            "forbidden_derive_key_max_items": _entry_toml(
+                limit_class='"result_cap"',
+                derive_line='derive = { rule = "retained_ring", max_items = 500 }\n',
+            ),
+            "smuggled_fixed_bytes_in_ram_share_cap": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "ram_share", share = 0.02, cap = "1 GiB" }\n',
+            ),
+            "smuggled_fixed_rows_in_cursor_paging": _entry_toml(
+                limit_class='"result_cap"',
+                derive_line='derive = { rule = "cursor_paging", limit = "100000 rows" }\n',
+            ),
+            "smuggled_int_capacity_in_result_cap": _entry_toml(
+                limit_class='"result_cap"',
+                derive_line='derive = { rule = "retained_ring", slots = 1024 }\n',
+            ),
+            "smuggled_int_in_memory_budget": _entry_toml(
+                limit_class='"memory_budget"',
+                derive_line='derive = { rule = "ram_share", share = 0.02, units = 768 }\n',
+            ),
+            "share_zero": _entry_toml(
+                derive_line='derive = { rule = "ram_share", share = 0.0 }\n'
+            ),
+            "share_negative": _entry_toml(
+                derive_line='derive = { rule = "ram_share", share = -0.05 }\n'
+            ),
+            "share_gt_one": _entry_toml(
+                derive_line='derive = { rule = "ram_share", share = 1.5 }\n'
+            ),
+            "share_bool": _entry_toml(
+                derive_line='derive = { rule = "ram_share", share = true }\n'
+            ),
+            "share_string": _entry_toml(
+                derive_line='derive = { rule = "ram_share", share = "0.02" }\n'
+            ),
+            "bool_value": _entry_toml(
+                limit_class='"tuning"', value_line="value = true\n", derive_line=""
+            ),
+            "nan_value": _entry_toml(
+                limit_class='"tuning"', value_line="value = nan\n", derive_line=""
+            ),
+            "inf_value": _entry_toml(
+                limit_class='"tuning"', value_line="value = inf\n", derive_line=""
+            ),
+            "empty_floor": _entry_toml(extra_entry='floor = "   "\n'),
+            "non_string_floor": _entry_toml(extra_entry="floor = 768\n"),
+            "invalid_env_prefix": _entry_toml(extra_entry='env = "HISTORY_BUDGET"\n'),
+            "invalid_env_lowercase": _entry_toml(extra_entry='env = "CALIPER_history"\n'),
+            "invalid_env_empty_list": _entry_toml(extra_entry="env = []\n"),
+            "invalid_env_duplicate": _entry_toml(
+                extra_entry='env = ["CALIPER_A", "CALIPER_A"]\n'
+            ),
+            "invalid_env_bad_list_item": _entry_toml(
+                extra_entry='env = ["CALIPER_A", "BAD_B"]\n'
+            ),
+            "active_empty_copies": _entry_toml(copies="[]"),
+            "capture_group_in_derived_copy": _entry_toml(
+                copies='[{ file = "src/host/machine_budget.h", pattern = "kHistoryBudgetRule = ([0-9.]+)" }]'
+            ),
+            "path_traversal_copy": _entry_toml(
+                copies='[{ file = "../outside.h", pattern = "kHistoryBudgetRule" }]'
+            ),
+        }
+
+        for case_name, toml_text in bad_cases.items():
+            with self.subTest(case=case_name):
+                self._write(self.root, "registry/limits.toml", toml_text)
+                code, _, stderr = self._run_main(["--root", str(self.root), "--check", "limits"])
+                self.assertEqual(
+                    code, 2, f"{case_name}: expected exit 2, got {code}; stderr={stderr!r}"
+                )
+                self.assertIn("registry: ", stderr)
 
 
 if __name__ == "__main__":

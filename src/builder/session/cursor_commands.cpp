@@ -3,6 +3,8 @@
 // Events). They read and move the cursor of the session's StepHistory, copy
 // it into the value store for references to the built-in state `cursor`,
 // and add one `cursor` event for each change that a command makes.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/interactive_commands.h>
 
 #include <cstdint>
@@ -15,7 +17,7 @@ namespace {
 using json = nlohmann::json;
 
 Error no_history() {
-    return Error("cursor.no_history",
+    return Error(caliper_codes::kCursorNoHistory,
                  "No source keeps steps yet, so the cursor has no step to move to; a source whose root is a live "
                  "tensor keeps 64 steps once its view sends values.",
                  "");
@@ -62,7 +64,8 @@ CommandOutput cursor_command(const CommandContext& ctx, InteractiveContext& ic) 
         if (!count.is_number_integer() || count.get<std::int64_t>() == 0 || count.get<std::int64_t>() < -1000 ||
             count.get<std::int64_t>() > 1000)
             return CommandOutput::fail(
-                Error("command.invalid_args", "count must be an integer from -1000 to 1000 and not 0.", "args.count"));
+                Error(caliper_codes::kCommandInvalidArgs, "count must be an integer from -1000 to 1000 and not 0.",
+                      "args.count"));
         if (history.kept_steps().empty()) return CommandOutput::fail(no_history());
         const CursorState c = history.step_cursor(count.get<std::int64_t>());
         ic.values.set_cursor(c);
@@ -80,14 +83,15 @@ CommandOutput cursor_command(const CommandContext& ctx, InteractiveContext& ic) 
         const json& s = args["speed"];
         if (!s.is_number() || s.get<double>() < 0.1 || s.get<double>() > 1000.0)
             return CommandOutput::fail(
-                Error("command.invalid_args", "speed must be a number from 0.1 to 1000.", "args.speed"));
+                Error(caliper_codes::kCommandInvalidArgs, "speed must be a number from 0.1 to 1000.", "args.speed"));
         wanted.speed = s.get<double>();
     }
     // A step past the signed range would wrap to a negative one.
     if (has_step && args["step"].is_number_unsigned() &&
         args["step"].get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         return CommandOutput::fail(
-            Error("command.invalid_args", "step is a whole number in the signed 64-bit range.", "args.step"));
+            Error(caliper_codes::kCommandInvalidArgs, "step is a whole number in the signed 64-bit range.",
+                  "args.step"));
     if (has_step) wanted.step = args["step"].get<std::int64_t>();
     if (has_playing) wanted.playing = args["playing"].get<bool>();
     // A step or play holds the view unless live says otherwise; live = true

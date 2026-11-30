@@ -8,6 +8,8 @@
 // annotation table) and hand the result to the validator, whose first error
 // refuses the edit and whose warnings are kept. An edit that adds an
 // annotation to a version 0 blueprint raises the version to 1 in the same edit.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/interactive_commands.h>
 
 #include <caliper_builder/blueprint/format.h>
@@ -57,10 +59,11 @@ BlueprintEdit annotation_set(const blueprint::Blueprint& s, const json& args, co
     const std::string panel = str_arg(args, "panel");
     const std::size_t pi = panel_index(s, panel);
     if (pi == s.panels.size())
-        return refuse(Error("panel.not_found", "The blueprint has no panel " + panel + ".", "args.panel"));
+        return refuse(Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + panel + ".", "args.panel"));
     const json item = args.contains("annotation") ? args["annotation"] : json();
     if (!item.is_object())
-        return refuse(Error("blueprint.wrong_type", "The annotation must be a JSON object with an id, a kind and its keys.",
+        return refuse(Error(caliper_codes::kBlueprintWrongType,
+                            "The annotation must be a JSON object with an id, a kind and its keys.",
                             "args.annotation"));
     blueprint::Decoded<blueprint::Annotation> decoded = blueprint::annotation_from_json(item, "args.annotation");
     if (Error err = first_blueprint_error(decoded.diagnostics)) return refuse(std::move(err));
@@ -84,7 +87,7 @@ BlueprintEdit annotation_remove(const blueprint::Blueprint& s, const json& args,
     const std::string id = str_arg(args, "id");
     const std::size_t pi = panel_index(s, panel);
     if (pi == s.panels.size())
-        return refuse(Error("panel.not_found", "The blueprint has no panel " + panel + ".", "args.panel"));
+        return refuse(Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + panel + ".", "args.panel"));
     blueprint::Blueprint next = s;
     std::vector<blueprint::Annotation>& list = next.panels[pi].annotations;
     for (std::size_t i = 0; i < list.size(); ++i)
@@ -92,7 +95,8 @@ BlueprintEdit annotation_remove(const blueprint::Blueprint& s, const json& args,
             list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
             return finish(std::move(next), resolver, json{{"panel", panel}});
         }
-    return refuse(Error("annotation.not_found", "The panel " + panel + " has no annotation " + id + ".", "args.id"));
+    return refuse(Error(caliper_codes::kAnnotationNotFound,
+                        "The panel " + panel + " has no annotation " + id + ".", "args.id"));
 }
 
 }  // namespace

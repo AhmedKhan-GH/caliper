@@ -51,6 +51,7 @@
 #include <GLFW/glfw3.h>           // sees VK_VERSION_1_0 -> vulkan support on
 
 #include "host_renderer.h"
+#include "../env_gen.h"
 #include "cuda_driver.h"
 #include <caliper/services/tensor_bridge_v1_2.h>   // CALIPER_ALLOC_HANDLE_OPAQUE_WIN32
 
@@ -1727,7 +1728,7 @@ private:
     // canvas composites without the frame's timeline waits, so it stays on the
     // buffer path, whose Vulkan pass the composite's queue order covers.
     bool direct_available() const {
-        static const bool off = std::getenv("CALIPER_VULKAN_NO_DIRECT") != nullptr;
+        static const bool off = std::getenv(caliper_env::kVulkanNoDirect) != nullptr;
         return !off && pipelined_ok_ && cudadrv::direct_api() != nullptr &&
                !direct_failed_ && !(canvas_active_ && canvas_mode_ == CANVAS_OFFSCREEN);
     }
@@ -2565,7 +2566,7 @@ private:
     bool force_buffer_path_ = false;    // test-only
     // id_set -> current front set, for textures with a second image.
     std::unordered_map<VkDescriptorSet, VkDescriptorSet> swapped_sets_;
-    const bool stats_on_ = std::getenv("CALIPER_VULKAN_STATS") != nullptr;
+    const bool stats_on_ = std::getenv(caliper_env::kVulkanStats) != nullptr;
     std::vector<float> stats_frames_;
     std::chrono::steady_clock::time_point stats_last_frame_{};
     uint64_t stats_direct_ = 0, stats_buffer_ = 0;

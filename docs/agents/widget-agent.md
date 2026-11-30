@@ -24,7 +24,7 @@ Every call of a widget session carries `X-Caliper-Preview` with the session prev
 
 ## Side Chat Use
 
-Caliper Agent (`caliper-agent`) can run as the custom agent in the [Side Chat](side-chat.md) in its general role. One example is a local model through the Ollama preset without an account or key. The side chat sends `session/new` with one Model Context Protocol server entry named `caliper`. That entry specifies Caliper MCP (`caliper-mcp`) with `--api-file <session connection file>`, and its token carries the origin `agent`.
+Caliper Agent (`caliper-agent`) can run in the [Side Chat](side-chat.md) in its general role, either through the **Use Ollama** offer or as a custom agent. One example is a local model through the Ollama preset without an account or key. The side chat sends `session/new` with one Model Context Protocol server entry named `caliper`. That entry specifies Caliper MCP (`caliper-mcp`) with `--api-file <session connection file>`, and its token carries the origin `agent`.
 
 The agent starts no external server process. It calls Caliper HTTP API directly through that file, thus its commands run with the origin `agent`. Its edits of the open blueprint wait on approval cards, which the side chat mirrors as rows. Caliper Agent recognizes any Model Context Protocol entry named `caliper`, or any entry whose program is `caliper-mcp`. Without such an entry, a session uses `--api-file`.
 

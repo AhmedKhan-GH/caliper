@@ -3,6 +3,8 @@
 // native blueprint runtime's prepare_panel() that bound the data
 // (src/host/blueprint_runtime/blueprint_prepare.cpp), in the same order, so that the
 // page draws what the app draws.
+#include "caliper_codes.gen.h"
+
 #include <caliper_builder/session/panel_data.h>
 
 #include <caliper_builder/commands/sha256.h>
@@ -598,7 +600,8 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                 {"bounds", json::array()},
                 {"data", nullptr}};
     if (data.error || !panel) {
-        const Error err = data.error ? data.error : Error("panel.not_found", "The blueprint has no panel " + data.panel + ".", "");
+        const Error err =
+            data.error ? data.error : Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + data.panel + ".", "");
         out["error"] = {{"code", err.code}, {"message", err.message}, {"where", err.where}};
         return out;
     }
@@ -626,7 +629,9 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
         }
     } catch (const std::exception&) {   // memory: the page shows a data error
         e = {};
-        out["error"] = {{"code", "panel.data_failed"}, {"message", "The panel's data could not be encoded."}, {"where", ""}};
+        out["error"] = {{"code", caliper_codes::kPanelDataFailed},
+                        {"message", "The panel's data could not be encoded."},
+                        {"where", ""}};
         return out;
     }
     out["state"] = std::move(e.state);

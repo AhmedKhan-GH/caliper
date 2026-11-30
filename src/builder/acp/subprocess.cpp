@@ -1,5 +1,7 @@
 #include <caliper_builder/acp/subprocess.h>
 
+#include "caliper_codes.gen.h"
+
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
@@ -47,16 +49,16 @@ std::string quote_arg(const std::string& a) {
 
 Error check_options(const SpawnOptions& options) {
     if (options.argv.empty() || options.argv[0].empty())
-        return {"process.bad_argument", "The program to run is empty."};
+        return {caliper_codes::kProcessBadArgument, "The program to run is empty."};
     for (const auto& a : options.argv)
-        if (has_nul(a)) return {"process.bad_argument", "An argument contains a NUL byte."};
+        if (has_nul(a)) return {caliper_codes::kProcessBadArgument, "An argument contains a NUL byte."};
     for (const auto& v : options.env) {
         if (v.name.empty() || v.name.find('=') != std::string::npos || has_nul(v.name))
-            return {"process.bad_argument", "An environment variable has an invalid name.", v.name};
+            return {caliper_codes::kProcessBadArgument, "An environment variable has an invalid name.", v.name};
         if (has_nul(v.value))
-            return {"process.bad_argument", "An environment variable's value contains a NUL byte.", v.name};
+            return {caliper_codes::kProcessBadArgument, "An environment variable's value contains a NUL byte.", v.name};
     }
-    if (has_nul(options.cwd)) return {"process.bad_argument", "The working folder contains a NUL byte."};
+    if (has_nul(options.cwd)) return {caliper_codes::kProcessBadArgument, "The working folder contains a NUL byte."};
     return {};
 }
 
@@ -233,7 +235,7 @@ std::unique_ptr<Process> Process::spawn(const SpawnOptions& options, Error* erro
     const std::vector<std::string> env = build_environment(options);
     const std::string program = find_executable(options.argv[0], path_of(env));
     if (program.empty()) {
-        e = {"process.not_found", "No program named " + quote_arg(options.argv[0]) + " was found.", options.argv[0]};
+        e = {caliper_codes::kProcessNotFound, "No program named " + quote_arg(options.argv[0]) + " was found.", options.argv[0]};
         return nullptr;
     }
 
@@ -248,7 +250,7 @@ std::unique_ptr<Process> Process::spawn(const SpawnOptions& options, Error* erro
     };
     if (!detail::make_pipe(in_pipe) || !detail::make_pipe(out_pipe) || !detail::make_pipe(err_pipe)) {
         close_all();
-        e = {"process.spawn_failed", std::string("Could not create pipes: ") + std::strerror(errno) + "."};
+        e = {caliper_codes::kProcessSpawnFailed, std::string("Could not create pipes: ") + std::strerror(errno) + "."};
         return nullptr;
     }
 
@@ -295,11 +297,11 @@ std::unique_ptr<Process> Process::spawn(const SpawnOptions& options, Error* erro
     if (rc != 0) {
         close_all();
         if (!chdir_ok)
-            e = {"process.unsupported", "This platform cannot start a child in another working folder.", options.cwd};
+            e = {caliper_codes::kProcessUnsupported, "This platform cannot start a child in another working folder.", options.cwd};
         else if (rc == ENOENT || rc == EACCES || rc == ENOEXEC)
-            e = {"process.not_found", "The program " + quote_arg(program) + " could not be run: " + std::strerror(rc) + ".", program};
+            e = {caliper_codes::kProcessNotFound, "The program " + quote_arg(program) + " could not be run: " + std::strerror(rc) + ".", program};
         else
-            e = {"process.spawn_failed", "Could not start " + quote_arg(program) + ": " + std::strerror(rc) + ".", program};
+            e = {caliper_codes::kProcessSpawnFailed, "Could not start " + quote_arg(program) + ": " + std::strerror(rc) + ".", program};
         return nullptr;
     }
 
@@ -453,7 +455,7 @@ Process::~Process() = default;
 std::unique_ptr<Process> Process::spawn(const SpawnOptions& options, Error* error) {
     if (error) {
         *error = check_options(options);
-        if (!*error) *error = {"process.unsupported", "Starting a child process is not implemented on Windows yet."};
+        if (!*error) *error = {caliper_codes::kProcessUnsupported, "Starting a child process is not implemented on Windows yet."};
     }
     return nullptr;
 }

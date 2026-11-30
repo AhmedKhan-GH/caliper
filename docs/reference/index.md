@@ -31,13 +31,17 @@ Scripts import Caliper Python to publish live tensors, scenes, and run controls.
 
 Caliper ships Caliper App, Caliper Python, Caliper Web, Caliper Embed, and Caliper SDK. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
 
+## Registries
+
+Caliper records shared versions, epochs, command tables, piece limits, and dependency pins in canonical registry files. [Registries](registries.md) lists each source file, its generated code or documentation targets, and the command that updates them.
+
 ## Caliper Wire Protocol
 
 Caliper Wire Protocol carries live data from a script to viewers over one WebSocket. [Caliper Wire Protocol](wire-protocol.md) defines the producer, viewer, and hub roles, message types, and versioning. [Wire Frames](wire-frames.md) defines the binary frame layout. Separate pages specify [Session Messages](session-messages.md), [Data Messages](data-messages.md), [Data View Messages](data-view-messages.md), [Run Control Messages](run-control-messages.md), and [Linked Selection Messages](linked-selection-messages.md). [Caliper Wire Protocol 3.2](wire-protocol-3-2.md) specifies scenes, GPU programs, piece resources, and the draft 3.2 extensions.
 
 ## Files and Settings
 
-Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves that folder. [Folders and Environment](folders-and-environment.md) lists each platform path, every environment variable, and startup log lines. When the host checks an instrument manifest, a failed check produces one refusal message. [Refusal Messages](refusal-messages.md) lists each message, its cause, and the fix.
+Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves that folder. [Folders and Environment](folders-and-environment.md) lists each platform path, every environment variable, and startup log lines. [Product Limits](limits.md) lists every runtime budget, watchdog interval, streaming rule, input bound, and tuning constant. When Caliper App checks an instrument manifest, a failed check produces one refusal message. [Refusal Messages](refusal-messages.md) lists each message, its cause, and the fix. [Refusal Codes](refusal-codes.md) lists every two-part `domain.reason` code that Caliper returns for refusals, errors, and warnings.
 
 ## Glossary
 

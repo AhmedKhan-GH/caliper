@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate or verify docs/reference/packages-and-dependencies.md from repository manifests.
+"""Generate reference/packages-and-dependencies.md from repository manifests.
 
 Reads the five dependency sources of truth:
   - pyproject.toml
@@ -8,12 +8,14 @@ Reads the five dependency sources of truth:
   - web/package.json
   - web/wasm/emscripten-version.txt
 
-In --check mode (the default), exits with status 1 when any source cannot be
-parsed, when a required pin is missing or unresolved, or when
-docs/reference/packages-and-dependencies.md drifts from the generated output.
+During an MkDocs build, docs-theme/gen_packages_reference.py calls generate()
+through mkdocs-gen-files to emit reference/packages-and-dependencies.md without
+committing a generated Markdown file. When run directly, this script validates
+all five sources (exiting with status 1 on parse or pin errors) or prints the
+rendered Markdown with --stdout.
 
 Usage:
-  generate_packages_reference.py [--root <repo_root>] [--check | --write]
+  generate_packages_reference.py [--root <repo_root>] [--stdout]
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ GITMODULES_REL = ".gitmodules"
 CMAKE_DEPS_REL = "cmake/Dependencies.cmake"
 WEB_PACKAGE_REL = "web/package.json"
 EMSCRIPTEN_VERSION_REL = "web/wasm/emscripten-version.txt"
-OUTPUT_REL = "docs/reference/packages-and-dependencies.md"
+PAGE_REL = "reference/packages-and-dependencies.md"
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*$")
@@ -51,6 +53,9 @@ TOKEN_RE = re.compile(r'"([^"]*)"|([^\s()]+)')
 PEP508_URL_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*@\s*(\S.*)$")
 PEP508_SPEC_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*([=<>!~].+)$")
 PEP508_BARE_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)$")
+DEFAULT_DYNAMIC_VERSION_REGEX = (
+    r'(?i)^(__version__|VERSION)(?: ?\: ?str)? *= *([\'"])v?(?P<value>.+?)\2'
+)
 
 EXTRA_ORDER = ("torch", "examples", "notebook", "interp", "agent", "test", "docs")
 
@@ -78,7 +83,7 @@ EXTRA_INFO = {
     "agent": (
         "Users",
         "`pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for the `caliper-agent` CLI.",
-        "Install when you run the Caliper side chat agent outside a source checkout.",
+        "Install when you run Caliper Agent outside a source checkout.",
     ),
     "test": (
         "**Contributors only**",
@@ -87,7 +92,7 @@ EXTRA_INFO = {
     ),
     "docs": (
         "**Contributors only**",
-        "Pinned MkDocs, Material theme, `mkdocstrings`, `ruff`, and `sternbild-docs`.",
+        "Pinned MkDocs, Material theme, `mkdocs-gen-files`, `mkdocstrings`, `ruff`, and `sternbild-docs`.",
         "Install directly into a separate documentation virtual environment to build and check the docs site.",
     ),
 }
@@ -95,10 +100,10 @@ EXTRA_INFO = {
 SUBMODULE_ROLES = {
     "third_party/glfw": "Window creation, input events, and graphics surface setup for `libcaliper`.",
     "third_party/glm": "Header-only vector and matrix mathematics for 3-D scenes and cameras.",
-    "third_party/imgui": "Immediate-mode UI library (part of the ABI-pinned UI stack).",
-    "third_party/implot": "2-D plotting library for ImGui (part of the ABI-pinned UI stack).",
-    "third_party/ImGuiFileDialog": "File open and save dialog widget for ImGui (part of the ABI-pinned UI stack).",
-    "third_party/implot3d": "3-D plotting library for ImGui (part of the ABI-pinned UI stack).",
+    "third_party/imgui": "Immediate-mode UI library (part of the Instrument ABI UI stack).",
+    "third_party/implot": "2-D plotting library for ImGui (part of the Instrument ABI UI stack).",
+    "third_party/ImGuiFileDialog": "File open and save dialog widget for ImGui (part of the Instrument ABI UI stack).",
+    "third_party/implot3d": "3-D plotting library for ImGui (part of the Instrument ABI UI stack).",
     "third_party/ImTerm": "Header-only terminal and console widget for ImGui.",
     "third_party/ImGuiColorTextEdit": "Syntax-highlighted text editor widget for ImGui.",
     "third_party/duckdb": "Embedded analytical SQL database with static Parquet, core functions, and optional JSON extensions.",
@@ -200,6 +205,86 @@ def split_pep508(req: str) -> tuple[str, str]:
     return "", ""
 
 
+def _resolve_dynamic_version(root: pathlib.Path, data: dict) -> tuple[str, list[str]]:
+    tool = data.get("tool")
+    scikit_build = tool.get("scikit-build") if isinstance(tool, dict) else None
+    metadata = scikit_build.get("metadata") if isinstance(scikit_build, dict) else None
+    settings = metadata.get("version") if isinstance(metadata, dict) else None
+    if not isinstance(settings, dict):
+        return "", [
+            "%s: dynamic project.version requires [tool.scikit-build.metadata.version]" % PYPROJECT_REL
+        ]
+
+    provider = settings.get("provider")
+    if provider != "scikit_build_core.metadata.regex":
+        return "", [
+            "%s: unsupported dynamic version provider %r" % (PYPROJECT_REL, provider)
+        ]
+
+    input_rel = settings.get("input")
+    if not isinstance(input_rel, str) or not input_rel.strip():
+        return "", [
+            "%s: [tool.scikit-build.metadata.version] missing input path" % PYPROJECT_REL
+        ]
+    rel_path = pathlib.Path(input_rel.strip())
+    if rel_path.is_absolute():
+        return "", [
+            "%s: dynamic version input path %r must be relative" % (PYPROJECT_REL, input_rel)
+        ]
+    root_resolved = root.resolve()
+    target = (root / rel_path).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError:
+        return "", [
+            "%s: dynamic version input path %r escapes repository root" % (PYPROJECT_REL, input_rel)
+        ]
+    if not target.is_file():
+        return "", [
+            "%s: dynamic version input file %s does not exist" % (PYPROJECT_REL, input_rel.strip())
+        ]
+
+    try:
+        content = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "", [
+            "%s: cannot read dynamic version input file %s: %s" % (PYPROJECT_REL, input_rel.strip(), exc)
+        ]
+
+    pattern = settings.get("regex", DEFAULT_DYNAMIC_VERSION_REGEX)
+    if not isinstance(pattern, str) or not pattern:
+        return "", [
+            "%s: [tool.scikit-build.metadata.version].regex must be a non-empty string" % PYPROJECT_REL
+        ]
+    try:
+        match = re.search(pattern, content, flags=re.MULTILINE)
+    except re.error as exc:
+        return "", [
+            "%s: invalid dynamic version regex %r: %s" % (PYPROJECT_REL, pattern, exc)
+        ]
+    if match is None:
+        return "", [
+            "%s: dynamic version regex did not match in %s" % (PYPROJECT_REL, input_rel.strip())
+        ]
+
+    result_fmt = settings.get("result", "{value}")
+    if not isinstance(result_fmt, str) or not result_fmt:
+        return "", [
+            "%s: [tool.scikit-build.metadata.version].result must be a non-empty string" % PYPROJECT_REL
+        ]
+    try:
+        resolved = result_fmt.format(*match.groups(), **match.groupdict()).strip()
+    except (KeyError, IndexError, ValueError) as exc:
+        return "", [
+            "%s: dynamic version result template %r failed: %s" % (PYPROJECT_REL, result_fmt, exc)
+        ]
+    if not resolved:
+        return "", [
+            "%s: dynamic version resolved to an empty string from %s" % (PYPROJECT_REL, input_rel.strip())
+        ]
+    return resolved, []
+
+
 def parse_pyproject(root: pathlib.Path) -> tuple[dict, list[str]]:
     path = root / PYPROJECT_REL
     if not path.is_file():
@@ -216,6 +301,7 @@ def parse_pyproject(root: pathlib.Path) -> tuple[dict, list[str]]:
 
     name = project.get("name")
     version = project.get("version")
+    dynamic = project.get("dynamic")
     requires_python = project.get("requires-python")
     dependencies = project.get("dependencies")
     scripts = project.get("scripts") or {}
@@ -223,7 +309,13 @@ def parse_pyproject(root: pathlib.Path) -> tuple[dict, list[str]]:
 
     if not isinstance(name, str) or not name.strip():
         problems.append("%s: missing project.name" % PYPROJECT_REL)
-    if not isinstance(version, str) or not version.strip():
+    if isinstance(version, str) and version.strip():
+        version = version.strip()
+    elif isinstance(dynamic, list) and "version" in dynamic:
+        version, dyn_problems = _resolve_dynamic_version(root, data)
+        problems.extend(dyn_problems)
+    else:
+        version = ""
         problems.append("%s: missing project.version" % PYPROJECT_REL)
     if not isinstance(requires_python, str) or not requires_python.strip():
         problems.append("%s: missing project.requires-python" % PYPROJECT_REL)
@@ -863,19 +955,18 @@ def render_markdown(parsed: dict) -> str:
         )
 
     lines: list[str] = [
-        "<!-- Generated by scripts/generate_packages_reference.py. Do not edit by hand. -->",
+        "<!-- Generated at MkDocs build time by scripts/generate_packages_reference.py. -->",
         "",
         "# Packages and Dependencies",
         "",
         "This page lists every package that Caliper ships and every external dependency with its version or commit pin.",
-        "The script `scripts/generate_packages_reference.py` generates this page from `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, and `web/wasm/emscripten-version.txt`.",
-        "Continuous integration runs `python scripts/generate_packages_reference.py --check` and fails when this page drifts from those five sources.",
-        "Run `python3 scripts/generate_packages_reference.py --write` after any edit to those five files.",
+        "The MkDocs build generates this page with `mkdocs-gen-files` and `scripts/generate_packages_reference.py` from `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, and `web/wasm/emscripten-version.txt`.",
+        "Any edit to those five sources updates this page on the next documentation build.",
         "",
         "## Shipped Packages",
         "",
         "Caliper builds five deliverables from this repository for desktop users, Python developers, browser pages, native hosts, and instrument authors.",
-        "The **Caliper Application** builds the native `caliper` desktop host and the `caliper-mcp` server from the C++ core.",
+        "**Caliper App** builds the native `caliper` desktop application and the `caliper-mcp` server from the C++ core.",
         "The `caliper` executable opens the desktop workspace, runs [Caliper CLI](cli.md) subcommands, and opens instruments.",
         "The `caliper-mcp` executable ships beside `caliper` and exposes the tools in [MCP Command Reference](mcp-commands.md) over stdio.",
         "",
@@ -883,15 +974,15 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(py_name), md_code(py_ver), md_code(py_req)),
         "The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.",
         scripts_sentence,
-        "See [Python API](../python/caliper-lib-api.md) for Python view calls and [Viewer](../python/viewer.md) for `caliper-viewer` options.",
+        "See [Caliper Python Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.",
         "",
-        "The **Browser Module** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
+        "**Caliper Web** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
         % (md_code(web_name), md_code(web_ver)),
         "When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten %s from `web/wasm/emscripten-version.txt`."
         % md_code(emsdk_ver),
         "**Caliper Embed** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
-        "See [Browser Elements](../web/browser-elements.md), [Program Embedding](../web/program-embedding.md), and [SDK Package](../instruments/sdk-package.md) for integration details.",
+        "See [Caliper Web Elements](../web/browser-elements.md), [Program Embedding](../embed/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
         "### Shipped Package Summary",
         "",
@@ -899,10 +990,10 @@ def render_markdown(parsed: dict) -> str:
         "",
         "| Deliverable | Package or Artifact | Version or Pin | Primary Interface |",
         "|---|---|---|---|",
-        "| Caliper Application | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
+        "| Caliper App | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
         "| Python Package | %s | %s (Python %s) | %s |"
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
-        "| Browser Module | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
+        "| Caliper Web | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
         "| Caliper Embed | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |",
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
@@ -910,7 +1001,7 @@ def render_markdown(parsed: dict) -> str:
         "### Python Package Extras",
         "",
         "The `[project.optional-dependencies]` table in `pyproject.toml` splits optional Python packages by workflow.",
-        "User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or the side chat agent.",
+        "User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or Caliper Agent.",
         "The `[test]` and `[docs]` extras are for contributors only and never ship as user runtime requirements.",
         "",
         "| Extra | Audience | What It Adds | When to Install |",
@@ -974,7 +1065,7 @@ def render_markdown(parsed: dict) -> str:
             "",
             "Caliper tracks third-party C++ source trees as Git submodules in `.gitmodules` under `third_party/`.",
             "Each submodule pins an exact 40-character Git commit in the repository index.",
-            "The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) form part of the frozen instrument ABI epoch.",
+            "The UI stack submodules (`imgui`, `implot`, `implot3d`, and `ImGuiFileDialog`) form part of the frozen Instrument ABI epoch.",
             "",
             "| Submodule | Pinned Commit | Repository | Role |",
             "|---|---|---|---|",
@@ -1075,30 +1166,14 @@ def render_markdown(parsed: dict) -> str:
     return "\n".join(lines)
 
 
-def run(
+def generate(
     root: pathlib.Path,
-    write: bool,
     submodule_commits: dict[str, str] | None = None,
 ) -> tuple[list[str], str]:
     parsed, problems = load_all(root, submodule_commits=submodule_commits)
     if problems:
         return problems, ""
-    rendered = render_markdown(parsed)
-    out_path = root / OUTPUT_REL
-    if write:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered, encoding="utf-8")
-        return [], rendered
-    if not out_path.is_file():
-        return [
-            "%s: generated file does not exist (run scripts/generate_packages_reference.py --write)"
-            % OUTPUT_REL
-        ], rendered
-    if out_path.read_text(encoding="utf-8") != rendered:
-        return [
-            "%s: out of date (run scripts/generate_packages_reference.py --write)" % OUTPUT_REL
-        ], rendered
-    return [], rendered
+    return [], render_markdown(parsed)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1109,29 +1184,23 @@ def main(argv: list[str] | None = None) -> int:
         default=pathlib.Path(__file__).resolve().parent.parent,
         help="repository root (default: parent of scripts/)",
     )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--check",
+    parser.add_argument(
+        "--stdout",
         action="store_true",
-        help="verify docs/reference/packages-and-dependencies.md is up to date",
-    )
-    mode.add_argument(
-        "--write",
-        action="store_true",
-        help="write docs/reference/packages-and-dependencies.md",
+        help="print the rendered Markdown page to stdout",
     )
     args = parser.parse_args(argv)
 
-    problems, _ = run(args.root.resolve(), write=args.write)
+    problems, rendered = generate(args.root.resolve())
     if problems:
         for p in problems:
             print(p)
         print("%d problem(s) in packages and dependencies reference" % len(problems))
         return 1
-    if args.write:
-        print("Wrote %s" % OUTPUT_REL)
+    if args.stdout:
+        sys.stdout.write(rendered)
     else:
-        print("Packages and dependencies reference complete and up to date")
+        print("Packages and dependencies sources valid")
     return 0
 
 

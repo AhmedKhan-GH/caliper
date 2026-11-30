@@ -169,7 +169,7 @@ if(WIN32)
 endif()
 # The throwing fixture (a raw descriptor that throws across the ABI) backs the
 # crash guard's exception case; it builds into test-instruments, not instruments.
-add_subdirectory(fixtures/throwing_instrument)
+add_subdirectory(fixtures/throwing)
 add_dependencies(caliper_tests hello_world throwing_instrument)
 if(CALIPER_WITH_TORCH)
     add_dependencies(caliper_tests mnist)
@@ -189,7 +189,7 @@ target_compile_definitions(caliper_tests PRIVATE
 
 add_test(NAME caliper_tests COMMAND caliper_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
-set_tests_properties(caliper_tests PROPERTIES ENVIRONMENT
+set_tests_properties(caliper_tests PROPERTIES COST 44 ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_tests")
 
 # The scene core (src/host/scene): the store, matrices, cameras, fits, compiled draw lists
@@ -229,8 +229,9 @@ add_executable(caliper_colormap_exhaustive
 target_include_directories(caliper_colormap_exhaustive PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_colormap_exhaustive PRIVATE caliper_tensor_bridge caliper::sdk Threads::Threads)
 set_target_properties(caliper_colormap_exhaustive PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-add_test(NAME caliper_colormap_exhaustive COMMAND caliper_colormap_exhaustive)
-set_tests_properties(caliper_colormap_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+    add_test(NAME caliper_colormap_exhaustive COMMAND caliper_colormap_exhaustive)
+    set_tests_properties(caliper_colormap_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 1800
+        RUN_SERIAL TRUE)
 # The generated colormap_texture on Metal, through the layer as it compiles it, against the
 # reference for all 2^32 inputs on the same ranges, also under the label slow (Apple only).
 if(APPLE)
@@ -242,7 +243,8 @@ if(APPLE)
     set_target_properties(caliper_colormap_gpu_exhaustive PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_colormap_gpu_exhaustive COMMAND caliper_colormap_gpu_exhaustive)
-    set_tests_properties(caliper_colormap_gpu_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 3600)
+    set_tests_properties(caliper_colormap_gpu_exhaustive PROPERTIES LABELS "slow" SKIP_RETURN_CODE 77 TIMEOUT 3600
+        RUN_SERIAL TRUE)
 endif()
 
 # caliper_colormap_cases <file> writes the colormap's boundary cases, with the C++ reference's
@@ -272,7 +274,7 @@ if(TARGET caliper)
         set(data "${_cli_work}/app-data-${name}")
         set(env "--unset=CALIPER_INSTRUMENT_PATH|CALIPER_DATA_DIR=${data}")
         if(NOT t_DEFAULT_USER_INSTRUMENTS)
-            string(APPEND env "|CALIPER_USER_INSTRUMENTS_DIR=${_cli_work}/user-instruments")
+            string(APPEND env "|CALIPER_USER_INSTRUMENTS_DIR=${_cli_work}/user-instruments-${name}")
         endif()
         if(DEFINED t_ENV)   # more of the run's environment, "|"-separated
             string(APPEND env "|${t_ENV}")
@@ -314,8 +316,8 @@ if(TARGET caliper)
     caliper_cli_test(check_missing ARGS "check|${_cli_work}/nowhere" EXIT 1
         ERROR "not a folder")
     caliper_cli_test(install ARGS "install|${CMAKE_BINARY_DIR}/test-instruments" EXIT 0
-        MATCH "installed ai\\.caliperapp\\.test\\.throwing 0\\.1\\.0 in .*user-instruments"
-        CLEAN "${_cli_work}/user-instruments")
+        MATCH "installed ai\\.caliperapp\\.test\\.throwing 0\\.1\\.0 in .*user-instruments-install"
+        CLEAN "${_cli_work}/user-instruments-install")
     # Without CALIPER_USER_INSTRUMENTS_DIR install writes instruments/ under the
     # app-data folder, and nothing else there.
     caliper_cli_test(install_default ARGS "install|${CMAKE_BINARY_DIR}/test-instruments" EXIT 0
@@ -339,7 +341,8 @@ if(TARGET caliper)
         "-DBUILD_TYPE=$<CONFIG>"
         "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_new_build.cmake")
-    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900)
+    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 34
+        RESOURCE_LOCK cmake_install)
 
     # `caliper build`: the template configured, built and checked against
     # this build's installed SDK, then its clear errors for a missing SDK,
@@ -357,20 +360,21 @@ if(TARGET caliper)
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_build.cmake")
-        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900)
+        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 27
+            RESOURCE_LOCK cmake_install)
     endif()
 
     # `caliper shot`: the command-line errors first, which need no GPU and
     # create nothing; an unknown id is found before any folder is made.
-    caliper_cli_test(shot_needs_launch ARGS "shot|--out|${_cli_work}/x.png" EXIT 2
+    caliper_cli_test(shot_needs_launch ARGS "shot|--out|${_cli_work}/x-shot_needs_launch.png" EXIT 2
         ERROR "shot needs --launch <id>")
     caliper_cli_test(shot_bad_size
-        ARGS "shot|--launch|ai.caliperapp.hello-world|--size|0x10|--out|${_cli_work}/x.png" EXIT 2
+        ARGS "shot|--launch|ai.caliperapp.hello-world|--size|0x10|--out|${_cli_work}/x-shot_bad_size.png" EXIT 2
         ERROR "--size takes <W>x<H>")
     caliper_cli_test(shot_option_elsewhere ARGS "list|--frames|3" EXIT 2
         ERROR "--frames applies only to shot")
     caliper_cli_test(shot_unknown_instrument
-        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|dev.example.nowhere|--out|${CMAKE_CURRENT_BINARY_DIR}/x.png"
+        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|dev.example.nowhere|--out|${CMAKE_CURRENT_BINARY_DIR}/x-shot_unknown_instrument.png"
         EXIT 1 ERROR "no instrument with the id dev\\.example\\.nowhere")
 
     # No fallback renderer (renderer core, step 5). Where the platform's
@@ -392,11 +396,11 @@ if(TARGET caliper)
     caliper_cli_test(app_renderer_gl ARGS "--hidden" EXIT 1 EMPTY_DATA_DIR
         ENV "CALIPER_RENDERER=gl|CALIPER_EXIT_AFTER=2" ERROR "caliper: ${_gl_removed}")
     caliper_cli_test(shot_no_renderer
-        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x.png"
+        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x-shot_no_renderer.png"
         EXIT 1 EMPTY_DATA_DIR ENV "--unset=CALIPER_RENDERER|CALIPER_TEST_RENDERER_FAIL=1"
         ERROR "caliper: shot cannot draw offscreen: ${_no_renderer}")
     caliper_cli_test(shot_renderer_gl
-        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x.png"
+        ARGS "shot|--instruments|${CMAKE_BINARY_DIR}/instruments|--launch|ai.caliperapp.hello-world|--out|${CMAKE_CURRENT_BINARY_DIR}/x-shot_renderer_gl.png"
         EXIT 1 EMPTY_DATA_DIR ENV "CALIPER_RENDERER=gl"
         ERROR "caliper: shot cannot draw offscreen: ${_gl_removed}")
 
@@ -417,7 +421,7 @@ if(TARGET caliper)
             "-DID=ai.caliperapp.hello-world" "-DSIZE=640x400" "-DFRAMES=10"
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shot-work-${mode}" "-DMODE=${mode}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/shot_run.cmake")
-        set_tests_properties(${name} PROPERTIES LABELS "cli;shot" TIMEOUT 180
+        set_tests_properties(${name} PROPERTIES LABELS "cli;shot" TIMEOUT 180 RESOURCE_LOCK gpu
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
     endforeach()
 
@@ -468,7 +472,7 @@ if(TARGET caliper)
     # shot runs do. POSIX only.
     caliper_cli_test(api_elsewhere ARGS "list|--api" EXIT 2
         ERROR "--api applies only to starting the app, dev and shot")
-    caliper_cli_test(hidden_elsewhere ARGS "shot|--hidden|--launch|x|--out|${_cli_work}/x.png" EXIT 2
+    caliper_cli_test(hidden_elsewhere ARGS "shot|--hidden|--launch|x|--out|${_cli_work}/x-hidden_elsewhere.png" EXIT 2
         ERROR "--hidden applies only to starting the app and dev")
     caliper_cli_test(workspace_elsewhere ARGS "info|--workspace|${_cli_work}/ws" EXIT 2
         ERROR "--workspace applies only to starting the app, dev, shot and list")
@@ -483,7 +487,7 @@ if(TARGET caliper)
         caliper_cli_test(windows_api ARGS "--api|--api-port|0" EXIT 1
             ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_shot_api
-            ARGS "shot|--launch|ai.caliperapp.hello-world|--out|${_cli_work}/x.png|--api" EXIT 1
+            ARGS "shot|--launch|ai.caliperapp.hello-world|--out|${_cli_work}/x-windows_shot_api.png|--api" EXIT 1
             ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_url ARGS "--url|ws://127.0.0.1:9/v3/stream?token=x" EXIT 1
             ERROR "attaching to a stream \\(--url\\) is not available on Windows yet")
@@ -491,17 +495,17 @@ if(TARGET caliper)
     if(NOT WIN32)
         add_test(NAME caliper_cli_api
                  COMMAND caliper_tests "--test-case=api: caliper shot --api serves*")
-        # With caliper_viewer built, the native viewer also attaches through
+        # With caliper-viewer built, the native viewer also attaches through
         # /v3/stream on the API port (headless, no window).
         # The app passes its environment on to any caliper-agent it starts
         # (src/host/builder/widget_app.cpp), so the switch is here too, beside
         # the tree-wide one of caliper_offline_tests().
         set(_api_env "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
                      "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments" "CALIPER_AGENT_OFFLINE=1")
-        if(TARGET caliper_viewer)
-            list(APPEND _api_env "CALIPER_TEST_VIEWER_EXE=$<TARGET_FILE:caliper_viewer>")
+        if(TARGET caliper-viewer)
+            list(APPEND _api_env "CALIPER_TEST_VIEWER_EXE=$<TARGET_FILE:caliper-viewer>")
         endif()
-        set_tests_properties(caliper_cli_api PROPERTIES LABELS "cli;shot;api" TIMEOUT 180
+        set_tests_properties(caliper_cli_api PROPERTIES LABELS "cli;shot;api" TIMEOUT 180 RESOURCE_LOCK gpu
             ENVIRONMENT "${_api_env}"
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         # The real app with its window never shown (--hidden, the mechanism of
@@ -519,7 +523,7 @@ if(TARGET caliper)
         if(APPLE)
             add_test(NAME caliper_app_live_controls
                      COMMAND caliper_tests "--test-case=app: the hidden app's run bar*")
-            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240
+            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240 COST 23
                 ENVIRONMENT "${_api_env}"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()
@@ -586,7 +590,7 @@ if(WIN32)
 endif()
 
 add_test(NAME caliper_gfx_tests COMMAND caliper_gfx_tests)
-set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77
+set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 24 RESOURCE_LOCK gpu
     ENVIRONMENT "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 
 # caliper_shader_tests: the generated shader programs (src/host/gfx/shaders/generated) on
@@ -603,7 +607,7 @@ if(APPLE)
     set_target_properties(caliper_shader_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_shader_tests COMMAND caliper_shader_tests)
-    set_tests_properties(caliper_shader_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77)
+    set_tests_properties(caliper_shader_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 endif()
 
 # caliper_gfx_texture_tests: the texture path's rows of the graphics suite (tests/gfx/
@@ -620,7 +624,7 @@ if(APPLE)
     set_target_properties(caliper_gfx_texture_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     set_source_files_properties(gfx/gfx_texture_path.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     add_test(NAME caliper_gfx_texture_tests COMMAND caliper_gfx_texture_tests)
-    set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 ENVIRONMENT
+    set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_texture_tests")
 endif()
 
@@ -654,7 +658,7 @@ add_test(NAME caliper_export_tests COMMAND caliper_export_tests)
 set_tests_properties(caliper_export_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_export_tests")
 set_tests_properties(caliper_export_tests PROPERTIES LABELS "export"
-    SKIP_RETURN_CODE 77)
+    SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # ---------------------------------------------------------------------------
 # caliper_torch_tests — the instrument-side torch adapter (adapters/torch.hpp).
@@ -687,7 +691,7 @@ if(APPLE)
 endif()
 
 add_test(NAME caliper_torch_tests COMMAND caliper_torch_tests)
-set_tests_properties(caliper_torch_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_torch_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 endif()  # CALIPER_WITH_TORCH (caliper_torch_tests)
 
 # ---------------------------------------------------------------------------
@@ -732,7 +736,7 @@ add_test(NAME caliper_embed_tests COMMAND caliper_embed_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_embed_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_embed_tests")
-set_tests_properties(caliper_embed_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_embed_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # ---------------------------------------------------------------------------
 # caliper_live_tests — the live-streaming attach (src/host/live, include/caliper/
@@ -769,7 +773,7 @@ add_test(NAME caliper_live_tests COMMAND caliper_live_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_live_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_tests")
-set_tests_properties(caliper_live_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_live_tests PROPERTIES COST 20 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # caliper_live_views_tests — the typed live views (caliper/live_views.h): apply
 # heatmap/image/points/series/histogram snapshots to an offscreen core and read
@@ -789,7 +793,7 @@ add_test(NAME caliper_live_views_tests COMMAND caliper_live_views_tests)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_live_views_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_views_tests")
-set_tests_properties(caliper_live_views_tests PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(caliper_live_views_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 
 # caliper_gfx_views_tests — the graphics suite's rows of the live views drawn by an offscreen core
 # (tests/gfx/gfx_points_view.mm), with saved PNG references under tests/match_references.
@@ -803,7 +807,7 @@ target_compile_definitions(caliper_gfx_views_tests PRIVATE CALIPER_TEST_SOURCE_R
 set_target_properties(caliper_gfx_views_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 set_source_files_properties(gfx/gfx_points_view.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 add_test(NAME caliper_gfx_views_tests COMMAND caliper_gfx_views_tests)
-set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 ENVIRONMENT
+set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 25 RESOURCE_LOCK gpu ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_views_tests;CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 endif()  # APPLE (live tests)
 
@@ -855,7 +859,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER)
             --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/instrument-work")
         set_tests_properties(caliper_instrument_acceptance PROPERTIES LABELS "instruments;acceptance" TIMEOUT 300
-            SKIP_RETURN_CODE 77)
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
     endif()
 endif()
 
@@ -874,7 +878,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/instrument-building-captures")
     set_tests_properties(caliper_instrument_building_acceptance PROPERTIES LABELS "instrument_building;acceptance"
         # TIMEOUT stays 60 s or more above the driver's --limit-s (540), which leaves room for its cleanup.
-        TIMEOUT 600 SKIP_RETURN_CODE 77)
+        TIMEOUT 600 SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The acceptance test of hosted runs (design/hosted-runs.md): the hidden app with no script, and caliper-mcp as a
@@ -887,7 +891,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/hosted-runs-work")
     set_tests_properties(caliper_hosted_runs_acceptance PROPERTIES LABELS "hosted_runs;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The acceptance test of GPU programs (design/gpu-programs.md): the hidden app with no script, and caliper-mcp as a
@@ -906,7 +910,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/gpu-programs-work"
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/gpu-programs-captures")
     set_tests_properties(caliper_gpu_programs_acceptance PROPERTIES LABELS "gpu_programs;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The path of a piece with both halves (design/programmable-graphics.md): the hidden app and caliper-mcp as above,
@@ -921,7 +925,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/piece-path-work"
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/piece-path-captures")
     set_tests_properties(caliper_piece_path_acceptance PROPERTIES LABELS "pieces;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The MNIST agent instrument and first-layer filter intervention acceptance test: drives the hidden
@@ -937,7 +941,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/mnist-agent-work" --ctest)
     set_tests_properties(caliper_mnist_agent_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The tests of programmable graphics (design/programmable-graphics.md), each

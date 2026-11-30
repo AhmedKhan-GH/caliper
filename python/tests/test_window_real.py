@@ -9,10 +9,11 @@ import pytest
 import torch
 
 import caliper
+from caliper._env_gen import CALIPER_TEST_NO_WINDOW
 from conftest import requires_mps
 
-pytestmark = pytest.mark.skipif(os.environ.get("CALIPER_TEST_NO_WINDOW") == "1",
-                                reason="CALIPER_TEST_NO_WINDOW=1")
+pytestmark = pytest.mark.skipif(os.environ.get(CALIPER_TEST_NO_WINDOW) == "1",
+                                reason=f"{CALIPER_TEST_NO_WINDOW}=1")
 
 
 @pytest.fixture

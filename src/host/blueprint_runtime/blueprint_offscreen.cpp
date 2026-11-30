@@ -3,6 +3,7 @@
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 
+#include "../../caliper_codes.gen.h"
 #include "core_lifecycle.h"
 #include "export_service.h"
 #include "renderer/host_renderer.h"
@@ -243,7 +244,8 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
 }
 
 caliper_builder::CommandOutput panel_render_output(const PanelPng& png) {
-    if (!png.ok()) return caliper_builder::CommandOutput::fail(caliper_builder::Error("panel.render_failed", png.error));
+    if (!png.ok())
+        return caliper_builder::CommandOutput::fail(caliper_builder::Error(caliper_codes::kPanelRenderFailed, png.error));
     return caliper_builder::CommandOutput::ok(
         {{"png_base64", blueprint_base64(png.png)}, {"width", png.width}, {"height", png.height}});
 }

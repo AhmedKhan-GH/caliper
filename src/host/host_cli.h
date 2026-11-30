@@ -71,6 +71,7 @@
 // needs the renderer, so only its parsing is here and main() runs it
 // (run_shot in shot.h).
 // ============================================================================
+#include "env_gen.h"
 #include "instrument_loader.h"
 #include "names_gen.h"
 #include "negotiation.h"
@@ -512,7 +513,7 @@ inline WorkspaceChoice workspace_choice(const CommandLine& cl, const char* env,
     } else if (env && *env) {
         w.dir = env;
         w.chosen = true;
-        w.from = "CALIPER_WORKSPACE";
+        w.from = caliper_env::kWorkspace;
     } else {
         w.dir = default_dir;
     }
@@ -977,8 +978,8 @@ inline int run_install(const CommandLine& cl, const CliContext& ctx, std::ostrea
 // (`com.example.my-viewer`, whose last part is the short name).
 struct NewInstrumentNames {
     std::string id;            // com.example.my-viewer
-    std::string short_name;    // my-viewer: the default folder
-    std::string stem;          // my_viewer: target, library, manifest, source
+    std::string short_name;    // my-viewer: last segment of id
+    std::string stem;          // my_viewer: default folder, target, library, manifest, source
     std::string display;       // My Viewer: manifest name and window title
     std::string class_name;    // MyViewerInstrument
     std::string error;
