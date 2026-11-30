@@ -177,3 +177,114 @@ body { background: transparent; }
   .editor { height: auto; }
   .editor-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--editor-top))); }
 }
+
+/* Word Attribution: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js). The Agent writes a piece,
+   a Word Attribution panel opens, and Caliper Web shows the same panel. Sticky pin like demo 2. Classes use the at- prefix. */
+.attrib { --attrib-top: 61px; position: relative; height: calc(100svh - var(--attrib-top) + 600vh); }
+.at-stage { position: sticky; top: var(--attrib-top); height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; }
+.at-stack { position: relative; width: 100%; max-width: 1040px; height: 100%; max-height: 800px; }
+.at-appwrap { position: absolute; inset: 0; transform-origin: 50% 50%; }
+.at-win { --fs: clamp(11.5px, calc(8.5px + .556vh), 13.5px); --lh: calc(var(--fs) * 1.6); display: flex; flex-direction: column; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }
+.at-app { position: absolute; inset: 0; }
+.at-title, .at-btop { flex: none; position: relative; display: flex; align-items: center; height: 32px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #393836; }
+.at-dots { display: flex; gap: 7px; }
+.at-dots i { width: 9px; height: 9px; border-radius: 50%; background: #3a3833; }
+.at-name { position: absolute; left: 0; right: 0; text-align: center; font-size: 12px; color: #8f897c; pointer-events: none; }
+.at-tabstrip { flex: none; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; background: #181715; border-bottom: 1px solid #3c3b37; white-space: nowrap; }
+.at-esc { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px; background: #0e0d0b; border: 1px solid #4a4847; border-radius: 2px; font: 11.5px/1 var(--text); color: #ccc9c4; }
+.at-esc b { font: 400 10.5px/1 "Plex Mono", ui-monospace, Menlo, monospace; }
+.at-tabdiv { width: 1px; height: 16px; background: #3d3c3a; }
+.at-apptab { font-size: 11.5px; color: #c1baaa; }
+.at-live { font-size: 11px; color: #8f897c; }
+.at-body { flex: 1; min-height: 0; display: flex; }
+.at-dock { position: relative; flex: 1; min-width: 0; overflow: hidden; background: #181715; }
+.at-panel { display: flex; flex-direction: column; min-height: 0; background: #181715; }
+.at-dock > .at-panel { position: absolute; inset: 0; }
+.at-head { flex: none; display: flex; align-items: center; gap: 14px; height: 24px; padding: 0 10px; background: #201f1b; border-bottom: 1px solid #44433f; font: 12px/1 var(--text); white-space: nowrap; }
+.at-label { flex: none; font-size: 11.5px; color: #8f8672; letter-spacing: .16em; text-transform: uppercase; }
+.at-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: #b4b1ac; }
+.at-app[data-focus="agent"] .at-agent > .at-head, .at-app[data-focus="code"] .at-p-code > .at-head, .at-app[data-focus="attr"] .at-p-attr > .at-head { border-bottom-color: #8d836a; }
+.at-status { flex: none; display: flex; align-items: center; height: 22px; padding: 0 10px; background: #12110f; border-top: 1px solid #403f3d; font: 11px/1 var(--text); color: #8f897c; white-space: nowrap; }
+
+/* Image panel */
+.at-vp { flex: 1; min-height: 0; container-type: size; display: flex; align-items: center; justify-content: center; background: #12110f; }
+.at-tile { width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); background-image: var(--at-atlas, none); background-size: 800% 700%; background-position: 28.5714% 100%; }
+
+/* Agent panel */
+.at-agent { flex: none; width: clamp(240px, 29%, 300px); border-left: 1px solid #393836; }
+.at-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; padding: 12px 12px 10px; overflow: hidden; font: 12.5px/1.4 var(--text); -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px); mask-image: linear-gradient(to bottom, transparent 0, #000 22px); }
+.at-user { align-self: flex-end; max-width: 92%; padding: 7px 10px; background: #24231f; color: #e8e0d0; }
+.at-reply { display: flex; flex-direction: column; gap: 6px; color: #c1baaa; }
+.at-step { display: flex; gap: 8px; }
+.at-step b { flex: none; width: 10px; font-weight: 400; color: #8f8672; }
+.at-files { display: flex; flex-direction: column; gap: 3px; }
+.at-file { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; }
+.at-fp { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11px/1.4 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; }
+.at-fh { flex: none; color: #8f897c; }
+.at-input { flex: none; min-height: 58px; max-height: 58px; margin: 0 10px 10px; padding: 8px 10px; overflow: hidden; background: #201f1b; border: 1px solid #393836; font: 12.5px/1.4 var(--text); color: #e8e0d0; }
+.at-caret { display: inline-block; width: 2px; height: 1.1em; margin-left: 1px; vertical-align: text-bottom; background: #2bb3b1; }
+
+/* Code panel */
+.at-tabs { flex: none; display: flex; align-items: flex-end; height: 26px; overflow: hidden; background: #1d1c19; border-bottom: 1px solid #2c2b28; white-space: nowrap; }
+.at-tab { flex: none; display: flex; align-items: center; height: 26px; margin-bottom: -1px; padding: 0 12px; border-right: 1px solid #2c2b28; font-size: 12px; color: #8f897c; }
+.at-tab.is-on { background: #161513; box-shadow: inset 0 1px 0 var(--bronze); color: var(--parchment); }
+.at-view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #161513; font: 400 var(--fs)/var(--lh) "Plex Mono", ui-monospace, Menlo, monospace; }
+.at-lines { padding: 8px 0; will-change: transform; }
+.at-cl { display: flex; height: var(--lh); overflow: hidden; }
+.at-ln { flex: none; width: calc(3ch + 22px); padding-right: 12px; text-align: right; color: #5d5951; }
+.at-ct { flex: 1; min-width: 0; padding-left: 12px; overflow: hidden; white-space: pre; color: #c1baaa; }
+.at-code .k { color: #c99a62; }
+.at-code .s { color: #a9b88b; }
+.at-code .n { color: #d9a67c; }
+.at-code .m { color: #e0c9a0; }
+.at-code .f { color: #e8e0d0; }
+.at-code .a { color: #b5ab98; }
+.at-code .p { color: #8f897c; }
+.at-code .c { color: #6f6a60; }
+.at-code .at-cur { display: inline-block; width: 2px; height: calc(var(--fs) * 1.25); margin-left: -1px; vertical-align: text-bottom; background: #2bb3b1; }
+
+/* Word Attribution panel. Chips, image band, readout and legend. The view canvas covers .at-pbody. */
+.at-pbody { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #181715; }
+.at-chips { flex: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.at-chip { --in: 1; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px 0 8px; background: #201f1b; outline: 1px solid rgba(179, 139, 89, 0); outline-offset: 0; font: 13px/1 var(--text); color: #c1baaa; opacity: calc(var(--in) * (1 - .65 * var(--at-focus, 0))); transform: translateY(calc((1 - var(--in)) * 6px)); }
+.at-chip i { flex: none; width: 8px; height: 8px; background: var(--c); }
+.at-chip.is-sel { opacity: var(--in); outline-color: rgba(179, 139, 89, var(--at-focus, 0)); color: rgb(calc(193 + 39 * var(--at-focus, 0)), calc(186 + 38 * var(--at-focus, 0)), calc(170 + 38 * var(--at-focus, 0))); }
+.at-chip[data-w="0"] { --in: var(--at-in0, 1); }
+.at-chip[data-w="1"] { --in: var(--at-in1, 1); }
+.at-chip[data-w="2"] { --in: var(--at-in2, 1); }
+.at-chip[data-w="3"] { --in: var(--at-in3, 1); }
+.at-chip[data-w="4"] { --in: var(--at-in4, 1); }
+.at-chip[data-w="5"] { --in: var(--at-in5, 1); }
+.at-chip[data-w="6"] { --in: var(--at-in6, 1); }
+.at-imgwrap { flex: 1; min-height: 0; container-type: size; display: flex; align-items: center; justify-content: center; background: #12110f; }
+.at-img { width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); }
+.attrib.is-static .at-img { background-image: var(--at-atlas, none); background-size: 800% 700%; background-position: 28.5714% 100%; }
+.at-read { flex: none; display: flex; align-items: baseline; gap: 16px; min-height: 14px; font: 12px/1.2 var(--text); white-space: nowrap; }
+.at-ev { color: #ccc9c4; }
+.at-ts { color: #8f897c; }
+.at-selr { color: #b38b59; opacity: var(--at-focus, 0); }
+.at-legend { flex: none; margin: 0; font: 11.5px/1.35 var(--text); color: #8f897c; }
+.at-mirror { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+/* Caliper Web: a browser window that opens beside the app. */
+.at-web { position: absolute; top: 7%; right: 0; width: 48%; visibility: hidden; opacity: 0; }
+.at-btop { gap: 14px; padding-right: 0; }
+.at-btab { display: flex; align-items: center; height: 100%; margin-bottom: -1px; padding: 0 14px; background: #181715; border-left: 1px solid #393836; border-right: 1px solid #393836; font-size: 12px; color: #c1baaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.at-page { position: relative; flex: 1; min-height: 0; background: #181715; }
+.at-clone { position: absolute; transform-origin: 0 0; }
+.at-clone > .at-panel { width: 100%; height: 100%; }
+
+@media (max-width: 760px) {
+  .attrib { --attrib-top: 93px; }
+  .at-stage { padding: 12px 0; }
+  .at-win { --fs: 11px; }
+  .at-app { border-left: 0; border-right: 0; }
+  .at-body { flex-direction: column; }
+  .at-agent { width: auto; height: calc(var(--at-ag, 38) * 1%); border-left: 0; border-top: 1px solid #393836; }
+  .at-chat { padding: 10px 10px 8px; }
+  .at-web { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .attrib { height: auto; }
+  .at-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--attrib-top))); }
+}
