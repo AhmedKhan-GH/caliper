@@ -1,0 +1,319 @@
+# UI Pieces
+
+UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper Web. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, and a clipped 2-D draw list. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
+
+```mermaid
+flowchart LR
+    src["piece.toml and ui.luau"] --> check["Luau Strict Type Checker"]
+    check --> comp["Luau Bytecode Compiler"]
+    comp --> vm["Sandboxed Luau VM"]
+    vm --> bind["ImGui, ImPlot, and Draw List"]
+    bind --> app["Caliper App (Metal or Vulkan)"]
+    bind --> web["Caliper Web (caliper-views.wasm)"]
+    vm --> out["Outbound Command Buffer"]
+    out --> queue["CommandQueue"]
+```
+
+## Piece Format
+
+A UI piece places one optional script file, `ui.luau`, inside the piece folder beside `piece.toml`. Optional WGSL files (`common.wgsl`, `derive.wgsl`, and `draw.wgsl`) live in that same folder when the piece also runs GPU passes. In `piece.toml`, an optional `[ui]` table sets frame limits and interface metadata. Inline `[[piece]]` definitions inside a blueprint store the script under `files.ui` beside `files.common`, `files.derive`, and `files.draw`.
+
+### Format Decision
+
+Two designs can add scripted panels to blueprints. One design defines a separate UI piece kind with its own folder layout, manifest schema, command group, and review path. The chosen design places `ui.luau` as a fourth file inside the piece format ([Piece Format Reference](../reference/piece-format.md)).
+
+Three architectural reasons favor `ui.luau` as a fourth piece file over a separate UI piece kind:
+
+1. **Unified content hash, versions, and provenance review:** The fourth file enters `piece_hash` (`sha256:` over the canonical manifest, imports, and piece files) directly. UI pieces reuse `PieceRef` (`name`, `version`, `from`, `hash`), `provenance.reviewed` gates on foreign blueprints, and immutable folders under `<workspace>/pieces/<name>/<version>/`. All seven `piece.*` commands (`piece.check`, `piece.list`, `piece.show`, `piece.save`, `piece.copy`, `piece.update`, and `piece.remove`) handle UI pieces without duplicate commands or separate review paths.
+2. **Composable GPU and UI pieces:** One versioned piece can carry `[ui]` alone for a pure control or chart panel. A piece can combine `[derive]` and `[ui]` so a GPU compute shader reduces live tensors into published `[[resources]]` for `ui.luau`. It can also combine `[derive]`, `[draw]`, and `[ui]` to pair a GPU scene viewport with a companion inspector panel. One content hash locks the resource struct layouts and the Luau reader together.
+3. **Minimal blueprint and validator surface:** Blueprints add `primitive = "ui"` to `[[panel]]`, and a `[[program]]` entry targets it through `panel = "<panel_id>"`. That structure matches how `scene` panels attach `draw.wgsl` pieces. WGSL passes (`check_piece_source` and `resolve_imports` in `src/builder/programs/pieces.cpp`) skip `.luau` files, thus Luau `::` type assertions stay intact. The validator routes `ui.luau` directly to the Luau static checker and bytecode compiler.
+
+### Manifest and Blueprint Integration
+
+A pure UI piece declares its name, version, optional parameters, and `[ui]` table in `piece.toml`. A hybrid piece adds `[[inputs]]`, `[[resources]]`, and `[derive]` in the same manifest. Each blueprint `[[panel]]` of primitive `ui` owns its layout rectangle, and one or more `[[program]]` entries attach pieces to it.
+
+```toml
+# piece.toml inside <workspace>/pieces/loss_inspector/1/
+name = "loss_inspector"
+version = 1
+description = "Interactive loss chart and threshold control"
+
+[[params]]
+name = "smoothing"
+type = "f32"
+default = 0.25
+min = 0.0
+max = 0.99
+title = "Smoothing"
+
+[ui]
+frame_ms = 4.0
+```
+
+```toml
+# Blueprint panel and program binding
+[[panel]]
+id = "loss_ui"
+title = "Loss Inspector"
+primitive = "ui"
+bind = { loss = "metrics:train/loss" }
+
+[[program]]
+id = "loss_inspector_1"
+panel = "loss_ui"
+piece = { name = "loss_inspector", version = 1, from = "workspace", hash = "sha256:..." }
+params = { smoothing = { state = "ema_alpha", default = 0.25 } }
+```
+
+## Immediate-Mode Interface v1
+
+Every `ui.luau` script executes inside a per-frame immediate-mode contract that mirrors Dear ImGui and ImPlot. The interface applies Sternbild visual tokens and panel clipping automatically. Scripts keep local module state across frames inside their sandboxed VM, and they read blueprint state, sources, and picks through read-only tables. All state changes across the panel boundary pass through typed session APIs or the command queue.
+
+### Script Entry Contract
+
+A `ui.luau` module returns a table with a typed `draw` function:
+
+```luau
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local alpha = state.get("ema_alpha") or params.get("smoothing")
+        ui.text_mono(string.format("step %d", ctx.step))
+        local next_alpha, changed = ui.slider("Smoothing", alpha, 0.0, 0.99)
+        if changed then
+            state.set("ema_alpha", next_alpha)
+        end
+
+        local series = sources.series("loss")
+        if series and plot.begin("Loss", { height = 220 }) then
+            plot.line("train", series.x, series.y)
+            plot.finish()
+        end
+
+        if ui.button("Pause Run") then
+            cmd.run("run.pause", { paused = true })
+        end
+    end,
+}
+```
+
+Before each frame, the runtime opens a clipped, scrollable Dear ImGui child region sized to the panel content rectangle. It then pushes a unique `PushID` scope for that panel and program. Widget identifiers inside one UI piece never collide with widgets in adjacent panels or Caliper App chrome. After `draw(ctx)` returns, the runtime pops the ID scope, closes the child region, and drains outbound commands once panel draw finishes.
+
+### Layout and Widgets
+
+The `ui` module provides Dear ImGui layout helpers and controls styled through `sternbild::apply_style()` (`src/host/ui/sternbild_theme.h`). Callback helpers (`ui.row(fn)`, `ui.column(fn)`, `ui.group(fn)`, `ui.indent(w, fn)`, and `ui.scroll(id, w, h, fn)`) open and close Dear ImGui scopes automatically. Interactive widgets follow Dear ImGui conventions and return the updated value with a `changed` boolean.
+
+| Module | Function Signature | Behavior |
+|---|---|---|
+| `ui` (Layout) | `ui.row(fn)` | Places child calls inside a horizontal flow group |
+| `ui` (Layout) | `ui.same_line(offset?, spacing?)` | Places the next item on the current line with optional offset and gap |
+| `ui` (Layout) | `ui.column(fn)` | Groups child calls inside a vertical block |
+| `ui` (Layout) | `ui.group(fn)` | Wraps child calls in an `ImGui::BeginGroup` / `EndGroup` block |
+| `ui` (Layout) | `ui.separator()` | Draws a 1 px horizontal Sternbild rule across the content width |
+| `ui` (Layout) | `ui.spacing()` | Adds vertical item spacing |
+| `ui` (Layout) | `ui.dummy(w, h)` | Reserves an empty layout box of width `w` and height `h` |
+| `ui` (Layout) | `ui.indent(w, fn)` | Indents child calls by `w` logical pixels and restores indent on return |
+| `ui` (Layout) | `ui.scroll(id, w, h, fn)` | Opens a clipped scrollable child region with scoped ID `id` |
+| `ui` (Layout) | `ui.begin_table(id, cols, flags?)` | Starts a Sternbild booktabs table with `cols` columns |
+| `ui` (Layout) | `ui.table_next_row()` | Advances to the next row inside an open table |
+| `ui` (Layout) | `ui.table_next_column()` | Advances to the next column inside an open table |
+| `ui` (Layout) | `ui.end_table()` | Closes an open table |
+| `ui` (Layout) | `ui.collapsing_header(label, default_open?)` | Draws a collapsible section header and returns its open state |
+| `ui` (Layout) | `ui.avail_size() -> (number, number)` | Returns available content width and height in logical pixels |
+| `ui` (Widgets) | `ui.text(text)` | Draws primary parchment text in the UI font |
+| `ui` (Widgets) | `ui.text_muted(text)` | Draws secondary muted text for metadata and labels |
+| `ui` (Widgets) | `ui.text_mono(text)` | Draws tabular monospace text in the mono font |
+| `ui` (Widgets) | `ui.button(label, w?, h?) -> boolean` | Draws a square button and returns `true` on click |
+| `ui` (Widgets) | `ui.small_button(label) -> boolean` | Draws a compact inline button and returns `true` on click |
+| `ui` (Widgets) | `ui.checkbox(label, value) -> (boolean, boolean)` | Draws a checkbox and returns `(next_value, changed)` |
+| `ui` (Widgets) | `ui.toggle(label, value) -> (boolean, boolean)` | Draws a two-state toggle switch and returns `(next_value, changed)` |
+| `ui` (Widgets) | `ui.slider(label, value, min, max, opts?) -> (number, boolean)` | Draws a float slider and returns `(next_value, changed)` |
+| `ui` (Widgets) | `ui.slider_int(label, value, min, max) -> (number, boolean)` | Draws an integer slider and returns `(next_value, changed)` |
+| `ui` (Widgets) | `ui.range(label, lo, hi, min, max, opts?) -> (number, number, boolean)` | Draws a dual-handle range control and returns `(lo, hi, changed)` |
+| `ui` (Widgets) | `ui.input_text(label, value, opts?) -> (string, boolean)` | Draws a bounded text input and returns `(next_text, changed)` |
+| `ui` (Widgets) | `ui.combo(label, current, items) -> (number, boolean)` | Draws a dropdown selector and returns `(1_based_index, changed)` |
+| `ui` (Widgets) | `ui.segmented(label, current, items) -> (number, boolean)` | Draws a segmented button strip and returns `(1_based_index, changed)` |
+| `ui` (Widgets) | `ui.selectable(label, selected) -> boolean` | Draws a selectable row item and returns `true` on click |
+| `ui` (Widgets) | `ui.progress_bar(fraction, label?)` | Draws a progress bar from `0.0` to `1.0` with optional overlay text |
+| `ui` (Widgets) | `ui.tooltip(text)` | Shows a hover tooltip attached to the previous item |
+
+### ImPlot Charts and 2-D Draw List
+
+The `plot` module wraps ImPlot directly and applies the Sternbild chart palette and `ImPlotSpec` defaults automatically. A script calls `plot.begin(title, opts?)`, emits series calls only when it returns `true`, and closes the plot with `plot.finish()`. Point arrays pass as Luau number arrays or typed buffers under the per-frame cap on plot points.
+
+The `canvas` module provides hardware-clipped 2-D vector primitives through Dear ImGui `ImDrawList` inside a reserved widget box. A script calls `canvas.reserve(id, w, h)` to claim layout space and receive a `CanvasRect` with origin coordinates and size. Every `canvas.*` call clips to the intersection of that box and the panel content rectangle (`PushClipRect`). As a result, a script never paints outside its panel bounds.
+
+| Module | Function Signature | Behavior |
+|---|---|---|
+| `plot` | `plot.begin(title, opts?) -> boolean` | Opens an ImPlot frame with optional size, axis labels, and flags |
+| `plot` | `plot.line(label, xs_or_ys, ys?, spec?)` | Plots a 1-D or 2-D line series with Sternbild `ImPlotSpec` defaults |
+| `plot` | `plot.scatter(label, xs, ys, spec?)` | Plots scatter markers over paired `xs` and `ys` coordinates |
+| `plot` | `plot.bars(label, values, spec?)` | Plots vertical bars from a value array |
+| `plot` | `plot.shaded(label, xs, y1, y2?, spec?)` | Fills the shaded band between `y1` and `y2` (or zero) |
+| `plot` | `plot.vline(label, xs, spec?)` | Draws vertical reference lines at `xs` |
+| `plot` | `plot.hline(label, ys, spec?)` | Draws horizontal reference lines at `ys` |
+| `plot` | `plot.hovered() -> boolean` | Returns `true` when the pointer hovers over the active plot area |
+| `plot` | `plot.mouse_pos() -> (number, number)` | Returns pointer coordinates in active plot axis units |
+| `plot` | `plot.finish()` | Closes the active ImPlot frame |
+| `canvas` | `canvas.reserve(id, w, h) -> CanvasRect` | Reserves a clipped 2-D box and returns its bounds |
+| `canvas` | `canvas.line(x1, y1, x2, y2, color, thickness?)` | Draws an anti-aliased line segment inside the clipped box |
+| `canvas` | `canvas.rect(x, y, w, h, color, thickness?)` | Draws a square-cornered rectangle outline |
+| `canvas` | `canvas.rect_filled(x, y, w, h, color)` | Draws a filled square-cornered rectangle |
+| `canvas` | `canvas.circle(cx, cy, r, color, thickness?)` | Draws a circle outline |
+| `canvas` | `canvas.circle_filled(cx, cy, r, color)` | Draws a filled circle |
+| `canvas` | `canvas.polyline(points, color, closed?, thickness?)` | Draws a connected line strip or closed polygon |
+| `canvas` | `canvas.text(x, y, text, color, mono?)` | Draws clipped text in the UI or monospace font |
+
+### Theme Tokens, Data Access, Picks, and Commands
+
+Four additional modules expose Sternbild design tokens, blueprint data, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`.
+
+State and source tables connect a UI piece to the open blueprint session without raw pointers. `state.get(id)` and `state.set(id, value)` read and update session `ValueStore` (`src/builder/include/caliper_builder/session/values.h`). `params.get(name)` reads resolved `[[program]]` parameters and reference bindings. `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, and `sources.resource(name)` expose read-only snapshots at the active time cursor step. Through `sources.resource(name)`, a script also reads published `[[resources]]` from a companion `derive.wgsl` half.
+
+Frame metadata and linked selections arrive through `ctx` and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `picks.selection(panel_id?)` reads the linked selection of the current panel or a named panel. `picks.hovered()` reads the active hover hit, and `picks.select(target)` updates linked selection.
+
+All side effects outside panel-local state go through `cmd.run(name, args?)`. Each call appends a typed request to an outbound per-frame buffer and never calls session code reentrantly inside Dear ImGui. After panel draw finishes, `BlueprintRuntime` drains that buffer into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Every command thus runs through schema validation, `CommandJournal` (`src/builder/include/caliper_builder/commands/journal.h`), `CommandHistory` (`src/builder/include/caliper_builder/commands/history.h`) undo, and `run.start` or `run.fork` review cards. Offscreen `panel.render` frames suppress outbound commands completely. In Caliper Web, `ctx.viewer_only` is `true`, `state.set(id, value)` and `picks.select(target)` update only page-local `localState`, and `cmd.run(name, args?)` sends no HTTP write requests.
+
+| Module | Members and Signatures | Scope and Access |
+|---|---|---|
+| `theme` (Colors) | `ground`, `deep`, `plate`, `plate_hover`, `rule`, `rule_faint`, `text`, `secondary`, `faint`, `accent`, `line`, `flat_point`, `warning`, `status_error`, `error_text`, `status_run`, `status_wait` | Read-only packed Sternbild color tokens |
+| `theme` (Metrics and Map) | `ui_size`, `small_size`, `mono_size`, `text_scale`, `row_height`, `pad`, `gap`, `theme.colormap(name, t)` | Read-only scaled font metrics, layout spacing, and 16 colormaps |
+| `state` | `state.get(id)`, `state.set(id, value)` | Session `ValueStore` in Caliper App, page-local `localState` in Caliper Web |
+| `params` | `params.get(name)` | Read-only resolved program parameters and blueprint references |
+| `sources` | `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, `sources.resource(name)` | Read-only data snapshots and published piece resources at `ctx.step` |
+| `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
+| `picks` | `picks.selection(panel_id?)`, `picks.hovered()`, `picks.select(target)` | Linked selection and hover state across panels |
+| `cmd` | `cmd.run(name, args?)` | Queues typed command-table calls into `CommandQueue` after draw completes |
+
+## Sandbox and Resource Limits
+
+Every UI piece runs inside an isolated Luau VM with strict capability removal, bounded memory, bounded steps, and a frame watchdog. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken, infinite-loop, or memory-heavy script never aborts or freezes Caliper App or Caliper Web.
+
+### Capability Isolation
+
+Each UI piece VM exposes zero filesystem, network, subprocess, environment, or OS access. At VM creation, the runtime opens only the eight pure standard libraries (`base`, `math`, `string`, `table`, `utf8`, `bit32`, `vector`, and `buffer`). It omits `os`, `debug`, `coroutine`, `io`, `package`, and `require` completely.
+
+Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `picks`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
+
+### Stack Recovery and Error Card
+
+A Luau error inside a widget or layout callback can stop `draw(ctx)` while Dear ImGui or ImPlot scopes remain open. Unclosed windows, child regions, groups, tables, IDs, styles, or plots would corrupt later frames or trip Dear ImGui assertions.
+
+Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `canvas.reserve`, and `plot.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` unwinds all open scopes back to their saved depths.
+
+After stack unwind, the runtime draws a framed Sternbild error card inside the panel rectangle. The card uses a `plate` fill and a 1 px `status_error` border. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
+
+### Resource Limits
+
+Every limit below cites a repository constant, a direct Luau `0.748` measurement, an upstream Luau `0.748` constant, or an explicit `Estimate`.
+
+| Limit | Value | Enforcement Mechanism | Source |
+|---|---:|---|---|
+| `ui.luau` source size cap | `65,536 B` (`64 KiB`) | Refused at load and `piece.check` | `piece_limits::kFileBytes` (`src/builder/include/caliper_builder/blueprint/piece.h`) |
+| `piece.toml` manifest size cap | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` | `kManifestBytes` (`src/builder/session/piece_commands.cpp`, `piece_manifest_max_bytes` in `registry/limits.toml`) |
+| Panel frame time ceiling | `16.0 ms` | Upper bound for `[ui]` `frame_ms` | `piece_limits::kFrameMsMax` (`src/builder/include/caliper_builder/blueprint/piece.h`, 60 Hz frame budget) |
+| Baseline empty sandboxed VM heap | `257,280 B` (macOS `arm64`) / `248,336 B` (Emscripten `wasm32`) | Baseline overhead with 8 safe libraries and `luaL_sandbox` | Measured on Luau `0.748` |
+| Per-VM heap memory cap | `8,388,608 B` (`8 MiB`) | Custom `lua_Alloc` returns `nullptr`, raising `LUA_ERRMEM` | Estimate (about 32 times the measured ~251 KiB baseline VM heap) |
+| Safepoint step budget per frame | `100,000` steps | `lua_callbacks::interrupt` when `gc < 0` on loop backedges, calls, returns, and pattern steps, and latches `exceeded` against `pcall` loops | Estimate |
+| Default frame watchdog per panel | `4.0 ms` default (`16.0 ms` max) | Monotonic clock check at interrupt safepoints with upper bound equal to `piece_limits::kFrameMsMax` | Estimate (fits four UI panels inside one `16.67 ms` 60 Hz frame) |
+| Static type-check timeout | `500 ms` (`0.5 s`) | `Luau::FrontendOptions::moduleTimeLimitSec = 0.5` | Estimate |
+| Widget cap per frame | `512` widgets | Counter checked on every `ui.*` widget call | Estimate (bounds Dear ImGui draw-list vertex buffers) |
+| Plot point cap per frame | `65,536` points | Counter checked across all `plot.*` series calls per frame | Estimate (bounds ImPlot vertex buffers) |
+| Outbound command cap per frame | `8` commands | Counter checked in `cmd.run(name, args?)` before queue append | Estimate (bounds per-frame `CommandQueue` submissions) |
+| Luau C stack limit | `8,000` slots | VM stack overflow error | Luau `0.748` (`LUAI_MAXCSTACK`) |
+| Luau call depth limit | `20,000` frames | VM call-stack overflow error | Luau `0.748` (`LUAI_MAXCALLS`) |
+| C call and pattern depth | `200` frames | VM C-stack or pattern overflow error | Luau `0.748` (`LUAI_MAXCCALLS`) |
+| String pattern capture count | `32` captures | Pattern match error | Luau `0.748` (`LUA_MAXCAPTURES`) |
+| Bytecode registers, upvalues, locals | `255` / `200` / `200` | Compiler limit error | Luau `0.748` (`BytecodeBuilder.h`) |
+| Parser recursion limit | `1,000` levels | Parse error | Luau `0.748` (`FInt::LuauRecursionLimit`) |
+| Type-solver constraint and recursion limits | `1,000` / `500` | Type-check error | Luau `0.748` (`ConstraintSolver.cpp`) |
+| Type normalizer fuel | `3,000` units | Type-check error | Luau `0.748` (`Normalize.cpp`) |
+
+## Type-Check Step
+
+The Luau static type checker plays the same load-time validation role for `ui.luau` that Naga (`tools/shaders/caliper-wgsl/`) plays for WGSL. No `ui.luau` file compiles to bytecode or runs in a VM until static analysis succeeds with zero errors. Both `piece.check` and blueprint panel load invoke this same checker so authors and agents receive immediate diagnostics.
+
+The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::Strict` completely in memory. A custom `FileResolver` serves only `"ui.luau"` from `readSource` and returns `std::nullopt` from `resolveModule`, which forbids every `require` import. A custom `ConfigResolver` forces `Luau::Mode::Strict` unconditionally regardless of workspace configuration files.
+
+Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
+
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads Caliper's embedded `.d.luau` declaration file for `UiContext`, `CanvasRect`, and every v1 module signature. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+
+```text
+Planned UI piece refusal codes (registered when the runtime lands):
+  piece.ui_parse_error    Luau syntax error or rejected directive / type function
+  piece.ui_type_error     Strict Luau type-check diagnostic with 1-based line and column
+  piece.ui_check_timeout  Static type check exceeded moduleTimeLimitSec (0.5 s)
+  program.ui_error        Runtime Luau error caught by UiCheckpoint
+  program.ui_over_memory  VM allocation exceeded the 8 MiB heap cap (LUA_ERRMEM)
+  program.ui_over_steps   Frame exceeded the 100,000-step safepoint budget
+  program.ui_over_time    Frame exceeded the panel watchdog limit (frame_ms)
+```
+
+## Native and WebAssembly Builds
+
+Two internal C++17 static libraries separate headless script validation from Dear ImGui, ImPlot, and graphics backends. This split preserves the dependency graph in [Code Conventions](code-conventions.md#module-boundaries-and-include-rules). Pure CPU unit tests thus run on macOS and Windows with no window or GPU.
+
+1. **Headless Luau core target:** Links `Luau.Ast`, `Luau.Bytecode`, `Luau.Compiler`, `Luau.Config`, `Luau.Analysis`, and `Luau.VM` with zero Dear ImGui, GLFW, Metal, Vulkan, or LibTorch dependencies. It implements strict type checks, AST guards, bytecode compilation, the sandboxed VM, custom allocator limits, interrupt step budgets, and the frame watchdog. Headless validation in `src/builder/` and CPU unit tests link only this target.
+2. **Shared UI binding target:** Links the headless Luau core target, Dear ImGui, ImPlot, and `sternbild::tokens`. It provides the v1 `ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `picks`, and `cmd` C++ bindings, `UiCheckpoint` stack recovery, and the Sternbild error card. Native `caliper_blueprint_runtime` (`src/host/blueprint_runtime/`) and Emscripten `web/wasm/` (`caliper-views.wasm`) both link this single target.
+
+Caliper Web runs the exact same C++ Luau runtime and ImGui/ImPlot bindings with zero JavaScript widget reimplementation. `web/wasm/` (`caliper-views.wasm`, pinned to Emscripten `6.0.13` in `web/wasm/emscripten-version.txt`) already compiles Dear ImGui, ImPlot, embedded Sternbild fonts (`web/wasm/src/fonts.cpp`), `web/wasm/src/web_input.cpp`, `src/host/ui/sternbild_theme.cpp`, and `src/host/renderer/webgpu_renderer.cpp`. In `blueprint.html` (`web/src/blueprint/`), each `primitive = "ui"` panel mounts a WebAssembly surface over its layout rectangle beside scene piece views (`web/src/blueprint/programs.ts`). When `navigator.gpu` is absent, the Canvas 2D fallback displays a clear WebGPU-required state notice inside the panel rectangle.
+
+Emscripten builds require native WebAssembly exceptions across Luau and every C++ binding unit. `Luau.VM`, `Luau.Compiler`, `Luau.Analysis`, and the binding library in `web/wasm/CMakeLists.txt` compile and link with `-fwasm-exceptions`. With `-fwasm-exceptions`, `luaL_error`, `LUA_ERRMEM`, and `Luau::ParseError` unwind cleanly and run C++ RAII destructors (such as `UiCheckpoint`) without WebAssembly module aborts.
+
+Panel style rules in `web/wasm/` keep blueprint mounts distinct from standalone `<caliper-view>` cards. Standalone live-view embeds call `apply_page_style()` (`web/wasm/src/page_style.cpp`), which paints `kPlate` over window and plot backgrounds for web cards. Blueprint UI mounts skip standalone card overrides and use Sternbild `ground` style (`sternbild::apply_style()` in `src/host/ui/sternbild_theme.h`) so Caliper Web matches Caliper App.
+
+## Pinned Luau Version and License
+
+Caliper pins one immutable Luau release through a shared `FetchContent` helper in `cmake/Dependencies.cmake`. The root native build and `web/wasm/CMakeLists.txt` (via `CALIPER_DEPENDENCIES_DECLARATIONS_ONLY=ON`) consume that same pin and tarball hash. Native and WebAssembly builds thus execute identical bytecode and type-solver semantics.
+
+| Property | Pinned Value |
+|---|---|
+| Upstream Project | Luau (`luau-lang/luau`) |
+| Version and Git Tag | `0.748` |
+| Commit SHA | `3d91c9d5c280c95bfc4be63aac46012cf861d394` |
+| Tarball SHA-256 | `810b13d1480a7a2efa66fe356d7e551d2ba3548823a69a4df5a6597f2beb35e5` |
+| CMake Integration | `cmake/Dependencies.cmake` (`FetchContent` with `URL_HASH SHA256=...`) |
+| Build Flags | `LUAU_BUILD_CLI=OFF`, `LUAU_BUILD_TESTS=OFF`, `LUAU_BUILD_WEB=OFF`, `LUAU_WERROR=OFF`, `LUAU_EXTERN_C=OFF` |
+| License | MIT License (`Copyright (c) 2019-2026 Roblox Corporation; Copyright (c) 1994-2019 Lua.org, PUC-Rio`) |
+
+The MIT License permits static use inside native Caliper App binaries and `caliper-views.wasm`. It is fully compatible with Caliper's Apache License 2.0.
+
+## Panel and Control Library Mapping
+
+Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) unchanged. C++ instruments over Instrument ABI and Caliper App chrome also stay native C++. Over time, all eight built-in panel primitives and all nine control kinds map onto embedded UI pieces in the standard library. Each library piece uses `ui.luau`, paired with optional `derive.wgsl` and `draw.wgsl` files when GPU work applies.
+
+### Panel Primitives
+
+| `blueprint::Primitive` | Standard-Library Piece Files | Primary v1 Interface Surface |
+|---|---|---|
+| `series` | `ui.luau` | `sources.series(slot)`, `plot.begin`, `plot.line`, `plot.shaded`, `plot.vline`, `picks.select` |
+| `heatmap` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | GPU integer-key colormap texture in `draw.wgsl` plus `ui.luau` axis readout, range controls, and hover tooltip |
+| `points` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | `points@1` GPU scene viewport paired with `ui.luau` legend, filter, and linked selection readout |
+| `histogram` | `ui.luau` (optional `derive.wgsl` binning) | `sources.tensor(slot)` or `sources.resource(name)`, `plot.begin`, `plot.bars`, `plot.vline` |
+| `table` | `ui.luau` | `sources.table(slot)`, `ui.begin_table`, `ui.table_next_row`, `ui.table_next_column`, `ui.selectable`, `picks.select` |
+| `image` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | `image@1` GPU viewport paired with `ui.luau` channel, zoom, and pixel inspection readout |
+| `text` | `ui.luau` | `params.get(name)`, `state.get(id)`, `ui.text`, `ui.text_muted`, `ui.text_mono`, `ui.scroll` |
+| `scene` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | Scene `draw.wgsl` pieces paired with `ui.luau` overlay controls, camera triggers, and entity inspector |
+
+### Control Kinds
+
+| `blueprint::ControlKind` | Standard-Library UI Piece Mapping | State and Command Binding |
+|---|---|---|
+| `slider` | `ui.slider(label, value, min, max, opts?)` or `ui.slider_int(...)` | Updates `state.set(id, value)` or queues `cmd.run("run.set_param", ...)` |
+| `button` | `ui.button(label, w?, h?)` | Queues `cmd.run("run.action", ...)` or `cmd.run("run.pause", ...)` |
+| `range` | `ui.range(label, lo, hi, min, max, opts?)` | Writes two-element bounds to `state.set(id, { lo, hi })` |
+| `toggle` | `ui.toggle(label, value)` or `ui.checkbox(label, value)` | Updates `state.set(id, value)`, `run.set_param`, or intervention toggle commands |
+| `picker` | `ui.combo(label, current, items)` | Maps selected item string or index to `state.set(id, value)` or `run.set_param` |
+| `text` | `ui.input_text(label, value, opts?)` | Submits bounded UTF-8 text to `state.set(id, value)` or `run.set_param` |
+| `segmented` | `ui.segmented(label, current, items)` | Maps active segment choice to `state.set(id, value)` or `run.set_param` |
+| `readout` | `ui.text_muted(label)` and `ui.text_mono(formatted_value)` | Reads `state.get(id)`, `params.get(name)`, or `sources.*` with zero writes |
+| `transport` | `ui.row` with `ui.small_button` step controls and `ui.slider_int` cursor scrubber | Reads `ctx.step` and queues cursor step commands through `cmd.run(...)` |
+
+## Phase Plan
+
+UI piece work advances through three architectural phases. Each phase keeps builds green, preserves browser parity, and keeps saved blueprints and C++ instruments intact.
+
+1. **Phase 1 (Foundation):** Align roadmap entries and architecture specifications. Pin Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Build the headless strict type checker, sandbox, memory cap, step budget, frame watchdog, `UiCheckpoint` stack recovery, and Sternbild error card. Ship the initial v1 subset (`ui.text(text)`, `ui.button(label, w?, h?)`, `ui.slider(...)`, `ui.checkbox(...)`, `plot.line(...)`, `state.get(id)`, and `state.set(id, value)`), app-versus-browser parity tests, and an example blueprint.
+2. **Phase 2 (Full Interface and Editable Instruments):** Complete all other v1 layout, widget, ImPlot, clipped 2-D `canvas`, `theme`, `sources`, `picks`, and outbound `cmd` bindings. Enable hybrid `derive.wgsl` plus `ui.luau` pieces so GPU reductions feed scripted panels under one content hash. Integrate foreign-piece review cards alongside saved and editable blueprint-based instruments, installable instrument packages, and the node editor.
+3. **Phase 3 (Standard Library Consolidation):** Express the eight built-in panel primitives and nine built-in control kinds as embedded UI pieces in `src/builder/programs/library/`. Keep saved declarative blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome fully backward compatible without migration.

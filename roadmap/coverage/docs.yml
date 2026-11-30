@@ -1725,3 +1725,9 @@ entries:
   ids:
   - SPC-15
   - SPC-21
+- page: docs/development/ui-pieces.md
+  item: UI pieces architecture covering ui.luau piece format, immediate-mode ImGui and ImPlot interface,
+    sandbox and resource limits, Luau strict type-check step, native and WebAssembly builds, and library
+    mapping.
+  ids:
+  - SPC-15
