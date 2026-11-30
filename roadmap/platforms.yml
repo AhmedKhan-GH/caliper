@@ -165,24 +165,27 @@ features:
 
   - id: PLT-19
     title: Release Workflow
-    status: planned
+    status: shipped
     scope: supporting
     summary: A tag starts a release workflow that builds the app archive, the Caliper Python wheel, the WebAssembly views and their checksums into a draft release.
     depends_on: [EMB-04, PLT-03, STR-01]
+    docs: docs/development/ci.md#workflows
     issue: null
 
   - id: PLT-20
     title: App Bundle and Installer
-    status: planned
+    status: shipped
     scope: supporting
     summary: A relocatable Caliper.app with an ad-hoc signature, an install script that adds the app, the CLI and a private Python environment, and one feature setup for the script, the CLI and the settings.
     depends_on: [PLT-01, PLT-19]
+    docs: docs/introduction/installation.md#packaged-install
     issue: null
 
   - id: PLT-21
     title: Login Shell Environment
-    status: planned
+    status: shipped
     scope: supporting
     summary: An app opened from Finder or the Dock reads the PATH and environment of the login shell once at startup, with a hang guard, so the side chat finds the coding agents and custom agent commands start.
     depends_on: [PLT-20]
+    docs: docs/agents/side-chat.md#agents
     issue: null

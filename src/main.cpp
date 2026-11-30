@@ -870,6 +870,9 @@ public:
             } else if (const char* u = std::getenv(caliper_env::kTestOllamaUrl); u && *u) {
                 ao.ollama_detect_url = u;
             }
+            if (!caliper::managed_python_executable().empty()) {
+                ao.setup_runtime_dir = caliper::managed_runtime_dir();
+            }
             agent_settings_.start(std::move(ao));
             blueprint_page_.set_agent_settings(&agent_settings_);
             // Its Permissions section: the modes of the side chat's agent and

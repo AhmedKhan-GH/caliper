@@ -4,14 +4,89 @@ kind: procedure
 
 # Installation
 
-This page holds every user installation step for Caliper. A user installs two parts from a source checkout:
+This page covers packaged installation on Apple Silicon macOS, optional Python features, removal, and source builds for contributors and Windows users. Caliper includes two main parts:
 
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
 2. **Caliper Python** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
 
 Every `caliper` subcommand runs through the app executable. The Caliper Python wheel installs `caliper`, **Caliper Viewer** (`caliper-viewer`), and **Caliper Agent** (`caliper-agent`).
 
-## Requirements
+## Packaged Install
+
+On Apple Silicon Macs (macOS 14 Sonoma or later on `arm64`), install the latest release with one command:
+
+```sh
+curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
+```
+
+To install from a local or draft release folder, a `.tar.gz` archive, or a `Caliper.app` bundle, pass `--from`. To keep all installed files inside one folder, pass `--prefix`.
+
+```sh
+sh install.sh --from <dir>
+sh install.sh --from <dir> --prefix <dir>
+```
+
+Run the install script again to upgrade in place with the same result. Pass `--features <list>` (for example, `--features torch,interp`) to add optional Python stacks after base setup, or pass `--no-modify-path` to leave `~/.zprofile` unchanged.
+
+| Component | Default Location | Prefix Location (`--prefix <dir>`) | Contents |
+|---|---|---|---|
+| **Caliper App** | `/Applications/Caliper.app` if `/Applications` is writable, else `~/Applications/Caliper.app` | `<prefix>/Applications/Caliper.app` | Bundle identifier `ai.caliperapp.caliper`. Holds `caliper`, `caliper-mcp`, house fonts, and `Contents/PlugIns/`. |
+| **Caliper CLI** | `~/.local/bin/caliper` | `<prefix>/bin/caliper` | Symlink to `Caliper.app/Contents/MacOS/caliper`, plus an idempotent `PATH` block in `~/.zprofile` when needed. |
+| **Private Python Environment** | `~/Library/Application Support/Caliper/venv/` | `<prefix>/share/caliper/venv/` | Managed Python 3.12 virtual environment built with `uv` (`~/Library/Application Support/Caliper/bin/uv`). Holds Caliper Python (with native extensions and WebAssembly views) and pinned Caliper Agent dependencies. |
+
+## Feature Setup
+
+The base install stays small and adds optional Python stacks on demand into the private environment. Install features from Caliper CLI or inside Caliper App Settings (**⌘,** -> **Python Features** -> **Install**).
+
+```sh
+caliper setup examples
+caliper setup torch interp notebook
+caliper setup --list
+caliper setup --python
+```
+
+Four optional features are available:
+
+- `torch`: PyTorch tensor streaming and model hooks.
+- `examples`: PyTorch and `torchvision` for shipped training examples.
+- `interp`: TransformerLens, SAELens, `nnsight`, and `circuit-tracer` for mechanistic interpretability.
+- `notebook`: Interactive Jupyter and notebook widgets (`anywidget`).
+
+`caliper setup --python` prints the managed interpreter path, thus user scripts can run directly in that environment:
+
+```sh
+"$(caliper setup --python)" -m caliper.examples.mnist
+```
+
+## First Open Without Signing
+
+Caliper App currently carries an ad-hoc code signature (`codesign --sign -`). A Developer ID signed and notarized build remains planned.
+
+When `install.sh` downloads `Caliper-macos-arm64.tar.gz` with `curl`, `curl` attaches no `com.apple.quarantine` extended attribute. On macOS, `syspolicyd` (`gktool scan`) lets the ad-hoc signed `Caliper.app` open directly from Finder, Spotlight, or the Dock with no Gatekeeper block.
+
+When a person downloads `Caliper-macos-arm64.tar.gz` in a web browser, such as Safari or Chrome, the browser attaches `com.apple.quarantine` to the archive and bundle. On macOS 15 (Sequoia) and later, Gatekeeper blocks the first launch of a quarantined ad-hoc bundle. Finder Control-click -> Open no longer bypasses that prompt. To allow a browser download after you verify the `SHA256SUMS` digest:
+
+1. Try to open `Caliper.app` once.
+2. Open **System Settings** and select **Privacy & Security**.
+3. Choose **Open Anyway** next to the Caliper message.
+
+## Uninstall
+
+Remove a packaged install with `--uninstall`:
+
+```sh
+curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+You can also run a local copy with `sh install.sh --uninstall`, or add `--prefix <dir>` for a prefix install.
+
+Uninstall removes `Caliper.app`, the `caliper` CLI symlink, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the managed runtime folder (`~/Library/Application Support/Caliper`, or `<prefix>/share/caliper` with `--prefix`) and, for a default install, `~/Library/Caches/Caliper`. Back up any workspace or settings files inside `~/Library/Application Support/Caliper` before you run `--uninstall`.
+
+## Source Build
+
+Contributors and Windows users build Caliper App and Caliper Python from a source checkout.
+
+### Requirements
 
 Caliper builds on macOS and Windows with standard native toolchains. Every platform requires Git, CMake 3.25 or later, Ninja, Python 3.12 or later, and Rust (`cargo` and `rustc`). Rust compiles the runtime WGSL compiler inside Caliper App and Caliper Python, because GPU programs compile while the app and script run.
 
@@ -25,7 +100,7 @@ macOS requires macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line T
 | Python | Python 3.12 or later, `pip` or `uv` | Caliper Python and example scripts |
 | Rust | `cargo` and `rustc` | Runtime WGSL compiler in Caliper App and Caliper Python |
 
-## Caliper App
+### Caliper App
 
 Initialize all third-party Git submodules from the repository root before the first configure. Run `./init-submodules.sh` on macOS or Git Bash, or run `init-submodules.bat` on Windows Command Prompt. Then configure and compile the `release` preset.
 
@@ -48,7 +123,7 @@ Authors who build C++ instruments against Caliper SDK (`caliper-sdk`) install th
 cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
 ```
 
-## Caliper Python
+### Caliper Python
 
 Caliper Python builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
 
@@ -74,7 +149,7 @@ pip install -e ".[examples]"
 
 Select optional extras with bracket syntax, such as `pip install "caliper[examples]"` or `pip install "caliper[examples,notebook]"`.
 
-## Optional Extras
+### Optional Extras
 
 The root `pyproject.toml` file splits optional Python dependencies by workflow, and base installs stay small. User extras cover PyTorch, shipped examples, Jupyter notebooks, interpretability tools, and Caliper Agent. The `[test]` and `[docs]` extras serve **Contributors only** and never ship as user runtime dependencies.
 
@@ -90,7 +165,14 @@ The root `pyproject.toml` file splits optional Python dependencies by workflow, 
 
 ## Installation Check
 
-Verify Caliper App and Caliper Python from the repository root before you run an example.
+Verify a packaged install from a terminal:
+
+```sh
+caliper info
+"$(caliper setup --python)" -c "import caliper; print(caliper.__version__)"
+```
+
+Verify a source build from the repository root before you run an example:
 
 ```sh
 ./cmake-build-release/caliper info
@@ -100,3 +182,7 @@ python -c "import caliper; print(caliper.__version__)"
 `caliper info` prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, UI-stack hash, and available host services. The Python check prints the installed package version (`0.1.0`) and opens neither a window nor a GPU context.
 
 For the complete generated catalog of shipped deliverables and pinned dependency versions, see [Packages and Dependencies](../reference/packages-and-dependencies.md).
+
+## Windows Later
+
+The packaged installer currently targets Apple Silicon macOS only. Caliper CLI commands such as `caliper setup` and the optional feature catalog stay platform-neutral, while Windows users build from source today. See section 8 of `design/windows-parity.md` for the planned Windows packaging, code signing, and installer design.

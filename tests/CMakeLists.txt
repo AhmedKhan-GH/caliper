@@ -104,9 +104,8 @@ target_sources(caliper_tests PRIVATE test_blueprint_instrument.cpp)
 # executable compiles too.
 target_sources(caliper_tests PRIVATE test_cli.cpp test_cli_setup.cpp
     ${CMAKE_SOURCE_DIR}/src/host/cli_build.cpp
-    ${CMAKE_SOURCE_DIR}/src/host/cli_setup.cpp
     ${CMAKE_SOURCE_DIR}/src/host/host_cli.cpp)
-target_link_libraries(caliper_tests PRIVATE caliper_new_template)
+target_link_libraries(caliper_tests PRIVATE caliper_new_template caliper_cli_setup)
 # Caliper API v0 (src/host/api/api_server.h): the routes, the token, the Host
 # and Origin refusals and the limits, with the server in this process; the
 # ctest entry caliper_cli_api runs the same binary against `caliper shot --api`.

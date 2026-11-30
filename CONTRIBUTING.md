@@ -82,7 +82,7 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 | `design/` | Proposals for unbuilt work, built separately (`design/mkdocs.yml`) and not published |
 | `docs-theme/` | C reference hook, build-time packages page script, Python reference templates, and docstring extension. The theme and roadmap come from `sternbild-docs` (pinned under `docs` in `pyproject.toml`). |
 | `site/` | Landing page, published with the docs |
-| `.github/workflows/` | Seven GitHub Actions workflows: `Build`, `Browser views`, `Shaders`, `WGSL Library`, `Interpretability`, `Docs`, and `Deploy Pages` |
+| `.github/workflows/` | Eight GitHub Actions workflows: `Build`, `Browser views`, `Shaders`, `WGSL Library`, `Interpretability`, `Release`, `Docs`, and `Deploy Pages` |
 
 ## Documentation Rules
 

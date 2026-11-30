@@ -344,6 +344,14 @@ endif()
 set_target_properties(caliper_net PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 
+# Managed Python runtime discovery and optional feature catalog (src/host/cli_setup.h),
+# shared by `caliper setup`, the unit tests, and the app settings surface.
+add_library(caliper_cli_setup STATIC src/host/cli_setup.cpp)
+target_include_directories(caliper_cli_setup PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
+target_link_libraries(caliper_cli_setup PUBLIC caliper::sdk caliper_app_paths caliper_net)
+set_target_properties(caliper_cli_setup PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+
 # Caliper API v0 (src/host/api/api_server.h): the routes, the token, Host and
 # Origin checks of the HTTP interface to the running app, and its server around
 # the hub. Headless, like caliper_net, so the unit tests link it directly; the
@@ -713,7 +721,6 @@ add_executable(caliper
     # the out-of-line part of host_cli.h. Compiled wherever host_cli.h
     # dispatches (here and in caliper_tests).
     src/host/cli_build.cpp
-    src/host/cli_setup.cpp
     src/host/host_cli.cpp
     src/host/login_shell_env.cpp
     # The builder session in the app (src/host/builder/app_session.h) and the
@@ -744,7 +751,7 @@ sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/asset
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
-target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
 
 if(USE_CUDA)
     target_compile_definitions(caliper PRIVATE USE_CUDA)

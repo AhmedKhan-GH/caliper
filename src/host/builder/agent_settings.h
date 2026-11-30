@@ -64,6 +64,7 @@
 // ============================================================================
 #include "../env_gen.h"
 #include "builder/widget_surface.h"   // WidgetRect, WidgetMeasure, WidgetFont
+#include "cli_setup.h"
 #include "progress_watchdog.h"
 
 #include <caliper_builder/acp/subprocess.h>
@@ -234,10 +235,16 @@ struct AgentSettingsLayoutInput {
     bool permissions = false;              // the Permissions section
     int rules = 0;                         // its saved rules (at most kMaxRulesShown are laid out)
     std::string perm_note;                 // the note of a failed save, wrapped under the title; "" for none
+    std::vector<std::string> feature_titles;     // optional Python feature titles; empty hides the section
+    std::vector<std::string> feature_summaries;  // short feature descriptions
+    std::vector<std::string> feature_actions;    // "Installed", "Installing...", "Unavailable", or "Install"
+    bool feature_actions_enabled = true;         // false while an install runs or uv is missing
+    std::string feature_note;                    // error or unavailability note wrapped under the title
 };
 
 struct AgentSettingsLayout {
     WidgetRect window, title, close;
+    float content_h = 0.0f;                // full content height (exceeds window.h when scrollable)
     std::vector<WidgetRect> presets;       // in the presets' order
     WidgetRect note;
     WidgetRect ollama_tag, use_ollama;     // first-run offer when local Ollama answers and no provider is chosen
@@ -269,6 +276,11 @@ struct AgentSettingsLayout {
     WidgetRect rules_label;
     std::vector<WidgetRect> rules, revokes;          // a rule's text and its Revoke
     WidgetRect rules_more;                           // "+N" past kMaxRulesShown, or the "None" line
+    // Python Features: across the window at the bottom when a managed runtime exists.
+    WidgetRect features_title;
+    WidgetRect features_note;
+    std::vector<WidgetRect> feature_labels;
+    std::vector<WidgetRect> feature_buttons;
 };
 
 // The most saved rules the section lists; the rest fold into "+N".
@@ -311,6 +323,9 @@ public:
         // is set up; empty disables automatic detection (hermetic unit tests).
         std::string ollama_detect_url;
         int ollama_detect_timeout_ms = 500;
+        // Managed Python runtime directory; empty hides the Python Features
+        // section and skips all environment probes.
+        std::string setup_runtime_dir;
     };
 
     AgentSettings();
@@ -366,6 +381,15 @@ public:
     // and saves widget-agent.json. False when no local Ollama was detected.
     bool accept_ollama_offer();
 
+    // ---- optional Python features (managed runtime)
+    bool has_python_features() const;
+    const std::vector<SetupFeatureStatus>& python_features() const;
+    const std::string& installing_feature() const { return installing_feature_; }
+    const std::string& feature_note() const { return feature_note_; }
+    bool features_busy() const;
+    void refresh_features();
+    bool install_feature(const std::string& id);
+
     // ---- the key: write only
     enum class KeyStatus { none, set, not_set, unknown };   // none: no key row (a local server, no preset)
     KeyStatus key_status() const;
@@ -414,6 +438,7 @@ private:
     void bump();   // the revision grows and the listener runs
     void save();
     void run_probe(std::vector<std::string> extra, bool list_only);
+    std::string feature_action_text(const SetupFeatureStatus& feature) const;
 
     Options options_;
     AgentSettingsData data_;
@@ -438,6 +463,13 @@ private:
     LocalOllamaOffer ollama_offer_;
     struct OllamaDetectShared;
     std::shared_ptr<OllamaDetectShared> ollama_detect_;
+    SetupEnvironmentState setup_state_;
+    std::string installing_feature_;
+    std::string feature_note_;
+    struct FeatureProbeShared;
+    std::shared_ptr<FeatureProbeShared> feature_probe_;
+    struct FeatureInstallShared;
+    std::shared_ptr<FeatureInstallShared> feature_install_;
     struct Runner;
     std::unique_ptr<Runner> runner_;
 };

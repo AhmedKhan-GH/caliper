@@ -27,6 +27,7 @@
 #include <optional>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 #ifndef _WIN32
 #include <csignal>
@@ -186,6 +187,19 @@ print(os.environ.get("FAKE_PROBE_ANSWER", "{}"), flush=True)
 
 #ifndef _WIN32
 bool alive(long pid) { return pid > 0 && (::kill((pid_t)pid, 0) == 0 || errno == EPERM); }
+
+void write_executable_script(const fs::path& path, const std::string& content) {
+    fs::create_directories(path.parent_path());
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << content;
+    }
+    fs::permissions(path,
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec |
+                        fs::perms::group_read | fs::perms::group_exec |
+                        fs::perms::others_read | fs::perms::others_exec,
+                    fs::perm_options::replace);
+}
 #endif
 
 // Waits until `ready()` is true, at most `limit`.
@@ -685,6 +699,244 @@ TEST_CASE("agent settings: probe timeout defaults to the progress watchdog silen
         CHECK(o.probe_timeout_ms == 12000);
     }
 }
+
+TEST_CASE("agent settings: default options hide Python Features without probing") {
+    const std::string dir = tmp_dir("python-features-default");
+    agent::MemoryKeyStore keys;
+    AgentSettings s;
+    s.start(options_in(dir, &keys));
+    CHECK_FALSE(s.has_python_features());
+    CHECK_FALSE(s.features_busy());
+    CHECK(s.python_features().empty());
+    CHECK(s.installing_feature().empty());
+    CHECK(s.feature_note().empty());
+    CHECK_FALSE(contains(s.visible_text(), "Python Features"));
+    const AgentSettingsLayoutInput in = s.layout_input({0, 0, 1280, 800});
+    CHECK(in.feature_titles.empty());
+    CHECK(in.feature_actions.empty());
+    const WidgetMeasure measure = [](const std::string& t, WidgetFont) { return 8.0f * (float)t.size(); };
+    const AgentSettingsLayout lay =
+        layout_agent_settings(in, AgentSettingsMetrics::for_text_scale(1.0f), measure);
+    CHECK(lay.features_title.empty());
+    CHECK(lay.feature_labels.empty());
+    CHECK(lay.feature_buttons.empty());
+    CHECK_FALSE(s.install_feature("torch"));
+}
+
+#ifndef _WIN32
+TEST_CASE("agent settings: Python Features probe, layout, install success and failure") {
+    const std::string dir = tmp_dir("python-features");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path py = rt / "venv" / "bin" / "python";
+    const fs::path uv = rt / "bin" / "uv";
+    const fs::path torch_flag = rt / "torch.installed";
+    const fs::path uv_log = rt / "uv-invoked.txt";
+
+    write_executable_script(
+        py,
+        "#!/bin/sh\n"
+        "if [ -f '" + torch_flag.string() + "' ]; then\n"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":false,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
+        "else\n"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
+        "fi\n");
+
+    write_executable_script(
+        uv,
+        "#!/bin/sh\n"
+        "{\n"
+        "  printf 'ARGS:%s\\n' \"$*\"\n"
+        "  printf 'UV_PYTHON_INSTALL_DIR=%s\\n' \"$UV_PYTHON_INSTALL_DIR\"\n"
+        "} > '" + uv_log.string() + "'\n"
+        "case \"$*\" in\n"
+        "  *torch*)\n"
+        "    : > '" + torch_flag.string() + "'\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "  *anywidget*|*notebook*)\n"
+        "    printf 'network error: offline\\n' >&2\n"
+        "    exit 1\n"
+        "    ;;\n"
+        "esac\n"
+        "exit 0\n");
+
+    agent::MemoryKeyStore keys;
+    std::vector<std::tuple<std::string, std::string, std::string>> logs;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.setup_runtime_dir = rt.string();
+    o.log = [&](const std::string& e, const std::string& obj, const std::string& det) {
+        logs.emplace_back(e, obj, det);
+    };
+    s.start(o);
+
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    REQUIRE(s.has_python_features());
+    REQUIRE(s.python_features().size() == 4);
+    CHECK(s.feature_note().empty());
+    for (const auto& f : s.python_features()) CHECK_FALSE(f.installed);
+
+    const std::vector<std::string> text_before = s.visible_text();
+    CHECK(contains(text_before, "Python Features"));
+    CHECK(contains(text_before, "PyTorch"));
+    CHECK(contains(text_before, "Install"));
+
+    // Verify layout at 1280x800 and 800x600: well-formed, inside bounds, non-overlapping.
+    const WidgetMeasure measure = [](const std::string& t, WidgetFont) { return 8.0f * (float)t.size(); };
+    for (const auto& size : std::vector<std::pair<float, float>>{{1280, 800}, {800, 600}}) {
+        const float w = size.first, h = size.second;
+        CAPTURE(w);
+        CAPTURE(h);
+        const WidgetRect area{0, 0, w, h};
+        const AgentSettingsLayoutInput in = s.layout_input(area);
+        REQUIRE(in.feature_titles.size() == 4);
+        REQUIRE(in.feature_actions.size() == 4);
+        const AgentSettingsLayout L =
+            layout_agent_settings(in, AgentSettingsMetrics::for_text_scale(1.0f), measure);
+        CHECK(area.contains(L.window));
+        CHECK_FALSE(L.features_title.empty());
+        REQUIRE(L.feature_labels.size() == 4);
+        REQUIRE(L.feature_buttons.size() == 4);
+
+        const WidgetRect content_box{L.window.x, L.window.y, L.window.w, std::max(L.window.h, L.content_h)};
+        std::vector<WidgetRect> feature_rects = {L.features_title};
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(L.feature_labels[i].w > 0.0f);
+            CHECK(L.feature_labels[i].h > 0.0f);
+            CHECK(L.feature_buttons[i].w > 0.0f);
+            CHECK(L.feature_buttons[i].h > 0.0f);
+            feature_rects.push_back(L.feature_labels[i]);
+            feature_rects.push_back(L.feature_buttons[i]);
+        }
+        for (const auto& r : feature_rects) {
+            CHECK(r.x >= L.window.x);
+            CHECK(r.right() <= L.window.right() + 0.01f);
+            CHECK(content_box.contains(r));
+            if (L.content_h <= L.window.h + 0.01f) CHECK(L.window.contains(r));
+        }
+        for (size_t i = 0; i < feature_rects.size(); ++i) {
+            for (size_t j = i + 1; j < feature_rects.size(); ++j) {
+                CHECK_FALSE(feature_rects[i].overlaps(feature_rects[j]));
+            }
+        }
+        // Features sit below the capabilities block and never overlap Probe.
+        CHECK(L.features_title.y >= L.probe.bottom());
+    }
+
+    // Install torch: succeeds, updates status atomically, and passes expected args + env to uv.
+    const int rev_before_torch = s.revision();
+    REQUIRE(s.install_feature("torch"));
+    CHECK(s.installing_feature() == "torch");
+    CHECK(contains(s.visible_text(), "Installing..."));
+    CHECK_FALSE(s.install_feature("notebook"));   // busy while installing
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    CHECK(s.revision() == rev_before_torch + 1);
+    CHECK(s.installing_feature().empty());
+    CHECK(s.feature_note().empty());
+    bool torch_installed = false;
+    for (const auto& f : s.python_features()) {
+        if (f.id == "torch") torch_installed = f.installed;
+    }
+    CHECK(torch_installed);
+    CHECK(contains(s.visible_text(), "Installed"));
+    CHECK_FALSE(s.install_feature("torch"));   // already installed
+
+    const std::string invoked = read_text(uv_log.string());
+    CHECK(invoked.find("pip install --python " + py.string()) != std::string::npos);
+    CHECK(invoked.find("UV_PYTHON_INSTALL_DIR=" + (rt / "python").string()) != std::string::npos);
+    REQUIRE_FALSE(logs.empty());
+    CHECK(logs.back() == std::make_tuple(std::string("python feature"), std::string("PyTorch"),
+                                         std::string("installed")));
+
+    // Install notebook: fails with stderr message, records feature_note_, stays uninstalled.
+    const int rev_before_nb = s.revision();
+    REQUIRE(s.install_feature("notebook"));
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    CHECK(s.revision() == rev_before_nb + 1);
+    CHECK(s.installing_feature().empty());
+    CHECK(s.feature_note().find("network error: offline") != std::string::npos);
+    CHECK(contains(s.visible_text(), s.feature_note()));
+    bool nb_installed = false;
+    for (const auto& f : s.python_features()) {
+        if (f.id == "notebook") nb_installed = f.installed;
+    }
+    CHECK_FALSE(nb_installed);
+    CHECK(logs.back() == std::make_tuple(std::string("python feature"), std::string("Notebook Widgets"),
+                                         s.feature_note()));
+
+    // Missing uv binary reports Unavailable and refuses install cleanly.
+    {
+        fs::remove(uv);
+        EnvGuard env;
+        env.set("PATH", "");
+        s.refresh_features();
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.has_python_features());
+        CHECK(contains(s.visible_text(), "Unavailable"));
+        CHECK_FALSE(s.install_feature("notebook"));
+        CHECK_FALSE(s.feature_note().empty());
+    }
+}
+
+TEST_CASE("agent settings: shutdown kills active feature install quickly") {
+    const std::string dir = tmp_dir("python-features-shutdown");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path py = rt / "venv" / "bin" / "python";
+    const fs::path uv = rt / "bin" / "uv";
+    const fs::path pid_file = rt / "uv.pid";
+
+    write_executable_script(
+        py,
+        "#!/bin/sh\n"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
+
+    write_executable_script(
+        uv,
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$$\" > '" + pid_file.string() + ".tmp'\n"
+        "mv '" + pid_file.string() + ".tmp' '" + pid_file.string() + "'\n"
+        "sleep 30\n");
+
+    agent::MemoryKeyStore keys;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.setup_runtime_dir = rt.string();
+    s.start(o);
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    REQUIRE(s.has_python_features());
+
+    REQUIRE(s.install_feature("torch"));
+    REQUIRE(wait_until([&] { return fs::exists(pid_file); }, std::chrono::seconds(15)));
+    const long pid = std::stol(read_text(pid_file.string()));
+    REQUIRE(alive(pid));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    s.shutdown();
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(elapsed_ms < 1000);
+    CHECK_FALSE(s.features_busy());
+    CHECK(s.installing_feature().empty());
+
+    const bool ended = wait_until([&] { return !alive(pid); }, std::chrono::seconds(5));
+    CHECK(ended);
+    if (!ended) ::kill((pid_t)pid, SIGKILL);
+}
+#endif
 
 TEST_SUITE_END();
 

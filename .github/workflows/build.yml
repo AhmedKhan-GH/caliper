@@ -34,7 +34,7 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  # macOS checks run as three parallel jobs starting together (each reuses the shared sccache
+  # macOS checks run as four parallel jobs starting together (each reuses the shared sccache
   # and LibTorch caches rather than waiting on a multi-gigabyte build artifact transfer):
   #   - macos-cpp:          full C++ build, parallel CTest, SDK/embed/starter install checks,
   #                         macOS deployment target checks, and boundary checks.
@@ -43,6 +43,8 @@ jobs:
   #                         acceptance suites.
   #   - macos-agent-parity: targeted agent + parity build, parallel builder_agent_py, and the
   #                         app-versus-browser pixel comparisons.
+  #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
+  #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
   macos-cpp:
     # Apple Silicon: the libtorch archive CMake downloads is arm64 and the
     # Metal backend + MPS cases only mean anything there.
@@ -852,6 +854,95 @@ jobs:
           name: macos-agent-ctest-log
           path: cmake-build-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
+      - if: always()
+        run: sccache --show-stats
+
+  macos-package:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install ninja uv
+      - run: ./init-submodules.sh
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/caliper/mnist
+          key: mnist-dataset-v1
+      - id: emscripten-pin
+        run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
+      - name: Install Emscripten
+        env:
+          EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
+        run: |
+          if [ ! -x "$HOME/emsdk/emsdk" ]; then
+            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          echo "EMSDK=$HOME/emsdk" >> "$GITHUB_ENV"
+      - name: Check the Rust toolchain
+        run: |
+          if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
+            echo "::error::The runner image has no Rust toolchain (rustc and cargo), which the WGSL compiler build needs"
+            exit 1
+          fi
+          rustc --version
+          cargo --version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-registry-macos-arm64-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-macos-arm64-
+            caliper-wgsl-source-macos-arm64-
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/uv
+          key: uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-${{ hashFiles('pyproject.toml', 'src/builder/agent/requirements.lock') }}
+          restore-keys: |
+            uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: Build WebAssembly views
+        run: python3 scripts/build_wasm.py
+      - name: Package macOS release artifacts
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+          CMAKE_OBJC_COMPILER_LAUNCHER: sccache
+          CMAKE_OBJCXX_COMPILER_LAUNCHER: sccache
+          CMAKE_ARGS: >-
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+            -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
+        run: |
+          python3 scripts/package_macos.py \
+            --out-dir "$RUNNER_TEMP/dist" \
+            --work-dir "$RUNNER_TEMP/pkg-build"
+      - name: Clean-prefix packaged acceptance check
+        run: |
+          python3 scripts/acceptance_packaged_install.py \
+            --dist-dir "$RUNNER_TEMP/dist" \
+            --work-dir "$RUNNER_TEMP/accept" \
+            --mnist-data-dir "$HOME/.cache/caliper/mnist"
       - if: always()
         run: sccache --show-stats
 
