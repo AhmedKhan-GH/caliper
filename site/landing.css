@@ -35,7 +35,7 @@ body { background: transparent; }
 .hero { display: flex; align-items: center; min-height: calc(100svh - 114px); padding: 48px 0 7svh; text-align: center; }
 .hero .inner { display: flex; flex-direction: column; align-items: center; }
 .hero-heading { margin: 0; max-width: 15em; font: 600 64px/1.06 "DM Sans", var(--text); letter-spacing: -.03em; color: var(--parchment); text-wrap: balance; }
-.hero-subtitle { margin: 24px 0 0; max-width: 30em; font: 400 19px/1.55 "DM Sans", var(--text); color: var(--parchment); text-wrap: pretty; }
+.hero-subtitle { margin: 24px 0 0; max-width: 42em; font: 400 19px/1.55 "DM Sans", var(--text); color: var(--parchment); text-wrap: balance; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 36px; }
 
 /* Buttons, square like the header Download. */
