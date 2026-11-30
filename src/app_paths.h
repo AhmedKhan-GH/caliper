@@ -66,8 +66,9 @@ std::string app_data_guard_reason();
 // The folder that holds the running executable, "" when the OS cannot say.
 std::string executable_dir();
 
-// The folder that holds the instruments shipped with the app: instruments/ beside
-// the executable; "" when the executable's folder is unknown.
+// The folder that holds the instruments shipped with the app: Contents/PlugIns
+// inside a macOS .app bundle when present, otherwise instruments/ beside the
+// executable; "" when the executable's folder is unknown.
 std::string shipped_instruments_dir();
 
 // The user instruments folder: CALIPER_USER_INSTRUMENTS_DIR when it is set and not
@@ -78,5 +79,22 @@ std::string user_instruments_dir();
 // CALIPER_DATA_DIR moves it too. --workspace and CALIPER_WORKSPACE choose
 // another (host_cli.h, workspace_choice). Creates nothing.
 std::string default_workspace_dir();
+
+// The bundle Resources folder when running inside a macOS .app bundle
+// (Contents/MacOS -> Contents/Resources), "" otherwise.
+std::string bundle_resources_dir();
+
+// The directory holding Caliper's private Python environment (venv/ and
+// bin/uv), without creating anything: checks the app-data folder first when
+// allowed by the guard, then bundle-relative and executable-relative
+// share/caliper folders, and falls back to the app-data folder (or "" in a
+// guarded run with no CALIPER_DATA_DIR).
+std::string managed_runtime_dir();
+
+// Path to the Python executable inside managed_runtime_dir()/venv
+// (venv/bin/python on POSIX, venv/Scripts/python.exe on Windows) when it
+// exists as a regular file, without resolving symlinks so pyvenv.cfg keeps
+// working; "" otherwise.
+std::string managed_python_executable();
 
 } // namespace caliper
