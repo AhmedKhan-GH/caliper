@@ -13,26 +13,49 @@ Every `caliper` subcommand runs through the app executable. The Caliper Python w
 
 ## Packaged Install
 
-On Apple Silicon Macs (macOS 14 Sonoma or later on `arm64`), install the latest release with one command:
+Packaged releases target Apple Silicon Macs (macOS 14 Sonoma or later on `arm64`). Choose the disk image for most Macs, or use the install script for developers and CI.
+
+### Disk Image
+
+Install Caliper App from the Apple Silicon disk image:
+
+1. Download `Caliper-macos-arm64.dmg` for Apple Silicon macOS (macOS 14 Sonoma or later on `arm64`) from the GitHub Releases page.
+2. Open `Caliper-macos-arm64.dmg` and drag `Caliper.app` to `Applications`.
+3. Open `Caliper.app` from `Applications`, and see [First Open Without Signing](#first-open-without-signing) if macOS shows a Gatekeeper notice.
+
+### First-Launch Setup
+
+On first open, Caliper App checks for the `caliper` command and the private Python environment. When either item is absent, Caliper App offers **First-Launch Setup** in its own interface:
+
+- **`caliper` Command:** Links `~/.local/bin/caliper` to `Caliper.app/Contents/MacOS/caliper` and adds `~/.local/bin` to `PATH` in `~/.zprofile`. Plain text states each change before you confirm it.
+- **Private Python Environment:** Creates a managed virtual environment for Python 3.12 in `~/Library/Application Support/Caliper/venv/` with `uv`, Caliper Python, and Caliper Agent. It then offers optional Python features (**PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**).
+
+You can skip either step on first open and run it later in **Settings** (**⌘,**). Both steps run the bundled installer at `Caliper.app/Contents/Resources/install.sh` with `--cli-only` or `--runtime-only`, thus the disk image and the install script share one setup layout.
+
+### Install Script
+
+For developers and CI on Apple Silicon Macs, install the latest release with one command:
 
 ```sh
 curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
 ```
 
-To install from a local or draft release folder, a `.tar.gz` archive, or a `Caliper.app` bundle, pass `--from`. To keep all installed files inside one folder, pass `--prefix`.
+Pass `--from <path>` to install from a local release folder, a `.tar.gz` archive, or a `Caliper.app` bundle. Pass `--prefix <dir>` to place all installed files inside one folder. Pass `--cli-only` to link only `caliper` and update `PATH`. Pass `--runtime-only` to set up only the private Python environment.
 
 ```sh
-sh install.sh --from <dir>
-sh install.sh --from <dir> --prefix <dir>
+sh install.sh --from <path>
+sh install.sh --from <path> --prefix <dir>
+sh /Applications/Caliper.app/Contents/Resources/install.sh --cli-only
+sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only
 ```
 
-Run the install script again to upgrade in place with the same result. An upgrade keeps your workspace, databases, and settings in the app-data folder. Pass `--features <list>` (for example, `--features torch,interp`) to add optional Python stacks after base setup, or pass `--no-modify-path` to leave `~/.zprofile` unchanged.
+Run the install script again to upgrade in place with the same result. An upgrade keeps your workspace, databases, and settings in the [app-data folder](../reference/folders-and-environment.md#app-data-folder). Pass `--features <list>` (such as `--features torch,interp`) to add optional Python stacks after base setup. Pass `--no-modify-path` to leave `~/.zprofile` unchanged.
 
 | Component | Default Location | Prefix Location (`--prefix <dir>`) | Contents |
 |---|---|---|---|
-| **Caliper App** | `/Applications/Caliper.app` if `/Applications` is writable, else `~/Applications/Caliper.app` | `<prefix>/Applications/Caliper.app` | Bundle identifier `ai.caliperapp.caliper`. Holds `caliper`, `caliper-mcp`, house fonts, and `Contents/PlugIns/`. |
+| **Caliper App** | `/Applications/Caliper.app` if `/Applications` is writable, else `~/Applications/Caliper.app` | `<prefix>/Applications/Caliper.app` | Bundle identifier `ai.caliperapp.caliper`. Holds `caliper`, `caliper-mcp`, house fonts, `Contents/PlugIns/`, and `Contents/Resources/install.sh`. |
 | **Caliper CLI** | `~/.local/bin/caliper` | `<prefix>/bin/caliper` | Symlink to `Caliper.app/Contents/MacOS/caliper`, plus an idempotent `PATH` block in `~/.zprofile` when needed. |
-| **Private Python Environment** | `~/Library/Application Support/Caliper/venv/` | `<prefix>/share/caliper/venv/` | Managed Python 3.12 virtual environment built with `uv` (`~/Library/Application Support/Caliper/bin/uv`). Holds Caliper Python (with native extensions and WebAssembly views) and pinned Caliper Agent dependencies. |
+| **Private Python Environment** | `~/Library/Application Support/Caliper/venv/` | `<prefix>/share/caliper/venv/` | Managed virtual environment for Python 3.12 built with `uv` (`~/Library/Application Support/Caliper/bin/uv`). Holds Caliper Python (with native extensions and WebAssembly views) and pinned dependencies for Caliper Agent. |
 
 ## Feature Setup
 
@@ -60,31 +83,47 @@ Four optional features are available:
 
 ## First Open Without Signing
 
-Caliper App currently carries an ad-hoc code signature (`codesign --sign -`). A Developer ID signed and notarized build remains planned.
+Caliper App and `Caliper-macos-arm64.dmg` carry ad-hoc code signatures (`codesign --sign -`). A notarized build with a Developer ID signature remains planned.
 
-When `install.sh` downloads `Caliper-macos-arm64.tar.gz` with `curl`, `curl` attaches no `com.apple.quarantine` extended attribute. On macOS, `syspolicyd` (`gktool scan`) lets the ad-hoc signed `Caliper.app` open directly from Finder, Spotlight, or the Dock with no Gatekeeper block.
+**Browser download (`.dmg` or `.tar.gz`):** Web browsers such as Safari and Chrome attach the `com.apple.quarantine` extended attribute to `Caliper-macos-arm64.dmg` and `Caliper-macos-arm64.tar.gz`. When you mount the quarantined disk image and copy `Caliper.app`, macOS preserves `com.apple.quarantine` on `Caliper.app`. The Apple policy scanner (`gktool scan`, exit code `70`) and `spctl` (`rejected`, exit code `3`) block the first launch. They reject the bundle because it lacks a Developer ID signature. On macOS 15 (Sequoia) and later, Finder Control-click -> Open no longer bypasses that check.
 
-When a person downloads `Caliper-macos-arm64.tar.gz` in a web browser, such as Safari or Chrome, the browser attaches `com.apple.quarantine` to the archive and bundle. On macOS 15 (Sequoia) and later, Gatekeeper blocks the first launch of a quarantined ad-hoc bundle. Finder Control-click -> Open no longer bypasses that prompt. To allow a browser download after you verify the `SHA256SUMS` digest:
+To open `Caliper.app` after you verify its `SHA256SUMS` digest:
 
-1. Try to open `Caliper.app` once.
-2. Open **System Settings** and select **Privacy & Security**.
-3. Choose **Open Anyway** next to the Caliper message.
+1. Open `Caliper-macos-arm64.dmg` and drag `Caliper.app` to `Applications`.
+2. Open `Caliper.app` from `Applications` once, then choose **Done** on the verification dialog.
+3. Open **System Settings** and select **Privacy & Security**.
+4. Scroll to **Security** and choose **Open Anyway** next to the `Caliper.app` message.
+5. Choose **Open Anyway** in the confirmation sheet and authenticate with Touch ID or your macOS password.
+
+**Script install (`curl`):** When `install.sh` downloads the release archive with `curl`, `curl` attaches no `com.apple.quarantine` attribute. On macOS, `gktool scan` allows the unquarantined ad-hoc `Caliper.app` to open directly from Finder, Spotlight, or the Dock.
 
 ## Uninstall
 
-Remove a packaged install while you keep your user data with `--uninstall`:
+Disk-image and script installs share one uninstall rule. Both routes keep your user data unless you pass `--purge`.
+
+**Without the original download (disk-image or script install):** Run the installer bundled inside `Caliper.app`:
+
+```sh
+sh /Applications/Caliper.app/Contents/Resources/install.sh --uninstall
+```
+
+If `Caliper.app` lives in `~/Applications`, run `sh ~/Applications/Caliper.app/Contents/Resources/install.sh --uninstall` instead.
+
+**From the release script:** Run `--uninstall` directly from the release URL, or add `--prefix <dir>` for a prefix install:
 
 ```sh
 curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall
 ```
 
-You can also run a local copy with `sh install.sh --uninstall`, or add `--prefix <dir>` for a prefix install.
+`--uninstall` removes `Caliper.app`, `~/.local/bin/caliper`, `~/Library/Caches/Caliper`, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the private runtime files (`bin/uv`, `python/`, `venv/`, and `wheels/`). It keeps every user file in the [app-data folder](../reference/folders-and-environment.md#app-data-folder), such as `workspace/`, `data/`, DuckDB databases, `artifacts/`, `imgui.ini`, and settings. When user files remain, the script prints the kept entries, the folder path, and the removal command.
 
-`--uninstall` removes `Caliper.app`, the `caliper` CLI symlink, `~/Library/Caches/Caliper`, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the private runtime files (`bin/uv`, `python/`, `venv/`, and `wheels/`). It keeps every other file in the [app-data folder](../reference/folders-and-environment.md#app-data-folder), such as `workspace/`, `data/`, DuckDB databases, `artifacts/`, `imgui.ini`, and settings. When user files remain, the script prints the kept entries, their folder path, and the command that deletes them.
-
-To remove Caliper together with the whole app-data folder and all user data inside it, add `--purge`:
+To also delete the verified app-data folder and all user data inside it, add `--purge` to either route:
 
 ```sh
+# From the bundled installer inside Caliper.app:
+sh /Applications/Caliper.app/Contents/Resources/install.sh --uninstall --purge
+
+# Or from the release script:
 curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall --purge
 ```
 
