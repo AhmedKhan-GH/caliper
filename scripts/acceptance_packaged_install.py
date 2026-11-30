@@ -19,11 +19,19 @@ produced by scripts/package_macos.py without touching /Applications,
      data (workspace, database, and settings) while removing all installer
      files, --uninstall --purge removes the app-data folder completely, and a
      fresh-home uninstall leaves zero files behind.
+  6. Disk-image installation route: mount Caliper-macos-arm64.dmg with
+     `hdiutil attach -nobrowse` at a scratch mount point, copy Caliper.app into
+     a scratch Applications directory under a temporary HOME, detach the image,
+     drive First-Launch Setup and Settings headlessly, verify caliper CLI and
+     the private Python environment, run canonical MNIST live streaming with
+     Finder-like Caliper.app attachment, and verify uninstall in both
+     user-data-preserving and --purge modes without the original download.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -126,13 +134,50 @@ def _prepare_work_dir(work_dir: Path, outer_home: Path) -> Path:
     return resolved
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _validate_dist_dir(dist_dir: Path) -> Path:
     resolved = dist_dir.expanduser().resolve()
     _assert(resolved.is_dir(), f"--dist-dir does not exist: {resolved}")
-    for name in ("install.sh", "Caliper-macos-arm64.tar.gz", "SHA256SUMS"):
+    required_files = (
+        "Caliper-macos-arm64.dmg",
+        "Caliper-macos-arm64.tar.gz",
+        "install.sh",
+        "SHA256SUMS",
+    )
+    for name in required_files:
         _assert((resolved / name).is_file(), f"--dist-dir is missing {name}: {resolved}")
     wheels = sorted(resolved.glob("caliper-*.whl"))
     _assert(len(wheels) >= 1, f"--dist-dir has no caliper-*.whl: {resolved}")
+
+    sums_entries: dict[str, str] = {}
+    for raw_line in (resolved / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        _assert(len(parts) >= 2, f"malformed SHA256SUMS line: {raw_line!r}")
+        name = parts[1].lstrip("*").removeprefix("./")
+        sums_entries[name] = parts[0]
+
+    for expected_name in ("Caliper-macos-arm64.dmg", "Caliper-macos-arm64.tar.gz", "install.sh", wheels[0].name):
+        _assert(expected_name in sums_entries, f"SHA256SUMS missing entry for {expected_name}: {sums_entries}")
+        actual = _sha256_file(resolved / expected_name)
+        _assert(
+            actual == sums_entries[expected_name],
+            f"SHA-256 mismatch for {expected_name}: expected {sums_entries[expected_name]}, got {actual}",
+        )
+
+    dmg_path = resolved / "Caliper-macos-arm64.dmg"
+    clean_env = {"PATH": CLEAN_PATH}
+    _run(["/usr/bin/codesign", "--verify", "--verbose=2", str(dmg_path)], env=clean_env)
+    _run(["/usr/bin/hdiutil", "verify", str(dmg_path)], env=clean_env)
     return resolved
 
 
@@ -564,8 +609,16 @@ def _step_mnist_and_finder_app(
     app_bundle: Path,
     venv_python: Path,
     mnist_data_dir: Path,
+    *,
+    expected_cli_bin_dir: Path | None = None,
+    steps: int = 30,
+    step_label: str = "Step 4: Running canonical MNIST + Finder-like Caliper.app attachment + ACP agent discovery",
 ) -> None:
-    _log("Step 4: Running canonical MNIST + Finder-like Caliper.app attachment + ACP agent discovery")
+    _log(step_label)
+    cli_bin_dir = expected_cli_bin_dir if expected_cli_bin_dir is not None else (prefix_dir / "bin")
+    if report_path.exists():
+        report_path.unlink()
+    app_data_dir.mkdir(parents=True, exist_ok=True)
     side_chat_path = app_data_dir / "side-chat.json"
     side_chat_path.write_text(
         json.dumps({"agent": "antigravity", "open": False}) + "\n",
@@ -580,7 +633,7 @@ def _step_mnist_and_finder_app(
         "--mode",
         "app",
         "--steps",
-        "30",
+        str(steps),
         "--pace",
         "0.08",
         "--probe-every",
@@ -592,7 +645,7 @@ def _step_mnist_and_finder_app(
     ]
     mnist_env = {
         "HOME": str(home_dir),
-        "PATH": f"{prefix_dir / 'bin'}:{CLEAN_PATH}",
+        "PATH": f"{cli_bin_dir}:{CLEAN_PATH}",
         "TMPDIR": str(tmp_dir),
         "SHELL": "/bin/zsh",
         "CALIPER_DATA_DIR": str(app_data_dir),
@@ -620,7 +673,7 @@ def _step_mnist_and_finder_app(
     app_proc: subprocess.Popen[str] | None = None
 
     try:
-        _log("+ starting caliper.examples.mnist (--mode app --steps 30)")
+        _log(f"+ starting caliper.examples.mnist (--mode app --steps {steps})")
         mnist_proc = subprocess.Popen(
             mnist_cmd,
             env=mnist_env,
@@ -723,9 +776,10 @@ def _step_mnist_and_finder_app(
             mnist_rc == 0,
             f"mnist.py exited with code {mnist_rc}\nstdout:\n{mnist_stdout}\nstderr:\n{mnist_stderr}",
         )
+        expected_done = f"done  steps={steps}"
         _assert(
-            "done  steps=30" in mnist_stdout,
-            f"mnist.py stdout missing 'done  steps=30':\n{mnist_stdout}\nstderr:\n{mnist_stderr}",
+            expected_done in mnist_stdout,
+            f"mnist.py stdout missing {expected_done!r}:\n{mnist_stdout}\nstderr:\n{mnist_stderr}",
         )
         _assert(
             "[renderer] metal" in app_stderr,
@@ -757,8 +811,8 @@ def _step_mnist_and_finder_app(
             f"login-shell PATH did not propagate {login_agents_dir}: {reported_path!r}",
         )
         _assert(
-            str(prefix_dir / "bin") in reported_path_parts,
-            f"login-shell PATH did not include installed CLI bin {prefix_dir / 'bin'}: {reported_path!r}",
+            str(cli_bin_dir) in reported_path_parts,
+            f"login-shell PATH did not include installed CLI bin {cli_bin_dir}: {reported_path!r}",
         )
         _assert(
             report.get("login_marker") == LOGIN_MARKER_VALUE,
@@ -964,6 +1018,305 @@ def _step_clean_uninstall(
     _log("Clean uninstall verified")
 
 
+def _detach_dmg(mnt_dir: Path) -> None:
+    if not mnt_dir.exists() or not os.path.ismount(mnt_dir):
+        return
+    clean_env = {"PATH": CLEAN_PATH}
+    proc = subprocess.run(
+        ["/usr/bin/hdiutil", "detach", str(mnt_dir)],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 and os.path.ismount(mnt_dir):
+        subprocess.run(
+            ["/usr/bin/hdiutil", "detach", "-force", str(mnt_dir)],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
+def _step_disk_image_route(
+    dist_dir: Path,
+    work_dir: Path,
+    uv_cache_dir: str | None,
+    mnist_data_dir: Path,
+) -> None:
+    _log("Step 6: Verifying disk-image mount, First-Launch Setup, live MNIST, and dual-mode uninstall")
+    dmg_path = dist_dir / "Caliper-macos-arm64.dmg"
+    dmg_root = work_dir / "dmg-test"
+    mnt_dir = dmg_root / "mnt"
+    apps_dir = dmg_root / "Applications"
+    dmg_home = dmg_root / "home"
+    dmg_tmp = dmg_root / "tmp"
+    dmg_workspace = dmg_root / "workspace"
+    dmg_agents = dmg_root / "login-agents"
+    for directory in (mnt_dir, apps_dir, dmg_home, dmg_tmp, dmg_workspace, dmg_agents):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    dmg_report = dmg_root / "agent-report.json"
+    _write_acp_stub(dmg_agents / "agy", dmg_report)
+    (dmg_home / ".zprofile").write_text(
+        f'export PATH="{dmg_agents}:$PATH"\n'
+        f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"\n',
+        encoding="utf-8",
+    )
+
+    installed_app = apps_dir / "Caliper.app"
+    clean_env = {"PATH": CLEAN_PATH}
+    try:
+        _run(
+            [
+                "/usr/bin/hdiutil",
+                "attach",
+                "-nobrowse",
+                "-readonly",
+                "-mountpoint",
+                str(mnt_dir),
+                str(dmg_path),
+            ],
+            env=clean_env,
+            label="hdiutil attach -nobrowse Caliper-macos-arm64.dmg",
+        )
+        mounted_app = mnt_dir / "Caliper.app"
+        mounted_apps_link = mnt_dir / "Applications"
+        _assert(mounted_app.is_dir(), f"mounted disk image missing Caliper.app: {mounted_app}")
+        _assert(
+            mounted_apps_link.is_symlink() and os.readlink(mounted_apps_link) == "/Applications",
+            f"mounted disk image missing Applications -> /Applications symlink: {mounted_apps_link}",
+        )
+        _run(
+            ["/bin/cp", "-a", str(mounted_app), str(installed_app)],
+            env=clean_env,
+            label="cp -a mounted Caliper.app into scratch Applications",
+        )
+    finally:
+        _detach_dmg(mnt_dir)
+
+    _assert(not os.path.ismount(mnt_dir), f"disk image remained mounted at {mnt_dir}")
+    _assert(installed_app.is_dir(), f"copied Caliper.app missing: {installed_app}")
+
+    bundled_installer = installed_app / "Contents" / "Resources" / "install.sh"
+    _assert(
+        bundled_installer.is_file() and os.access(bundled_installer, os.X_OK),
+        f"copied Caliper.app missing executable Contents/Resources/install.sh: {bundled_installer}",
+    )
+
+    # Keep a clean copy of the disk-image app bundle to test direct bundled --uninstall --purge later.
+    purge_apps_dir = dmg_root / "purge-apps"
+    purge_apps_dir.mkdir(parents=True, exist_ok=True)
+    _run(
+        ["/bin/cp", "-a", str(installed_app), str(purge_apps_dir / "Caliper.app")],
+        env=clean_env,
+        label="cp -a Caliper.app for direct bundled --uninstall --purge check",
+    )
+
+    dmg_app_data = dmg_root / "Caliper"
+    caliper_exe = installed_app / "Contents" / "MacOS" / "caliper"
+
+    setup_ui_script = (
+        "page landing; "
+        "setup until offered 30; "
+        "setup skip cli; "
+        "setup install python; "
+        "setup until done 300; "
+        "setup install feature examples; "
+        "setup until done 600; "
+        "setup dismiss; "
+        "settings open; "
+        "settings until open; "
+        "setup install cli; "
+        "setup until done 60; "
+        "settings close; "
+        "wait 5; "
+        "quit"
+    )
+    setup_env = {
+        "HOME": str(dmg_home),
+        "SHELL": "/bin/zsh",
+        "TMPDIR": str(dmg_tmp),
+        "PATH": CLEAN_PATH,
+        "CALIPER_DATA_DIR": str(dmg_app_data),
+        "CALIPER_AGENT_OFFLINE": "1",
+        "CALIPER_WINDOW_SIZE": "960x720",
+        "CALIPER_EXIT_AFTER": "600",
+        "CALIPER_TEST_BLUEPRINT_UI": setup_ui_script,
+    }
+    if uv_cache_dir:
+        setup_env["UV_CACHE_DIR"] = uv_cache_dir
+
+    setup_proc = _run(
+        [str(caliper_exe), "--hidden", "--workspace", str(dmg_workspace)],
+        env=setup_env,
+        timeout=660.0,
+        label="Caliper.app --hidden (headless First-Launch Setup + Settings CLI install)",
+    )
+    _assert(
+        "[renderer] metal" in setup_proc.stderr,
+        f"First-Launch Setup stderr missing '[renderer] metal':\n{setup_proc.stderr}",
+    )
+    _assert(
+        "[ui] done" in setup_proc.stderr and "[ui] stopped" not in setup_proc.stderr,
+        f"First-Launch Setup UI script did not complete cleanly:\n{setup_proc.stderr}",
+    )
+
+    first_launch_json = dmg_app_data / "first-launch.json"
+    _assert(first_launch_json.is_file(), f"missing first-launch.json after skip: {first_launch_json}")
+    fl_state = json.loads(first_launch_json.read_text(encoding="utf-8"))
+    _assert(fl_state.get("cli_skipped") is True, f"expected cli_skipped=true in {first_launch_json}: {fl_state}")
+
+    cli_bin_dir = dmg_home / ".local" / "bin"
+    cli_link = cli_bin_dir / "caliper"
+    _assert(cli_link.is_symlink(), f"First-Launch Setup did not create CLI symlink: {cli_link}")
+    _assert(
+        cli_link.resolve() == caliper_exe.resolve(),
+        f"expected {cli_link} -> {caliper_exe.resolve()}, got {cli_link.resolve()}",
+    )
+
+    zprofile = dmg_home / ".zprofile"
+    profile_text = zprofile.read_text(encoding="utf-8")
+    _assert(profile_text.count(PROFILE_BEGIN) == 1, f"expected 1 profile block in {zprofile}:\n{profile_text}")
+    _assert(profile_text.count(PROFILE_END) == 1, f"expected 1 profile end marker in {zprofile}")
+    _assert(str(cli_bin_dir) in profile_text, f"profile block missing {cli_bin_dir}:\n{profile_text}")
+    _assert(f'export PATH="{dmg_agents}:$PATH"' in profile_text, f"lost login-agents PATH in {zprofile}")
+    _assert(f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"' in profile_text, f"lost marker in {zprofile}")
+
+    cli_env = {
+        "HOME": str(dmg_home),
+        "PATH": f"{cli_bin_dir}:{CLEAN_PATH}",
+        "TMPDIR": str(dmg_tmp),
+        "SHELL": "/bin/zsh",
+        "CALIPER_DATA_DIR": str(dmg_app_data),
+    }
+    info_proc = _run(["caliper", "info"], env=cli_env, label="caliper info (disk-image CLI)")
+    _assert("host " in info_proc.stdout, f"unexpected caliper info output:\n{info_proc.stdout}")
+
+    setup_json_proc = _run(["caliper", "setup", "--json"], env=cli_env, label="caliper setup --json (disk-image CLI)")
+    setup_json = _parse_setup_json(setup_json_proc.stdout)
+    _assert(setup_json.get("caliper") is True, f"expected caliper=true after First-Launch Setup: {setup_json}")
+    _assert(setup_json.get("agent") is True, f"expected agent=true after First-Launch Setup: {setup_json}")
+    dmg_features = _feature_map(setup_json)
+    _assert(
+        dmg_features.get("torch", {}).get("installed") is True
+        and dmg_features.get("examples", {}).get("installed") is True,
+        f"expected torch and examples installed after First-Launch Setup: {setup_json}",
+    )
+
+    venv_python = dmg_app_data / "venv" / "bin" / "python"
+    agent_exe = dmg_app_data / "venv" / "bin" / "caliper-agent"
+    _assert(venv_python.is_file() and os.access(venv_python, os.X_OK), f"missing venv python: {venv_python}")
+    _assert(agent_exe.is_file() and os.access(agent_exe, os.X_OK), f"missing caliper-agent: {agent_exe}")
+    _run(
+        [str(agent_exe), "--help"],
+        env={**cli_env, "CALIPER_AGENT_OFFLINE": "1"},
+        label="caliper-agent --help (disk-image runtime)",
+    )
+
+    _step_mnist_and_finder_app(
+        home_dir=dmg_home,
+        prefix_dir=dmg_root,
+        tmp_dir=dmg_tmp,
+        app_data_dir=dmg_app_data,
+        workspace_dir=dmg_workspace,
+        login_agents_dir=dmg_agents,
+        report_path=dmg_report,
+        app_bundle=installed_app,
+        venv_python=venv_python,
+        mnist_data_dir=mnist_data_dir,
+        expected_cli_bin_dir=cli_bin_dir,
+        steps=20,
+        step_label="Step 6b: Running canonical MNIST + Finder-like attachment on disk-image install",
+    )
+
+    # Seed user data and cache in dmg_home, then run bundled install.sh --uninstall (offline, no download).
+    dmg_cache = dmg_home / "Library" / "Caches" / "Caliper"
+    (dmg_app_data / "workspace").mkdir(parents=True, exist_ok=True)
+    dmg_cache.mkdir(parents=True, exist_ok=True)
+    ws_file = dmg_app_data / "workspace" / "saved.blueprint.toml"
+    db_file = dmg_app_data / "metrics.duckdb"
+    settings_file = dmg_app_data / "widget-agent.json"
+    (dmg_cache / "recent.cache").write_bytes(b"dmg-cache")
+
+    ws_bytes = b'caliper_blueprint = 4\n\n[blueprint]\ntitle = "DMG Saved"\n'
+    db_bytes = b"DUCKDB-DMG-ACCEPTANCE\x00\x01\x02"
+    settings_bytes = b'{"preset": "ollama"}\n'
+    ws_file.write_bytes(ws_bytes)
+    db_file.write_bytes(db_bytes)
+    settings_file.write_bytes(settings_bytes)
+
+    uninst_env = {
+        "HOME": str(dmg_home),
+        "PATH": CLEAN_PATH,
+        "TMPDIR": str(dmg_tmp),
+        "SHELL": "/bin/zsh",
+        "CALIPER_DATA_DIR": str(dmg_app_data),
+    }
+    dmg_uninst = _run(
+        ["/bin/sh", str(bundled_installer), "--uninstall"],
+        env=uninst_env,
+        label="bundled Caliper.app/Contents/Resources/install.sh --uninstall",
+    )
+    _assert(not installed_app.exists(), f"Caliper.app remained after bundled --uninstall: {installed_app}")
+    _assert(not cli_link.exists(), f"CLI symlink remained after bundled --uninstall: {cli_link}")
+    _assert(not dmg_cache.exists(), f"cache folder remained after bundled --uninstall: {dmg_cache}")
+    for removed_name in ("bin", "python", "venv", "wheels", ".uv-cache"):
+        _assert(
+            not (dmg_app_data / removed_name).exists(),
+            f"runtime entry {removed_name} remained in {dmg_app_data} after bundled --uninstall",
+        )
+    _assert(ws_file.is_file() and ws_file.read_bytes() == ws_bytes, "bundled --uninstall lost workspace file")
+    _assert(db_file.is_file() and db_file.read_bytes() == db_bytes, "bundled --uninstall lost database file")
+    _assert(settings_file.is_file() and settings_file.read_bytes() == settings_bytes, "bundled --uninstall lost settings")
+    _assert(first_launch_json.is_file(), "bundled --uninstall lost first-launch.json")
+    for required_msg in (str(dmg_app_data), "metrics.duckdb", "widget-agent.json", "workspace/", "--uninstall --purge"):
+        _assert(
+            required_msg in dmg_uninst.stdout,
+            f"bundled --uninstall output missing {required_msg!r}:\n{dmg_uninst.stdout}",
+        )
+    post_profile = zprofile.read_text(encoding="utf-8")
+    _assert("caliper initialize" not in post_profile, f"profile block remained in {zprofile}:\n{post_profile}")
+    _assert(f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"' in post_profile, "lost marker after bundled --uninstall")
+
+    # Purge remaining user data via --uninstall --purge --app-dir.
+    _run(
+        ["/bin/sh", str(dist_dir / "install.sh"), "--uninstall", "--purge", "--app-dir", str(apps_dir)],
+        env=uninst_env,
+        label="install.sh --uninstall --purge --app-dir (remove kept disk-image user data)",
+    )
+    _assert(not dmg_app_data.exists(), f"dmg_app_data remained after --uninstall --purge: {dmg_app_data}")
+    dmg_leftovers = sorted(
+        str(p.relative_to(dmg_home))
+        for p in dmg_home.rglob("*")
+        if "caliper" in str(p.relative_to(dmg_home)).lower()
+    )
+    _assert(not dmg_leftovers, f"Caliper files remained in {dmg_home} after --purge: {dmg_leftovers}")
+
+    # Also verify direct one-step bundled --uninstall --purge without the original download.
+    purge_home = dmg_root / "purge-home"
+    purge_app_data = purge_home / "Library" / "Application Support" / "Caliper"
+    (purge_app_data / "workspace").mkdir(parents=True, exist_ok=True)
+    (purge_app_data / "metrics.duckdb").write_bytes(db_bytes)
+    (purge_app_data / "workspace" / "saved.blueprint.toml").write_bytes(ws_bytes)
+    purge_app = purge_apps_dir / "Caliper.app"
+    purge_bundled_sh = purge_app / "Contents" / "Resources" / "install.sh"
+    _run(
+        ["/bin/sh", str(purge_bundled_sh), "--uninstall", "--purge"],
+        env={
+            "HOME": str(purge_home),
+            "PATH": CLEAN_PATH,
+            "TMPDIR": str(dmg_tmp),
+            "SHELL": "/bin/zsh",
+        },
+        label="bundled Caliper.app/Contents/Resources/install.sh --uninstall --purge",
+    )
+    _assert(not purge_app.exists(), f"purge_app remained after bundled --uninstall --purge: {purge_app}")
+    _assert(not purge_app_data.exists(), f"purge_app_data remained after bundled --uninstall --purge: {purge_app_data}")
+    _log("Disk-image route verified")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run the unattended clean-prefix packaged macOS acceptance check."
@@ -1052,6 +1405,12 @@ def main(argv: list[str] | None = None) -> int:
             tmp_dir=tmp_dir,
             login_agents_dir=login_agents_dir,
             uv_cache_dir=uv_cache_dir,
+        )
+        _step_disk_image_route(
+            dist_dir=dist_dir,
+            work_dir=work_dir,
+            uv_cache_dir=uv_cache_dir,
+            mnist_data_dir=mnist_data_dir,
         )
     except AcceptanceError as exc:
         print(f"[acceptance] FAILED: {exc}", file=sys.stderr, flush=True)
