@@ -1720,14 +1720,16 @@ entries:
   ids:
   - INT-42
 - page: docs/roadmap/milestones.md#later-milestones
-  item: M9 UI pieces in sandboxed Luau for Caliper App and Caliper Web, and M17 deferral of compiled WebAssembly
-    modules.
+  item: M9 four-phase plan covering Luau UI pieces, library UI piece parity with built-in C++ panel and
+    control removal, saved packages, the node editor last, and M17 deferral of compiled WebAssembly.
   ids:
   - SPC-15
   - SPC-21
+  - SPC-54
 - page: docs/development/ui-pieces.md
   item: UI pieces architecture covering ui.luau piece format, immediate-mode ImGui and ImPlot interface,
-    sandbox and resource limits, Luau strict type-check step, native and WebAssembly builds, and library
-    mapping.
+    sandbox and resource limits, Luau strict type-check step, native and WebAssembly builds, library
+    mapping, and four-phase M9 plan.
   ids:
   - SPC-15
+  - SPC-54

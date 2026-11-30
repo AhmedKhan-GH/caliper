@@ -136,6 +136,7 @@ features:
     scope: core
     summary: Sandboxed Luau scripts draw a panel each frame via an immediate-mode ImGui/ImPlot interface in Caliper App and Caliper Web, read state, sources, picks and linked selection, act via the command table with review and undo, with load-time type checks, instruction and memory caps and panel error cards.
     depends_on: [SPC-44, SPC-50]
+    docs: docs/development/ui-pieces.md
     issue: null
 
   - id: SPC-16
@@ -459,4 +460,13 @@ features:
     scope: core
     summary: A card shows the source, the limits and a capture of a piece from a foreign blueprint, and the person's approval writes the hash into the reviewed list, where today a person edits the blueprint file by hand.
     depends_on: [AGT-17, SPC-52]
+    issue: null
+
+  - id: SPC-54
+    title: Library UI Pieces and Built-In Panel Removal
+    status: planned
+    scope: core
+    summary: Library UI pieces re-express all eight panel primitives and nine control kinds, and Caliper deletes each hard-coded C++ version after parity in Caliper App and Caliper Web while native app chrome and C++ instruments stay intact.
+    depends_on: [SPC-15]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null

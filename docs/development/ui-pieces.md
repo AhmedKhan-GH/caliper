@@ -282,7 +282,7 @@ The MIT License permits static use inside native Caliper App binaries and `calip
 
 ## Panel and Control Library Mapping
 
-Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) unchanged. C++ instruments over Instrument ABI and Caliper App chrome also stay native C++. Over time, all eight built-in panel primitives and all nine control kinds map onto embedded UI pieces in the standard library. Each library piece uses `ui.luau`, paired with optional `derive.wgsl` and `draw.wgsl` files when GPU work applies.
+Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) intact. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++. In Phase 3, library UI pieces re-express all eight panel primitives and nine control kinds using `ui.luau` with optional `derive.wgsl` and `draw.wgsl` files. After each library UI piece reaches parity in Caliper App and Caliper Web, Caliper deletes its hard-coded C++ version.
 
 ### Panel Primitives
 
@@ -313,8 +313,9 @@ Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive
 
 ## Phase Plan
 
-UI piece work advances through three architectural phases. Each phase keeps builds green, preserves browser parity, and keeps saved blueprints and C++ instruments intact.
+M9 advances through four sequential phases while keeping builds green, preserving browser parity, and keeping saved blueprints and C++ instruments intact:
 
-1. **Phase 1 (Foundation):** Align roadmap entries and architecture specifications. Pin Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Build the headless strict type checker, sandbox, memory cap, step budget, frame watchdog, `UiCheckpoint` stack recovery, and Sternbild error card. Ship the initial v1 subset (`ui.text(text)`, `ui.button(label, w?, h?)`, `ui.slider(...)`, `ui.checkbox(...)`, `plot.line(...)`, `state.get(id)`, and `state.set(id, value)`), app-versus-browser parity tests, and an example blueprint.
-2. **Phase 2 (Full Interface and Editable Instruments):** Complete all other v1 layout, widget, ImPlot, clipped 2-D `canvas`, `theme`, `sources`, `picks`, and outbound `cmd` bindings. Enable hybrid `derive.wgsl` plus `ui.luau` pieces so GPU reductions feed scripted panels under one content hash. Integrate foreign-piece review cards alongside saved and editable blueprint-based instruments, installable instrument packages, and the node editor.
-3. **Phase 3 (Standard Library Consolidation):** Express the eight built-in panel primitives and nine built-in control kinds as embedded UI pieces in `src/builder/programs/library/`. Keep saved declarative blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome fully backward compatible without migration.
+1. **Phase 1 (Runtime Foundation):** Done. Pin Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Ship the strict type checker, sandbox caps, `UiCheckpoint` stack recovery, Sternbild error card, initial v1 widget and plot subset, pixel parity harness, and example blueprint.
+2. **Phase 2 (Full Interface and Builder Integration):** Complete the remaining v1 layout, widget, ImPlot, clipped 2-D `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. Widen `panel.create` and `panel.patch` `bind` schemas for `primitive = "ui"`, expose foreign-piece review cards (`SPC-53`), and let agents author UI pieces over Caliper MCP alone.
+3. **Phase 3 (Library UI Pieces and Built-In Removal):** Re-express all eight panel primitives and nine control kinds as library UI pieces in `src/builder/programs/library/`. After each piece reaches parity in Caliper App and Caliper Web, delete its hard-coded C++ version, as M6 removed the built-in draw route. Native app chrome (landing screen, docking, and panes) and C++ instruments stay native.
+4. **Phase 4 (Packages and Node Editor):** Add saved and editable blueprint-based instruments, workspace pieces, and installable instrument packages, then build the node editor last.

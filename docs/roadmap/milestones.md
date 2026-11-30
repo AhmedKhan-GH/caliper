@@ -15,7 +15,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M6, Graphics Consolidation | Library scene pieces, typed resources, dashboard parity, and removal of the built-in draw route | Done | [#42](https://github.com/AhmedKhan-GH/caliper/pull/42) |
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/AhmedKhan-GH/caliper/pull/45), [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
 | M8, Steering and Intervention | Feature steering, scaling, clamping, and activation patching on TransformerLens models | Done | [#51](https://github.com/AhmedKhan-GH/caliper/pull/51) |
-| M9, Saved and Editable Instruments | Saved and editable blueprint-based instruments with UI pieces, workspace pieces, installable instruments as packages, and the node editor | Planned | |
+| M9, Saved and Editable Instruments | Saved and editable blueprint-based instruments with UI pieces, workspace pieces, installable instruments as packages, and the node editor | In progress | [#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), [#113](https://github.com/AhmedKhan-GH/caliper/pull/113) |
 | M10, Packaged Install | A one-command install on Apple Silicon with the app bundle, a draft release, and feature setup | Planned | |
 | M11, Browser Parity | The rest of an instrument in Caliper Web | Planned | |
 | M12, Training Debugger | First acceptance demo | Planned | |
@@ -71,9 +71,14 @@ M7 and M8 delivered live tensor publication and controls for TransformerLens, ci
 
 ## Later Milestones
 
-M9 includes UI pieces alongside saved and editable blueprint-based instruments, workspace pieces, installable packages, and the node editor. A UI piece is a sandboxed Luau script that draws a panel interface each frame through an immediate-mode interface that mirrors ImGui and ImPlot. The same script runs in Caliper App and Caliper Web because the Luau VM ships in the native core and its WebAssembly build. It reads blueprint state, sources, picks, and the linked selection, and it acts only through the command table with review and undo.
+M9 delivers UI pieces, saved and editable blueprint-based instruments, workspace pieces, installable packages, and the node editor. A UI piece is a sandboxed Luau script that draws a panel interface each frame through an immediate-mode ImGui and ImPlot API. The same script runs in Caliper App and Caliper Web because the Luau VM ships in native core and WebAssembly. Each script reads blueprint state, sources, picks, and linked selections, and it acts through the command table with review and undo. Type checks run before load, per-frame step and memory caps apply without OS access, and faults show a panel error card.
 
-Strict checks and limits isolate each UI piece while the rest of Caliper stays stable. Type checks run before load, and per-frame instruction and memory caps apply without file, network, or OS access. When a script fails or exceeds a cap, Caliper shows a panel error card. The eight panel primitives and nine control kinds stay unchanged and become the standard library of UI pieces over time. C++ instruments, app chrome, and saved blueprints remain unchanged.
+M9 runs in four sequential phases:
+
+1. **Phase 1 (Runtime Foundation):** Done in [#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), and [#113](https://github.com/AhmedKhan-GH/caliper/pull/113). It embeds Luau `0.748` with strict type checks, sandbox budgets, `UiCheckpoint` recovery, and browser parity.
+2. **Phase 2 (Full Interface and Builder Integration):** In progress. It completes the v1 layout, widget, ImPlot, `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings and integrates Builder commands and Caliper MCP.
+3. **Phase 3 (Library UI Pieces and Built-In Removal):** Library UI pieces re-express all eight panel primitives and nine control kinds. After each piece reaches parity in Caliper App and Caliper Web, Caliper deletes its hard-coded C++ version, as M6 removed the built-in draw route. Native app chrome (landing screen, docking, and panes), C++ instruments, and saved blueprints stay intact.
+4. **Phase 4 (Packages and Node Editor):** Caliper adds saved and editable instruments, workspace pieces, and installable instrument packages, then builds the node editor last.
 
 M10 packages Caliper for a one-command install on Apple Silicon. A script installs Caliper App, Caliper CLI, and a private Python environment for Caliper Agent. The user adds features such as torch or interpretability with one command or in settings. The app reads the environment of the login shell at startup, thus agents on the `PATH` start when the app opens from Finder. The app has only an ad-hoc signature until a Developer ID exists.
 
