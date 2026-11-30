@@ -821,7 +821,7 @@ function mountScroll(section) {
           panel.style.opacity = inOp < 0.9995 ? inOp.toFixed(4) : '';
           panel.style.filter = '';
           panel.style.transform = eq < 0.9995 ? `scale(${lerp(0.965, 1, eq).toFixed(4)})` : '';
-          panel.style.pointerEvents = '';
+          panel.style.pointerEvents = inOp < 0.15 ? 'none' : '';
           if (head) head.style.opacity = '0';
         } else if (x > 0.0005) {
           const ex = ease(x);
@@ -856,7 +856,7 @@ function mountScroll(section) {
     const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
     idle(async () => {
       try {
-        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202611291800');
+        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202611301030');
         const rec = await loadRecording(new URL(DATA_URL, document.baseURI));
         frames = rec.frameCount;
         view.setRecording(rec, VIRIDIS_RGBA);

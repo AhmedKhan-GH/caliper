@@ -53,9 +53,10 @@ function tileRect(atlas, index) {
     Math.floor(index / atlas.columns) * atlas.tile_height, atlas.tile_width, atlas.tile_height];
 }
 
-export async function loadRecording(baseUrl) {
+const recordingCache = new Map();
+
+async function fetchRecording(base) {
   const start = performance.now();
-  const base = new URL(baseUrl, typeof document === 'undefined' ? undefined : document.baseURI);
   const tally = { bytes: 0 };
 
   const sceneBlob = await fetchBlob(new URL('scene.json', base), 'scene.json', tally);
@@ -64,33 +65,45 @@ export async function loadRecording(baseUrl) {
   // x0.png is the largest file, so it loads beside the slab atlases.
   const x0Atlas = scene.x0.atlas;
   const x0Load = fetchBlob(new URL(x0Atlas.file, base), x0Atlas.file, tally).then(decodeBitmap);
-  const slabList = await Promise.all(scene.slabs.map(async (slab) => {
-    const atlas = slab.atlas;
-    const bitmap = await decodeBitmap(await fetchBlob(new URL(atlas.file, base), atlas.file, tally));
-    try {
-      checkSize(bitmap, atlas);
-      return {
-        id: slab.id,
-        name: slab.name,
-        res: slab.resolution,
-        channels: slab.channels,
-        range: slab.value_range,
-        dataRange: slab.data_range || slab.value_range,
-        percentiles: slab.value_range_percentiles || null,
-        columns: atlas.columns,
-        tileW: atlas.tile_width,
-        tileH: atlas.tile_height,
-        width: atlas.width,
-        height: atlas.height,
-        codes: readCodes(bitmap),
-        atlas,
-      };
-    } finally {
-      bitmap.close();
-    }
-  }));
+  x0Load.catch(() => {});
+  let slabList;
+  try {
+    slabList = await Promise.all(scene.slabs.map(async (slab) => {
+      const atlas = slab.atlas;
+      const bitmap = await decodeBitmap(await fetchBlob(new URL(atlas.file, base), atlas.file, tally));
+      try {
+        checkSize(bitmap, atlas);
+        return {
+          id: slab.id,
+          name: slab.name,
+          res: slab.resolution,
+          channels: slab.channels,
+          range: slab.value_range,
+          dataRange: slab.data_range || slab.value_range,
+          percentiles: slab.value_range_percentiles || null,
+          columns: atlas.columns,
+          tileW: atlas.tile_width,
+          tileH: atlas.tile_height,
+          width: atlas.width,
+          height: atlas.height,
+          codes: readCodes(bitmap),
+          atlas,
+        };
+      } finally {
+        bitmap.close();
+      }
+    }));
+  } catch (err) {
+    x0Load.then((bitmap) => bitmap.close(), () => {});
+    throw err;
+  }
   const x0 = await x0Load;
-  checkSize(x0, x0Atlas);
+  try {
+    checkSize(x0, x0Atlas);
+  } catch (err) {
+    x0.close();
+    throw err;
+  }
 
   const slabs = new Map();
   const ranges = new Map();
@@ -145,4 +158,21 @@ export async function loadRecording(baseUrl) {
     bytes: tally.bytes,
     ms: performance.now() - start,
   };
+}
+
+export function loadRecording(baseUrl) {
+  let base;
+  try {
+    base = new URL(baseUrl, typeof document === 'undefined' ? undefined : document.baseURI);
+  } catch (err) {
+    return Promise.reject(err);
+  }
+  const key = base.href;
+  if (recordingCache.has(key)) return recordingCache.get(key);
+  const promise = fetchRecording(base).catch((err) => {
+    if (recordingCache.get(key) === promise) recordingCache.delete(key);
+    throw err;
+  });
+  recordingCache.set(key, promise);
+  return promise;
 }

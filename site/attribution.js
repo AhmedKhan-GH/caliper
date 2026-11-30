@@ -278,9 +278,11 @@ if (gsap && section) {
       const op = clamp01(approach / 0.12);
       app.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
       app.style.transform = `scale(${(0.965 + 0.035 * eq).toFixed(4)})`;
+      app.style.pointerEvents = op < 0.15 ? 'none' : '';
     } else {
       app.style.opacity = '';
       app.style.transform = '';
+      app.style.pointerEvents = '';
     }
 
     // Release click selection when scroll crosses a word boundary.
@@ -324,6 +326,7 @@ if (gsap && section) {
     if (reduced) {
       app.style.opacity = '';
       app.style.transform = '';
+      app.style.pointerEvents = '';
       if (headPin) headPin.style.opacity = '';
       if (userSel >= 0) {
         C.blend = 1;
