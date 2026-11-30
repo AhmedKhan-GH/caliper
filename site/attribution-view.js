@@ -8,7 +8,7 @@ const WORDS = 7;
 const MAP = 64;
 const CELLS = MAP * MAP;
 const EVALS = 51;
-const TILE = 256;
+const TILE = 512;
 const COLS = 8;
 const ROWS = 7;
 
@@ -101,9 +101,9 @@ async function decodeFrames(blob) {
 export async function loadAttribution(baseUrl) {
   const base = new URL(baseUrl, typeof document === 'undefined' ? undefined : document.baseURI);
   const [bundle, mapBuf, frameBlob] = await Promise.all([
-    fetchOk(new URL('bundle.json', base)).then((r) => r.json()),
-    fetchOk(new URL('maps.bin', base)).then((r) => r.arrayBuffer()),
-    fetchOk(new URL('frames.jpg', base)).then((r) => r.blob()),
+    fetchOk(new URL('bundle.json?v=202611300610', base)).then((r) => r.json()),
+    fetchOk(new URL('maps.bin?v=202611300610', base)).then((r) => r.arrayBuffer()),
+    fetchOk(new URL('frames.jpg?v=202611300610', base)).then((r) => r.blob()),
   ]);
   const expectedBytes = EVALS * WORDS * CELLS;
   if (mapBuf.byteLength !== expectedBytes) {
@@ -255,7 +255,7 @@ layout(location = 0) out highp vec4 fragColor;
 ${HEAT_COMMON}
 void main() {
   vec2 imgUv = vec2(vUv.x, 1.0 - vUv.y);
-  vec2 frameUv = (uTile + clamp(imgUv, vec2(0.5 / 256.0), vec2(255.5 / 256.0))) / vec2(8.0, 7.0);
+  vec2 frameUv = (uTile + clamp(imgUv, vec2(0.5 / 512.0), vec2(511.5 / 512.0))) / vec2(8.0, 7.0);
   vec3 baseRgb = texture(uFrame, frameUv).rgb;
   if (uFocus > 0.001) {
     vec3 overRgb = vec3(0.0);

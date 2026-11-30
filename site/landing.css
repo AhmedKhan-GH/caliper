@@ -179,14 +179,14 @@ body { background: transparent; }
 }
 
 /* Word Attribution: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js). The Word Attribution
-   panel opens over the reef image, and Caliper Web shows the same view. Sticky pin like demo 2. Classes use the at- prefix. */
+   panel opens over the reef image, and the scroll selects every word. Sticky pin like demo 2. Classes use the at- prefix. */
 .attrib { --attrib-top: 61px; --at-atlas: url("./assets/attribution/frames.jpg"); position: relative; height: calc(100svh - var(--attrib-top) + 520vh); }
 .at-stage { position: sticky; top: var(--attrib-top); height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; overflow-x: clip; }
 .at-stack { position: relative; width: 100%; max-width: 1280px; height: 100%; max-height: 780px; }
 .at-appwrap { position: absolute; top: 0; bottom: 0; left: 50%; width: min(100%, 1040px); transform: translate3d(-50%, 0, 0); transform-origin: 50% 50%; }
 .at-win { display: flex; flex-direction: column; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }
 .at-app { position: absolute; inset: 0; }
-.at-title, .at-btop { flex: none; position: relative; display: flex; align-items: center; height: 32px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #393836; }
+.at-title { flex: none; position: relative; display: flex; align-items: center; height: 32px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #393836; }
 .at-dots { display: flex; gap: 7px; }
 .at-dots i { width: 9px; height: 9px; border-radius: 50%; background: #3a3833; }
 .at-name { position: absolute; left: 0; right: 0; text-align: center; font-size: 12px; color: #8f897c; pointer-events: none; }
@@ -232,10 +232,6 @@ body { background: transparent; }
 .at-selr { color: #b38b59; opacity: var(--at-focus, 0); }
 .at-legend { flex: none; margin: 0; font: 12px/1.35 var(--text); color: #8f897c; text-wrap: pretty; }
 
-/* Caliper Web: a native-scale browser window that opens beside the app. */
-.at-web { position: absolute; right: 0; top: 50%; width: clamp(450px, 44%, 564px); height: min(86%, 660px); transform: translate3d(55%, -50%, 0); visibility: hidden; opacity: 0; }
-.at-btop { gap: 14px; padding-right: 0; }
-.at-btab { display: flex; align-items: center; height: 100%; margin-bottom: -1px; padding: 0 14px; background: #181715; border-left: 1px solid #393836; border-right: 1px solid #393836; font-size: 12px; color: #c1baaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: #181715; }
 .at-panel.is-web { position: relative; inset: auto; flex: 1; display: flex; flex-direction: column; min-height: 0; }
 
@@ -250,7 +246,6 @@ body { background: transparent; }
   .at-input { min-height: 38px; max-height: 38px; margin: 0 8px 8px; padding: 6px 8px; font-size: 11.5px; }
   .at-pbody { padding: 8px; gap: 6px; }
   .at-read { gap: 4px 12px; }
-  .at-web { top: auto; left: 6px; right: 6px; bottom: 6px; width: auto; height: 62%; transform: translate3d(0, 105%, 0); }
 }
 @media (prefers-reduced-motion: reduce) {
   .attrib { height: auto; }

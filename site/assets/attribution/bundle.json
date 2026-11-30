@@ -1287,12 +1287,12 @@
  },
  "frames": {
   "file": "frames.jpg",
-  "tile": 256,
+  "tile": 512,
   "columns": 8,
   "rows": 7,
   "count": 51,
-  "content": "clean estimate before the PNDM update, VAE in float32, 512 then Lanczos to 256",
-  "sha256": "b5a411e41afbd3faa7207bd57549b6284eb5b2fec14caa47ccd4f0c11feb1476"
+  "content": "clean estimate before the PNDM update, VAE in float32, 512 by 512",
+  "sha256": "5ff9112223921085554c11a22526a2859e7083bf254971e46d9a04209fe6f536"
  },
  "final": {
   "file": "final.jpg",

@@ -1,12 +1,12 @@
 // Word Attribution section (demo 3). One paused GSAP timeline, set by the scroll position.
-// The Agent answers the prompt question, the Word Attribution 3D layer view opens over the reef image,
-// and Caliper Web opens beside the app with the same live view. The Three.js view (attribution-view.js) loads lazily like demo 1.
+// The Agent answers the prompt question, the Word Attribution 3D layer view opens over the reef image, and the
+// scroll selects every word in prompt order. The Three.js view (attribution-view.js) loads lazily like demo 1.
 const gsap = window.gsap;
 const section = document.querySelector('[data-attrib-scroll]');
 
 if (gsap && section) {
   const DATA_URL = new URL('assets/attribution/', document.baseURI);
-  const VIEW_URL = './attribution-view.js?v=202611300210';
+  const VIEW_URL = './attribution-view.js?v=202611300610';
   const DEFAULT_WORDS = ['a', 'coral', 'reef', 'underwater', 'photograph', 'soft', 'light'];
 
   const q = (s, r = section) => r.querySelector(s);
@@ -15,11 +15,9 @@ if (gsap && section) {
   const stack = q('.at-stack');
   const appWrap = q('.at-appwrap');
   const app = q('.at-app');
-  const web = q('.at-web');
   const imgPanel = q('.at-p-image');
   const attrPanel = q('[data-at-attr]');
   const stage3d = q('[data-at-stage3d]');
-  const mirrorStage = q('[data-at-mirror]');
   const user = q('[data-at-user]');
   const typed = q('[data-at-typed]');
   const steps = [...section.querySelectorAll('[data-at-step]')];
@@ -41,12 +39,11 @@ if (gsap && section) {
     ev0: 0.29, ev1: 0.54,
     asm0: 0.29, asm1: 0.45,
     cam0: 0.29, cam1: 0.96,
-    w1In0: 0.57, w1In1: 0.60,
-    w2In0: 0.64, w2In1: 0.67,
-    w3In0: 0.71, w3In1: 0.74,
-    w6In0: 0.78, w6In1: 0.81,
-    web0: 0.86, web1: 0.96,
+    // Word selection: every word in prompt order, each a short crossfade then a hold.
+    w0: 0.56, wStep: 0.058, wFade: 0.02,
   };
+  const WORDS = 7;
+  const wIn = (i) => F.w0 + i * F.wStep;
   const mobile = window.matchMedia('(max-width: 760px)');
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   let reduced = media.matches;
@@ -55,8 +52,7 @@ if (gsap && section) {
   const S = {
     qc: 0, send: 0, plan: 0, ag: 46,
     reveal: 0, ev: 1, assemble: 0, az: -14, el: 33,
-    focus: 0, w1: 0, w2: 0, w3: 0, w6: 0,
-    web: 0,
+    focus: 0, w: [0, 0, 0, 0, 0, 0, 0],
   };
 
   // ---- Data and 3D view ----
@@ -83,12 +79,8 @@ if (gsap && section) {
   let appW = 0;
   let dirty = true;
   let lastAg = -1;
-  let lastWebVis = false;
-
-  function drive(ev, weights, webVis) {
-    const webShown = webVis && !lastWebVis;
-    lastWebVis = webVis;
-    if (dirty || (mobile.matches && S.ag !== lastAg) || webShown) {
+  function drive(ev, weights) {
+    if (dirty || (mobile.matches && S.ag !== lastAg)) {
       dirty = false;
       lastAg = S.ag;
       view.resize();
@@ -131,10 +123,8 @@ if (gsap && section) {
     const imgHidden = pf >= F.attr1;
     put('imghid', imgHidden, (h) => { if (imgPanel) imgPanel.style.visibility = h ? 'hidden' : ''; });
 
-    // Word Attribution state, synced across App and Caliper Web.
-    const weights = reduced
-      ? [0, 1, 0, 0, 0, 0, 0]
-      : [0, S.w1, S.w2, S.w3, 0, 0, S.w6];
+    // Word Attribution state.
+    const weights = reduced ? [0, 1, 0, 0, 0, 0, 0] : S.w.slice();
     let selIdx = 1;
     let selMax = 0;
     for (let i = 0; i < weights.length; i += 1) {
@@ -156,31 +146,7 @@ if (gsap && section) {
       });
     }
 
-    // Caliper Web: App glides flush-left on desktop while native-scale Caliper Web slides in beside it.
-    const isMob = mobile.matches;
-    const w = S.web;
-    const webVis = w > 0.002;
-    put('web', `${w.toFixed(4)}:${isMob}:${stackW}:${appW}`, () => {
-      if (isMob) {
-        appWrap.style.transform = '';
-        web.style.transform = `translate3d(0, ${((1 - w) * 105).toFixed(2)}%, 0)`;
-      } else {
-        if (w > 0 && stackW && appW) {
-          const targetScale = stackW >= 1240 ? 0.90 : 0.88;
-          const scale = 1 - (1 - targetScale) * w;
-          const dx1 = -stackW / 2 + (appW * targetScale) / 2;
-          const tx = -appW / 2 + dx1 * w;
-          appWrap.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0) scale(${scale.toFixed(4)})`;
-        } else {
-          appWrap.style.transform = '';
-        }
-        web.style.transform = `translate3d(${((1 - w) * 55).toFixed(2)}%, -50%, 0)`;
-      }
-      web.style.opacity = Math.min(1, w * 3).toFixed(3);
-      web.style.visibility = webVis ? 'visible' : 'hidden';
-    });
-
-    if (view) drive(ev, weights, webVis);
+    if (view) drive(ev, weights);
   }
 
   // ---- Timeline ----
@@ -209,18 +175,14 @@ if (gsap && section) {
   tl.fromTo(S, { assemble: 0 }, { assemble: 1, duration: dur(F.asm0, F.asm1), ease: 'power2.out' }, P(F.asm0));
   tl.fromTo(S, { az: -14, el: 33 }, { az: -30, el: 27, duration: dur(F.cam0, F.cam1), ease: 'none' }, P(F.cam0));
 
-  // 6. Beat 2: sequential word selection (coral -> reef -> underwater -> light), each with transition + hold.
-  tl.fromTo(S, { focus: 0 }, { focus: 1, duration: dur(F.w1In0, F.w1In1), ease: 'power2.inOut' }, P(F.w1In0));
-  tl.fromTo(S, { w1: 0 }, { w1: 1, duration: dur(F.w1In0, F.w1In1), ease: 'power2.inOut', immediateRender: false }, P(F.w1In0));
-  tl.fromTo(S, { w1: 1 }, { w1: 0, duration: dur(F.w2In0, F.w2In1), ease: 'power2.inOut', immediateRender: false }, P(F.w2In0));
-  tl.fromTo(S, { w2: 0 }, { w2: 1, duration: dur(F.w2In0, F.w2In1), ease: 'power2.inOut', immediateRender: false }, P(F.w2In0));
-  tl.fromTo(S, { w2: 1 }, { w2: 0, duration: dur(F.w3In0, F.w3In1), ease: 'power2.inOut', immediateRender: false }, P(F.w3In0));
-  tl.fromTo(S, { w3: 0 }, { w3: 1, duration: dur(F.w3In0, F.w3In1), ease: 'power2.inOut', immediateRender: false }, P(F.w3In0));
-  tl.fromTo(S, { w3: 1 }, { w3: 0, duration: dur(F.w6In0, F.w6In1), ease: 'power2.inOut', immediateRender: false }, P(F.w6In0));
-  tl.fromTo(S, { w6: 0 }, { w6: 1, duration: dur(F.w6In0, F.w6In1), ease: 'power2.inOut', immediateRender: false }, P(F.w6In0));
-
-  // 7. Beat 3: Caliper Web window opens beside the app (hold 0.96..1.00).
-  tl.fromTo(S, { web: 0 }, { web: 1, duration: dur(F.web0, F.web1), ease: 'power2.inOut' }, P(F.web0));
+  // 6. Beat 2: every word selected in prompt order, each with a crossfade and a hold.
+  tl.fromTo(S, { focus: 0 }, { focus: 1, duration: dur(wIn(0), wIn(0) + F.wFade), ease: 'power2.inOut' }, P(wIn(0)));
+  for (let i = 0; i < WORDS; i += 1) {
+    tl.fromTo(S.w, { [i]: 0 }, { [i]: 1, duration: dur(wIn(i), wIn(i) + F.wFade), ease: 'power2.inOut', immediateRender: false }, P(wIn(i)));
+    if (i + 1 < WORDS) {
+      tl.fromTo(S.w, { [i]: 1 }, { [i]: 0, duration: dur(wIn(i + 1), wIn(i + 1) + F.wFade), ease: 'power2.inOut', immediateRender: false }, P(wIn(i + 1)));
+    }
+  }
   tl.set({}, {}, T);
 
   // ---- Scroll driver (the same as demo 2) ----
@@ -298,7 +260,6 @@ if (gsap && section) {
     section.style.setProperty('--at-atlas', `url("${new URL(d.bundle.frames.file, DATA_URL).href}")`);
     data = d;
     view = mod.createAttributionView(stage3d, d);
-    if (mirrorStage) view.attachMirror(mirrorStage);
   }
   function load() {
     if (loading || !wantData || document.readyState !== 'complete') return;
