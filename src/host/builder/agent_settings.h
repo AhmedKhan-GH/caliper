@@ -235,9 +235,10 @@ struct AgentSettingsLayoutInput {
     bool permissions = false;              // the Permissions section
     int rules = 0;                         // its saved rules (at most kMaxRulesShown are laid out)
     std::string perm_note;                 // the note of a failed save, wrapped under the title; "" for none
-    std::vector<std::string> feature_titles;     // optional Python feature titles; empty hides the section
-    std::vector<std::string> feature_summaries;  // short feature descriptions
-    std::vector<std::string> feature_actions;    // "Installed", "Installing...", "Unavailable", or "Install"
+    std::vector<std::string> feature_titles;     // setup & optional Python feature titles; empty hides the section
+    std::vector<std::string> feature_summaries;  // short feature descriptions or plain-text change summaries
+    std::vector<std::string> feature_actions;    // "Installed", "Installing...", "Setting up...", "Unavailable", "Set Up", or "Install"
+    std::vector<bool> feature_wrap_summary;      // when true for row i, wrap summary below title across the label column
     bool feature_actions_enabled = true;         // false while an install runs or uv is missing
     std::string feature_note;                    // error or unavailability note wrapped under the title
 };
@@ -289,6 +290,39 @@ constexpr int kMaxRulesShown = 8;
 AgentSettingsLayout layout_agent_settings(const AgentSettingsLayoutInput& in, const AgentSettingsMetrics& m,
                                           const WidgetMeasure& measure);
 
+struct FirstLaunchLayoutInput {
+    WidgetRect area;
+    std::string close_label;              // "Done" or "esc Later"
+    std::string subtitle;
+    std::string cli_title;
+    std::string cli_summary;
+    std::string cli_action;               // "Install", "Installing...", "Installed", "Skipped"
+    bool cli_skip = false;                // show "Skip" beside "Install"
+    std::string python_title;
+    std::string python_summary;
+    std::string python_action;            // "Set Up", "Setting up...", "Installed", "Skipped"
+    bool python_skip = false;             // show "Skip" beside "Set Up"
+    std::vector<std::string> feature_titles;
+    std::vector<std::string> feature_summaries;
+    std::vector<std::string> feature_actions;
+    std::string note;                     // error note, "" for none
+};
+
+struct FirstLaunchLayout {
+    WidgetRect window, title, close;
+    float content_h = 0.0f;
+    WidgetRect subtitle;
+    WidgetRect cli_title, cli_summary, cli_action, cli_skip;
+    WidgetRect python_title, python_summary, python_action, python_skip;
+    WidgetRect features_title;
+    std::vector<WidgetRect> feature_labels;
+    std::vector<WidgetRect> feature_buttons;
+    WidgetRect note;
+};
+
+FirstLaunchLayout layout_first_launch_setup(const FirstLaunchLayoutInput& in, const AgentSettingsMetrics& m,
+                                            const WidgetMeasure& measure);
+
 // ---- the component ----------------------------------------------------------------------
 
 // What the Permissions section reads and changes, through the session
@@ -324,8 +358,16 @@ public:
         std::string ollama_detect_url;
         int ollama_detect_timeout_ms = 500;
         // Managed Python runtime directory; empty hides the Python Features
-        // section and skips all environment probes.
+        // section and skips all environment probes unless installer_script is set.
         std::string setup_runtime_dir;
+        // Bundled install.sh path; empty hides First-Launch Setup and Settings
+        // CLI/Python setup rows.
+        std::string installer_script;
+        // Home directory override for setup probes and installer runs; empty
+        // uses $HOME (USERPROFILE on Windows).
+        std::string setup_home_dir;
+        // Persisted skip choices (first-launch.json); empty disables persistence.
+        std::string first_launch_path;
     };
 
     AgentSettings();
@@ -381,14 +423,29 @@ public:
     // and saves widget-agent.json. False when no local Ollama was detected.
     bool accept_ollama_offer();
 
-    // ---- optional Python features (managed runtime)
+    // ---- setup actions, First-Launch Setup, and optional Python features
+    bool has_setup_controls() const;
     bool has_python_features() const;
+    const SetupEnvironmentState& setup_state() const { return setup_state_; }
     const std::vector<SetupFeatureStatus>& python_features() const;
+    const std::string& installing_step() const { return installing_step_; }
     const std::string& installing_feature() const { return installing_feature_; }
     const std::string& feature_note() const { return feature_note_; }
     bool features_busy() const;
     void refresh_features();
+    bool install_cli();
+    bool install_runtime();
     bool install_feature(const std::string& id);
+
+    bool has_first_launch_offer() const;
+    bool cli_skipped() const { return cli_skipped_; }
+    bool python_skipped() const { return python_skipped_; }
+    void skip_cli_setup();
+    void skip_python_setup();
+    void dismiss_first_launch();
+    std::vector<std::string> first_launch_visible_text() const;
+    FirstLaunchLayoutInput first_launch_layout_input(const WidgetRect& area) const;
+    void draw_first_launch(float x, float y, float w, float h, const BlueprintLook& look);
 
     // ---- the key: write only
     enum class KeyStatus { none, set, not_set, unknown };   // none: no key row (a local server, no preset)
@@ -437,7 +494,13 @@ private:
     void changed();
     void bump();   // the revision grows and the listener runs
     void save();
+    void save_first_launch();
     void run_probe(std::vector<std::string> extra, bool list_only);
+    std::string cli_action_text() const;
+    std::string runtime_action_text() const;
+    std::string first_launch_cli_action_text() const;
+    std::string first_launch_runtime_action_text() const;
+    std::string first_launch_close_label() const;
     std::string feature_action_text(const SetupFeatureStatus& feature) const;
 
     Options options_;
@@ -464,6 +527,13 @@ private:
     struct OllamaDetectShared;
     std::shared_ptr<OllamaDetectShared> ollama_detect_;
     SetupEnvironmentState setup_state_;
+    bool setup_probed_ = false;
+    bool cli_skipped_ = false;
+    bool python_skipped_ = false;
+    bool first_launch_dismissed_ = false;
+    bool first_launch_features_session_ = false;
+    bool first_launch_shown_ = false;
+    std::string installing_step_;
     std::string installing_feature_;
     std::string feature_note_;
     struct FeatureProbeShared;

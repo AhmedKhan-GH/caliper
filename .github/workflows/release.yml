@@ -134,6 +134,7 @@ jobs:
             exit 1
           fi
           ASSETS=(
+            "$DIST_DIR/Caliper-macos-arm64.dmg"
             "$DIST_DIR/Caliper-macos-arm64.tar.gz"
             "$DIST_DIR/install.sh"
             "${WHEELS[@]}"

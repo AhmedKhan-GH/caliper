@@ -273,7 +273,112 @@ TEST_CASE("cli setup: find_setup_uv and find_bundled_wheel resolve files in orde
     CHECK(find_bundled_wheel(t.str("missing_res"), t.str("missing_rt")).empty());
 }
 
+TEST_CASE("cli setup: find_bundled_installer, install command builders, and change summaries") {
+    TempDir t("installer");
+    CHECK(find_bundled_installer("").empty());
+    CHECK(find_bundled_installer(t.str("missing")).empty());
+
+    fs::create_directories(t.path / "dir_case" / "install.sh");
+    CHECK(find_bundled_installer(t.str("dir_case")).empty());
+
+    write_text(t.path / "nonexec" / "install.sh", "#!/bin/sh\nexit 0\n", false);
 #ifndef _WIN32
+    CHECK(find_bundled_installer(t.str("nonexec")).empty());
+#endif
+
+    const fs::path ok_installer = t.path / "res" / "install.sh";
+    write_text(ok_installer, "#!/bin/sh\nexit 0\n", true);
+    CHECK(find_bundled_installer(t.str("res")) == ok_installer.string());
+
+    SetupEnvironmentState empty;
+    CHECK(build_cli_install_argv(empty).empty());
+    CHECK(build_runtime_install_argv(empty).empty());
+    CHECK(cli_setup_change_summary(empty) ==
+          "Links ~/.local/bin/caliper to this app and adds ~/.local/bin to PATH in ~/.zprofile.");
+    CHECK(runtime_setup_change_summary(empty) ==
+          "Creates a Python 3.12 environment in ~/Library/Application Support/Caliper/venv with Caliper Python and "
+          "Caliper Agent.");
+
+    SetupEnvironmentState st;
+    st.installer_script = ok_installer.string();
+    st.home_dir = "/sample/home";
+    st.cli_link_path = "/sample/home/.local/bin/caliper";
+    st.profile_path = "/sample/home/.zprofile";
+    st.runtime_dir = "/sample/home/Library/Application Support/Caliper";
+
+    CHECK(build_cli_install_argv(st) ==
+          std::vector<std::string>{"/bin/sh", ok_installer.string(), "--cli-only"});
+    CHECK(build_runtime_install_argv(st) ==
+          std::vector<std::string>{"/bin/sh", ok_installer.string(), "--runtime-only"});
+    CHECK(cli_setup_change_summary(st) ==
+          "Links ~/.local/bin/caliper to this app and adds ~/.local/bin to PATH in ~/.zprofile.");
+    CHECK(runtime_setup_change_summary(st) ==
+          "Creates a Python 3.12 environment in ~/Library/Application Support/Caliper/venv with Caliper Python and "
+          "Caliper Agent.");
+
+    // Trailing slash on home_dir still shortens to ~, while sibling prefixes stay intact.
+    st.home_dir = "/sample/home/";
+    CHECK(cli_setup_change_summary(st) ==
+          "Links ~/.local/bin/caliper to this app and adds ~/.local/bin to PATH in ~/.zprofile.");
+    st.cli_link_path = "/sample/home2/.local/bin/caliper";
+    CHECK(cli_setup_change_summary(st) ==
+          "Links /sample/home2/.local/bin/caliper to this app and adds /sample/home2/.local/bin to PATH in "
+          "~/.zprofile.");
+
+    SetupEnvironmentState win_st;
+    win_st.home_dir = "C:\\Users\\Alice";
+    win_st.runtime_dir = "C:\\Users\\Alice\\AppData\\Roaming\\Caliper";
+    CHECK(runtime_setup_change_summary(win_st) ==
+          "Creates a Python 3.12 environment in ~\\AppData\\Roaming\\Caliper\\venv with Caliper Python and "
+          "Caliper Agent.");
+}
+
+#ifndef _WIN32
+
+TEST_CASE("cli setup: probe_setup_environment detects CLI symlink states and overrides") {
+    TempDir t("cli-link");
+    const fs::path rt = t.path / "rt";
+    const fs::path home = t.path / "home";
+    const fs::path installer = t.path / "Resources" / "install.sh";
+    const fs::path nonexec_installer = t.path / "Resources" / "install-nonexec.sh";
+    const fs::path cli_link = home / ".local" / "bin" / "caliper";
+    const fs::path real_bin = t.path / "app" / "caliper";
+
+    fs::create_directories(rt);
+    fs::create_directories(cli_link.parent_path());
+    write_text(installer, "#!/bin/sh\nexit 0\n", true);
+    write_text(nonexec_installer, "#!/bin/sh\nexit 0\n", false);
+
+    // Missing CLI link -> has_cli == false.
+    const SetupEnvironmentState s_missing =
+        probe_setup_environment(rt.string(), installer.string(), home.string());
+    CHECK(s_missing.installer_script == installer.string());
+    CHECK(s_missing.home_dir == home.string());
+    CHECK(s_missing.cli_link_path == cli_link.string());
+    CHECK(s_missing.profile_path == (home / ".zprofile").string());
+    CHECK_FALSE(s_missing.has_cli);
+    CHECK_FALSE(s_missing.has_python);
+
+    // Non-executable installer override is rejected.
+    const SetupEnvironmentState s_nonexec =
+        probe_setup_environment(rt.string(), nonexec_installer.string(), home.string());
+    CHECK(s_nonexec.installer_script.empty());
+
+    // Broken symlink -> has_cli == false.
+    fs::create_symlink(t.path / "does-not-exist", cli_link);
+    const SetupEnvironmentState s_broken =
+        probe_setup_environment(rt.string(), installer.string(), home.string());
+    CHECK_FALSE(s_broken.has_cli);
+
+    // Valid symlink to an executable binary -> has_cli == true.
+    write_text(real_bin, "#!/bin/sh\nexit 0\n", true);
+    fs::remove(cli_link);
+    fs::create_symlink(real_bin, cli_link);
+    const SetupEnvironmentState s_valid =
+        probe_setup_environment(rt.string(), installer.string(), home.string());
+    CHECK(s_valid.has_cli);
+    CHECK(s_valid.cli_link_path == cli_link.string());
+}
 
 TEST_CASE("cli setup: probe_setup_environment and run_setup report probed modules and paths") {
     TempDir t("probe");

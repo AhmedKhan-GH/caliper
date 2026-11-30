@@ -2,14 +2,22 @@
 """Package an Apple Silicon macOS release directory for Caliper.
 
 Builds or accepts a prebuilt Caliper.app bundle and a macosx_14_0_arm64 Python
-wheel, bundles the wheel and locked agent runtime requirements into
-Caliper.app/Contents/Resources/python/, re-signs and verifies the bundle, checks
-the minimum macOS 14.0 target on all Mach-O binaries and the wheel, and writes:
+wheel, bundles the wheel, locked agent runtime requirements, and install.sh into
+Caliper.app/Contents/Resources/, re-signs and verifies the bundle, checks the
+minimum macOS 14.0 target on all Mach-O binaries and the wheel, builds and
+ad-hoc signs Caliper-macos-arm64.dmg with /usr/bin/hdiutil, and writes:
 
+  - Caliper-macos-arm64.dmg
   - Caliper-macos-arm64.tar.gz
   - install.sh
   - caliper-*.whl
   - SHA256SUMS
+
+Uses /usr/bin/hdiutil directly instead of CMake's CPack DragNDrop generator
+because package_macos.py injects the wheel (`uv build --wheel`), lockfiles, and
+install.sh into Caliper.app/Contents/Resources/ and re-signs Caliper.app after
+the CMake build finishes, whereas CPack DragNDrop packages raw CMake install
+trees before wheel injection and delegates to hdiutil underneath.
 """
 
 from __future__ import annotations
@@ -22,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +48,9 @@ WASM_VIEW_FILES = (
     "caliper-views.wasm",
 )
 MACOS_MIN_VERSION = "14.0"
+BUNDLE_IDENTIFIER = "ai.caliperapp.caliper"
+DMG_NAME = "Caliper-macos-arm64.dmg"
+DMG_VOLUME_NAME = "Caliper"
 ARCHIVE_NAME = "Caliper-macos-arm64.tar.gz"
 INSTALLER_NAME = "install.sh"
 CHECKSUMS_NAME = "SHA256SUMS"
@@ -124,6 +136,39 @@ def _ensure_wasm_views(skip_wasm: bool) -> None:
         )
 
 
+def _run_with_retry(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    attempts: int = 3,
+    delay_seconds: float = 3.0,
+    cleanup_fc_tmp_roots: list[Path] | None = None,
+) -> None:
+    last_err: PackageError | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            _run(cmd, cwd=cwd, env=env)
+            return
+        except PackageError as exc:
+            last_err = exc
+            if attempt >= attempts:
+                break
+            if cleanup_fc_tmp_roots:
+                for root in cleanup_fc_tmp_roots:
+                    for fc_tmp in root.glob("**/CMakeFiles/fc-tmp"):
+                        shutil.rmtree(fc_tmp, ignore_errors=True)
+            print(
+                f"package_macos: attempt {attempt}/{attempts} failed ({exc}); "
+                f"retrying in {delay_seconds:.1f}s...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay_seconds)
+    assert last_err is not None
+    raise last_err
+
+
 def _build_app_bundle(work_dir: Path) -> Path:
     cmake = _find_tool("cmake")
     build_dir = work_dir / "cmake-package"
@@ -146,7 +191,12 @@ def _build_app_bundle(work_dir: Path) -> Path:
     if not (build_dir / "CMakeCache.txt").is_file() and shutil.which("ninja"):
         configure_cmd.extend(["-G", "Ninja"])
 
-    _run(configure_cmd, cwd=REPO_ROOT, env=env)
+    _run_with_retry(
+        configure_cmd,
+        cwd=REPO_ROOT,
+        env=env,
+        cleanup_fc_tmp_roots=[build_dir],
+    )
     _run(
         [cmake, "--build", str(build_dir), "--target", "caliper-bundle", "--parallel"],
         cwd=REPO_ROOT,
@@ -169,19 +219,34 @@ def _build_wheel(work_dir: Path, python_version: str) -> Path:
     env = dict(os.environ)
     env["MACOSX_DEPLOYMENT_TARGET"] = MACOS_MIN_VERSION
 
-    _run(
-        [
-            uv,
-            "build",
-            "--wheel",
-            "--python",
-            python_version,
-            "--out-dir",
-            str(wheels_dir),
-            str(REPO_ROOT),
-        ],
+    wheel_cmd = [
+        uv,
+        "build",
+        "--wheel",
+        "--python",
+        python_version,
+        "--out-dir",
+        str(wheels_dir),
+    ]
+    # Reuse FetchContent checkouts already populated by _build_app_bundle so the
+    # wheel build avoids redundant GitHub release redirects (e.g. HTTP 618 jwt:expired).
+    deps_dir = work_dir / "cmake-package" / "_deps"
+    for dep_name in ("tomlplusplus", "nlohmann_json", "sternbild_tokens", "luau"):
+        dep_src = deps_dir / f"{dep_name}-src"
+        if dep_src.is_dir():
+            wheel_cmd.extend(
+                [
+                    "--config-setting",
+                    f"cmake.define.FETCHCONTENT_SOURCE_DIR_{dep_name.upper()}={dep_src}",
+                ]
+            )
+    wheel_cmd.append(str(REPO_ROOT))
+
+    _run_with_retry(
+        wheel_cmd,
         cwd=REPO_ROOT,
         env=env,
+        cleanup_fc_tmp_roots=[REPO_ROOT / "build"],
     )
 
     wheels = sorted(wheels_dir.glob("caliper-*.whl"))
@@ -231,8 +296,9 @@ def stage_bundle(
     *,
     uv_lock: Path = UV_LOCK_SRC,
     requirements_lock: Path = REQ_LOCK_SRC,
+    install_script: Path = INSTALL_SCRIPT_SRC,
 ) -> Path:
-    """Create a clean staged Caliper.app containing the wheel and lockfiles."""
+    """Create a clean staged Caliper.app containing the wheel, lockfiles, and install.sh."""
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -240,7 +306,8 @@ def stage_bundle(
     staged_app = stage_dir / "Caliper.app"
     shutil.copytree(app_bundle, staged_app, symlinks=True)
 
-    py_dir = staged_app / "Contents" / "Resources" / "python"
+    resources_dir = staged_app / "Contents" / "Resources"
+    py_dir = resources_dir / "python"
     py_dir.mkdir(parents=True, exist_ok=True)
     for stale in py_dir.glob("caliper-*.whl"):
         stale.unlink()
@@ -248,6 +315,10 @@ def stage_bundle(
     shutil.copy2(wheel, py_dir / wheel.name)
     shutil.copy2(uv_lock, py_dir / "uv.lock")
     shutil.copy2(requirements_lock, py_dir / "requirements.lock")
+
+    bundled_installer = resources_dir / INSTALLER_NAME
+    shutil.copy2(install_script, bundled_installer)
+    os.chmod(bundled_installer, 0o755)
     return staged_app
 
 
@@ -281,8 +352,60 @@ def _resign_and_verify(staged_app: Path, wheel: Path) -> None:
     )
 
 
-def _emit_release_artifacts(stage_dir: Path, wheel: Path, out_dir: Path) -> Path:
+def _create_and_sign_dmg(staged_app: Path, work_dir: Path, out_dir: Path) -> Path:
+    dmg_stage = work_dir / "dmg-stage"
+    if dmg_stage.exists():
+        shutil.rmtree(dmg_stage)
+    dmg_stage.mkdir(parents=True, exist_ok=True)
+
+    _run(["/bin/cp", "-a", str(staged_app), str(dmg_stage / "Caliper.app")])
+    os.symlink("/Applications", dmg_stage / "Applications")
+
+    dmg_out = out_dir / DMG_NAME
+    if dmg_out.exists():
+        dmg_out.unlink()
+
+    _run(
+        [
+            "/usr/bin/hdiutil",
+            "create",
+            "-volname",
+            DMG_VOLUME_NAME,
+            "-srcfolder",
+            str(dmg_stage),
+            "-ov",
+            "-format",
+            "UDZO",
+            str(dmg_out),
+        ]
+    )
+    _run(["/usr/bin/xattr", "-cr", str(dmg_out)])
+    _run(
+        [
+            "/usr/bin/codesign",
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            BUNDLE_IDENTIFIER,
+            str(dmg_out),
+        ]
+    )
+    _run(["/usr/bin/codesign", "--verify", "--verbose=2", str(dmg_out)])
+    _run(["/usr/bin/hdiutil", "verify", str(dmg_out)])
+    return dmg_out
+
+
+def _emit_release_artifacts(
+    stage_dir: Path,
+    work_dir: Path,
+    wheel: Path,
+    out_dir: Path,
+) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    staged_app = stage_dir / "Caliper.app"
+    _create_and_sign_dmg(staged_app, work_dir, out_dir)
 
     archive_path = out_dir / ARCHIVE_NAME
     tar_env = dict(os.environ)
@@ -308,7 +431,7 @@ def _emit_release_artifacts(stage_dir: Path, wheel: Path, out_dir: Path) -> Path
     if wheel.resolve() != wheel_dest.resolve():
         shutil.copy2(wheel, wheel_dest)
 
-    return write_sha256sums(out_dir, [ARCHIVE_NAME, INSTALLER_NAME, wheel.name])
+    return write_sha256sums(out_dir, [DMG_NAME, ARCHIVE_NAME, INSTALLER_NAME, wheel.name])
 
 
 def package_release(
@@ -351,7 +474,9 @@ def package_release(
         _resign_and_verify(staged_app, resolved_wheel)
 
         resolved_out = out_dir.resolve()
-        sums_path = _emit_release_artifacts(stage_dir, resolved_wheel, resolved_out)
+        sums_path = _emit_release_artifacts(
+            stage_dir, resolved_work, resolved_wheel, resolved_out
+        )
         print(f"package_macos: wrote release artifacts to {resolved_out}")
         print(f"package_macos: checksums written to {sums_path}")
         return sums_path
@@ -368,7 +493,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--out-dir",
         type=Path,
         required=True,
-        help="Output directory for Caliper-macos-arm64.tar.gz, install.sh, wheel, and SHA256SUMS.",
+        help=(
+            "Output directory for Caliper-macos-arm64.dmg, "
+            "Caliper-macos-arm64.tar.gz, install.sh, wheel, and SHA256SUMS."
+        ),
     )
     parser.add_argument(
         "--app-bundle",

@@ -40,6 +40,7 @@ set(_bundle_iconset "${_bundle_stage}/Caliper.iconset")
 set(_bundle_icns "${_bundle_stage}/Caliper.icns")
 set(_bundle_app "${CMAKE_BINARY_DIR}/Caliper.app")
 set(_bundle_contents "${_bundle_app}/Contents")
+set(_bundle_install_script "${CMAKE_SOURCE_DIR}/scripts/install.sh")
 
 file(MAKE_DIRECTORY "${_bundle_stage}")
 configure_file("${CMAKE_SOURCE_DIR}/cmake/Info.plist.in" "${_bundle_plist}" @ONLY)
@@ -94,6 +95,8 @@ set(_bundle_commands
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:caliper>" "${_bundle_contents}/MacOS/caliper"
     COMMAND /bin/chmod 0755 "${_bundle_contents}/MacOS/caliper"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_icns}" "${_bundle_contents}/Resources/Caliper.icns"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_install_script}" "${_bundle_contents}/Resources/install.sh"
+    COMMAND /bin/chmod 0755 "${_bundle_contents}/Resources/install.sh"
     COMMAND "${CMAKE_COMMAND}" -E copy ${_bundle_font_files} "${_bundle_contents}/Resources/fonts"
 )
 
@@ -169,6 +172,7 @@ set(_bundle_deps
     "${_bundle_plist}"
     "${_bundle_pkginfo}"
     "${_bundle_icns}"
+    "${_bundle_install_script}"
 )
 if(TARGET caliper-mcp)
     list(APPEND _bundle_deps caliper-mcp)
@@ -218,6 +222,7 @@ unset(_bundle_iconset)
 unset(_bundle_icns)
 unset(_bundle_app)
 unset(_bundle_contents)
+unset(_bundle_install_script)
 unset(_bundle_icon_32)
 unset(_bundle_icon_256)
 unset(_bundle_icon_512)

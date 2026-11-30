@@ -12,7 +12,7 @@ flowchart LR
 
 Settings choose the provider, and a ⌘K request on a panel returns a preview that you accept or reject.
 
-In a packaged install, Caliper App locates Caliper Agent automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper HTTP API, thus start the app with `--api`.
+In a packaged install, Caliper App locates Caliper Agent automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) after a disk-image install, open **Settings** (**⌘,**) to finish setup. Settings offer **Install** for the `caliper` command and **Set Up** for the private Python environment. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper HTTP API, thus start the app with `--api`.
 
 ## Settings Access
 
@@ -171,3 +171,5 @@ The key also appears in the Keychain Access app as an item under the service `ca
 ## Python Features
 
 In a packaged install, Settings (**⌘,**) show a **Python Features** section backed by the same private environment as [`caliper setup`](../reference/cli.md#caliper-setup). The list covers **PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**. Each row shows **Installed** when the stack is present, or an **Install** button to add it on demand.
+
+If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) on a disk-image install, **Settings** (**⌘,**) also offer base setup actions. Choose **Install** for the `caliper` command and **Set Up** for the private Python environment. Run **Set Up** before you add optional Python features.

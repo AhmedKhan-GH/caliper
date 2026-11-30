@@ -705,12 +705,17 @@ TEST_CASE("agent settings: default options hide Python Features without probing"
     agent::MemoryKeyStore keys;
     AgentSettings s;
     s.start(options_in(dir, &keys));
+    CHECK_FALSE(s.has_setup_controls());
     CHECK_FALSE(s.has_python_features());
+    CHECK_FALSE(s.has_first_launch_offer());
+    CHECK(s.first_launch_visible_text().empty());
     CHECK_FALSE(s.features_busy());
     CHECK(s.python_features().empty());
+    CHECK(s.installing_step().empty());
     CHECK(s.installing_feature().empty());
     CHECK(s.feature_note().empty());
     CHECK_FALSE(contains(s.visible_text(), "Python Features"));
+    CHECK_FALSE(contains(s.visible_text(), "Command Line & Python"));
     const AgentSettingsLayoutInput in = s.layout_input({0, 0, 1280, 800});
     CHECK(in.feature_titles.empty());
     CHECK(in.feature_actions.empty());
@@ -721,6 +726,8 @@ TEST_CASE("agent settings: default options hide Python Features without probing"
     CHECK(lay.feature_labels.empty());
     CHECK(lay.feature_buttons.empty());
     CHECK_FALSE(s.install_feature("torch"));
+    CHECK_FALSE(s.install_cli());
+    CHECK_FALSE(s.install_runtime());
 }
 
 #ifndef _WIN32
@@ -935,6 +942,314 @@ TEST_CASE("agent settings: shutdown kills active feature install quickly") {
     const bool ended = wait_until([&] { return !alive(pid); }, std::chrono::seconds(5));
     CHECK(ended);
     if (!ended) ::kill((pid_t)pid, SIGKILL);
+}
+
+TEST_CASE("agent settings: First-Launch Setup offer, skip persistence, installer flow, and feature unlock") {
+    const std::string dir = tmp_dir("first-launch-setup");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path home = fs::path(dir) / "home";
+    const fs::path first_launch_file = fs::path(dir) / "first-launch.json";
+    const fs::path installer = fs::path(dir) / "Resources" / "install.sh";
+    const fs::path dummy_app_bin = fs::path(dir) / "MacOS" / "caliper";
+    const fs::path install_log = fs::path(dir) / "installer.log";
+    const fs::path examples_flag = rt / "examples.installed";
+    const fs::path fail_flag = fs::path(dir) / "fail-next";
+
+    fs::create_directories(rt);
+    fs::create_directories(home);
+    write_executable_script(dummy_app_bin, "#!/bin/sh\nexit 0\n");
+
+    write_executable_script(
+        installer,
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "{\n"
+        "  printf 'ARG=%s\\n' \"$1\"\n"
+        "  printf 'HOME=%s\\n' \"${HOME:-}\"\n"
+        "  printf 'DATA_DIR=%s\\n' \"${CALIPER_DATA_DIR:-}\"\n"
+        "  printf 'UV_PYTHON_INSTALL_DIR=%s\\n' \"${UV_PYTHON_INSTALL_DIR:-}\"\n"
+        "} > '" + install_log.string() + "'\n"
+        "if [ -f '" + fail_flag.string() + "' ]; then\n"
+        "  printf 'mock installer failed: offline\\n' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "if [ \"$1\" = '--cli-only' ]; then\n"
+        "  mkdir -p \"$HOME/.local/bin\"\n"
+        "  ln -sfn '" + dummy_app_bin.string() + "' \"$HOME/.local/bin/caliper\"\n"
+        "  printf 'export PATH=\"$HOME/.local/bin:$PATH\"\\n' >> \"$HOME/.zprofile\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$1\" = '--runtime-only' ]; then\n"
+        "  mkdir -p \"$CALIPER_DATA_DIR/venv/bin\" \"$CALIPER_DATA_DIR/bin\"\n"
+        "  cat <<'PYEOF' > \"$CALIPER_DATA_DIR/venv/bin/python\"\n"
+        "#!/bin/sh\n"
+        "if [ -f '" + examples_flag.string() + "' ]; then\n"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
+        "else\n"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
+        "fi\n"
+        "PYEOF\n"
+        "  chmod +x \"$CALIPER_DATA_DIR/venv/bin/python\"\n"
+        "  cat <<'UVEOF' > \"$CALIPER_DATA_DIR/bin/uv\"\n"
+        "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        "  *torchvision*|*examples*) : > '" + examples_flag.string() + "' ;;\n"
+        "esac\n"
+        "exit 0\n"
+        "UVEOF\n"
+        "  chmod +x \"$CALIPER_DATA_DIR/bin/uv\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n");
+
+    agent::MemoryKeyStore keys;
+    std::vector<std::tuple<std::string, std::string, std::string>> logs;
+    auto make_opts = [&] {
+        AgentSettings::Options o = options_in(dir, &keys);
+        o.setup_runtime_dir = rt.string();
+        o.installer_script = installer.string();
+        o.setup_home_dir = home.string();
+        o.first_launch_path = first_launch_file.string();
+        o.log = [&](const std::string& e, const std::string& obj, const std::string& det) {
+            logs.emplace_back(e, obj, det);
+        };
+        return o;
+    };
+
+    const WidgetMeasure measure = [](const std::string& t, WidgetFont) { return 8.0f * (float)t.size(); };
+
+    // 1. Fresh start offers First-Launch Setup with plain-text change summaries and valid layout.
+    {
+        AgentSettings s;
+        s.start(make_opts());
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+
+        CHECK(s.has_setup_controls());
+        CHECK_FALSE(s.has_python_features());
+        CHECK(s.has_first_launch_offer());
+
+        const std::string expected_cli_sum = cli_setup_change_summary(s.setup_state());
+        const std::string expected_py_sum = runtime_setup_change_summary(s.setup_state());
+        const auto fl_text = s.first_launch_visible_text();
+        CHECK(contains(fl_text, "First-Launch Setup"));
+        CHECK(contains(fl_text, "esc Later"));
+        CHECK(contains(fl_text, "caliper Command"));
+        CHECK(contains(fl_text, "Private Python Environment"));
+        CHECK(contains(fl_text, expected_cli_sum));
+        CHECK(contains(fl_text, expected_py_sum));
+        CHECK(contains(fl_text, "Install"));
+        CHECK(contains(fl_text, "Set Up"));
+        CHECK(contains(fl_text, "Skip"));
+
+        // Settings also offers both setup rows before Python exists.
+        const auto st_text = s.visible_text();
+        CHECK(contains(st_text, "Command Line & Python"));
+        CHECK(contains(st_text, "caliper Command"));
+        CHECK(contains(st_text, "Python Environment"));
+        CHECK(contains(st_text, expected_cli_sum));
+        CHECK(contains(st_text, expected_py_sum));
+        CHECK(contains(st_text, "Install"));
+        CHECK(contains(st_text, "Set Up"));
+
+        for (const auto& size : std::vector<std::pair<float, float>>{{1280, 800}, {800, 600}}) {
+            const WidgetRect area{0, 0, size.first, size.second};
+            const FirstLaunchLayout fl =
+                layout_first_launch_setup(s.first_launch_layout_input(area), AgentSettingsMetrics::for_text_scale(1.0f),
+                                          measure);
+            CHECK(area.contains(fl.window));
+            const WidgetRect fl_box{fl.window.x, fl.window.y, fl.window.w, std::max(fl.window.h, fl.content_h)};
+            const std::vector<WidgetRect> rects = {fl.title, fl.close, fl.subtitle, fl.cli_title, fl.cli_summary,
+                                                   fl.cli_action, fl.cli_skip, fl.python_title, fl.python_summary,
+                                                   fl.python_action, fl.python_skip};
+            for (const auto& r : rects) {
+                CHECK(r.w > 0.0f);
+                CHECK(r.h > 0.0f);
+                CHECK(fl_box.contains(r));
+            }
+            for (size_t i = 0; i < rects.size(); ++i)
+                for (size_t j = i + 1; j < rects.size(); ++j) CHECK_FALSE(rects[i].overlaps(rects[j]));
+
+            const AgentSettingsLayout sl =
+                layout_agent_settings(s.layout_input(area), AgentSettingsMetrics::for_text_scale(1.0f), measure);
+            CHECK(area.contains(sl.window));
+            REQUIRE(sl.feature_labels.size() == 2);
+            REQUIRE(sl.feature_buttons.size() == 2);
+            for (size_t i = 0; i < 2; ++i) {
+                CHECK_FALSE(sl.feature_labels[i].overlaps(sl.feature_buttons[i]));
+            }
+            CHECK_FALSE(sl.feature_labels[0].overlaps(sl.feature_labels[1]));
+        }
+
+        // 2. Skip CLI persists in first-launch.json and remains available in Settings.
+        const int rev_before = s.revision();
+        s.skip_cli_setup();
+        CHECK(s.revision() == rev_before + 1);
+        CHECK(s.cli_skipped());
+        CHECK_FALSE(s.python_skipped());
+        CHECK(s.has_first_launch_offer());
+        CHECK(contains(s.first_launch_visible_text(), "Skipped"));
+        CHECK(contains(s.visible_text(), "caliper Command"));
+        CHECK(contains(s.visible_text(), "Install"));
+
+        const json saved = json::parse(read_text(first_launch_file.string()));
+        CHECK(saved.at("cli_skipped").get<bool>());
+        CHECK_FALSE(saved.at("python_skipped").get<bool>());
+    }
+
+    // 3. Reload preserves cli_skipped; skipping Python too hides First-Launch Setup while Settings keeps both steps.
+    {
+        AgentSettings s;
+        s.start(make_opts());
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.cli_skipped());
+        CHECK_FALSE(s.python_skipped());
+        CHECK(s.has_first_launch_offer());
+
+        s.skip_python_setup();
+        CHECK(s.python_skipped());
+        CHECK_FALSE(s.has_first_launch_offer());
+        CHECK(s.first_launch_visible_text().empty());
+        CHECK(s.has_setup_controls());
+        CHECK(contains(s.visible_text(), "caliper Command"));
+        CHECK(contains(s.visible_text(), "Install"));
+        CHECK(contains(s.visible_text(), "Python Environment"));
+        CHECK(contains(s.visible_text(), "Set Up"));
+    }
+
+    // Relaunch with both skipped stays quiet on first launch.
+    {
+        AgentSettings s;
+        s.start(make_opts());
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK_FALSE(s.has_first_launch_offer());
+        CHECK(s.has_setup_controls());
+    }
+
+    // 4. Full install flow: CLI failure surfaces note, then CLI + Python succeed, unlock features, and install examples.
+    fs::remove(first_launch_file);
+    {
+        AgentSettings s;
+        s.start(make_opts());
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        REQUIRE(s.has_first_launch_offer());
+
+        // Failure path records stderr note and logs it.
+        std::ofstream(fail_flag) << "1";
+        REQUIRE(s.install_cli());
+        CHECK(s.installing_step() == "cli");
+        CHECK(contains(s.first_launch_visible_text(), "Installing..."));
+        CHECK_FALSE(s.install_runtime());   // busy while CLI installs
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.installing_step().empty());
+        CHECK_FALSE(s.setup_state().has_cli);
+        CHECK(s.feature_note().find("mock installer failed: offline") != std::string::npos);
+        CHECK(contains(s.first_launch_visible_text(), s.feature_note()));
+        REQUIRE_FALSE(logs.empty());
+        CHECK(logs.back() == std::make_tuple(std::string("setup"), std::string("caliper command"), s.feature_note()));
+        fs::remove(fail_flag);
+
+        // CLI install succeeds.
+        REQUIRE(s.install_cli());
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.feature_note().empty());
+        CHECK(s.setup_state().has_cli);
+        CHECK(s.has_first_launch_offer());
+        CHECK(logs.back() == std::make_tuple(std::string("setup"), std::string("caliper command"),
+                                             std::string("installed")));
+        const std::string cli_inv = read_text(install_log.string());
+        CHECK(cli_inv.find("ARG=--cli-only") != std::string::npos);
+        CHECK(cli_inv.find("HOME=" + home.string()) != std::string::npos);
+        CHECK(cli_inv.find("DATA_DIR=" + rt.string()) != std::string::npos);
+
+        // Python runtime install succeeds, updates options().python, and unlocks Python Features on First-Launch card.
+        REQUIRE(s.install_runtime());
+        CHECK(s.installing_step() == "python");
+        CHECK(contains(s.first_launch_visible_text(), "Setting up..."));
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.installing_step().empty());
+        CHECK(s.feature_note().empty());
+        CHECK(s.setup_state().has_python);
+        CHECK(s.has_python_features());
+        CHECK(s.options().python == (rt / "venv" / "bin" / "python").string());
+        CHECK(s.has_first_launch_offer());
+        CHECK(logs.back() == std::make_tuple(std::string("setup"), std::string("Python environment"),
+                                             std::string("installed")));
+        const std::string py_inv = read_text(install_log.string());
+        CHECK(py_inv.find("ARG=--runtime-only") != std::string::npos);
+        CHECK(py_inv.find("HOME=" + home.string()) != std::string::npos);
+        CHECK(py_inv.find("DATA_DIR=" + rt.string()) != std::string::npos);
+        CHECK(py_inv.find("UV_PYTHON_INSTALL_DIR=" + (rt / "python").string()) != std::string::npos);
+
+        const auto unlocked = s.first_launch_visible_text();
+        CHECK(contains(unlocked, "Done"));
+        CHECK(contains(unlocked, "Python Features"));
+        CHECK(contains(unlocked, "PyTorch"));
+        CHECK(contains(unlocked, "Examples"));
+        CHECK(contains(unlocked, "Interpretability"));
+        CHECK(contains(unlocked, "Notebook Widgets"));
+
+        // Verify layout with unlocked features has zero overlaps.
+        for (const auto& size : std::vector<std::pair<float, float>>{{1280, 800}, {800, 600}}) {
+            const WidgetRect area{0, 0, size.first, size.second};
+            const FirstLaunchLayout fl =
+                layout_first_launch_setup(s.first_launch_layout_input(area), AgentSettingsMetrics::for_text_scale(1.0f),
+                                          measure);
+            CHECK(area.contains(fl.window));
+            REQUIRE(fl.feature_labels.size() == 4);
+            REQUIRE(fl.feature_buttons.size() == 4);
+            const WidgetRect fl_box{fl.window.x, fl.window.y, fl.window.w, std::max(fl.window.h, fl.content_h)};
+            std::vector<WidgetRect> rects = {fl.title, fl.close, fl.subtitle, fl.cli_title, fl.cli_summary,
+                                             fl.cli_action, fl.python_title, fl.python_summary, fl.python_action,
+                                             fl.features_title};
+            for (size_t i = 0; i < 4; ++i) {
+                rects.push_back(fl.feature_labels[i]);
+                rects.push_back(fl.feature_buttons[i]);
+            }
+            for (const auto& r : rects) CHECK(fl_box.contains(r));
+            for (size_t i = 0; i < rects.size(); ++i)
+                for (size_t j = i + 1; j < rects.size(); ++j) CHECK_FALSE(rects[i].overlaps(rects[j]));
+        }
+
+        // Install an optional feature from the unlocked session.
+        REQUIRE(s.install_feature("examples"));
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.feature_note().empty());
+        bool examples_installed = false;
+        for (const auto& f : s.python_features()) {
+            if (f.id == "examples") examples_installed = f.installed;
+        }
+        CHECK(examples_installed);
+
+        // Dismiss closes the card for this session.
+        s.dismiss_first_launch();
+        CHECK_FALSE(s.has_first_launch_offer());
+        CHECK(s.first_launch_visible_text().empty());
+    }
+
+    // 5. Relaunch after CLI + Python are installed no longer offers First-Launch Setup.
+    {
+        AgentSettings s;
+        s.start(make_opts());
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK_FALSE(s.has_first_launch_offer());
+        CHECK(s.has_setup_controls());
+        CHECK(s.has_python_features());
+        CHECK(s.setup_state().has_cli);
+        CHECK(s.setup_state().has_python);
+    }
 }
 #endif
 

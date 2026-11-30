@@ -142,6 +142,14 @@
 //                        (for at most that many seconds of wall time when
 //                        given); `done` logs the capabilities the settings show
 //   settings use-ollama  accepts the first-run local Ollama offer in settings
+//   setup until offered|done [<seconds>]
+//                        wait until First-Launch Setup is offered, or until no
+//                        setup probe/install runs (failing on feature_note)
+//   setup skip cli|python
+//                        skips and persists that First-Launch Setup step
+//   setup install cli|python|feature <id>
+//                        starts that setup or optional Python feature install
+//   setup dismiss        dismisses First-Launch Setup for this session
 //   files <folder> <prefix> <count>
 //                        wait until the folder holds that many files whose
 //                        names begin with <prefix> (the API's agent files)
@@ -379,6 +387,58 @@ public:
             }
 #else
             error_ = "settings: the builder is not in this build";
+#endif
+            return;
+        }
+        if (s.verb == "setup") {
+#if CALIPER_WITH_BUILDER
+            if (!settings_) return void(error_ = "setup: the app has no widget agent settings");
+            std::stringstream words(s.arg);
+            std::string what, which, rest;
+            words >> what >> which;
+            std::getline(words, rest);
+            while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+            if (what == "until" && which == "offered") {
+                if (!started_) started_ = std::chrono::steady_clock::now();
+                if (!settings_->has_first_launch_offer())
+                    return patience_for(rest, "first-launch setup is not offered");
+                next("first-launch setup offered");
+            } else if (what == "until" && which == "done") {
+                if (!started_) started_ = std::chrono::steady_clock::now();
+                idle_frames_ = settings_->features_busy() ? 0 : idle_frames_ + 1;
+                if (idle_frames_ < 3) return patience_for(rest, "setup is still running");
+                if (!settings_->feature_note().empty())
+                    return void(error_ = "setup failed: " + settings_->feature_note());
+                next("setup done");
+            } else if (what == "skip" && which == "cli") {
+                settings_->skip_cli_setup();
+                next("setup skip cli");
+            } else if (what == "skip" && which == "python") {
+                settings_->skip_python_setup();
+                next("setup skip python");
+            } else if (what == "install" && which == "cli") {
+                if (!settings_->install_cli())
+                    error_ = "setup install cli refused: " + settings_->feature_note();
+                else
+                    next("setup install cli");
+            } else if (what == "install" && which == "python") {
+                if (!settings_->install_runtime())
+                    error_ = "setup install python refused: " + settings_->feature_note();
+                else
+                    next("setup install python");
+            } else if (what == "install" && which == "feature" && !rest.empty()) {
+                if (!settings_->install_feature(rest))
+                    error_ = "setup install feature " + rest + " refused: " + settings_->feature_note();
+                else
+                    next("setup install feature " + rest);
+            } else if (what == "dismiss") {
+                settings_->dismiss_first_launch();
+                next("setup dismiss");
+            } else {
+                error_ = "setup takes until offered|done, skip cli|python, install cli|python|feature <id>, or dismiss";
+            }
+#else
+            error_ = "setup: the builder is not in this build";
 #endif
             return;
         }
