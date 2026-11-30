@@ -275,6 +275,7 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("--prefix", help_proc.stdout)
         self.assertIn("--from", help_proc.stdout)
         self.assertIn("--uninstall", help_proc.stdout)
+        self.assertIn("--purge", help_proc.stdout)
 
         fake_bin = self.root / "fake-bin-x86"
         fake_bin.mkdir()
@@ -535,6 +536,119 @@ class InstallScriptTest(unittest.TestCase):
         uv_calls_app = uv_log_app.read_text(encoding="utf-8")
         self.assertIn(f"--find-links {wheelhouse}", uv_calls_app)
         self.assertNotIn("--no-deps", uv_calls_app)
+
+    def test_uninstall_preserves_user_data_and_purge_removes_caliper_data(self) -> None:
+        home = self.root / "home-userdata"
+        home.mkdir()
+        prefix = self.root / "prefix-userdata"
+        app_data = home / "Library" / "Application Support" / "Caliper"
+        cache_dir = home / "Library" / "Caches" / "Caliper"
+
+        # Seed user data before initial install and reinstall to verify install/upgrade never deletes it.
+        (app_data / "workspace").mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        ws_file = app_data / "workspace" / "experiment.blueprint.toml"
+        db_file = app_data / "metrics.duckdb"
+        settings_file = app_data / "widget-agent.json"
+        cache_file = cache_dir / "shader.cache"
+
+        ws_bytes = b'caliper_blueprint = 4\n[blueprint]\ntitle = "Experiment"\n'
+        db_bytes = b"DUCKDB-USER-DATA\x00\x01\x02"
+        settings_bytes = b'{"preset": "ollama"}\n'
+        ws_file.write_bytes(ws_bytes)
+        db_file.write_bytes(db_bytes)
+        settings_file.write_bytes(settings_bytes)
+        cache_file.write_bytes(b"cached")
+
+        shared_env = self._base_env(home, extra={"CALIPER_DATA_DIR": str(app_data)})
+        inst1 = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(prefix)],
+            shared_env,
+        )
+        self.assertEqual(inst1.returncode, 0, inst1.stderr)
+        inst2 = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(prefix)],
+            shared_env,
+        )
+        self.assertEqual(inst2.returncode, 0, inst2.stderr)
+
+        # Runtime files and user files coexist in app_data; user files are untouched.
+        self.assertTrue((app_data / "bin" / "uv").is_file())
+        self.assertTrue((app_data / "venv" / "bin" / "python").is_file())
+        self.assertTrue((app_data / "wheels" / WHEEL_NAME).is_file())
+        self.assertEqual(ws_file.read_bytes(), ws_bytes)
+        self.assertEqual(db_file.read_bytes(), db_bytes)
+        self.assertEqual(settings_file.read_bytes(), settings_bytes)
+
+        # --purge without --uninstall is rejected.
+        bad_purge = self._run_install(["--purge"], self._base_env(home))
+        self.assertNotEqual(bad_purge.returncode, 0)
+        self.assertIn("--purge requires --uninstall", bad_purge.stderr)
+
+        # --uninstall removes installer runtime, app, CLI link, cache, and profile block, keeping user data.
+        uninst = self._run_install(
+            ["--uninstall", "--prefix", str(prefix)],
+            self._base_env(home),
+        )
+        self.assertEqual(uninst.returncode, 0, uninst.stderr)
+        self.assertFalse(prefix.exists())
+        self.assertFalse(cache_dir.exists())
+        self.assertFalse((home / ".zprofile").exists())
+        self.assertFalse((app_data / "bin").exists())
+        self.assertFalse((app_data / "python").exists())
+        self.assertFalse((app_data / "venv").exists())
+        self.assertFalse((app_data / "wheels").exists())
+
+        remaining = sorted(str(p.relative_to(app_data)) for p in app_data.rglob("*"))
+        self.assertEqual(
+            remaining,
+            ["metrics.duckdb", "widget-agent.json", "workspace", "workspace/experiment.blueprint.toml"],
+        )
+        self.assertEqual(ws_file.read_bytes(), ws_bytes)
+        self.assertEqual(db_file.read_bytes(), db_bytes)
+        self.assertEqual(settings_file.read_bytes(), settings_bytes)
+
+        # Output names what was kept, where, and the --uninstall --purge command.
+        self.assertIn(str(app_data), uninst.stdout)
+        self.assertIn("metrics.duckdb", uninst.stdout)
+        self.assertIn("widget-agent.json", uninst.stdout)
+        self.assertIn("workspace/", uninst.stdout)
+        self.assertIn("--uninstall --purge", uninst.stdout)
+
+        # --uninstall --purge removes the Caliper app-data folder completely.
+        purge_proc = self._run_install(
+            ["--uninstall", "--purge", "--prefix", str(prefix)],
+            self._base_env(home),
+        )
+        self.assertEqual(purge_proc.returncode, 0, purge_proc.stderr)
+        self.assertFalse(app_data.exists())
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_purge_refuses_unrecognized_or_unsafe_directories(self) -> None:
+        home = self.root / "home-guard"
+        home.mkdir()
+        (home / ".zshrc").write_text("# user shell\n", encoding="utf-8")
+        prefix = self.root / "prefix-guard"
+        unrelated = self.root / "my-documents"
+        unrelated.mkdir()
+        note = unrelated / "notes.txt"
+        note.write_text("do not delete\n", encoding="utf-8")
+
+        bad_custom = self._run_install(
+            ["--uninstall", "--purge", "--prefix", str(prefix)],
+            self._base_env(home, extra={"CALIPER_DATA_DIR": str(unrelated)}),
+        )
+        self.assertNotEqual(bad_custom.returncode, 0)
+        self.assertIn("cannot be identified as Caliper's", bad_custom.stderr)
+        self.assertTrue(note.is_file())
+
+        bad_home = self._run_install(
+            ["--uninstall", "--purge", "--prefix", str(prefix)],
+            self._base_env(home, extra={"CALIPER_DATA_DIR": str(home)}),
+        )
+        self.assertNotEqual(bad_home.returncode, 0)
+        self.assertIn("cannot be identified as Caliper's", bad_home.stderr)
+        self.assertTrue((home / ".zshrc").is_file())
 
 
 if __name__ == "__main__":

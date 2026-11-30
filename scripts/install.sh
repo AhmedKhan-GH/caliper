@@ -19,7 +19,9 @@ PREFIX=""
 FEATURES=""
 MODIFY_PATH=1
 UNINSTALL=0
+PURGE=0
 SHOW_HELP=0
+SCRIPT_ORIGIN="$0"
 
 TMP_DIR=""
 STAGED_APP_DEST=""
@@ -40,7 +42,10 @@ Options:
   --features <list>    Comma- or space-separated optional features to install
                        after base setup (for example: torch,interp).
   --no-modify-path     Do not update $HOME/.zprofile.
-  --uninstall          Remove Caliper, its private runtime, and its profile block.
+  --uninstall          Remove Caliper, its private runtime, caches, and profile
+                       block while keeping user data in the app-data folder.
+  --purge              With --uninstall, also remove the Caliper app-data folder
+                       and all user data inside it.
   -h, --help           Show this help text and exit.
 EOF
 }
@@ -52,6 +57,25 @@ die() {
 
 log() {
   printf 'caliper install: %s\n' "$1"
+}
+
+normalize_path() {
+  _np="$1"
+  [ -n "$_np" ] || { printf ''; return 0; }
+  case "$_np" in
+    /*) ;;
+    *) _np="$(pwd)/$_np" ;;
+  esac
+  while [ "$_np" != "/" ] && [ "${_np%/}" != "$_np" ]; do
+    _np="${_np%/}"
+  done
+  if [ -d "$_np" ]; then
+    _canon="$(cd "$_np" 2>/dev/null && pwd -P || true)"
+    if [ -n "$_canon" ]; then
+      _np="$_canon"
+    fi
+  fi
+  printf '%s' "$_np"
 }
 
 cleanup() {
@@ -118,6 +142,10 @@ parse_args() {
         UNINSTALL=1
         shift
         ;;
+      --purge)
+        PURGE=1
+        shift
+        ;;
       -h|--help)
         SHOW_HELP=1
         shift
@@ -127,6 +155,10 @@ parse_args() {
         ;;
     esac
   done
+
+  if [ "$PURGE" -eq 1 ] && [ "$UNINSTALL" -eq 0 ]; then
+    die "--purge requires --uninstall"
+  fi
 }
 
 verify_sha256_value() {
@@ -287,7 +319,191 @@ run_features() {
   fi
 }
 
+clean_managed_runtime_dir() {
+  _rt_dir="$1"
+  if [ ! -d "$_rt_dir" ]; then
+    return 0
+  fi
+  if ! is_identifiable_caliper_dir "$_rt_dir"; then
+    return 0
+  fi
+  rm -f "$_rt_dir/bin/uv" "$_rt_dir/bin/uvx"
+  rmdir "$_rt_dir/bin" 2>/dev/null || true
+  rm -rf "$_rt_dir/python"
+  rm -rf "$_rt_dir/venv"
+  rm -rf "$_rt_dir/wheels"
+  rm -rf "$_rt_dir/.uv-cache"
+  rmdir "$_rt_dir" 2>/dev/null || true
+}
+
+prune_empty_os_parents() {
+  rmdir "$HOME/Library/Application Support" 2>/dev/null || true
+  rmdir "$HOME/Library/Caches" 2>/dev/null || true
+  rmdir "$HOME/Library" 2>/dev/null || true
+  rmdir "$HOME/.local/bin" 2>/dev/null || true
+  rmdir "$HOME/.local" 2>/dev/null || true
+}
+
+list_kept_entries() {
+  _keep_dir="$1"
+  _items=""
+  for _entry in "$_keep_dir"/* "$_keep_dir"/.[!.]* "$_keep_dir"/..?*; do
+    [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+    _base="$(basename "$_entry")"
+    if [ -d "$_entry" ] && [ ! -L "$_entry" ]; then
+      _label="${_base}/"
+    else
+      _label="$_base"
+    fi
+    if [ -n "$_items" ]; then
+      _items="${_items}, ${_label}"
+    else
+      _items="$_label"
+    fi
+  done
+  printf '%s' "$_items"
+}
+
+format_purge_command() {
+  _extra=""
+  if [ -n "$PREFIX" ]; then
+    case "$PREFIX" in
+      *[[:space:]]*) _extra=" --prefix \"$PREFIX\"" ;;
+      *) _extra=" --prefix $PREFIX" ;;
+    esac
+  fi
+  if [ "$MODIFY_PATH" -eq 0 ]; then
+    _extra="${_extra} --no-modify-path"
+  fi
+  if [ -n "$SCRIPT_ORIGIN" ] && [ -f "$SCRIPT_ORIGIN" ]; then
+    case "$SCRIPT_ORIGIN" in
+      *[[:space:]]*) printf 'sh "%s" --uninstall --purge%s' "$SCRIPT_ORIGIN" "$_extra" ;;
+      *) printf 'sh %s --uninstall --purge%s' "$SCRIPT_ORIGIN" "$_extra" ;;
+    esac
+  else
+    printf 'curl -fsSL %s/install.sh | sh -s -- --uninstall --purge%s' "$RELEASE_BASE_URL" "$_extra"
+  fi
+}
+
+is_identifiable_caliper_dir() {
+  _cand_raw="$1"
+  [ -n "$_cand_raw" ] || return 1
+  _cand="$(normalize_path "$_cand_raw")"
+  _home_norm="$(normalize_path "$HOME")"
+  _prefix_norm=""
+  if [ -n "$PREFIX" ]; then
+    _prefix_norm="$(normalize_path "$PREFIX")"
+  fi
+
+  case "$_cand" in
+    ""|"/"|"/Users"|"/Applications"|"/System"|"/Library"|"/usr"|"/usr/local"|"/bin"|"/sbin"|"/etc"|"/var"|"/tmp"|"/private"|"/private/tmp"|"/opt")
+      return 1
+      ;;
+  esac
+
+  if [ "$_cand" = "$_home_norm" ] ||
+     [ "$_cand" = "$_home_norm/Library" ] ||
+     [ "$_cand" = "$_home_norm/Library/Application Support" ] ||
+     [ "$_cand" = "$_home_norm/Library/Caches" ] ||
+     [ "$_cand" = "$_home_norm/Applications" ] ||
+     [ "$_cand" = "$_home_norm/.local" ] ||
+     [ "$_cand" = "$_home_norm/.local/bin" ]; then
+    return 1
+  fi
+
+  if [ -n "$_prefix_norm" ] && {
+       [ "$_cand" = "$_prefix_norm" ] ||
+       [ "$_cand" = "$_prefix_norm/Applications" ] ||
+       [ "$_cand" = "$_prefix_norm/bin" ] ||
+       [ "$_cand" = "$_prefix_norm/share" ];
+     }; then
+    return 1
+  fi
+
+  _std_app_data="$(normalize_path "$HOME/Library/Application Support/Caliper")"
+  _std_cache="$(normalize_path "$HOME/Library/Caches/Caliper")"
+  if [ "$_cand" = "$_std_app_data" ] || [ "$_cand" = "$_std_cache" ]; then
+    return 0
+  fi
+
+  if [ -n "$_prefix_norm" ] && [ "$_cand" = "$_prefix_norm/share/caliper" ]; then
+    return 0
+  fi
+
+  _cand_base="$(basename "$_cand")"
+  case "$_cand_base" in
+    Caliper|caliper)
+      return 0
+      ;;
+  esac
+
+  for _marker in \
+    "metrics.duckdb" \
+    "data.duckdb" \
+    "artifacts.duckdb" \
+    "widget-agent.json" \
+    "side-chat.json" \
+    "agent-permissions.json" \
+    "model-capabilities.json" \
+    "hub.json" \
+    "api.json" \
+    "venv/pyvenv.cfg" \
+    "workspace/workspace.duckdb" \
+    "workspace/journal/commands.jsonl"
+  do
+    if [ -e "$_cand/$_marker" ]; then
+      return 0
+    fi
+  done
+
+  if [ -d "$_cand/workspace" ]; then
+    for _bp in "$_cand/workspace"/*.blueprint.toml "$_cand/workspace"/*/*.blueprint.toml; do
+      if [ -f "$_bp" ]; then
+        return 0
+      fi
+    done
+  fi
+
+  return 1
+}
+
+purge_caliper_dir() {
+  _pdir="$1"
+  if [ ! -d "$_pdir" ]; then
+    return 0
+  fi
+  if ! is_identifiable_caliper_dir "$_pdir"; then
+    die "refusing to purge directory that cannot be identified as Caliper's: $_pdir"
+  fi
+  rm -rf "$_pdir"
+  log "removed Caliper data folder $_pdir"
+}
+
+report_kept_dir() {
+  _kdir="$1"
+  if [ ! -d "$_kdir" ]; then
+    return 0
+  fi
+  _kept_list="$(list_kept_entries "$_kdir")"
+  if [ -z "$_kept_list" ]; then
+    rmdir "$_kdir" 2>/dev/null || true
+    return 0
+  fi
+  _purge_cmd="$(format_purge_command)"
+  log "kept user data in $_kdir: $_kept_list"
+  log "to remove kept user data, run: $_purge_cmd"
+}
+
 do_uninstall() {
+  if [ "$PURGE" -eq 1 ]; then
+    if [ -d "$APP_DATA_DIR" ] && ! is_identifiable_caliper_dir "$APP_DATA_DIR"; then
+      die "refusing to purge directory that cannot be identified as Caliper's: $APP_DATA_DIR"
+    fi
+    if [ "$RUNTIME_DIR" != "$APP_DATA_DIR" ] && [ -d "$RUNTIME_DIR" ] && ! is_identifiable_caliper_dir "$RUNTIME_DIR"; then
+      die "refusing to purge directory that cannot be identified as Caliper's: $RUNTIME_DIR"
+    fi
+  fi
+
   if [ "$DEFAULT_MODE" -eq 1 ] && [ -L "$CLI_LINK" ]; then
     _link_target="$(readlink "$CLI_LINK" 2>/dev/null || true)"
     case "$_link_target" in
@@ -302,13 +518,32 @@ do_uninstall() {
 
   rm -rf "$APP_BUNDLE"
   rm -f "$CLI_LINK"
-  rm -rf "$RUNTIME_DIR"
-  if [ "$DEFAULT_MODE" -eq 1 ]; then
-    rm -rf "$CACHE_DIR"
+
+  clean_managed_runtime_dir "$RUNTIME_DIR"
+  if [ "$APP_DATA_DIR" != "$RUNTIME_DIR" ]; then
+    clean_managed_runtime_dir "$APP_DATA_DIR"
+  fi
+
+  if [ -n "$CACHE_DIR" ] && [ -d "$CACHE_DIR" ]; then
+    if is_identifiable_caliper_dir "$CACHE_DIR"; then
+      rm -rf "$CACHE_DIR"
+    fi
   fi
 
   if [ "$MODIFY_PATH" -eq 1 ]; then
     remove_profile_block
+  fi
+
+  if [ "$PURGE" -eq 1 ]; then
+    purge_caliper_dir "$APP_DATA_DIR"
+    if [ "$RUNTIME_DIR" != "$APP_DATA_DIR" ]; then
+      purge_caliper_dir "$RUNTIME_DIR"
+    fi
+  else
+    report_kept_dir "$APP_DATA_DIR"
+    if [ "$RUNTIME_DIR" != "$APP_DATA_DIR" ]; then
+      report_kept_dir "$RUNTIME_DIR"
+    fi
   fi
 
   if [ "$DEFAULT_MODE" -eq 0 ]; then
@@ -317,6 +552,7 @@ do_uninstall() {
     rmdir "$PREFIX/share" 2>/dev/null || true
     rmdir "$PREFIX" 2>/dev/null || true
   fi
+  prune_empty_os_parents
 
   log "uninstalled Caliper"
 }
@@ -367,6 +603,12 @@ do_install() {
     fi
   done
 
+  if [ -n "$_wheel_path" ]; then
+    mkdir -p "$RUNTIME_DIR/wheels"
+    rm -f "$RUNTIME_DIR/wheels"/caliper-*.whl
+    cp "$_wheel_path" "$RUNTIME_DIR/wheels/"
+  fi
+
   if [ -f "$_req_lock" ] && [ "${CALIPER_INSTALL_SKIP_LOCK:-0}" != "1" ]; then
     log "installing locked runtime dependencies"
     "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --require-hashes -r "$_req_lock"
@@ -415,6 +657,9 @@ main() {
 
   [ -n "${HOME:-}" ] || die "HOME environment variable is not set"
 
+  APP_DATA_DIR="${CALIPER_DATA_DIR:-$HOME/Library/Application Support/Caliper}"
+  CACHE_DIR="$HOME/Library/Caches/Caliper"
+
   if [ -n "$PREFIX" ]; then
     case "$PREFIX" in
       /*) ;;
@@ -429,7 +674,6 @@ main() {
     CLI_LINK="$BIN_DIR/caliper"
     CLI_TARGET="../Applications/Caliper.app/Contents/MacOS/caliper"
     RUNTIME_DIR="${CALIPER_DATA_DIR:-$PREFIX/share/caliper}"
-    CACHE_DIR=""
     DEFAULT_MODE=0
   else
     if [ -w /Applications ]; then
@@ -441,8 +685,7 @@ main() {
     BIN_DIR="$HOME/.local/bin"
     CLI_LINK="$BIN_DIR/caliper"
     CLI_TARGET="$APP_BUNDLE/Contents/MacOS/caliper"
-    RUNTIME_DIR="${CALIPER_DATA_DIR:-$HOME/Library/Application Support/Caliper}"
-    CACHE_DIR="$HOME/Library/Caches/Caliper"
+    RUNTIME_DIR="$APP_DATA_DIR"
     DEFAULT_MODE=1
   fi
 
