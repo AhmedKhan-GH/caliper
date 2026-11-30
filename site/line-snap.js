@@ -73,9 +73,17 @@ export function snapOffset(track, px, vh, maxScroll) {
   return px;
 }
 
-// The largest height at or below `h` at which no text row in `el` crosses its bottom edge, for an
-// output area that opens with the scroll. A row appears when it fits in full.
-export function fitHeight(el, h) {
-  const row = rowAcross(textRows(el), h);
-  return row ? Math.max(0, Math.floor(row[0])) : h;
+// Opens `el` to about `h` pixels of border-box height, for an output area that opens with the
+// scroll. The height stops above any text row that does not fit in full. The padding keeps a box
+// from closing below a few pixels, so the box stays invisible until its first row fits.
+export function openTo(el, h) {
+  const rows = textRows(el);
+  const row = rowAcross(rows, h);
+  const H = row ? row[0] : h;
+  const cs = getComputedStyle(el);
+  const frame = cs.boxSizing === 'border-box' ? 0
+    : parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
+      + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+  el.style.maxHeight = `${Math.max(0, Math.floor(H - frame))}px`;
+  el.style.visibility = rows.length && H < rows[0][1] ? 'hidden' : '';
 }

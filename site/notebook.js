@@ -5,7 +5,7 @@
 // hands off into Native Workspace (#attribution).
 // The markup in index.html represents the final state for no-JS and reduced-motion viewers.
 
-import { snapOffset, fitHeight } from './line-snap.js?v=202611302000';
+import { snapOffset, openTo } from './line-snap.js?v=202611302030';
 
 const DATA_URL = 'assets/diffusion/';
 const DATA_MODULE_URL = './unet-data.js?v=202611301030';
@@ -450,7 +450,7 @@ function mountNotebook(section) {
       lastCell3Mode = 'hidden';
       el.style.display = 'none';
       el.style.opacity = '0';
-      el.style.maxHeight = '';
+      el.style.maxHeight = ''; el.style.visibility = '';
       el.style.marginBottom = '';
       el.style.overflow = '';
     } else if (p < 0.135 && !isReduced) {
@@ -459,13 +459,13 @@ function mountNotebook(section) {
       const gap = track ? (parseFloat(getComputedStyle(track).rowGap) || 8) : 8;
       el.style.display = '';
       el.style.opacity = revealK.toFixed(4);
-      el.style.maxHeight = '';
+      el.style.maxHeight = ''; el.style.visibility = '';
       el.style.marginBottom = '';
       el.style.overflow = '';
       const fullH = el.offsetHeight;
       if (fullH > 0) {
         el.style.overflow = 'hidden';
-        el.style.maxHeight = `${fitHeight(el, Math.ceil(fullH * revealK))}px`;
+        openTo(el, Math.ceil(fullH * revealK));
         el.style.marginBottom = `${(-gap * (1 - revealK)).toFixed(1)}px`;
       }
     } else {
@@ -473,7 +473,7 @@ function mountNotebook(section) {
       lastCell3Mode = 'shown';
       el.style.display = '';
       el.style.opacity = '';
-      el.style.maxHeight = '';
+      el.style.maxHeight = ''; el.style.visibility = '';
       el.style.marginBottom = '';
       el.style.overflow = '';
     }
@@ -804,23 +804,23 @@ function mountNotebook(section) {
       if (p < 0.31) {
         out3.style.display = 'none';
         out3.style.opacity = '0';
-        out3.style.maxHeight = '';
+        out3.style.maxHeight = ''; out3.style.visibility = '';
         out3.style.overflow = '';
       } else if (p < 0.36 && !reduced) {
         const openK = ease((p - 0.31) / 0.05);
         out3.style.display = '';
         out3.style.opacity = openK.toFixed(4);
-        out3.style.maxHeight = '';
+        out3.style.maxHeight = ''; out3.style.visibility = '';
         out3.style.overflow = '';
         const fullH = out3.offsetHeight;
         if (fullH > 0) {
           out3.style.overflow = 'hidden';
-          out3.style.maxHeight = `${fitHeight(out3, Math.ceil(fullH * openK))}px`;
+          openTo(out3, Math.ceil(fullH * openK));
         }
       } else {
         out3.style.display = '';
         out3.style.opacity = '1';
-        out3.style.maxHeight = '';
+        out3.style.maxHeight = ''; out3.style.visibility = '';
         out3.style.overflow = '';
       }
     }
@@ -830,22 +830,22 @@ function mountNotebook(section) {
       if (p < 0.36) {
         out4.style.display = 'none';
         out4.style.opacity = '0';
-        out4.style.maxHeight = '';
+        out4.style.maxHeight = ''; out4.style.visibility = '';
         out4.style.overflow = '';
       } else {
         out4.style.display = '';
         out4.style.opacity = '1';
         if (p < 0.375 && !reduced) {
           const open4 = ease((p - 0.36) / 0.015);
-          out4.style.maxHeight = '';
+          out4.style.maxHeight = ''; out4.style.visibility = '';
           out4.style.overflow = '';
           const h4 = out4.offsetHeight;
           if (h4 > 0) {
             out4.style.overflow = 'hidden';
-            out4.style.maxHeight = `${fitHeight(out4, Math.ceil(h4 * open4))}px`;
+            openTo(out4, Math.ceil(h4 * open4));
           }
         } else {
-          out4.style.maxHeight = '';
+          out4.style.maxHeight = ''; out4.style.visibility = '';
           out4.style.overflow = '';
         }
         if (!colsMeasured || forceRender) measureCols();

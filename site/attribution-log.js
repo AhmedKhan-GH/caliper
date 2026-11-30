@@ -2,7 +2,7 @@
 // Every command name, argument key, and return field matches origin/main:src/builder/commands/command_table.json.
 // Every tensor shape, stat, layer count, line count, and piece hash comes from real recorded data and piece_ref/.
 
-import { snapOffset } from './line-snap.js?v=202611302000';
+import { snapOffset } from './line-snap.js?v=202611302030';
 
 export const QUESTION = 'Where does each word of the prompt land in the image?';
 
