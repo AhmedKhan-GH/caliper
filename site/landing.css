@@ -34,8 +34,13 @@ body { background: transparent; }
 /* Hero: one centered block, slightly above the middle of the first screen. */
 .hero { display: flex; align-items: center; min-height: calc(100svh - 114px); padding: 48px 0 7svh; text-align: center; }
 .hero .inner { display: flex; flex-direction: column; align-items: center; }
-.hero-heading { margin: 0; max-width: 15em; font: 600 64px/1.06 "DM Sans", var(--text); letter-spacing: -.03em; color: var(--parchment); text-wrap: wrap; }   /* fills the top line: "Live instruments for machine" */
-.hero-subtitle { margin: 24px 0 0; max-width: 42em; font: 400 19px/1.55 "DM Sans", var(--text); color: var(--parchment); text-wrap: balance; }
+/* The hero keeps its desktop line breaks at every width. Each line stays whole, and the type shrinks with the page:
+   the longest heading line is 11.9em wide and the longest subtitle line 32.4em, so these sizes keep both inside the gutters.
+   DM Sans draws wider letters at small optical sizes, so each line pins the optical size it has on desktop. */
+.hero { --hero-gutters: 64px; }
+.hero-heading { margin: 0; font: 600 min(64px, calc((100vw - var(--hero-gutters)) / 12.2))/1.06 "DM Sans", var(--text); letter-spacing: -.03em; font-variation-settings: "opsz" 40; color: var(--parchment); }
+.hero-subtitle { margin: 24px 0 0; font: 400 min(19px, calc((100vw - var(--hero-gutters)) / 33.2))/1.55 "DM Sans", var(--text); font-variation-settings: "opsz" 19; color: var(--parchment); }
+.hero-line { display: block; white-space: nowrap; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 36px; }
 .hero-meta { margin: 18px 0 0; font: 400 14px/1.45 var(--text); letter-spacing: .02em; color: var(--secondary); }
 
@@ -98,8 +103,7 @@ body { background: transparent; }
   .unet-key { display: none; }
   .unet-view { margin: 0 6px 6px; }
   .hero { min-height: calc(100svh - 146px); padding: 32px 0 6svh; }
-  .hero-heading { font-size: min(40px, 11vw); text-wrap: balance; }   /* keeps "Live instruments" together down to the narrowest windows */
-  .hero-subtitle { font-size: 18px; }
+  .hero { --hero-gutters: 32px; }
   .hero-meta { margin-top: 14px; font-size: 12.5px; text-wrap: balance; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
   .demo-head .demo-title { margin-bottom: 12px; }
@@ -270,14 +274,14 @@ body { background: transparent; }
   .nb-tool { transition: none; }
 }
 
-/* Word Attribution: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js). The Agent runs its full
-   tool log in the main area while the Image sits at the side, then Word Attribution replaces Image in place and grows
-   into the main area while the Agent narrows to a summary sidebar. Sticky pin like demo 2. Classes use the at- prefix. */
-.attrib { --attrib-top: 61px; --at-atlas: url("./assets/attribution/frames.jpg"); position: relative; z-index: 4; height: calc(2 * (100svh - var(--attrib-top)) + 640vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
+/* Native Workspace: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js and finetune.js).
+   The Agent runs its tool log while the Image sits at the side, Word Attribution replaces Image in place and grows
+   into the main area, and the same window then transitions in place into the Fine-Tune and Fork training layout. */
+.attrib { --attrib-top: 61px; --at-atlas: url("./assets/attribution/frames.jpg"); position: relative; z-index: 4; height: calc(2 * (100svh - var(--attrib-top)) + 1240vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
 .at-head-pin { position: sticky; top: var(--attrib-top); z-index: 2; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; opacity: 0; pointer-events: none; }
 .at-stage { position: sticky; top: var(--attrib-top); z-index: 1; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; overflow-x: clip; pointer-events: none; }
 .at-stack { position: relative; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; }
-.at-appwrap { position: absolute; top: 0; bottom: 0; left: 50%; width: min(100%, 1040px); transform: translate3d(-50%, 0, 0); transform-origin: 50% 50%; }
+.at-appwrap { position: absolute; top: 0; left: 50%; width: 1040px; height: calc(100% / var(--at-fit, 1)); transform: translate3d(-50%, 0, 0) scale(var(--at-fit, 1)); transform-origin: 50% 0; }   /* --at-fit: attribution.js */
 .at-win { display: flex; flex-direction: column; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; pointer-events: auto; user-select: none; -webkit-user-select: none; }
 .at-app { position: absolute; inset: 0; }
 .at-title { flex: none; position: relative; display: flex; align-items: center; height: 32px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #393836; }
@@ -290,7 +294,12 @@ body { background: transparent; }
 .at-tabdiv { width: 1px; height: 16px; background: #3d3c3a; }
 .at-apptab { font-size: 11.5px; color: #c1baaa; }
 .at-live { font-size: 11px; color: #8f897c; }
-.at-body { flex: 1; min-height: 0; display: flex; }
+.at-work { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: #181715; }
+.at-body { flex: 1; min-height: 0; display: flex; will-change: opacity; }
+.at-ft-wrap { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; min-height: 0; background: #181715; will-change: opacity; }
+.at-ft-wrap[hidden] { display: none !important; }
+.at-ft-rmhead { display: none; flex: none; }
+.at-ft-mount { flex: 1; min-height: 0; min-width: 0; width: 100%; display: flex; }
 .at-dock { position: relative; flex: 1; min-width: 0; overflow: hidden; background: #181715; }
 .at-panel { display: flex; flex-direction: column; min-height: 0; background: #181715; }
 .at-dock > .at-panel { position: absolute; inset: 0; }
@@ -325,7 +334,7 @@ body { background: transparent; }
 
 /* Agent log items (Sternbild house tokens, square plates, collapsible tool rows) */
 .at-log-tool { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.at-t-head { display: flex; align-items: center; gap: 6px; min-height: 20px; padding: 1px 4px; margin: 0 -4px; white-space: nowrap; cursor: pointer; min-width: 0; transition: background-color .12s; }
+.at-t-head { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; height: auto; min-height: 20px; padding: 1px 46px 1px 4px; margin: 0 -4px; white-space: nowrap; cursor: pointer; min-width: 0; transition: background-color .12s; }
 .at-t-head:hover { background: #201f1c; }
 .at-t-head:focus-visible { outline: 1px solid #b38b59; outline-offset: -1px; }
 .at-t-dia { flex: none; width: 6px; height: 6px; transform: rotate(45deg); border: 1px solid #8f897c; background: transparent; }
@@ -334,13 +343,13 @@ body { background: transparent; }
 .at-t-caret { flex: none; width: 9px; font-size: 9px; line-height: 1; color: #8f897c; text-align: center; }
 .at-t-tag { flex: none; font: 400 10px/1 var(--text); letter-spacing: .09em; text-transform: uppercase; color: #b38b59; }
 .at-log-tool[data-state="done"] .at-t-tag { color: #8f897c; }
-.at-t-cmd { flex: none; font: 400 11.5px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #e8e0d0; }
+.at-t-cmd { flex: none; display: inline-flex; align-items: center; height: 18px; font: 400 11.5px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #e8e0d0; }
 .at-t-origin { flex: none; padding: 1px 4px; border: 1px solid #393836; font: 400 9.5px/1.1 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; text-transform: lowercase; }
-.at-t-args { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; font: 400 11px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
-.at-t-stat { margin-left: auto; flex: none; padding-left: 6px; font: 400 10.5px/1 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
+.at-t-args { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: break-word; font: 400 11px/1.3 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
+.at-t-stat { position: absolute; top: 1px; right: 4px; display: flex; align-items: center; height: 18px; font: 400 10.5px/1 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
 .at-log-tool[data-state="running"] .at-t-stat { color: #b38b59; }
-.at-t-res { margin-left: 14px; padding: 3px 8px; background: #141311; border-left: 1px solid #2c2b28; font: 400 11px/1.4 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.at-log-tool.is-open .at-t-res, .at-log-tool.is-user-open .at-t-res { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; text-overflow: clip; }
+.at-t-res { margin-left: 14px; padding: 3px 8px; background: #141311; border-left: 1px solid #2c2b28; font: 400 11px/1.4 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; white-space: pre-wrap; overflow-wrap: break-word; min-width: 0; }
+.at-log-tool.is-open .at-t-res, .at-log-tool.is-user-open .at-t-res { white-space: pre-wrap; overflow: visible; overflow-wrap: break-word; text-overflow: clip; }
 .at-t-detail { display: none; margin: 5px 0 2px; padding-top: 5px; border-top: 1px solid #2c2b28; color: #8f897c; font: 400 10.5px/1.42 "Plex Mono", ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .at-log-tool.is-open .at-t-detail, .at-log-tool.is-user-open .at-t-detail { display: block; }
 .at-t-files { margin-left: 14px; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; background: #12110f; border-left: 1px solid #2c2b28; min-width: 0; }
@@ -402,7 +411,7 @@ body { background: transparent; }
   .at-head-pin { padding: 12px 0; }
   .at-stage { padding: 12px 8px; overflow: clip; }
   .at-stage .demo-head.is-spacer { padding: 0 8px; }
-  .at-appwrap { left: 0; width: 100%; transform: none; }
+  .at-appwrap { left: 0; width: 100%; height: 100%; transform: none; }
   .at-body { flex-direction: column; }
   .at-agent { order: -1; width: auto; min-width: 0; height: calc(var(--at-ag-h, 31) * 1%); border-left: 0; border-top: 0; border-bottom: 1px solid #393836; }
   .at-vp { padding: 8px; }
@@ -427,6 +436,11 @@ body { background: transparent; }
   .at-stack { max-height: none; height: auto; }
   .at-appwrap { position: relative; top: auto; bottom: auto; left: auto; width: 100%; transform: none; }
   .at-app { position: relative; inset: auto; }
+  .at-work { flex: 0 0 auto; }
+  .at-body { flex: 0 0 auto; }
+  .at-ft-wrap, .at-ft-wrap[hidden] { display: flex !important; position: relative; inset: auto; z-index: auto; width: 100%; opacity: 1 !important; pointer-events: auto !important; border-top: 1px solid #393836; }
+  .at-ft-rmhead { display: block; }
+  .at-ft-mount { flex: 1 0 auto; min-height: 620px; }
   .at-dock { flex: 1 0 auto; display: flex; flex-direction: column; }
   .at-p-image { visibility: hidden; pointer-events: none; }
   .at-dock > .at-p-attr { position: relative; inset: auto; flex: 1 0 auto; min-height: 580px; opacity: 1 !important; pointer-events: auto !important; }
@@ -440,4 +454,5 @@ body { background: transparent; }
   .at-agent { width: auto; min-width: 0; height: auto; }
   .at-dock > .at-p-attr { min-height: 460px; }
   .at-stage3d { min-height: 360px; }
+  .at-ft-mount { min-height: 0; }
 }
