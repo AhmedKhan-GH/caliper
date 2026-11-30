@@ -744,9 +744,17 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
                                            : std::string("Install");
             const float btn_w = std::min(fw_full * 0.45f, bw(action));
             const float label_w = std::max(0.0f, fw_full - btn_w - m.gap);
-            L.feature_labels.push_back({x0, y, label_w, m.row});
+            const bool wrap = i < in.feature_wrap_summary.size() && in.feature_wrap_summary[i] &&
+                              i < in.feature_summaries.size() && !in.feature_summaries[i].empty();
+            float row_h = m.row;
+            if (wrap) {
+                const float sw = measure(in.feature_summaries[i], WidgetFont::label);
+                const float lines = std::ceil(sw / std::max(1.0f, label_w)) + 1.0f;
+                row_h = std::max(m.row, m.line + lines * m.line);
+            }
+            L.feature_labels.push_back({x0, y, label_w, row_h});
             L.feature_buttons.push_back({x0 + fw_full - btn_w, y, btn_w, m.row});
-            y += m.row + m.gap;
+            y += row_h + m.gap;
         }
     }
     *bottom = std::max(y, cy);
@@ -772,6 +780,128 @@ AgentSettingsLayout layout_agent_settings(const AgentSettingsLayoutInput& in, co
     float top = A.y + std::max(m.margin, std::round(A.h * m.top_share));
     if (top + h > A.bottom() - m.margin) top = std::max(A.y + m.margin, A.bottom() - m.margin - h);
     AgentSettingsLayout L = layout_in_window(in, m, measure, {x, std::round(top), w, h}, &bottom);
+    L.content_h = content_h;
+    return L;
+}
+
+namespace {
+
+FirstLaunchLayout layout_first_launch_in_window(const FirstLaunchLayoutInput& in, const AgentSettingsMetrics& m,
+                                                const WidgetMeasure& measure, const WidgetRect& window,
+                                                float* bottom) {
+    FirstLaunchLayout L;
+    L.window = window;
+    const WidgetRect& W = L.window;
+    auto bw = [&](const std::string& label) {
+        return std::round(measure(label, WidgetFont::label) + 2 * m.button_pad);
+    };
+    auto wrapped_h = [&](const std::string& text, float col_w) -> float {
+        if (text.empty()) return 0.0f;
+        const float tw = measure(text, WidgetFont::label);
+        const float lines = std::ceil(tw / std::max(1.0f, col_w)) + 1.0f;
+        return lines * m.line;
+    };
+
+    const float x0 = W.x + m.pad;
+    const float inner = std::max(0.0f, W.w - 2 * m.pad);
+    const std::string close_label = in.close_label.empty() ? std::string("esc Later") : in.close_label;
+    const float close_w = std::min(inner * 0.45f, bw(close_label));
+    L.title = {x0, W.y + m.pad, std::max(0.0f, inner - close_w - m.gap), m.row};
+    L.close = {x0 + inner - close_w, W.y + m.pad, close_w, m.row};
+
+    float y = L.title.bottom() + m.gap * 2;
+    if (!in.subtitle.empty()) {
+        const float sh = wrapped_h(in.subtitle, inner);
+        L.subtitle = {x0, y, inner, sh};
+        y += sh + m.gap * 2;
+    }
+
+    auto place_step = [&](const std::string& title, const std::string& summary, const std::string& action,
+                          bool show_skip, WidgetRect* r_title, WidgetRect* r_summary, WidgetRect* r_action,
+                          WidgetRect* r_skip) {
+        if (title.empty()) return;
+        const std::string act_label = action.empty() ? std::string("Install") : action;
+        float skip_w = 0.0f;
+        float act_w = bw(act_label);
+        if (show_skip) {
+            skip_w = bw("Skip");
+            const float max_ctrl = inner * 0.50f;
+            if (act_w + m.gap + skip_w > max_ctrl) {
+                const float scale = max_ctrl / std::max(1.0f, act_w + m.gap + skip_w);
+                act_w = std::floor(act_w * scale);
+                skip_w = std::floor(skip_w * scale);
+            }
+            *r_skip = {x0 + inner - skip_w, y, skip_w, m.row};
+            *r_action = {r_skip->x - m.gap - act_w, y, act_w, m.row};
+        } else {
+            act_w = std::min(inner * 0.45f, act_w);
+            *r_action = {x0 + inner - act_w, y, act_w, m.row};
+            *r_skip = {};
+        }
+        const float title_w = std::max(0.0f, r_action->x - m.gap - x0);
+        *r_title = {x0, y, title_w, m.row};
+        y += m.row + m.gap * 0.5f;
+        if (!summary.empty()) {
+            const float sh = wrapped_h(summary, inner);
+            *r_summary = {x0, y, inner, sh};
+            y += sh + m.gap * 2;
+        } else {
+            y += m.gap;
+        }
+    };
+
+    place_step(in.cli_title, in.cli_summary, in.cli_action, in.cli_skip, &L.cli_title, &L.cli_summary, &L.cli_action,
+               &L.cli_skip);
+    place_step(in.python_title, in.python_summary, in.python_action, in.python_skip, &L.python_title, &L.python_summary,
+               &L.python_action, &L.python_skip);
+
+    if (!in.feature_titles.empty()) {
+        y += m.gap;
+        L.features_title = {x0, y, inner, m.line};
+        y += m.line + m.gap;
+        const size_t count = in.feature_titles.size();
+        L.feature_labels.reserve(count);
+        L.feature_buttons.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const std::string action = (i < in.feature_actions.size() && !in.feature_actions[i].empty())
+                                           ? in.feature_actions[i]
+                                           : std::string("Install");
+            const float btn_w = std::min(inner * 0.45f, bw(action));
+            const float label_w = std::max(0.0f, inner - btn_w - m.gap);
+            L.feature_labels.push_back({x0, y, label_w, m.row});
+            L.feature_buttons.push_back({x0 + inner - btn_w, y, btn_w, m.row});
+            y += m.row + m.gap;
+        }
+    }
+
+    if (!in.note.empty()) {
+        y += m.gap;
+        const float nh = wrapped_h(in.note, inner);
+        L.note = {x0, y, inner, nh};
+        y += nh + m.gap;
+    }
+
+    *bottom = y;
+    return L;
+}
+
+}  // namespace
+
+FirstLaunchLayout layout_first_launch_setup(const FirstLaunchLayoutInput& in, const AgentSettingsMetrics& m,
+                                            const WidgetMeasure& measure) {
+    const WidgetRect& A = in.area;
+    const float max_w = std::max(0.0f, A.w - 2 * m.margin);
+    const float target_w = std::min(A.w * m.share_w, std::round(m.min_w * 1.32f));
+    const float w = std::round(std::min(max_w, std::max(std::min(m.min_w, max_w), target_w)));
+    const float avail = std::max(0.0f, A.h - 2 * m.margin);
+    const float x = std::round(A.x + (A.w - w) * 0.5f);
+    float bottom = 0.0f;
+    layout_first_launch_in_window(in, m, measure, {x, A.y + m.margin, w, avail}, &bottom);
+    const float content_h = std::round(bottom - (A.y + m.margin) + m.pad);
+    const float h = std::round(std::min(avail, content_h));
+    float top = A.y + std::max(m.margin, std::round(A.h * m.top_share));
+    if (top + h > A.bottom() - m.margin) top = std::max(A.y + m.margin, A.bottom() - m.margin - h);
+    FirstLaunchLayout L = layout_first_launch_in_window(in, m, measure, {x, std::round(top), w, h}, &bottom);
     L.content_h = content_h;
     return L;
 }
@@ -940,6 +1070,32 @@ std::string extract_install_error_note(const std::string& err, const std::string
     return "Install failed";
 }
 
+constexpr const char* kFirstLaunchSubtitle =
+    "Optional setup for a disk-image install. Skipped steps stay available in Settings (\xe2\x8c\x98,).";
+
+bool read_first_launch_state(const std::string& path, bool* cli_skipped, bool* python_skipped) {
+    *cli_skipped = false;
+    *python_skipped = false;
+    if (path.empty()) return true;
+    const std::string text = read_file(path, 64 << 10);
+    if (text.empty()) return true;
+    const json j = json::parse(text, nullptr, false);
+    if (!j.is_object()) return false;
+    if (j.contains("cli_skipped") && j["cli_skipped"].is_boolean()) {
+        *cli_skipped = j["cli_skipped"].get<bool>();
+    }
+    if (j.contains("python_skipped") && j["python_skipped"].is_boolean()) {
+        *python_skipped = j["python_skipped"].get<bool>();
+    }
+    return true;
+}
+
+bool write_first_launch_state(const std::string& path, bool cli_skipped, bool python_skipped, std::string* why) {
+    if (path.empty()) return true;
+    const json j = {{"cli_skipped", cli_skipped}, {"python_skipped", python_skipped}};
+    return write_atomic(path, j.dump(1) + "\n", why);
+}
+
 }  // namespace
 
 struct AgentSettings::OllamaDetectShared {
@@ -957,10 +1113,14 @@ struct AgentSettings::FeatureProbeShared {
 };
 
 struct AgentSettings::FeatureInstallShared {
+    enum class Kind { feature, cli, runtime };
+
     std::mutex m;
     std::atomic<bool> cancel{false};
     bool done = false;
     std::int64_t pid = 0;   // active child pid while running and not yet reaped
+    Kind kind = Kind::feature;
+    bool from_first_launch = false;
     std::string feature_id;
     std::string feature_title;
     bool ok = false;
@@ -969,7 +1129,9 @@ struct AgentSettings::FeatureInstallShared {
 
     static void run(const std::shared_ptr<FeatureInstallShared>& shared,
                     const acp::SpawnOptions& spawn,
-                    const std::string& runtime_dir) {
+                    const std::string& runtime_dir,
+                    const std::string& installer_script,
+                    const std::string& home_dir) {
         constexpr std::size_t kMaxOutput = 4u << 20;
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
@@ -1069,7 +1231,7 @@ struct AgentSettings::FeatureInstallShared {
         if (!ok) {
             note = extract_install_error_note(r.err, r.out, r.timed_out, r.error);
         }
-        SetupEnvironmentState refreshed = probe_setup_environment(runtime_dir);
+        SetupEnvironmentState refreshed = probe_setup_environment(runtime_dir, installer_script, home_dir);
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
             shared->done = true;
@@ -1099,11 +1261,19 @@ void AgentSettings::start(Options o) {
     options_ = std::move(o);
     ollama_offer_ = {};
     setup_state_ = {};
+    setup_probed_ = false;
+    cli_skipped_ = false;
+    python_skipped_ = false;
+    first_launch_dismissed_ = false;
+    first_launch_features_session_ = false;
+    first_launch_shown_ = false;
+    installing_step_.clear();
     installing_feature_.clear();
     feature_note_.clear();
     std::string why;
     if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log)
         options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
+    read_first_launch_state(options_.first_launch_path, &cli_skipped_, &python_skipped_);
     // First run with no provider set up: one short local-only probe on loopback.
     if (data_.preset.empty() && !options_.ollama_detect_url.empty()) {
         auto shared = std::make_shared<OllamaDetectShared>();
@@ -1117,7 +1287,7 @@ void AgentSettings::start(Options o) {
             shared->done = true;
         }).detach();
     }
-    if (!options_.setup_runtime_dir.empty()) {
+    if (!options_.setup_runtime_dir.empty() || !options_.installer_script.empty()) {
         refresh_features();
     }
 }
@@ -1144,8 +1314,13 @@ bool AgentSettings::accept_ollama_offer() {
     return true;
 }
 
+bool AgentSettings::has_setup_controls() const {
+    return setup_probed_ && (!setup_state_.installer_script.empty() || setup_state_.has_python);
+}
+
 bool AgentSettings::has_python_features() const {
-    return !options_.setup_runtime_dir.empty() && setup_state_.has_python;
+    return (!options_.setup_runtime_dir.empty() || !options_.installer_script.empty()) &&
+           setup_probed_ && setup_state_.has_python;
 }
 
 const std::vector<SetupFeatureStatus>& AgentSettings::python_features() const {
@@ -1165,6 +1340,38 @@ bool AgentSettings::features_busy() const {
     return false;
 }
 
+std::string AgentSettings::cli_action_text() const {
+    if (setup_state_.has_cli) return "Installed";
+    if (installing_step_ == "cli") return "Installing...";
+    return "Install";
+}
+
+std::string AgentSettings::runtime_action_text() const {
+    if (setup_state_.has_python) return "Installed";
+    if (installing_step_ == "python") return "Setting up...";
+    return "Set Up";
+}
+
+std::string AgentSettings::first_launch_cli_action_text() const {
+    if (setup_state_.has_cli) return "Installed";
+    if (installing_step_ == "cli") return "Installing...";
+    if (cli_skipped_) return "Skipped";
+    return "Install";
+}
+
+std::string AgentSettings::first_launch_runtime_action_text() const {
+    if (setup_state_.has_python) return "Installed";
+    if (installing_step_ == "python") return "Setting up...";
+    if (python_skipped_) return "Skipped";
+    return "Set Up";
+}
+
+std::string AgentSettings::first_launch_close_label() const {
+    const bool cli_settled = setup_state_.has_cli || cli_skipped_;
+    const bool py_settled = setup_state_.has_python || python_skipped_;
+    return (cli_settled && py_settled) ? std::string("Done") : std::string("esc Later");
+}
+
 std::string AgentSettings::feature_action_text(const SetupFeatureStatus& feature) const {
     if (feature.installed) return "Installed";
     if (installing_feature_ == feature.id) return "Installing...";
@@ -1172,29 +1379,169 @@ std::string AgentSettings::feature_action_text(const SetupFeatureStatus& feature
     return "Install";
 }
 
+bool AgentSettings::has_first_launch_offer() const {
+    if (!setup_probed_ || setup_state_.installer_script.empty() || first_launch_dismissed_) return false;
+    return (!setup_state_.has_cli && !cli_skipped_) ||
+           (!setup_state_.has_python && !python_skipped_) ||
+           first_launch_features_session_;
+}
+
+void AgentSettings::save_first_launch() {
+    if (options_.first_launch_path.empty()) return;
+    std::string why;
+    if (!write_first_launch_state(options_.first_launch_path, cli_skipped_, python_skipped_, &why) && options_.log) {
+        options_.log("setup", "first-launch", why);
+    }
+}
+
+void AgentSettings::skip_cli_setup() {
+    cli_skipped_ = true;
+    save_first_launch();
+    bump();
+}
+
+void AgentSettings::skip_python_setup() {
+    python_skipped_ = true;
+    save_first_launch();
+    bump();
+}
+
+void AgentSettings::dismiss_first_launch() {
+    first_launch_dismissed_ = true;
+    first_launch_shown_ = false;
+}
+
 void AgentSettings::refresh_features() {
-    if (options_.setup_runtime_dir.empty() || !installing_feature_.empty() || feature_install_) return;
+    if ((options_.setup_runtime_dir.empty() && options_.installer_script.empty()) ||
+        !installing_feature_.empty() || !installing_step_.empty() || feature_install_) {
+        return;
+    }
     if (feature_probe_) {
         feature_probe_->cancel.store(true);
     }
     auto shared = std::make_shared<FeatureProbeShared>();
     feature_probe_ = shared;
     const std::string runtime_dir = options_.setup_runtime_dir;
-    std::thread([shared, runtime_dir] {
+    const std::string installer_script = options_.installer_script;
+    const std::string home_dir = options_.setup_home_dir;
+    std::thread([shared, runtime_dir, installer_script, home_dir] {
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
             shared->done = true;
             return;
         }
-        SetupEnvironmentState found = probe_setup_environment(runtime_dir);
+        SetupEnvironmentState found = probe_setup_environment(runtime_dir, installer_script, home_dir);
         std::lock_guard<std::mutex> lock(shared->m);
         if (!shared->cancel.load()) shared->state = std::move(found);
         shared->done = true;
     }).detach();
 }
 
+bool AgentSettings::install_cli() {
+    if (features_busy() || !installing_feature_.empty() || !installing_step_.empty() || feature_install_) {
+        return false;
+    }
+    if (setup_state_.has_cli) return false;
+    if (setup_state_.installer_script.empty()) {
+        feature_note_ = "Bundled installer not found";
+        return false;
+    }
+    const std::vector<std::string> argv = build_cli_install_argv(setup_state_);
+    if (argv.empty()) {
+        feature_note_ = "Install command unavailable";
+        return false;
+    }
+    if (feature_probe_) {
+        feature_probe_->cancel.store(true);
+        feature_probe_.reset();
+    }
+    feature_note_.clear();
+    installing_step_ = "cli";
+
+    const std::string runtime_dir =
+        setup_state_.runtime_dir.empty() ? options_.setup_runtime_dir : setup_state_.runtime_dir;
+    const std::string installer_script = options_.installer_script;
+    const std::string home_override = options_.setup_home_dir;
+    const std::string home_env = !setup_state_.home_dir.empty() ? setup_state_.home_dir : options_.setup_home_dir;
+
+    acp::SpawnOptions spawn;
+    spawn.argv = argv;
+    spawn.inherit_environment = true;
+    spawn.new_process_group = true;
+    if (!home_env.empty()) {
+        spawn.env.push_back({"HOME", home_env});
+    }
+    if (!runtime_dir.empty()) {
+        spawn.env.push_back({caliper_env::kDataDir, runtime_dir});
+    }
+
+    auto shared = std::make_shared<FeatureInstallShared>();
+    shared->kind = FeatureInstallShared::Kind::cli;
+    shared->feature_title = "caliper command";
+    feature_install_ = shared;
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override);
+    }).detach();
+    return true;
+}
+
+bool AgentSettings::install_runtime() {
+    if (features_busy() || !installing_feature_.empty() || !installing_step_.empty() || feature_install_) {
+        return false;
+    }
+    if (setup_state_.has_python) return false;
+    if (setup_state_.installer_script.empty()) {
+        feature_note_ = "Bundled installer not found";
+        return false;
+    }
+    const std::vector<std::string> argv = build_runtime_install_argv(setup_state_);
+    if (argv.empty()) {
+        feature_note_ = "Install command unavailable";
+        return false;
+    }
+    const bool from_first_launch = has_first_launch_offer() && !open_;
+    if (feature_probe_) {
+        feature_probe_->cancel.store(true);
+        feature_probe_.reset();
+    }
+    feature_note_.clear();
+    installing_step_ = "python";
+
+    const std::string runtime_dir =
+        setup_state_.runtime_dir.empty() ? options_.setup_runtime_dir : setup_state_.runtime_dir;
+    const std::string installer_script = options_.installer_script;
+    const std::string home_override = options_.setup_home_dir;
+    const std::string home_env = !setup_state_.home_dir.empty() ? setup_state_.home_dir : options_.setup_home_dir;
+
+    acp::SpawnOptions spawn;
+    spawn.argv = argv;
+    spawn.inherit_environment = true;
+    spawn.new_process_group = true;
+    if (!home_env.empty()) {
+        spawn.env.push_back({"HOME", home_env});
+    }
+    if (!runtime_dir.empty()) {
+        spawn.env.push_back({caliper_env::kDataDir, runtime_dir});
+        spawn.env.push_back(
+            {"UV_PYTHON_INSTALL_DIR", (std::filesystem::path(runtime_dir) / "python").string()});
+    }
+
+    auto shared = std::make_shared<FeatureInstallShared>();
+    shared->kind = FeatureInstallShared::Kind::runtime;
+    shared->from_first_launch = from_first_launch;
+    shared->feature_title = "Python environment";
+    feature_install_ = shared;
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override);
+    }).detach();
+    return true;
+}
+
 bool AgentSettings::install_feature(const std::string& id) {
-    if (!has_python_features() || features_busy() || !installing_feature_.empty()) return false;
+    if (!has_python_features() || features_busy() || !installing_feature_.empty() || !installing_step_.empty() ||
+        feature_install_) {
+        return false;
+    }
     const SetupFeatureStatus* target = nullptr;
     for (const SetupFeatureStatus& f : setup_state_.features) {
         if (f.id == id) {
@@ -1221,6 +1568,8 @@ bool AgentSettings::install_feature(const std::string& id) {
 
     const std::string runtime_dir =
         setup_state_.runtime_dir.empty() ? options_.setup_runtime_dir : setup_state_.runtime_dir;
+    const std::string installer_script = options_.installer_script;
+    const std::string home_override = options_.setup_home_dir;
     acp::SpawnOptions spawn;
     spawn.argv = argv;
     spawn.inherit_environment = true;
@@ -1231,10 +1580,13 @@ bool AgentSettings::install_feature(const std::string& id) {
     }
 
     auto shared = std::make_shared<FeatureInstallShared>();
+    shared->kind = FeatureInstallShared::Kind::feature;
     shared->feature_id = target->id;
     shared->feature_title = target->title;
     feature_install_ = shared;
-    std::thread([shared, spawn, runtime_dir] { FeatureInstallShared::run(shared, spawn, runtime_dir); }).detach();
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override);
+    }).detach();
     return true;
 }
 
@@ -1488,7 +1840,11 @@ void AgentSettings::frame() {
         }
         if (ready) {
             feature_probe_.reset();
+            setup_probed_ = true;
             setup_state_ = std::move(found);
+            if (options_.python.empty() && setup_state_.has_python && !setup_state_.python_exe.empty()) {
+                options_.python = setup_state_.python_exe;
+            }
             if (has_python_features() && setup_state_.uv_exe.empty()) {
                 feature_note_ = kUvMissingNote;
             } else if (feature_note_ == kUvMissingNote) {
@@ -1499,6 +1855,8 @@ void AgentSettings::frame() {
     }
     if (feature_install_) {
         bool ready = false;
+        FeatureInstallShared::Kind kind = FeatureInstallShared::Kind::feature;
+        bool from_first_launch = false;
         std::string title;
         bool ok = false;
         std::string note;
@@ -1507,6 +1865,8 @@ void AgentSettings::frame() {
             std::lock_guard<std::mutex> lock(feature_install_->m);
             if (feature_install_->done) {
                 ready = true;
+                kind = feature_install_->kind;
+                from_first_launch = feature_install_->from_first_launch;
                 title = std::move(feature_install_->feature_title);
                 ok = feature_install_->ok;
                 note = std::move(feature_install_->note);
@@ -1516,14 +1876,30 @@ void AgentSettings::frame() {
         if (ready) {
             feature_install_.reset();
             installing_feature_.clear();
+            installing_step_.clear();
+            setup_probed_ = true;
             setup_state_ = std::move(found);
             if (ok) {
                 feature_note_.clear();
+                if (kind == FeatureInstallShared::Kind::runtime) {
+                    if (from_first_launch && setup_state_.has_python) {
+                        first_launch_features_session_ = true;
+                    }
+                    if (options_.python.empty() && setup_state_.has_python && !setup_state_.python_exe.empty()) {
+                        options_.python = setup_state_.python_exe;
+                    }
+                }
             } else {
                 feature_note_ = note.empty() ? std::string("Install failed") : note;
             }
             if (options_.log) {
-                options_.log("python feature", title, ok ? "installed" : feature_note_);
+                if (kind == FeatureInstallShared::Kind::cli) {
+                    options_.log("setup", "caliper command", ok ? "installed" : feature_note_);
+                } else if (kind == FeatureInstallShared::Kind::runtime) {
+                    options_.log("setup", "Python environment", ok ? "installed" : feature_note_);
+                } else {
+                    options_.log("python feature", title, ok ? "installed" : feature_note_);
+                }
             }
             bump();
         }
@@ -1689,15 +2065,81 @@ std::vector<std::string> AgentSettings::visible_text() const {
     if (!st.empty()) out.push_back(st);
     const std::string cache = cache_note();
     if (!cache.empty()) out.push_back(cache);
-    if (has_python_features()) {
-        out.push_back("Python Features");
+    if (has_setup_controls()) {
+        const bool has_installer = !setup_state_.installer_script.empty();
+        out.push_back(has_installer ? "Command Line & Python" : "Python Features");
         if (!feature_note_.empty()) out.push_back(feature_note_);
+        if (has_installer) {
+            out.push_back("caliper Command");
+            out.push_back(cli_setup_change_summary(setup_state_));
+            out.push_back(cli_action_text());
+            out.push_back("Python Environment");
+            out.push_back(runtime_setup_change_summary(setup_state_));
+            out.push_back(runtime_action_text());
+        }
+        if (has_python_features()) {
+            for (const SetupFeatureStatus& f : setup_state_.features) {
+                out.push_back(f.title);
+                out.push_back(feature_action_text(f));
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> AgentSettings::first_launch_visible_text() const {
+    if (!has_first_launch_offer()) return {};
+    std::vector<std::string> out;
+    out.push_back("First-Launch Setup");
+    out.push_back(first_launch_close_label());
+    out.push_back(kFirstLaunchSubtitle);
+
+    out.push_back("caliper Command");
+    out.push_back(cli_setup_change_summary(setup_state_));
+    const std::string cli_act = first_launch_cli_action_text();
+    out.push_back(cli_act);
+    if (cli_act == "Install") out.push_back("Skip");
+
+    out.push_back("Private Python Environment");
+    out.push_back(runtime_setup_change_summary(setup_state_));
+    const std::string py_act = first_launch_runtime_action_text();
+    out.push_back(py_act);
+    if (py_act == "Set Up") out.push_back("Skip");
+
+    if (setup_state_.has_python) {
+        out.push_back("Python Features");
         for (const SetupFeatureStatus& f : setup_state_.features) {
             out.push_back(f.title);
             out.push_back(feature_action_text(f));
         }
     }
+    if (!feature_note_.empty()) out.push_back(feature_note_);
     return out;
+}
+
+FirstLaunchLayoutInput AgentSettings::first_launch_layout_input(const WidgetRect& area) const {
+    FirstLaunchLayoutInput in;
+    in.area = area;
+    if (!has_first_launch_offer()) return in;
+    in.close_label = first_launch_close_label();
+    in.subtitle = kFirstLaunchSubtitle;
+    in.cli_title = "caliper Command";
+    in.cli_summary = cli_setup_change_summary(setup_state_);
+    in.cli_action = first_launch_cli_action_text();
+    in.cli_skip = in.cli_action == "Install";
+    in.python_title = "Private Python Environment";
+    in.python_summary = runtime_setup_change_summary(setup_state_);
+    in.python_action = first_launch_runtime_action_text();
+    in.python_skip = in.python_action == "Set Up";
+    if (setup_state_.has_python) {
+        for (const SetupFeatureStatus& f : setup_state_.features) {
+            in.feature_titles.push_back(f.title);
+            in.feature_summaries.push_back(f.summary);
+            in.feature_actions.push_back(feature_action_text(f));
+        }
+    }
+    in.note = feature_note_;
+    return in;
 }
 
 AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) const {
@@ -1723,13 +2165,29 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
         in.rules = (int)permissions_.rules().size();
         if (permissions_.note) in.perm_note = permissions_.note();
     }
-    if (has_python_features()) {
-        for (const SetupFeatureStatus& f : setup_state_.features) {
-            in.feature_titles.push_back(f.title);
-            in.feature_summaries.push_back(f.summary);
-            in.feature_actions.push_back(feature_action_text(f));
+    if (has_setup_controls()) {
+        const bool has_installer = !setup_state_.installer_script.empty();
+        if (has_installer) {
+            in.feature_titles.push_back("caliper Command");
+            in.feature_summaries.push_back(cli_setup_change_summary(setup_state_));
+            in.feature_actions.push_back(cli_action_text());
+            in.feature_wrap_summary.push_back(true);
+
+            in.feature_titles.push_back("Python Environment");
+            in.feature_summaries.push_back(runtime_setup_change_summary(setup_state_));
+            in.feature_actions.push_back(runtime_action_text());
+            in.feature_wrap_summary.push_back(true);
         }
-        in.feature_actions_enabled = installing_feature_.empty() && !setup_state_.uv_exe.empty();
+        if (has_python_features()) {
+            for (const SetupFeatureStatus& f : setup_state_.features) {
+                in.feature_titles.push_back(f.title);
+                in.feature_summaries.push_back(f.summary);
+                in.feature_actions.push_back(feature_action_text(f));
+                if (has_installer) in.feature_wrap_summary.push_back(false);
+            }
+        }
+        in.feature_actions_enabled = installing_feature_.empty() && installing_step_.empty() &&
+                                     (has_installer || !setup_state_.uv_exe.empty());
         in.feature_note = feature_note_;
     }
     return in;
@@ -1753,6 +2211,7 @@ void AgentSettings::shutdown() {
         }
         feature_install_.reset();
     }
+    installing_step_.clear();
     installing_feature_.clear();
     if (runner_ && runner_->shared) {
         // A probe still running: its child, which may hold the key in its
@@ -2137,12 +2596,13 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
                     rules.empty() ? std::string("None") : "+" + std::to_string(rules.size() - lay.rules.size()));
     }
 
-    // Python Features: optional packages in the managed Python runtime.
-    if (!lay.features_title.empty() && has_python_features()) {
+    // Command Line & Python / Python Features: setup actions and optional packages.
+    if (!lay.features_title.empty() && has_setup_controls()) {
+        const bool has_installer = !setup_state_.installer_script.empty();
         dl->AddLine(ImVec2(lay.features_title.x, lay.features_title.y - m.gap),
                     ImVec2(lay.features_title.right(), lay.features_title.y - m.gap), L.rule_faint);
         text_at(dl, L.ui, L.small_size, ImVec2(lay.features_title.x, lay.features_title.y), L.faint,
-                "Python Features");
+                has_installer ? "Command Line & Python" : "Python Features");
         if (!lay.features_note.empty() && !feature_note_.empty()) {
             dl->PushClipRect(ImVec2(lay.features_note.x, lay.features_note.y),
                              ImVec2(lay.features_note.right(), lay.features_note.bottom()), true);
@@ -2151,37 +2611,73 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
                         feature_note_.c_str(), nullptr, lay.features_note.w);
             dl->PopClipRect();
         }
+        struct SetupRow {
+            enum class Kind { cli, runtime, feature };
+            Kind kind = Kind::feature;
+            std::string id;
+            std::string title;
+            std::string summary;
+            std::string action;
+            bool wrap_summary = false;
+        };
+        std::vector<SetupRow> rows;
+        if (has_installer) {
+            rows.push_back({SetupRow::Kind::cli, "cli", "caliper Command",
+                            cli_setup_change_summary(setup_state_), cli_action_text(), true});
+            rows.push_back({SetupRow::Kind::runtime, "python", "Python Environment",
+                            runtime_setup_change_summary(setup_state_), runtime_action_text(), true});
+        }
+        if (has_python_features()) {
+            for (const SetupFeatureStatus& f : python_features()) {
+                rows.push_back({SetupRow::Kind::feature, f.id, f.title, f.summary, feature_action_text(f), false});
+            }
+        }
         const float small_ty = (m.row - extent(L.ui, L.small_size, "Ag").y) * 0.5f;
-        const auto& features = python_features();
-        for (size_t i = 0;
-             i < features.size() && i < lay.feature_labels.size() && i < lay.feature_buttons.size(); ++i) {
-            const SetupFeatureStatus& f = features[i];
+        const float line_ty = (m.line - extent(L.ui, L.ui_size, "Ag").y) * 0.5f;
+        const bool idle = installing_feature_.empty() && installing_step_.empty() && !features_busy();
+        for (size_t i = 0; i < rows.size() && i < lay.feature_labels.size() && i < lay.feature_buttons.size(); ++i) {
+            const SetupRow& row = rows[i];
             const WidgetRect& lr = lay.feature_labels[i];
             const WidgetRect& br = lay.feature_buttons[i];
             if (!lr.empty()) {
                 dl->PushClipRect(ImVec2(lr.x, lr.y), ImVec2(lr.right(), lr.bottom()), true);
-                text_at(dl, L.ui, L.ui_size, ImVec2(lr.x, lr.y + ty), L.text, f.title);
-                if (!f.summary.empty()) {
-                    const float sx = lr.x + extent(L.ui, L.ui_size, f.title).x + m.gap;
-                    if (sx < lr.right()) {
-                        text_at(dl, L.ui, L.small_size, ImVec2(sx, lr.y + small_ty), L.faint,
-                                "\xe2\x80\x94 " + f.summary);
+                if (row.wrap_summary) {
+                    text_at(dl, L.ui, L.ui_size, ImVec2(lr.x, lr.y + line_ty), L.text, row.title);
+                    if (!row.summary.empty()) {
+                        dl->AddText(L.ui ? L.ui : ImGui::GetFont(), L.small_size,
+                                    ImVec2(std::round(lr.x), std::round(lr.y + m.line)), L.faint,
+                                    row.summary.c_str(), nullptr, lr.w);
+                    }
+                } else {
+                    text_at(dl, L.ui, L.ui_size, ImVec2(lr.x, lr.y + ty), L.text, row.title);
+                    if (!row.summary.empty()) {
+                        const float sx = lr.x + extent(L.ui, L.ui_size, row.title).x + m.gap;
+                        if (sx < lr.right()) {
+                            text_at(dl, L.ui, L.small_size, ImVec2(sx, lr.y + small_ty), L.faint,
+                                    "\xe2\x80\x94 " + row.summary);
+                        }
                     }
                 }
                 dl->PopClipRect();
             }
-            const std::string action = feature_action_text(f);
-            if (action == "Installed" || action == "Unavailable") {
-                const ImVec2 e = extent(L.ui, L.ui_size, action);
+            if (row.action == "Installed" || row.action == "Unavailable") {
+                const ImVec2 e = extent(L.ui, L.ui_size, row.action);
                 text_at(dl, L.ui, L.ui_size,
-                        ImVec2(br.x + (br.w - e.x) * 0.5f, br.y + (br.h - e.y) * 0.5f), L.faint, action);
-            } else if (action == "Installing...") {
-                tag(L, dl, br, action, L.accent);
+                        ImVec2(br.x + (br.w - e.x) * 0.5f, br.y + (br.h - e.y) * 0.5f), L.faint, row.action);
+            } else if (row.action == "Installing..." || row.action == "Setting up...") {
+                tag(L, dl, br, row.action, L.accent);
+            } else if (row.kind == SetupRow::Kind::cli) {
+                if (house_button(L, dl, br, "##setup.install.cli", row.action, idle)) {
+                    install_cli();
+                }
+            } else if (row.kind == SetupRow::Kind::runtime) {
+                if (house_button(L, dl, br, "##setup.install.python", row.action, idle)) {
+                    install_runtime();
+                }
             } else {
-                const bool can_install =
-                    installing_feature_.empty() && !features_busy() && !setup_state_.uv_exe.empty();
-                if (house_button(L, dl, br, ("##feature.install." + f.id).c_str(), action, can_install)) {
-                    install_feature(f.id);
+                const bool can_install = idle && !setup_state_.uv_exe.empty();
+                if (house_button(L, dl, br, ("##feature.install." + row.id).c_str(), row.action, can_install)) {
+                    install_feature(row.id);
                 }
             }
         }
@@ -2198,6 +2694,212 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
         !ImGui::GetIO().WantTextInput)
         set_open(false);
+    ImGui::End();
+}
+
+namespace {
+
+void shift_first_launch_layout(FirstLaunchLayout* L, float dy) {
+    auto s = [dy](WidgetRect& r) {
+        if (!r.empty()) r.y += dy;
+    };
+    auto sv = [dy](std::vector<WidgetRect>& v) {
+        for (WidgetRect& r : v) {
+            if (!r.empty()) r.y += dy;
+        }
+    };
+    s(L->subtitle);
+    s(L->cli_title);
+    s(L->cli_summary);
+    s(L->cli_action);
+    s(L->cli_skip);
+    s(L->python_title);
+    s(L->python_summary);
+    s(L->python_action);
+    s(L->python_skip);
+    s(L->features_title);
+    sv(L->feature_labels);
+    sv(L->feature_buttons);
+    s(L->note);
+}
+
+}  // namespace
+
+void AgentSettings::draw_first_launch(float x, float y, float w, float h, const BlueprintLook& L) {
+    if (!has_first_launch_offer()) {
+        first_launch_shown_ = false;
+        return;
+    }
+    const AgentSettingsMetrics m = AgentSettingsMetrics::for_text_scale(L.text_scale);
+    const WidgetMeasure measure = [&L](const std::string& t, WidgetFont f) {
+        return f == WidgetFont::mono ? extent(L.mono, L.mono_size, t).x : extent(L.ui, L.ui_size, t).x;
+    };
+    const FirstLaunchLayoutInput in = first_launch_layout_input({x, y, w, h});
+    FirstLaunchLayout lay = layout_first_launch_setup(in, m, measure);
+    const WidgetRect& W = lay.window;
+    ImGui::SetNextWindowPos(ImVec2(W.x, W.y));
+    ImGui::SetNextWindowSize(ImVec2(W.w, W.h));
+    if (!first_launch_shown_) {
+        ImGui::SetNextWindowFocus();
+        first_launch_shown_ = true;
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(L.ground));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                                   ImGuiWindowFlags_NoScrollWithMouse;
+    const bool shown = ImGui::Begin("##first_launch_setup", nullptr, flags);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (!shown) {
+        ImGui::End();
+        return;
+    }
+
+    ImDrawList* outer_dl = ImGui::GetWindowDrawList();
+    outer_dl->AddRect(ImVec2(W.x, W.y), ImVec2(W.right(), W.bottom()), L.rule, 0.0f, 0, 1.0f);
+    const float ty = (m.row - extent(L.ui, L.ui_size, "Ag").y) * 0.5f;
+    const float small_ty = (m.row - extent(L.ui, L.small_size, "Ag").y) * 0.5f;
+
+    // Header strip.
+    text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.title.x, lay.title.y + ty), L.text, "First-Launch Setup");
+    const bool done_lit = in.close_label == "Done";
+    if (house_button(L, outer_dl, lay.close, "##first_launch.close", in.close_label, true, done_lit)) {
+        dismiss_first_launch();
+    }
+    const float divider_y = lay.title.bottom() + m.gap;
+    outer_dl->AddLine(ImVec2(W.x + m.pad, divider_y), ImVec2(W.right() - m.pad, divider_y), L.rule_faint);
+
+    const bool scrollable = lay.content_h > W.h + 0.5f;
+    float scroll_y = 0.0f;
+    ImDrawList* dl = outer_dl;
+    bool body_open = true;
+    if (scrollable) {
+        const float body_y = divider_y + 1.0f;
+        const float body_h = std::max(1.0f, W.bottom() - body_y - 1.0f);
+        ImGui::SetCursorScreenPos(ImVec2(W.x + 1.0f, body_y));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        body_open = ImGui::BeginChild("##first_launch_setup.body", ImVec2(std::max(1.0f, W.w - 2.0f), body_h),
+                                      ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        ImGui::PopStyleVar();
+        if (body_open) {
+            scroll_y = ImGui::GetScrollY();
+            if (scroll_y != 0.0f) shift_first_launch_layout(&lay, -scroll_y);
+            dl = ImGui::GetWindowDrawList();
+        }
+    }
+
+    if (body_open) {
+        const bool idle = installing_feature_.empty() && installing_step_.empty() && !features_busy();
+        auto draw_wrapped = [&](const WidgetRect& r, float font_size, ImU32 col, const std::string& text) {
+            if (r.empty() || text.empty()) return;
+            dl->PushClipRect(ImVec2(r.x, r.y), ImVec2(r.right(), r.bottom()), true);
+            dl->AddText(L.ui ? L.ui : ImGui::GetFont(), font_size, ImVec2(std::round(r.x), std::round(r.y)), col,
+                        text.c_str(), nullptr, r.w);
+            dl->PopClipRect();
+        };
+
+        draw_wrapped(lay.subtitle, L.small_size, L.secondary, in.subtitle);
+
+        // Step 1: caliper Command.
+        text_at(dl, L.ui, L.ui_size, ImVec2(lay.cli_title.x, lay.cli_title.y + ty), L.text, in.cli_title);
+        draw_wrapped(lay.cli_summary, L.small_size, L.faint, in.cli_summary);
+        if (in.cli_action == "Installed" || in.cli_action == "Skipped") {
+            const ImVec2 e = extent(L.ui, L.ui_size, in.cli_action);
+            text_at(dl, L.ui, L.ui_size,
+                    ImVec2(lay.cli_action.x + (lay.cli_action.w - e.x) * 0.5f,
+                           lay.cli_action.y + (lay.cli_action.h - e.y) * 0.5f),
+                    L.faint, in.cli_action);
+        } else if (in.cli_action == "Installing...") {
+            tag(L, dl, lay.cli_action, in.cli_action, L.accent);
+        } else {
+            if (house_button(L, dl, lay.cli_action, "##first_launch.cli.install", in.cli_action, idle, true)) {
+                install_cli();
+            }
+            if (!lay.cli_skip.empty() && house_button(L, dl, lay.cli_skip, "##first_launch.cli.skip", "Skip", idle)) {
+                skip_cli_setup();
+            }
+        }
+
+        // Step 2: Private Python Environment.
+        text_at(dl, L.ui, L.ui_size, ImVec2(lay.python_title.x, lay.python_title.y + ty), L.text, in.python_title);
+        draw_wrapped(lay.python_summary, L.small_size, L.faint, in.python_summary);
+        if (in.python_action == "Installed" || in.python_action == "Skipped") {
+            const ImVec2 e = extent(L.ui, L.ui_size, in.python_action);
+            text_at(dl, L.ui, L.ui_size,
+                    ImVec2(lay.python_action.x + (lay.python_action.w - e.x) * 0.5f,
+                           lay.python_action.y + (lay.python_action.h - e.y) * 0.5f),
+                    L.faint, in.python_action);
+        } else if (in.python_action == "Setting up...") {
+            tag(L, dl, lay.python_action, in.python_action, L.accent);
+        } else {
+            if (house_button(L, dl, lay.python_action, "##first_launch.python.install", in.python_action, idle, true)) {
+                install_runtime();
+            }
+            if (!lay.python_skip.empty() &&
+                house_button(L, dl, lay.python_skip, "##first_launch.python.skip", "Skip", idle)) {
+                skip_python_setup();
+            }
+        }
+
+        // Step 3: Optional Python Features once private Python is available.
+        if (!lay.features_title.empty() && setup_state_.has_python) {
+            dl->AddLine(ImVec2(lay.features_title.x, lay.features_title.y - m.gap),
+                        ImVec2(lay.features_title.right(), lay.features_title.y - m.gap), L.rule_faint);
+            text_at(dl, L.ui, L.small_size, ImVec2(lay.features_title.x, lay.features_title.y), L.faint,
+                    "Python Features");
+            const auto& features = setup_state_.features;
+            for (size_t i = 0; i < features.size() && i < lay.feature_labels.size() && i < lay.feature_buttons.size();
+                 ++i) {
+                const SetupFeatureStatus& f = features[i];
+                const WidgetRect& lr = lay.feature_labels[i];
+                const WidgetRect& br = lay.feature_buttons[i];
+                if (!lr.empty()) {
+                    dl->PushClipRect(ImVec2(lr.x, lr.y), ImVec2(lr.right(), lr.bottom()), true);
+                    text_at(dl, L.ui, L.ui_size, ImVec2(lr.x, lr.y + ty), L.text, f.title);
+                    if (!f.summary.empty()) {
+                        const float sx = lr.x + extent(L.ui, L.ui_size, f.title).x + m.gap;
+                        if (sx < lr.right()) {
+                            text_at(dl, L.ui, L.small_size, ImVec2(sx, lr.y + small_ty), L.faint,
+                                    "\xe2\x80\x94 " + f.summary);
+                        }
+                    }
+                    dl->PopClipRect();
+                }
+                const std::string action = feature_action_text(f);
+                if (action == "Installed" || action == "Unavailable") {
+                    const ImVec2 e = extent(L.ui, L.ui_size, action);
+                    text_at(dl, L.ui, L.ui_size,
+                            ImVec2(br.x + (br.w - e.x) * 0.5f, br.y + (br.h - e.y) * 0.5f), L.faint, action);
+                } else if (action == "Installing...") {
+                    tag(L, dl, br, action, L.accent);
+                } else {
+                    const bool can_install = idle && !setup_state_.uv_exe.empty();
+                    if (house_button(L, dl, br, ("##first_launch.feature." + f.id).c_str(), action, can_install)) {
+                        install_feature(f.id);
+                    }
+                }
+            }
+        }
+
+        if (!lay.note.empty() && !feature_note_.empty()) {
+            draw_wrapped(lay.note, L.ui_size, L.accent, feature_note_);
+        }
+    }
+
+    if (scrollable) {
+        if (body_open) {
+            ImGui::SetCursorScreenPos(ImVec2(W.x + m.pad, W.y + lay.content_h - scroll_y));
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
+        }
+        ImGui::EndChild();
+    }
+
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+        !ImGui::GetIO().WantTextInput) {
+        dismiss_first_launch();
+    }
     ImGui::End();
 }
 

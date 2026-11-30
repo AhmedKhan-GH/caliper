@@ -68,7 +68,24 @@ bool is_caliper_wheel_name(const std::string& name) {
            name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0;
 }
 
-SetupEnvironmentState resolve_setup_state(const std::string& override_runtime_dir) {
+std::string shorten_home_path(const std::string& path, const std::string& home_dir) {
+    if (path.empty() || home_dir.empty()) return path;
+    std::string home = home_dir;
+    while (home.size() > 1 && (home.back() == '/' || home.back() == '\\')) {
+        home.pop_back();
+    }
+    if (home.empty() || home == "/" || home == "\\") return path;
+    if (path == home) return "~";
+    if (path.size() > home.size() && path.compare(0, home.size(), home) == 0 &&
+        (path[home.size()] == '/' || path[home.size()] == '\\')) {
+        return "~" + path.substr(home.size());
+    }
+    return path;
+}
+
+SetupEnvironmentState resolve_setup_state(const std::string& override_runtime_dir,
+                                          const std::string& override_installer_script = {},
+                                          const std::string& override_home_dir = {}) {
     SetupEnvironmentState state;
     for (const SetupFeatureSpec& f : setup_features()) {
         SetupFeatureStatus st;
@@ -99,6 +116,58 @@ SetupEnvironmentState resolve_setup_state(const std::string& override_runtime_di
 
     state.uv_exe = find_setup_uv(state.runtime_dir, std::getenv("PATH"));
     state.bundled_wheel = find_bundled_wheel(caliper::bundle_resources_dir(), state.runtime_dir);
+
+    if (!override_installer_script.empty()) {
+        if (is_program(fs::path(override_installer_script))) {
+            state.installer_script = override_installer_script;
+        }
+    } else {
+        state.installer_script = find_bundled_installer(caliper::bundle_resources_dir());
+    }
+
+    if (!override_home_dir.empty()) {
+        state.home_dir = override_home_dir;
+    } else {
+#ifdef _WIN32
+        const char* home = std::getenv("USERPROFILE");
+#else
+        const char* home = std::getenv("HOME");
+#endif
+        if (home && *home) state.home_dir = home;
+    }
+
+#ifdef __APPLE__
+    if (override_home_dir.empty()) {
+        const std::string exe = caliper::executable_dir();
+        if (!exe.empty()) {
+            const fs::path exe_path(exe);
+            if (exe_path.filename() == "MacOS" && exe_path.parent_path().filename() == "Contents") {
+                const fs::path app_dir = exe_path.parent_path().parent_path();
+                const fs::path app_parent = app_dir.parent_path();
+                if (app_parent.filename() == "Applications") {
+                    const fs::path prefix = app_parent.parent_path();
+                    if (!prefix.empty() && prefix != prefix.root_path()) {
+                        const fs::path prefix_cli = (prefix / "bin" / "caliper").lexically_normal();
+                        const fs::path prefix_venv = (prefix / "share" / "caliper" / "venv").lexically_normal();
+                        std::error_code ec1;
+                        std::error_code ec2;
+                        if (fs::exists(prefix_cli, ec1) || fs::is_directory(prefix_venv, ec2)) {
+                            state.cli_link_path = prefix_cli.string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+    if (state.cli_link_path.empty() && !state.home_dir.empty()) {
+        state.cli_link_path = (fs::path(state.home_dir) / ".local" / "bin" / "caliper").string();
+    }
+    if (!state.home_dir.empty()) {
+        state.profile_path = (fs::path(state.home_dir) / ".zprofile").string();
+    }
+    state.has_cli = !state.cli_link_path.empty() && is_program(fs::path(state.cli_link_path));
+
     return state;
 }
 
@@ -593,8 +662,17 @@ std::string find_bundled_wheel(const std::string& resources_dir, const std::stri
     return best_path;
 }
 
-SetupEnvironmentState probe_setup_environment(const std::string& override_runtime_dir) {
-    SetupEnvironmentState state = resolve_setup_state(override_runtime_dir);
+std::string find_bundled_installer(const std::string& resources_dir) {
+    if (resources_dir.empty()) return {};
+    const fs::path candidate = fs::path(resources_dir) / "install.sh";
+    return is_program(candidate) ? candidate.string() : std::string();
+}
+
+SetupEnvironmentState probe_setup_environment(const std::string& override_runtime_dir,
+                                              const std::string& override_installer_script,
+                                              const std::string& override_home_dir) {
+    SetupEnvironmentState state =
+        resolve_setup_state(override_runtime_dir, override_installer_script, override_home_dir);
 #ifndef _WIN32
     if (!state.has_python) return state;
 
@@ -635,6 +713,38 @@ SetupEnvironmentState probe_setup_environment(const std::string& override_runtim
     }
 #endif
     return state;
+}
+
+std::vector<std::string> build_cli_install_argv(const SetupEnvironmentState& state) {
+    if (state.installer_script.empty()) return {};
+    return {"/bin/sh", state.installer_script, "--cli-only"};
+}
+
+std::vector<std::string> build_runtime_install_argv(const SetupEnvironmentState& state) {
+    if (state.installer_script.empty()) return {};
+    return {"/bin/sh", state.installer_script, "--runtime-only"};
+}
+
+std::string cli_setup_change_summary(const SetupEnvironmentState& state) {
+    const std::string link = state.cli_link_path.empty()
+                                 ? std::string("~/.local/bin/caliper")
+                                 : shorten_home_path(state.cli_link_path, state.home_dir);
+    const std::string bin_dir =
+        state.cli_link_path.empty()
+            ? std::string("~/.local/bin")
+            : shorten_home_path(fs::path(state.cli_link_path).parent_path().string(), state.home_dir);
+    const std::string profile = state.profile_path.empty()
+                                    ? std::string("~/.zprofile")
+                                    : shorten_home_path(state.profile_path, state.home_dir);
+    return "Links " + link + " to this app and adds " + bin_dir + " to PATH in " + profile + ".";
+}
+
+std::string runtime_setup_change_summary(const SetupEnvironmentState& state) {
+    const std::string venv_dir =
+        state.runtime_dir.empty()
+            ? std::string("~/Library/Application Support/Caliper/venv")
+            : shorten_home_path((fs::path(state.runtime_dir) / "venv").string(), state.home_dir);
+    return "Creates a Python 3.12 environment in " + venv_dir + " with Caliper Python and Caliper Agent.";
 }
 
 std::vector<std::string> build_feature_install_argv(const SetupEnvironmentState& state,

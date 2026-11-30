@@ -44,6 +44,7 @@
 #include "host/builder/save_prompt.h"
 #include "host/builder/blueprint_page.h"
 #if CALIPER_WITH_BUILDER
+#include "host/cli_setup.h"
 #include "host/builder/agent_settings.h"
 #include "host/builder/runs_panel.h"
 #include "host/builder/widget_app.h"
@@ -539,6 +540,11 @@ public:
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 agent_settings_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
                                      caliper_host::house_blueprint_look());
+            } else if (page_ == AppPage::Landing && !runs_panel_.is_open() &&
+                       agent_settings_.has_first_launch_offer()) {
+                const ImGuiViewport* vp = ImGui::GetMainViewport();
+                agent_settings_.draw_first_launch(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
+                                                  caliper_host::house_blueprint_look());
             }
             // The managed runs (design/hosted-runs.md), over whatever page is
             // shown; ⌘⇧R opens them anywhere. A start or a fork shows the
@@ -870,8 +876,12 @@ public:
             } else if (const char* u = std::getenv(caliper_env::kTestOllamaUrl); u && *u) {
                 ao.ollama_detect_url = u;
             }
-            if (!caliper::managed_python_executable().empty()) {
+            const std::string bundled_installer =
+                caliper_host::find_bundled_installer(caliper::bundle_resources_dir());
+            if (!bundled_installer.empty() || !caliper::managed_python_executable().empty()) {
                 ao.setup_runtime_dir = caliper::managed_runtime_dir();
+                ao.installer_script = bundled_installer;
+                ao.first_launch_path = caliper::app_data_path("first-launch.json");
             }
             agent_settings_.start(std::move(ao));
             blueprint_page_.set_agent_settings(&agent_settings_);
@@ -1610,7 +1620,8 @@ private:
     // are open.
     bool agent_settings_open() const {
 #if CALIPER_WITH_BUILDER
-        return agent_settings_.is_open() || runs_panel_.is_open();
+        return agent_settings_.is_open() || runs_panel_.is_open() ||
+               (page_ == AppPage::Landing && agent_settings_.has_first_launch_offer());
 #else
         return false;
 #endif
