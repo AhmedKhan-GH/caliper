@@ -235,8 +235,8 @@ body { background: transparent; }
 .nb-cursor { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; z-index: 3; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .65)); will-change: transform, opacity; }
 .nb-widgets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .nb-wplate { display: flex; flex-direction: column; background: #201f1c; border: 1px solid #2c2b28; overflow: hidden; min-width: 0; }
-.nb-whead { flex: none; display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border-bottom: 1px solid #2c2b28; min-width: 0; }
-.nb-wname { font-size: 11.5px; line-height: 1.35; color: var(--parchment); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.nb-whead { flex: none; display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 4px 7px; border-bottom: 1px solid #2c2b28; min-width: 0; }
+.nb-wname { font-size: 11.5px; line-height: 1.35; color: var(--parchment); overflow-wrap: anywhere; min-width: 0; }
 .nb-winfo { margin-left: auto; font: 400 10px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; white-space: nowrap; flex: none; }
 .nb-wdot { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid #8f897c; }
 .nb-wdot[data-state="connected"] { background: var(--bronze); border-color: var(--bronze); }
@@ -334,34 +334,32 @@ body { background: transparent; }
 .at-log-tool[data-state="done"] .at-t-tag { color: #8f897c; }
 .at-t-cmd { flex: none; font: 400 11.5px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #e8e0d0; }
 .at-t-origin { flex: none; padding: 1px 4px; border: 1px solid #393836; font: 400 9.5px/1.1 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; text-transform: lowercase; }
-.at-t-args { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
+.at-t-args { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; font: 400 11px/1.2 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
 .at-t-stat { margin-left: auto; flex: none; padding-left: 6px; font: 400 10.5px/1 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
 .at-log-tool[data-state="running"] .at-t-stat { color: #b38b59; }
-.at-t-res { margin-left: 14px; padding: 3px 8px; background: #141311; border-left: 1px solid #2c2b28; font: 400 11px/1.4 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.at-t-res { margin-left: 14px; padding: 3px 8px; background: #141311; border-left: 1px solid #2c2b28; font: 400 11px/1.4 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .at-log-tool.is-open .at-t-res, .at-log-tool.is-user-open .at-t-res { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; text-overflow: clip; }
 .at-t-detail { display: none; margin: 5px 0 2px; padding-top: 5px; border-top: 1px solid #2c2b28; color: #8f897c; font: 400 10.5px/1.42 "Plex Mono", ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .at-log-tool.is-open .at-t-detail, .at-log-tool.is-user-open .at-t-detail { display: block; }
 .at-t-files { margin-left: 14px; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; background: #12110f; border-left: 1px solid #2c2b28; min-width: 0; }
-.at-t-file { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; font: 400 11px/1.38 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; }
+.at-t-file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; font: 400 11px/1.38 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; }
 .at-t-fname { flex: none; color: #e8e0d0; }
 .at-t-flines { flex: none; font-size: 10.5px; color: #8f897c; }
-.at-t-fdesc { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 400 11.5px/1.35 var(--text); color: #c1baaa; }
-.at-log-tool.is-user-open .at-t-file { white-space: normal; }
-.at-log-tool.is-user-open .at-t-fdesc { overflow: visible; text-overflow: clip; }
+.at-t-fdesc { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; font: 400 11.5px/1.35 var(--text); color: #c1baaa; }
 .at-log-plan { display: flex; flex-direction: column; gap: 3px; padding: 6px 9px; background: #141311; border: 1px solid #2c2b28; border-left: 2px solid #8f8672; font: 12px/1.42 var(--text); color: #c1baaa; overflow-wrap: break-word; }
 .at-plan-tag { font: 400 10px/1 var(--text); letter-spacing: .1em; text-transform: uppercase; color: #8f897c; }
 .at-log-plan p { margin: 0; }
 .at-log-preview { display: flex; flex-direction: column; gap: 6px; padding: 7px 9px; background: #12110f; border: 1px solid #b38b59; font: 11.5px/1.38 var(--text); color: #c1baaa; }
 .at-log-preview[data-state="accepted"] { background: #141311; border-color: #2c2b28; gap: 2px; padding: 5px 9px; }
-.at-pv-head { display: flex; align-items: center; gap: 7px; white-space: nowrap; min-width: 0; }
+.at-pv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; min-width: 0; }
 .at-pv-tag { flex: none; font: 400 10px/1 var(--text); letter-spacing: .1em; text-transform: uppercase; color: #b38b59; }
 .at-log-preview[data-state="accepted"] .at-pv-tag { color: #8f897c; }
 .at-pv-id { flex: none; font: 400 11.5px/1 "Plex Mono", ui-monospace, Menlo, monospace; color: #e8e0d0; }
-.at-pv-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 400 11px/1 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
+.at-pv-meta { min-width: 0; overflow-wrap: anywhere; font: 400 11px/1.3 "Plex Mono", ui-monospace, Menlo, monospace; color: #8f897c; }
 .at-pv-stat { margin-left: auto; flex: none; font: 400 10.5px/1 "Plex Mono", ui-monospace, Menlo, monospace; color: #b38b59; }
 .at-log-preview[data-state="accepted"] .at-pv-stat { color: #8f897c; }
 .at-pv-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.at-pv-desc { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11px/1.3 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; }
+.at-pv-desc { min-width: 0; flex: 1; overflow-wrap: anywhere; font: 400 11px/1.3 "Plex Mono", ui-monospace, Menlo, monospace; color: #c1baaa; }
 .at-pv-btn { flex: none; height: 22px; padding: 0 10px; background: transparent; border: 1px solid #b38b59; color: #e8e0d0; font: 400 11px/1 var(--text); letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
 .at-pv-btn:hover { background: #2a2925; }
 .at-pv-btn.is-pressing { background: #b38b59; color: #12110f; }
