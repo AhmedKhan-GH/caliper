@@ -16,12 +16,16 @@ PROFILE_END="# <<< caliper initialize <<<"
 
 FROM_PATH=""
 PREFIX=""
+APP_DIR_ARG=""
 FEATURES=""
 MODIFY_PATH=1
+CLI_ONLY=0
+RUNTIME_ONLY=0
 UNINSTALL=0
 PURGE=0
 SHOW_HELP=0
 SCRIPT_ORIGIN="$0"
+SELF_APP_BUNDLE=""
 
 TMP_DIR=""
 STAGED_APP_DEST=""
@@ -39,6 +43,12 @@ Options:
                        or Caliper.app bundle directory.
   --prefix <dir>       Install into an isolated prefix (<dir>/Applications,
                        <dir>/bin, and <dir>/share/caliper).
+  --app-dir <dir>      Override the Applications directory in default mode
+                       (cannot be combined with --prefix).
+  --cli-only           Install only the caliper CLI symlink and update
+                       $HOME/.zprofile (unless --no-modify-path is set).
+  --runtime-only       Configure only the private Python 3.12 runtime from
+                       an installed or specified Caliper.app bundle.
   --features <list>    Comma- or space-separated optional features to install
                        after base setup (for example: torch,interp).
   --no-modify-path     Do not update $HOME/.zprofile.
@@ -78,6 +88,25 @@ normalize_path() {
   printf '%s' "$_np"
 }
 
+detect_self_app_bundle() {
+  SELF_APP_BUNDLE=""
+  [ -n "$SCRIPT_ORIGIN" ] || return 0
+  [ -f "$SCRIPT_ORIGIN" ] || return 0
+  [ "$(basename "$SCRIPT_ORIGIN")" = "install.sh" ] || return 0
+  _so_dir="$(normalize_path "$(dirname "$SCRIPT_ORIGIN")")"
+  [ "$(basename "$_so_dir")" = "Resources" ] || return 0
+  _so_contents="$(dirname "$_so_dir")"
+  [ "$(basename "$_so_contents")" = "Contents" ] || return 0
+  _so_bundle="$(dirname "$_so_contents")"
+  case "$_so_bundle" in
+    *.app)
+      if [ -f "$_so_bundle/Contents/Info.plist" ]; then
+        SELF_APP_BUNDLE="$(normalize_path "$_so_bundle")"
+      fi
+      ;;
+  esac
+}
+
 cleanup() {
   if [ -n "$STAGED_APP_DEST" ] && [ -e "$STAGED_APP_DEST" ]; then
     rm -rf "$STAGED_APP_DEST"
@@ -113,6 +142,24 @@ parse_args() {
       --prefix=*)
         PREFIX="${1#--prefix=}"
         [ -n "$PREFIX" ] || die "--prefix requires a non-empty directory"
+        shift
+        ;;
+      --app-dir)
+        [ "$#" -ge 2 ] || die "--app-dir requires a directory argument"
+        APP_DIR_ARG="$2"
+        shift 2
+        ;;
+      --app-dir=*)
+        APP_DIR_ARG="${1#--app-dir=}"
+        [ -n "$APP_DIR_ARG" ] || die "--app-dir requires a non-empty directory"
+        shift
+        ;;
+      --cli-only)
+        CLI_ONLY=1
+        shift
+        ;;
+      --runtime-only)
+        RUNTIME_ONLY=1
         shift
         ;;
       --features)
@@ -158,6 +205,26 @@ parse_args() {
 
   if [ "$PURGE" -eq 1 ] && [ "$UNINSTALL" -eq 0 ]; then
     die "--purge requires --uninstall"
+  fi
+  if [ "$CLI_ONLY" -eq 1 ] && [ "$RUNTIME_ONLY" -eq 1 ]; then
+    die "--cli-only and --runtime-only cannot be used together"
+  fi
+  if [ "$UNINSTALL" -eq 1 ]; then
+    if [ "$CLI_ONLY" -eq 1 ]; then
+      die "--uninstall cannot be combined with --cli-only"
+    fi
+    if [ "$RUNTIME_ONLY" -eq 1 ]; then
+      die "--uninstall cannot be combined with --runtime-only"
+    fi
+    if [ -n "$FROM_PATH" ]; then
+      die "--uninstall cannot be combined with --from"
+    fi
+    if [ -n "$FEATURES" ]; then
+      die "--uninstall cannot be combined with --features"
+    fi
+  fi
+  if [ -n "$PREFIX" ] && [ -n "$APP_DIR_ARG" ]; then
+    die "--prefix and --app-dir cannot be combined"
   fi
 }
 
@@ -306,6 +373,7 @@ stage_app_bundle() {
 }
 
 run_features() {
+  _caliper_exe="$1"
   _raw_features="$(printf '%s' "$FEATURES" | tr ',' ' ')"
   set --
   for _feat in $_raw_features; do
@@ -314,8 +382,9 @@ run_features() {
     fi
   done
   if [ "$#" -gt 0 ]; then
+    [ -x "$_caliper_exe" ] || die "cannot install features: caliper executable not found at $_caliper_exe"
     log "installing optional features: $*"
-    CALIPER_DATA_DIR="$RUNTIME_DIR" "$CLI_LINK" setup "$@"
+    CALIPER_DATA_DIR="$RUNTIME_DIR" "$_caliper_exe" setup "$@"
   fi
 }
 
@@ -372,6 +441,12 @@ format_purge_command() {
       *) _extra=" --prefix $PREFIX" ;;
     esac
   fi
+  if [ -n "$APP_DIR_ARG" ]; then
+    case "$APP_DIR_ARG" in
+      *[[:space:]]*) _extra="${_extra} --app-dir \"$APP_DIR_ARG\"" ;;
+      *) _extra="${_extra} --app-dir $APP_DIR_ARG" ;;
+    esac
+  fi
   if [ "$MODIFY_PATH" -eq 0 ]; then
     _extra="${_extra} --no-modify-path"
   fi
@@ -420,6 +495,10 @@ is_identifiable_caliper_dir() {
     return 1
   fi
 
+  if [ -n "$APP_DIR_ARG" ] && [ "$_cand" = "$(normalize_path "$APP_DIR_ARG")" ]; then
+    return 1
+  fi
+
   _std_app_data="$(normalize_path "$HOME/Library/Application Support/Caliper")"
   _std_cache="$(normalize_path "$HOME/Library/Caches/Caliper")"
   if [ "$_cand" = "$_std_app_data" ] || [ "$_cand" = "$_std_cache" ]; then
@@ -442,6 +521,7 @@ is_identifiable_caliper_dir() {
     "data.duckdb" \
     "artifacts.duckdb" \
     "widget-agent.json" \
+    "first-launch.json" \
     "side-chat.json" \
     "agent-permissions.json" \
     "model-capabilities.json" \
@@ -507,16 +587,43 @@ do_uninstall() {
   if [ "$DEFAULT_MODE" -eq 1 ] && [ -L "$CLI_LINK" ]; then
     _link_target="$(readlink "$CLI_LINK" 2>/dev/null || true)"
     case "$_link_target" in
-      "$HOME/Applications/Caliper.app/Contents/MacOS/caliper")
-        rm -rf "$HOME/Applications/Caliper.app"
-        ;;
-      "/Applications/Caliper.app/Contents/MacOS/caliper")
-        rm -rf "/Applications/Caliper.app"
+      *.app/Contents/MacOS/caliper)
+        _linked_bundle="${_link_target%/Contents/MacOS/caliper}"
+        case "$_linked_bundle" in
+          /*) ;;
+          *) _linked_bundle="$(dirname "$CLI_LINK")/$_linked_bundle" ;;
+        esac
+        _linked_bundle="$(normalize_path "$_linked_bundle")"
+        _home_apps_bundle="$(normalize_path "$HOME")/Applications/Caliper.app"
+        _remove_linked=0
+        if [ "$_linked_bundle" = "/Applications/Caliper.app" ] ||
+           [ "$_linked_bundle" = "$_home_apps_bundle" ] ||
+           [ "$_linked_bundle" = "$APP_BUNDLE" ]; then
+          _remove_linked=1
+        elif [ -f "$_linked_bundle/Contents/Info.plist" ] &&
+             grep -Fq "ai.caliperapp.caliper" "$_linked_bundle/Contents/Info.plist" 2>/dev/null; then
+          _remove_linked=1
+        fi
+        case "$_linked_bundle" in
+          /Volumes/*|/private/Volumes/*)
+            _remove_linked=0
+            ;;
+        esac
+        if [ "$_remove_linked" -eq 1 ]; then
+          rm -rf "$_linked_bundle"
+        fi
         ;;
     esac
   fi
 
-  rm -rf "$APP_BUNDLE"
+  case "$APP_BUNDLE" in
+    /Volumes/*|/private/Volumes/*)
+      log "skipping removal of mounted volume bundle $APP_BUNDLE"
+      ;;
+    *)
+      rm -rf "$APP_BUNDLE"
+      ;;
+  esac
   rm -f "$CLI_LINK"
 
   clean_managed_runtime_dir "$RUNTIME_DIR"
@@ -557,20 +664,8 @@ do_uninstall() {
   log "uninstalled Caliper"
 }
 
-do_install() {
-  stage_app_bundle
-
-  mkdir -p "$APP_DIR"
-  STAGED_APP_DEST="$APP_DIR/.Caliper.app.install.$$"
-  rm -rf "$STAGED_APP_DEST"
-  cp -a "$STAGED_BUNDLE" "$STAGED_APP_DEST"
-  rm -rf "$APP_BUNDLE"
-  mv "$STAGED_APP_DEST" "$APP_BUNDLE"
-  STAGED_APP_DEST=""
-
-  mkdir -p "$BIN_DIR"
-  ln -sfn "$CLI_TARGET" "$CLI_LINK"
-
+setup_private_runtime() {
+  _src_bundle="$1"
   mkdir -p "$RUNTIME_DIR/bin" "$RUNTIME_DIR/python"
   ensure_uv
 
@@ -593,7 +688,7 @@ do_install() {
     "$UV_EXE" venv --python 3.12 "$RUNTIME_DIR/venv"
   fi
 
-  _py_res_dir="$APP_BUNDLE/Contents/Resources/python"
+  _py_res_dir="$_src_bundle/Contents/Resources/python"
   _req_lock="$_py_res_dir/requirements.lock"
   _wheel_path=""
   for _candidate in "$_py_res_dir"/caliper-*.whl; do
@@ -622,13 +717,84 @@ do_install() {
       "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --reinstall-package caliper --no-deps "$_wheel_path"
     fi
   fi
+}
+
+do_cli_only() {
+  _cli_bundle="$APP_BUNDLE"
+  _cli_target="$CLI_TARGET"
+  if [ "$DEFAULT_MODE" -eq 1 ] && [ -n "$FROM_PATH" ]; then
+    if [ -d "$FROM_PATH" ] && [ -x "$FROM_PATH/Contents/MacOS/caliper" ]; then
+      _cli_bundle="$(normalize_path "$FROM_PATH")"
+      _cli_target="$_cli_bundle/Contents/MacOS/caliper"
+    else
+      die "--cli-only requires --from to point to a Caliper.app bundle: $FROM_PATH"
+    fi
+  fi
+
+  [ -x "$_cli_bundle/Contents/MacOS/caliper" ] || die "Caliper.app is missing executable Contents/MacOS/caliper: $_cli_bundle"
+
+  mkdir -p "$BIN_DIR"
+  ln -sfn "$_cli_target" "$CLI_LINK"
+
+  if [ "$MODIFY_PATH" -eq 1 ]; then
+    update_profile_block
+  fi
+
+  log "installed CLI symlink at $CLI_LINK"
+}
+
+do_runtime_only() {
+  if [ -n "$FROM_PATH" ]; then
+    if [ -d "$FROM_PATH" ] && [ -f "$FROM_PATH/Contents/Info.plist" ]; then
+      _rt_src_bundle="$(normalize_path "$FROM_PATH")"
+    else
+      die "--runtime-only requires --from to point to a Caliper.app bundle: $FROM_PATH"
+    fi
+  elif [ -n "$SELF_APP_BUNDLE" ]; then
+    _rt_src_bundle="$SELF_APP_BUNDLE"
+  else
+    _rt_src_bundle="$APP_BUNDLE"
+  fi
+
+  [ -d "$_rt_src_bundle" ] || die "Caliper.app bundle not found: $_rt_src_bundle"
+  [ -f "$_rt_src_bundle/Contents/Info.plist" ] || die "Caliper.app is missing Contents/Info.plist: $_rt_src_bundle"
+
+  setup_private_runtime "$_rt_src_bundle"
+
+  if [ -n "$FEATURES" ]; then
+    run_features "$_rt_src_bundle/Contents/MacOS/caliper"
+  fi
+
+  if [ -n "$UV_CACHE_TO_CLEAN" ] && [ -d "$UV_CACHE_TO_CLEAN" ]; then
+    rm -rf "$UV_CACHE_TO_CLEAN"
+    UV_CACHE_TO_CLEAN=""
+  fi
+
+  log "configured private runtime at $RUNTIME_DIR"
+}
+
+do_install() {
+  stage_app_bundle
+
+  mkdir -p "$APP_DIR"
+  STAGED_APP_DEST="$APP_DIR/.Caliper.app.install.$$"
+  rm -rf "$STAGED_APP_DEST"
+  cp -a "$STAGED_BUNDLE" "$STAGED_APP_DEST"
+  rm -rf "$APP_BUNDLE"
+  mv "$STAGED_APP_DEST" "$APP_BUNDLE"
+  STAGED_APP_DEST=""
+
+  mkdir -p "$BIN_DIR"
+  ln -sfn "$CLI_TARGET" "$CLI_LINK"
+
+  setup_private_runtime "$APP_BUNDLE"
 
   if [ "$MODIFY_PATH" -eq 1 ]; then
     update_profile_block
   fi
 
   if [ -n "$FEATURES" ]; then
-    run_features
+    run_features "$CLI_LINK"
   fi
 
   if [ -n "$UV_CACHE_TO_CLEAN" ] && [ -d "$UV_CACHE_TO_CLEAN" ]; then
@@ -657,6 +823,8 @@ main() {
 
   [ -n "${HOME:-}" ] || die "HOME environment variable is not set"
 
+  detect_self_app_bundle
+
   APP_DATA_DIR="${CALIPER_DATA_DIR:-$HOME/Library/Application Support/Caliper}"
   CACHE_DIR="$HOME/Library/Caches/Caliper"
 
@@ -676,12 +844,20 @@ main() {
     RUNTIME_DIR="${CALIPER_DATA_DIR:-$PREFIX/share/caliper}"
     DEFAULT_MODE=0
   else
-    if [ -w /Applications ]; then
-      APP_DIR="/Applications"
+    if [ -n "$APP_DIR_ARG" ]; then
+      APP_DIR="$(normalize_path "$APP_DIR_ARG")"
+      APP_BUNDLE="$APP_DIR/Caliper.app"
+    elif [ -n "$SELF_APP_BUNDLE" ] && { [ "$CLI_ONLY" -eq 1 ] || [ "$RUNTIME_ONLY" -eq 1 ] || [ "$UNINSTALL" -eq 1 ]; }; then
+      APP_BUNDLE="$SELF_APP_BUNDLE"
+      APP_DIR="$(dirname "$SELF_APP_BUNDLE")"
     else
-      APP_DIR="$HOME/Applications"
+      if [ -w /Applications ]; then
+        APP_DIR="/Applications"
+      else
+        APP_DIR="$HOME/Applications"
+      fi
+      APP_BUNDLE="$APP_DIR/Caliper.app"
     fi
-    APP_BUNDLE="$APP_DIR/Caliper.app"
     BIN_DIR="$HOME/.local/bin"
     CLI_LINK="$BIN_DIR/caliper"
     CLI_TARGET="$APP_BUNDLE/Contents/MacOS/caliper"
@@ -695,6 +871,10 @@ main() {
 
   if [ "$UNINSTALL" -eq 1 ]; then
     do_uninstall
+  elif [ "$CLI_ONLY" -eq 1 ]; then
+    do_cli_only
+  elif [ "$RUNTIME_ONLY" -eq 1 ]; then
+    do_runtime_only
   else
     do_install
   fi

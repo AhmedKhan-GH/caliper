@@ -127,6 +127,7 @@ class AppBundleTest(unittest.TestCase):
             contents / "MacOS" / "caliper",
             contents / "MacOS" / "caliper-mcp",
             contents / "Resources" / "Caliper.icns",
+            contents / "Resources" / "install.sh",
             contents / "Resources" / "fonts" / "IBMPlexSansCondensed-Regular.ttf",
             contents / "Resources" / "fonts" / "SourceCodePro-Regular.ttf",
             contents / "Resources" / "fonts" / "SternbildDisplay-Regular.otf",
@@ -141,6 +142,12 @@ class AppBundleTest(unittest.TestCase):
                 os.access(exe_path, os.X_OK),
                 f"bundle executable is not executable: {exe_path}",
             )
+
+        bundled_installer = contents / "Resources" / "install.sh"
+        self.assertTrue(
+            os.access(bundled_installer, os.X_OK),
+            f"bundled installer script is not executable: {bundled_installer}",
+        )
 
         pkginfo = (contents / "PkgInfo").read_bytes()
         self.assertEqual(pkginfo, b"APPL????", f"unexpected PkgInfo bytes: {pkginfo!r}")

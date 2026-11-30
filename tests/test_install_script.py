@@ -113,6 +113,10 @@ def _build_synthetic_bundle(bundle_dir: Path) -> None:
         encoding="utf-8",
     )
 
+    bundled_install = contents / "Resources" / "install.sh"
+    shutil.copy2(INSTALL_SCRIPT, bundled_install)
+    bundled_install.chmod(0o755)
+
 
 def _create_mock_uv(path: Path) -> None:
     path.write_text(
@@ -243,9 +247,10 @@ class InstallScriptTest(unittest.TestCase):
         env: dict[str, str],
         *,
         via_stdin: bool = False,
+        script_path: Path = INSTALL_SCRIPT,
     ) -> subprocess.CompletedProcess[str]:
         if via_stdin:
-            script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
+            script_text = script_path.read_text(encoding="utf-8")
             cmd = ["/bin/sh", "-s", "--", *args]
             return subprocess.run(
                 cmd,
@@ -256,7 +261,7 @@ class InstallScriptTest(unittest.TestCase):
                 timeout=30,
                 check=False,
             )
-        cmd = ["/bin/sh", str(INSTALL_SCRIPT), *args]
+        cmd = ["/bin/sh", str(script_path), *args]
         return subprocess.run(
             cmd,
             env=env,
@@ -274,6 +279,9 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("--prefix", help_proc.stdout)
         self.assertIn("--from", help_proc.stdout)
+        self.assertIn("--app-dir", help_proc.stdout)
+        self.assertIn("--cli-only", help_proc.stdout)
+        self.assertIn("--runtime-only", help_proc.stdout)
         self.assertIn("--uninstall", help_proc.stdout)
         self.assertIn("--purge", help_proc.stdout)
 
@@ -649,6 +657,196 @@ class InstallScriptTest(unittest.TestCase):
         self.assertNotEqual(bad_home.returncode, 0)
         self.assertIn("cannot be identified as Caliper's", bad_home.stderr)
         self.assertTrue((home / ".zshrc").is_file())
+
+    def test_dmg_bundled_install_cli_runtime_and_uninstall(self) -> None:
+        home = self.root / "home-dmg"
+        home.mkdir()
+        scratch_apps = self.root / "scratch-apps"
+        scratch_apps.mkdir()
+        installed_app = scratch_apps / "Caliper.app"
+        shutil.copytree(self.bundle_src, installed_app, symlinks=True)
+
+        bundled_script = installed_app / "Contents" / "Resources" / "install.sh"
+        self.assertTrue(bundled_script.is_file())
+        self.assertTrue(os.access(bundled_script, os.X_OK))
+
+        sentinel = installed_app / "Contents" / "Resources" / "sentinel.txt"
+        sentinel.write_text("do-not-overwrite\n", encoding="utf-8")
+
+        uv_log = self.root / "uv-dmg.log"
+        env = self._base_env(home, uv_log=uv_log)
+        app_data = home / "Library" / "Application Support" / "Caliper"
+        cache_dir = home / "Library" / "Caches" / "Caliper"
+        cli_link = home / ".local" / "bin" / "caliper"
+        zprofile_path = home / ".zprofile"
+
+        # Step 1: --cli-only links CLI and updates .zprofile without touching runtime or Caliper.app.
+        cli_proc = self._run_install(["--cli-only"], env, script_path=bundled_script)
+        self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+        self.assertTrue(cli_link.is_symlink())
+        self.assertEqual(
+            os.readlink(cli_link),
+            str((installed_app / "Contents" / "MacOS" / "caliper").resolve()),
+        )
+        self.assertTrue(sentinel.is_file())
+        self.assertFalse((app_data / "venv").exists())
+        self.assertFalse(app_data.exists())
+        self.assertFalse(uv_log.exists())
+
+        info_proc = subprocess.run(
+            [str(cli_link), "info"],
+            env={"PATH": MINIMAL_PATH, "HOME": str(home)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(info_proc.returncode, 0, info_proc.stderr)
+        self.assertIn("caliper 0.1.0 synthetic", info_proc.stdout)
+
+        zprofile_after_cli = zprofile_path.read_text(encoding="utf-8")
+        self.assertEqual(zprofile_after_cli.count(PROFILE_BEGIN), 1)
+        self.assertEqual(zprofile_after_cli.count(PROFILE_END), 1)
+        self.assertIn(str(home / ".local" / "bin"), zprofile_after_cli)
+
+        # Step 2: --runtime-only sets up private runtime without altering Caliper.app or .zprofile.
+        rt_proc = self._run_install(["--runtime-only"], env, script_path=bundled_script)
+        self.assertEqual(rt_proc.returncode, 0, rt_proc.stderr)
+        self.assertTrue(sentinel.is_file())
+        self.assertTrue((app_data / "bin" / "uv").is_file())
+        self.assertTrue(os.access(app_data / "bin" / "uv", os.X_OK))
+        self.assertTrue((app_data / "venv" / "bin" / "python").is_file())
+        self.assertTrue((app_data / "wheels" / WHEEL_NAME).is_file())
+        self.assertFalse((app_data / ".uv-cache").exists())
+        self.assertEqual(zprofile_path.read_text(encoding="utf-8"), zprofile_after_cli)
+
+        uv_calls = uv_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(uv_calls), 3, uv_calls)
+        self.assertIn(f"ARGS=venv --python 3.12 {app_data / 'venv'}|", uv_calls[0])
+        self.assertIn("--require-hashes -r", uv_calls[1])
+        self.assertIn(WHEEL_NAME, uv_calls[2])
+
+        # Step 3: Seed user data and cache.
+        (app_data / "workspace").mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        ws_file = app_data / "workspace" / "saved.blueprint.toml"
+        db_file = app_data / "metrics.duckdb"
+        settings_file = app_data / "widget-agent.json"
+        (cache_dir / "shader.cache").write_bytes(b"cached")
+
+        ws_bytes = b'caliper_blueprint = 4\n[blueprint]\ntitle = "Saved"\n'
+        db_bytes = b"DUCKDB-DMG-DATA\x00\x01"
+        settings_bytes = b'{"preset": "local"}\n'
+        ws_file.write_bytes(ws_bytes)
+        db_file.write_bytes(db_bytes)
+        settings_file.write_bytes(settings_bytes)
+
+        # Step 4: Self-bundle --uninstall removes Caliper.app, CLI, .zprofile, cache, and runtime;
+        # preserves user data and prints purge instructions.
+        uninst_proc = self._run_install(["--uninstall"], env, script_path=bundled_script)
+        self.assertEqual(uninst_proc.returncode, 0, uninst_proc.stderr)
+        self.assertFalse(installed_app.exists())
+        self.assertFalse(cli_link.exists())
+        self.assertFalse(zprofile_path.exists())
+        self.assertFalse(cache_dir.exists())
+        self.assertFalse((app_data / "bin").exists())
+        self.assertFalse((app_data / "python").exists())
+        self.assertFalse((app_data / "venv").exists())
+        self.assertFalse((app_data / "wheels").exists())
+
+        remaining = sorted(str(p.relative_to(app_data)) for p in app_data.rglob("*"))
+        self.assertEqual(
+            remaining,
+            ["metrics.duckdb", "widget-agent.json", "workspace", "workspace/saved.blueprint.toml"],
+        )
+        self.assertEqual(ws_file.read_bytes(), ws_bytes)
+        self.assertEqual(db_file.read_bytes(), db_bytes)
+        self.assertEqual(settings_file.read_bytes(), settings_bytes)
+
+        self.assertIn(str(app_data), uninst_proc.stdout)
+        self.assertIn("metrics.duckdb", uninst_proc.stdout)
+        self.assertIn("widget-agent.json", uninst_proc.stdout)
+        self.assertIn("workspace/", uninst_proc.stdout)
+        self.assertIn("--uninstall --purge", uninst_proc.stdout)
+        self.assertIn("curl -fsSL", uninst_proc.stdout)
+
+        # Step 5: External install.sh --uninstall --purge --app-dir removes kept user data.
+        purge_proc = self._run_install(
+            ["--uninstall", "--purge", "--app-dir", str(scratch_apps)],
+            env,
+        )
+        self.assertEqual(purge_proc.returncode, 0, purge_proc.stderr)
+        self.assertFalse(app_data.exists())
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_runtime_only_from_bundle_and_linked_bundle_uninstall(self) -> None:
+        home = self.root / "home-linked"
+        home.mkdir()
+        scratch_apps = self.root / "linked-apps"
+        scratch_apps.mkdir()
+        empty_apps = self.root / "other-empty-apps"
+        empty_apps.mkdir()
+        installed_app = scratch_apps / "Caliper.app"
+        shutil.copytree(self.bundle_src, installed_app, symlinks=True)
+
+        env = self._base_env(home)
+        app_data = home / "Library" / "Application Support" / "Caliper"
+        cli_link = home / ".local" / "bin" / "caliper"
+
+        # --runtime-only --from <bundle> --features runs setup without creating CLI symlink or .zprofile.
+        rt_proc = self._run_install(
+            ["--runtime-only", "--from", str(installed_app), "--features", "torch,interp"],
+            env,
+        )
+        self.assertEqual(rt_proc.returncode, 0, rt_proc.stderr)
+        self.assertTrue((app_data / "venv" / "bin" / "python").is_file())
+        self.assertEqual(
+            (app_data / "setup-calls.log").read_text(encoding="utf-8").strip(),
+            "setup:torch interp",
+        )
+        self.assertFalse(cli_link.exists())
+        self.assertFalse((home / ".zprofile").exists())
+
+        # --cli-only --app-dir <scratch-apps> --no-modify-path links CLI without touching .zprofile.
+        cli_proc = self._run_install(
+            ["--cli-only", "--app-dir", str(scratch_apps), "--no-modify-path"],
+            env,
+        )
+        self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+        self.assertTrue(cli_link.is_symlink())
+        self.assertFalse((home / ".zprofile").exists())
+
+        # External --uninstall follows $CLI_LINK to remove linked Caliper.app safely even when
+        # --app-dir points elsewhere.
+        uninst_proc = self._run_install(
+            ["--uninstall", "--purge", "--app-dir", str(empty_apps)],
+            env,
+        )
+        self.assertEqual(uninst_proc.returncode, 0, uninst_proc.stderr)
+        self.assertFalse(installed_app.exists())
+        self.assertFalse(cli_link.exists())
+        self.assertFalse(app_data.exists())
+
+    def test_incompatible_flag_combinations(self) -> None:
+        home = self.root / "home-flags"
+        home.mkdir()
+        env = self._base_env(home)
+
+        cases = [
+            (["--cli-only", "--runtime-only"], "--cli-only and --runtime-only cannot be used together"),
+            (["--uninstall", "--cli-only"], "--uninstall cannot be combined with --cli-only"),
+            (["--uninstall", "--runtime-only"], "--uninstall cannot be combined with --runtime-only"),
+            (["--uninstall", "--from", str(self.bundle_src)], "--uninstall cannot be combined with --from"),
+            (["--uninstall", "--features", "torch"], "--uninstall cannot be combined with --features"),
+            (
+                ["--prefix", str(self.root / "p"), "--app-dir", str(self.root / "a")],
+                "--prefix and --app-dir cannot be combined",
+            ),
+        ]
+        for args, expected_err in cases:
+            with self.subTest(args=args):
+                proc = self._run_install(args, env)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(expected_err, proc.stderr)
 
 
 if __name__ == "__main__":
