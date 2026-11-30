@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -135,6 +136,39 @@ def _ensure_wasm_views(skip_wasm: bool) -> None:
         )
 
 
+def _run_with_retry(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    attempts: int = 3,
+    delay_seconds: float = 3.0,
+    cleanup_fc_tmp_roots: list[Path] | None = None,
+) -> None:
+    last_err: PackageError | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            _run(cmd, cwd=cwd, env=env)
+            return
+        except PackageError as exc:
+            last_err = exc
+            if attempt >= attempts:
+                break
+            if cleanup_fc_tmp_roots:
+                for root in cleanup_fc_tmp_roots:
+                    for fc_tmp in root.glob("**/CMakeFiles/fc-tmp"):
+                        shutil.rmtree(fc_tmp, ignore_errors=True)
+            print(
+                f"package_macos: attempt {attempt}/{attempts} failed ({exc}); "
+                f"retrying in {delay_seconds:.1f}s...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay_seconds)
+    assert last_err is not None
+    raise last_err
+
+
 def _build_app_bundle(work_dir: Path) -> Path:
     cmake = _find_tool("cmake")
     build_dir = work_dir / "cmake-package"
@@ -157,7 +191,12 @@ def _build_app_bundle(work_dir: Path) -> Path:
     if not (build_dir / "CMakeCache.txt").is_file() and shutil.which("ninja"):
         configure_cmd.extend(["-G", "Ninja"])
 
-    _run(configure_cmd, cwd=REPO_ROOT, env=env)
+    _run_with_retry(
+        configure_cmd,
+        cwd=REPO_ROOT,
+        env=env,
+        cleanup_fc_tmp_roots=[build_dir],
+    )
     _run(
         [cmake, "--build", str(build_dir), "--target", "caliper-bundle", "--parallel"],
         cwd=REPO_ROOT,
@@ -180,19 +219,34 @@ def _build_wheel(work_dir: Path, python_version: str) -> Path:
     env = dict(os.environ)
     env["MACOSX_DEPLOYMENT_TARGET"] = MACOS_MIN_VERSION
 
-    _run(
-        [
-            uv,
-            "build",
-            "--wheel",
-            "--python",
-            python_version,
-            "--out-dir",
-            str(wheels_dir),
-            str(REPO_ROOT),
-        ],
+    wheel_cmd = [
+        uv,
+        "build",
+        "--wheel",
+        "--python",
+        python_version,
+        "--out-dir",
+        str(wheels_dir),
+    ]
+    # Reuse FetchContent checkouts already populated by _build_app_bundle so the
+    # wheel build avoids redundant GitHub release redirects (e.g. HTTP 618 jwt:expired).
+    deps_dir = work_dir / "cmake-package" / "_deps"
+    for dep_name in ("tomlplusplus", "nlohmann_json", "sternbild_tokens", "luau"):
+        dep_src = deps_dir / f"{dep_name}-src"
+        if dep_src.is_dir():
+            wheel_cmd.extend(
+                [
+                    "--config-setting",
+                    f"cmake.define.FETCHCONTENT_SOURCE_DIR_{dep_name.upper()}={dep_src}",
+                ]
+            )
+    wheel_cmd.append(str(REPO_ROOT))
+
+    _run_with_retry(
+        wheel_cmd,
         cwd=REPO_ROOT,
         env=env,
+        cleanup_fc_tmp_roots=[REPO_ROOT / "build"],
     )
 
     wheels = sorted(wheels_dir.glob("caliper-*.whl"))
