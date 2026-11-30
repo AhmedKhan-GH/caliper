@@ -103,6 +103,8 @@ Before each frame, the runtime opens a clipped, scrollable Dear ImGui child regi
 
 The `ui` module provides Dear ImGui layout helpers and controls styled through `sternbild::apply_style()` (`src/host/ui/sternbild_theme.h`). Callback helpers (`ui.row(fn)`, `ui.column(fn)`, `ui.group(fn)`, `ui.indent(w, fn)`, and `ui.scroll(id, w, h, fn)`) open and close Dear ImGui scopes automatically. Interactive widgets follow Dear ImGui conventions and return the updated value with a `changed` boolean.
 
+Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a `TensorData` table or a flat number array with dimensions. The function maps scalar values through a built-in colormap into RGBA8 pixels inside the per-frame pixel cap. It returns a read-only `ImageInput` table with hover, click, drag, modifier, and zero-based `tex_x` and `tex_y` texel coordinates.
+
 | Module | Function Signature | Behavior |
 |---|---|---|
 | `ui` (Layout) | `ui.row(fn)` | Places child calls inside a horizontal flow group |
@@ -143,12 +145,15 @@ The `ui` module provides Dear ImGui layout helpers and controls styled through `
 | `ui` (Widgets) | `ui.selectable(label, selected) -> boolean` | Draws a selectable row item and returns `true` on click |
 | `ui` (Widgets) | `ui.progress_bar(fraction, label?)` | Draws a progress bar from `0.0` to `1.0` with optional overlay text |
 | `ui` (Widgets) | `ui.tooltip(text)` | Shows a hover tooltip attached to the previous item |
+| `ui` (Widgets) | `ui.image(id, data, opts?) -> ImageInput` | Draws a colormapped 2-D tensor or array image and returns read-only pointer and texel input |
 
 ### ImPlot Charts and 2-D Draw List
 
-The `plot` module wraps ImPlot directly and applies the Sternbild chart palette and `ImPlotSpec` defaults automatically. A script calls `plot.begin(title, opts?)`, emits series calls only when it returns `true`, and closes the plot with `plot.finish()`. Point arrays pass as Luau number arrays or typed buffers under the per-frame cap on plot points.
+The `plot` module wraps ImPlot directly and applies the Sternbild chart palette and `ImPlotSpec` defaults automatically. A script calls `plot.begin(title, opts?)`, emits series calls only when it returns `true`, and closes the plot with `plot.finish()`. Point arrays pass as Luau number arrays or typed buffers under the per-frame cap on plot points. `plot.heatmap` draws a 2-D `TensorData` matrix or flat array with row `0` at the top (`y_max`) and the last row at `y_min`. Over `[0, cols]` by `[0, rows]`, plot coordinate `(px, py)` maps to `col = floor(px)` and `row = rows - 1 - floor(py)`.
 
-The `canvas` module provides hardware-clipped 2-D vector primitives through Dear ImGui `ImDrawList` inside a reserved widget box. A script calls `canvas.reserve(id, w, h)` to claim layout space and receive a `CanvasRect` with origin coordinates and size. Every `canvas.*` call clips to the intersection of that box and the panel content rectangle (`PushClipRect`). As a result, a script never paints outside its panel bounds.
+Interactive plot queries and tools let scripts inspect and edit coordinates inside an open plot. `plot.clicked(button?)` and `plot.double_clicked(button?)` return click status with plot coordinates, and `plot.limits()` returns the visible axis bounds. `plot.drag_line_x`, `plot.drag_line_y`, `plot.drag_point`, and `plot.drag_rect` expose ImPlot drag handles that return updated coordinates and a `changed` boolean. Scripts convert between data and screen space with `plot.plot_to_pixels` and `plot.pixels_to_plot`, then paint clipped marks through `plot.draw_*`. Calls to `canvas.*` inside `plot.begin` raise `program.ui_error` because ImPlot owns plot pan and zoom input.
+
+The `canvas` module provides clipped 2-D primitives and small images through Dear ImGui `ImDrawList` inside a reserved box. A script calls `canvas.reserve(id, w, h)` to claim layout space and receive `(CanvasRect, CanvasInput)`, or reads the latest snapshot through `canvas.input()`. Each `CanvasInput` table is frozen and read-only, thus scripts update application state only through `state.set`, `picks.select`, or `cmd.run`. Every `canvas.*` primitive clips to the intersection of the reserved box and the panel content rectangle (`PushClipRect`). While hovered, the box claims wheel keys through `SetItemKeyOwner`, thus wheel input targets the canvas instead of an outer `ui.scroll` region. In Caliper Web, `web_input.cpp` pairs `setPointerCapture` with `window` fallback listeners, and drags that cross the `<canvas>` boundary still end cleanly.
 
 | Module | Function Signature | Behavior |
 |---|---|---|
@@ -159,10 +164,27 @@ The `canvas` module provides hardware-clipped 2-D vector primitives through Dear
 | `plot` | `plot.shaded(label, xs, y1, y2?, style?)` | Fills the shaded band between `y1` and `y2` (or a reference line) |
 | `plot` | `plot.vline(label, xs, style?)` | Draws vertical reference lines at `xs` |
 | `plot` | `plot.hline(label, ys, style?)` | Draws horizontal reference lines at `ys` |
+| `plot` | `plot.heatmap(label, data, opts?)` | Draws a colormapped 2-D matrix from a tensor or array with row `0` at `y_max` |
 | `plot` | `plot.hovered() -> boolean` | Returns `true` when the pointer hovers over the active plot area |
 | `plot` | `plot.mouse_pos() -> (number, number)` | Returns pointer coordinates in active plot axis units |
+| `plot` | `plot.clicked(button?) -> (boolean, number, number)` | Returns click state and plot coordinates for the given mouse button |
+| `plot` | `plot.double_clicked(button?) -> (boolean, number, number)` | Returns double-click state and plot coordinates for the given mouse button |
+| `plot` | `plot.drag_line_x(id, x, opts?) -> (number, boolean)` | Draws a vertical drag guide and returns `(next_x, changed)` |
+| `plot` | `plot.drag_line_y(id, y, opts?) -> (number, boolean)` | Draws a horizontal drag guide and returns `(next_y, changed)` |
+| `plot` | `plot.drag_point(id, x, y, opts?) -> (number, number, boolean)` | Draws a 2-D drag handle and returns `(next_x, next_y, changed)` |
+| `plot` | `plot.drag_rect(id, x1, y1, x2, y2, opts?) -> (number, number, number, number, boolean)` | Draws a resizable plot rectangle and returns `(x1, y1, x2, y2, changed)` |
+| `plot` | `plot.plot_to_pixels(x, y) -> (number, number)` | Converts plot axis coordinates to screen pixel coordinates |
+| `plot` | `plot.pixels_to_plot(px, py) -> (number, number)` | Converts screen pixel coordinates to plot axis coordinates |
+| `plot` | `plot.limits() -> PlotLimits` | Returns visible plot axis bounds (`x_min`, `x_max`, `y_min`, `y_max`) |
+| `plot` | `plot.draw_line(x1, y1, x2, y2, color, thickness?)` | Draws a line segment on the clipped plot draw list |
+| `plot` | `plot.draw_rect(x, y, w, h, color, thickness?)` | Draws a rectangle outline on the clipped plot draw list |
+| `plot` | `plot.draw_rect_filled(x, y, w, h, color)` | Draws a filled rectangle on the clipped plot draw list |
+| `plot` | `plot.draw_circle(cx, cy, r, color, thickness?)` | Draws a circle outline on the clipped plot draw list |
+| `plot` | `plot.draw_circle_filled(cx, cy, r, color)` | Draws a filled circle on the clipped plot draw list |
+| `plot` | `plot.draw_text(x, y, text, color, mono?)` | Draws UI or monospace text on the clipped plot draw list |
 | `plot` | `plot.finish()` | Closes the active ImPlot frame |
-| `canvas` | `canvas.reserve(id, w, h) -> CanvasRect` | Reserves a clipped 2-D box and returns its bounds |
+| `canvas` | `canvas.reserve(id, w, h) -> (CanvasRect, CanvasInput)` | Reserves a clipped 2-D box and returns its bounds and read-only pointer input |
+| `canvas` | `canvas.input() -> CanvasInput` | Returns the read-only `CanvasInput` snapshot of the active reserved box |
 | `canvas` | `canvas.line(x1, y1, x2, y2, color, thickness?)` | Draws an anti-aliased line segment inside the clipped box |
 | `canvas` | `canvas.rect(x, y, w, h, color, thickness?)` | Draws a square-cornered rectangle outline |
 | `canvas` | `canvas.rect_filled(x, y, w, h, color)` | Draws a filled square-cornered rectangle |
@@ -170,6 +192,7 @@ The `canvas` module provides hardware-clipped 2-D vector primitives through Dear
 | `canvas` | `canvas.circle_filled(cx, cy, r, color)` | Draws a filled circle |
 | `canvas` | `canvas.polyline(points, color, closed?, thickness?)` | Draws a connected line strip or closed polygon |
 | `canvas` | `canvas.text(x, y, text, color, mono?)` | Draws clipped text in the UI or monospace font |
+| `canvas` | `canvas.image(x, y, w, h, data, opts?)` | Draws a colormapped 2-D tensor or array image inside the clipped box |
 
 ### Theme Tokens, Data Access, Picks, and Commands
 
@@ -235,6 +258,8 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Static type-check timeout | `500 ms` (`0.5 s`) | `Luau::FrontendOptions::moduleTimeLimitSec = 0.5` | Estimate |
 | Widget cap per frame | `512` widgets | Counter checked on every `ui.*` widget call | Estimate (bounds Dear ImGui draw-list vertex buffers) |
 | Plot point cap per frame | `65,536` points | Counter checked across all `plot.*` series calls per frame | Estimate (bounds ImPlot vertex buffers) |
+| Heatmap cell cap per frame | `65,536` cells | Counter checked across all `plot.heatmap` calls per frame | Estimate (`limits::kHeatmapCellsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_heatmap_cells_max` in `registry/limits.toml`) |
+| Small-tensor image pixel cap per call | `16,384` pixels | Counter checked across `ui.image` and `canvas.image` calls per frame | Estimate (`limits::kImagePixelsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_image_pixels_max` in `registry/limits.toml`) |
 | Outbound command cap per frame | `8` commands | Counter checked in `cmd.run(name, args?)` before queue append | Estimate (bounds per-frame `CommandQueue` submissions) |
 | Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
@@ -260,7 +285,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads Caliper's embedded `.d.luau` declaration file for `UiContext`, `CanvasRect`, and every v1 module signature. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads Caliper's embedded `.d.luau` declaration file for `UiContext`, `CanvasRect`, `CanvasInput`, `ImageInput`, `PlotLimits`, and every v1 module signature. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):
@@ -271,7 +296,7 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
   program.ui_over_memory  VM allocation exceeded the 8 MiB heap cap (LUA_ERRMEM)
   program.ui_over_steps   Frame exceeded the 100,000-step safepoint budget
   program.ui_over_time    Frame exceeded the panel watchdog limit (frame_ms)
-  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), canvas-primitive (4,096), or command (8) cap
+  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), heatmap-cell (65,536), image-pixel (16,384), canvas-primitive (4,096), or command (8) cap
 ```
 
 ## Native and WebAssembly Builds

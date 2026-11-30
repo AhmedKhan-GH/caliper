@@ -4,19 +4,21 @@
 //   Runs in web.yml without needing native Metal fixtures.
 //   - canvas2d: verifies clean fallback state ("WebGPU unavailable"), zero page errors,
 //     and zero WASM asset fetches.
-//   - swiftshader / webgpu: mounts a healthy Luau UI piece in blueprint.html via mockApp(),
-//     clicks its button, verifies local state updates with zero outbound write commands, and
-//     tests type error, step-limit infinite loop, and memory-bomb refusals rendering
-//     Sternbild statusError (#ff664d) error cards.
+//   - swiftshader / webgpu: mounts healthy Luau UI pieces in blueprint.html via mockApp(),
+//     verifies clicks, Shift modifiers, canvas scroll-wheel ownership inside ui.scroll,
+//     outside-canvas drag termination via pointer capture, ui.image, plot.heatmap /
+//     plot.clicked / plot.drag_line_x / plot.plot_to_pixels / plot.draw_rect, local
+//     state updates with zero outbound write commands, and refusal cards (type error,
+//     step-limit, memory-cap, and canvas.reserve inside plot.begin).
 //
 // Group 2 (App-versus-Browser UI Piece Parity Check):
 //   Reads CALIPER_UI_PARITY_DIR (default cmake-build-release/tests/ui_parity/out) produced by
 //   caliper_ui_parity_app on Metal. Skips on canvas2d; calls appSideMissing() when the native
 //   report is absent (failing under CALIPER_REQUIRE_PARITY_APP=1 in CI). Serves the exact
 //   serialized blueprints and panel.data payloads from report.json, captures healthy_before,
-//   clicks the button center, captures healthy_after, opens the faulting blueprint, captures
-//   error_card, and verifies layout, state transitions, error metadata, and 100% interior
-//   pixel agreement (ΔE*ab <= 2.3 and equal alpha) with Canvas 2D header text boxes masked.
+//   healthy_after, error_card, interaction_before, and interaction_after, and verifies layout,
+//   state transitions, error metadata, and 100% interior pixel agreement (ΔE*ab <= 2.3 and
+//   equal alpha) with Canvas 2D header text boxes masked.
 
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
@@ -24,6 +26,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {
   PIECE_UI_TYPE_ERROR,
+  PROGRAM_UI_ERROR,
   PROGRAM_UI_OVER_MEMORY,
   PROGRAM_UI_OVER_STEPS,
   PROGRAM_UI_OVER_TIME,
@@ -415,7 +418,13 @@ async function installCaptureHook(page: Page): Promise<void> {
 async function waitUiStats(
   page: Page,
   panelId: string,
-  opts: { minFrames: number; expectErrorCard?: boolean; expectCodes?: string[]; expectClicks?: number },
+  opts: {
+    minFrames: number;
+    expectErrorCard?: boolean;
+    expectCodes?: string[];
+    expectClicks?: number;
+    expectStates?: Record<string, unknown>;
+  },
   consoleLines: string[],
 ): Promise<UiStats> {
   try {
@@ -424,11 +433,22 @@ async function waitUiStats(
         const s = (window as any).caliperBlueprint?.debugState();
         const ui = s?.uiPieces?.[panelId as string]?.stats;
         if (!ui) return false;
-        const o = opts as { minFrames: number; expectErrorCard?: boolean; expectCodes?: string[]; expectClicks?: number };
+        const o = opts as {
+          minFrames: number;
+          expectErrorCard?: boolean;
+          expectCodes?: string[];
+          expectClicks?: number;
+          expectStates?: Record<string, unknown>;
+        };
         if (Number(ui.frames ?? 0) < o.minFrames) return false;
         if (o.expectErrorCard !== undefined && Boolean(ui.errorCard) !== o.expectErrorCard) return false;
         if (o.expectCodes !== undefined && !o.expectCodes.includes(ui.code)) return false;
         if (o.expectClicks !== undefined && Number(ui.stateValues?.boost_clicks) !== o.expectClicks) return false;
+        if (o.expectStates !== undefined) {
+          for (const [k, v] of Object.entries(o.expectStates)) {
+            if (ui.stateValues?.[k] !== v) return false;
+          }
+        }
         return true;
       },
       [panelId, opts] as const,
@@ -439,6 +459,29 @@ async function waitUiStats(
     throw new Error(`${e}; state=${JSON.stringify(diag)?.slice(0, 3000)}; console=${consoleLines.slice(-20).join(' | ')}`);
   }
   return page.evaluate((panelId) => (window as any).caliperBlueprint.debugState().uiPieces[panelId].stats as UiStats, panelId);
+}
+
+async function pacedClick(
+  page: Page,
+  panelId: string,
+  x: number,
+  y: number,
+  consoleLines: string[],
+  opts?: { shift?: boolean },
+): Promise<UiStats> {
+  const cur = await waitUiStats(page, panelId, { minFrames: 1, expectErrorCard: false }, consoleLines);
+  await page.mouse.move(x, y);
+  const hovered = await waitUiStats(page, panelId, { minFrames: cur.frames + 1, expectErrorCard: false }, consoleLines);
+  if (opts?.shift) await page.keyboard.down('Shift');
+  await page.mouse.down();
+  const pressed = await waitUiStats(page, panelId, { minFrames: hovered.frames + 1, expectErrorCard: false }, consoleLines);
+  await page.mouse.up();
+  const released = await waitUiStats(page, panelId, { minFrames: pressed.frames + 1, expectErrorCard: false }, consoleLines);
+  if (opts?.shift) {
+    await page.keyboard.up('Shift');
+    return waitUiStats(page, panelId, { minFrames: released.frames + 1, expectErrorCard: false }, consoleLines);
+  }
+  return released;
 }
 
 async function captureComposite(
@@ -839,6 +882,405 @@ return { draw = draw }
     expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
     expect(pageErrors).toEqual([]);
   });
+
+  test('interactive canvas pointer capture, wheel ownership, image, plot controls, and canvas-in-plot refusal', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(180_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const interactScript = `--!strict
+
+local prev_active: boolean = false
+local recorded_plot_coords: boolean = false
+
+local function draw(ctx: UiContext): ()
+    local raw_pad_x: any = state.get("pad_x")
+    local pad_x: number = if type(raw_pad_x) == "number" then raw_pad_x else 60
+    local raw_pad_y: any = state.get("pad_y")
+    local pad_y: number = if type(raw_pad_y) == "number" then raw_pad_y else 48
+    local raw_pad_clicks: any = state.get("pad_clicks")
+    local pad_clicks: number = if type(raw_pad_clicks) == "number" then raw_pad_clicks else 0
+    local raw_pad_wheel: any = state.get("pad_wheel")
+    local pad_wheel: number = if type(raw_pad_wheel) == "number" then raw_pad_wheel else 0
+    local raw_pad_shift: any = state.get("pad_shift")
+    local pad_shift: boolean = if type(raw_pad_shift) == "boolean" then raw_pad_shift else false
+    local raw_release_count: any = state.get("release_count")
+    local release_count: number = if type(raw_release_count) == "number" then raw_release_count else 0
+    local raw_outside_seen: any = state.get("outside_seen")
+    local outside_seen: boolean = if type(raw_outside_seen) == "boolean" then raw_outside_seen else false
+    local raw_sel_tex: any = state.get("selected_tex")
+    local selected_tex: number = if type(raw_sel_tex) == "number" then raw_sel_tex else -1
+    local raw_picked_cell: any = state.get("picked_cell")
+    local picked_cell: number = if type(raw_picked_cell) == "number" then raw_picked_cell else 0
+    local raw_thresh: any = state.get("thresh")
+    local cur_thresh: number = if type(raw_thresh) == "number" then raw_thresh else 1.5
+
+    ui.text("Standalone Interaction")
+
+    ui.row(function(): ()
+        ui.scroll("outer_scroll", 270, 124, function(): ()
+            local box, inp = canvas.reserve("pad", 220, 96)
+            if inp.active ~= prev_active then
+                prev_active = inp.active
+                state.set("drag_active", inp.active)
+            end
+            if inp.active and (inp.x < 0 or inp.y < 0 or inp.x > box.w or inp.y > box.h) then
+                if not outside_seen then
+                    outside_seen = true
+                    state.set("outside_seen", true)
+                end
+            end
+            if inp.released.left then
+                release_count = release_count + 1
+                state.set("release_count", release_count)
+            end
+            if inp.clicked.left then
+                pad_clicks = pad_clicks + 1
+                pad_shift = inp.mods.shift
+                pad_x = math.clamp(math.floor(inp.x + 0.5), 0, 220)
+                pad_y = math.clamp(math.floor(inp.y + 0.5), 0, 96)
+                state.set("pad_clicks", pad_clicks)
+                state.set("pad_shift", pad_shift)
+                state.set("pad_x", pad_x)
+                state.set("pad_y", pad_y)
+            end
+            if inp.wheel ~= 0 then
+                pad_wheel = math.floor((pad_wheel + inp.wheel) * 100.0 + 0.5) / 100.0
+                state.set("pad_wheel", pad_wheel)
+            end
+
+            local bx = math.floor(box.x)
+            local by = math.floor(box.y)
+            local bw = math.floor(box.w)
+            local bh = math.floor(box.h)
+            canvas.rect_filled(bx, by, bw, bh, theme.deep)
+            canvas.line(bx, by + pad_y, bx + bw, by + pad_y, theme.rule, 1.0)
+            canvas.line(bx + pad_x, by, bx + pad_x, by + bh, theme.rule, 1.0)
+            local marker_col = if pad_shift then theme.warning else theme.accent
+            canvas.circle_filled(bx + pad_x, by + pad_y, 6.0, marker_col)
+            canvas.rect(bx, by, bw, bh, theme.rule, 1.0)
+
+            ui.dummy(10, 240)
+        end)
+
+        local digit_tensor = sources.tensor("digit")
+        if digit_tensor ~= nil then
+            local img_inp = ui.image("digit_img", digit_tensor, {
+                width = 84,
+                height = 84,
+                colormap = "viridis",
+                min = 0.0,
+                max = 1.0,
+                border = true,
+            })
+            local tx = img_inp.tex_x
+            local ty = img_inp.tex_y
+            if img_inp.clicked.left and tx ~= nil and ty ~= nil then
+                selected_tex = ty * 28 + tx
+                state.set("selected_tex", selected_tex)
+            end
+        end
+    end)
+
+    ui.text_mono(string.format(
+        "pad=(%.0f,%.0f) clicks=%d rel=%d wheel=%.1f tex=%d cell=%d thresh=%.2f",
+        pad_x, pad_y, pad_clicks, release_count, pad_wheel, selected_tex, picked_cell, cur_thresh
+    ))
+
+    if plot.begin("Confusion", { height = 240, x_min = 0, x_max = 4, y_min = 0, y_max = 4, legend = false }) then
+        local mat = sources.tensor("matrix")
+        if mat ~= nil then
+            plot.heatmap("hm", mat, {
+                colormap = "plasma",
+                scale_min = 0,
+                scale_max = 16,
+                x_min = 0,
+                x_max = 4,
+                y_min = 0,
+                y_max = 4,
+            })
+        end
+
+        local next_thresh, drag_changed = plot.drag_line_x("thresh", cur_thresh, {
+            color = theme.accent,
+            thickness = 2.0,
+        })
+        if drag_changed then
+            cur_thresh = next_thresh
+            state.set("thresh", cur_thresh)
+        end
+
+        local p_clicked, px, py = plot.clicked("left")
+        if p_clicked then
+            local col = math.clamp(math.floor(px), 0, 3)
+            local row = math.clamp(3 - math.floor(py), 0, 3)
+            picked_cell = row * 4 + col
+            state.set("picked_cell", picked_cell)
+        end
+
+        local sel_row = math.floor(picked_cell / 4)
+        local sel_col = picked_cell % 4
+        local cx0, cy0 = plot.plot_to_pixels(sel_col, 4 - sel_row)
+        local cx1, cy1 = plot.plot_to_pixels(sel_col + 1, 3 - sel_row)
+        plot.draw_rect(cx0, cy0, cx1 - cx0, cy1 - cy0, theme.line, 2.0)
+
+        if not recorded_plot_coords and ctx.frame >= 2 then
+            recorded_plot_coords = true
+            local cpx, cpy = plot.plot_to_pixels(2.5, 2.5)
+            local tpx, tpy = plot.plot_to_pixels(1.5, 1.5)
+            local t2x, _ = plot.plot_to_pixels(2.8, 1.5)
+            state.set("cell_px", math.floor(cpx + 0.5))
+            state.set("cell_py", math.floor(cpy + 0.5))
+            state.set("thresh_px", math.floor(tpx + 0.5))
+            state.set("thresh_py", math.floor(tpy + 0.5))
+            state.set("thresh_target_px", math.floor(t2x + 0.5))
+        end
+
+        plot.finish()
+    end
+end
+
+return {
+    draw = draw,
+}
+`;
+
+    const canvasInPlotScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    if plot.begin("NoCanvas", { height = 180 }) then
+        local _box, _inp = canvas.reserve("illegal", 64, 64)
+        plot.finish()
+    end
+end
+return { draw = draw }
+`;
+
+    const digitVals: number[] = [];
+    for (let y = 0; y < 28; y++) {
+      for (let x = 0; x < 28; x++) {
+        const dx = (x - 13.5) / 10.0;
+        const dy = (y - 13.5) / 10.0;
+        const r = Math.hypot(dx, dy);
+        const ring = Math.exp(-(((r - 0.72) / 0.18) ** 2));
+        const dot = Math.exp(-((r / 0.22) ** 2)) * 0.65;
+        digitVals.push(Math.min(1.0, Math.max(0.0, ring + dot)));
+      }
+    }
+    const matrixVals = [
+      15.0, 2.0, 1.0, 0.5,
+      1.5, 13.0, 3.5, 1.0,
+      0.5, 2.5, 14.0, 2.0,
+      1.0, 0.5, 3.0, 12.5,
+    ];
+
+    const interactBlueprint: Json = {
+      caliper_blueprint: 4,
+      instrument: { title: 'UI Standalone Interaction' },
+      panel: [{ id: 'interact', primitive: 'ui', title: 'Interaction Surface' }],
+      layout: 'interact',
+    };
+    const interactData = ready('interact', 'ui', {
+      series: {},
+      tensors: {
+        digit: { shape: [28, 28], dtype: 'f64', values: f64(digitVals), truncated: false },
+        matrix: { shape: [4, 4], dtype: 'f64', values: f64(matrixVals), truncated: false },
+      },
+      tables: {},
+      states: {
+        pad_x: 60,
+        pad_y: 48,
+        pad_clicks: 0,
+        pad_wheel: 0,
+        pad_shift: false,
+        drag_active: false,
+        release_count: 0,
+        outside_seen: false,
+        selected_tex: -1,
+        picked_cell: 0,
+        thresh: 1.5,
+        cell_px: -1,
+        cell_py: -1,
+        thresh_px: -1,
+        thresh_py: -1,
+        thresh_target_px: -1,
+      },
+      step: null,
+      ui_piece: {
+        id: 'interact_prog',
+        title: 'Interaction Surface',
+        piece: { name: 'interact_piece', version: 1, from: 'inline', hash: 'sha256:' + '3'.repeat(64) },
+        state: 'ready',
+        error: null,
+        frame_ms: 16.0,
+        params: {},
+        source: interactScript,
+      },
+    });
+
+    const refusalMock = standaloneUiMock('ui_canvas_in_plot', 'panel', 'Canvas In Plot', canvasInPlotScript, {}, false);
+    const mock: MockApp = {
+      blueprints: {
+        ui_interact_standalone: interactBlueprint,
+        ui_canvas_in_plot: refusalMock.blueprints.ui_canvas_in_plot,
+      },
+      data: {
+        ui_interact_standalone: { interact: interactData },
+        ui_canvas_in_plot: refusalMock.data.ui_canvas_in_plot,
+      },
+      requests: [],
+    };
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 900, height: 640 });
+    await openBlueprint(page, 'ui_interact_standalone');
+
+    await page.waitForFunction(() => {
+      const ui = (window as any).caliperBlueprint?.debugState()?.uiPieces?.interact?.stats;
+      return Boolean(ui) && !ui.errorCard && Number(ui.frames ?? 0) >= 4 &&
+        Number(ui.stateValues?.cell_px ?? -1) > 0 &&
+        Number(ui.stateValues?.thresh_px ?? -1) > 0 &&
+        Number(ui.stateValues?.thresh_target_px ?? -1) > Number(ui.stateValues?.thresh_px ?? -1);
+    }, null, { timeout: WAIT_MS, polling: 100 });
+
+    const initial = await waitUiStats(page, 'interact', { minFrames: 4, expectErrorCard: false }, consoleLines);
+    expect(initial.errorCard).toBe(false);
+    expect(initial.canvasPrimitivesDrawn).toBeGreaterThan(0);
+
+    const padW = initial.widgets.find((w) => w.kind === 'canvas' && w.label === 'pad');
+    const digitW = initial.widgets.find((w) => w.label === 'digit_img');
+    const plotW = initial.widgets.find((w) => w.kind === 'plot' && w.label === 'Confusion');
+    expect(padW, 'pad canvas widget reported').toBeDefined();
+    expect(digitW, 'digit_img widget reported').toBeDefined();
+    expect(plotW, 'Confusion plot widget reported').toBeDefined();
+
+    const canvasBox = await page.evaluate(() => {
+      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('interact') as HTMLCanvasElement;
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    });
+    expect(canvasBox.top).toBeGreaterThan(30);
+
+    // 1. Drag starting inside pad canvas, moving completely outside <canvas>, and releasing outside.
+    const padCenterX = canvasBox.left + padW!.rect[0] + padW!.rect[2] * 0.5;
+    const padCenterY = canvasBox.top + padW!.rect[1] + padW!.rect[3] * 0.5;
+    const outsideX = canvasBox.left + 20;
+    const outsideY = 10;
+    expect(outsideY).toBeLessThan(canvasBox.top - 10);
+
+    await page.mouse.move(padCenterX, padCenterY);
+    const beforeDrag = await waitUiStats(page, 'interact', { minFrames: initial.frames + 1, expectErrorCard: false }, consoleLines);
+    await page.mouse.down();
+    const whileActive = await waitUiStats(page, 'interact', {
+      minFrames: beforeDrag.frames + 1,
+      expectErrorCard: false,
+      expectStates: { drag_active: true },
+    }, consoleLines);
+    expect(whileActive.stateValues.drag_active).toBe(true);
+
+    await page.mouse.move(outsideX, outsideY, { steps: 4 });
+    const whileOutside = await waitUiStats(page, 'interact', {
+      minFrames: whileActive.frames + 1,
+      expectErrorCard: false,
+      expectStates: { drag_active: true, outside_seen: true },
+    }, consoleLines);
+    expect(whileOutside.stateValues.outside_seen).toBe(true);
+
+    await page.mouse.up();
+    const afterOutsideDrag = await waitUiStats(page, 'interact', {
+      minFrames: whileOutside.frames + 1,
+      expectErrorCard: false,
+      expectStates: { drag_active: false, release_count: 1 },
+    }, consoleLines);
+    expect(afterOutsideDrag.stateValues.drag_active).toBe(false);
+    expect(afterOutsideDrag.stateValues.release_count).toBe(1);
+    expect(afterOutsideDrag.stateValues.pad_clicks).toBe(0);
+
+    // 2. Shift-click inside pad canvas.
+    const padClickX = canvasBox.left + padW!.rect[0] + 150;
+    const padClickY = canvasBox.top + padW!.rect[1] + 60;
+    await pacedClick(page, 'interact', padClickX, padClickY, consoleLines, { shift: true });
+    const afterShiftClick = await waitUiStats(page, 'interact', {
+      minFrames: afterOutsideDrag.frames + 2,
+      expectErrorCard: false,
+      expectStates: { pad_clicks: 1, pad_shift: true, pad_x: 150, pad_y: 60 },
+    }, consoleLines);
+    expect(afterShiftClick.stateValues.pad_shift).toBe(true);
+
+    // 3. Wheel scroll over pad inside ui.scroll: pad captures wheel, outer ui.scroll does NOT scroll.
+    const padTopBeforeWheel = afterShiftClick.widgets.find((w) => w.kind === 'canvas' && w.label === 'pad')!.rect[1];
+    await page.mouse.wheel(0, 200);
+    const afterWheel = await waitUiStats(page, 'interact', {
+      minFrames: afterShiftClick.frames + 1,
+      expectErrorCard: false,
+      expectStates: { pad_wheel: -2 },
+    }, consoleLines);
+    const padTopAfterWheel = afterWheel.widgets.find((w) => w.kind === 'canvas' && w.label === 'pad')!.rect[1];
+    expect(padTopAfterWheel).toBe(padTopBeforeWheel);
+
+    // 4. Click 28x28 ui.image at center of texel (14, 10) -> selected_tex = 10 * 28 + 14 = 294.
+    const digClickX = canvasBox.left + digitW!.rect[0] + 43;
+    const digClickY = canvasBox.top + digitW!.rect[1] + 31;
+    await pacedClick(page, 'interact', digClickX, digClickY, consoleLines);
+    const afterDigit = await waitUiStats(page, 'interact', {
+      minFrames: afterWheel.frames + 2,
+      expectErrorCard: false,
+      expectStates: { selected_tex: 294 },
+    }, consoleLines);
+    expect(afterDigit.stateValues.selected_tex).toBe(294);
+
+    // 5. Click cell (row = 1, col = 2) in Confusion plot -> picked_cell = 6.
+    const cellPx = Number(initial.stateValues.cell_px);
+    const cellPy = Number(initial.stateValues.cell_py);
+    await pacedClick(page, 'interact', canvasBox.left + cellPx, canvasBox.top + cellPy, consoleLines);
+    const afterPlotClick = await waitUiStats(page, 'interact', {
+      minFrames: afterDigit.frames + 2,
+      expectErrorCard: false,
+      expectStates: { picked_cell: 6 },
+    }, consoleLines);
+    expect(afterPlotClick.stateValues.picked_cell).toBe(6);
+
+    // 6. Drag plot.drag_line_x("thresh") from x = 1.5 toward x = 2.8.
+    const threshPx = Number(initial.stateValues.thresh_px);
+    const threshPy = Number(initial.stateValues.thresh_py);
+    const threshTargetPx = Number(initial.stateValues.thresh_target_px);
+    await page.mouse.move(canvasBox.left + threshPx, canvasBox.top + threshPy);
+    const beforeThreshDrag = await waitUiStats(page, 'interact', { minFrames: afterPlotClick.frames + 1, expectErrorCard: false }, consoleLines);
+    await page.mouse.down();
+    const threshHeld = await waitUiStats(page, 'interact', { minFrames: beforeThreshDrag.frames + 1, expectErrorCard: false }, consoleLines);
+    await page.mouse.move(canvasBox.left + threshTargetPx, canvasBox.top + threshPy, { steps: 6 });
+    await waitUiStats(page, 'interact', { minFrames: threshHeld.frames + 2, expectErrorCard: false }, consoleLines);
+    await page.mouse.up();
+
+    await page.waitForFunction(() => {
+      const ui = (window as any).caliperBlueprint?.debugState()?.uiPieces?.interact?.stats;
+      return Boolean(ui) && !ui.errorCard && Number(ui.stateValues?.thresh ?? 0) > 2.2;
+    }, null, { timeout: WAIT_MS, polling: 100 });
+    const afterThreshDrag = await waitUiStats(page, 'interact', { minFrames: 1, expectErrorCard: false }, consoleLines);
+    expect(Number(afterThreshDrag.stateValues.thresh)).toBeGreaterThan(2.2);
+    expect(afterThreshDrag.errorCard).toBe(false);
+
+    // 7. Refusal card (program.ui_error) when canvas.reserve is called inside plot.begin.
+    await openBlueprint(page, 'ui_canvas_in_plot');
+    const refusal = await waitUiStats(page, 'panel', {
+      minFrames: 1,
+      expectErrorCard: true,
+      expectCodes: [PROGRAM_UI_ERROR],
+    }, consoleLines);
+    expect(refusal.errorCard).toBe(true);
+    expect(refusal.code).toBe(PROGRAM_UI_ERROR);
+
+    const allowed = mock.requests.every((r) =>
+      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+    );
+    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
+    expect(pageErrors).toEqual([]);
+  });
 });
 
 // ============================================================================
@@ -860,7 +1302,7 @@ test.describe('app-versus-browser UI piece parity', () => {
       appSideMissing(info, why);
     }
 
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const rep = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as Json;
     const W = Number(rep.width);
     const H = Number(rep.height);
@@ -873,14 +1315,24 @@ test.describe('app-versus-browser UI piece parity', () => {
     expect(appAfter.length).toBe(W * H * 4);
     expect(appError.length).toBe(W * H * 4);
 
+    const repInteract = rep.interaction as Json;
+    expect(repInteract, 'report.interaction present').toBeDefined();
+    const interactPanelId = String(repInteract.panel_id ?? 'interact');
+    const appInteractBefore = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'interaction_before.rgba')));
+    const appInteractAfter = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'interaction_after.rgba')));
+    expect(appInteractBefore.length).toBe(W * H * 4);
+    expect(appInteractAfter.length).toBe(W * H * 4);
+
     const mock: MockApp = {
       blueprints: {
         ui_parity_healthy: rep.blueprint_healthy,
         ui_parity_error: rep.blueprint_error,
+        ui_parity_interaction: repInteract.blueprint,
       },
       data: {
         ui_parity_healthy: { explorer: rep.panel_data_healthy },
         ui_parity_error: { broken: rep.panel_data_error },
+        ui_parity_interaction: { [interactPanelId]: repInteract.panel_data },
       },
       requests: [],
     };
@@ -1037,6 +1489,124 @@ test.describe('app-versus-browser UI piece parity', () => {
     expect(shotErr.uiStats.broken.line).toBe(rep.error.line);
 
     runStageComparison('error_card', 'parity-ui-error-card', appError, shotErr);
+
+    // ---- Stage 4: interaction_before ----
+    await openBlueprint(page, 'ui_parity_interaction');
+    await page.mouse.move(1, 1);
+    const uiInteractBefore = await waitUiStats(page, interactPanelId, { minFrames: 3, expectErrorCard: false }, consoleLines);
+    const shotInteractBefore = await captureComposite(page, {
+      minFrames: Math.max(4, uiInteractBefore.frames + 1),
+      expectErrorCard: false,
+      expectClicks: null,
+    }, consoleLines);
+
+    const repInteractPanel = (repInteract.layout as Json[])[0];
+    const pageInteractPanel = shotInteractBefore.state.panels.find((p: Json) => p.id === repInteractPanel.id);
+    expect(pageInteractPanel, `panel ${repInteractPanel.id} present`).toBeDefined();
+    expect(pageInteractPanel.rect).toEqual(repInteractPanel.rect);
+    expect(shotInteractBefore.uiStats[interactPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
+    expect(shotInteractBefore.uiStats[interactPanelId].stateValues).toEqual(repInteract.before_states);
+
+    const interactOrigin = repInteractPanel.content as { x: number; y: number };
+    const browserInteractWidgets = shotInteractBefore.uiStats[interactPanelId].widgets.map((w) => ({
+      kind: w.kind,
+      label: w.label,
+      rect: [
+        Math.round(w.rect[0] + interactOrigin.x),
+        Math.round(w.rect[1] + interactOrigin.y),
+        Math.round(w.rect[2]),
+        Math.round(w.rect[3]),
+      ],
+    }));
+    const appInteractWidgets = (repInteract.widgets_before as Json[]).map((w) => ({
+      kind: w.kind,
+      label: w.label,
+      rect: (w.rect as number[]).map((v) => Math.round(v)),
+    }));
+    expect(browserInteractWidgets).toEqual(appInteractWidgets);
+
+    runStageComparison('interaction_before', 'parity-ui-interaction-before', appInteractBefore, shotInteractBefore);
+
+    // ---- Stage 5: synthetic input replay -> interaction_after ----
+    const interactAreaBox = await page.evaluate(() => {
+      const r = document.getElementById('area')!.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    });
+    expect([Math.round(interactAreaBox.width), Math.round(interactAreaBox.height)]).toEqual([W, H]);
+
+    const actions = repInteract.actions as Json;
+    const expectedAfter = repInteract.after_states as Json;
+
+    // 1a. Shift-click inside pad canvas.
+    const afterPadClick = await pacedClick(
+      page,
+      interactPanelId,
+      interactAreaBox.left + Number(actions.pad_click.x),
+      interactAreaBox.top + Number(actions.pad_click.y),
+      consoleLines,
+      { shift: Boolean(actions.pad_click.shift) },
+    );
+    const settledPadClick = await waitUiStats(page, interactPanelId, {
+      minFrames: afterPadClick.frames + 1,
+      expectErrorCard: false,
+      expectStates: {
+        pad_x: expectedAfter.pad_x,
+        pad_y: expectedAfter.pad_y,
+        pad_clicks: expectedAfter.pad_clicks,
+        pad_shift: expectedAfter.pad_shift,
+      },
+    }, consoleLines);
+
+    // 1b. Wheel scroll (+2.0 -> DOM deltaY = -200) over pad canvas.
+    await page.mouse.move(
+      interactAreaBox.left + Number(actions.pad_wheel.x),
+      interactAreaBox.top + Number(actions.pad_wheel.y),
+    );
+    await page.mouse.wheel(0, -Math.round(Number(actions.pad_wheel.delta) * 100));
+    const settledWheel = await waitUiStats(page, interactPanelId, {
+      minFrames: settledPadClick.frames + 1,
+      expectErrorCard: false,
+      expectStates: { pad_wheel: expectedAfter.pad_wheel },
+    }, consoleLines);
+
+    // 2. Click digit_img at center of texel (14, 10).
+    await pacedClick(
+      page,
+      interactPanelId,
+      interactAreaBox.left + Number(actions.digit_click.x),
+      interactAreaBox.top + Number(actions.digit_click.y),
+      consoleLines,
+    );
+    const settledDigit = await waitUiStats(page, interactPanelId, {
+      minFrames: settledWheel.frames + 1,
+      expectErrorCard: false,
+      expectStates: { selected_tex: expectedAfter.selected_tex },
+    }, consoleLines);
+
+    // 3. Click cell (row = 1, col = 2) in Confusion plot.
+    await pacedClick(
+      page,
+      interactPanelId,
+      interactAreaBox.left + Number(actions.plot_click.x),
+      interactAreaBox.top + Number(actions.plot_click.y),
+      consoleLines,
+    );
+    await page.mouse.move(1, 1);
+
+    const uiInteractAfter = await waitUiStats(page, interactPanelId, {
+      minFrames: settledDigit.frames + 2,
+      expectErrorCard: false,
+      expectStates: expectedAfter,
+    }, consoleLines);
+    const shotInteractAfter = await captureComposite(page, {
+      minFrames: uiInteractAfter.frames + 2,
+      expectErrorCard: false,
+      expectClicks: null,
+    }, consoleLines);
+
+    expect(shotInteractAfter.uiStats[interactPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
+    expect(shotInteractAfter.uiStats[interactPanelId].stateValues).toEqual(expectedAfter);
+    runStageComparison('interaction_after', 'parity-ui-interaction-after', appInteractAfter, shotInteractAfter);
 
     // Viewer isolation: zero write commands sent to the mock server.
     expect(
