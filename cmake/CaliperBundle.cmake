@@ -111,6 +111,21 @@ if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/docs")
     )
 endif()
 
+set(_bundle_agent_locks)
+foreach(_lock_file IN ITEMS
+        "${CMAKE_SOURCE_DIR}/src/builder/agent/uv.lock"
+        "${CMAKE_SOURCE_DIR}/src/builder/agent/requirements.lock")
+    if(EXISTS "${_lock_file}")
+        list(APPEND _bundle_agent_locks "${_lock_file}")
+    endif()
+endforeach()
+if(_bundle_agent_locks)
+    list(APPEND _bundle_commands
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_contents}/Resources/python"
+        COMMAND "${CMAKE_COMMAND}" -E copy ${_bundle_agent_locks} "${_bundle_contents}/Resources/python"
+    )
+endif()
+
 file(GLOB _bundle_web_files CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/python/caliper/_web/*.js"
     "${CMAKE_SOURCE_DIR}/python/caliper/_web/*.html"

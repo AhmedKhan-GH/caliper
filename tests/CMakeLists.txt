@@ -102,7 +102,9 @@ target_sources(caliper_tests PRIVATE test_blueprint_instrument.cpp)
 # The command line's subcommands (src/host/host_cli.h) on temporary folders,
 # with caliper build's own source and the header's out-of-line part, which the
 # executable compiles too.
-target_sources(caliper_tests PRIVATE test_cli.cpp ${CMAKE_SOURCE_DIR}/src/host/cli_build.cpp
+target_sources(caliper_tests PRIVATE test_cli.cpp test_cli_setup.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/cli_build.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/cli_setup.cpp
     ${CMAKE_SOURCE_DIR}/src/host/host_cli.cpp)
 target_link_libraries(caliper_tests PRIVATE caliper_new_template)
 # Caliper API v0 (src/host/api/api_server.h): the routes, the token, the Host
@@ -226,6 +228,17 @@ target_link_libraries(caliper_login_shell_tests PRIVATE doctest::doctest caliper
 set_target_properties(caliper_login_shell_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_login_shell COMMAND caliper_login_shell_tests)
 set_tests_properties(caliper_login_shell PROPERTIES LABELS "cli;packaging" TIMEOUT 60)
+
+if(APPLE)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME caliper_install_script
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_install_script.py"
+        )
+        set_tests_properties(caliper_install_script PROPERTIES LABELS "cli;packaging" TIMEOUT 60)
+    endif()
+endif()
 
 if(APPLE)
     add_executable(caliper_mouse_latency_tests test_mouse_latency_mac.mm)
@@ -501,6 +514,8 @@ if(TARGET caliper)
             ERROR "caliper serve is not available on Windows yet")
         caliper_cli_test(windows_build ARGS "build|${_cli_work}" EXIT 1
             ERROR "caliper build is not available on Windows yet")
+        caliper_cli_test(windows_setup ARGS "setup" EXIT 1
+            ERROR "caliper setup is not available on Windows yet")
         caliper_cli_test(windows_api ARGS "--api|--api-port|0" EXIT 1
             ERROR "Caliper HTTP API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_shot_api
