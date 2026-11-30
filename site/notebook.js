@@ -1,7 +1,8 @@
 // Scroll-driven notebook section for Python Integration.
-// Ordinary notebook code is already present in Cells 1, 2, and 4; scroll inserts and types
-// only the Caliper lines (with green diff marks) and the new widget cell (Cell 3), then runs
-// the live heatmap/x0 widgets, diffusers tqdm bar, and mid-run Pause handoff into the 3D U-Net.
+// Rises after #model; ordinary notebook code is already present in Cells 1, 2, and 4. Scroll
+// inserts and types only the Caliper lines (with green diff marks) and the new widget cell
+// (Cell 3), runs the live heatmap/x0 widgets, diffusers tqdm bar, and mid-run Pause beat, then
+// hands off into Native Workspace (#attribution).
 // The markup in index.html represents the final state for no-JS and reduced-motion viewers.
 
 const DATA_URL = 'assets/diffusion/';
@@ -971,11 +972,12 @@ function mountNotebook(section) {
     } else if (exit > 0.0005) {
       const ex = ease(exit);
       const outOp = 1 - clamp01((exit - 0.82) / 0.16);
+      const hOp = 1 - ease(exit / 0.30);
       panel.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
       panel.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
       panel.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
       panel.style.pointerEvents = exit > 0.5 ? 'none' : '';
-      if (head) head.style.opacity = exit >= 0.9995 ? '0' : '1';
+      if (head) head.style.opacity = hOp > 0.0005 ? hOp.toFixed(4) : '0';
     } else {
       panel.style.opacity = '';
       panel.style.filter = '';

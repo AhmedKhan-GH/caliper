@@ -351,7 +351,7 @@ if (gsap && section) {
       headPin.style.opacity = hOp > 0.0005 ? (hOp < 0.9995 ? hOp.toFixed(4) : '1') : '0';
     }
 
-    // Direct scroll-coupled entrance over the receding #model panel.
+    // Direct scroll-coupled entrance over the receding #notebook panel.
     if (approach < 0.9995) {
       const eq = approach * approach * (3 - 2 * approach);
       const op = clamp01(approach / 0.12);

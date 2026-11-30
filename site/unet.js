@@ -760,7 +760,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
 // <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. #model rises over
 // #integrate as the live view of the generate.py run, pins for 400vh to explode the 18 slabs
 // (0 to 38% of the pin) and step through the 51 evaluations (28% to 92%, holding the completed
-// image through 100%), and then hands off to #attribution. Nothing moves while the page is still.
+// image through 100%), and then hands off to #notebook. Nothing moves while the page is still.
 // The recording loads once the page has loaded and the section is near the viewport; until then the
 // slabs stay plain.
 const DATA_URL = 'assets/diffusion/';
@@ -826,12 +826,11 @@ function mountScroll(section) {
         } else if (x > 0.0005) {
           const ex = ease(x);
           const outOp = 1 - clamp01((x - 0.82) / 0.16);
-          const hOp = 1 - ease(x / 0.30);
           panel.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
           panel.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
           panel.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
           panel.style.pointerEvents = x > 0.5 ? 'none' : '';
-          if (head) head.style.opacity = hOp > 0.0005 ? hOp.toFixed(4) : '0';
+          if (head) head.style.opacity = x >= 0.9995 ? '0' : '1';
         } else {
           panel.style.opacity = '';
           panel.style.filter = '';
