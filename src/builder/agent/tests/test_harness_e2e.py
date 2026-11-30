@@ -118,3 +118,101 @@ def test_a_turn_through_the_cpp_client(tmp_path):
     assert len(requests) == 4 and {r["host"] for r in requests} == {"api.anthropic.com"}
     assert all(r["has_credential"] for r in requests)
     assert FAKE_KEY not in record.read_text()
+
+
+@pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_file(),
+                    reason=f"{CALIPER_ACP_HARNESS} does not name a built caliper-acp-harness")
+def test_agent_builds_mnist_ui_piece_instrument(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    fake = FakeCaliper(tmp_path)
+    fake.handlers["piece.check"] = lambda _a: {"ok": True, "result": {"ok": True, "hash": "sha256:" + "a" * 64, "errors": []}}
+    fake.handlers["piece.update"] = lambda _a: {"ok": True, "result": {"name": "mnist_training_control", "version": 1,
+                                                                       "path": "pieces/mnist_training_control/1",
+                                                                       "hash": "sha256:" + "a" * 64}}
+    fake.handlers["program.create"] = lambda a: fake._edit(
+        a, fake.blueprint_text + f'\n[[program]]\nid = "{a["id"]}"\npanel = "{a["panel"]}"\n', {"id": a["id"]}
+    )
+
+    ui_luau = (
+        "--!strict\n"
+        "local function draw(_ctx: UiContext): ()\n"
+        "    local lr, changed = ui.slider(\"LR\", 1.0, 0.01, 2.0, { logarithmic = true })\n"
+        "    if changed then cmd.run(\"run.set_param\", { name = \"lr\", value = lr }) end\n"
+        "    if ui.button(\"Pause\") then cmd.run(\"run.pause\", { op = \"pause\" }) end\n"
+        "    if ui.button(\"Step\") then cmd.run(\"run.pause\", { op = \"step\", count = 1 }) end\n"
+        "    if ui.button(\"Resume\") then cmd.run(\"run.pause\", { op = \"resume\" }) end\n"
+        "    local loss = sources.series(\"loss\")\n"
+        "    if loss ~= nil and plot.begin(\"Loss\") then plot.line(\"loss\", loss.x, loss.y); plot.finish() end\n"
+        "    local logits = sources.tensor(\"logits\")\n"
+        "    if logits ~= nil and ui.small_button(\"Digit 0\") then picks.select(0) end\n"
+        "end\n"
+        "return { draw = draw }\n"
+    )
+    piece_def = {
+        "name": "mnist_training_control",
+        "description": "MNIST training control UI piece",
+        "ui": {"frame_ms": 8.0},
+        "files": {"ui": ui_luau},
+    }
+    steps = [
+        message(
+            text("Checking and saving the MNIST UI piece."),
+            tool_use("toolu_chk", "piece_check", {"piece": piece_def}),
+            tool_use("toolu_upd", "piece_update", {"piece": piece_def}),
+            stop="tool_use",
+        ),
+        message(
+            text("Creating the UI panel with custom bind slots and attaching the piece."),
+            tool_use("toolu_panel", "panel_create", {
+                "id": "mnist_ctrl",
+                "primitive": "ui",
+                "title": "MNIST Training Control",
+                "bind": {"loss": "loss_win", "logits": "logits", "labels": "labels"},
+                "options": {"select": {"state": "selected_digit", "field": "index"}},
+            }),
+            tool_use("toolu_prog", "program_create", {
+                "id": "mnist_ctrl_prog",
+                "piece": {"name": "mnist_training_control", "version": 1, "from": "workspace"},
+                "panel": "mnist_ctrl",
+            }),
+            tool_use("toolu_save", "instrument_save", {"id": "mnist_ui_control"}),
+            stop="tool_use",
+        ),
+        message(text("Built and saved the MNIST training-control UI piece instrument.")),
+    ]
+    script, _ = write_script(tmp_path, steps, route="anthropic")
+    agent = " ".join(shlex.quote(a) for a in [sys.executable, "-P", "-m", "caliper.agent",
+                                               "--command-table", str(COMMAND_TABLE), "--api-file", str(fake.api_file)])
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+    env["PYTHONPATH"] = str(PYTHON_DIR)
+    env[CALIPER_AGENT_OFFLINE] = "1"
+    try:
+        proc = subprocess.run(
+            [HARNESS, "--agent", agent, "--cwd", str(workspace),
+             "--env", f"ANTHROPIC_API_KEY={FAKE_KEY}", "--env", f"{CALIPER_AGENT_TEST_SCRIPT}={script}",
+             "--env", "PYTHONPATH", "--env", CALIPER_AGENT_OFFLINE,
+             "--prompt", "Build the MNIST training-control UI piece instrument and save it.",
+             "--permission", "allow", "--timeout", "90"],
+            capture_output=True, text=True, env=env, timeout=120)
+    finally:
+        fake.close()
+
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    final = {
+        u["tool_call"]["id"]: u["tool_call"]["status"]
+        for u in lines if u["type"] == "tool_call_update" and u["tool_call"].get("status") in ("completed", "failed")
+    }
+    assert final == {
+        "toolu_chk": "completed",
+        "toolu_upd": "completed",
+        "toolu_panel": "completed",
+        "toolu_prog": "completed",
+        "toolu_save": "completed",
+    }
+    panel_calls = fake.commands("panel.create", dry=False)
+    assert len(panel_calls) == 1
+    assert panel_calls[0]["args"]["primitive"] == "ui"
+    assert panel_calls[0]["args"]["bind"] == {"loss": "loss_win", "logits": "logits", "labels": "labels"}
+
