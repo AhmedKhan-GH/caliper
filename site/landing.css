@@ -34,7 +34,7 @@ body { background: transparent; }
 /* Hero: one centered block, slightly above the middle of the first screen. */
 .hero { display: flex; align-items: center; min-height: calc(100svh - 114px); padding: 48px 0 7svh; text-align: center; }
 .hero .inner { display: flex; flex-direction: column; align-items: center; }
-.hero-heading { margin: 0; max-width: 15em; font: 600 64px/1.06 "DM Sans", var(--text); letter-spacing: -.03em; color: var(--parchment); text-wrap: balance; }
+.hero-heading { margin: 0; max-width: 15em; font: 600 64px/1.06 "DM Sans", var(--text); letter-spacing: -.03em; color: var(--parchment); text-wrap: wrap; }   /* fills the top line: "Live instruments for machine" */
 .hero-subtitle { margin: 24px 0 0; max-width: 42em; font: 400 19px/1.55 "DM Sans", var(--text); color: var(--parchment); text-wrap: balance; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 36px; }
 
@@ -90,7 +90,7 @@ body { background: transparent; }
   .unet-key { display: none; }
   .unet-view { margin: 0 6px 6px; }
   .hero { min-height: calc(100svh - 146px); padding: 32px 0 6svh; }
-  .hero-heading { font-size: 40px; }
+  .hero-heading { font-size: 40px; text-wrap: balance; }
   .hero-subtitle { font-size: 18px; }
   .demo { min-height: calc(100svh - 93px); padding: 16svh 0; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
