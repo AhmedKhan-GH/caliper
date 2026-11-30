@@ -3,7 +3,7 @@
 // full tool log through preview.commit. Word Attribution then replaces Image in place and grows
 // into the main area while the Agent narrows to a summary sidebar, followed by the 3D stack and
 // all-word selection sequence. The Three.js view (attribution-view.js) loads lazily like demo 1.
-import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202611301720';
+import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202611302000';
 
 const gsap = window.gsap;
 const section = document.querySelector('[data-attrib-scroll]');

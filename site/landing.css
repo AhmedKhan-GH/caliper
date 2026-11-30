@@ -98,7 +98,7 @@ body { background: transparent; }
   .unet-key { display: none; }
   .unet-view { margin: 0 6px 6px; }
   .hero { min-height: calc(100svh - 146px); padding: 32px 0 6svh; }
-  .hero-heading { font-size: 40px; text-wrap: balance; }
+  .hero-heading { font-size: min(40px, 11vw); text-wrap: balance; }   /* keeps "Live instruments" together down to the narrowest windows */
   .hero-subtitle { font-size: 18px; }
   .hero-meta { margin-top: 14px; font-size: 12.5px; text-wrap: balance; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
@@ -205,7 +205,8 @@ body { background: transparent; }
 .nb-kdot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid #8f897c; background: transparent; }
 .nb-kdot.is-busy { background: #b38b59; border-color: #b38b59; }
 .nb-body { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #161513; }
-.nb-track { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 12px 10px; will-change: transform; }
+.nb-track { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 12px 10px; will-change: transform; transition: transform .12s ease-out; }
+.nb-body.is-scrolled { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12px); mask-image: linear-gradient(180deg, transparent 0, #000 12px); }
 .nb-scrollbar { position: absolute; top: 4px; right: 3px; bottom: 4px; width: 4px; pointer-events: none; }
 .nb-thumb { width: 100%; height: 0; background: rgba(143, 137, 124, .32); }
 .nb-cell { display: flex; align-items: flex-start; gap: 8px; position: relative; padding-left: 6px; }
@@ -311,7 +312,8 @@ body { background: transparent; }
 .at-agdia { display: inline-block; flex: none; width: 6px; height: 6px; background: #b38b59; transform: rotate(45deg); }
 .at-chat { position: relative; flex: 1; min-height: 0; overflow: hidden; padding: 0; font: 12.5px/1.4 var(--text); color: #c1baaa; }
 .at-chat.is-scrolled { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12px); mask-image: linear-gradient(180deg, transparent 0, #000 12px); }
-.at-log-track { display: flex; flex-direction: column; gap: 7px; padding: 10px 14px 10px 12px; will-change: transform; }
+.at-log-track { display: flex; flex-direction: column; gap: 7px; padding: 10px 14px 10px 12px; will-change: transform; transition: transform .12s ease-out; }
+@media (prefers-reduced-motion: reduce) { .nb-track, .at-log-track { transition: none; } }
 .at-scrollbar { position: absolute; top: 4px; right: 3px; bottom: 4px; width: 4px; pointer-events: none; }
 .at-sthumb { width: 100%; height: 0; background: rgba(143, 137, 124, .32); }
 .at-user { align-self: stretch; max-width: 100%; padding: 7px 10px; background: #201f1c; border: 1px solid #2c2b28; color: #e8e0d0; font: 12.5px/1.38 var(--text); }

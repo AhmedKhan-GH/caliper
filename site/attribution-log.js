@@ -2,6 +2,8 @@
 // Every command name, argument key, and return field matches origin/main:src/builder/commands/command_table.json.
 // Every tensor shape, stat, layer count, line count, and piece hash comes from real recorded data and piece_ref/.
 
+import { snapOffset } from './line-snap.js?v=202611302000';
+
 export const QUESTION = 'Where does each word of the prompt land in the image?';
 
 // Normalized logProgress thresholds in [0, 1]:
@@ -14,7 +16,7 @@ export const QUESTION = 'Where does each word of the prompt land in the image?';
 export const COMMIT_AT = 0.92;
 
 const PIECE_HASH_FULL = 'sha256:4853c3fdc3c2d4c6f49ee055198e32d1cb48f7026d62e9a4b736b09124039fac';
-const PIECE_HASH_SHORT = 'sha256:4853c3fdc3c2\u2026';
+const PIECE_HASH_SHORT = 'sha256:4853c3fdc3c2';
 
 // Verified log entries grounded in origin/main, caliper-diffusion/attribution/{run.json,raw.npz}, and piece_ref/.
 const LOG_ENTRIES = [
@@ -855,6 +857,8 @@ export function mountAgentLog(chatEl, { agStateEl = null, onLayout = null } = {}
         }
       }
     }
+
+    scrollPx = snapOffset(track, scrollPx, vh, maxScroll);
 
     const railH = scrollbar.clientHeight || vh;
     const key = `${scrollPx.toFixed(1)}|${maxScroll.toFixed(1)}|${vh}|${sh}|${railH}`;
