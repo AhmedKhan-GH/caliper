@@ -2,7 +2,7 @@
 prefix: SPC
 title: Builder and Blueprints
 order: 4
-summary: This pillar covers building dashboards from data inside the app, with blueprints, loaders, a catalog of sources, a command layer and a builder pane. It also covers the later work on custom views and on promoting proven instrument features into the core.
+summary: This pillar covers building dashboards from data inside the app, with blueprints, loaders, a catalog of sources, a command layer and a builder pane. It also covers the later work on UI pieces and custom views and on promoting proven instrument features into the core.
 features:
   - id: SPC-01
     title: Blueprint Format
@@ -131,12 +131,11 @@ features:
     issue: null
 
   - id: SPC-15
-    title: Custom WebAssembly Views
+    title: UI Pieces
     status: planned
     scope: core
-    summary: A blueprint carries a WebAssembly module with a fixed host interface that reads its bound sources, draws into a scene or a 2-D canvas and emits selections, without files or the network and under memory and time limits, in the app and in a browser.
-    depends_on: [COR-24, SPC-12, SPC-21]
-    sprint: 7
+    summary: Sandboxed Luau scripts draw a panel each frame via an immediate-mode ImGui/ImPlot interface in Caliper App and Caliper Web, read state, sources, picks and linked selection, act via the command table with review and undo, with load-time type checks, instruction and memory caps and panel error cards.
+    depends_on: [SPC-44, SPC-50]
     issue: null
 
   - id: SPC-16
@@ -188,7 +187,7 @@ features:
     title: WebAssembly and Third-Party Instruments
     status: decision
     scope: core
-    summary: This decision sets how sprint 7's sandboxed custom views relate to the roadmap's Not now list, which names WebAssembly and third-party instruments, and to Phase 2's split of instruments into a native computation and a WebAssembly interface.
+    summary: Agent-written UI is settled as sandboxed Luau UI pieces (SPC-15) in M9 for Caliper App and Caliper Web rather than compiled WebAssembly views. Compiled WebAssembly modules stay deferred for heavy logic, while browser splits of C++ instruments (EMB-11) and third-party instruments remain open.
     depends_on: []
     issue: null
 
@@ -206,17 +205,15 @@ features:
     status: planned
     scope: core
     summary: A custom view written by an agent waits for the person's review like any other blueprint change, with its source, its limits and a capture of what it draws.
-    depends_on: [SPC-14, SPC-15]
-    sprint: 7
+    depends_on: [SPC-15]
     issue: null
 
   - id: SPC-24
     title: Custom View Starter Kit
     status: planned
     scope: core
-    summary: A starter kit, a guide, and examples in Rust, C, and AssemblyScript help people and agents write custom views, with an agent guide for writing them through Caliper MCP.
-    depends_on: [SPC-14, SPC-15]
-    sprint: 7
+    summary: A starter kit, a guide, and examples for Luau UI pieces and WGSL pieces help people and agents write custom views, with an agent guide for writing them through Caliper MCP.
+    depends_on: [SPC-15]
     issue: null
 
   - id: SPC-25
@@ -225,7 +222,6 @@ features:
     scope: core
     summary: A demo shows a custom view written entirely by an outside agent through Caliper MCP, built and reviewed in one session.
     depends_on: [AGT-02, SPC-23]
-    sprint: 7
     issue: null
 
   - id: SPC-26
