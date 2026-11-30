@@ -49,6 +49,11 @@ function mountNotebook(section) {
   const head = q('[data-nb-head]');
   if (!stage || !panel) return;
 
+  // The longest code line, in characters, read from the markup before any typing state is applied.
+  // fitCode() shrinks the code font so that this line fits a narrow window instead of being cut off.
+  const codeChars = Math.max(0, ...[...section.querySelectorAll('.nb-input .cl-t')]
+    .map((e) => e.textContent.replace(/\s+$/, '').length));
+
   const kstate = q('[data-nb-kstate]');
   const kdot = q('[data-nb-kdot]');
   const viewport = q('[data-nb-viewport]');
@@ -948,7 +953,26 @@ function mountNotebook(section) {
   let lastHandoff = '';
   const driver = { p: 0 };
 
+  // Plex Mono advances 0.6 em per character, so a line of n characters needs n * 0.6 * font size.
+  function fitCode() {
+    const input = section.querySelector('.nb-input');
+    if (!input || !codeChars) return;
+    panel.style.removeProperty('--fs');
+    const cs = getComputedStyle(input);
+    const base = parseFloat(cs.fontSize) || 12;
+    const row = input.querySelector('.cl-c');
+    const mark = input.querySelector('.cl-d');
+    const padL = row ? parseFloat(getComputedStyle(row).paddingLeft) || 0 : 0;
+    const markW = mark ? mark.getBoundingClientRect().width : 0;
+    const avail = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - padL - markW - 2;
+    if (avail > 0 && codeChars * 0.6 * base > avail) {
+      const fs = Math.max(7.5, Math.floor((avail / (codeChars * 0.6)) * 10) / 10);
+      panel.style.setProperty('--fs', `${fs}px`);
+    }
+  }
+
   function measureLayout() {
+    fitCode();
     stickTop = parseFloat(getComputedStyle(stage).top) || 0;
     colsMeasured = false;
     measureCols();
