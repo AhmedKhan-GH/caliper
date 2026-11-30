@@ -130,6 +130,94 @@ export type CanvasRect = {
     h: number,
 }
 
+export type MouseButtons = {
+    left: boolean,
+    right: boolean,
+    middle: boolean,
+}
+
+export type ModKeys = {
+    ctrl: boolean,
+    shift: boolean,
+    alt: boolean,
+    super: boolean,
+}
+
+export type CanvasInput = {
+    hovered: boolean,
+    active: boolean,
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    drag_x: number,
+    drag_y: number,
+    wheel: number,
+    wheel_x: number,
+    down: MouseButtons,
+    clicked: MouseButtons,
+    double_clicked: MouseButtons,
+    released: MouseButtons,
+    mods: ModKeys,
+}
+
+export type ImageInput = {
+    hovered: boolean,
+    active: boolean,
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    drag_x: number,
+    drag_y: number,
+    wheel: number,
+    wheel_x: number,
+    down: MouseButtons,
+    clicked: MouseButtons,
+    double_clicked: MouseButtons,
+    released: MouseButtons,
+    mods: ModKeys,
+    tex_x: number?,
+    tex_y: number?,
+}
+
+export type ImageOpts = {
+    width: number?,
+    height: number?,
+    colormap: string?,
+    min: number?,
+    max: number?,
+    border: boolean?,
+}
+
+export type HeatmapOpts = {
+    colormap: string?,
+    scale_min: number?,
+    scale_max: number?,
+    label_format: string?,
+    x_min: number?,
+    x_max: number?,
+    y_min: number?,
+    y_max: number?,
+    col_major: boolean?,
+}
+
+export type PlotDragOpts = {
+    color: number?,
+    thickness: number?,
+    size: number?,
+    no_fit: boolean?,
+    no_inputs: boolean?,
+    delayed: boolean?,
+}
+
+export type PlotLimits = {
+    x_min: number,
+    x_max: number,
+    y_min: number,
+    y_max: number,
+}
+
 declare ui: {
     row: (fn: () -> ()) -> (),
     same_line: (offset: number?, spacing: number?) -> (),
@@ -170,6 +258,8 @@ declare ui: {
     selectable: (label: string, selected: boolean) -> boolean,
     progress_bar: (fraction: number, label: string?) -> (),
     tooltip: (text: string) -> (),
+    image: ((id: string, tensor: TensorData, opts: ImageOpts?) -> ImageInput)
+        & ((id: string, values: { number }, width: number, height: number, opts: ImageOpts?) -> ImageInput),
 }
 
 declare plot: {
@@ -183,13 +273,31 @@ declare plot: {
         & ((label: string, xs: { number }, y1: { number }, y2: { number } | number, style: PlotSpec?) -> ()),
     vline: (label: string, xs: { number } | number, style: PlotSpec?) -> (),
     hline: (label: string, ys: { number } | number, style: PlotSpec?) -> (),
+    heatmap: ((label: string, tensor: TensorData, opts: HeatmapOpts?) -> ())
+        & ((label: string, values: { number }, rows: number, cols: number, opts: HeatmapOpts?) -> ()),
     hovered: () -> boolean,
     mouse_pos: () -> (number, number),
+    clicked: (button: (string | number)?) -> (boolean, number, number),
+    double_clicked: (button: (string | number)?) -> (boolean, number, number),
+    drag_line_x: (id: number | string, x: number, opts: PlotDragOpts?) -> (number, boolean),
+    drag_line_y: (id: number | string, y: number, opts: PlotDragOpts?) -> (number, boolean),
+    drag_point: (id: number | string, x: number, y: number, opts: PlotDragOpts?) -> (number, number, boolean),
+    drag_rect: (id: number | string, x1: number, y1: number, x2: number, y2: number, opts: PlotDragOpts?) -> (number, number, number, number, boolean),
+    plot_to_pixels: (x: number, y: number) -> (number, number),
+    pixels_to_plot: (px: number, py: number) -> (number, number),
+    limits: () -> PlotLimits,
+    draw_line: (x1: number, y1: number, x2: number, y2: number, color: number, thickness: number?) -> (),
+    draw_rect: (x: number, y: number, w: number, h: number, color: number, thickness: number?) -> (),
+    draw_rect_filled: (x: number, y: number, w: number, h: number, color: number) -> (),
+    draw_circle: (cx: number, cy: number, r: number, color: number, thickness: number?) -> (),
+    draw_circle_filled: (cx: number, cy: number, r: number, color: number) -> (),
+    draw_text: (x: number, y: number, text: string, color: number, mono: boolean?) -> (),
     finish: () -> (),
 }
 
 declare canvas: {
-    reserve: (id: string, w: number, h: number) -> CanvasRect,
+    reserve: (id: string, w: number, h: number) -> (CanvasRect, CanvasInput),
+    input: () -> CanvasInput,
     line: (x1: number, y1: number, x2: number, y2: number, color: number, thickness: number?) -> (),
     rect: (x: number, y: number, w: number, h: number, color: number, thickness: number?) -> (),
     rect_filled: (x: number, y: number, w: number, h: number, color: number) -> (),
@@ -197,6 +305,8 @@ declare canvas: {
     circle_filled: (cx: number, cy: number, r: number, color: number) -> (),
     polyline: (points: { { number } } | { number }, color: number, closed: boolean?, thickness: number?) -> (),
     text: (x: number, y: number, text: string, color: number, mono: boolean?) -> (),
+    image: ((x: number, y: number, w: number, h: number, tensor: TensorData, opts: ImageOpts?) -> ())
+        & ((x: number, y: number, w: number, h: number, values: { number }, img_w: number, img_h: number, opts: ImageOpts?) -> ()),
 }
 
 declare theme: {

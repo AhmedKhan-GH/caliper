@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace caliper_ui {
@@ -44,6 +45,8 @@ struct UiVm::Impl {
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
+    std::size_t heatmap_cells_drawn = 0;
+    std::size_t image_pixels_drawn = 0;
     std::size_t commands_count = 0;
     bool plot_open = false;
     bool canvas_reserved = false;
@@ -69,14 +72,30 @@ struct UiVm::Impl {
     void consume_widget(lua_State* state);
     void consume_plot_points(lua_State* state, std::size_t count);
     void consume_canvas_primitives(lua_State* state, std::size_t count = 1);
+    void consume_heatmap_cells(lua_State* state, std::size_t count);
+    void consume_image_pixels(lua_State* state, std::size_t count);
     void consume_command(lua_State* state);
 
     static void step_interrupt(lua_State* state, int gc);
     UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
 };
 
+struct DecodedUiImage {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint32_t> rgba;
+    UiImageOptions opts;
+};
+
 void register_table_funcs(lua_State* L, const char* global_name, const luaL_Reg* funcs);
 void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0);
+bool validate_ui_numeric_format(std::string_view fmt);
+void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
+DecodedUiImage parse_and_rasterize_ui_image(
+    lua_State* state,
+    UiVm::Impl* self,
+    int first_arg,
+    const char* fn_name);
 
 // Implemented in ui_vm_widgets.cpp: registers global `ui` table.
 void register_ui_module(lua_State* L);

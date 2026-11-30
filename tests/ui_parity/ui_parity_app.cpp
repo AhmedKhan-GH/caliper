@@ -3,7 +3,7 @@
 //
 //   caliper_ui_parity_app <out> [--size WxH]
 //
-// Renders two blueprints offscreen on Metal at 800 by 550 (default) using
+// Renders three blueprints offscreen on Metal at 800 by 550 (default) using
 // BlueprintRuntime + UiPanelHost:
 //   1. healthy: exercises ui.text, ui.text_muted, ui.text_mono, ui.slider,
 //      ui.row, ui.checkbox, ui.button, ui.segmented, ui.progress_bar,
@@ -13,9 +13,16 @@
 //      state.set. Captures healthy_before.{rgba,png}, clicks the "Boost +0.5"
 //      button center via ImGuiIO, flushes UI state writes, settles, and
 //      captures healthy_after.{rgba,png}.
-//   2. error_card: opens plot.begin("Broken") and trips program.ui_over_steps
-//      mid-plot via an infinite loop, exercising UiCheckpoint::recover() and
-//      draw_ui_error_card(), capturing error_card.{rgba,png}.
+//   2. error_card: opens plot.begin("Broken") and trips program.ui_over_memory
+//      mid-plot via a 9 MiB buffer allocation, exercising UiCheckpoint::recover()
+//      and draw_ui_error_card(), capturing error_card.{rgba,png}.
+//   3. interaction: exercises interactive canvas.reserve("pad", 220, 96),
+//      ui.image("digit_img", ...) over a 28x28 tensor, and plot.heatmap +
+//      plot.drag_line_x + plot.clicked + plot.plot_to_pixels + plot.draw_rect
+//      over a 4x4 matrix tensor. Captures interaction_before.{rgba,png},
+//      replays Shift-click + wheel on pad, texel (14, 10) click on digit_img,
+//      and cell (row=1, col=2) click on Confusion, settles, and captures
+//      interaction_after.{rgba,png}.
 //
 // Writes <out>/app/report.json with the exact serialized blueprints and
 // panel.data payloads (produced via panel_data_result + viewer_ui_piece),
@@ -38,8 +45,12 @@
 #include <caliper_builder/session/values.h>
 
 #include <imgui.h>
+#include <imgui_internal.h>
+#include <implot.h>
+#include <implot_internal.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -84,6 +95,14 @@ TensorData f64_tensor(const std::vector<double>& v) {
     return r.error ? TensorData() : std::move(r.tensor);
 }
 
+TensorData f64_tensor_2d(const std::vector<double>& v, std::int64_t rows, std::int64_t cols) {
+    std::vector<std::uint8_t> bytes(v.size() * sizeof(double));
+    if (!v.empty()) std::memcpy(bytes.data(), v.data(), bytes.size());
+    caliper_builder::TensorResult r =
+        TensorData::from_bytes(caliper_builder::DType::f64, {rows, cols}, std::move(bytes));
+    return r.error ? TensorData() : std::move(r.tensor);
+}
+
 PanelData make_signal_panel_data(const std::string& panel_id) {
     constexpr int kCount = 64;
     std::vector<double> raw(kCount);
@@ -113,6 +132,49 @@ PanelData make_signal_panel_data(const std::string& panel_id) {
     s_base.kind = SlotData::Kind::tensor;
     s_base.tensor = f64_tensor(baseline);
     d.slots.push_back(std::move(s_base));
+
+    return d;
+}
+
+PanelData make_interaction_panel_data(const std::string& panel_id) {
+    std::vector<double> digit(28 * 28, 0.0);
+    for (int y = 0; y < 28; ++y) {
+        for (int x = 0; x < 28; ++x) {
+            const double dx = (static_cast<double>(x) - 13.5) / 10.0;
+            const double dy = (static_cast<double>(y) - 13.5) / 10.0;
+            const double r = std::sqrt(dx * dx + dy * dy);
+            const double ring = std::exp(-std::pow((r - 0.72) / 0.18, 2.0));
+            const double dot = std::exp(-std::pow(r / 0.22, 2.0)) * 0.65;
+            digit[static_cast<std::size_t>(y * 28 + x)] = std::min(1.0, std::max(0.0, ring + dot));
+        }
+    }
+
+    const std::vector<double> matrix = {
+        15.0,  2.0,  1.0,  0.5,
+         1.5, 13.0,  3.5,  1.0,
+         0.5,  2.5, 14.0,  2.0,
+         1.0,  0.5,  3.0, 12.5,
+    };
+
+    PanelData d;
+    d.panel = panel_id;
+    d.primitive = blueprint::Primitive::ui;
+
+    SlotData s_digit;
+    s_digit.slot = "digit";
+    s_digit.binding = "interact.digit";
+    s_digit.source = "interact";
+    s_digit.kind = SlotData::Kind::tensor;
+    s_digit.tensor = f64_tensor_2d(digit, 28, 28);
+    d.slots.push_back(std::move(s_digit));
+
+    SlotData s_matrix;
+    s_matrix.slot = "matrix";
+    s_matrix.binding = "interact.matrix";
+    s_matrix.source = "interact";
+    s_matrix.kind = SlotData::Kind::tensor;
+    s_matrix.tensor = f64_tensor_2d(matrix, 4, 4);
+    d.slots.push_back(std::move(s_matrix));
 
     return d;
 }
@@ -239,6 +301,129 @@ return {
 }
 )luau";
 
+const char* const kInteractionScript = R"luau(--!strict
+
+local function draw(ctx: UiContext): ()
+    local raw_pad_x: any = state.get("pad_x")
+    local pad_x: number = if type(raw_pad_x) == "number" then raw_pad_x else 60
+    local raw_pad_y: any = state.get("pad_y")
+    local pad_y: number = if type(raw_pad_y) == "number" then raw_pad_y else 48
+    local raw_pad_clicks: any = state.get("pad_clicks")
+    local pad_clicks: number = if type(raw_pad_clicks) == "number" then raw_pad_clicks else 0
+    local raw_pad_wheel: any = state.get("pad_wheel")
+    local pad_wheel: number = if type(raw_pad_wheel) == "number" then raw_pad_wheel else 0
+    local raw_pad_shift: any = state.get("pad_shift")
+    local pad_shift: boolean = if type(raw_pad_shift) == "boolean" then raw_pad_shift else false
+    local raw_sel_tex: any = state.get("selected_tex")
+    local selected_tex: number = if type(raw_sel_tex) == "number" then raw_sel_tex else -1
+    local raw_picked_cell: any = state.get("picked_cell")
+    local picked_cell: number = if type(raw_picked_cell) == "number" then raw_picked_cell else 0
+    local raw_thresh: any = state.get("thresh")
+    local cur_thresh: number = if type(raw_thresh) == "number" then raw_thresh else 1.5
+
+    ui.text("Interaction Surface")
+    ui.text_muted(string.format("%.0f x %.0f px", ctx.width, ctx.height))
+
+    ui.row(function(): ()
+        local box, inp = canvas.reserve("pad", 220, 96)
+        if inp.clicked.left or (inp.active and inp.down.left and (inp.dx ~= 0 or inp.dy ~= 0)) then
+            pad_x = math.clamp(math.floor(inp.x + 0.5), 0, 220)
+            pad_y = math.clamp(math.floor(inp.y + 0.5), 0, 96)
+            state.set("pad_x", pad_x)
+            state.set("pad_y", pad_y)
+        end
+        if inp.clicked.left then
+            pad_clicks = pad_clicks + 1
+            pad_shift = inp.mods.shift
+            state.set("pad_clicks", pad_clicks)
+            state.set("pad_shift", pad_shift)
+        end
+        if inp.wheel ~= 0 then
+            pad_wheel = math.floor((pad_wheel + inp.wheel) * 100.0 + 0.5) / 100.0
+            state.set("pad_wheel", pad_wheel)
+        end
+
+        local bx = math.floor(box.x)
+        local by = math.floor(box.y)
+        local bw = math.floor(box.w)
+        local bh = math.floor(box.h)
+        canvas.rect_filled(bx, by, bw, bh, theme.deep)
+        canvas.line(bx, by + pad_y, bx + bw, by + pad_y, theme.rule, 1.0)
+        canvas.line(bx + pad_x, by, bx + pad_x, by + bh, theme.rule, 1.0)
+        local marker_col = if pad_shift then theme.warning else theme.accent
+        canvas.circle_filled(bx + pad_x, by + pad_y, 6.0, marker_col)
+        canvas.rect(bx, by, bw, bh, theme.rule, 1.0)
+
+        local digit_tensor = sources.tensor("digit")
+        if digit_tensor ~= nil then
+            local img_inp = ui.image("digit_img", digit_tensor, {
+                width = 84,
+                height = 84,
+                colormap = "viridis",
+                min = 0.0,
+                max = 1.0,
+                border = true,
+            })
+            local tx = img_inp.tex_x
+            local ty = img_inp.tex_y
+            if img_inp.clicked.left and tx ~= nil and ty ~= nil then
+                selected_tex = ty * 28 + tx
+                state.set("selected_tex", selected_tex)
+            end
+        end
+    end)
+
+    ui.text_mono(string.format(
+        "pad=(%.0f,%.0f) clicks=%d wheel=%.1f shift=%s tex=%d cell=%d thresh=%.2f",
+        pad_x, pad_y, pad_clicks, pad_wheel, if pad_shift then "1" else "0",
+        selected_tex, picked_cell, cur_thresh
+    ))
+
+    if plot.begin("Confusion", { height = 230, x_min = 0, x_max = 4, y_min = 0, y_max = 4, legend = false }) then
+        local mat = sources.tensor("matrix")
+        if mat ~= nil then
+            plot.heatmap("hm", mat, {
+                colormap = "plasma",
+                scale_min = 0,
+                scale_max = 16,
+                x_min = 0,
+                x_max = 4,
+                y_min = 0,
+                y_max = 4,
+            })
+        end
+
+        local next_thresh, drag_changed = plot.drag_line_x("thresh", cur_thresh, {
+            color = theme.accent,
+            thickness = 2.0,
+        })
+        if drag_changed then
+            cur_thresh = next_thresh
+            state.set("thresh", cur_thresh)
+        end
+
+        local p_clicked, px, py = plot.clicked("left")
+        if p_clicked then
+            local col = math.clamp(math.floor(px), 0, 3)
+            local row = math.clamp(3 - math.floor(py), 0, 3)
+            picked_cell = row * 4 + col
+            state.set("picked_cell", picked_cell)
+        end
+
+        local sel_row = math.floor(picked_cell / 4)
+        local sel_col = picked_cell % 4
+        local cx0, cy0 = plot.plot_to_pixels(sel_col, 4 - sel_row)
+        local cx1, cy1 = plot.plot_to_pixels(sel_col + 1, 3 - sel_row)
+        plot.draw_rect(cx0, cy0, cx1 - cx0, cy1 - cy0, theme.line, 2.0)
+        plot.finish()
+    end
+end
+
+return {
+    draw = draw,
+}
+)luau";
+
 blueprint::Blueprint make_healthy_blueprint() {
     blueprint::Blueprint bp;
     bp.version = blueprint::kFormatVersion;
@@ -353,6 +538,92 @@ blueprint::Blueprint make_error_blueprint() {
     bp.programs.push_back(std::move(prog));
 
     bp.layout = blueprint::LayoutNode::of_panel("broken");
+    return bp;
+}
+
+blueprint::Blueprint make_interaction_blueprint() {
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "UI Parity Interaction";
+    bp.instrument.description =
+        "Interactive canvas, tensor image, and heatmap UI piece fixture for native versus browser parity.";
+
+    blueprint::Source src;
+    src.id = "interact";
+    src.catalog = "tensor:interact";
+    bp.sources.push_back(std::move(src));
+
+    auto add_num_state = [&](const char* id, const char* title, double def, double lo, double hi) {
+        blueprint::StateVar sv;
+        sv.id = id;
+        sv.title = title;
+        sv.type = blueprint::StateType::number;
+        sv.default_value = def;
+        sv.min = lo;
+        sv.max = hi;
+        bp.states.push_back(std::move(sv));
+    };
+    auto add_int_state = [&](const char* id, const char* title, int def, double lo, double hi) {
+        blueprint::StateVar sv;
+        sv.id = id;
+        sv.title = title;
+        sv.type = blueprint::StateType::integer;
+        sv.default_value = def;
+        sv.min = lo;
+        sv.max = hi;
+        bp.states.push_back(std::move(sv));
+    };
+
+    add_num_state("pad_x", "Pad X", 60.0, 0.0, 220.0);
+    add_num_state("pad_y", "Pad Y", 48.0, 0.0, 96.0);
+    add_int_state("pad_clicks", "Pad Clicks", 0, 0.0, 10000.0);
+    add_num_state("pad_wheel", "Pad Wheel", 0.0, -1000.0, 1000.0);
+
+    blueprint::StateVar s_shift;
+    s_shift.id = "pad_shift";
+    s_shift.title = "Pad Shift";
+    s_shift.type = blueprint::StateType::boolean;
+    s_shift.default_value = false;
+    bp.states.push_back(std::move(s_shift));
+
+    add_int_state("selected_tex", "Selected Texel", -1, -1.0, 783.0);
+    add_int_state("picked_cell", "Picked Cell", 0, 0.0, 15.0);
+    add_num_state("thresh", "Threshold", 1.5, 0.0, 4.0);
+
+    blueprint::Panel panel;
+    panel.id = "interact";
+    panel.primitive = blueprint::Primitive::ui;
+    panel.title = "Interaction Surface";
+    blueprint::SlotValue sv_digit;
+    sv_digit.bindings = {"interact.digit"};
+    blueprint::SlotValue sv_matrix;
+    sv_matrix.bindings = {"interact.matrix"};
+    panel.bind["digit"] = std::move(sv_digit);
+    panel.bind["matrix"] = std::move(sv_matrix);
+    bp.panels.push_back(std::move(panel));
+
+    blueprint::Piece piece;
+    piece.name = "parity_interact";
+    piece.version = 1;
+    piece.description = "Interactive canvas, tensor image, and heatmap UI parity piece";
+    piece.ui = blueprint::Ui{16.0};
+    piece.files["ui.luau"] = kInteractionScript;
+    const std::string hash = caliper_builder::programs::piece_hash(piece);
+    bp.pieces.push_back(std::move(piece));
+
+    blueprint::Program prog;
+    prog.id = "interact_ui";
+    prog.title = "Interaction Surface";
+    blueprint::PieceRef ref;
+    ref.name = "parity_interact";
+    ref.version = 1;
+    ref.from = blueprint::PieceFrom::inline_piece;
+    ref.hash = hash;
+    prog.piece = std::move(ref);
+    prog.panel = "interact";
+    bp.programs.push_back(std::move(prog));
+
+    bp.layout = blueprint::LayoutNode::of_panel("interact");
     return bp;
 }
 
@@ -607,6 +878,218 @@ int main(int argc, char** argv) {
     }
 
     const json panels_error = panels_json(rt_error.layout(), c->look());
+
+    // ---- 3. Interaction UI piece: canvas + ui.image + plot.heatmap/drag_line_x/clicked ----
+    const blueprint::Blueprint bp_interact = make_interaction_blueprint();
+    const PanelData pd_interact = make_interaction_panel_data("interact");
+    caliper_builder::StepHistory history_interact;
+    history_interact.configure(bp_interact);
+    caliper_builder::ValueStore values_interact;
+    values_interact.reset(bp_interact);
+
+    const json blueprint_interact_json = blueprint::to_json(bp_interact);
+    const json panel_data_interact_json =
+        build_panel_data_payload(bp_interact, "interact", pd_interact, values_interact, history_interact);
+
+    StaticUiPanelSource source_interact({{"interact", pd_interact}});
+    caliper_host::BlueprintRuntime rt_interact(c->textures());
+    rt_interact.set_source(&source_interact);
+    rt_interact.set_instrument_state(&values_interact, &history_interact);
+    rt_interact.set_blueprint(bp_interact);
+
+    c->with_context([] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    });
+
+    std::vector<std::uint8_t> px_interact_before;
+    if (!c->render(3, [&](const ImRect& area) { rt_interact.draw(area, c->look()); }, &px_interact_before, &why)) {
+        std::fprintf(stderr, "render interaction_before: %s\n", why.c_str());
+        return 1;
+    }
+    rt_interact.flush_ui_state_writes();
+
+    const std::optional<caliper_ui::UiPanelDrawOutput> out_interact_before = rt_interact.ui_panel_output("interact");
+    if (!out_interact_before || out_interact_before->error_card || !out_interact_before->error.ok()) {
+        std::fprintf(stderr, "interaction piece failed before input: %s %s\n",
+                     out_interact_before ? out_interact_before->error.code.c_str() : "(none)",
+                     out_interact_before ? out_interact_before->error.message.c_str() : "");
+        return 1;
+    }
+    if (out_interact_before->canvas_primitives_drawn == 0) {
+        std::fprintf(stderr, "interaction piece drew zero canvas primitives before input\n");
+        return 1;
+    }
+
+    const json interact_states_before = snapshot_states(bp_interact, values_interact);
+    const json panels_interact = panels_json(rt_interact.layout(), c->look());
+    const json widgets_interact_before = widgets_json(out_interact_before->widgets);
+
+    std::optional<caliper_ui::UiWidgetRect> pad_w;
+    std::optional<caliper_ui::UiWidgetRect> digit_w;
+    std::optional<caliper_ui::UiWidgetRect> plot_w;
+    for (const auto& w : out_interact_before->widgets) {
+        if (w.kind == "canvas" && w.label == "pad") pad_w = w;
+        if (w.label == "digit_img") digit_w = w;
+        if (w.kind == "plot" && w.label == "Confusion") plot_w = w;
+    }
+    if (!pad_w || pad_w->rect[2] <= 0.0f || pad_w->rect[3] <= 0.0f) {
+        std::fprintf(stderr, "could not locate pad canvas widget rect\n");
+        return 1;
+    }
+    if (!digit_w || digit_w->rect[2] <= 0.0f || digit_w->rect[3] <= 0.0f) {
+        std::fprintf(stderr, "could not locate digit_img widget rect\n");
+        return 1;
+    }
+    if (!plot_w || plot_w->rect[2] <= 0.0f || plot_w->rect[3] <= 0.0f) {
+        std::fprintf(stderr, "could not locate Confusion plot widget rect\n");
+        return 1;
+    }
+
+    ImRect confusion_plot_rect;
+    float plot_cell_x = 0.0f;
+    float plot_cell_y = 0.0f;
+    float thresh_start_x = 0.0f;
+    float thresh_y = 0.0f;
+    bool found_confusion_plot = false;
+    c->with_context([&] {
+        ImPlotContext* pctx = ImPlot::GetCurrentContext();
+        if (!pctx) return;
+        for (int i = 0; i < pctx->Plots.GetMapSize(); ++i) {
+            const ImPlotPlot* p = pctx->Plots.TryGetMapData(i);
+            if (p && p->Initialized && p->HasTitle() && std::strcmp(p->GetTitle(), "Confusion") == 0) {
+                confusion_plot_rect = p->PlotRect;
+                plot_cell_x = std::round(p->XAxis(0).PlotToPixels(2.5));
+                plot_cell_y = std::round(p->YAxis(0).PlotToPixels(2.5));
+                thresh_start_x = std::round(p->XAxis(0).PlotToPixels(1.5));
+                thresh_y = std::round(p->YAxis(0).PlotToPixels(1.5));
+                found_confusion_plot =
+                    confusion_plot_rect.GetWidth() > 0.0f && confusion_plot_rect.GetHeight() > 0.0f;
+                break;
+            }
+        }
+    });
+    if (!found_confusion_plot) {
+        std::fprintf(stderr, "could not locate Confusion ImPlot inner rect\n");
+        return 1;
+    }
+
+    const float pad_click_x = std::round(pad_w->rect[0] + 150.0f);
+    const float pad_click_y = std::round(pad_w->rect[1] + 60.0f);
+    // digit_img is 84x84 displaying 28x28 texels (3x3 px per texel); center of texel (14, 10) is (43, 31).
+    const float digit_click_x = std::round(digit_w->rect[0] + 43.0f);
+    const float digit_click_y = std::round(digit_w->rect[1] + 31.0f);
+
+    if (!save_capture(out / "app", "interaction_before", W, H, px_interact_before)) {
+        std::fprintf(stderr, "could not write interaction_before capture\n");
+        return 1;
+    }
+
+    auto step_interact = [&](const char* label, int frames = 1, std::vector<std::uint8_t>* px_out = nullptr) -> bool {
+        if (!c->render(frames, [&](const ImRect& area) { rt_interact.draw(area, c->look()); }, px_out, &why)) {
+            std::fprintf(stderr, "render %s: %s\n", label, why.c_str());
+            return false;
+        }
+        rt_interact.flush_ui_state_writes();
+        return true;
+    };
+
+    // Action 1: Shift-click inside pad canvas at (pad.x + 150, pad.y + 60) + wheel scroll (+2.0).
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        io.AddMousePosEvent(pad_click_x, pad_click_y);
+    });
+    if (!step_interact("interact pad hover")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        io.AddMousePosEvent(pad_click_x, pad_click_y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    if (!step_interact("interact pad down")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        io.AddMousePosEvent(pad_click_x, pad_click_y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    if (!step_interact("interact pad up")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        io.AddMousePosEvent(pad_click_x, pad_click_y);
+    });
+    if (!step_interact("interact pad release shift")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMouseWheelEvent(0.0f, 2.0f);
+    });
+    if (!step_interact("interact pad wheel")) return 1;
+
+    // Action 2: Click inside digit_img at center of texel (14, 10).
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(digit_click_x, digit_click_y); });
+    if (!step_interact("interact digit hover")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(digit_click_x, digit_click_y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    if (!step_interact("interact digit down")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(digit_click_x, digit_click_y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    if (!step_interact("interact digit up")) return 1;
+
+    // Action 3: Click cell (row = 1, col = 2) in Confusion plot.
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(plot_cell_x, plot_cell_y); });
+    if (!step_interact("interact plot hover")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(plot_cell_x, plot_cell_y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    if (!step_interact("interact plot down")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(plot_cell_x, plot_cell_y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    if (!step_interact("interact plot up")) return 1;
+
+    // Settle with mouse parked outside canvas and capture interaction_after.
+    std::vector<std::uint8_t> px_interact_after;
+    c->with_context([] { ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); });
+    if (!step_interact("interaction_after", 2, &px_interact_after)) return 1;
+
+    const json interact_states_after = snapshot_states(bp_interact, values_interact);
+    const bool interact_ok =
+        std::fabs(interact_states_after.value("pad_x", -1.0) - 150.0) <= 1e-6 &&
+        std::fabs(interact_states_after.value("pad_y", -1.0) - 60.0) <= 1e-6 &&
+        interact_states_after.value("pad_clicks", 0) == 1 &&
+        std::fabs(interact_states_after.value("pad_wheel", 0.0) - 2.0) <= 1e-6 &&
+        interact_states_after.value("pad_shift", false) == true &&
+        interact_states_after.value("selected_tex", -1) == 294 &&
+        interact_states_after.value("picked_cell", -1) == 6 &&
+        std::fabs(interact_states_after.value("thresh", 0.0) - 1.5) <= 1e-6;
+    if (!interact_ok) {
+        std::fprintf(stderr, "unexpected interaction after_states: %s\n", interact_states_after.dump().c_str());
+        return 1;
+    }
+
+    const std::optional<caliper_ui::UiPanelDrawOutput> out_interact_after = rt_interact.ui_panel_output("interact");
+    if (!out_interact_after || out_interact_after->error_card || out_interact_after->canvas_primitives_drawn == 0) {
+        std::fprintf(stderr, "interaction piece faulted or drew zero canvas primitives after input\n");
+        return 1;
+    }
+    if (!save_capture(out / "app", "interaction_after", W, H, px_interact_after)) {
+        std::fprintf(stderr, "could not write interaction_after capture\n");
+        return 1;
+    }
+
     const json report = {
         {"width", W},
         {"height", H},
@@ -628,15 +1111,42 @@ int main(int argc, char** argv) {
              {"message", out_error->error.message},
              {"errorCard", out_error->error_card},
          }},
+        {"interaction",
+         {
+             {"panel_id", "interact"},
+             {"blueprint", blueprint_interact_json},
+             {"panel_data", panel_data_interact_json},
+             {"layout", panels_interact},
+             {"widgets_before", widgets_interact_before},
+             {"widgets_after", widgets_json(out_interact_after->widgets)},
+             {"before_states", interact_states_before},
+             {"after_states", interact_states_after},
+             {"actions",
+              {
+                  {"pad_rect", {pad_w->rect[0], pad_w->rect[1], pad_w->rect[2], pad_w->rect[3]}},
+                  {"digit_rect", {digit_w->rect[0], digit_w->rect[1], digit_w->rect[2], digit_w->rect[3]}},
+                  {"plot_widget_rect", {plot_w->rect[0], plot_w->rect[1], plot_w->rect[2], plot_w->rect[3]}},
+                  {"plot_rect", rect_json(confusion_plot_rect)},
+                  {"pad_click", {{"x", pad_click_x}, {"y", pad_click_y}, {"shift", true}, {"local_x", 150}, {"local_y", 60}}},
+                  {"pad_wheel", {{"x", pad_click_x}, {"y", pad_click_y}, {"delta", 2.0}}},
+                  {"digit_click", {{"x", digit_click_x}, {"y", digit_click_y}, {"tex_x", 14}, {"tex_y", 10}}},
+                  {"plot_click", {{"x", plot_cell_x}, {"y", plot_cell_y}, {"row", 1}, {"col", 2}, {"plot_x", 2.5}, {"plot_y", 2.5}}},
+                  {"thresh_line", {{"x", thresh_start_x}, {"y", thresh_y}, {"plot_x", 1.5}}},
+              }},
+         }},
     };
     const std::string report_text = report.dump(1);
     if (!write_file(out / "app" / "report.json", report_text.data(), report_text.size())) {
         std::fprintf(stderr, "could not write report.json\n");
         return 1;
     }
-    std::printf("ui parity drawn: %dx%d, click=(%.0f,%.0f), gain %.2f->%.2f, error=%s\n",
-                W, H, click_x, click_y,
-                states_before.value("gain", 0.0), gain_after,
-                out_error->error.code.c_str());
+    std::printf(
+        "ui parity drawn: %dx%d, click=(%.0f,%.0f), gain %.2f->%.2f, error=%s, interact tex=%d cell=%d wheel=%.1f\n",
+        W, H, click_x, click_y,
+        states_before.value("gain", 0.0), gain_after,
+        out_error->error.code.c_str(),
+        interact_states_after.value("selected_tex", -1),
+        interact_states_after.value("picked_cell", -1),
+        interact_states_after.value("pad_wheel", 0.0));
     return 0;
 }

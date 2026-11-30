@@ -122,30 +122,112 @@ EMSCRIPTEN_KEEPALIVE void caliper_input_focus(int focused) {
 
 }  // extern "C"
 
-// The listeners, on this instance's canvas only. A pointer drag keeps its
-// events through setPointerCapture, so it may leave the canvas. Wheel and keys
-// are taken from the page only while ImGui wants them.
+// The listeners, on this instance's canvas with window-level fallbacks while a
+// drag started on this canvas is held. A pointer drag keeps its events through
+// setPointerCapture and the window fallback, so it may leave the canvas and
+// still terminate cleanly. Wheel and keys are taken from the page only while
+// ImGui wants them.
 EM_JS(void, caliper_listen, (), {
     var c = Module["canvas"];
     var list = Module["caliperListeners"] = [];
-    function on(type, fn, opts) { c.addEventListener(type, fn, opts); list.push([type, fn, opts]); }
+    function onTarget(target, type, fn, opts) {
+        target.addEventListener(type, fn, opts);
+        list.push([target, type, fn, opts]);
+    }
+    function on(type, fn, opts) { onTarget(c, type, fn, opts); }
     function src(e) { return e.pointerType === "touch" ? 1 : e.pointerType === "pen" ? 2 : 0; }
     function mods(e) { return (e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0); }
+    function hasCapture(id) {
+        try { return c.hasPointerCapture(id); } catch (x) { return false; }
+    }
+    function insideCanvas(e) {
+        var r = c.getBoundingClientRect();
+        return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    }
     function move(e) {
         var r = c.getBoundingClientRect();
         _caliper_input_pointer(e.clientX - r.left, e.clientY - r.top, src(e));
     }
+
+    var downButtons = 0;
+    var capturedPointerId = null;
+
+    function isTracked(e) {
+        return capturedPointerId === null || e.pointerId === capturedPointerId;
+    }
+    function releaseAll(m) {
+        for (var b = 0; b < 5; ++b) {
+            var bit = 1 << b;
+            if ((downButtons & bit) !== 0) {
+                downButtons &= ~bit;
+                _caliper_input_button(b, 0, m);
+            }
+        }
+        capturedPointerId = null;
+    }
+    function finishPointer(e, isCancel) {
+        var hadDown = downButtons !== 0;
+        if (!isCancel) move(e);
+        if (isCancel) {
+            releaseAll(mods(e));
+        } else if (e.button >= 0 && e.button < 5) {
+            var bit = 1 << e.button;
+            if ((downButtons & bit) !== 0) {
+                downButtons &= ~bit;
+                _caliper_input_button(e.button, 0, mods(e));
+            }
+        }
+        if (hadDown && downButtons === 0) {
+            if (capturedPointerId !== null && hasCapture(capturedPointerId)) {
+                try { c.releasePointerCapture(capturedPointerId); } catch (x) {}
+            }
+            capturedPointerId = null;
+            if (isCancel || !insideCanvas(e)) _caliper_input_leave();
+        }
+    }
+
     on("pointermove", move);
     on("pointerdown", function(e) {
         move(e);
+        if (e.button >= 0 && e.button < 5) downButtons |= (1 << e.button);
+        capturedPointerId = e.pointerId;
         try { c.setPointerCapture(e.pointerId); } catch (x) {}
         c.focus({preventScroll: true});
         _caliper_input_button(e.button, 1, mods(e));
         e.preventDefault();
     });
-    on("pointerup", function(e) { move(e); _caliper_input_button(e.button, 0, mods(e)); });
-    on("pointercancel", function(e) { _caliper_input_button(e.button, 0, mods(e)); });
-    on("pointerleave", function(e) { if (!c.hasPointerCapture(e.pointerId)) _caliper_input_leave(); });
+    on("pointerup", function(e) { finishPointer(e, false); });
+    on("pointercancel", function(e) { finishPointer(e, true); });
+    on("lostpointercapture", function(e) {
+        if (e.buttons === 0 && downButtons !== 0) {
+            move(e);
+            releaseAll(mods(e));
+            if (!insideCanvas(e)) _caliper_input_leave();
+        } else if (downButtons === 0 && capturedPointerId === e.pointerId) {
+            capturedPointerId = null;
+        }
+    });
+    on("pointerleave", function(e) {
+        if (downButtons === 0 && !hasCapture(e.pointerId)) _caliper_input_leave();
+    });
+    onTarget(window, "pointermove", function(e) {
+        if (downButtons === 0 || e.target === c || !isTracked(e)) return;
+        move(e);
+    });
+    onTarget(window, "pointerup", function(e) {
+        if (downButtons === 0 || e.target === c || !isTracked(e)) return;
+        finishPointer(e, false);
+    });
+    onTarget(window, "pointercancel", function(e) {
+        if (downButtons === 0 || e.target === c || !isTracked(e)) return;
+        finishPointer(e, true);
+    });
+    onTarget(window, "blur", function() {
+        if (downButtons !== 0) {
+            releaseAll(0);
+            _caliper_input_leave();
+        }
+    });
     on("contextmenu", function(e) { e.preventDefault(); });
     on("wheel", function(e) {
         var s = e.deltaMode === 1 ? 1 / 3 : e.deltaMode === 2 ? 3 : 1 / 100;
@@ -171,9 +253,8 @@ EM_JS(void, caliper_listen, (), {
 });
 
 EM_JS(void, caliper_unlisten, (), {
-    var c = Module["canvas"];
     var list = Module["caliperListeners"] || [];
-    for (var i = 0; i < list.length; ++i) c.removeEventListener(list[i][0], list[i][1], list[i][2]);
+    for (var i = 0; i < list.length; ++i) list[i][0].removeEventListener(list[i][1], list[i][2], list[i][3]);
     Module["caliperListeners"] = [];
 });
 

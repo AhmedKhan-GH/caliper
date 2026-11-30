@@ -3295,6 +3295,26 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kResourceElementsMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_heatmap_cells_max]
+summary = "Maximum total heatmap cells submitted across plot.heatmap calls during one UI piece panel frame."
+source = "Estimate of 65,536 heatmap cells per frame matching kTensorValuesMax and kPlotPointsMax in src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kHeatmapCellsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_image_pixels_max]
+summary = "Maximum total pixels rasterized across ui.image and canvas.image calls during one UI piece panel frame."
+source = "Estimate of 16,384 pixels (128 by 128) per small-tensor image call in src/host/ui_piece/ui_limits.h so worst-case unmerged pixel quads fit inside a 16-bit Dear ImGui index buffer."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kImagePixelsMax = (?P<value>\d+);' },
+]
+
 [limit.line_diff_max_cells]
 summary = "Maximum dynamic-programming matrix cells allowed for a unified line diff."
 source = "Bounds worst-case LCS memory at 4,194,304 cells in src/builder/session/line_diff.cpp."
