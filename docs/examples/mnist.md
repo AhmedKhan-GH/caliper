@@ -76,6 +76,19 @@ The script launches a hidden Caliper App instance and starts `python/caliper/exa
 
 After 80 training steps, the script pauses the run and captures the baseline instrument. It then ablates `conv1#3` (or the next active candidate filter), confirms that per-digit accuracy and misclassified tiles change, and captures the second frame. Finally, it clears the intervention and verifies that per-digit accuracy recovers toward baseline.
 
+### UI Piece Instrument
+
+Open `examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml` or run `tests/acceptance/ui_piece_instrument.py` to launch the interactive Luau UI piece instrument ([UI Pieces](../development/ui-pieces.md)) on `python/caliper/examples/mnist.py`:
+
+```sh
+python tests/acceptance/ui_piece_instrument.py
+```
+
+Three one-pass WGSL compute programs (`probe_confusion`, `probe_digit_bank`, and `probe_digit_meta`) reduce the 512 probe digits on GPU into a `10x10` confusion matrix and an 80-sample `28x28` probe atlas. Two strict Luau UI pieces render the interface in Caliper App and Caliper Web:
+
+1. `mnist_training_control@1` (`mnist_ctrl`): Provides a logarithmic learning-rate slider, preset buttons, and `Apply LR`, `Pause`, `Step`, and `Resume` buttons through `cmd.run`. It draws the live `loss` curve, a `10x10` `plot.heatmap` confusion matrix with a cell hover readout and direct cell selection, and a clickable per-class `plot.bars` chart.
+2. `mnist_probe_digits@1` (`digit_samples`): Filters the 80-sample GPU probe bank by the selected `(true, predicted)` matrix cell or true digit bar. It renders matching `28x28` MNIST digits inline with `ui.image` beside a clickable prediction table.
+
 ## Visual Signals
 
 Inspect the seven views from `python/caliper/examples/mnist.py` alongside the agent instrument panels as training progresses. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within the first two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 distinct digit clusters, and `accuracy` rises steeply.
@@ -94,6 +107,8 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
+| `mnist_ctrl` | `mnist_training_control@1` (`ui`) | Run controls over `cmd.run`, live `loss` curve, clickable `10x10` `plot.heatmap` with hover readout, and clickable class `plot.bars`. |
+| `digit_samples` | `mnist_probe_digits@1` (`ui`) | Filtered `28x28` `ui.image` digit gallery and prediction breakdown linked to matrix cells and class bars. |
 
 ## Training Script Source
 

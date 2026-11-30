@@ -77,8 +77,9 @@ A `ui.luau` module returns a table with a typed `draw` function:
 --!strict
 return {
     draw = function(ctx: UiContext): ()
-        local alpha = state.get("ema_alpha") or params.get("smoothing")
-        ui.text_mono(string.format("step %d", ctx.step))
+        local raw = state.get("ema_alpha")
+        local alpha = if type(raw) == "number" then raw else (params.get("smoothing") or 0.25)
+        ui.text_mono(string.format("step %d", ctx.step or 0))
         local next_alpha, changed = ui.slider("Smoothing", alpha, 0.0, 0.99)
         if changed then
             state.set("ema_alpha", next_alpha)
@@ -91,7 +92,7 @@ return {
         end
 
         if ui.button("Pause Run") then
-            cmd.run("run.pause", { paused = true })
+            cmd.run("run.pause", { op = "pause" })
         end
     end,
 }
@@ -215,6 +216,35 @@ All side effects outside panel-local state go through `cmd.run(name, args?)`. Ea
 | `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
 | `picks` | `picks.selection(panel_id?)`, `picks.hovered()`, `picks.select(target)` | Linked selection and hover state across panels |
 | `cmd` | `cmd.run(name, args?)` | Queues typed command-table calls into `CommandQueue` after draw completes |
+
+### Option and Record Types
+
+The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes.
+
+| Type Name | Fields |
+|---|---|
+| `SliderOpts` | `logarithmic: boolean?`, `format: string?` |
+| `InputTextOpts` | `hint: string?`, `max_length: number?`, `enter_only: boolean?` |
+| `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
+| `PlotOpts` | `width: number?`, `height: number?`, `x_label: string?`, `y_label: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `x_log: boolean?`, `y_log: boolean?`, `legend: boolean?` |
+| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?` |
+| `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?` |
+| `PlotDragOpts` | `color: number?`, `thickness: number?`, `size: number?`, `no_fit: boolean?`, `no_inputs: boolean?`, `delayed: boolean?` |
+| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?` |
+| `SeriesData` | `x: { number }`, `y: { number }` |
+| `TensorData` | `shape: { number }`, `dtype: string`, `values: { number }`, `truncated: boolean?` |
+| `TableData` | `columns: { string }`, `rows: { { any } }`, `total_rows: number`, `truncated: boolean?` |
+| `ResourceData` | `step: number`, `count: number`, `stride: number`, `width: number`, `height: number`, `fields: { string }`, `values: { any }`, `truncated: boolean?` |
+| `PickData` | `entity: string?`, `index: number?`, `row_id: number?`, `row: number?`, `column: number?`, `x: number?`, `y: number?`, `z: number?`, `value: number?`, `step: number?`, `annotation: string?`, `program: string?`, `item: number?`, `fields: { [string]: number }?` |
+| `PickTarget` | `number` or `{ clear: boolean?, entity: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
+| `MouseButtons` | `left: boolean`, `right: boolean`, `middle: boolean` |
+| `ModKeys` | `ctrl: boolean`, `shift: boolean`, `alt: boolean`, `super: boolean` |
+| `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: MouseButtons`, `clicked: MouseButtons`, `double_clicked: MouseButtons`, `released: MouseButtons`, `mods: ModKeys` |
+| `ImageInput` | All `CanvasInput` fields plus `tex_x: number?`, `tex_y: number?` |
+
+### Example Instrument
+
+The repository ships a complete UI piece instrument at `examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml` ([MNIST](../examples/mnist.md)). Its `mnist_training_control@1` piece pairs `cmd.run` run controls with a live `loss` plot, a clickable `10x10` `plot.heatmap` confusion matrix with a hover readout, and clickable per-class `plot.bars`. Its `mnist_probe_digits@1` piece filters an 80-digit GPU probe bank and draws matching `28x28` test digits through `ui.image` in Caliper App and Caliper Web. A smaller three-panel fixture lives at `tests/fixtures/signal_gain_explorer/` for offscreen and formatting tests.
 
 ## Sandbox and Resource Limits
 
