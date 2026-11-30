@@ -22,6 +22,8 @@
 //                [--workspace <dir>]          write the instrument page as a PNG
 //   caliper serve [--port <n>] [--token-file <file>] [--assets <dir>]
 //                                             run the hub of wire protocol v3
+//   caliper setup [<feature>...] [--list] [--python] [--json]
+//                                             manage optional Python features
 //   caliper --help                            print the usage
 //
 // `--instruments <dir>` (or `--instruments=<dir>`) adds a development folder to the
@@ -59,7 +61,7 @@
 // (workspace_choice below). A workspace that cannot be opened leaves the app
 // running without the builder and says why.
 //
-// On Windows, `serve`, `build`, `--api` and `--url` are refused before
+// On Windows, `serve`, `build`, `setup`, `--api` and `--url` are refused before
 // anything starts, with one message (windows_unavailable below).
 //
 // Exit codes: 0 success; 1 a check failed, nothing was found, or a file
@@ -101,7 +103,7 @@
 namespace caliper_host {
 
 struct CommandLine {
-    enum class Command { Run, Help, Dev, List, Check, Install, New, Build, Info, Shot, Serve };
+    enum class Command { Run, Help, Dev, List, Check, Install, New, Build, Info, Shot, Serve, Setup };
     Command command = Command::Run;
     std::vector<std::string> instrument_dirs;   // dev's folder, then --instruments, in order
     std::vector<std::string> operands;          // the subcommand's operands
@@ -109,6 +111,10 @@ struct CommandLine {
     int port = -1;                          // --port; -1: kDefaultHubPort
     std::string token_file;                 // --token-file
     std::string assets_dir;                 // --assets
+    // setup
+    bool setup_list = false;                // --list
+    bool setup_python = false;              // --python
+    bool setup_json = false;                // --json
     // Caliper API (the app, dev and shot)
     bool api = false;                       // --api
     int api_port = -1;                      // --api-port; -1: caliper_api::kDefaultPort
@@ -141,6 +147,7 @@ inline const char* usage_text() {
            "                    [--frames <N>] --out <file.png> [--api [--api-port <n>] [--allow-control]]\n"
            "                    [--workspace <dir>]\n"
            "       caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]\n"
+           "       caliper setup [<feature>...] [--list] [--python] [--json]\n"
            "       caliper --help\n";
 }
 
@@ -178,6 +185,7 @@ inline const char* windows_unavailable(const CommandLine& cl) {
     using C = CommandLine::Command;
     if (cl.command == C::Serve) return "caliper serve";
     if (cl.command == C::Build) return "caliper build";
+    if (cl.command == C::Setup) return "caliper setup";
     if (cl.command != C::Run && cl.command != C::Dev && cl.command != C::Shot) return nullptr;
     if (cl.api) {
         static const std::string kApi = std::string(caliper_names::kProductHttpApiTitle) + " (--api)";
@@ -199,6 +207,7 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
     // shot's options, in the order of their first appearance.
     std::vector<std::string> shot_options;
     std::vector<std::string> serve_options;   // given, to refuse them elsewhere
+    std::vector<std::string> setup_options;   // given, to refuse them elsewhere
     bool api_port_given = false;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i] ? argv[i] : "";
@@ -403,6 +412,24 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             serve_options.push_back(o);
         }
         if (serve_option) continue;
+        // The options of setup: --list, --python, --json.
+        bool setup_option = false;
+        for (const char* opt : {"--list", "--python", "--json"}) {
+            const std::string o = opt;
+            if (arg == o) {
+                setup_option = true;
+                if (o == "--list") cl.setup_list = true;
+                else if (o == "--python") cl.setup_python = true;
+                else cl.setup_json = true;
+                setup_options.push_back(o);
+                break;
+            }
+            if (arg.rfind(o + "=", 0) == 0) {
+                cl.error = o + " takes no value";
+                return cl;
+            }
+        }
+        if (setup_option) continue;
         if (arg.size() > 1 && arg[0] == '-') {
             cl.error = "unknown option: " + arg;
             return cl;
@@ -418,6 +445,7 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             else if (arg == "info") cl.command = C::Info;
             else if (arg == "shot") cl.command = C::Shot;
             else if (arg == "serve") cl.command = C::Serve;
+            else if (arg == "setup") cl.command = C::Setup;
             else if (arg == "help") cl.command = C::Help;
             else {
                 cl.error = "unknown command: " + arg;
@@ -458,15 +486,39 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             else if (cl.error.empty() && cl.out.empty())
                 cl.error = "shot needs --out <file.png>";
             break;
+        case C::Setup:
+            if (cl.setup_python) {
+                if (cl.setup_list || cl.setup_json)
+                    cl.error = "--python cannot be combined with --list or --json";
+                else if (!cl.operands.empty())
+                    cl.error = "setup --python takes no operands";
+            } else if (cl.setup_list) {
+                if (!cl.operands.empty())
+                    cl.error = "setup --list takes no operands";
+            } else if (cl.setup_json && !cl.operands.empty()) {
+                cl.error = "setup --json takes no operands";
+            } else {
+                for (const std::string& op : cl.operands) {
+                    if (op != "torch" && op != "examples" && op != "interp" && op != "notebook") {
+                        cl.error = "unknown feature: " + op +
+                                   " (expected torch, examples, interp or notebook)";
+                        break;
+                    }
+                }
+            }
+            break;
     }
     if (cl.error.empty() && !cl.instrument_dirs.empty() &&
         (cl.command == C::Check || cl.command == C::Install || cl.command == C::Build ||
-         cl.command == C::New || cl.command == C::Info || cl.command == C::Serve))
+         cl.command == C::New || cl.command == C::Info || cl.command == C::Serve ||
+         cl.command == C::Setup))
         cl.error = "--instruments applies only to starting the app, dev, list and shot";
     if (cl.error.empty() && !shot_options.empty() && cl.command != C::Shot)
         cl.error = shot_options.front() + " applies only to shot";
     if (cl.error.empty() && !serve_options.empty() && cl.command != C::Serve)
         cl.error = serve_options.front() + " applies only to serve";
+    if (cl.error.empty() && !setup_options.empty() && cl.command != C::Setup)
+        cl.error = setup_options.front() + " applies only to setup";
     if (cl.error.empty() && (cl.api || api_port_given) && cl.command != C::Run &&
         cl.command != C::Dev && cl.command != C::Shot && cl.command != C::Help)
         cl.error = std::string(cl.api ? "--api" : "--api-port") +
@@ -541,6 +593,8 @@ struct CliContext {
     // list: the builder's workspace (workspace_choice), whose instruments/ folder
     // holds blueprint-based instruments; "" for none. Only read.
     std::string workspace_dir;
+    // setup: runtime folder override for managed Python discovery ("" uses default).
+    std::string setup_runtime_dir;
 };
 
 namespace cli_detail {
@@ -1179,6 +1233,10 @@ inline int run_serve(const CommandLine& cl, const CliContext& ctx, std::ostream&
 // CMake against the installed SDK, then check (cli_build.h, cli_build.cpp).
 int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err);
 
+// ---- caliper setup -------------------------------------------------------------
+// Optional Python features in the managed runtime (cli_setup.h, cli_setup.cpp).
+int run_setup(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err);
+
 // Runs a subcommand that needs no window. Not for Run, Dev or Help, which
 // main() handles.
 inline int run_subcommand(const CommandLine& cl, const CliContext& ctx,
@@ -1192,6 +1250,7 @@ inline int run_subcommand(const CommandLine& cl, const CliContext& ctx,
         case C::Build: return run_build(cl, ctx, out, err);
         case C::Info: return run_info(cl, ctx, out, err);
         case C::Serve: return run_serve(cl, ctx, out, err);
+        case C::Setup: return run_setup(cl, ctx, out, err);
         default: return 2;
     }
 }

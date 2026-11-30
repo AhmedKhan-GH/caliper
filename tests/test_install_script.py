@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Self-contained offline unit tests for scripts/install.sh."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import plistlib
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.sh"
+MINIMAL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+ARCHIVE_NAME = "Caliper-macos-arm64.tar.gz"
+WHEEL_NAME = "caliper-0.1.0-py3-none-any.whl"
+PROFILE_BEGIN = "# >>> caliper initialize >>>"
+PROFILE_END = "# <<< caliper initialize <<<"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _build_stub_wheel(dest: Path) -> None:
+    metadata = (
+        "Metadata-Version: 2.1\n"
+        "Name: caliper\n"
+        "Version: 0.1.0\n"
+        "Summary: Synthetic wheel for installer tests\n"
+    )
+    wheel_meta = (
+        "Wheel-Version: 1.0\n"
+        "Generator: test_install_script\n"
+        "Root-Is-Purelib: true\n"
+        "Tag: py3-none-any\n"
+    )
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("caliper/__init__.py", '__version__ = "0.1.0"\n')
+        zf.writestr("caliper-0.1.0.dist-info/METADATA", metadata)
+        zf.writestr("caliper-0.1.0.dist-info/WHEEL", wheel_meta)
+        zf.writestr(
+            "caliper-0.1.0.dist-info/RECORD",
+            "caliper/__init__.py,,\n"
+            "caliper-0.1.0.dist-info/METADATA,,\n"
+            "caliper-0.1.0.dist-info/WHEEL,,\n"
+            "caliper-0.1.0.dist-info/RECORD,,\n",
+        )
+
+
+def _build_synthetic_bundle(bundle_dir: Path) -> None:
+    contents = bundle_dir / "Contents"
+    macos_dir = contents / "MacOS"
+    py_dir = contents / "Resources" / "python"
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    py_dir.mkdir(parents=True, exist_ok=True)
+
+    plist = {
+        "CFBundleIdentifier": "ai.caliperapp.caliper",
+        "CFBundleExecutable": "caliper",
+        "CFBundleName": "Caliper",
+        "CFBundleDisplayName": "Caliper",
+        "CFBundleShortVersionString": "0.1.0",
+        "CFBundleVersion": "0.1.0",
+        "CFBundlePackageType": "APPL",
+        "LSMinimumSystemVersion": "14.0",
+    }
+    with (contents / "Info.plist").open("wb") as fh:
+        plistlib.dump(plist, fh)
+
+    caliper_stub = macos_dir / "caliper"
+    caliper_stub.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'cmd="${1:-}"\n'
+        'case "$cmd" in\n'
+        "  info)\n"
+        '    printf "caliper 0.1.0 synthetic\\n"\n'
+        "    ;;\n"
+        "  setup)\n"
+        "    shift\n"
+        '    if [ -n "${CALIPER_DATA_DIR:-}" ]; then\n'
+        '      mkdir -p "$CALIPER_DATA_DIR"\n'
+        '      printf "setup:%s\\n" "$*" >> "$CALIPER_DATA_DIR/setup-calls.log"\n'
+        "    fi\n"
+        '    printf "setup ok: %s\\n" "$*"\n'
+        "    ;;\n"
+        "  *)\n"
+        '    printf "unexpected command: %s\\n" "$*" >&2\n'
+        "    exit 2\n"
+        "    ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    caliper_stub.chmod(0o755)
+
+    _build_stub_wheel(py_dir / WHEEL_NAME)
+    (py_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    (py_dir / "requirements.lock").write_text(
+        "# synthetic lockfile\n"
+        "synthetic-dep==1.0.0 --hash=sha256:" + ("0" * 64) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _create_mock_uv(path: Path) -> None:
+    path.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'if [ -n "${UV_MOCK_LOG:-}" ]; then\n'
+        '  printf "ARGS=%s|PYDIR=%s|CACHEDIR=%s\\n" "$*" "${UV_PYTHON_INSTALL_DIR:-}" "${UV_CACHE_DIR:-}" >> "$UV_MOCK_LOG"\n'
+        "fi\n"
+        'if [ -n "${UV_CACHE_DIR:-}" ]; then\n'
+        '  mkdir -p "$UV_CACHE_DIR"\n'
+        '  printf "cache\\n" > "$UV_CACHE_DIR/marker"\n'
+        "fi\n"
+        'sub="${1:-}"\n'
+        'case "$sub" in\n'
+        "  venv)\n"
+        "    shift\n"
+        '    venv_dir=""\n'
+        '    while [ "$#" -gt 0 ]; do\n'
+        '      case "$1" in\n'
+        "        --python)\n"
+        "          shift 2\n"
+        "          ;;\n"
+        "        -*)\n"
+        "          shift\n"
+        "          ;;\n"
+        "        *)\n"
+        '          venv_dir="$1"\n'
+        "          shift\n"
+        "          ;;\n"
+        "      esac\n"
+        "    done\n"
+        '    [ -n "$venv_dir" ] || exit 2\n'
+        '    mkdir -p "$venv_dir/bin"\n'
+        '    cat > "$venv_dir/bin/python" <<\'PYEOF\'\n'
+        "#!/bin/sh\n"
+        'printf "Python 3.12.0 (mock)\\n"\n'
+        "PYEOF\n"
+        '    chmod 0755 "$venv_dir/bin/python"\n'
+        "    ;;\n"
+        "  pip)\n"
+        '    [ "${2:-}" = "install" ] || exit 2\n'
+        "    shift 2\n"
+        '    py_bin=""\n'
+        '    while [ "$#" -gt 0 ]; do\n'
+        '      case "$1" in\n'
+        "        --python)\n"
+        '          py_bin="$2"\n'
+        '          [ -x "$py_bin" ] || exit 3\n'
+        "          shift 2\n"
+        "          ;;\n"
+        "        -r)\n"
+        '          [ -f "$2" ] || exit 4\n'
+        "          shift 2\n"
+        "          ;;\n"
+        "        --reinstall-package|--find-links)\n"
+        "          shift 2\n"
+        "          ;;\n"
+        "        --require-hashes|--no-deps)\n"
+        "          shift\n"
+        "          ;;\n"
+        "        *)\n"
+        '          [ -f "$1" ] || exit 5\n'
+        "          shift\n"
+        "          ;;\n"
+        "      esac\n"
+        "    done\n"
+        '    [ -n "$py_bin" ] || exit 6\n'
+        "    ;;\n"
+        "  *)\n"
+        '    printf "mock uv unexpected subcommand: %s\\n" "$*" >&2\n'
+        "    exit 2\n"
+        "    ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
+def _create_release_dir(dist_dir: Path, bundle_dir: Path) -> Path:
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    archive = dist_dir / ARCHIVE_NAME
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(bundle_dir, arcname="Caliper.app")
+    sums = dist_dir / "SHA256SUMS"
+    sums.write_text(f"{_sha256_file(archive)}  {ARCHIVE_NAME}\n", encoding="utf-8")
+    return archive
+
+
+class InstallScriptTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="caliper-install-test-")
+        self.root = Path(self._tmp.name)
+        self.bundle_src = self.root / "fixture" / "Caliper.app"
+        _build_synthetic_bundle(self.bundle_src)
+
+        self.dist_dir = self.root / "dist"
+        self.archive_path = _create_release_dir(self.dist_dir, self.bundle_src)
+
+        self.mock_uv = self.root / "mock-uv"
+        _create_mock_uv(self.mock_uv)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _base_env(
+        self,
+        home: Path,
+        *,
+        uv_log: Path | None = None,
+        extra: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        env = {
+            "PATH": MINIMAL_PATH,
+            "HOME": str(home),
+            "TMPDIR": str(self.root / "tmp"),
+            "UV_BIN": str(self.mock_uv),
+        }
+        (self.root / "tmp").mkdir(parents=True, exist_ok=True)
+        if uv_log is not None:
+            env["UV_MOCK_LOG"] = str(uv_log)
+        if extra:
+            env.update(extra)
+        return env
+
+    def _run_install(
+        self,
+        args: list[str],
+        env: dict[str, str],
+        *,
+        via_stdin: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        if via_stdin:
+            script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
+            cmd = ["/bin/sh", "-s", "--", *args]
+            return subprocess.run(
+                cmd,
+                input=script_text,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        cmd = ["/bin/sh", str(INSTALL_SCRIPT), *args]
+        return subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def test_help_and_unsupported_arch_refusal(self) -> None:
+        home = self.root / "home-help"
+        home.mkdir()
+
+        help_proc = self._run_install(["--help"], self._base_env(home))
+        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        self.assertIn("--prefix", help_proc.stdout)
+        self.assertIn("--from", help_proc.stdout)
+        self.assertIn("--uninstall", help_proc.stdout)
+
+        fake_bin = self.root / "fake-bin-x86"
+        fake_bin.mkdir()
+        fake_uname = fake_bin / "uname"
+        fake_uname.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-s" ]; then echo Darwin; else echo x86_64; fi\n',
+            encoding="utf-8",
+        )
+        fake_uname.chmod(0o755)
+
+        bad_arch_env = self._base_env(
+            home,
+            extra={"PATH": f"{fake_bin}:{MINIMAL_PATH}"},
+        )
+        bad_arch = self._run_install([], bad_arch_env)
+        self.assertEqual(bad_arch.returncode, 1)
+        self.assertIn("x86_64", bad_arch.stderr)
+        self.assertIn("Windows", bad_arch.stderr)
+
+        fake_uname.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-s" ]; then echo Linux; else echo aarch64; fi\n',
+            encoding="utf-8",
+        )
+        bad_os = self._run_install([], bad_arch_env)
+        self.assertEqual(bad_os.returncode, 1)
+        self.assertIn("Linux", bad_os.stderr)
+
+    def test_checksum_verification_and_dist_dir_install(self) -> None:
+        home = self.root / "home-dist"
+        home.mkdir()
+        prefix = self.root / "prefix dist"
+        uv_log = self.root / "uv-dist.log"
+
+        tampered_dir = self.root / "tampered-dist"
+        shutil.copytree(self.dist_dir, tampered_dir)
+        with (tampered_dir / ARCHIVE_NAME).open("ab") as fh:
+            fh.write(b"tampered")
+
+        bad_proc = self._run_install(
+            ["--from", str(tampered_dir), "--prefix", str(prefix)],
+            self._base_env(home, uv_log=uv_log),
+        )
+        self.assertNotEqual(bad_proc.returncode, 0)
+        self.assertIn("SHA-256 mismatch", bad_proc.stderr)
+        self.assertFalse(prefix.exists())
+
+        ok_proc = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(prefix)],
+            self._base_env(home, uv_log=uv_log),
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+        app_bundle = prefix / "Applications" / "Caliper.app"
+        cli_link = prefix / "bin" / "caliper"
+        runtime_dir = prefix / "share" / "caliper"
+
+        self.assertTrue((app_bundle / "Contents" / "Info.plist").is_file())
+        self.assertTrue(cli_link.is_symlink())
+        self.assertEqual(
+            os.readlink(cli_link),
+            "../Applications/Caliper.app/Contents/MacOS/caliper",
+        )
+        self.assertTrue((runtime_dir / "bin" / "uv").is_file())
+        self.assertTrue(os.access(runtime_dir / "bin" / "uv", os.X_OK))
+        self.assertTrue((runtime_dir / "venv" / "bin" / "python").is_file())
+        self.assertFalse((runtime_dir / ".uv-cache").exists())
+        self.assertFalse((home / ".cache").exists())
+
+        info_proc = subprocess.run(
+            [str(cli_link), "info"],
+            env={"PATH": MINIMAL_PATH, "HOME": str(home)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(info_proc.returncode, 0, info_proc.stderr)
+        self.assertIn("caliper 0.1.0 synthetic", info_proc.stdout)
+
+        uv_calls = uv_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(uv_calls), 3, uv_calls)
+        self.assertIn(f"ARGS=venv --python 3.12 {runtime_dir / 'venv'}|", uv_calls[0])
+        self.assertIn(f"PYDIR={runtime_dir / 'python'}|", uv_calls[0])
+        self.assertIn(f"CACHEDIR={runtime_dir / '.uv-cache'}", uv_calls[0])
+        self.assertIn("--require-hashes -r", uv_calls[1])
+        self.assertIn("requirements.lock", uv_calls[1])
+        self.assertIn("--reinstall-package caliper --no-deps", uv_calls[2])
+        self.assertIn(WHEEL_NAME, uv_calls[2])
+
+        zprofile = (home / ".zprofile").read_text(encoding="utf-8")
+        self.assertEqual(zprofile.count(PROFILE_BEGIN), 1)
+        self.assertEqual(zprofile.count(PROFILE_END), 1)
+        self.assertIn(str(prefix / "bin"), zprofile)
+
+    def test_idempotent_reinstall(self) -> None:
+        home = self.root / "home-idem"
+        home.mkdir()
+        prefix = self.root / "prefix-idem"
+        uv_log = self.root / "uv-idem.log"
+        env = self._base_env(home, uv_log=uv_log)
+
+        first = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(prefix)],
+            env,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+
+        second = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(prefix)],
+            env,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+        cli_link = prefix / "bin" / "caliper"
+        self.assertTrue(cli_link.is_symlink())
+        self.assertTrue((prefix / "Applications" / "Caliper.app" / "Contents" / "Info.plist").is_file())
+
+        zprofile = (home / ".zprofile").read_text(encoding="utf-8")
+        self.assertEqual(zprofile.count(PROFILE_BEGIN), 1)
+        self.assertEqual(zprofile.count(PROFILE_END), 1)
+
+        uv_calls = uv_log.read_text(encoding="utf-8").splitlines()
+        venv_calls = [line for line in uv_calls if "ARGS=venv " in line]
+        self.assertEqual(len(venv_calls), 1, uv_calls)
+
+    def test_zprofile_preservation_and_clean_uninstall(self) -> None:
+        # Case 1: Fresh HOME without .zprofile -> uninstall leaves prefix & HOME empty.
+        fresh_home = self.root / "home-fresh"
+        fresh_home.mkdir()
+        fresh_prefix = self.root / "prefix-fresh"
+        fresh_env = self._base_env(fresh_home)
+
+        inst = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(fresh_prefix)],
+            fresh_env,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        self.assertTrue((fresh_home / ".zprofile").is_file())
+
+        uninst = self._run_install(
+            ["--uninstall", "--prefix", str(fresh_prefix)],
+            fresh_env,
+        )
+        self.assertEqual(uninst.returncode, 0, uninst.stderr)
+        self.assertFalse(fresh_prefix.exists())
+        self.assertFalse((fresh_home / ".zprofile").exists())
+        self.assertEqual(list(fresh_home.iterdir()), [])
+
+        # Case 2: Pre-existing lines in .zprofile are preserved across install and uninstall.
+        existing_home = self.root / "home-existing"
+        existing_home.mkdir()
+        existing_prefix = self.root / "prefix-existing"
+        zprofile_path = existing_home / ".zprofile"
+        original_lines = "# user setup\nexport MY_CUSTOM_TOOL=/opt/custom\n"
+        zprofile_path.write_text(original_lines, encoding="utf-8")
+
+        existing_env = self._base_env(existing_home)
+        inst2 = self._run_install(
+            ["--from", str(self.dist_dir), "--prefix", str(existing_prefix)],
+            existing_env,
+        )
+        self.assertEqual(inst2.returncode, 0, inst2.stderr)
+        after_install = zprofile_path.read_text(encoding="utf-8")
+        self.assertIn("# user setup\n", after_install)
+        self.assertIn("export MY_CUSTOM_TOOL=/opt/custom\n", after_install)
+        self.assertEqual(after_install.count(PROFILE_BEGIN), 1)
+
+        uninst2 = self._run_install(
+            ["--uninstall", "--prefix", str(existing_prefix)],
+            existing_env,
+        )
+        self.assertEqual(uninst2.returncode, 0, uninst2.stderr)
+        self.assertFalse(existing_prefix.exists())
+        self.assertTrue(zprofile_path.is_file())
+        self.assertEqual(zprofile_path.read_text(encoding="utf-8"), original_lines)
+
+        # Case 3: --no-modify-path does not touch .zprofile.
+        nomod_home = self.root / "home-nomod"
+        nomod_home.mkdir()
+        nomod_prefix = self.root / "prefix-nomod"
+        inst3 = self._run_install(
+            [
+                "--from",
+                str(self.dist_dir),
+                "--prefix",
+                str(nomod_prefix),
+                "--no-modify-path",
+            ],
+            self._base_env(nomod_home),
+        )
+        self.assertEqual(inst3.returncode, 0, inst3.stderr)
+        self.assertFalse((nomod_home / ".zprofile").exists())
+
+    def test_features_forwarding(self) -> None:
+        home = self.root / "home-features"
+        home.mkdir()
+        prefix = self.root / "prefix-features"
+
+        proc = self._run_install(
+            [
+                "--from",
+                str(self.dist_dir),
+                "--prefix",
+                str(prefix),
+                "--features",
+                "torch,interp",
+            ],
+            self._base_env(home),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        setup_log = prefix / "share" / "caliper" / "setup-calls.log"
+        self.assertTrue(setup_log.is_file(), proc.stdout + proc.stderr)
+        self.assertEqual(setup_log.read_text(encoding="utf-8").strip(), "setup:torch interp")
+
+    def test_archive_bundle_skip_lock_and_stdin_modes(self) -> None:
+        # Install directly from .tar.gz archive via piped stdin with CALIPER_INSTALL_SKIP_LOCK=1.
+        home_tar = self.root / "home-tar"
+        home_tar.mkdir()
+        prefix_tar = self.root / "prefix-tar"
+        uv_log_tar = self.root / "uv-tar.log"
+        proc_tar = self._run_install(
+            ["--from", str(self.archive_path), "--prefix", str(prefix_tar)],
+            self._base_env(
+                home_tar,
+                uv_log=uv_log_tar,
+                extra={"CALIPER_INSTALL_SKIP_LOCK": "1"},
+            ),
+            via_stdin=True,
+        )
+        self.assertEqual(proc_tar.returncode, 0, proc_tar.stderr)
+        uv_calls_tar = uv_log_tar.read_text(encoding="utf-8")
+        self.assertNotIn("--require-hashes", uv_calls_tar)
+        self.assertIn("--reinstall-package caliper --no-deps", uv_calls_tar)
+
+        # Install directly from a Caliper.app bundle directory with UV_FIND_LINKS + skip lock.
+        home_app = self.root / "home-app"
+        home_app.mkdir()
+        prefix_app = self.root / "prefix-app"
+        uv_log_app = self.root / "uv-app.log"
+        wheelhouse = self.root / "wheelhouse"
+        wheelhouse.mkdir()
+        proc_app = self._run_install(
+            ["--from", str(self.bundle_src), "--prefix", str(prefix_app)],
+            self._base_env(
+                home_app,
+                uv_log=uv_log_app,
+                extra={
+                    "CALIPER_INSTALL_SKIP_LOCK": "1",
+                    "UV_FIND_LINKS": str(wheelhouse),
+                },
+            ),
+        )
+        self.assertEqual(proc_app.returncode, 0, proc_app.stderr)
+        self.assertTrue((prefix_app / "Applications" / "Caliper.app" / "Contents" / "Info.plist").is_file())
+        self.assertTrue(stat.S_ISLNK((prefix_app / "bin" / "caliper").lstat().st_mode))
+        uv_calls_app = uv_log_app.read_text(encoding="utf-8")
+        self.assertIn(f"--find-links {wheelhouse}", uv_calls_app)
+        self.assertNotIn("--no-deps", uv_calls_app)
+
+
+if __name__ == "__main__":
+    unittest.main()

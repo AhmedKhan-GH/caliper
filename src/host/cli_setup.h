@@ -1,0 +1,72 @@
+#pragma once
+// ============================================================================
+// cli_setup.h: platform-neutral feature catalog and managed Python environment
+// setup shared by `caliper setup` and the app settings surface.
+// ============================================================================
+#include <ostream>
+#include <string>
+#include <vector>
+
+namespace caliper_host {
+
+struct CommandLine;
+struct CliContext;
+
+struct SetupFeatureSpec {
+    std::string id;
+    std::string title;
+    std::string summary;
+    std::vector<std::string> probe_modules;
+    std::vector<std::string> pip_requirements;
+};
+
+struct SetupFeatureStatus {
+    std::string id;
+    std::string title;
+    std::string summary;
+    bool installed = false;
+};
+
+struct SetupEnvironmentState {
+    std::string runtime_dir;
+    std::string python_exe;
+    std::string uv_exe;
+    std::string bundled_wheel;
+    bool has_python = false;
+    bool has_caliper = false;
+    bool has_agent = false;
+    std::vector<SetupFeatureStatus> features;
+};
+
+// Optional Python feature catalog (matching pyproject.toml extras).
+const std::vector<SetupFeatureSpec>& setup_features();
+
+// Locates the uv binary: <runtime_dir>/bin/uv (uv.exe on Windows) first, then
+// PATH (`path_env`). Returns "" when not found.
+std::string find_setup_uv(const std::string& runtime_dir, const char* path_env);
+
+// Searches <resources_dir>/python/caliper-*.whl (when resources_dir is
+// non-empty) and <runtime_dir>/wheels/caliper-*.whl, returning the
+// lexicographically highest regular file wheel path, or "" if none exists.
+std::string find_bundled_wheel(const std::string& resources_dir, const std::string& runtime_dir);
+
+// Discovers the managed runtime directory, Python executable, uv binary,
+// bundled wheel, and installed modules/features.
+SetupEnvironmentState probe_setup_environment(const std::string& override_runtime_dir = {});
+
+// Builds the `uv pip install --python <python_exe> ...` argument vector for
+// the requested feature IDs.
+std::vector<std::string> build_feature_install_argv(const SetupEnvironmentState& state,
+                                                    const std::vector<std::string>& feature_ids);
+
+// Installs the requested feature IDs into the managed Python environment,
+// streaming output to `out` and diagnostics to `err`. Returns 0 on success.
+int install_setup_features(const SetupEnvironmentState& state,
+                           const std::vector<std::string>& feature_ids,
+                           std::ostream& out,
+                           std::ostream& err);
+
+// Entry point for `caliper setup`.
+int run_setup(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err);
+
+}  // namespace caliper_host

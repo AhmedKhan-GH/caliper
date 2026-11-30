@@ -66,6 +66,9 @@ AppWidgetEnv app_widget_env(bool hidden, const std::string& workspace, const std
     e.hidden = hidden;
     e.workspace = workspace;
     e.python = env_text(caliper_env::kAgentPython);
+    if (e.python.empty()) {
+        e.python = caliper::managed_python_executable();
+    }
     e.source = env_text(caliper_env::kAgentSource);
     if (e.source.empty()) {
         const fs::path built(CALIPER_WIDGET_AGENT_SOURCE);
