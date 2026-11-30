@@ -1381,7 +1381,7 @@ def drive(args) -> dict:
         env=env, capture_output=True, text=True,
     )
     if gpu.returncode != 0:
-        raise Skip("this machine has no Metal device for torch")
+        raise Skip("this machine has no Metal device")
 
     data_dir = Path(args.data_dir).expanduser().resolve()
     if not (data_dir / "MNIST" / "raw").exists():
@@ -1890,14 +1890,16 @@ def main() -> int:
         if elapsed > args.limit_s:
             raise Fail(f"acceptance run took {elapsed:.1f} s > {args.limit_s:.0f} s")
         summary["elapsed_s"] = round(elapsed, 2)
-        print(json.dumps(summary, indent=2))
-        return 0
     except Skip as exc:
-        print(f"SKIP: {exc}")
-        return 77 if args.ctest else 0
+        print(f"caliper_mnist_ui_piece_acceptance skipped: {exc}", flush=True)
+        return 77 if args.ctest else 2
     except Fail as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+        print(f"caliper_mnist_ui_piece_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
+
+    print(json.dumps(summary, indent=2), flush=True)
+    print("caliper_mnist_ui_piece_acceptance passed", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
