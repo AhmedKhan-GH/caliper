@@ -519,6 +519,16 @@ copies = [
     { file = "src/builder/include/caliper_builder/acp/acp_client.h", pattern = 'int kill_grace_ms = (?P<value>\d+);' },
 ]
 
+[limit.login_shell_timeout_ms]
+summary = "Maximum wait in milliseconds for the macOS login shell to print its environment at startup before Caliper App terminates the shell process group."
+source = "Startup hang guard for Finder and Dock launches in `src/host/login_shell_env.h`."
+status = "active"
+class = "wait"
+value = 2000
+copies = [
+    { file = "src/host/login_shell_env.h", pattern = 'inline constexpr int kLoginShellTimeoutMs = (?P<value>\d+);' },
+]
+
 [limit.subprocess_kill_grace_ms]
 summary = "Grace wait in milliseconds between SIGTERM and SIGKILL for builder child processes."
 source = "Bounded shutdown grace period shared by acp::Process, Python loader, and Caliper MCP."

@@ -65,5 +65,7 @@ inline constexpr std::string_view kFixedProgramMcp = "caliper-mcp";
 inline constexpr std::string_view kFixedProgramAgent = "caliper-agent";
 inline constexpr std::string_view kFixedInstrumentManifestExt = ".caliper.toml";
 inline constexpr std::string_view kFixedBlueprintManifestExt = ".blueprint.toml";
+inline constexpr std::string_view kFixedAppBundleId = "ai.caliperapp.caliper";
+inline constexpr std::string_view kFixedAppBundleName = "Caliper.app";
 
 }  // namespace caliper_names

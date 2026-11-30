@@ -14,6 +14,7 @@
 #include "ui/ui_recovery.h"
 #include "host/instrument_loader.h"
 #include "host/host_cli.h"
+#include "host/login_shell_env.h"
 #include "caliper_codes.gen.h"
 #include "host/env_gen.h"
 #include "host/names_gen.h"
@@ -2407,6 +2408,10 @@ int main(int argc, char** argv) {
         static const std::string hidden_env_guard =
             std::string("the hidden app (") + caliper_env::kHidden + "=1)";
         caliper::app_data_guard(cl.hidden ? "the hidden app (--hidden)" : hidden_env_guard.c_str());
+    }
+    const caliper_host::LoginShellResult shell_env = caliper_host::load_login_shell_environment();
+    if (shell_env.ran && !shell_env.ok) {
+        std::fprintf(stderr, "caliper: login shell environment skipped (%s)\n", shell_env.error.c_str());
     }
     CaliperApp app(cl.instrument_dirs, hidden);
     app.set_workspace(caliper_host::app_session_options(cl).workspace);

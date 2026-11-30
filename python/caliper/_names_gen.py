@@ -45,6 +45,8 @@ FIXED: dict[str, str] = {
     "program_agent": "caliper-agent",
     "instrument_manifest_ext": ".caliper.toml",
     "blueprint_manifest_ext": ".blueprint.toml",
+    "app_bundle_id": "ai.caliperapp.caliper",
+    "app_bundle_name": "Caliper.app",
 }
 
 ID_PREFIX = "ai.caliperapp."
@@ -59,3 +61,5 @@ PROGRAM_MCP = "caliper-mcp"
 PROGRAM_AGENT = "caliper-agent"
 INSTRUMENT_MANIFEST_EXT = ".caliper.toml"
 BLUEPRINT_MANIFEST_EXT = ".blueprint.toml"
+APP_BUNDLE_ID = "ai.caliperapp.caliper"
+APP_BUNDLE_NAME = "Caliper.app"

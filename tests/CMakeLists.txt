@@ -218,6 +218,15 @@ set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_R
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
 
+# Login-shell environment loader at startup (src/host/login_shell_env.h):
+# tests Finder-like minimal env, shell banner filtering, caller precedence, and hang guard.
+add_executable(caliper_login_shell_tests test_main.cpp test_login_shell_env.cpp ${CMAKE_SOURCE_DIR}/src/host/login_shell_env.cpp)
+target_include_directories(caliper_login_shell_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
+target_link_libraries(caliper_login_shell_tests PRIVATE doctest::doctest caliper_test_run_marker)
+set_target_properties(caliper_login_shell_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_login_shell COMMAND caliper_login_shell_tests)
+set_tests_properties(caliper_login_shell PROPERTIES LABELS "cli;packaging" TIMEOUT 60)
+
 if(APPLE)
     add_executable(caliper_mouse_latency_tests test_mouse_latency_mac.mm)
     target_link_libraries(caliper_mouse_latency_tests PRIVATE libcaliper imgui_backends glfw)

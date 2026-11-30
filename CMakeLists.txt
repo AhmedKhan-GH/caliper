@@ -93,6 +93,7 @@ option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core
 option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
+option(CALIPER_PACKAGE_BUILD "Omit local source and build-tree fallback paths for distributable packages" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
 # caliper-acp-harness, caliper-builder-host and their tests. ON also links
@@ -682,8 +683,10 @@ add_library(caliper_sternbild_ui STATIC
 target_include_directories(caliper_sternbild_ui PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_sternbild_ui PUBLIC caliper::ui_stack caliper_app_paths sternbild::tokens)
 # A development build also finds the house fonts where the token package keeps them.
-get_target_property(_sternbild_fonts_dir sternbild::tokens STERNBILD_FONTS_DIR)
-target_compile_definitions(caliper_sternbild_ui PRIVATE CALIPER_TOKEN_FONTS_DIR="${_sternbild_fonts_dir}")
+if(NOT CALIPER_PACKAGE_BUILD)
+    get_target_property(_sternbild_fonts_dir sternbild::tokens STERNBILD_FONTS_DIR)
+    target_compile_definitions(caliper_sternbild_ui PRIVATE CALIPER_TOKEN_FONTS_DIR="${_sternbild_fonts_dir}")
+endif()
 set_target_properties(caliper_sternbild_ui PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 # Sandboxed Luau UI piece VM and shared ImGui/ImPlot panel host (src/host/ui_piece).
@@ -711,6 +714,7 @@ add_executable(caliper
     # dispatches (here and in caliper_tests).
     src/host/cli_build.cpp
     src/host/host_cli.cpp
+    src/host/login_shell_env.cpp
     # The builder session in the app (src/host/builder/app_session.h) and the
     # blueprint page that draws its open blueprint (blueprint_page.h): the session and the
     # page when the builder is built (below), stubs that open nothing when it
@@ -766,15 +770,15 @@ if(MSVC AND CALIPER_WITH_TORCH)
 endif()
 
 if(APPLE)
-    if(CALIPER_WITH_TORCH)
+    if(CALIPER_WITH_TORCH AND NOT CALIPER_PACKAGE_BUILD)
         set_target_properties(caliper PROPERTIES
-            INSTALL_RPATH "@executable_path"
-            BUILD_RPATH "@executable_path;${LIBTORCH_DIR}/lib"
+            INSTALL_RPATH "@executable_path;@executable_path/../Frameworks"
+            BUILD_RPATH "@executable_path;@executable_path/../Frameworks;${LIBTORCH_DIR}/lib"
         )
     else()
         set_target_properties(caliper PROPERTIES
-            INSTALL_RPATH "@executable_path"
-            BUILD_RPATH "@executable_path"
+            INSTALL_RPATH "@executable_path;@executable_path/../Frameworks"
+            BUILD_RPATH "@executable_path;@executable_path/../Frameworks"
         )
     endif()
 elseif(UNIX)
@@ -1134,6 +1138,10 @@ if(TARGET caliper_builder_session)
     include(src/host/runner/runner.cmake)
     # The runs panel, caliper-runs-panel-shot and their tests.
     include(src/host/builder/runs_panel.cmake)
+endif()
+
+if(APPLE)
+    include(cmake/CaliperBundle.cmake)
 endif()
 
 # The Python extension (caliper-python spike): a nanobind module over the embed

@@ -32,7 +32,9 @@ target_include_directories(caliper_side_chat PUBLIC ${CMAKE_SOURCE_DIR}/src/host
 target_link_libraries(caliper_side_chat PUBLIC caliper_widget_surface caliper_builder_acp caliper_builder_commands)
 # A development build finds caliper-mcp in its build tree when it is not
 # beside the executable (find_caliper_mcp()); packaging puts it beside.
-target_compile_definitions(caliper_side_chat PRIVATE CALIPER_MCP_BUILD_PATH="$<TARGET_FILE:caliper-mcp>")
+if(NOT CALIPER_PACKAGE_BUILD)
+    target_compile_definitions(caliper_side_chat PRIVATE CALIPER_MCP_BUILD_PATH="$<TARGET_FILE:caliper-mcp>")
+endif()
 add_dependencies(caliper_side_chat caliper-mcp)
 set_target_properties(caliper_side_chat PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
