@@ -1719,3 +1719,9 @@ entries:
     over Caliper MCP.
   ids:
   - INT-42
+- page: docs/roadmap/milestones.md#later-milestones
+  item: M9 UI pieces in sandboxed Luau for Caliper App and Caliper Web, and M17 deferral of compiled WebAssembly
+    modules.
+  ids:
+  - SPC-15
+  - SPC-21
