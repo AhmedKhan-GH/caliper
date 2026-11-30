@@ -1,5 +1,10 @@
 @font-face { font-family: "DM Sans"; font-weight: 100 1000; src: url("assets/fonts/DMSans-VF.ttf") format("truetype"); font-display: swap; }
 @font-face { font-family: "Caliper Display"; src: url("assets/fonts/CaliperDisplay-Regular.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Plex Mono"; font-weight: 400; src: url("assets/fonts/IBMPlexMono-Regular.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; font-display: swap; }
+@font-face { font-family: "Plex Mono"; font-weight: 500; src: url("assets/fonts/IBMPlexMono-Medium.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; font-display: swap; }
+/* Plex Mono has no block glyphs. Source Code Pro has the same 600 unit advance, so the progress bars keep the character grid. */
+@font-face { font-family: "Plex Mono"; font-weight: 400; src: url("assets/fonts/SourceCodePro-Regular.ttf") format("truetype"); unicode-range: U+2580-259F; font-display: swap; }
+@font-face { font-family: "Plex Mono"; font-weight: 500; src: url("assets/fonts/SourceCodePro-Regular.ttf") format("truetype"); unicode-range: U+2580-259F; font-display: swap; }
 /* Landing page styles. The header bars keep their approved inline styles in index.html. */
 
 /* Ocean backdrop. The canvas sits at z-index -1 in the root stacking context, below the
@@ -101,4 +106,74 @@ body { background: transparent; }
   /* The model shows fully exploded and still, and the section scrolls like any other. */
   .unet { height: auto; }
   .unet-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--unet-top))); }
+}
+
+/* Python integration: a staged editor window, scrubbed by scroll (editor.js). The markup is the final state. */
+.editor { --editor-top: 61px; position: relative; height: calc(100svh - var(--editor-top) + 300vh); }
+.editor-stage { position: sticky; top: var(--editor-top); height: calc(100svh - var(--editor-top)); display: flex; align-items: flex-start; justify-content: center; padding: 28px 32px; }
+.editor-window { --fs: clamp(11.5px, calc(8.5px + .556vh), 13.5px); --lh: calc(var(--fs) * 1.6); display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }
+.ed-label { color: #8f8672; font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; }
+.ed-title { flex: none; position: relative; display: flex; align-items: center; height: 32px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #393836; }
+.ed-dots { display: flex; gap: 7px; }
+.ed-dots i { width: 9px; height: 9px; border-radius: 50%; background: #3a3833; }
+.ed-name { position: absolute; left: 0; right: 0; text-align: center; font-size: 12px; color: #8f897c; pointer-events: none; }
+.ed-body { flex: 1; min-height: 0; display: flex; }
+.ed-side { flex: none; width: 210px; background: #1d1c19; border-right: 1px solid #2c2b28; }
+.ed-sidehead { display: flex; align-items: center; height: 34px; padding: 0 12px; }
+.ex-row { position: relative; display: flex; align-items: center; gap: 7px; height: 24px; padding-left: 12px; font-size: 13px; color: #c1baaa; }
+.ex-file { padding-left: 29px; }
+.ex-row > * { position: relative; }
+.ex-chev { flex: none; width: 5px; height: 5px; margin: -3px 4px 0 1px; border-right: 1.5px solid #8f897c; border-bottom: 1.5px solid #8f897c; transform: rotate(45deg); }
+.ex-ico { flex: none; color: #8f897c; }
+.ex-row > .ex-sel { position: absolute; inset: 0; background: #24231f; box-shadow: inset 1px 0 0 var(--bronze); opacity: 0; }
+.ex-file.is-sel > .ex-sel { opacity: 1; }
+.ex-file.is-sel .ex-name { color: var(--parchment); }
+.ed-group { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #161513; }
+.ed-tabs { flex: none; display: flex; align-items: flex-end; height: 34px; background: #1d1c19; border-bottom: 1px solid #2c2b28; }
+.ed-tab { display: flex; align-items: center; gap: 9px; height: 34px; margin-bottom: -1px; padding: 0 14px; background: #161513; border-right: 1px solid #2c2b28; box-shadow: inset 0 1px 0 var(--bronze); font-size: 12.5px; color: var(--parchment); }
+.ed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--parchment); opacity: 0; }
+.ed-view { position: relative; flex: 1; min-height: 0; overflow: hidden; font: 400 var(--fs)/var(--lh) "Plex Mono", ui-monospace, Menlo, monospace; }
+.ed-code { padding: 10px 0; counter-reset: ln; }
+.cl { display: flex; height: calc(var(--lh) * var(--open, 1)); overflow: hidden; counter-increment: ln var(--ln-inc, 1); }
+.cl-n { flex: none; width: calc(2ch + 28px); padding-right: 14px; text-align: right; color: #5d5951; }
+.cl-n::before { content: counter(ln); }
+.cl-n.is-cur { color: #c1baaa; }
+.cl-d { flex: none; position: relative; width: 3px; }
+.cl-d i { position: absolute; inset: 0; background: #6fb36f; }
+.cl-c { flex: 1; min-width: 0; padding-left: 14px; overflow: hidden; white-space: pre; color: #c1baaa; }
+.cl-t { position: relative; display: block; }
+.ty { display: inline-block; vertical-align: top; overflow: hidden; max-width: calc(var(--chars, 99) * 1ch); }
+.cur { position: absolute; top: 0; width: 2px; height: 100%; margin-left: -1px; background: #2bb3b1; opacity: 0; }
+.cur-ty { left: calc(var(--chars, 0) * 1ch); }
+.cl .k { color: #c99a62; }
+.cl .s { color: #a9b88b; }
+.cl .n { color: #d9a67c; }
+.cl .m { color: #e0c9a0; }
+.cl .f { color: #e8e0d0; }
+.cl .a { color: #b5ab98; }
+.cl .p { color: #8f897c; }
+.ed-term { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; height: 36%; background: #12110f; border-top: 1px solid #393836; }
+.term-head { flex: none; display: flex; align-items: center; height: 26px; padding: 0 12px; background: #161513; }
+.term-body { flex: 1; min-height: 0; overflow: hidden; padding: 8px 12px; color: #c1baaa; }
+.term-pre { position: relative; }
+.t-probe { position: absolute; left: 0; top: 0; width: 1000ch; height: 0; visibility: hidden; }
+.t-line { min-height: var(--lh); white-space: pre-wrap; overflow-wrap: anywhere; }
+.t-ps { color: #8f897c; }
+.t-b { color: #8f897c; text-shadow: 1px 0 0 currentColor; } /* A copy one pixel to the right closes the seams between block glyphs. */
+.t-cmd { color: var(--parchment); font-weight: 500; }
+.tcur { display: inline-block; vertical-align: top; width: 1ch; height: calc(var(--fs) * 1.2); margin-top: calc(var(--fs) * .2); background: #2bb3b1; opacity: 0; }
+.tcur.is-on { opacity: 1; }
+.ed-status { flex: none; display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 0 12px; background: #201f1b; border-top: 1px solid #393836; font: 11px/1 var(--text); color: #8f897c; white-space: nowrap; }
+.ed-status-r { display: flex; gap: 16px; }
+.ed-pos { display: inline-block; min-width: 68px; text-align: right; }
+@media (max-width: 760px) {
+  .editor { --editor-top: 93px; }
+  .editor-stage { padding: 12px 0; }
+  .editor-window { --fs: 11px; border-left: 0; border-right: 0; }
+  .ed-side { display: none; }
+  .ed-term { height: 42%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor { height: auto; }
+  .editor-stage { position: relative; top: 0; height: min(860px, calc(100svh - var(--editor-top))); }
 }
