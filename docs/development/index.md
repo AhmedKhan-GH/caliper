@@ -16,7 +16,7 @@ New contributors begin with local environment setup and shared repository rules.
 
 ## Architecture
 
-Four architecture pages explain how Caliper divides work across processes, libraries, threads, and GPU pipelines. [System Architecture](system-architecture.md) connects the five execution surfaces, library boundaries, and process boundaries. [Module Map](module-map.md) inventories every source directory, native target, Python module, Caliper Web bundle, and Rust crate. [Data Flow and Threads](data-flow-and-threads.md) traces live view streams, command queues, and interpretability RPC across threads and locks. [Graphics and Pieces](graphics-and-pieces.md) documents `caliper_gfx`, integer-key colormaps, shader translation, `ScenePieces`, `DrawRuntime`, and the WGSL piece sandbox.
+Five architecture pages explain how Caliper divides work across processes, libraries, threads, GPU pipelines, and scripted panels. [System Architecture](system-architecture.md) connects the five execution surfaces, library boundaries, and process boundaries. [Module Map](module-map.md) inventories every source directory, native target, Python module, Caliper Web bundle, and Rust crate. [Data Flow and Threads](data-flow-and-threads.md) traces live view streams, command queues, and interpretability RPC across threads and locks. [Graphics and Pieces](graphics-and-pieces.md) documents `caliper_gfx`, integer-key colormaps, shader translation, `ScenePieces`, `DrawRuntime`, and the WGSL piece sandbox. [UI Pieces](ui-pieces.md) specifies the `ui.luau` piece format, immediate-mode ImGui and ImPlot interface, sandbox limits, Luau type-check step, and native and WebAssembly builds.
 
 ## Extensions
 

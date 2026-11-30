@@ -9,6 +9,7 @@ nav:
       - Module Map: module-map.md
       - Data Flow and Threads: data-flow-and-threads.md
       - Graphics and Pieces: graphics-and-pieces.md
+      - UI Pieces: ui-pieces.md
   - Extensions:
       - Library Piece Addition: library-piece-addition.md
       - Command Addition: command-addition.md
