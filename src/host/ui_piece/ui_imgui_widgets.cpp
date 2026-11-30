@@ -1,0 +1,767 @@
+#include "ui_piece/ui_imgui_internal.h"
+
+#include "ui/sternbild_theme.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace caliper_ui {
+namespace {
+
+constexpr int kTableStyleColorCount = 5;
+
+ImU32 look_color(ImU32 v, ImU32 fallback) {
+    return v != 0 ? v : fallback;
+}
+
+std::string truncate_utf8(std::string_view s, std::size_t max_bytes) {
+    if (s.size() <= max_bytes)
+        return std::string(s);
+    std::size_t end = max_bytes;
+    if (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0u) == 0x80u) {
+        while (end > 0 && (static_cast<unsigned char>(s[end - 1]) & 0xC0u) == 0x80u)
+            --end;
+        if (end > 0)
+            --end;
+    }
+    return std::string(s.substr(0, end));
+}
+
+}  // namespace
+
+// ---- Layout helpers ---------------------------------------------------------
+
+void ImGuiUiBackend::row_begin() {
+    before_item();
+    ImGui::BeginGroup();
+    flow_stack_.push_back(FlowScope{true, 0});
+}
+
+void ImGuiUiBackend::row_end() {
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+    ImGui::EndGroup();
+}
+
+void ImGuiUiBackend::same_line(float offset, float spacing) {
+    ImGui::SameLine(offset, spacing);
+    manual_same_line_pending_ = true;
+}
+
+void ImGuiUiBackend::column_begin() {
+    before_item();
+    ImGui::BeginGroup();
+    flow_stack_.push_back(FlowScope{false, 0});
+}
+
+void ImGuiUiBackend::column_end() {
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+    ImGui::EndGroup();
+}
+
+void ImGuiUiBackend::group_begin() {
+    before_item();
+    ImGui::BeginGroup();
+    flow_stack_.push_back(FlowScope{false, 0});
+}
+
+void ImGuiUiBackend::group_end() {
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+    ImGui::EndGroup();
+}
+
+void ImGuiUiBackend::separator() {
+    before_item();
+    ImGui::Separator();
+}
+
+void ImGuiUiBackend::spacing() {
+    ImGui::Spacing();
+}
+
+void ImGuiUiBackend::dummy(float w, float h) {
+    before_item();
+    ImGui::Dummy(ImVec2(std::max(0.0f, w), std::max(0.0f, h)));
+}
+
+void ImGuiUiBackend::indent_begin(float w) {
+    if (w > 0.0f)
+        ImGui::Indent(w);
+}
+
+void ImGuiUiBackend::indent_end(float w) {
+    if (w > 0.0f)
+        ImGui::Unindent(w);
+}
+
+bool ImGuiUiBackend::scroll_begin(std::string_view id, float w, float h) {
+    before_item();
+    const std::string id_str = id.empty() ? std::string("##scroll") : std::string(id);
+    const bool vis = ImGui::BeginChild(
+        id_str.c_str(),
+        ImVec2(w, h),
+        ImGuiChildFlags_Borders,
+        ImGuiWindowFlags_NoBackground);
+    flow_stack_.push_back(FlowScope{false, 0});
+    return vis;
+}
+
+void ImGuiUiBackend::scroll_end() {
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+    ImGui::EndChild();
+}
+
+bool ImGuiUiBackend::begin_table(std::string_view id, int cols, const UiTableOptions& opts) {
+    before_item();
+    if (cols <= 0 || cols >= IMGUI_TABLE_MAX_COLUMNS)
+        return false;
+
+    const std::string id_str = id.empty() ? std::string("##table") : std::string(id);
+    ImGuiTableFlags flags =
+        ImGuiTableFlags_SizingStretchProp |
+        ImGuiTableFlags_NoPadOuterX |
+        ImGuiTableFlags_BordersInnerH |
+        ImGuiTableFlags_BordersOuterH;
+    if (opts.borders)
+        flags |= ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_BordersOuterV;
+    if (opts.row_bg)
+        flags |= ImGuiTableFlags_RowBg;
+    if (opts.resizable)
+        flags |= ImGuiTableFlags_Resizable;
+    if (opts.scroll_y || opts.height > 0.0f)
+        flags |= ImGuiTableFlags_ScrollY;
+
+    const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
+    const ImU32 rule = look_color(look_.rule, sternbild::col::rule);
+    const ImU32 rule_faint = look_color(look_.rule_faint, sternbild::col::rule_faint);
+
+    ImGui::PushStyleColor(ImGuiCol_TableBorderStrong, rule);
+    ImGui::PushStyleColor(ImGuiCol_TableBorderLight, rule_faint);
+    ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, plate);
+    ImGui::PushStyleColor(ImGuiCol_TableRowBg, IM_COL32_BLACK_TRANS);
+    ImGui::PushStyleColor(
+        ImGuiCol_TableRowBgAlt,
+        opts.row_bg ? sternbild::with_alpha(plate, 128) : IM_COL32_BLACK_TRANS);
+
+    const ImVec2 outer_size(
+        opts.width > 0.0f ? opts.width : 0.0f,
+        opts.height > 0.0f ? opts.height : 0.0f);
+    const bool open = ImGui::BeginTable(id_str.c_str(), cols, flags, outer_size);
+    if (!open) {
+        ImGui::PopStyleColor(kTableStyleColorCount);
+        return false;
+    }
+
+    table_pushed_style_.push_back(true);
+    ++open_table_depth_;
+    flow_stack_.push_back(FlowScope{false, 0});
+    return true;
+}
+
+void ImGuiUiBackend::table_setup_column(std::string_view label, float width) {
+    if (open_table_depth_ <= 0)
+        return;
+    const std::string label_str(label);
+    if (width > 0.0f) {
+        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthFixed, width);
+    } else {
+        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, 0.0f);
+    }
+}
+
+void ImGuiUiBackend::table_headers_row() {
+    if (open_table_depth_ <= 0)
+        return;
+    ImGui::TableHeadersRow();
+}
+
+void ImGuiUiBackend::table_next_row() {
+    if (open_table_depth_ <= 0)
+        return;
+    ImGui::TableNextRow();
+}
+
+bool ImGuiUiBackend::table_next_column() {
+    if (open_table_depth_ <= 0)
+        return false;
+    return ImGui::TableNextColumn();
+}
+
+void ImGuiUiBackend::end_table() {
+    if (open_table_depth_ <= 0)
+        return;
+    ImGui::EndTable();
+    if (!table_pushed_style_.empty()) {
+        if (table_pushed_style_.back())
+            ImGui::PopStyleColor(kTableStyleColorCount);
+        table_pushed_style_.pop_back();
+    }
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+    --open_table_depth_;
+}
+
+std::pair<int, bool> ImGuiUiBackend::tabs(
+    std::string_view id,
+    const std::vector<std::string>& items,
+    std::optional<int> current) {
+    before_item();
+    if (items.empty())
+        return {1, false};
+
+    const int n = static_cast<int>(items.size());
+    const std::string id_str = id.empty() ? std::string("##tabs") : std::string(id);
+
+    ImGui::PushID(id_str.c_str());
+    const ImGuiID storage_key = ImGui::GetID("##tabs_selected");
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+
+    int active = 1;
+    if (current.has_value()) {
+        active = std::max(1, std::min(n, *current));
+    } else {
+        active = std::max(1, std::min(n, storage->GetInt(storage_key, 1)));
+    }
+
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->SkipItems) {
+        ImGui::PopID();
+        return {active, false};
+    }
+
+    ImDrawList* dl = window->DrawList;
+    ImFont* font = look_.ui_font ? look_.ui_font : ImGui::GetFont();
+    const float font_size = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
+    const float tab_h = std::max(ImGui::GetFrameHeight(), font_size + 8.0f);
+    const float pad_x = 12.0f;
+
+    const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
+    const ImU32 plate_hover = look_color(look_.plate_hover, sternbild::col::plate_hover);
+    const ImU32 rule = look_color(look_.rule, sternbild::col::rule);
+    const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+    const ImU32 text_col = look_color(look_.text, sternbild::col::parchment);
+    const ImU32 secondary = look_color(look_.secondary, sternbild::col::secondary);
+
+    const bool in_row = !flow_stack_.empty() && flow_stack_.back().is_row;
+    const float avail_x = ImGui::GetContentRegionAvail().x;
+    const ImVec2 strip_start = ImFloor(ImGui::GetCursorScreenPos());
+
+    bool changed = false;
+    ImVec2 strip_min = strip_start;
+    ImVec2 strip_max = strip_start;
+
+    ImGui::BeginGroup();
+    for (int i = 0; i < n; ++i) {
+        if (i > 0)
+            ImGui::SameLine(0.0f, 0.0f);
+
+        const char* raw = items[static_cast<std::size_t>(i)].c_str();
+        const char* text_end = ImGui::FindRenderedTextEnd(raw);
+        const ImVec2 text_sz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, raw, text_end);
+        const float tab_w = std::ceil(text_sz.x + 2.0f * pad_x);
+
+        ImGui::PushID(i);
+        const ImVec2 p_min = ImFloor(ImGui::GetCursorScreenPos());
+        const bool clicked = ImGui::InvisibleButton("##tab_btn", ImVec2(tab_w, tab_h));
+        const bool hovered = ImGui::IsItemHovered();
+        const ImVec2 p_max(p_min.x + tab_w, p_min.y + tab_h);
+
+        if (i == 0)
+            strip_min = p_min;
+        strip_max = p_max;
+
+        if (clicked && active != i + 1) {
+            active = i + 1;
+            changed = true;
+            if (!current.has_value())
+                storage->SetInt(storage_key, active);
+        }
+
+        const bool is_active = (active == i + 1);
+        if (is_active) {
+            dl->AddRectFilled(p_min, p_max, plate);
+            dl->AddRectFilled(p_min, ImVec2(p_max.x, p_min.y + 2.0f), accent);
+            sternbild::rule_v(dl, p_min.x, p_min.y, p_max.y, rule);
+            sternbild::rule_v(dl, p_max.x - 1.0f, p_min.y, p_max.y, rule);
+        } else {
+            if (hovered)
+                dl->AddRectFilled(p_min, p_max, plate_hover);
+            sternbild::rule_h(dl, p_min.x, p_max.x, p_max.y - 1.0f, rule);
+        }
+
+        const ImU32 ink = is_active ? text_col : (hovered ? text_col : secondary);
+        const ImVec2 text_pos(
+            p_min.x + std::floor((tab_w - text_sz.x) * 0.5f),
+            p_min.y + std::floor((tab_h - text_sz.y) * 0.5f));
+        dl->AddText(font, font_size, text_pos, ink, raw, text_end);
+
+        ImGui::PopID();
+    }
+
+    if (!in_row && avail_x > (strip_max.x - strip_min.x)) {
+        const float full_right = std::floor(strip_min.x + avail_x);
+        sternbild::rule_h(dl, strip_max.x, full_right, strip_max.y - 1.0f, rule);
+    }
+    ImGui::EndGroup();
+
+    record_rect_item("tabs", id_str, strip_min, strip_max);
+    ImGui::PopID();
+    return {active, changed};
+}
+
+bool ImGuiUiBackend::begin_tab_bar(std::string_view id) {
+    before_item();
+    const std::string id_str = id.empty() ? std::string("##tab_bar") : std::string(id);
+    const bool open = ImGui::BeginTabBar(id_str.c_str());
+    if (open)
+        flow_stack_.push_back(FlowScope{false, 0});
+    return open;
+}
+
+bool ImGuiUiBackend::begin_tab_item(std::string_view label) {
+    const std::string label_str = label.empty() ? std::string("##tab_item") : std::string(label);
+    return ImGui::BeginTabItem(label_str.c_str());
+}
+
+void ImGuiUiBackend::end_tab_item() {
+    ImGui::EndTabItem();
+}
+
+void ImGuiUiBackend::end_tab_bar() {
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+    ImGui::EndTabBar();
+}
+
+bool ImGuiUiBackend::collapsing_header(std::string_view label, bool default_open) {
+    before_item();
+    const std::string label_str(label);
+    const ImGuiTreeNodeFlags flags =
+        default_open ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+    const bool open = ImGui::CollapsingHeader(label_str.c_str(), flags);
+    record_last_item("collapsing_header", label_str);
+    return open;
+}
+
+std::pair<float, float> ImGuiUiBackend::avail_size() {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    return {std::max(0.0f, avail.x), std::max(0.0f, avail.y)};
+}
+
+// ---- Widgets & controls -----------------------------------------------------
+
+void ImGuiUiBackend::text(std::string_view content, bool muted, bool mono) {
+    before_item();
+    ImFont* font = mono ? look_.mono_font : look_.ui_font;
+    const float size = mono
+        ? (look_.mono_size > 0.0f ? look_.mono_size : 13.0f)
+        : (look_.ui_size > 0.0f ? look_.ui_size : 15.0f);
+    const ImU32 color = muted
+        ? look_color(look_.secondary, sternbild::col::secondary)
+        : look_color(look_.text, sternbild::col::parchment);
+
+    const bool pushed_font = (font != nullptr);
+    if (pushed_font)
+        ImGui::PushFont(font, size);
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    ImGui::TextUnformatted(content.data(), content.data() + content.size());
+    ImGui::PopStyleColor();
+    if (pushed_font)
+        ImGui::PopFont();
+}
+
+bool ImGuiUiBackend::button(std::string_view label, float width, float height) {
+    before_item();
+    const std::string label_str(label);
+    const bool clicked = ImGui::Button(label_str.c_str(), ImVec2(width, height));
+    record_last_item("button", label_str);
+    return clicked;
+}
+
+bool ImGuiUiBackend::small_button(std::string_view label) {
+    before_item();
+    const std::string label_str(label);
+    const bool clicked = ImGui::SmallButton(label_str.c_str());
+    record_last_item("small_button", label_str);
+    return clicked;
+}
+
+std::pair<bool, bool> ImGuiUiBackend::checkbox(std::string_view label, bool value) {
+    before_item();
+    const std::string label_str(label);
+    bool current = value;
+    const bool changed = ImGui::Checkbox(label_str.c_str(), &current);
+    record_last_item("checkbox", label_str);
+    return {current, changed};
+}
+
+std::pair<bool, bool> ImGuiUiBackend::toggle(std::string_view label, bool value) {
+    before_item();
+    const std::string label_str(label);
+    const char* raw = label_str.c_str();
+    const char* text_end = ImGui::FindRenderedTextEnd(raw);
+    const bool has_visible_label = (text_end > raw);
+
+    ImFont* font = look_.ui_font ? look_.ui_font : ImGui::GetFont();
+    const float font_size = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
+    const ImGuiStyle& st = ImGui::GetStyle();
+
+    constexpr float kTrackWidth = 34.0f;
+    const float h = ImGui::GetFrameHeight();
+    const ImVec2 label_sz = has_visible_label
+        ? font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, raw, text_end)
+        : ImVec2(0.0f, 0.0f);
+    const float gap = has_visible_label ? st.ItemInnerSpacing.x : 0.0f;
+    const float total_w = kTrackWidth + gap + label_sz.x;
+
+    const ImVec2 pos = ImFloor(ImGui::GetCursorScreenPos());
+    const char* id_cstr = label_str.empty() ? "##toggle" : raw;
+    const bool clicked = ImGui::InvisibleButton(id_cstr, ImVec2(total_w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool next = clicked ? !value : value;
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (dl) {
+        const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
+        const ImU32 plate_hover = look_color(look_.plate_hover, sternbild::col::plate_hover);
+        const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+        const ImU32 rule = look_color(look_.rule, sternbild::col::rule);
+        const ImU32 parchment = look_color(look_.text, sternbild::col::parchment);
+        const ImU32 ground = look_color(look_.ground, sternbild::col::ground);
+
+        const ImVec2 track_min = pos;
+        const ImVec2 track_max(pos.x + kTrackWidth, pos.y + h);
+        const ImU32 track_fill = next ? accent : (hovered ? plate_hover : plate);
+        dl->AddRectFilled(track_min, track_max, track_fill);
+        dl->AddRect(track_min, track_max, rule, 0.0f, 1.0f);
+
+        const float inset = std::min(3.0f, std::max(1.0f, std::floor(h * 0.15f)));
+        const float thumb_sz = std::max(4.0f, h - 2.0f * inset);
+        const float thumb_x = next ? (track_max.x - inset - thumb_sz) : (track_min.x + inset);
+        const float thumb_y = track_min.y + inset;
+        const ImU32 thumb_col = next ? ground : parchment;
+        dl->AddRectFilled(
+            ImVec2(thumb_x, thumb_y),
+            ImVec2(thumb_x + thumb_sz, thumb_y + thumb_sz),
+            thumb_col);
+
+        if (has_visible_label) {
+            const float text_x = track_max.x + gap;
+            const float text_y = pos.y + std::floor((h - label_sz.y) * 0.5f);
+            dl->AddText(font, font_size, ImVec2(text_x, text_y), parchment, raw, text_end);
+        }
+    }
+
+    record_last_item("toggle", label_str);
+    return {next, clicked};
+}
+
+std::pair<double, bool> ImGuiUiBackend::slider(
+    std::string_view label,
+    double value,
+    double min_v,
+    double max_v) {
+    return slider_ex(label, value, min_v, max_v, UiSliderOptions{});
+}
+
+std::pair<double, bool> ImGuiUiBackend::slider_ex(
+    std::string_view label,
+    double value,
+    double min_v,
+    double max_v,
+    const UiSliderOptions& opts) {
+    before_item();
+    const std::string label_str(label);
+    double lo = min_v;
+    double hi = max_v;
+    if (lo > hi)
+        std::swap(lo, hi);
+    double current = value;
+    const char* fmt = opts.format.empty() ? "%.3f" : opts.format.c_str();
+    ImGuiSliderFlags flags = ImGuiSliderFlags_None;
+    if (opts.logarithmic)
+        flags |= ImGuiSliderFlags_Logarithmic;
+    const bool changed = ImGui::SliderScalar(
+        label_str.c_str(),
+        ImGuiDataType_Double,
+        &current,
+        &lo,
+        &hi,
+        fmt,
+        flags);
+    record_last_item("slider", label_str);
+    return {current, changed};
+}
+
+std::pair<int, bool> ImGuiUiBackend::slider_int(
+    std::string_view label,
+    int value,
+    int min_v,
+    int max_v) {
+    before_item();
+    const std::string label_str(label);
+    int lo = min_v;
+    int hi = max_v;
+    if (lo > hi)
+        std::swap(lo, hi);
+    int current = value;
+    const bool changed = ImGui::SliderInt(label_str.c_str(), &current, lo, hi);
+    record_last_item("slider_int", label_str);
+    return {current, changed};
+}
+
+std::tuple<double, double, bool> ImGuiUiBackend::range(
+    std::string_view label,
+    double lo,
+    double hi,
+    double min_v,
+    double max_v,
+    const UiSliderOptions& opts) {
+    before_item();
+    const std::string label_str(label);
+    if (min_v > max_v)
+        std::swap(min_v, max_v);
+    const double clamped_lo = std::max(min_v, std::min(max_v, lo));
+    const double clamped_hi = std::max(clamped_lo, std::min(max_v, hi));
+
+    float flo = static_cast<float>(clamped_lo);
+    float fhi = static_cast<float>(clamped_hi);
+    const float fmin = static_cast<float>(min_v);
+    const float fmax = static_cast<float>(max_v);
+    float speed = static_cast<float>((max_v - min_v) * 0.005);
+    if (speed <= 0.0f || !std::isfinite(speed))
+        speed = 0.01f;
+
+    const char* fmt = opts.format.empty() ? "%.3f" : opts.format.c_str();
+    ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
+    if (opts.logarithmic)
+        flags |= ImGuiSliderFlags_Logarithmic;
+
+    const bool changed = ImGui::DragFloatRange2(
+        label_str.c_str(),
+        &flo,
+        &fhi,
+        speed,
+        fmin,
+        fmax,
+        fmt,
+        nullptr,
+        flags);
+    record_last_item("range", label_str);
+
+    if (!changed)
+        return {clamped_lo, clamped_hi, false};
+
+    double next_lo = std::max(min_v, std::min(max_v, static_cast<double>(flo)));
+    double next_hi = std::max(min_v, std::min(max_v, static_cast<double>(fhi)));
+    if (next_lo > next_hi)
+        next_hi = next_lo;
+    return {next_lo, next_hi, true};
+}
+
+std::pair<std::string, bool> ImGuiUiBackend::input_text(
+    std::string_view label,
+    std::string_view value,
+    const UiInputTextOptions& opts) {
+    before_item();
+    const std::string label_str(label);
+    const std::size_t max_len = std::max<std::size_t>(
+        1,
+        std::min<std::size_t>(opts.max_length, limits::kInputTextBytesMax));
+
+    const std::string initial = truncate_utf8(value, max_len);
+    std::vector<char> buf(max_len + 1, '\0');
+    if (!initial.empty())
+        std::memcpy(buf.data(), initial.data(), initial.size());
+
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_None;
+    if (opts.enter_only)
+        flags |= ImGuiInputTextFlags_EnterReturnsTrue;
+
+    const bool returned = ImGui::InputTextWithHint(
+        label_str.c_str(),
+        opts.hint.c_str(),
+        buf.data(),
+        buf.size(),
+        flags);
+    const bool changed = opts.enter_only
+        ? (returned || ImGui::IsItemDeactivatedAfterEdit())
+        : returned;
+    record_last_item("input_text", label_str);
+
+    const std::string out = truncate_utf8(std::string_view(buf.data()), max_len);
+    return {out, changed};
+}
+
+std::pair<int, bool> ImGuiUiBackend::combo(
+    std::string_view label,
+    int current,
+    const std::vector<std::string>& items) {
+    before_item();
+    if (items.empty())
+        return {1, false};
+
+    const int n = static_cast<int>(items.size());
+    int cur = std::max(1, std::min(n, current));
+    bool changed = false;
+    const std::string label_str(label);
+    const char* preview = items[static_cast<std::size_t>(cur - 1)].c_str();
+
+    if (ImGui::BeginCombo(label_str.c_str(), preview)) {
+        for (int i = 0; i < n; ++i) {
+            ImGui::PushID(i);
+            const bool selected = (cur == i + 1);
+            if (ImGui::Selectable(items[static_cast<std::size_t>(i)].c_str(), selected)) {
+                if (cur != i + 1) {
+                    cur = i + 1;
+                    changed = true;
+                }
+            }
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+
+    record_last_item("combo", label_str);
+    return {cur, changed};
+}
+
+std::pair<int, bool> ImGuiUiBackend::segmented(
+    std::string_view label,
+    int current,
+    const std::vector<std::string>& items) {
+    before_item();
+    if (items.empty())
+        return {1, false};
+
+    const int n = static_cast<int>(items.size());
+    int cur = std::max(1, std::min(n, current));
+    bool changed = false;
+
+    const std::string label_str(label);
+    const char* raw_label = label_str.c_str();
+    const char* label_end = ImGui::FindRenderedTextEnd(raw_label);
+    const bool has_visible_label = (label_end > raw_label);
+
+    ImFont* font = look_.ui_font ? look_.ui_font : ImGui::GetFont();
+    const float font_size = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
+    const float h = ImGui::GetFrameHeight();
+    constexpr float kPadX = 10.0f;
+
+    const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+    const ImU32 ground = look_color(look_.ground, sternbild::col::ground);
+    const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
+    const ImU32 plate_hover = look_color(look_.plate_hover, sternbild::col::plate_hover);
+    const ImU32 rule_faint = look_color(look_.rule_faint, sternbild::col::rule_faint);
+    const ImU32 text_col = look_color(look_.text, sternbild::col::parchment);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 strip_min = ImFloor(ImGui::GetCursorScreenPos());
+    ImVec2 strip_max = strip_min;
+
+    ImGui::PushID(label_str.empty() ? "##segmented" : raw_label);
+    ImGui::BeginGroup();
+    for (int i = 0; i < n; ++i) {
+        if (i > 0)
+            ImGui::SameLine(0.0f, 0.0f);
+
+        const char* item_raw = items[static_cast<std::size_t>(i)].c_str();
+        const char* item_end = ImGui::FindRenderedTextEnd(item_raw);
+        const ImVec2 text_sz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, item_raw, item_end);
+        const float seg_w = std::ceil(text_sz.x + 2.0f * kPadX);
+
+        ImGui::PushID(i);
+        const ImVec2 p_min = ImFloor(ImGui::GetCursorScreenPos());
+        const bool clicked = ImGui::InvisibleButton("##seg_btn", ImVec2(seg_w, h));
+        const bool hovered = ImGui::IsItemHovered();
+        const ImVec2 p_max(p_min.x + seg_w, p_min.y + h);
+
+        if (i == 0)
+            strip_min = p_min;
+        strip_max = p_max;
+
+        if (clicked && cur != i + 1) {
+            cur = i + 1;
+            changed = true;
+        }
+
+        const bool selected = (cur == i + 1);
+        if (dl) {
+            const ImU32 fill = selected ? accent : (hovered ? plate_hover : plate);
+            const ImU32 ink = selected ? ground : text_col;
+            dl->AddRectFilled(p_min, p_max, fill);
+            dl->AddRect(p_min, p_max, rule_faint, 0.0f, 1.0f);
+            const ImVec2 text_pos(
+                p_min.x + std::floor((seg_w - text_sz.x) * 0.5f),
+                p_min.y + std::floor((h - text_sz.y) * 0.5f));
+            dl->AddText(font, font_size, text_pos, ink, item_raw, item_end);
+        }
+
+        ImGui::PopID();
+    }
+
+    if (has_visible_label) {
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::AlignTextToFramePadding();
+        const bool pushed_font = (look_.ui_font != nullptr);
+        if (pushed_font)
+            ImGui::PushFont(look_.ui_font, font_size);
+        ImGui::PushStyleColor(ImGuiCol_Text, text_col);
+        ImGui::TextUnformatted(raw_label, label_end);
+        ImGui::PopStyleColor();
+        if (pushed_font)
+            ImGui::PopFont();
+    }
+    ImGui::EndGroup();
+
+    record_rect_item("segmented", label_str, strip_min, strip_max);
+    ImGui::PopID();
+    return {cur, changed};
+}
+
+bool ImGuiUiBackend::selectable(std::string_view label, bool selected) {
+    before_item();
+    const std::string label_str(label);
+    const ImGuiSelectableFlags flags =
+        (open_table_depth_ > 0) ? ImGuiSelectableFlags_SpanAllColumns : ImGuiSelectableFlags_None;
+    const bool clicked = ImGui::Selectable(label_str.c_str(), selected, flags);
+    record_last_item("selectable", label_str);
+    return clicked;
+}
+
+void ImGuiUiBackend::progress_bar(float fraction, std::optional<std::string_view> label) {
+    before_item();
+    const float clamped = std::isnan(fraction)
+        ? 0.0f
+        : std::max(0.0f, std::min(1.0f, fraction));
+    const std::string label_str = label.has_value() ? std::string(*label) : std::string();
+    const char* overlay = label.has_value() ? label_str.c_str() : nullptr;
+    ImGui::ProgressBar(clamped, ImVec2(-FLT_MIN, 0.0f), overlay);
+    record_last_item("progress_bar", label_str);
+}
+
+void ImGuiUiBackend::tooltip(std::string_view text) {
+    if (ImGui::IsItemHovered()) {
+        const std::string text_str(text);
+        ImGui::SetTooltip("%s", text_str.c_str());
+    }
+}
+
+}  // namespace caliper_ui

@@ -15,6 +15,10 @@ inline constexpr double kTypeCheckMsMax = 500.0;
 inline constexpr std::size_t kWidgetsMax = 512;
 inline constexpr std::size_t kPlotPointsMax = 65536;
 inline constexpr std::size_t kCommandsPerFrameMax = 8;
+inline constexpr std::size_t kInputTextBytesMax = 4096;
+inline constexpr std::size_t kTableColumnsMax = 256;
+inline constexpr std::size_t kChoiceItemsMax = 1024;
+inline constexpr std::size_t kCanvasPrimitivesMax = 4096;
 
 }  // namespace limits
 }  // namespace caliper_ui

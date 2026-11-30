@@ -1,0 +1,175 @@
+#pragma once
+
+#include "ui_piece/ui_imgui.h"
+
+#include <imgui.h>
+#include <implot.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace caliper_ui {
+
+class ImGuiUiBackend final : public UiBackend {
+public:
+    ImGuiUiBackend(
+        const UiLookColors& look,
+        ImVec2 panel_min,
+        ImVec2 panel_max,
+        std::vector<UiWidgetRect>& widgets);
+
+    // Implemented in ui_imgui_widgets.cpp
+    void row_begin() override;
+    void row_end() override;
+    void same_line(float offset, float spacing) override;
+    void column_begin() override;
+    void column_end() override;
+    void group_begin() override;
+    void group_end() override;
+    void separator() override;
+    void spacing() override;
+    void dummy(float w, float h) override;
+    void indent_begin(float w) override;
+    void indent_end(float w) override;
+    bool scroll_begin(std::string_view id, float w, float h) override;
+    void scroll_end() override;
+    bool begin_table(std::string_view id, int cols, const UiTableOptions& opts) override;
+    void table_setup_column(std::string_view label, float width) override;
+    void table_headers_row() override;
+    void table_next_row() override;
+    bool table_next_column() override;
+    void end_table() override;
+    std::pair<int, bool> tabs(
+        std::string_view id,
+        const std::vector<std::string>& items,
+        std::optional<int> current) override;
+    bool begin_tab_bar(std::string_view id) override;
+    bool begin_tab_item(std::string_view label) override;
+    void end_tab_item() override;
+    void end_tab_bar() override;
+    bool collapsing_header(std::string_view label, bool default_open) override;
+    std::pair<float, float> avail_size() override;
+
+    void text(std::string_view content, bool muted, bool mono) override;
+    bool button(std::string_view label, float width, float height) override;
+    bool small_button(std::string_view label) override;
+    std::pair<bool, bool> checkbox(std::string_view label, bool value) override;
+    std::pair<bool, bool> toggle(std::string_view label, bool value) override;
+    std::pair<double, bool> slider(std::string_view label, double value, double min_v, double max_v) override;
+    std::pair<double, bool> slider_ex(
+        std::string_view label,
+        double value,
+        double min_v,
+        double max_v,
+        const UiSliderOptions& opts) override;
+    std::pair<int, bool> slider_int(std::string_view label, int value, int min_v, int max_v) override;
+    std::tuple<double, double, bool> range(
+        std::string_view label,
+        double lo,
+        double hi,
+        double min_v,
+        double max_v,
+        const UiSliderOptions& opts) override;
+    std::pair<std::string, bool> input_text(
+        std::string_view label,
+        std::string_view value,
+        const UiInputTextOptions& opts) override;
+    std::pair<int, bool> combo(
+        std::string_view label,
+        int current,
+        const std::vector<std::string>& items) override;
+    std::pair<int, bool> segmented(
+        std::string_view label,
+        int current,
+        const std::vector<std::string>& items) override;
+    bool selectable(std::string_view label, bool selected) override;
+    void progress_bar(float fraction, std::optional<std::string_view> label) override;
+    void tooltip(std::string_view text) override;
+
+    // Implemented in ui_imgui_graphics.cpp
+    bool plot_begin(std::string_view title, const UiPlotOptions& opts) override;
+    void plot_line(std::string_view label, const double* xs, const double* ys, std::size_t count) override;
+    void plot_line_ex(
+        std::string_view label,
+        const double* xs,
+        const double* ys,
+        std::size_t count,
+        const UiPlotSpec& spec) override;
+    void plot_scatter(
+        std::string_view label,
+        const double* xs,
+        const double* ys,
+        std::size_t count,
+        const UiPlotSpec& spec) override;
+    void plot_bars(
+        std::string_view label,
+        const double* xs,
+        const double* ys,
+        std::size_t count,
+        const UiPlotSpec& spec) override;
+    void plot_shaded(
+        std::string_view label,
+        const double* xs,
+        const double* ys1,
+        const double* ys2,
+        double yref,
+        std::size_t count,
+        const UiPlotSpec& spec) override;
+    void plot_inf_lines(
+        std::string_view label,
+        const double* coords,
+        std::size_t count,
+        bool horizontal,
+        const UiPlotSpec& spec) override;
+    bool plot_hovered() override;
+    std::pair<double, double> plot_mouse_pos() override;
+    void plot_finish() override;
+
+    UiCanvasRect canvas_reserve(std::string_view id, float w, float h) override;
+    void canvas_line(float x1, float y1, float x2, float y2, std::uint32_t color, float thickness) override;
+    void canvas_rect(float x, float y, float w, float h, std::uint32_t color, float thickness) override;
+    void canvas_rect_filled(float x, float y, float w, float h, std::uint32_t color) override;
+    void canvas_circle(float cx, float cy, float r, std::uint32_t color, float thickness) override;
+    void canvas_circle_filled(float cx, float cy, float r, std::uint32_t color) override;
+    void canvas_polyline(const std::pair<float, float>* pts, std::size_t count, std::uint32_t color, bool closed, float thickness) override;
+    void canvas_text(float x, float y, std::string_view text, std::uint32_t color, bool mono) override;
+
+    UiThemeTokens theme_tokens() const override;
+    bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
+
+    // Shared helpers implemented in ui_imgui.cpp
+    void before_item();
+    void record_last_item(const char* kind, const std::string& label);
+    void record_rect_item(const char* kind, const std::string& label, ImVec2 rmin, ImVec2 rmax);
+
+    struct FlowScope {
+        bool is_row = false;
+        int item_count = 0;
+    };
+
+    const UiLookColors& look_;
+    ImVec2 panel_min_;
+    ImVec2 panel_max_;
+    std::vector<UiWidgetRect>& widgets_;
+
+    std::vector<FlowScope> flow_stack_;
+    bool manual_same_line_pending_ = false;
+    std::vector<bool> table_pushed_style_;
+    int open_table_depth_ = 0;
+
+    std::string active_plot_title_;
+    bool plot_style_active_ = false;
+    bool plot_pushed_font_ = false;
+
+    bool has_canvas_ = false;
+    ImVec2 canvas_clip_min_{0.0f, 0.0f};
+    ImVec2 canvas_clip_max_{0.0f, 0.0f};
+};
+
+}  // namespace caliper_ui

@@ -97,7 +97,11 @@ endforeach()
 target_link_libraries(caliper_view_layer PUBLIC nlohmann_json::nlohmann_json PRIVATE Luau.VM Luau.Compiler Luau.Analysis)
 target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm.cpp
-    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui.cpp)
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_widgets.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_graphics.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_widgets.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_graphics.cpp)
 # The theme and the fonts read the design tokens (generated header and font files) that the
 # native build uses, from the one declaration in cmake/SternbildTokens.cmake.
 include("${CALIPER_ROOT}/cmake/SternbildTokens.cmake")

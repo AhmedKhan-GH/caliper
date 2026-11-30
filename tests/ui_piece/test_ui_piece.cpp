@@ -750,3 +750,601 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
+
+TEST_CASE("ui_piece: v1 layout and controls render cleanly and reject unsafe slider formats") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+
+    caliper_ui::UiPanelHost host;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("all layout helpers and interactive controls render with recorded widget rects") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local aw, ah = ui.avail_size()
+        ui.text_muted(string.format("avail=%.0fx%.0f", aw, ah))
+
+        ui.row(function(): ()
+            local _sb = ui.small_button("Step")
+            local _t, _tc = ui.toggle("Live", true)
+            ui.tooltip("Toggle live updates")
+        end)
+
+        ui.text("Left")
+        ui.same_line(0, 8)
+        ui.text_muted("Right")
+        ui.separator()
+        ui.spacing()
+        ui.dummy(12, 4)
+
+        ui.column(function(): ()
+            ui.text("In column")
+        end)
+        ui.group(function(): ()
+            ui.text("In group")
+        end)
+        ui.indent(12, function(): ()
+            ui.text_muted("Indented")
+        end)
+
+        local _sl, _slc = ui.slider("LogScale", 1.0, 0.1, 100.0, { logarithmic = true, format = "%.2f" })
+        local _si, _sic = ui.slider_int("Buckets", 16, 4, 64)
+        local _lo, _hi, _rc = ui.range("Window", 0.2, 0.8, 0.0, 1.0, { format = "%.2f" })
+        local _txt, _txc = ui.input_text("Filter", "alpha", { hint = "filter", max_length = 64 })
+        local _cb, _cbc = ui.combo("Mode", 1, { "Linear", "Log", "Sqrt" })
+        local _sg, _sgc = ui.segmented("Split", 2, { "Train", "Val", "Test" })
+        ui.progress_bar(0.65, "65%")
+
+        local tab_idx, _tabc = ui.tabs("QuickTabs", { "Summary", "Detail" }, 1)
+        if tab_idx < 1 or tab_idx > 2 then
+            error("unexpected tab index")
+        end
+
+        if ui.begin_tab_bar("ManualTabs") then
+            if ui.begin_tab_item("First") then
+                ui.text("Tab one")
+                ui.end_tab_item()
+            end
+            if ui.begin_tab_item("Second") then
+                ui.text("Tab two")
+                ui.end_tab_item()
+            end
+            ui.end_tab_bar()
+        end
+
+        if ui.collapsing_header("Metrics Table", true) then
+            if ui.begin_table("Metrics", 2, { borders = true, row_bg = true, resizable = true, scroll_y = true, height = 64 }) then
+                ui.table_setup_column("Name", 120)
+                ui.table_setup_column("Value")
+                ui.table_headers_row()
+                ui.table_next_row()
+                if ui.table_next_column() then
+                    local _sel = ui.selectable("loss", true)
+                end
+                if ui.table_next_column() then
+                    ui.text_mono("0.125")
+                end
+                ui.end_table()
+            end
+        end
+
+        ui.scroll("LogScroll", 260, 48, function(): ()
+            ui.text_muted("Scrollable row")
+        end)
+    end,
+}
+)luau";
+
+        host.set_piece("prog_controls", "sha256:controls", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(900.0f, 620.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        input.frame = 1;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(890.0f, 610.0f), input, look);
+        ImGui::End();
+        ImGui::Render();
+
+        CHECK_FALSE(out.error_card);
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+        const ImDrawData* dd = ImGui::GetDrawData();
+        REQUIRE(dd != nullptr);
+        CHECK(dd->TotalVtxCount > 0);
+
+        int body_vtx_count = 0;
+        for (int i = 0; i < dd->CmdLists.Size; ++i) {
+            const ImDrawList* dl = dd->CmdLists[i];
+            if (dl && dl->_OwnerName &&
+                std::string_view(dl->_OwnerName).find("##ui_piece_body") != std::string_view::npos) {
+                body_vtx_count += dl->VtxBuffer.Size;
+            }
+        }
+        CHECK(body_vtx_count > 0);
+
+        auto has_widget = [&](std::string_view kind) -> bool {
+            for (const auto& w : out.widgets) {
+                if (w.kind == kind && w.rect[2] > 0.0f && w.rect[3] > 0.0f)
+                    return true;
+            }
+            return false;
+        };
+        CHECK(has_widget("toggle"));
+        CHECK(has_widget("slider_int"));
+        CHECK(has_widget("range"));
+        CHECK(has_widget("input_text"));
+        CHECK(has_widget("combo"));
+        CHECK(has_widget("segmented"));
+        CHECK(has_widget("tabs"));
+    }
+
+    SUBCASE("unsafe slider format strings fail cleanly at runtime with program.ui_error") {
+        const char* kBadFormats[] = {"%s", "%n"};
+        for (const char* fmt : kBadFormats) {
+            const std::string src =
+                "--!strict\n"
+                "return {\n"
+                "    draw = function(ctx: UiContext): ()\n"
+                "        local _v, _c = ui.slider(\"Bad\", 0.5, 0.0, 1.0, { format = \"" +
+                std::string(fmt) +
+                "\" })\n"
+                "    end,\n"
+                "}\n";
+            host.set_piece(std::string("prog_bad_fmt_") + fmt, std::string("sha256:bad_fmt_") + fmt, src);
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+            ImGui::Begin("Panel Host");
+            caliper_ui::UiFrameInput input;
+            input.frame = 1;
+            const caliper_ui::UiPanelDrawOutput out =
+                host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+            ImGui::End();
+            ui.end_frame();
+
+            CHECK(out.error_card);
+            CHECK(out.error.code == caliper_codes::kProgramUiError);
+            CHECK_MESSAGE(errors.count == 0, errors.first_message);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: ImPlot series, clipped 2-D canvas, and theme tokens and colormaps") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+
+    caliper_ui::UiPanelHost host;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("all ImPlot series, clipped canvas primitives, and theme tokens/colormaps succeed") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        -- Verify all 17 theme color tokens and all 7 theme metric tokens.
+        local color_tokens: { number } = {
+            theme.ground,
+            theme.deep,
+            theme.plate,
+            theme.plate_hover,
+            theme.rule,
+            theme.rule_faint,
+            theme.text,
+            theme.secondary,
+            theme.faint,
+            theme.accent,
+            theme.line,
+            theme.flat_point,
+            theme.warning,
+            theme.status_error,
+            theme.error_text,
+            theme.status_run,
+            theme.status_wait,
+        }
+        for i = 1, #color_tokens do
+            if color_tokens[i] == 0 then
+                error("zero theme color token at index " .. tostring(i))
+            end
+        end
+
+        local metric_tokens: { number } = {
+            theme.ui_size,
+            theme.small_size,
+            theme.mono_size,
+            theme.text_scale,
+            theme.row_height,
+            theme.pad,
+            theme.gap,
+        }
+        for i = 1, #metric_tokens do
+            if metric_tokens[i] <= 0 then
+                error("non-positive theme metric token at index " .. tostring(i))
+            end
+        end
+
+        local rgba_alpha = theme.rgba(64, 128, 192, 200)
+        local rgba_opaque = theme.rgba(64, 128, 192)
+        local faded = theme.with_alpha(theme.accent, 128)
+        if rgba_alpha == 0 or rgba_opaque == 0 or faded == 0 or faded == theme.accent then
+            error("unexpected theme color helper result")
+        end
+
+        local colormaps: { string } = {
+            "viridis", "magma", "rdbu", "greys",
+            "cividis", "inferno", "plasma", "turbo",
+            "twilight", "coolwarm", "batlow", "vik",
+            "roma", "oslo", "lajolla", "berlin",
+        }
+        for i = 1, #colormaps do
+            local c0 = theme.colormap(colormaps[i], 0.0)
+            local c1 = theme.colormap(colormaps[i], 0.5)
+            local c2 = theme.colormap(colormaps[i], 1.0)
+            if c0 == 0 or c1 == 0 or c2 == 0 then
+                error("zero colormap sample for " .. colormaps[i])
+            end
+        end
+
+        local xs: { number } = { 0.0, 1.0, 2.0, 3.0 }
+        local ys: { number } = { 1.0, 2.2, 1.4, 2.8 }
+        local ys_lo: { number } = { 0.6, 1.6, 1.0, 2.2 }
+        local ys_hi: { number } = { 1.4, 2.8, 1.8, 3.4 }
+        local bars1: { number } = { 0.5, 1.2, 0.9, 1.6 }
+        local vcuts: { number } = { 1.0, 2.5 }
+
+        if plot.begin("FullPlot", {
+            height = 200,
+            x_label = "x",
+            y_label = "y",
+            x_min = -0.5,
+            x_max = 3.5,
+            y_min = 0.0,
+            y_max = 4.0,
+            legend = true,
+        }) then
+            plot.line("line", xs, ys, { color = theme.accent, line_weight = 2.0 })
+            plot.scatter("pts", xs, ys, { color = theme.warning, marker = "circle", marker_size = 4.0 })
+            plot.bars("bars1", bars1, { color = theme.status_run, bar_size = 0.5 })
+            plot.bars("bars2", xs, bars1, { color = theme.status_wait, bar_size = 0.3 })
+            plot.shaded("shade_ref", xs, ys, 0.0, { fill_color = theme.accent, fill_alpha = 0.2 })
+            plot.shaded("shade_band", xs, ys_lo, ys_hi, { fill_color = theme.status_run, fill_alpha = 0.25 })
+            plot.vline("vcuts", vcuts, { color = theme.rule })
+            plot.hline("href", 1.5, { color = theme.secondary })
+            local _hov = plot.hovered()
+            local _mx, _my = plot.mouse_pos()
+            plot.finish()
+        end
+
+        local rect = canvas.reserve("pad", 180, 90)
+        canvas.rect_filled(rect.x, rect.y, rect.w, rect.h, theme.deep)
+        canvas.rect(rect.x, rect.y, rect.w, rect.h, theme.rule, 1.0)
+        canvas.line(rect.x + 4, rect.y + 4, rect.x + rect.w - 4, rect.y + rect.h - 4, theme.accent, 1.5)
+        canvas.circle(rect.x + 45, rect.y + 45, 18, theme.warning, 1.5)
+        canvas.circle_filled(rect.x + 120, rect.y + 45, 14, theme.with_alpha(theme.status_run, 192))
+
+        local poly_pairs: { { number } } = {
+            { rect.x + 10, rect.y + 70 },
+            { rect.x + 50, rect.y + 20 },
+            { rect.x + 90, rect.y + 75 },
+        }
+        canvas.polyline(poly_pairs, theme.line, true, 1.5)
+
+        local poly_flat: { number } = {
+            rect.x + 95, rect.y + 20,
+            rect.x + 140, rect.y + 65,
+            rect.x + 170, rect.y + 25,
+        }
+        canvas.polyline(poly_flat, theme.colormap("viridis", 0.7), false, 1.2)
+
+        canvas.text(rect.x + 6, rect.y + 6, "clipped", theme.text, false)
+        canvas.text(rect.x + 6, rect.y + 24, "mono", theme.secondary, true)
+
+        -- Submit geometry far outside panel bounds to verify strict clip rect clamping.
+        canvas.rect_filled(-500, -500, 5500, 5500, rgba_alpha)
+        canvas.line(-500, -500, 5000, 5000, theme.status_error, 2.0)
+        canvas.circle_filled(5000, 5000, 200, theme.warning)
+    end,
+}
+)luau";
+
+        const ImVec2 content_min(20.0f, 40.0f);
+        const ImVec2 content_max(760.0f, 560.0f);
+
+        host.set_piece("prog_graphics", "sha256:graphics", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(820.0f, 600.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        input.frame = 1;
+        const caliper_ui::UiPanelDrawOutput out = host.draw(content_min, content_max, input, look);
+        ImGui::End();
+        ImGui::Render();
+
+        CHECK_FALSE(out.error_card);
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK(out.plot_points_drawn > 0);
+        CHECK(out.canvas_primitives_drawn >= 12);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+        const ImDrawData* dd = ImGui::GetDrawData();
+        REQUIRE(dd != nullptr);
+        int body_lists = 0;
+        int checked_cmds = 0;
+        for (int i = 0; i < dd->CmdLists.Size; ++i) {
+            const ImDrawList* dl = dd->CmdLists[i];
+            if (!dl || !dl->_OwnerName ||
+                std::string_view(dl->_OwnerName).find("##ui_piece_body") == std::string_view::npos) {
+                continue;
+            }
+            ++body_lists;
+            CHECK(dl->VtxBuffer.Size > 0);
+            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                if (cmd.ElemCount == 0)
+                    continue;
+                ++checked_cmds;
+                CHECK(cmd.ClipRect.x >= content_min.x - 1e-3f);
+                CHECK(cmd.ClipRect.y >= content_min.y - 1e-3f);
+                CHECK(cmd.ClipRect.z <= content_max.x + 1e-3f);
+                CHECK(cmd.ClipRect.w <= content_max.y + 1e-3f);
+            }
+        }
+        CHECK(body_lists > 0);
+        CHECK(checked_cmds > 0);
+    }
+
+    SUBCASE("mutating readonly theme triggers program.ui_error") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        theme.accent = 0
+    end,
+}
+)luau";
+        host.set_piece("prog_theme_mut", "sha256:theme_mut", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("unknown colormap triggers program.ui_error") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local _c = theme.colormap("rainbow", 0.5)
+    end,
+}
+)luau";
+        host.set_piece("prog_bad_cmap", "sha256:bad_cmap", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("canvas draw before canvas.reserve triggers program.ui_error") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        canvas.line(0, 0, 20, 20, theme.accent, 1.0)
+    end,
+}
+)luau";
+        host.set_piece("prog_no_reserve", "sha256:no_reserve", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("canvas primitive cap overflow triggers program.ui_over_limits") {
+        const std::string src =
+            "--!strict\n"
+            "return {\n"
+            "    draw = function(ctx: UiContext): ()\n"
+            "        local r = canvas.reserve(\"flood\", 120, 40)\n"
+            "        for _i = 1, " +
+            std::to_string(caliper_ui::limits::kCanvasPrimitivesMax + 1) +
+            " do\n"
+            "            canvas.rect_filled(r.x, r.y, 2, 2, theme.accent)\n"
+            "        end\n"
+            "    end,\n"
+            "}\n";
+        caliper_ui::UiFrameLimits lim;
+        lim.max_frame_ms = 5000.0;
+        host.set_piece("prog_canvas_cap", "sha256:canvas_cap", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+TEST_CASE("ui_piece: mid-scope faults unwind cleanly via UiCheckpoint") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    struct FaultCase {
+        const char* name;
+        const char* source;
+    };
+
+    const FaultCase cases[] = {
+        {
+            "row",
+            R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.row(function(): ()
+            ui.text("before")
+            error("boom")
+        end)
+    end,
+}
+)luau",
+        },
+        {
+            "scroll",
+            R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.scroll("sc_fault", 240, 100, function(): ()
+            ui.text("inside scroll")
+            error("boom")
+        end)
+    end,
+}
+)luau",
+        },
+        {
+            "table",
+            R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ui.begin_table("tbl_fault", 2, { borders = true }) then
+            ui.table_next_row()
+            ui.table_next_column()
+            ui.text("cell")
+            error("boom")
+        end
+    end,
+}
+)luau",
+        },
+        {
+            "tab_bar_and_item",
+            R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ui.begin_tab_bar("tb_fault") then
+            if ui.begin_tab_item("TabA") then
+                ui.text("inside tab")
+                error("boom")
+            end
+        end
+    end,
+}
+)luau",
+        },
+        {
+            "canvas_and_plot",
+            R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local r = canvas.reserve("c_fault", 160, 60)
+        canvas.rect_filled(r.x, r.y, r.w, r.h, theme.plate)
+        if plot.begin("p_fault", { height = 140 }) then
+            plot.line("s", { 1.0, 2.0, 3.0 })
+            error("boom")
+        end
+    end,
+}
+)luau",
+        },
+    };
+
+    for (const FaultCase& fc : cases) {
+        CAPTURE(fc.name);
+        caliper_ui::UiPanelHost host;
+        host.set_piece(std::string("prog_fault_") + fc.name, std::string("sha256:fault_") + fc.name, fc.source);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Panel Host");
+        caliper_ui::UiFrameInput input;
+        input.frame = 1;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK(ui.implot->CurrentPlot == nullptr);
+        CHECK(ui.implot->ColorModifiers.Size == 0);
+        CHECK(ui.implot->StyleModifiers.Size == 0);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+        // Verify the shared ImGui and ImPlot contexts remain healthy on the next frame.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Recovery Check");
+        static const double xs[] = {0.0, 1.0};
+        if (ImPlot::BeginPlot("RecoveredPlot", ImVec2(280.0f, 140.0f))) {
+            ImPlot::PlotLine("ok", xs, xs, 2);
+            ImPlot::EndPlot();
+        }
+        ImGui::End();
+        ui.end_frame();
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}

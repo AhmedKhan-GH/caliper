@@ -21,14 +21,19 @@ struct UiLookColors {
     float ui_size = 15.0f;
     float small_size = 13.0f;
     float mono_size = 13.0f;
+    float text_scale = 1.0f;
     ImU32 ground = 0;
+    ImU32 deep = 0;
     ImU32 plate = 0;
+    ImU32 plate_hover = 0;
+    ImU32 rule = 0;
     ImU32 rule_faint = 0;
     ImU32 text = 0;
     ImU32 secondary = 0;
     ImU32 faint = 0;
     ImU32 accent = 0;
     ImU32 line = 0;
+    ImU32 flat_point = 0;
 };
 
 UiLookColors sternbild_ui_look();
@@ -41,7 +46,7 @@ void draw_ui_error_card(
     std::string_view heading = "UI piece error");
 
 struct UiWidgetRect {
-    std::string kind;                  // "button", "slider", "checkbox", "plot"
+    std::string kind;                  // "button", "slider", "checkbox", "toggle", "range", "combo", "segmented", "plot", "canvas", etc.
     std::string label;
     std::array<float, 4> rect = {};    // [x, y, w, h] in window coordinates
 };
@@ -55,6 +60,7 @@ struct UiPanelDrawOutput {
     std::size_t memory_bytes = 0;
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
+    std::size_t canvas_primitives_drawn = 0;
     std::vector<UiWidgetRect> widgets;
 };
 

@@ -6,11 +6,13 @@
 // Renders two blueprints offscreen on Metal at 800 by 550 (default) using
 // BlueprintRuntime + UiPanelHost:
 //   1. healthy: exercises ui.text, ui.text_muted, ui.text_mono, ui.slider,
-//      ui.checkbox, ui.button, plot.begin/plot.line/plot.finish over bound
-//      series data, params.get, state.get, and state.set. Captures
-//      healthy_before.{rgba,png}, clicks the "Boost +0.5" button center via
-//      ImGuiIO, flushes UI state writes, settles, and captures
-//      healthy_after.{rgba,png}.
+//      ui.row, ui.checkbox, ui.button, ui.segmented, ui.progress_bar,
+//      plot.begin/plot.hline/plot.shaded/plot.line/plot.finish with PlotSpec
+//      over bound series data, canvas.reserve/canvas.rect_filled/canvas.rect
+//      with theme.colormap("viridis", ...), params.get, state.get, and
+//      state.set. Captures healthy_before.{rgba,png}, clicks the "Boost +0.5"
+//      button center via ImGuiIO, flushes UI state writes, settles, and
+//      captures healthy_after.{rgba,png}.
 //   2. error_card: opens plot.begin("Broken") and trips program.ui_over_steps
 //      mid-plot via an infinite loop, exercising UiCheckpoint::recover() and
 //      draw_ui_error_card(), capturing error_card.{rgba,png}.
@@ -133,6 +135,8 @@ private:
 
 const char* const kHealthyScript = R"luau(--!strict
 
+local overlay_mode: number = 2
+
 local function draw(ctx: UiContext): ()
     local default_gain: number = params.get("default_gain") or 1.5
     local raw_gain: any = state.get("gain")
@@ -153,18 +157,27 @@ local function draw(ctx: UiContext): ()
         state.set("gain", gain)
     end
 
-    local next_show, show_changed = ui.checkbox("Show baseline", show_baseline)
-    if show_changed then
-        show_baseline = next_show
-        state.set("show_baseline", show_baseline)
+    ui.row(function(): ()
+        local next_show, show_changed = ui.checkbox("Show baseline", show_baseline)
+        if show_changed then
+            show_baseline = next_show
+            state.set("show_baseline", show_baseline)
+        end
+
+        if ui.button("Boost +0.5") then
+            gain = math.min(4.0, gain + 0.5)
+            clicks = clicks + 1
+            state.set("gain", gain)
+            state.set("boost_clicks", clicks)
+        end
+    end)
+
+    local next_mode, mode_changed = ui.segmented("Overlay", overlay_mode, { "Line", "Band" })
+    if mode_changed then
+        overlay_mode = next_mode
     end
 
-    if ui.button("Boost +0.5") then
-        gain = math.min(4.0, gain + 0.5)
-        clicks = clicks + 1
-        state.set("gain", gain)
-        state.set("boost_clicks", clicks)
-    end
+    ui.progress_bar(gain / 4.0, string.format("Gain %.0f%%", (gain / 4.0) * 100.0))
 
     local raw_series = sources.series("raw")
     local xs: { number } = {}
@@ -184,12 +197,24 @@ local function draw(ctx: UiContext): ()
 
     ui.text_mono(string.format("gain=%.2f  peak=%.3f  boosts=%d", gain, peak, clicks))
 
-    if plot.begin("Scaled Signal", { height = 240, x_label = "step", y_label = "amplitude" }) then
-        plot.line("scaled", xs, scaled)
+    local strip = canvas.reserve("viridis_strip", 256, 20)
+    local sx0 = math.floor(strip.x)
+    local sy0 = math.floor(strip.y)
+    for i = 0, 15 do
+        canvas.rect_filled(sx0 + i * 16, sy0, 16, 20, theme.colormap("viridis", i / 15))
+    end
+    canvas.rect(sx0, sy0, 256, 20, theme.rule, 1.0)
+
+    if plot.begin("Scaled Signal", { height = 220, x_label = "step", y_label = "amplitude" }) then
+        plot.hline("zero", 0.0, { color = theme.rule })
+        if overlay_mode == 2 and #xs > 0 then
+            plot.shaded("envelope", xs, scaled, 0.0, { fill_color = theme.accent, fill_alpha = 0.18 })
+        end
+        plot.line("scaled", xs, scaled, { color = theme.accent, line_weight = 2.0 })
         if show_baseline then
             local base_series = sources.series("baseline")
             if base_series ~= nil and #base_series.y > 0 then
-                plot.line("baseline", base_series.x, base_series.y)
+                plot.line("baseline", base_series.x, base_series.y, { color = theme.secondary })
             end
         end
         plot.finish()
@@ -465,6 +490,10 @@ int main(int argc, char** argv) {
                      out_before ? out_before->error.message.c_str() : "");
         return 1;
     }
+    if (out_before->canvas_primitives_drawn == 0) {
+        std::fprintf(stderr, "healthy piece drew zero canvas primitives before click\n");
+        return 1;
+    }
 
     const json states_before = snapshot_states(bp_healthy, values_healthy);
     const json panels_healthy = panels_json(rt_healthy.layout(), c->look());
@@ -529,8 +558,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::optional<caliper_ui::UiPanelDrawOutput> out_after = rt_healthy.ui_panel_output("explorer");
-    if (!out_after || out_after->error_card) {
-        std::fprintf(stderr, "healthy piece faulted after click\n");
+    if (!out_after || out_after->error_card || out_after->canvas_primitives_drawn == 0) {
+        std::fprintf(stderr, "healthy piece faulted or drew zero canvas primitives after click\n");
         return 1;
     }
     if (!save_capture(out / "app", "healthy_after", W, H, px_after)) {

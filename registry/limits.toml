@@ -3225,6 +3225,46 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCommandsPerFrameMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_input_text_bytes_max]
+summary = "Maximum UTF-8 byte length accepted by ui.input_text and state string writes in a UI piece."
+source = "Matches blueprint::limits::kParamTextBytes (4 KiB) in src/builder/include/caliper_builder/blueprint/blueprint.h."
+status = "active"
+class = "input_safety"
+value = 4096
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kInputTextBytesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_table_columns_max]
+summary = "Maximum columns permitted in one ui.begin_table call in a UI piece."
+source = "Matches blueprint::limits::kColumns (256) in src/builder/include/caliper_builder/blueprint/blueprint.h, within IMGUI_TABLE_MAX_COLUMNS (512)."
+status = "active"
+class = "input_safety"
+value = 256
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTableColumnsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_choice_items_max]
+summary = "Maximum item labels permitted in one ui.combo, ui.segmented, or ui.tabs call in a UI piece."
+source = "Matches blueprint::limits::kChoices (1,024) in src/builder/include/caliper_builder/blueprint/blueprint.h."
+status = "active"
+class = "input_safety"
+value = 1024
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kChoiceItemsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_canvas_primitives_max]
+summary = "Maximum clipped 2-D canvas draw primitives permitted during one UI piece panel frame."
+source = "Estimate of 4,096 canvas draw primitives per frame in src/host/ui_piece/ui_limits.h to bound Dear ImGui ImDrawList vertex buffers."
+status = "active"
+class = "input_safety"
+value = 4096
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasPrimitivesMax = (?P<value>\d+);' },
+]
+
 [limit.line_diff_max_cells]
 summary = "Maximum dynamic-programming matrix cells allowed for a unified line diff."
 source = "Bounds worst-case LCS memory at 4,194,304 cells in src/builder/session/line_diff.cpp."
