@@ -757,62 +757,91 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
 }
 
 // ---- Scroll-driven section ----
-// <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. Progress through the
-// pinned range sets the explode amount, the evaluation shown and the camera; nothing moves while the
-// page is still. The explode leads (0 to 40% of the pin) and the 51 evaluations follow (30% to 100%),
-// one whole evaluation at a time. The section is pulled up so the top of the panel shows below the
-// element named by data-unet-peek (the hero buttons) on the first screen. The recording loads once
-// the page has loaded and the section is near the viewport; until then the slabs stay plain.
+// <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. #model rises over
+// #integrate as the live view of the generate.py run, pins for 400vh to explode the 18 slabs
+// (0 to 38% of the pin) and step through the 51 evaluations (28% to 92%, holding the completed
+// image through 100%), and then hands off to #attribution. Nothing moves while the page is still.
+// The recording loads once the page has loaded and the section is near the viewport; until then the
+// slabs stay plain.
 const DATA_URL = 'assets/diffusion/';
 function mountScroll(section) {
   const viewEl = section.querySelector('[data-unet]');
   const stage = section.querySelector('.unet-stage');
-  if (!viewEl || !stage) return;
+  const panel = section.querySelector('.unet-panel');
+  if (!viewEl || !stage || !panel) return;
   let view;
-  let raf = 0, visible = true, last = '';
+  let raf = 0, visible = true, lastView = '', lastHandoff = '';
   const request = () => { if (!raf && visible) raf = requestAnimationFrame(unetFrame); };
-  const force = () => { last = ''; request(); };
+  const force = () => { lastView = ''; lastHandoff = ''; request(); };
   try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) { section.classList.add('is-static'); return; }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const peekEl = document.querySelector(section.dataset.unetPeek || '.hero-actions');
   let frames = 1;
 
-  function placePeek() {
-    if (!peekEl) return;
-    section.style.marginTop = '0px';
-    const natural = section.getBoundingClientRect().top + window.scrollY;
-    const want = peekEl.getBoundingClientRect().bottom + window.scrollY + 28;
-    section.style.marginTop = `${Math.min(0, Math.round(want - natural))}px`;
-  }
   function progress() {
     const top = parseFloat(getComputedStyle(stage).top) || 0;
     const r = section.getBoundingClientRect();
-    const range = section.offsetHeight - stage.offsetHeight;
-    const pinStart = r.top + window.scrollY - top;
-    const approach = pinStart > 0 ? clamp01(window.scrollY / pinStart) : 1;
-    const pinned = range > 0 ? clamp01((top - r.top) / range) : 1;
-    return { approach, pinned };
+    const stageH = stage.offsetHeight;
+    const range = Math.max(1, section.offsetHeight - 2 * stageH);
+    const approach = clamp01((window.innerHeight - r.top) / Math.max(1, window.innerHeight - top));
+    const pinned = clamp01((top - r.top) / range);
+    const exit = clamp01((top - r.top - range) / Math.max(1, stageH));
+    return { approach, pinned, exit };
   }
   function unetFrame() {
     raf = 0;
     let t, az, el, lift, step;
     let labelAlpha = 1;
-    if (reduced.matches) { t = 1; az = -30; el = 26; lift = 0; step = frames - 1; }
-    else {
-      const { approach: q, pinned: p } = progress();
-      // Scroll sets everything: the explode amount, the evaluation, the orbit angle and the camera height.
-      t = ease(p / 0.4);
-      step = Math.min(frames - 1, Math.floor(clamp01((p - 0.3) / 0.7) * frames));
+    if (reduced.matches) {
+      t = 1; az = -30; el = 26; lift = 0; labelAlpha = 1; step = frames - 1;
+      if (lastHandoff !== 'R') {
+        lastHandoff = 'R';
+        panel.style.opacity = '';
+        panel.style.transform = '';
+        panel.style.pointerEvents = '';
+        stage.style.opacity = '';
+        stage.style.filter = '';
+        stage.style.transform = '';
+      }
+    } else {
+      const { approach: q, pinned: p, exit: x } = progress();
+      // Scroll sets everything: the explode amount, the evaluation, the orbit angle and the handoffs.
+      t = ease(p / 0.38);
+      step = Math.min(frames - 1, Math.floor(clamp01((p - 0.28) / 0.64) * frames));
       const k = ease(p);
-      az = lerp(-6, -12, ease(q)) + lerp(0, -18, k);
-      el = lerp(38, 32, ease(q)) + lerp(0, -6, k);
-      lift = 1 - ease(q);
-      // Labels arrive with the panel; the first screen shows the bare block.
-      labelAlpha = ease((q - 0.5) / 0.5);
+      az = lerp(-8, -12, ease(q)) + lerp(0, -18, k);
+      el = lerp(36, 32, ease(q)) + lerp(0, -6, k);
+      lift = 0;
+      labelAlpha = ease((q - 0.35) / 0.65);
+      const handoffKey = `${q.toFixed(4)}|${x.toFixed(4)}`;
+      if (handoffKey !== lastHandoff) {
+        lastHandoff = handoffKey;
+        if (q < 0.9995) {
+          const eq = ease(q);
+          const inOp = clamp01(q / 0.12);
+          panel.style.opacity = inOp < 0.9995 ? inOp.toFixed(4) : '';
+          panel.style.transform = eq < 0.9995 ? `scale(${lerp(0.965, 1, eq).toFixed(4)})` : '';
+        } else {
+          panel.style.opacity = '';
+          panel.style.transform = '';
+        }
+        if (x > 0.0005) {
+          const ex = ease(x);
+          const outOp = 1 - clamp01((x - 0.82) / 0.16);
+          stage.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
+          stage.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
+          stage.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
+          panel.style.pointerEvents = x > 0.5 ? 'none' : '';
+        } else {
+          stage.style.opacity = '';
+          stage.style.filter = '';
+          stage.style.transform = '';
+          panel.style.pointerEvents = '';
+        }
+      }
     }
-    const key = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
-    if (key === last) return;
-    last = key;
+    const viewKey = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
+    if (viewKey === lastView) return;
+    lastView = viewKey;
     view.set({ t, az, el, lift, labelAlpha, step });
     view.render();
   }
@@ -840,15 +869,14 @@ function mountScroll(section) {
   new IntersectionObserver((entries) => {
     visible = entries.some((e) => e.isIntersecting);
     if (visible) request();
-  }).observe(section);
+  }, { rootMargin: '50% 0px' }).observe(section);
   new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) { wantData = true; load(); }
   }, { rootMargin: '100% 0px' }).observe(section);
-  new ResizeObserver(() => { placePeek(); view.resize(); force(); }).observe(viewEl);
-  window.addEventListener('resize', () => { placePeek(); force(); }, { passive: true });
-  reduced.addEventListener('change', () => { placePeek(); force(); });
-  document.fonts.ready.then(() => { placePeek(); view.resize(); force(); });
-  placePeek();
+  new ResizeObserver(() => { view.resize(); force(); }).observe(viewEl);
+  window.addEventListener('resize', force, { passive: true });
+  reduced.addEventListener('change', force);
+  document.fonts.ready.then(() => { view.resize(); force(); });
   request();
 }
 document.querySelectorAll('[data-unet-scroll]').forEach(mountScroll);

@@ -186,6 +186,7 @@
   let raf = 0;
   let stickTop = 0;
   let lastP = -1;
+  let lastExit = -1;
   const JUMP = 0.2;
 
   function layout() {
@@ -197,9 +198,11 @@
     if (reduced) return;
     if (!visible && !force) return;
     const r = section.getBoundingClientRect();
-    const range = section.offsetHeight - stage.offsetHeight;
-    const approach = clamp01((window.innerHeight - r.top) / (window.innerHeight - stickTop));
-    const pinned = range > 0 ? clamp01((stickTop - r.top) / range) : 1;
+    const stageH = stage.offsetHeight;
+    const range = Math.max(1, section.offsetHeight - 2 * stageH);
+    const approach = clamp01((window.innerHeight - r.top) / Math.max(1, window.innerHeight - stickTop));
+    const pinned = clamp01((stickTop - r.top) / range);
+    const exit = clamp01((stickTop - r.top - range) / Math.max(1, stageH));
     const p = (approach * A + pinned * D) / T;
     if (force || Math.abs(p - tl.progress()) > JUMP) {
       force = false;
@@ -211,16 +214,41 @@
       lastP = p;
       gsap.to(tl, { progress: p, duration: 0.4, ease: 'power3.out', overwrite: true });
     }
+    if (exit !== lastExit) {
+      lastExit = exit;
+      if (exit > 0.0005) {
+        const k = exit * exit * (3 - 2 * exit);
+        const op = 1 - clamp01((exit - 0.82) / 0.16);
+        stage.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
+        stage.style.filter = `brightness(${(1 - 0.52 * k).toFixed(3)})`;
+        stage.style.transform = `scale(${(1 - 0.035 * k).toFixed(4)})`;
+        stage.style.pointerEvents = exit > 0.5 ? 'none' : '';
+      } else {
+        stage.style.opacity = '';
+        stage.style.filter = '';
+        stage.style.transform = '';
+        stage.style.pointerEvents = '';
+      }
+    }
   }
   const request = () => { if (!raf) raf = requestAnimationFrame(frame); };
   function settle() {
     force = true;
+    lastExit = -1;
     request();
   }
   function motion() {
     reduced = media.matches;
     gsap.killTweensOf(tl);
-    if (reduced) { tl.progress(1); apply(); } else settle();
+    if (reduced) {
+      lastExit = -1;
+      stage.style.opacity = '';
+      stage.style.filter = '';
+      stage.style.transform = '';
+      stage.style.pointerEvents = '';
+      tl.progress(1);
+      apply();
+    } else settle();
   }
 
   const warm = () => { if (document.fonts) document.fonts.load('400 13px "Plex Mono"', '█'); };
