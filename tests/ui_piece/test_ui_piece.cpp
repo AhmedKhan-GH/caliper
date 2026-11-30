@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,7 +31,7 @@ struct RecordedCall {
     caliper_ui::UiPlotOptions plot_opts;
 };
 
-class RecordingBackend final : public caliper_ui::UiBackend {
+class RecordingBackend : public caliper_ui::UiBackend {
 public:
     bool next_button_click = false;
     bool next_slider_changed = false;
@@ -1714,5 +1715,1077 @@ TEST_CASE("ui_piece: UiPanelHost::set_foreign_review renders Sternbild review ca
         CHECK_FALSE(out.foreign_approved);
         CHECK_FALSE(has_approve_button(out.widgets));
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+TEST_CASE("ui_piece: strict type checking of canvas input, plot interaction/heatmap, and image APIs") {
+    SUBCASE("all new signatures pass strict type checking including 1- and 2-return canvas.reserve") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local r1 = canvas.reserve("c1", 100, 50)
+        canvas.rect(r1.x, r1.y, r1.w, r1.h, theme.rule)
+
+        local r2, inp = canvas.reserve("c2", 120, 60)
+        local inp2 = canvas.input()
+        local _h: boolean = inp.hovered and inp2.active
+        local _mx: number = inp.x + inp.y + inp.dx + inp.dy + inp.drag_x + inp.drag_y + inp.wheel + inp.wheel_x
+        local _btn: boolean = inp.down.left or inp.clicked.right or inp.double_clicked.middle or inp.released.left
+        local _mod: boolean = inp.mods.ctrl or inp.mods.shift or inp.mods.alt or inp.mods.super
+        local _unused = { _h, _mx, _btn, _mod }
+
+        local arr_vals: { number } = { 0.0, 0.5, 1.0, 0.25 }
+        canvas.image(r2.x, r2.y, 40, 40, arr_vals, 2, 2, { colormap = "viridis", min = 0.0, max = 1.0, border = true })
+
+        local t = sources.tensor("img")
+        if t ~= nil then
+            canvas.image(r2.x, r2.y, 40, 40, t, { colormap = "greys", border = false })
+            local img_inp: ImageInput = ui.image("img_tensor", t, { width = 64, height = 64, colormap = "magma" })
+            local _tx: number? = img_inp.tex_x
+            local _ty: number? = img_inp.tex_y
+            local _ = { _tx, _ty }
+        end
+
+        local img_inp2: ImageInput = ui.image("img_arr", arr_vals, 2, 2, { width = 32, height = 32 })
+        local _ih: boolean = img_inp2.hovered
+        local _ = _ih
+
+        if plot.begin("Interact", { height = 200, x_min = 0, x_max = 10, y_min = 0, y_max = 10 }) then
+            plot.heatmap("h_arr", arr_vals, 2, 2, {
+                colormap = "viridis",
+                scale_min = 0.0,
+                scale_max = 1.0,
+                label_format = "%.1f",
+                x_min = 0.0,
+                x_max = 2.0,
+                y_min = 0.0,
+                y_max = 2.0,
+                col_major = false,
+            })
+            if t ~= nil then
+                plot.heatmap("h_ten", t, { colormap = "rdbu" })
+            end
+
+            local _c0, _cx0, _cy0 = plot.clicked()
+            local _c1, _cx1, _cy1 = plot.clicked("right")
+            local _c2, _cx2, _cy2 = plot.clicked(2)
+            local _dc, _dcx, _dcy = plot.double_clicked("left")
+
+            local _lx, _lxc = plot.drag_line_x("line_x", 2.0, { color = theme.accent, thickness = 2.0, no_fit = true })
+            local _ly, _lyc = plot.drag_line_y(7, 3.0, { no_inputs = false, delayed = false })
+            local _px, _py, _pc = plot.drag_point("pt", 4.0, 5.0, { size = 5.0 })
+            local _rx1, _ry1, _rx2, _ry2, _rc = plot.drag_rect("rc", 1.0, 1.0, 3.0, 3.0)
+
+            local sx, sy = plot.plot_to_pixels(5.0, 5.0)
+            local _ox, _oy = plot.pixels_to_plot(sx, sy)
+            local lim: PlotLimits = plot.limits()
+            local _span = (lim.x_max - lim.x_min) + (lim.y_max - lim.y_min)
+
+            plot.draw_line(sx, sy, sx + 10, sy + 10, theme.accent, 1.5)
+            plot.draw_rect(sx, sy, 20, -15, theme.rule, 1.0)
+            plot.draw_rect_filled(sx, sy, -10, 10, theme.plate)
+            plot.draw_circle(sx, sy, 8, theme.warning, 1.0)
+            plot.draw_circle_filled(sx, sy, 4, theme.status_run)
+            plot.draw_text(sx, sy, "pt", theme.text, true)
+
+            local _keep = { _c0, _cx0, _cy0, _c1, _cx1, _cy1, _c2, _cx2, _cy2, _dc, _dcx, _dcy,
+                            _lx, _lxc, _ly, _lyc, _px, _py, _pc, _rx1, _ry1, _rx2, _ry2, _rc, _ox, _oy, _span }
+            plot.finish()
+        end
+    end,
+}
+)luau";
+        const caliper_ui::UiCheckResult checked = caliper_ui::check_and_compile_ui_piece(src);
+        CHECK_MESSAGE(checked.ok(), checked.diagnostic.code << ": " << checked.diagnostic.message);
+        CHECK_FALSE(checked.bytecode.empty());
+    }
+
+    SUBCASE("invalid argument types are rejected by strict checker") {
+        const std::string bad_drag_id = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("P") then
+            local _x, _c = plot.drag_line_x(true, 1.0)
+            plot.finish()
+        end
+    end,
+}
+)luau";
+        const caliper_ui::UiCheckResult res1 = caliper_ui::check_and_compile_ui_piece(bad_drag_id);
+        CHECK_FALSE(res1.ok());
+        CHECK(res1.diagnostic.code == caliper_codes::kPieceUiTypeError);
+
+        const std::string bad_p2p = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _x, _y = plot.plot_to_pixels("bad", 1.0)
+    end,
+}
+)luau";
+        const caliper_ui::UiCheckResult res2 = caliper_ui::check_and_compile_ui_piece(bad_p2p);
+        CHECK_FALSE(res2.ok());
+        CHECK(res2.diagnostic.code == caliper_codes::kPieceUiTypeError);
+    }
+}
+
+TEST_CASE("ui_piece: every canvas.* function is refused inside plot.begin/plot.finish") {
+    struct CanvasCallCase {
+        const char* name;
+        const char* call_stmt;
+    };
+
+    const CanvasCallCase cases[] = {
+        {"reserve", "local _r, _i = canvas.reserve(\"nested\", 40, 40)"},
+        {"input", "local _i = canvas.input()"},
+        {"line", "canvas.line(0, 0, 10, 10, theme.accent)"},
+        {"rect", "canvas.rect(0, 0, 10, 10, theme.accent)"},
+        {"rect_filled", "canvas.rect_filled(0, 0, 10, 10, theme.accent)"},
+        {"circle", "canvas.circle(5, 5, 4, theme.accent)"},
+        {"circle_filled", "canvas.circle_filled(5, 5, 4, theme.accent)"},
+        {"polyline", "canvas.polyline({ 0, 0, 10, 10 }, theme.accent)"},
+        {"text", "canvas.text(0, 0, \"hi\", theme.text)"},
+        {"image", "canvas.image(0, 0, 10, 10, { 0, 1, 1, 0 }, 2, 2)"},
+    };
+
+    for (const CanvasCallCase& tc : cases) {
+        CAPTURE(tc.name);
+        // Reserve a canvas before plot.begin so canvas_reserved is true, proving the
+        // inside-plot guard fires even after an earlier canvas.reserve.
+        const std::string src =
+            "--!strict\n"
+            "return {\n"
+            "    draw = function(_ctx: UiContext): ()\n"
+            "        local _pre = canvas.reserve(\"pre\", 40, 20)\n"
+            "        if plot.begin(\"NoCanvas\") then\n"
+            "            " +
+            std::string(tc.call_stmt) +
+            "\n"
+            "            plot.finish()\n"
+            "        end\n"
+            "    end,\n"
+            "}\n";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        CHECK_FALSE(res.ok());
+        CHECK(res.error.code == caliper_codes::kProgramUiError);
+        CHECK(res.error.message.find("canvas cannot be used inside plot.begin/plot.finish") != std::string::npos);
+    }
+
+    SUBCASE("canvas.input before canvas.reserve fails cleanly") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _inp = canvas.input()
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        CHECK_FALSE(res.ok());
+        CHECK(res.error.code == caliper_codes::kProgramUiError);
+    }
+}
+
+TEST_CASE("ui_piece: canvas.reserve and canvas.input handle hover, drag, clicks, double-click, wheel ownership, and mods") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local r, inp = canvas.reserve("pad", 200, 120)
+        local inp2 = canvas.input()
+        if not table.isfrozen(inp) or not table.isfrozen(inp.down) or
+           not table.isfrozen(inp.clicked) or not table.isfrozen(inp.double_clicked) or
+           not table.isfrozen(inp.released) or not table.isfrozen(inp.mods) then
+            error("CanvasInput tables must be readonly")
+        end
+        if inp2.hovered ~= inp.hovered or inp2.active ~= inp.active or inp2.x ~= inp.x or inp2.y ~= inp.y then
+            error("canvas.input() diverged from canvas.reserve second return value")
+        end
+        canvas.rect_filled(r.x, r.y, r.w, r.h, theme.deep)
+        state.set("snap", {
+            inp.hovered and 1 or 0,
+            inp.active and 1 or 0,
+            inp.x,
+            inp.y,
+            inp.dx,
+            inp.dy,
+            inp.drag_x,
+            inp.drag_y,
+            inp.wheel,
+            inp.wheel_x,
+            inp.down.left and 1 or 0,
+            inp.down.right and 1 or 0,
+            inp.down.middle and 1 or 0,
+            inp.clicked.left and 1 or 0,
+            inp.clicked.right and 1 or 0,
+            inp.clicked.middle and 1 or 0,
+            inp.double_clicked.left and 1 or 0,
+            inp.double_clicked.right and 1 or 0,
+            inp.double_clicked.middle and 1 or 0,
+            inp.released.left and 1 or 0,
+            inp.released.right and 1 or 0,
+            inp.released.middle and 1 or 0,
+            inp.mods.ctrl and 1 or 0,
+            inp.mods.shift and 1 or 0,
+            inp.mods.alt and 1 or 0,
+            inp.mods.super and 1 or 0,
+        })
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_canvas_inp", "sha256:canvas_inp", src);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    std::uint64_t frame_num = 0;
+    auto run_frame = [&]() -> caliper_ui::UiPanelDrawOutput {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Canvas Host");
+        caliper_ui::UiFrameInput input;
+        input.frame = ++frame_num;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(20.0f, 40.0f), ImVec2(600.0f, 440.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        REQUIRE_FALSE(out.state_writes.empty());
+        return out;
+    };
+
+    auto snap_at = [](const caliper_ui::UiPanelDrawOutput& out, std::size_t idx) -> double {
+        REQUIRE(out.state_writes.size() == 1);
+        REQUIRE(out.state_writes[0].value.is_array());
+        REQUIRE(idx < out.state_writes[0].value.size());
+        return out.state_writes[0].value[idx].get<double>();
+    };
+
+    ImGuiIO& io = ImGui::GetIO();
+
+    // Frame 1: cursor outside canvas to obtain canvas rect.
+    io.AddMousePosEvent(5.0f, 5.0f);
+    const auto f1 = run_frame();
+    REQUIRE(f1.widgets.size() == 1);
+    REQUIRE(f1.widgets[0].kind == "canvas");
+    const float rx = f1.widgets[0].rect[0];
+    const float ry = f1.widgets[0].rect[1];
+    const float rw = f1.widgets[0].rect[2];
+    const float rh = f1.widgets[0].rect[3];
+    CHECK(snap_at(f1, 0) == 0.0);  // hovered
+    CHECK(snap_at(f1, 1) == 0.0);  // active
+
+    // Frame 2: hover at local (50, 40).
+    const float cx = rx + 50.0f;
+    const float cy = ry + 40.0f;
+    io.AddMousePosEvent(cx, cy);
+    const auto f2 = run_frame();
+    CHECK(snap_at(f2, 0) == 1.0);  // hovered
+    CHECK(snap_at(f2, 1) == 0.0);  // active
+    CHECK(snap_at(f2, 2) == doctest::Approx(50.0));
+    CHECK(snap_at(f2, 3) == doctest::Approx(40.0));
+
+    // Frame 2b: verify all 4 modifier keys report accurately while hovering (separate from
+    // Left press because macOS ConfigMacOSXBehaviors swaps Ctrl/Super and aliases Super+Left -> Right).
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    io.AddKeyEvent(ImGuiMod_Alt, true);
+    io.AddKeyEvent(ImGuiMod_Super, true);
+    const auto f2_mods = run_frame();
+    CHECK(snap_at(f2_mods, 0) == 1.0);   // hovered
+    CHECK(snap_at(f2_mods, 22) == 1.0);  // ctrl
+    CHECK(snap_at(f2_mods, 23) == 1.0);  // shift
+    CHECK(snap_at(f2_mods, 24) == 1.0);  // alt
+    CHECK(snap_at(f2_mods, 25) == 1.0);  // super
+
+    // Release Ctrl and Super before testing Left-button drag across all platforms.
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiMod_Super, false);
+    run_frame();
+
+    // Frame 3: press left button with Shift/Alt held.
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    const auto f3 = run_frame();
+    CHECK(snap_at(f3, 0) == 1.0);   // hovered
+    CHECK(snap_at(f3, 1) == 1.0);   // active
+    CHECK(snap_at(f3, 10) == 1.0);  // down.left
+    CHECK(snap_at(f3, 22) == 0.0);  // ctrl
+    CHECK(snap_at(f3, 23) == 1.0);  // shift
+    CHECK(snap_at(f3, 24) == 1.0);  // alt
+    CHECK(snap_at(f3, 25) == 0.0);  // super
+
+    // Frame 4: drag +20, +15 while still inside canvas.
+    io.AddMousePosEvent(cx + 20.0f, cy + 15.0f);
+    const auto f4 = run_frame();
+    CHECK(snap_at(f4, 0) == 1.0);   // hovered
+    CHECK(snap_at(f4, 1) == 1.0);   // active
+    CHECK(snap_at(f4, 4) == doctest::Approx(20.0));  // dx
+    CHECK(snap_at(f4, 5) == doctest::Approx(15.0));  // dy
+    CHECK(snap_at(f4, 6) == doctest::Approx(20.0));  // drag_x
+    CHECK(snap_at(f4, 7) == doctest::Approx(15.0));  // drag_y
+
+    // Frame 5: drag outside canvas bounds -> hovered=false, active=true, down.left=true.
+    const float out_x = rx + rw + 60.0f;
+    const float out_y = ry + rh + 50.0f;
+    io.AddMousePosEvent(out_x, out_y);
+    const auto f5 = run_frame();
+    CHECK(snap_at(f5, 0) == 0.0);   // hovered
+    CHECK(snap_at(f5, 1) == 1.0);   // active
+    CHECK(snap_at(f5, 10) == 1.0);  // down.left
+    CHECK(snap_at(f5, 6) == doctest::Approx(out_x - cx));
+    CHECK(snap_at(f5, 7) == doctest::Approx(out_y - cy));
+
+    // Frame 6: release outside canvas -> active=false, released.left=true, clicked.left=false.
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    io.AddKeyEvent(ImGuiMod_Alt, false);
+    io.AddKeyEvent(ImGuiMod_Super, false);
+    const auto f6 = run_frame();
+    CHECK(snap_at(f6, 0) == 0.0);   // hovered
+    CHECK(snap_at(f6, 1) == 0.0);   // active
+    CHECK(snap_at(f6, 13) == 0.0);  // clicked.left == false
+    CHECK(snap_at(f6, 19) == 1.0);  // released.left == true
+
+    // Clean left, right, and middle clicks inside canvas (at a distinct point > MouseDoubleClickMaxDist
+    // from the prior drag start so the first left press starts a fresh click sequence).
+    io.AddMousePosEvent(cx + 30.0f, cy + 20.0f);
+    run_frame();  // settle hover
+
+    // Left click (and follow immediately with a 2nd press for double-click).
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    const auto fl_down = run_frame();
+    CHECK(snap_at(fl_down, 1) == 1.0);
+    CHECK(snap_at(fl_down, 10) == 1.0);
+
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    const auto fl_up = run_frame();
+    CHECK(snap_at(fl_up, 13) == 1.0);  // clicked.left
+    CHECK(snap_at(fl_up, 19) == 1.0);  // released.left
+
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    const auto fl_dbl = run_frame();
+    CHECK(snap_at(fl_dbl, 16) == 1.0);  // double_clicked.left
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    run_frame();
+
+    // Right click.
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    const auto fr_down = run_frame();
+    CHECK(snap_at(fr_down, 11) == 1.0);  // down.right
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    const auto fr_up = run_frame();
+    CHECK(snap_at(fr_up, 14) == 1.0);  // clicked.right
+    CHECK(snap_at(fr_up, 20) == 1.0);  // released.right
+
+    // Middle click.
+    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+    const auto fm_down = run_frame();
+    CHECK(snap_at(fm_down, 12) == 1.0);  // down.middle
+    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+    const auto fm_up = run_frame();
+    CHECK(snap_at(fm_up, 15) == 1.0);  // clicked.middle
+    CHECK(snap_at(fm_up, 21) == 1.0);  // released.middle
+
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+    SUBCASE("canvas claims mouse wheel ownership inside ui.scroll so scroll Y stays 0") {
+        const std::string scroll_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.scroll("WheelScroll", 300, 120, function(): ()
+            local r, inp = canvas.reserve("wheel_canvas", 240, 90)
+            canvas.rect_filled(r.x, r.y, r.w, r.h, theme.deep)
+            ui.dummy(240, 400)
+            state.set("w", { r.y, inp.hovered and 1 or 0, inp.wheel, inp.wheel_x })
+        end)
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost shost;
+        shost.set_piece("prog_wheel_scroll", "sha256:wheel_scroll", scroll_src);
+        REQUIRE_MESSAGE(shost.diagnostic().ok(), shost.diagnostic().code << ": " << shost.diagnostic().message);
+
+        auto run_scroll_frame = [&]() -> caliper_ui::UiPanelDrawOutput {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+            ImGui::Begin("Scroll Wheel Host");
+            caliper_ui::UiFrameInput input;
+            input.frame = ++frame_num;
+            const caliper_ui::UiPanelDrawOutput out =
+                shost.draw(ImVec2(20.0f, 40.0f), ImVec2(600.0f, 440.0f), input, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+            return out;
+        };
+
+        // Frame 1: discover canvas rect.
+        io.AddMousePosEvent(5.0f, 5.0f);
+        const auto sf1 = run_scroll_frame();
+        REQUIRE(sf1.widgets.size() == 1);
+        const float scx = sf1.widgets[0].rect[0] + 40.0f;
+        const float scy = sf1.widgets[0].rect[1] + 40.0f;
+        const double initial_ry = sf1.state_writes[0].value[0].get<double>();
+
+        // Frame 2: hover canvas so SetItemKeyOwner claims wheel for next frame.
+        io.AddMousePosEvent(scx, scy);
+        const auto sf2 = run_scroll_frame();
+        CHECK(sf2.state_writes[0].value[1].get<double>() == 1.0);
+
+        // Frame 3: send wheel event while hovered -> canvas gets wheel and scroll stays at y=0.
+        io.AddMouseWheelEvent(0.5f, -2.0f);
+        const auto sf3 = run_scroll_frame();
+        CHECK(sf3.state_writes[0].value[1].get<double>() == 1.0);
+        CHECK(sf3.state_writes[0].value[2].get<double>() == doctest::Approx(-2.0));
+        CHECK(sf3.state_writes[0].value[3].get<double>() == doctest::Approx(0.5));
+        CHECK(sf3.state_writes[0].value[0].get<double>() == doctest::Approx(initial_ry));
+
+        // Frame 4: verify child window scroll Y remained 0 after the wheel frame.
+        const auto sf4 = run_scroll_frame();
+        CHECK(sf4.state_writes[0].value[0].get<double>() == doctest::Approx(initial_ry));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+TEST_CASE("ui_piece: plot interaction, drag tools, coordinate conversion, limits, and plot draw list") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    const std::string src = R"luau(
+--!strict
+local lx_val: number = 2.0
+local ly_val: number = 8.0
+local pt_x: number = 3.0
+local pt_y: number = 3.0
+local rx1: number = 6.0
+local ry1: number = 1.0
+local rx2: number = 9.0
+local ry2: number = 4.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        -- Outside plot, query APIs return safe defaults.
+        local oc, ox, oy = plot.clicked()
+        local odc, _, _ = plot.double_clicked()
+        local opx, opy = plot.plot_to_pixels(1.0, 2.0)
+        local oqx, oqy = plot.pixels_to_plot(10.0, 20.0)
+        local olim = plot.limits()
+        if oc or odc or ox ~= 0 or oy ~= 0 or opx ~= 0 or opy ~= 0 or oqx ~= 0 or oqy ~= 0 or olim.x_max ~= 1 then
+            error("unexpected outside-plot query defaults")
+        end
+
+        if plot.begin("InteractivePlot", {
+            width = 360,
+            height = 240,
+            x_min = 0.0,
+            x_max = 10.0,
+            y_min = 0.0,
+            y_max = 10.0,
+            legend = false,
+        }) then
+            plot.line("ref", { 0.0, 10.0 }, { 0.0, 10.0 })
+
+            local lim = plot.limits()
+            if not table.isfrozen(lim) then
+                error("plot.limits table must be readonly")
+            end
+
+            local p5x, p5y = plot.plot_to_pixels(5.0, 5.0)
+            local rt_x, rt_y = plot.pixels_to_plot(p5x, p5y)
+            local p2x, p2y = plot.plot_to_pixels(2.0, 5.0)
+            local p7x, p7y = plot.plot_to_pixels(7.0, 5.0)
+            local p3x, p3y = plot.plot_to_pixels(3.0, 3.0)
+            local p8x, p8y = plot.plot_to_pixels(8.0, 7.0)
+            local p4x, p4y = plot.plot_to_pixels(4.0, 6.0)
+            local ply_x, ply_y = plot.plot_to_pixels(5.0, 8.0)
+
+            -- Draw custom overlay primitives including negative w/h rect.
+            plot.draw_line(p2x, p2y, p7x, p7y, theme.accent, 1.5)
+            plot.draw_rect(p7x, p7y, p2x - p7x, -20.0, theme.rule, 1.0)
+            plot.draw_rect_filled(p7x, p7y, -12.0, -12.0, theme.with_alpha(theme.accent, 96))
+            plot.draw_circle(p5x, p5y, 10.0, theme.warning, 1.5)
+            plot.draw_circle_filled(p5x, p5y, 4.0, theme.status_run)
+            plot.draw_text(p5x + 6, p5y - 6, "center", theme.text, true)
+
+            local next_lx, lx_ch = plot.drag_line_x("vline_a", lx_val, { color = theme.accent, thickness = 2.0, no_fit = true })
+            if lx_ch then lx_val = next_lx end
+            local next_ly, ly_ch = plot.drag_line_y(11, ly_val, { thickness = 2.0, no_fit = true })
+            if ly_ch then ly_val = next_ly end
+            local next_px, next_py, pt_ch = plot.drag_point("pt_a", pt_x, pt_y, { size = 6.0, no_fit = true })
+            if pt_ch then pt_x = next_px; pt_y = next_py end
+            local nrx1, nry1, nrx2, nry2, rc_ch = plot.drag_rect("rc_a", rx1, ry1, rx2, ry2, { no_fit = true })
+            if rc_ch then rx1 = nrx1; ry1 = nry1; rx2 = nrx2; ry2 = nry2 end
+
+            local cl, clx, cly = plot.clicked("left")
+            local cr, crx, cry = plot.clicked("right")
+            local dcl, dclx, dcly = plot.double_clicked(0)
+
+            state.set("plot_snap", {
+                lim.x_min, lim.x_max, lim.y_min, lim.y_max,
+                rt_x, rt_y,
+                p2x, p2y, p7x, p7y,
+                p3x, p3y, p8x, p8y,
+                p4x, p4y, ply_x, ply_y,
+                lx_val, lx_ch and 1 or 0,
+                ly_val, ly_ch and 1 or 0,
+                pt_x, pt_y, pt_ch and 1 or 0,
+                rc_ch and 1 or 0,
+                cl and 1 or 0, clx, cly,
+                cr and 1 or 0, crx, cry,
+                dcl and 1 or 0, dclx, dcly,
+            })
+
+            plot.finish()
+        end
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_plot_interact", "sha256:plot_interact", src);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    std::uint64_t frame_num = 0;
+    auto run_frame = [&]() -> caliper_ui::UiPanelDrawOutput {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Plot Host");
+        caliper_ui::UiFrameInput input;
+        input.frame = ++frame_num;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(20.0f, 40.0f), ImVec2(600.0f, 440.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        REQUIRE(out.state_writes.size() == 1);
+        return out;
+    };
+
+    auto v = [](const caliper_ui::UiPanelDrawOutput& out, std::size_t idx) -> double {
+        return out.state_writes[0].value[idx].get<double>();
+    };
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(5.0f, 5.0f);
+    const auto f1 = run_frame();
+
+    // Verify limits and plot_to_pixels <-> pixels_to_plot round-trip + draw primitives.
+    CHECK(f1.canvas_primitives_drawn == 6);
+    CHECK(v(f1, 0) == doctest::Approx(0.0));
+    CHECK(v(f1, 1) == doctest::Approx(10.0));
+    CHECK(v(f1, 2) == doctest::Approx(0.0));
+    CHECK(v(f1, 3) == doctest::Approx(10.0));
+    CHECK(v(f1, 4) == doctest::Approx(5.0).epsilon(1e-3));
+    CHECK(v(f1, 5) == doctest::Approx(5.0).epsilon(1e-3));
+
+    const float p2x = static_cast<float>(v(f1, 6));
+    const float p2y = static_cast<float>(v(f1, 7));
+    const float p7x = static_cast<float>(v(f1, 8));
+    const float p3x = static_cast<float>(v(f1, 10));
+    const float p3y = static_cast<float>(v(f1, 11));
+    const float p8x = static_cast<float>(v(f1, 12));
+    const float p8y = static_cast<float>(v(f1, 13));
+    const float p4x = static_cast<float>(v(f1, 14));
+    const float p4y = static_cast<float>(v(f1, 15));
+
+    // Click inside empty plot space at (4.0, 6.0): left click + double-click + right click.
+    io.AddMousePosEvent(p4x, p4y);
+    run_frame();  // hover plot
+
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    run_frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    const auto fc_left = run_frame();
+    CHECK(v(fc_left, 26) == 1.0);  // plot.clicked("left")
+    CHECK(v(fc_left, 27) == doctest::Approx(4.0).epsilon(0.15));
+    CHECK(v(fc_left, 28) == doctest::Approx(6.0).epsilon(0.15));
+
+    // Double-click at (4.0, 6.0).
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    const auto fdc_left = run_frame();
+    CHECK(v(fdc_left, 32) == 1.0);  // plot.double_clicked(0)
+    CHECK(v(fdc_left, 33) == doctest::Approx(4.0).epsilon(0.15));
+    CHECK(v(fdc_left, 34) == doctest::Approx(6.0).epsilon(0.15));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    run_frame();
+
+    // Right click at (4.0, 6.0).
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    run_frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    const auto fc_right = run_frame();
+    CHECK(v(fc_right, 29) == 1.0);  // plot.clicked("right")
+    CHECK(v(fc_right, 30) == doctest::Approx(4.0).epsilon(0.15));
+    CHECK(v(fc_right, 31) == doctest::Approx(6.0).epsilon(0.15));
+
+    // Drag drag_line_x from x=2.0 to x=7.0 -> changed == true, lx_val ~= 7.0, plot.clicked suppressed.
+    io.AddMousePosEvent(p2x, p2y);
+    run_frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    run_frame();
+    io.AddMousePosEvent(p7x, p2y);
+    const auto fdrag_lx = run_frame();
+    CHECK(v(fdrag_lx, 19) == 1.0);  // lx_ch
+    CHECK(v(fdrag_lx, 18) == doctest::Approx(7.0).epsilon(0.2));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    const auto fdrag_lx_rel = run_frame();
+    CHECK(v(fdrag_lx_rel, 26) == 0.0);  // plot.clicked suppressed on tool release
+
+    // Drag drag_point from (3.0, 3.0) to (8.0, 7.0) -> changed == true, pt ~= (8.0, 7.0).
+    io.AddMousePosEvent(p3x, p3y);
+    run_frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    run_frame();
+    io.AddMousePosEvent(p8x, p8y);
+    const auto fdrag_pt = run_frame();
+    CHECK(v(fdrag_pt, 24) == 1.0);  // pt_ch
+    CHECK(v(fdrag_pt, 22) == doctest::Approx(8.0).epsilon(0.2));
+    CHECK(v(fdrag_pt, 23) == doctest::Approx(7.0).epsilon(0.2));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    run_frame();
+
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+    SUBCASE("plot drag tools and plot.draw_* outside plot.begin fail with program.ui_error") {
+        const char* bad_calls[] = {
+            "local _x, _c = plot.drag_line_x(\"a\", 1.0)",
+            "local _y, _c = plot.drag_line_y(\"a\", 1.0)",
+            "local _x, _y, _c = plot.drag_point(\"a\", 1.0, 2.0)",
+            "local _a, _b, _c, _d, _e = plot.drag_rect(\"a\", 0, 0, 1, 1)",
+            "plot.draw_line(0, 0, 10, 10, theme.accent)",
+            "plot.draw_rect(0, 0, 10, 10, theme.accent)",
+            "plot.draw_rect_filled(0, 0, 10, 10, theme.accent)",
+            "plot.draw_circle(5, 5, 4, theme.accent)",
+            "plot.draw_circle_filled(5, 5, 4, theme.accent)",
+            "plot.draw_text(5, 5, \"x\", theme.text)",
+        };
+        for (const char* stmt : bad_calls) {
+            const std::string bad_src =
+                "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        " +
+                std::string(stmt) + "\n    end,\n}\n";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(bad_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            caliper_ui::UiFrameInput input;
+            const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: plot.heatmap supports TensorData, arrays, colormaps, validation, and cell caps") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("renders 10x10 TensorData and raw array heatmaps with magma and rdbu colormaps") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("mat")
+        if t == nil then
+            error("missing mat tensor")
+        end
+        -- Standalone TensorData heatmap (auto-opened plot) with magma colormap.
+        plot.heatmap("TensorMap", t, { colormap = "magma", scale_min = 0.0, scale_max = 99.0 })
+
+        -- Explicit plot with array heatmap, rdbu colormap, labels, and col_major.
+        local vals: { number } = {}
+        for i = 1, 16 do
+            vals[i] = (i - 8.5) / 8.0
+        end
+        if plot.begin("ArrayMap", { height = 180, x_min = 0, x_max = 4, y_min = 0, y_max = 4 }) then
+            plot.heatmap("grid", vals, 4, 4, {
+                colormap = "rdbu",
+                scale_min = -1.0,
+                scale_max = 1.0,
+                label_format = "%.1f",
+                col_major = true,
+            })
+            plot.finish()
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_heatmap", "sha256:heatmap", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        caliper_ui::UiTensorData mat;
+        mat.shape = {10, 10};
+        mat.dtype = "f32";
+        mat.values.resize(100);
+        for (int i = 0; i < 100; ++i)
+            mat.values[static_cast<std::size_t>(i)] = static_cast<double>(i);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f));
+        ImGui::Begin("Heatmap Host");
+        caliper_ui::UiFrameInput input;
+        input.frame = 1;
+        input.tensors["mat"] = std::move(mat);
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(700.0f, 500.0f), input, look);
+        ImGui::End();
+        ImGui::Render();
+
+        CHECK_FALSE(out.error_card);
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK(out.plot_points_drawn == 116);
+        CHECK(ImGui::GetDrawData() != nullptr);
+        CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("unknown colormap and unsafe label_format fail cleanly with program.ui_error") {
+        const char* bad_sources[] = {
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+            "        plot.heatmap(\"bad_cmap\", { 1, 2, 3, 4 }, 2, 2, { colormap = \"rainbow\" })\n"
+            "    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+            "        plot.heatmap(\"bad_fmt_s\", { 1, 2, 3, 4 }, 2, 2, { label_format = \"%s\" })\n"
+            "    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+            "        plot.heatmap(\"bad_fmt_n\", { 1, 2, 3, 4 }, 2, 2, { label_format = \"%n\" })\n"
+            "    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+            "        plot.heatmap(\"bad_fmt_d\", { 1, 2, 3, 4 }, 2, 2, { label_format = \"%d\" })\n"
+            "    end,\n}\n",
+        };
+        for (const char* bad_src : bad_sources) {
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(bad_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            caliper_ui::UiFrameInput input;
+            const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+    }
+
+    SUBCASE("exceeding kHeatmapCellsMax triggers program.ui_over_limits") {
+        const std::string over_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("huge")
+        if t ~= nil then
+            plot.heatmap("Huge", t)
+        end
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        caliper_ui::UiFrameLimits lim;
+        lim.max_frame_ms = 5000.0;
+        lim.max_heatmap_cells = 64;
+        REQUIRE_MESSAGE(vm.load(over_src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        caliper_ui::UiTensorData huge;
+        huge.shape = {9, 8};  // 72 > 64
+        huge.dtype = "f32";
+        huge.values.assign(72, 1.0);
+        input.tensors["huge"] = std::move(huge);
+
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        CHECK_FALSE(res.ok());
+        CHECK(res.error.code == caliper_codes::kProgramUiOverLimits);
+    }
+}
+
+TEST_CASE("ui_piece: ui.image and canvas.image render small tensors, report tex_x/tex_y, and enforce pixel caps") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("rasterizes [28,28], [1,28,28], [4,4,3], [3,4,4], and [3,6,6] CHW cleanly and tracks tex_x/tex_y") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t28 = sources.tensor("t28")
+        local t128 = sources.tensor("t128")
+        local thwc = sources.tensor("thwc")
+        local t344 = sources.tensor("t344")
+        local tchw = sources.tensor("tchw")
+        if not t28 or not t128 or not thwc or not t344 or not tchw then
+            error("missing image tensors")
+        end
+
+        local inp = ui.image("digit", t28, { width = 112, height = 112, colormap = "greys", min = 0.0, max = 1.0 })
+        if not table.isfrozen(inp) then
+            error("ImageInput must be readonly")
+        end
+        local _i2 = ui.image("digit_1hw", t128, { width = 56, height = 56, colormap = "viridis" })
+        local _i3 = ui.image("rgb_hwc", thwc, { width = 32, height = 32 })
+        local _i4 = ui.image("t_344", t344, { width = 32, height = 24 })
+        local _i5 = ui.image("rgb_chw", tchw, { width = 36, height = 36 })
+
+        local r = canvas.reserve("img_canvas", 140, 80)
+        canvas.image(r.x + 4, r.y + 4, 48, 48, t28, { colormap = "magma", border = true })
+        canvas.image(r.x + 60, r.y + 4, 48, 48, tchw, { border = false })
+        canvas.image(r.x + 112, r.y + 4, 24, 24, { 0.0, 0.5, 0.5, 1.0 }, 2, 2, { colormap = "viridis" })
+
+        state.set("img_hover", {
+            inp.hovered and 1 or 0,
+            inp.tex_x ~= nil and inp.tex_x or -1,
+            inp.tex_y ~= nil and inp.tex_y or -1,
+        })
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        caliper_ui::UiFrameLimits lim;
+        lim.max_frame_ms = 5000.0;
+        host.set_piece("prog_images", "sha256:images", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        caliper_ui::UiFrameInput base_input;
+        {
+            caliper_ui::UiTensorData t28;
+            t28.shape = {28, 28};
+            t28.dtype = "f32";
+            t28.values.resize(28 * 28);
+            for (int r = 0; r < 28; ++r) {
+                for (int c = 0; c < 28; ++c)
+                    t28.values[static_cast<std::size_t>(r * 28 + c)] = static_cast<double>(c) / 27.0;
+            }
+            caliper_ui::UiTensorData t128 = t28;
+            t128.shape = {1, 28, 28};
+            base_input.tensors["t28"] = std::move(t28);
+            base_input.tensors["t128"] = std::move(t128);
+
+            caliper_ui::UiTensorData thwc;
+            thwc.shape = {4, 4, 3};
+            thwc.dtype = "f32";
+            thwc.values.assign(4 * 4 * 3, 0.5);
+            base_input.tensors["thwc"] = std::move(thwc);
+
+            caliper_ui::UiTensorData t344;
+            t344.shape = {3, 4, 4};
+            t344.dtype = "f32";
+            t344.values.assign(3 * 4 * 4, 0.75);
+            base_input.tensors["t344"] = std::move(t344);
+
+            caliper_ui::UiTensorData tchw;
+            tchw.shape = {3, 6, 6};
+            tchw.dtype = "f32";
+            tchw.values.assign(3 * 6 * 6, 0.25);
+            base_input.tensors["tchw"] = std::move(tchw);
+        }
+
+        std::uint64_t frame_num = 0;
+        auto run_frame = [&]() -> caliper_ui::UiPanelDrawOutput {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f));
+            ImGui::Begin("Image Host");
+            caliper_ui::UiFrameInput input = base_input;
+            input.frame = ++frame_num;
+            const caliper_ui::UiPanelDrawOutput out =
+                host.draw(ImVec2(10.0f, 30.0f), ImVec2(700.0f, 500.0f), input, look);
+            ImGui::End();
+            ImGui::Render();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+            return out;
+        };
+
+        ImGuiIO& io = ImGui::GetIO();
+
+        // Frame 1: not hovered -> tex_x and tex_y are nil (reported as -1).
+        io.AddMousePosEvent(5.0f, 5.0f);
+        const auto f1 = run_frame();
+        REQUIRE(!f1.widgets.empty());
+        CHECK(f1.widgets[0].kind == "image");
+        CHECK(f1.widgets[0].label == "digit");
+        CHECK(f1.widgets[0].rect[2] == doctest::Approx(112.0f));
+        CHECK(f1.widgets[0].rect[3] == doctest::Approx(112.0f));
+        CHECK(f1.state_writes[0].value[0].get<double>() == 0.0);
+        CHECK(f1.state_writes[0].value[1].get<double>() == -1.0);
+        CHECK(f1.state_writes[0].value[2].get<double>() == -1.0);
+        CHECK(ImGui::GetDrawData() != nullptr);
+        CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+
+        // Frame 2: hover over texel (10, 15) inside the 112x112 (4x scaled) 28x28 image.
+        const float ix = f1.widgets[0].rect[0] + 10.0f * 4.0f + 2.0f;
+        const float iy = f1.widgets[0].rect[1] + 15.0f * 4.0f + 2.0f;
+        io.AddMousePosEvent(ix, iy);
+        const auto f2 = run_frame();
+        CHECK(f2.state_writes[0].value[0].get<double>() == 1.0);
+        CHECK(f2.state_writes[0].value[1].get<double>() == 10.0);
+        CHECK(f2.state_writes[0].value[2].get<double>() == 15.0);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("rasterizer produces exact RGBA8 pixels for scalar, HWC RGB, CHW RGB, and NaN inputs") {
+        struct ImageCaptureBackend final : public RecordingBackend {
+            struct Captured {
+                int w = 0;
+                int h = 0;
+                std::vector<std::uint32_t> rgba;
+            };
+            std::vector<Captured> images;
+
+            caliper_ui::UiCanvasInput image(
+                std::string_view /*id*/,
+                int img_w,
+                int img_h,
+                const std::uint32_t* rgba_pixels,
+                float /*disp_w*/,
+                float /*disp_h*/,
+                bool /*border*/) override {
+                Captured c;
+                c.w = img_w;
+                c.h = img_h;
+                if (rgba_pixels && img_w > 0 && img_h > 0) {
+                    c.rgba.assign(
+                        rgba_pixels,
+                        rgba_pixels + static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h));
+                }
+                images.push_back(std::move(c));
+                return caliper_ui::UiCanvasInput{};
+            }
+        };
+
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local hwc = sources.tensor("hwc")
+        local chw = sources.tensor("chw")
+        local sc = sources.tensor("sc")
+        if hwc and chw and sc then
+            local _a = ui.image("hwc", hwc)
+            local _b = ui.image("chw", chw)
+            local _c = ui.image("sc", sc, { colormap = "greys", min = 0.0, max = 10.0 })
+        end
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        caliper_ui::UiFrameInput in;
+        // 2x2x3 HWC RGB in [0, 1]: pixel 0 = red, pixel 1 = green, pixel 2 = blue, pixel 3 = white.
+        in.tensors["hwc"] = caliper_ui::UiTensorData{
+            {2, 2, 3},
+            "f32",
+            {
+                1.0, 0.0, 0.0,
+                0.0, 1.0, 0.0,
+                0.0, 0.0, 1.0,
+                1.0, 1.0, 1.0,
+            },
+            false,
+        };
+        // 3x2x5 CHW RGB in [0, 255] (W=5 > 4): plane 0 = R, plane 1 = G, plane 2 = B.
+        {
+            caliper_ui::UiTensorData chw;
+            chw.shape = {3, 2, 5};
+            chw.dtype = "f32";
+            chw.values.assign(3 * 2 * 5, 0.0);
+            // Pixel 0: (200, 100, 50)
+            chw.values[0] = 200.0;
+            chw.values[10] = 100.0;
+            chw.values[20] = 50.0;
+            in.tensors["chw"] = std::move(chw);
+        }
+        // 1x3 scalar greys with [0, 10]: 0.0 -> 0, 10.0 -> 255, NaN -> 0.
+        in.tensors["sc"] = caliper_ui::UiTensorData{
+            {1, 3},
+            "f32",
+            {0.0, 10.0, std::numeric_limits<double>::quiet_NaN()},
+            false,
+        };
+
+        ImageCaptureBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        REQUIRE(backend.images.size() == 3);
+
+        CHECK(backend.images[0].w == 2);
+        CHECK(backend.images[0].h == 2);
+        CHECK(backend.images[0].rgba[0] == 0xff0000ffu);  // R=255, G=0, B=0, A=255
+        CHECK(backend.images[0].rgba[1] == 0xff00ff00u);  // R=0, G=255, B=0, A=255
+        CHECK(backend.images[0].rgba[2] == 0xffff0000u);  // R=0, G=0, B=255, A=255
+        CHECK(backend.images[0].rgba[3] == 0xffffffffu);  // R=255, G=255, B=255, A=255
+
+        CHECK(backend.images[1].w == 5);
+        CHECK(backend.images[1].h == 2);
+        CHECK(backend.images[1].rgba[0] == (200u | (100u << 8) | (50u << 16) | (255u << 24)));
+
+        CHECK(backend.images[2].w == 3);
+        CHECK(backend.images[2].h == 1);
+        CHECK(backend.images[2].rgba[0] == 0xff000000u);
+        CHECK(backend.images[2].rgba[1] == 0xffffffffu);
+        CHECK(backend.images[2].rgba[2] == 0xff000000u);
+    }
+
+    SUBCASE("kImagePixelsMax cap (16,384) accepts 128x128 and refuses >16,384 pixels") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("img")
+        if t ~= nil then
+            local _inp = ui.image("cap_img", t)
+        end
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        caliper_ui::UiFrameLimits lim;
+        lim.max_frame_ms = 5000.0;
+        REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        RecordingBackend backend;
+
+        // Exactly 128x128 = 16,384 pixels succeeds.
+        caliper_ui::UiFrameInput ok_in;
+        caliper_ui::UiTensorData exact_img;
+        exact_img.shape = {128, 128};
+        exact_img.dtype = "f32";
+        exact_img.values.assign(128 * 128, 0.5);
+        ok_in.tensors["img"] = std::move(exact_img);
+        const caliper_ui::UiFrameResult ok_res = vm.frame(ok_in, backend);
+        CHECK_MESSAGE(ok_res.ok(), ok_res.error.code << ": " << ok_res.error.message);
+
+        // 129x128 = 16,512 > 16,384 pixels fails with program.ui_over_limits.
+        caliper_ui::UiFrameInput over_in;
+        caliper_ui::UiTensorData big_img;
+        big_img.shape = {129, 128};
+        big_img.dtype = "f32";
+        big_img.values.assign(129 * 128, 0.5);
+        over_in.tensors["img"] = std::move(big_img);
+        const caliper_ui::UiFrameResult over_res = vm.frame(over_in, backend);
+        CHECK_FALSE(over_res.ok());
+        CHECK(over_res.error.code == caliper_codes::kProgramUiOverLimits);
     }
 }

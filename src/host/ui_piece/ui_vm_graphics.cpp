@@ -4,8 +4,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -593,6 +597,345 @@ int l_plot_hline(lua_State* state) {
     return l_plot_inf_lines_impl(state, true);
 }
 
+int check_pos_int(lua_State* state, double v, const char* what) {
+    constexpr double kMaxInt = static_cast<double>(std::numeric_limits<int>::max());
+    if (!std::isfinite(v) || std::floor(v) != v || v < 1.0 || v > kMaxInt)
+        luaL_error(state, "%s must be a positive integer", what);
+    return static_cast<int>(v);
+}
+
+int parse_plot_mouse_button(lua_State* state, int idx) {
+    if (lua_isnoneornil(state, idx))
+        return 0;
+    const int t = lua_type(state, idx);
+    if (t == LUA_TSTRING) {
+        std::size_t len = 0;
+        const char* s = lua_tolstring(state, idx, &len);
+        const std::string_view sv(s, len);
+        if (sv == "left")
+            return 0;
+        if (sv == "right")
+            return 1;
+        if (sv == "middle")
+            return 2;
+        const std::string bad(sv);
+        luaL_error(
+            state,
+            "unknown plot mouse button '%s' (expected 'left', 'right', 'middle', or 0..2)",
+            bad.c_str());
+    }
+    if (t == LUA_TNUMBER) {
+        const double v = lua_tonumber(state, idx);
+        if (!std::isfinite(v) || std::floor(v) != v || v < 0.0 || v > 2.0)
+            luaL_error(state, "plot mouse button number must be 0, 1, or 2");
+        return static_cast<int>(v);
+    }
+    luaL_error(state, "plot mouse button must be 'left', 'right', 'middle', 0..2, or nil");
+    return 0;
+}
+
+int parse_plot_drag_id(lua_State* state, int idx) {
+    const int t = lua_type(state, idx);
+    if (t == LUA_TNUMBER) {
+        const double v = lua_tonumber(state, idx);
+        if (!std::isfinite(v))
+            luaL_error(state, "plot drag tool id must be a finite number or string");
+        constexpr double kMinInt = static_cast<double>(std::numeric_limits<int>::min());
+        constexpr double kMaxInt = static_cast<double>(std::numeric_limits<int>::max());
+        const double clamped = std::max(kMinInt, std::min(kMaxInt, std::trunc(v)));
+        return static_cast<int>(clamped);
+    }
+    if (t == LUA_TSTRING) {
+        std::size_t len = 0;
+        const char* s = lua_tolstring(state, idx, &len);
+        std::uint32_t h = 2166136261u;
+        for (std::size_t i = 0; i < len; ++i) {
+            h ^= static_cast<unsigned char>(s[i]);
+            h *= 16777619u;
+        }
+        return static_cast<int>(h);
+    }
+    luaL_error(state, "plot drag tool id must be a finite number or string");
+    return 0;
+}
+
+UiPlotDragOptions parse_plot_drag_opts(lua_State* state, int idx) {
+    UiPlotDragOptions opts;
+    if (lua_isnoneornil(state, idx))
+        return opts;
+    luaL_checktype(state, idx, LUA_TTABLE);
+    const int abs_idx = lua_absindex(state, idx);
+
+    lua_pushstring(state, "color");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        int isnum = 0;
+        const double v = lua_tonumberx(state, -1, &isnum);
+        lua_pop(state, 1);
+        if (!isnum || !std::isfinite(v))
+            luaL_error(state, "plot drag option 'color' must be a finite number");
+        opts.color = double_to_color_u32(v);
+    } else {
+        lua_pop(state, 1);
+    }
+
+    auto read_pos_float = [&](const char* key, float& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, abs_idx);
+        if (!lua_isnil(state, -1)) {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            lua_pop(state, 1);
+            if (!isnum || !std::isfinite(v) || v <= 0.0)
+                luaL_error(state, "plot drag option '%s' must be a finite positive number", key);
+            target = static_cast<float>(v);
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    auto read_bool = [&](const char* key, bool& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, abs_idx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "plot drag option '%s' must be a boolean", key);
+            }
+            target = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
+    };
+
+    read_pos_float("thickness", opts.thickness);
+    read_pos_float("size", opts.size);
+    read_bool("no_fit", opts.no_fit);
+    read_bool("no_inputs", opts.no_inputs);
+    read_bool("delayed", opts.delayed);
+    return opts;
+}
+
+UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
+    UiHeatmapOptions opts;
+    if (lua_isnoneornil(state, idx))
+        return opts;
+    luaL_checktype(state, idx, LUA_TTABLE);
+    const int abs_idx = lua_absindex(state, idx);
+
+    lua_pushstring(state, "colormap");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap option 'colormap' must be a string");
+        }
+        std::size_t clen = 0;
+        const char* cs = lua_tolstring(state, -1, &clen);
+        opts.colormap.assign(cs, clen);
+    }
+    lua_pop(state, 1);
+
+    if (lookup_ui_colormap_lut(opts.colormap) == nullptr)
+        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+
+    auto read_double = [&](const char* key, double& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, abs_idx);
+        if (!lua_isnil(state, -1)) {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            lua_pop(state, 1);
+            if (!isnum || !std::isfinite(v))
+                luaL_error(state, "plot.heatmap option '%s' must be a finite number", key);
+            target = v;
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    auto read_opt_double = [&](const char* key, std::optional<double>& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, abs_idx);
+        if (!lua_isnil(state, -1)) {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            lua_pop(state, 1);
+            if (!isnum || !std::isfinite(v))
+                luaL_error(state, "plot.heatmap option '%s' must be a finite number", key);
+            target = v;
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    read_double("scale_min", opts.scale_min);
+    read_double("scale_max", opts.scale_max);
+    read_opt_double("x_min", opts.x_min);
+    read_opt_double("x_max", opts.x_max);
+    read_opt_double("y_min", opts.y_min);
+    read_opt_double("y_max", opts.y_max);
+
+    lua_pushstring(state, "label_format");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap option 'label_format' must be a string");
+        }
+        std::size_t flen = 0;
+        const char* fs = lua_tolstring(state, -1, &flen);
+        const std::string_view fv(fs, flen);
+        if (!fv.empty() && !validate_ui_numeric_format(fv)) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap label_format must be a simple float format such as '%%.2f'");
+        }
+        opts.label_format.assign(fv.data(), fv.size());
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "col_major");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap option 'col_major' must be a boolean");
+        }
+        opts.col_major = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
+    return opts;
+}
+
+int l_plot_heatmap(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+
+    std::size_t len = 0;
+    const char* label = luaL_checklstring(state, 1, &len);
+    luaL_checktype(state, 2, LUA_TTABLE);
+
+    int rows = 0;
+    int cols = 0;
+    int values_idx = 2;
+    int opts_idx = 3;
+    bool pushed_values = false;
+
+    if (lua_type(state, 3) == LUA_TNUMBER) {
+        // Array overload: plot.heatmap(label, values, rows, cols, opts?)
+        rows = check_pos_int(state, luaL_checknumber(state, 3), "plot.heatmap rows");
+        cols = check_pos_int(state, luaL_checknumber(state, 4), "plot.heatmap cols");
+        values_idx = 2;
+        opts_idx = 5;
+    } else {
+        // TensorData overload: plot.heatmap(label, tensor, opts?)
+        lua_pushstring(state, "shape");
+        lua_rawget(state, 2);
+        if (!lua_istable(state, -1)) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap tensor must have a 'shape' table");
+        }
+        const int shape_idx = lua_absindex(state, -1);
+        const int ndim = lua_objlen(state, shape_idx);
+        if (ndim != 2 && ndim != 3) {
+            lua_pop(state, 1);
+            luaL_error(
+                state,
+                "plot.heatmap tensor shape must be 2-D {rows, cols} or 3-D {1, rows, cols} / {rows, cols, 1}");
+        }
+        int dims[3] = {0, 0, 0};
+        for (int i = 0; i < ndim; ++i) {
+            lua_rawgeti(state, shape_idx, i + 1);
+            int isnum = 0;
+            const double dv = lua_tonumberx(state, -1, &isnum);
+            lua_pop(state, 1);
+            if (!isnum) {
+                lua_pop(state, 1);
+                luaL_error(state, "plot.heatmap tensor shape dimension %d must be a positive integer", i + 1);
+            }
+            dims[i] = check_pos_int(state, dv, "plot.heatmap tensor shape dimension");
+        }
+        lua_pop(state, 1);
+
+        if (ndim == 2) {
+            rows = dims[0];
+            cols = dims[1];
+        } else if (dims[0] == 1) {
+            rows = dims[1];
+            cols = dims[2];
+        } else if (dims[2] == 1) {
+            rows = dims[0];
+            cols = dims[1];
+        } else {
+            luaL_error(
+                state,
+                "plot.heatmap 3-D tensor shape must be {1, rows, cols} or {rows, cols, 1}");
+        }
+
+        lua_pushstring(state, "values");
+        lua_rawget(state, 2);
+        if (!lua_istable(state, -1)) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap tensor must have a 'values' table");
+        }
+        values_idx = lua_absindex(state, -1);
+        pushed_values = true;
+        opts_idx = 3;
+    }
+
+    UiHeatmapOptions opts = parse_heatmap_opts(state, opts_idx);
+
+    const std::size_t urows = static_cast<std::size_t>(rows);
+    const std::size_t ucols = static_cast<std::size_t>(cols);
+    const std::size_t cells =
+        (ucols != 0 && urows > std::numeric_limits<std::size_t>::max() / ucols)
+            ? std::numeric_limits<std::size_t>::max()
+            : (urows * ucols);
+
+    self->consume_heatmap_cells(state, cells);
+    self->consume_plot_points(state, cells);
+
+    const int avail = lua_objlen(state, values_idx);
+    if (avail < 0 || static_cast<std::size_t>(avail) < cells) {
+        luaL_error(
+            state,
+            "plot.heatmap values array must contain at least %zu elements (got %d)",
+            cells,
+            avail);
+    }
+
+    std::vector<double> values;
+    read_number_array(state, values_idx, cells, values, "plot.heatmap values");
+    if (pushed_values)
+        lua_pop(state, 1);
+
+    const double x_min = opts.x_min.value_or(0.0);
+    const double x_max = opts.x_max.value_or(static_cast<double>(cols));
+    const double y_min = opts.y_min.value_or(0.0);
+    const double y_max = opts.y_max.value_or(static_cast<double>(rows));
+    opts.x_min = x_min;
+    opts.x_max = x_max;
+    opts.y_min = y_min;
+    opts.y_max = y_max;
+
+    const std::string_view label_sv(label, len);
+    if (!self->plot_open) {
+        self->consume_widget(state);
+        UiPlotOptions default_opts;
+        default_opts.x_min = x_min;
+        default_opts.x_max = x_max;
+        default_opts.y_min = y_min;
+        default_opts.y_max = y_max;
+        if (self->active_backend->plot_begin(label_sv, default_opts)) {
+            self->active_backend->plot_heatmap(label_sv, values.data(), rows, cols, opts);
+            self->active_backend->plot_finish();
+        }
+    } else {
+        self->active_backend->plot_heatmap(label_sv, values.data(), rows, cols, opts);
+    }
+    return 0;
+}
+
 int l_plot_hovered(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -611,6 +954,254 @@ int l_plot_mouse_pos(lua_State* state) {
     return 2;
 }
 
+int l_plot_clicked(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const int btn = parse_plot_mouse_button(state, 1);
+    const std::tuple<bool, double, double> res = self->plot_open
+        ? self->active_backend->plot_clicked(btn)
+        : std::tuple<bool, double, double>{false, 0.0, 0.0};
+    lua_pushboolean(state, std::get<0>(res) ? 1 : 0);
+    lua_pushnumber(state, std::get<1>(res));
+    lua_pushnumber(state, std::get<2>(res));
+    return 3;
+}
+
+int l_plot_double_clicked(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const int btn = parse_plot_mouse_button(state, 1);
+    const std::tuple<bool, double, double> res = self->plot_open
+        ? self->active_backend->plot_double_clicked(btn)
+        : std::tuple<bool, double, double>{false, 0.0, 0.0};
+    lua_pushboolean(state, std::get<0>(res) ? 1 : 0);
+    lua_pushnumber(state, std::get<1>(res));
+    lua_pushnumber(state, std::get<2>(res));
+    return 3;
+}
+
+int l_plot_drag_line_x(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    if (!self->plot_open)
+        luaL_error(state, "plot.drag_line_x must be called inside plot.begin/plot.finish");
+    self->consume_widget(state);
+
+    const int id = parse_plot_drag_id(state, 1);
+    const double x = check_finite_number(state, 2, "plot drag_line_x coordinate");
+    const UiPlotDragOptions opts = parse_plot_drag_opts(state, 3);
+
+    const auto [next_x, changed] = self->active_backend->plot_drag_line_x(id, x, opts);
+    lua_pushnumber(state, next_x);
+    lua_pushboolean(state, changed ? 1 : 0);
+    return 2;
+}
+
+int l_plot_drag_line_y(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    if (!self->plot_open)
+        luaL_error(state, "plot.drag_line_y must be called inside plot.begin/plot.finish");
+    self->consume_widget(state);
+
+    const int id = parse_plot_drag_id(state, 1);
+    const double y = check_finite_number(state, 2, "plot drag_line_y coordinate");
+    const UiPlotDragOptions opts = parse_plot_drag_opts(state, 3);
+
+    const auto [next_y, changed] = self->active_backend->plot_drag_line_y(id, y, opts);
+    lua_pushnumber(state, next_y);
+    lua_pushboolean(state, changed ? 1 : 0);
+    return 2;
+}
+
+int l_plot_drag_point(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    if (!self->plot_open)
+        luaL_error(state, "plot.drag_point must be called inside plot.begin/plot.finish");
+    self->consume_widget(state);
+
+    const int id = parse_plot_drag_id(state, 1);
+    const double x = check_finite_number(state, 2, "plot drag_point x");
+    const double y = check_finite_number(state, 3, "plot drag_point y");
+    const UiPlotDragOptions opts = parse_plot_drag_opts(state, 4);
+
+    const auto [next_x, next_y, changed] = self->active_backend->plot_drag_point(id, x, y, opts);
+    lua_pushnumber(state, next_x);
+    lua_pushnumber(state, next_y);
+    lua_pushboolean(state, changed ? 1 : 0);
+    return 3;
+}
+
+int l_plot_drag_rect(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    if (!self->plot_open)
+        luaL_error(state, "plot.drag_rect must be called inside plot.begin/plot.finish");
+    self->consume_widget(state);
+
+    const int id = parse_plot_drag_id(state, 1);
+    const double x1 = check_finite_number(state, 2, "plot drag_rect x1");
+    const double y1 = check_finite_number(state, 3, "plot drag_rect y1");
+    const double x2 = check_finite_number(state, 4, "plot drag_rect x2");
+    const double y2 = check_finite_number(state, 5, "plot drag_rect y2");
+    const UiPlotDragOptions opts = parse_plot_drag_opts(state, 6);
+
+    const auto [nx1, ny1, nx2, ny2, changed] =
+        self->active_backend->plot_drag_rect(id, x1, y1, x2, y2, opts);
+    lua_pushnumber(state, nx1);
+    lua_pushnumber(state, ny1);
+    lua_pushnumber(state, nx2);
+    lua_pushnumber(state, ny2);
+    lua_pushboolean(state, changed ? 1 : 0);
+    return 5;
+}
+
+int l_plot_plot_to_pixels(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const double x = check_finite_number(state, 1, "plot plot_to_pixels x");
+    const double y = check_finite_number(state, 2, "plot plot_to_pixels y");
+    const std::pair<float, float> px = self->plot_open
+        ? self->active_backend->plot_to_pixels(x, y)
+        : std::pair<float, float>{0.0f, 0.0f};
+    lua_pushnumber(state, static_cast<double>(px.first));
+    lua_pushnumber(state, static_cast<double>(px.second));
+    return 2;
+}
+
+int l_plot_pixels_to_plot(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const float px = static_cast<float>(check_finite_number(state, 1, "plot pixels_to_plot px"));
+    const float py = static_cast<float>(check_finite_number(state, 2, "plot pixels_to_plot py"));
+    const std::pair<double, double> pt = self->plot_open
+        ? self->active_backend->pixels_to_plot(px, py)
+        : std::pair<double, double>{0.0, 0.0};
+    lua_pushnumber(state, pt.first);
+    lua_pushnumber(state, pt.second);
+    return 2;
+}
+
+int l_plot_limits(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const UiPlotLimits lim = self->plot_open ? self->active_backend->plot_limits() : UiPlotLimits{};
+
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, lim.x_min);
+    lua_setfield(state, -2, "x_min");
+    lua_pushnumber(state, lim.x_max);
+    lua_setfield(state, -2, "x_max");
+    lua_pushnumber(state, lim.y_min);
+    lua_setfield(state, -2, "y_min");
+    lua_pushnumber(state, lim.y_max);
+    lua_setfield(state, -2, "y_max");
+    lua_setreadonly(state, -1, 1);
+    return 1;
+}
+
+void require_plot_draw(lua_State* state, UiVm::Impl* self, const char* fn_name) {
+    self->require_frame(state);
+    if (!self->plot_open)
+        luaL_error(state, "plot.%s must be called inside plot.begin/plot.finish", fn_name);
+    self->consume_canvas_primitives(state, 1);
+}
+
+int l_plot_draw_line(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_plot_draw(state, self, "draw_line");
+
+    const float x1 = static_cast<float>(check_finite_number(state, 1, "plot draw_line x1"));
+    const float y1 = static_cast<float>(check_finite_number(state, 2, "plot draw_line y1"));
+    const float x2 = static_cast<float>(check_finite_number(state, 3, "plot draw_line x2"));
+    const float y2 = static_cast<float>(check_finite_number(state, 4, "plot draw_line y2"));
+    const std::uint32_t color = check_color_u32(state, 5);
+    const float thickness =
+        std::max(0.0f, static_cast<float>(opt_finite_number(state, 6, 1.0, "plot draw_line thickness")));
+
+    self->active_backend->plot_draw_line(x1, y1, x2, y2, color, thickness);
+    return 0;
+}
+
+int l_plot_draw_rect(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_plot_draw(state, self, "draw_rect");
+
+    const float x = static_cast<float>(check_finite_number(state, 1, "plot draw_rect x"));
+    const float y = static_cast<float>(check_finite_number(state, 2, "plot draw_rect y"));
+    const float w = static_cast<float>(check_finite_number(state, 3, "plot draw_rect w"));
+    const float h = static_cast<float>(check_finite_number(state, 4, "plot draw_rect h"));
+    const std::uint32_t color = check_color_u32(state, 5);
+    const float thickness =
+        std::max(0.0f, static_cast<float>(opt_finite_number(state, 6, 1.0, "plot draw_rect thickness")));
+
+    self->active_backend->plot_draw_rect(x, y, w, h, color, thickness);
+    return 0;
+}
+
+int l_plot_draw_rect_filled(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_plot_draw(state, self, "draw_rect_filled");
+
+    const float x = static_cast<float>(check_finite_number(state, 1, "plot draw_rect_filled x"));
+    const float y = static_cast<float>(check_finite_number(state, 2, "plot draw_rect_filled y"));
+    const float w = static_cast<float>(check_finite_number(state, 3, "plot draw_rect_filled w"));
+    const float h = static_cast<float>(check_finite_number(state, 4, "plot draw_rect_filled h"));
+    const std::uint32_t color = check_color_u32(state, 5);
+
+    self->active_backend->plot_draw_rect_filled(x, y, w, h, color);
+    return 0;
+}
+
+int l_plot_draw_circle(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_plot_draw(state, self, "draw_circle");
+
+    const float cx = static_cast<float>(check_finite_number(state, 1, "plot draw_circle cx"));
+    const float cy = static_cast<float>(check_finite_number(state, 2, "plot draw_circle cy"));
+    const float r = static_cast<float>(check_finite_number(state, 3, "plot draw_circle r"));
+    const std::uint32_t color = check_color_u32(state, 4);
+    const float thickness =
+        std::max(0.0f, static_cast<float>(opt_finite_number(state, 5, 1.0, "plot draw_circle thickness")));
+
+    self->active_backend->plot_draw_circle(cx, cy, r, color, thickness);
+    return 0;
+}
+
+int l_plot_draw_circle_filled(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_plot_draw(state, self, "draw_circle_filled");
+
+    const float cx = static_cast<float>(check_finite_number(state, 1, "plot draw_circle_filled cx"));
+    const float cy = static_cast<float>(check_finite_number(state, 2, "plot draw_circle_filled cy"));
+    const float r = static_cast<float>(check_finite_number(state, 3, "plot draw_circle_filled r"));
+    const std::uint32_t color = check_color_u32(state, 4);
+
+    self->active_backend->plot_draw_circle_filled(cx, cy, r, color);
+    return 0;
+}
+
+int l_plot_draw_text(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_plot_draw(state, self, "draw_text");
+
+    const float x = static_cast<float>(check_finite_number(state, 1, "plot draw_text x"));
+    const float y = static_cast<float>(check_finite_number(state, 2, "plot draw_text y"));
+    std::size_t len = 0;
+    const char* text = luaL_checklstring(state, 3, &len);
+    const std::uint32_t color = check_color_u32(state, 4);
+
+    bool mono = false;
+    if (!lua_isnoneornil(state, 5)) {
+        luaL_checktype(state, 5, LUA_TBOOLEAN);
+        mono = (lua_toboolean(state, 5) != 0);
+    }
+
+    self->active_backend->plot_draw_text(x, y, std::string_view(text, len), color, mono);
+    return 0;
+}
+
 int l_plot_finish(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -623,8 +1214,14 @@ int l_plot_finish(lua_State* state) {
 
 // ---- canvas module ---------------------------------------------------------
 
+void require_canvas_outside_plot(lua_State* state, UiVm::Impl* self) {
+    if (self->plot_open)
+        luaL_error(state, "canvas cannot be used inside plot.begin/plot.finish; use plot interaction tools");
+}
+
 void require_canvas_draw(lua_State* state, UiVm::Impl* self) {
     self->require_frame(state);
+    require_canvas_outside_plot(state, self);
     if (!self->canvas_reserved)
         luaL_error(state, "canvas.reserve must be called before drawing on canvas");
     self->consume_canvas_primitives(state, 1);
@@ -633,6 +1230,7 @@ void require_canvas_draw(lua_State* state, UiVm::Impl* self) {
 int l_canvas_reserve(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    require_canvas_outside_plot(state, self);
     self->consume_widget(state);
 
     std::size_t len = 0;
@@ -653,6 +1251,19 @@ int l_canvas_reserve(lua_State* state) {
     lua_pushnumber(state, static_cast<double>(r.h));
     lua_setfield(state, -2, "h");
     lua_setreadonly(state, -1, 1);
+
+    push_canvas_input_table(state, self->active_backend->canvas_input(), /*include_tex=*/false);
+    return 2;
+}
+
+int l_canvas_input(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    require_canvas_outside_plot(state, self);
+    if (!self->canvas_reserved)
+        luaL_error(state, "canvas.reserve must be called before canvas.input");
+
+    push_canvas_input_table(state, self->active_backend->canvas_input(), /*include_tex=*/false);
     return 1;
 }
 
@@ -832,6 +1443,28 @@ int l_canvas_text(lua_State* state) {
     return 0;
 }
 
+int l_canvas_image(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_canvas_draw(state, self);
+
+    const float x = static_cast<float>(check_finite_number(state, 1, "canvas image x"));
+    const float y = static_cast<float>(check_finite_number(state, 2, "canvas image y"));
+    const float w = static_cast<float>(check_finite_number(state, 3, "canvas image w"));
+    const float h = static_cast<float>(check_finite_number(state, 4, "canvas image h"));
+
+    DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 5, "canvas.image");
+    self->active_backend->canvas_image(
+        x,
+        y,
+        w,
+        h,
+        img.width,
+        img.height,
+        img.rgba.data(),
+        img.opts.border);
+    return 0;
+}
+
 // ---- theme module ----------------------------------------------------------
 
 int l_theme_colormap(lua_State* state) {
@@ -946,13 +1579,30 @@ void register_plot_canvas_theme_modules(lua_State* L) {
         {"shaded", &l_plot_shaded},
         {"vline", &l_plot_vline},
         {"hline", &l_plot_hline},
+        {"heatmap", &l_plot_heatmap},
         {"hovered", &l_plot_hovered},
         {"mouse_pos", &l_plot_mouse_pos},
+        {"clicked", &l_plot_clicked},
+        {"double_clicked", &l_plot_double_clicked},
+        {"drag_line_x", &l_plot_drag_line_x},
+        {"drag_line_y", &l_plot_drag_line_y},
+        {"drag_point", &l_plot_drag_point},
+        {"drag_rect", &l_plot_drag_rect},
+        {"plot_to_pixels", &l_plot_plot_to_pixels},
+        {"pixels_to_plot", &l_plot_pixels_to_plot},
+        {"limits", &l_plot_limits},
+        {"draw_line", &l_plot_draw_line},
+        {"draw_rect", &l_plot_draw_rect},
+        {"draw_rect_filled", &l_plot_draw_rect_filled},
+        {"draw_circle", &l_plot_draw_circle},
+        {"draw_circle_filled", &l_plot_draw_circle_filled},
+        {"draw_text", &l_plot_draw_text},
         {"finish", &l_plot_finish},
         {nullptr, nullptr},
     };
     static const luaL_Reg kCanvasFuncs[] = {
         {"reserve", &l_canvas_reserve},
+        {"input", &l_canvas_input},
         {"line", &l_canvas_line},
         {"rect", &l_canvas_rect},
         {"rect_filled", &l_canvas_rect_filled},
@@ -960,6 +1610,7 @@ void register_plot_canvas_theme_modules(lua_State* L) {
         {"circle_filled", &l_canvas_circle_filled},
         {"polyline", &l_canvas_polyline},
         {"text", &l_canvas_text},
+        {"image", &l_canvas_image},
         {nullptr, nullptr},
     };
 

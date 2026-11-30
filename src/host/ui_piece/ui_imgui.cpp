@@ -11,8 +11,12 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -30,10 +34,28 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
-           a.max_canvas_primitives == b.max_canvas_primitives;
+           a.max_canvas_primitives == b.max_canvas_primitives &&
+           a.max_heatmap_cells == b.max_heatmap_cells &&
+           a.max_image_pixels == b.max_image_pixels;
 }
 
 }  // namespace
+
+bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button) {
+    if (button < 0 || button >= IM_ARRAYSIZE(io.MouseDragMaxDistanceSqr))
+        return false;
+    const float thresh = io.MouseDragThreshold;
+    const float thresh_sq = thresh * thresh;
+    if (io.MouseDragMaxDistanceSqr[button] >= thresh_sq)
+        return true;
+    if (ImGui::IsMousePosValid(&io.MousePos) && ImGui::IsMousePosValid(&io.MouseClickedPos[button])) {
+        const float dx = io.MousePos.x - io.MouseClickedPos[button].x;
+        const float dy = io.MousePos.y - io.MouseClickedPos[button].y;
+        if (dx * dx + dy * dy >= thresh_sq)
+            return true;
+    }
+    return false;
+}
 
 ImGuiUiBackend::ImGuiUiBackend(
     const UiLookColors& look,
@@ -71,6 +93,119 @@ void ImGuiUiBackend::record_rect_item(const char* kind, const std::string& label
         label,
         {rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y},
     });
+}
+
+UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2 /*rmax*/) const {
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const bool owns_wheel_y = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+    const bool owns_wheel_x = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool valid_mouse = ImGui::IsMousePosValid(&io.MousePos);
+
+    UiCanvasInput inp;
+    inp.hovered = hovered;
+    inp.active = active;
+    inp.x = valid_mouse ? (io.MousePos.x - rmin.x) : 0.0f;
+    inp.y = valid_mouse ? (io.MousePos.y - rmin.y) : 0.0f;
+    inp.dx = (hovered || active) ? io.MouseDelta.x : 0.0f;
+    inp.dy = (hovered || active) ? io.MouseDelta.y : 0.0f;
+
+    if (active) {
+        ImGuiMouseButton btn = ImGuiMouseButton_Left;
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            btn = ImGuiMouseButton_Left;
+        else if (ImGui::IsMouseDown(ImGuiMouseButton_Right))
+            btn = ImGuiMouseButton_Right;
+        else if (ImGui::IsMouseDown(ImGuiMouseButton_Middle))
+            btn = ImGuiMouseButton_Middle;
+        const ImVec2 drag = ImGui::GetMouseDragDelta(btn, 0.0f);
+        inp.drag_x = drag.x;
+        inp.drag_y = drag.y;
+    }
+
+    inp.wheel = (owns_wheel_y && (hovered || active)) ? io.MouseWheel : 0.0f;
+    inp.wheel_x = (owns_wheel_x && (hovered || active)) ? io.MouseWheelH : 0.0f;
+
+    inp.down.left = (hovered || active) && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    inp.down.right = (hovered || active) && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    inp.down.middle = (hovered || active) && ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+
+    auto is_clicked = [&](ImGuiMouseButton btn) -> bool {
+        return deactivated && hovered && ImGui::IsMouseReleased(btn) &&
+               !imgui_mouse_dragged_before_release(io, btn);
+    };
+    inp.clicked.left = is_clicked(ImGuiMouseButton_Left);
+    inp.clicked.right = is_clicked(ImGuiMouseButton_Right);
+    inp.clicked.middle = is_clicked(ImGuiMouseButton_Middle);
+
+    inp.double_clicked.left = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    inp.double_clicked.right = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Right);
+    inp.double_clicked.middle = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Middle);
+
+    inp.released.left = (deactivated || hovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    inp.released.right = (deactivated || hovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Right);
+    inp.released.middle = (deactivated || hovered) && ImGui::IsMouseReleased(ImGuiMouseButton_Middle);
+
+    inp.mods.ctrl = (io.KeyMods & ImGuiMod_Ctrl) != 0;
+    inp.mods.shift = (io.KeyMods & ImGuiMod_Shift) != 0;
+    inp.mods.alt = (io.KeyMods & ImGuiMod_Alt) != 0;
+    inp.mods.super = (io.KeyMods & ImGuiMod_Super) != 0;
+    return inp;
+}
+
+void ImGuiUiBackend::draw_rgba_image(
+    ImDrawList* dl,
+    ImVec2 clip_min,
+    ImVec2 clip_max,
+    ImVec2 rmin,
+    ImVec2 rmax,
+    int img_w,
+    int img_h,
+    const std::uint32_t* rgba_pixels,
+    bool border) const {
+    if (!dl || !rgba_pixels || img_w <= 0 || img_h <= 0)
+        return;
+    if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
+        return;
+    const float disp_w = rmax.x - rmin.x;
+    const float disp_h = rmax.y - rmin.y;
+    if (disp_w <= 0.0f || disp_h <= 0.0f)
+        return;
+
+    const float cw = disp_w / static_cast<float>(img_w);
+    const float ch = disp_h / static_cast<float>(img_h);
+
+    dl->PushClipRect(clip_min, clip_max, true);
+    for (int r = 0; r < img_h; ++r) {
+        const float y0 = std::round(rmin.y + static_cast<float>(r) * ch);
+        const float y1 = std::round(rmin.y + static_cast<float>(r + 1) * ch);
+        if (y1 <= y0)
+            continue;
+        const std::uint32_t* row =
+            rgba_pixels + static_cast<std::size_t>(r) * static_cast<std::size_t>(img_w);
+        int c = 0;
+        while (c < img_w) {
+            const std::uint32_t col = row[c];
+            int c_end = c + 1;
+            while (c_end < img_w && row[c_end] == col)
+                ++c_end;
+            if ((col & 0xff000000u) != 0u) {
+                const float x0 = std::round(rmin.x + static_cast<float>(c) * cw);
+                const float x1 = std::round(rmin.x + static_cast<float>(c_end) * cw);
+                if (x1 > x0)
+                    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), static_cast<ImU32>(col));
+            }
+            c = c_end;
+        }
+    }
+    if (border) {
+        const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+        dl->AddRect(rmin, rmax, rule_col, 0.0f, 1.0f);
+    }
+    dl->PopClipRect();
 }
 
 UiLookColors sternbild_ui_look() {

@@ -91,6 +91,14 @@ public:
     bool selectable(std::string_view label, bool selected) override;
     void progress_bar(float fraction, std::optional<std::string_view> label) override;
     void tooltip(std::string_view text) override;
+    UiCanvasInput image(
+        std::string_view id,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        float disp_w,
+        float disp_h,
+        bool border) override;
 
     // Implemented in ui_imgui_graphics.cpp
     bool plot_begin(std::string_view title, const UiPlotOptions& opts) override;
@@ -127,11 +135,74 @@ public:
         std::size_t count,
         bool horizontal,
         const UiPlotSpec& spec) override;
+    void plot_heatmap(
+        std::string_view label,
+        const double* values,
+        int rows,
+        int cols,
+        const UiHeatmapOptions& opts) override;
     bool plot_hovered() override;
     std::pair<double, double> plot_mouse_pos() override;
+    std::tuple<bool, double, double> plot_clicked(int mouse_button) override;
+    std::tuple<bool, double, double> plot_double_clicked(int mouse_button) override;
+    std::pair<double, bool> plot_drag_line_x(int id, double x, const UiPlotDragOptions& opts) override;
+    std::pair<double, bool> plot_drag_line_y(int id, double y, const UiPlotDragOptions& opts) override;
+    std::tuple<double, double, bool> plot_drag_point(
+        int id,
+        double x,
+        double y,
+        const UiPlotDragOptions& opts) override;
+    std::tuple<double, double, double, double, bool> plot_drag_rect(
+        int id,
+        double x1,
+        double y1,
+        double x2,
+        double y2,
+        const UiPlotDragOptions& opts) override;
+    std::pair<float, float> plot_to_pixels(double x, double y) override;
+    std::pair<double, double> pixels_to_plot(float px, float py) override;
+    UiPlotLimits plot_limits() override;
+    void plot_draw_line(
+        float x1,
+        float y1,
+        float x2,
+        float y2,
+        std::uint32_t color,
+        float thickness) override;
+    void plot_draw_rect(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color,
+        float thickness) override;
+    void plot_draw_rect_filled(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color) override;
+    void plot_draw_circle(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color,
+        float thickness) override;
+    void plot_draw_circle_filled(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color) override;
+    void plot_draw_text(
+        float x,
+        float y,
+        std::string_view text,
+        std::uint32_t color,
+        bool mono) override;
     void plot_finish() override;
 
     UiCanvasRect canvas_reserve(std::string_view id, float w, float h) override;
+    UiCanvasInput canvas_input() const override;
     void canvas_line(float x1, float y1, float x2, float y2, std::uint32_t color, float thickness) override;
     void canvas_rect(float x, float y, float w, float h, std::uint32_t color, float thickness) override;
     void canvas_rect_filled(float x, float y, float w, float h, std::uint32_t color) override;
@@ -139,6 +210,15 @@ public:
     void canvas_circle_filled(float cx, float cy, float r, std::uint32_t color) override;
     void canvas_polyline(const std::pair<float, float>* pts, std::size_t count, std::uint32_t color, bool closed, float thickness) override;
     void canvas_text(float x, float y, std::string_view text, std::uint32_t color, bool mono) override;
+    void canvas_image(
+        float x,
+        float y,
+        float w,
+        float h,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        bool border) override;
 
     UiThemeTokens theme_tokens() const override;
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
@@ -147,6 +227,17 @@ public:
     void before_item();
     void record_last_item(const char* kind, const std::string& label);
     void record_rect_item(const char* kind, const std::string& label, ImVec2 rmin, ImVec2 rmax);
+    UiCanvasInput capture_last_item_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
+    void draw_rgba_image(
+        ImDrawList* dl,
+        ImVec2 clip_min,
+        ImVec2 clip_max,
+        ImVec2 rmin,
+        ImVec2 rmax,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        bool border) const;
 
     struct FlowScope {
         bool is_row = false;
@@ -166,10 +257,14 @@ public:
     std::string active_plot_title_;
     bool plot_style_active_ = false;
     bool plot_pushed_font_ = false;
+    bool plot_tool_active_ = false;
 
     bool has_canvas_ = false;
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
+    UiCanvasInput last_canvas_input_{};
 };
+
+bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button);
 
 }  // namespace caliper_ui

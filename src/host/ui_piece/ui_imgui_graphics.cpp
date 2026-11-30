@@ -7,10 +7,14 @@
 #include <implot.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -131,6 +135,7 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
 
     active_plot_title_ = title_str;
     plot_style_active_ = true;
+    plot_tool_active_ = false;
     return true;
 }
 
@@ -230,6 +235,86 @@ void ImGuiUiBackend::plot_inf_lines(
     ImPlot::PlotInfLines(label_str.c_str(), coords, static_cast<int>(count), im);
 }
 
+namespace {
+
+ImPlotDragToolFlags make_drag_tool_flags(const UiPlotDragOptions& opts) {
+    ImPlotDragToolFlags flags = ImPlotDragToolFlags_None;
+    if (opts.no_fit)
+        flags |= ImPlotDragToolFlags_NoFit;
+    if (opts.no_inputs)
+        flags |= ImPlotDragToolFlags_NoInputs;
+    if (opts.delayed)
+        flags |= ImPlotDragToolFlags_Delayed;
+    return flags;
+}
+
+ImVec4 resolve_drag_tool_color(const UiLookColors& look, const UiPlotDragOptions& opts) {
+    const ImU32 col = opts.color.has_value()
+        ? static_cast<ImU32>(*opts.color)
+        : (look.accent ? look.accent : sternbild::col::bronze);
+    return ImGui::ColorConvertU32ToFloat4(col);
+}
+
+}  // namespace
+
+void ImGuiUiBackend::plot_heatmap(
+    std::string_view label,
+    const double* values,
+    int rows,
+    int cols,
+    const UiHeatmapOptions& opts) {
+    if (!plot_style_active_ || !values || rows <= 0 || cols <= 0)
+        return;
+
+    const std::string cmap_name = opts.colormap.empty() ? std::string("viridis") : opts.colormap;
+    const std::uint32_t* lut = lookup_ui_colormap_lut(cmap_name);
+    if (!lut)
+        lut = lookup_ui_colormap_lut("viridis");
+
+    ImPlotColormap cmap_idx = -1;
+    if (lut) {
+        const std::string reg_name = "__caliper_" + cmap_name;
+        cmap_idx = ImPlot::GetColormapIndex(reg_name.c_str());
+        if (cmap_idx == -1) {
+            cmap_idx = ImPlot::AddColormap(
+                reg_name.c_str(),
+                reinterpret_cast<const ImU32*>(lut),
+                256,
+                /*qual=*/true);
+        }
+    }
+
+    const bool pushed_cmap = (cmap_idx != -1);
+    if (pushed_cmap)
+        ImPlot::PushColormap(cmap_idx);
+
+    const std::string label_str(label);
+    const char* fmt_ptr = opts.label_format.empty() ? nullptr : opts.label_format.c_str();
+    const double xmin = opts.x_min.value_or(0.0);
+    const double xmax = opts.x_max.value_or(static_cast<double>(cols));
+    const double ymin = opts.y_min.value_or(0.0);
+    const double ymax = opts.y_max.value_or(static_cast<double>(rows));
+
+    ImPlotSpec spec;
+    if (opts.col_major)
+        spec.Flags |= ImPlotHeatmapFlags_ColMajor;
+
+    ImPlot::PlotHeatmap(
+        label_str.c_str(),
+        values,
+        rows,
+        cols,
+        opts.scale_min,
+        opts.scale_max,
+        fmt_ptr,
+        ImPlotPoint(xmin, ymin),
+        ImPlotPoint(xmax, ymax),
+        spec);
+
+    if (pushed_cmap)
+        ImPlot::PopColormap();
+}
+
 bool ImGuiUiBackend::plot_hovered() {
     return plot_style_active_ && ImPlot::IsPlotHovered();
 }
@@ -239,6 +324,272 @@ std::pair<double, double> ImGuiUiBackend::plot_mouse_pos() {
         return {0.0, 0.0};
     const ImPlotPoint p = ImPlot::GetPlotMousePos();
     return {p.x, p.y};
+}
+
+std::tuple<bool, double, double> ImGuiUiBackend::plot_clicked(int mouse_button) {
+    if (!plot_style_active_ || !ImPlot::IsPlotHovered() || plot_tool_active_)
+        return {false, 0.0, 0.0};
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!ImGui::IsMouseReleased(mouse_button) ||
+        ImGui::IsMouseDragging(mouse_button) ||
+        imgui_mouse_dragged_before_release(io, mouse_button)) {
+        return {false, 0.0, 0.0};
+    }
+    const ImPlotPoint p = ImPlot::GetPlotMousePos();
+    return {true, p.x, p.y};
+}
+
+std::tuple<bool, double, double> ImGuiUiBackend::plot_double_clicked(int mouse_button) {
+    if (!plot_style_active_ || !ImPlot::IsPlotHovered() || plot_tool_active_)
+        return {false, 0.0, 0.0};
+    if (!ImGui::IsMouseDoubleClicked(mouse_button))
+        return {false, 0.0, 0.0};
+    const ImPlotPoint p = ImPlot::GetPlotMousePos();
+    return {true, p.x, p.y};
+}
+
+std::pair<double, bool> ImGuiUiBackend::plot_drag_line_x(
+    int id,
+    double x,
+    const UiPlotDragOptions& opts) {
+    if (!plot_style_active_)
+        return {x, false};
+    double val = x;
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool changed = ImPlot::DragLineX(
+        id,
+        &val,
+        resolve_drag_tool_color(look_, opts),
+        opts.thickness,
+        make_drag_tool_flags(opts),
+        &clicked,
+        &hovered,
+        &held);
+    if (changed || clicked || hovered || held)
+        plot_tool_active_ = true;
+    return {val, changed};
+}
+
+std::pair<double, bool> ImGuiUiBackend::plot_drag_line_y(
+    int id,
+    double y,
+    const UiPlotDragOptions& opts) {
+    if (!plot_style_active_)
+        return {y, false};
+    double val = y;
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool changed = ImPlot::DragLineY(
+        id,
+        &val,
+        resolve_drag_tool_color(look_, opts),
+        opts.thickness,
+        make_drag_tool_flags(opts),
+        &clicked,
+        &hovered,
+        &held);
+    if (changed || clicked || hovered || held)
+        plot_tool_active_ = true;
+    return {val, changed};
+}
+
+std::tuple<double, double, bool> ImGuiUiBackend::plot_drag_point(
+    int id,
+    double x,
+    double y,
+    const UiPlotDragOptions& opts) {
+    if (!plot_style_active_)
+        return {x, y, false};
+    double vx = x;
+    double vy = y;
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool changed = ImPlot::DragPoint(
+        id,
+        &vx,
+        &vy,
+        resolve_drag_tool_color(look_, opts),
+        opts.size,
+        make_drag_tool_flags(opts),
+        &clicked,
+        &hovered,
+        &held);
+    if (changed || clicked || hovered || held)
+        plot_tool_active_ = true;
+    return {vx, vy, changed};
+}
+
+std::tuple<double, double, double, double, bool> ImGuiUiBackend::plot_drag_rect(
+    int id,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    const UiPlotDragOptions& opts) {
+    if (!plot_style_active_)
+        return {x1, y1, x2, y2, false};
+    double rx1 = x1;
+    double ry1 = y1;
+    double rx2 = x2;
+    double ry2 = y2;
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool changed = ImPlot::DragRect(
+        id,
+        &rx1,
+        &ry1,
+        &rx2,
+        &ry2,
+        resolve_drag_tool_color(look_, opts),
+        make_drag_tool_flags(opts),
+        &clicked,
+        &hovered,
+        &held);
+    if (changed || clicked || hovered || held)
+        plot_tool_active_ = true;
+    return {rx1, ry1, rx2, ry2, changed};
+}
+
+std::pair<float, float> ImGuiUiBackend::plot_to_pixels(double x, double y) {
+    if (!plot_style_active_)
+        return {0.0f, 0.0f};
+    const ImVec2 px = ImPlot::PlotToPixels(x, y);
+    return {px.x, px.y};
+}
+
+std::pair<double, double> ImGuiUiBackend::pixels_to_plot(float px, float py) {
+    if (!plot_style_active_)
+        return {0.0, 0.0};
+    const ImPlotPoint pt = ImPlot::PixelsToPlot(px, py);
+    return {pt.x, pt.y};
+}
+
+UiPlotLimits ImGuiUiBackend::plot_limits() {
+    if (!plot_style_active_)
+        return UiPlotLimits{};
+    const ImPlotRect r = ImPlot::GetPlotLimits();
+    return UiPlotLimits{r.X.Min, r.X.Max, r.Y.Min, r.Y.Max};
+}
+
+void ImGuiUiBackend::plot_draw_line(
+    float x1,
+    float y1,
+    float x2,
+    float y2,
+    std::uint32_t color,
+    float thickness) {
+    if (!plot_style_active_ || thickness <= 0.0f)
+        return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    if (!dl)
+        return;
+    ImPlot::PushPlotClipRect();
+    dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), static_cast<ImU32>(color), thickness);
+    ImPlot::PopPlotClipRect();
+}
+
+void ImGuiUiBackend::plot_draw_rect(
+    float x,
+    float y,
+    float w,
+    float h,
+    std::uint32_t color,
+    float thickness) {
+    if (!plot_style_active_ || thickness <= 0.0f)
+        return;
+    const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
+    const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
+    if (p_max.x <= p_min.x || p_max.y <= p_min.y)
+        return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    if (!dl)
+        return;
+    ImPlot::PushPlotClipRect();
+    dl->AddRect(p_min, p_max, static_cast<ImU32>(color), 0.0f, thickness, ImDrawFlags_None);
+    ImPlot::PopPlotClipRect();
+}
+
+void ImGuiUiBackend::plot_draw_rect_filled(
+    float x,
+    float y,
+    float w,
+    float h,
+    std::uint32_t color) {
+    if (!plot_style_active_)
+        return;
+    const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
+    const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
+    if (p_max.x <= p_min.x || p_max.y <= p_min.y)
+        return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    if (!dl)
+        return;
+    ImPlot::PushPlotClipRect();
+    dl->AddRectFilled(p_min, p_max, static_cast<ImU32>(color), 0.0f, ImDrawFlags_None);
+    ImPlot::PopPlotClipRect();
+}
+
+void ImGuiUiBackend::plot_draw_circle(
+    float cx,
+    float cy,
+    float r,
+    std::uint32_t color,
+    float thickness) {
+    if (!plot_style_active_ || r <= 0.0f || thickness <= 0.0f)
+        return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    if (!dl)
+        return;
+    ImPlot::PushPlotClipRect();
+    dl->AddCircle(ImVec2(cx, cy), r, static_cast<ImU32>(color), 0, thickness);
+    ImPlot::PopPlotClipRect();
+}
+
+void ImGuiUiBackend::plot_draw_circle_filled(
+    float cx,
+    float cy,
+    float r,
+    std::uint32_t color) {
+    if (!plot_style_active_ || r <= 0.0f)
+        return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    if (!dl)
+        return;
+    ImPlot::PushPlotClipRect();
+    dl->AddCircleFilled(ImVec2(cx, cy), r, static_cast<ImU32>(color), 0);
+    ImPlot::PopPlotClipRect();
+}
+
+void ImGuiUiBackend::plot_draw_text(
+    float x,
+    float y,
+    std::string_view text,
+    std::uint32_t color,
+    bool mono) {
+    if (!plot_style_active_ || text.empty())
+        return;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    if (!dl)
+        return;
+    ImFont* raw_font = mono ? look_.mono_font : look_.ui_font;
+    ImFont* font = raw_font ? raw_font : ImGui::GetFont();
+    const float raw_size = mono ? look_.mono_size : look_.ui_size;
+    const float font_size = raw_size > 0.0f ? raw_size : ImGui::GetFontSize();
+
+    ImPlot::PushPlotClipRect();
+    dl->AddText(
+        font,
+        font_size,
+        ImVec2(x, y),
+        static_cast<ImU32>(color),
+        text.data(),
+        text.data() + text.size());
+    ImPlot::PopPlotClipRect();
 }
 
 void ImGuiUiBackend::plot_finish() {
@@ -262,6 +613,7 @@ void ImGuiUiBackend::plot_finish() {
 
     pop_plot_style(plot_pushed_font_);
     plot_style_active_ = false;
+    plot_tool_active_ = false;
     active_plot_title_.clear();
 }
 
@@ -275,9 +627,16 @@ UiCanvasRect ImGuiUiBackend::canvas_reserve(std::string_view id, float w, float 
     const float eff_h = std::max(1.0f, h <= 0.0f ? avail.y : h);
     const std::string id_str = id.empty() ? std::string("##canvas") : std::string(id);
 
-    ImGui::InvisibleButton(id_str.c_str(), ImVec2(eff_w, eff_h));
+    ImGui::InvisibleButton(
+        id_str.c_str(),
+        ImVec2(eff_w, eff_h),
+        ImGuiButtonFlags_MouseButtonLeft |
+            ImGuiButtonFlags_MouseButtonRight |
+            ImGuiButtonFlags_MouseButtonMiddle);
     const ImVec2 rmin = ImGui::GetItemRectMin();
     const ImVec2 rmax = ImGui::GetItemRectMax();
+
+    last_canvas_input_ = capture_last_item_canvas_input(rmin, rmax);
 
     canvas_clip_min_ = ImVec2(std::max(rmin.x, panel_min_.x), std::max(rmin.y, panel_min_.y));
     canvas_clip_max_ = ImVec2(std::min(rmax.x, panel_max_.x), std::min(rmax.y, panel_max_.y));
@@ -285,6 +644,10 @@ UiCanvasRect ImGuiUiBackend::canvas_reserve(std::string_view id, float w, float 
 
     record_rect_item("canvas", id_str, rmin, rmax);
     return UiCanvasRect{rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y};
+}
+
+UiCanvasInput ImGuiUiBackend::canvas_input() const {
+    return last_canvas_input_;
 }
 
 void ImGuiUiBackend::canvas_line(
@@ -428,6 +791,27 @@ void ImGuiUiBackend::canvas_text(
         text.data(),
         text.data() + text.size());
     dl->PopClipRect();
+}
+
+void ImGuiUiBackend::canvas_image(
+    float x,
+    float y,
+    float w,
+    float h,
+    int img_w,
+    int img_h,
+    const std::uint32_t* rgba_pixels,
+    bool border) {
+    if (!rgba_pixels || img_w <= 0 || img_h <= 0)
+        return;
+    const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
+    const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
+    if (p_max.x <= p_min.x || p_max.y <= p_min.y)
+        return;
+    ImDrawList* dl = acquire_canvas_draw_list(has_canvas_, canvas_clip_min_, canvas_clip_max_);
+    if (!dl)
+        return;
+    draw_rgba_image(dl, canvas_clip_min_, canvas_clip_max_, p_min, p_max, img_w, img_h, rgba_pixels, border);
 }
 
 // ---- Theme tokens & colormaps ----------------------------------------------

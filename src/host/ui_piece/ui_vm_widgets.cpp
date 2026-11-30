@@ -4,10 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace caliper_ui {
@@ -17,7 +20,6 @@ constexpr int kMaxLayoutDepth = 32;
 constexpr int kMaxTableDepth = 4;
 constexpr int kMaxTabBarDepth = 4;
 constexpr std::size_t kMaxHintBytes = 256;
-constexpr std::size_t kMaxFormatBytes = 32;
 
 thread_local int g_layout_depth = 0;
 
@@ -44,72 +46,6 @@ int clamp_to_int(double v) {
     return static_cast<int>(clamped);
 }
 
-bool validate_numeric_format(std::string_view fmt) {
-    if (fmt.size() > kMaxFormatBytes)
-        return false;
-    if (fmt.find('\0') != std::string_view::npos)
-        return false;
-
-    int conversions = 0;
-    std::size_t i = 0;
-    while (i < fmt.size()) {
-        if (fmt[i] != '%') {
-            ++i;
-            continue;
-        }
-        if (i + 1 >= fmt.size())
-            return false;
-        if (fmt[i + 1] == '%') {
-            i += 2;
-            continue;
-        }
-
-        ++conversions;
-        if (conversions > 1)
-            return false;
-        ++i;
-
-        // Flags: [-+ #0]*
-        while (i < fmt.size() &&
-               (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '#' || fmt[i] == '0')) {
-            ++i;
-        }
-
-        // Optional width: [0-9]{0,2}
-        int width_digits = 0;
-        while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
-            ++width_digits;
-            if (width_digits > 2)
-                return false;
-            ++i;
-        }
-
-        // Optional precision: (\.[0-9]{1,2})?
-        if (i < fmt.size() && fmt[i] == '.') {
-            ++i;
-            int prec_digits = 0;
-            while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
-                ++prec_digits;
-                if (prec_digits > 2)
-                    return false;
-                ++i;
-            }
-            if (prec_digits == 0)
-                return false;
-        }
-
-        // Conversion character: [fFeEgG]
-        if (i >= fmt.size())
-            return false;
-        const char ch = fmt[i];
-        if (ch != 'f' && ch != 'F' && ch != 'e' && ch != 'E' && ch != 'g' && ch != 'G')
-            return false;
-        ++i;
-    }
-
-    return true;
-}
-
 void parse_slider_opts(lua_State* state, int idx, UiSliderOptions& opts) {
     luaL_checktype(state, idx, LUA_TTABLE);
 
@@ -134,7 +70,7 @@ void parse_slider_opts(lua_State* state, int idx, UiSliderOptions& opts) {
         std::size_t flen = 0;
         const char* fs = lua_tolstring(state, -1, &flen);
         const std::string_view fv(fs, flen);
-        if (!validate_numeric_format(fv)) {
+        if (!validate_ui_numeric_format(fv)) {
             lua_pop(state, 1);
             luaL_error(state, "slider format must be a simple float format such as '%%.3f'");
         }
@@ -853,6 +789,34 @@ int l_ui_tooltip(lua_State* state) {
     return 0;
 }
 
+int l_ui_image(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    self->consume_widget(state);
+
+    std::size_t len = 0;
+    const char* id = luaL_checklstring(state, 1, &len);
+
+    DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 2, "ui.image");
+    const float disp_w = std::max(
+        1.0f,
+        img.opts.width > 0.0f ? img.opts.width : static_cast<float>(img.width) * 4.0f);
+    const float disp_h = std::max(
+        1.0f,
+        img.opts.height > 0.0f ? img.opts.height : static_cast<float>(img.height) * 4.0f);
+
+    const UiCanvasInput inp = self->active_backend->image(
+        std::string_view(id, len),
+        img.width,
+        img.height,
+        img.rgba.data(),
+        disp_w,
+        disp_h,
+        img.opts.border);
+    push_canvas_input_table(state, inp, /*include_tex=*/true);
+    return 1;
+}
+
 }  // namespace
 
 void register_ui_module(lua_State* L) {
@@ -895,6 +859,7 @@ void register_ui_module(lua_State* L) {
         {"selectable", &l_ui_selectable},
         {"progress_bar", &l_ui_progress_bar},
         {"tooltip", &l_ui_tooltip},
+        {"image", &l_ui_image},
         {nullptr, nullptr},
     };
     register_table_funcs(L, "ui", kUiFuncs);

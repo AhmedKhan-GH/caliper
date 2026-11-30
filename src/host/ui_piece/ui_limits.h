@@ -22,6 +22,8 @@ inline constexpr std::size_t kCanvasPrimitivesMax = 4096;
 inline constexpr std::size_t kTensorValuesMax = 65536;
 inline constexpr std::size_t kTableRowsMax = 1024;
 inline constexpr std::size_t kResourceElementsMax = 4096;
+inline constexpr std::size_t kHeatmapCellsMax = 65536;
+inline constexpr std::size_t kImagePixelsMax = 16384;
 
 }  // namespace limits
 }  // namespace caliper_ui

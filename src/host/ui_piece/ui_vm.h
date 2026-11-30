@@ -94,6 +94,8 @@ struct UiFrameLimits {
     std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
     std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
+    std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
+    std::size_t max_image_pixels = limits::kImagePixelsMax;
 };
 
 struct UiFrameInput {
@@ -164,6 +166,76 @@ struct UiCanvasRect {
     float y = 0.0f;
     float w = 0.0f;
     float h = 0.0f;
+};
+
+struct UiMouseButtons {
+    bool left = false;
+    bool right = false;
+    bool middle = false;
+};
+
+struct UiModKeys {
+    bool ctrl = false;
+    bool shift = false;
+    bool alt = false;
+    bool super = false;
+};
+
+struct UiCanvasInput {
+    bool hovered = false;
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float dx = 0.0f;
+    float dy = 0.0f;
+    float drag_x = 0.0f;
+    float drag_y = 0.0f;
+    float wheel = 0.0f;
+    float wheel_x = 0.0f;
+    UiMouseButtons down;
+    UiMouseButtons clicked;
+    UiMouseButtons double_clicked;
+    UiMouseButtons released;
+    UiModKeys mods;
+    std::optional<int> tex_x;
+    std::optional<int> tex_y;
+};
+
+struct UiImageOptions {
+    float width = 0.0f;
+    float height = 0.0f;
+    std::string colormap = "greys";
+    std::optional<double> min_val;
+    std::optional<double> max_val;
+    bool border = true;
+};
+
+struct UiHeatmapOptions {
+    std::string colormap = "viridis";
+    double scale_min = 0.0;
+    double scale_max = 0.0;
+    std::string label_format;   // validated safe numeric printf specifier (or empty for no labels)
+    std::optional<double> x_min;
+    std::optional<double> x_max;
+    std::optional<double> y_min;
+    std::optional<double> y_max;
+    bool col_major = false;
+};
+
+struct UiPlotDragOptions {
+    std::optional<std::uint32_t> color;
+    float thickness = 1.0f;
+    float size = 4.0f;
+    bool no_fit = false;
+    bool no_inputs = false;
+    bool delayed = false;
+};
+
+struct UiPlotLimits {
+    double x_min = 0.0;
+    double x_max = 1.0;
+    double y_min = 0.0;
+    double y_max = 1.0;
 };
 
 struct UiThemeTokens {
@@ -293,6 +365,16 @@ public:
     virtual bool selectable(std::string_view /*label*/, bool /*selected*/) { return false; }
     virtual void progress_bar(float /*fraction*/, std::optional<std::string_view> /*label*/) {}
     virtual void tooltip(std::string_view /*text*/) {}
+    virtual UiCanvasInput image(
+        std::string_view /*id*/,
+        int /*img_w*/,
+        int /*img_h*/,
+        const std::uint32_t* /*rgba_pixels*/,
+        float /*disp_w*/,
+        float /*disp_h*/,
+        bool /*border*/) {
+        return UiCanvasInput{};
+    }
 
     // Phase 2 ImPlot series & queries.
     virtual void plot_line_ex(
@@ -329,13 +411,88 @@ public:
         std::size_t /*count*/,
         bool /*horizontal*/,
         const UiPlotSpec& /*spec*/) {}
+    virtual void plot_heatmap(
+        std::string_view /*label*/,
+        const double* /*values*/,
+        int /*rows*/,
+        int /*cols*/,
+        const UiHeatmapOptions& /*opts*/) {}
     virtual bool plot_hovered() { return false; }
     virtual std::pair<double, double> plot_mouse_pos() { return {0.0, 0.0}; }
+    virtual std::tuple<bool, double, double> plot_clicked(int /*mouse_button*/) { return {false, 0.0, 0.0}; }
+    virtual std::tuple<bool, double, double> plot_double_clicked(int /*mouse_button*/) { return {false, 0.0, 0.0}; }
+    virtual std::pair<double, bool> plot_drag_line_x(int /*id*/, double x, const UiPlotDragOptions& /*opts*/) {
+        return {x, false};
+    }
+    virtual std::pair<double, bool> plot_drag_line_y(int /*id*/, double y, const UiPlotDragOptions& /*opts*/) {
+        return {y, false};
+    }
+    virtual std::tuple<double, double, bool> plot_drag_point(
+        int /*id*/,
+        double x,
+        double y,
+        const UiPlotDragOptions& /*opts*/) {
+        return {x, y, false};
+    }
+    virtual std::tuple<double, double, double, double, bool> plot_drag_rect(
+        int /*id*/,
+        double x1,
+        double y1,
+        double x2,
+        double y2,
+        const UiPlotDragOptions& /*opts*/) {
+        return {x1, y1, x2, y2, false};
+    }
+    virtual std::pair<float, float> plot_to_pixels(double x, double y) {
+        return {static_cast<float>(x), static_cast<float>(y)};
+    }
+    virtual std::pair<double, double> pixels_to_plot(float px, float py) {
+        return {static_cast<double>(px), static_cast<double>(py)};
+    }
+    virtual UiPlotLimits plot_limits() { return UiPlotLimits{}; }
+    virtual void plot_draw_line(
+        float /*x1*/,
+        float /*y1*/,
+        float /*x2*/,
+        float /*y2*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/) {}
+    virtual void plot_draw_rect(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/) {}
+    virtual void plot_draw_rect_filled(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        std::uint32_t /*color*/) {}
+    virtual void plot_draw_circle(
+        float /*cx*/,
+        float /*cy*/,
+        float /*r*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/) {}
+    virtual void plot_draw_circle_filled(
+        float /*cx*/,
+        float /*cy*/,
+        float /*r*/,
+        std::uint32_t /*color*/) {}
+    virtual void plot_draw_text(
+        float /*x*/,
+        float /*y*/,
+        std::string_view /*text*/,
+        std::uint32_t /*color*/,
+        bool /*mono*/) {}
 
     // Phase 2 clipped 2-D canvas.
     virtual UiCanvasRect canvas_reserve(std::string_view /*id*/, float w, float h) {
         return UiCanvasRect{0.0f, 0.0f, std::max(1.0f, w), std::max(1.0f, h)};
     }
+    virtual UiCanvasInput canvas_input() const { return UiCanvasInput{}; }
     virtual void canvas_line(float /*x1*/, float /*y1*/, float /*x2*/, float /*y2*/, std::uint32_t /*color*/, float /*thickness*/) {}
     virtual void canvas_rect(float /*x*/, float /*y*/, float /*w*/, float /*h*/, std::uint32_t /*color*/, float /*thickness*/) {}
     virtual void canvas_rect_filled(float /*x*/, float /*y*/, float /*w*/, float /*h*/, std::uint32_t /*color*/) {}
@@ -343,11 +500,24 @@ public:
     virtual void canvas_circle_filled(float /*cx*/, float /*cy*/, float /*r*/, std::uint32_t /*color*/) {}
     virtual void canvas_polyline(const std::pair<float, float>* /*pts*/, std::size_t /*count*/, std::uint32_t /*color*/, bool /*closed*/, float /*thickness*/) {}
     virtual void canvas_text(float /*x*/, float /*y*/, std::string_view /*text*/, std::uint32_t /*color*/, bool /*mono*/) {}
+    virtual void canvas_image(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        int /*img_w*/,
+        int /*img_h*/,
+        const std::uint32_t* /*rgba_pixels*/,
+        bool /*border*/) {}
 
     // Phase 2 theme tokens and built-in colormaps.
     virtual UiThemeTokens theme_tokens() const { return UiThemeTokens{}; }
     virtual bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const;
 };
+
+// Returns the 256-entry packed RGBA8 lookup table for a built-in colormap name,
+// or nullptr when `name` is unknown.
+const std::uint32_t* lookup_ui_colormap_lut(std::string_view name);
 
 // Evaluates any of the 16 built-in colormaps by name at t in [0, 1] without
 // requiring Dear ImGui. Returns false when `name` is not one of the 16 names.

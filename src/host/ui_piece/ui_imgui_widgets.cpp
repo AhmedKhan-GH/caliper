@@ -9,6 +9,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -762,6 +763,48 @@ void ImGuiUiBackend::tooltip(std::string_view text) {
         const std::string text_str(text);
         ImGui::SetTooltip("%s", text_str.c_str());
     }
+}
+
+UiCanvasInput ImGuiUiBackend::image(
+    std::string_view id,
+    int img_w,
+    int img_h,
+    const std::uint32_t* rgba_pixels,
+    float disp_w,
+    float disp_h,
+    bool border) {
+    before_item();
+
+    const float eff_w = std::max(1.0f, disp_w);
+    const float eff_h = std::max(1.0f, disp_h);
+    const std::string id_str = id.empty() ? std::string("##image") : std::string(id);
+
+    ImGui::InvisibleButton(
+        id_str.c_str(),
+        ImVec2(eff_w, eff_h),
+        ImGuiButtonFlags_MouseButtonLeft |
+            ImGuiButtonFlags_MouseButtonRight |
+            ImGuiButtonFlags_MouseButtonMiddle);
+    const ImVec2 rmin = ImGui::GetItemRectMin();
+    const ImVec2 rmax = ImGui::GetItemRectMax();
+
+    record_rect_item("image", id_str, rmin, rmax);
+
+    UiCanvasInput inp = capture_last_item_canvas_input(rmin, rmax);
+    if (inp.hovered && img_w > 0 && img_h > 0) {
+        const float actual_w = std::max(1.0f, rmax.x - rmin.x);
+        const float actual_h = std::max(1.0f, rmax.y - rmin.y);
+        const int tx = static_cast<int>(std::floor((inp.x / actual_w) * static_cast<float>(img_w)));
+        const int ty = static_cast<int>(std::floor((inp.y / actual_h) * static_cast<float>(img_h)));
+        inp.tex_x = std::clamp(tx, 0, img_w - 1);
+        inp.tex_y = std::clamp(ty, 0, img_h - 1);
+    }
+
+    if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+        draw_rgba_image(dl, panel_min_, panel_max_, rmin, rmax, img_w, img_h, rgba_pixels, border);
+    }
+
+    return inp;
 }
 
 }  // namespace caliper_ui
