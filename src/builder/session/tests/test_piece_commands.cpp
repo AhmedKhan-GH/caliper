@@ -781,3 +781,47 @@ TEST_CASE("pieces: every piece of the built-in library passes piece.check, each 
         CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
     }
 }
+
+TEST_CASE("pieces: program.create and program.patch target ui panels with at most one program per ui panel") {
+    auto s = piece_session("piece_ui_target");
+    ok(*s, "panel.create", {{"id", "controls"}, {"primitive", "ui"}, {"bind", json::object()}});
+    ok(*s, "panel.create", {{"id", "inspector"}, {"primitive", "ui"}, {"bind", json::object()}});
+
+    const json ui_piece = {
+        {"name", "ui_demo"},
+        {"description", "Minimal UI piece"},
+        {"ui", {{"frame_ms", 4.0}}},
+        {"files",
+         {{"ui", "--!strict\nlocal function draw(_ctx: UiContext): ()\n    ui.text(\"ok\")\nend\nreturn { draw = draw }\n"}}},
+    };
+    ok(*s, "piece.update", {{"piece", ui_piece}});
+    const json ui_pin = {{"name", "ui_demo"}, {"from", "workspace"}};
+
+    // A UI piece targeting a scene panel is refused.
+    CHECK(err(*s, "program.create", {{"id", "bad_scene"}, {"piece", ui_pin}, {"panel", "world"}}) ==
+          programs::kProgramBadTarget);
+
+    // Creating one UI program on a ui panel succeeds and writes its hash.
+    ok(*s, "program.create", {{"id", "p1"}, {"piece", ui_pin}, {"panel", "controls"}});
+    blueprint::Blueprint open = s->open_blueprint()->blueprint;
+    const blueprint::Program* p1 = open.find_program("p1");
+    REQUIRE(p1);
+    CHECK(p1->panel == std::optional<std::string>("controls"));
+    REQUIRE(p1->piece);
+    CHECK(!p1->piece->hash.empty());
+
+    // A second program targeting the same ui panel is refused.
+    CHECK(err(*s, "program.create", {{"id", "p2"}, {"piece", ui_pin}, {"panel", "controls"}}) ==
+          programs::kProgramBadTarget);
+
+    // Patching the existing program on the same ui panel succeeds.
+    ok(*s, "program.patch", {{"id", "p1"}, {"patch", {{"title", "Controls UI"}}}});
+    open = s->open_blueprint()->blueprint;
+    REQUIRE(open.find_program("p1"));
+    CHECK(open.find_program("p1")->title == std::optional<std::string>("Controls UI"));
+
+    // Creating a second program on a different ui panel succeeds, but moving it onto the occupied ui panel fails.
+    ok(*s, "program.create", {{"id", "p2"}, {"piece", ui_pin}, {"panel", "inspector"}});
+    CHECK(err(*s, "program.patch", {{"id", "p2"}, {"patch", {{"panel", "controls"}}}}) ==
+          programs::kProgramBadTarget);
+}

@@ -161,6 +161,31 @@ Error scene_panel(const blueprint::Blueprint& s, const std::string& panel, const
     return {};
 }
 
+// The panel a piece instance targets: a scene panel (draw half) or a ui panel
+// (ui script). A ui panel hosts at most one program.
+Error piece_panel(const blueprint::Blueprint& s, const std::string& program_id, const std::string& panel, const char* code,
+                  const std::string& where) {
+    const blueprint::Panel* p = s.find_panel(panel);
+    if (!p)
+        return fail(code, "The blueprint has no panel " + panel + "; name a scene or ui panel of the open blueprint.", where);
+    if (p->primitive != blueprint::Primitive::scene && p->primitive != blueprint::Primitive::ui)
+        return fail(code,
+                    "The panel " + panel + " is a " + blueprint::to_string(p->primitive) +
+                        " panel; name a scene or ui panel.",
+                    where);
+    if (p->primitive == blueprint::Primitive::ui) {
+        for (const blueprint::Program& existing : s.programs) {
+            if (existing.id == program_id) continue;
+            if (existing.panel && *existing.panel == panel)
+                return fail(code,
+                            "The ui panel " + panel + " already has the program " + existing.id +
+                                "; a ui panel hosts at most one program.",
+                            where);
+        }
+    }
+    return {};
+}
+
 // The program as the result of program.patch shows it: its canonical JSON
 // without the extension table, which tool schemas cannot carry.
 json program_result_json(const blueprint::Program& p) {
@@ -176,7 +201,7 @@ Error check_program_edit(const blueprint::Blueprint& s, const blueprint::Program
     // resolves its pin and its bindings after the edit (piece_commands.h).
     if (blueprint::is_piece_instance(p)) {
         *checked = true;
-        if (p.panel) return scene_panel(s, *p.panel, programs::kProgramBadTarget, base + ".panel");
+        if (p.panel) return piece_panel(s, p.id, *p.panel, programs::kProgramBadTarget, base + ".panel");
         return {};
     }
     if (Verdict v = programs::check_declaration(p); !v.ok()) return verdict_error(v, base);

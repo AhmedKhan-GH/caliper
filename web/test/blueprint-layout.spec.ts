@@ -259,6 +259,18 @@ test('a scene panel goes by its scene when it has no title', () => {
   expect(panelTitle(s, p)).toBe('model');
 });
 
+test('a ui panel defaults to UI title and tiles cleanly', () => {
+  const s = fixture('ui-piece.blueprint.toml');
+  expect(s.panel!.length).toBe(1);
+  const p = { ...s.panel![0] };
+  delete p.title;
+  expect(panelTitle(s, p)).toBe('UI');
+  const l = lay(s, 800, 550);
+  expect(l.panels.length).toBe(1);
+  same(l.panels[0].rect, 0, 0, 800, 550);
+  checkTiling(l, 800, 550);
+});
+
 const SHARES = `caliper_blueprint = 4
 [[source]]
 id = "w"

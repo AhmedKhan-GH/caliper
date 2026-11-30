@@ -272,6 +272,7 @@ const char* pane_primitive_noun(Primitive p) {
         case Primitive::image: return "Image";
         case Primitive::text: return "Text";
         case Primitive::scene: return "Scene";
+        case Primitive::ui: return "UI";
     }
     return "";
 }
@@ -285,6 +286,7 @@ const std::vector<PaneSlot>& pane_slots(Primitive p) {
     static const std::vector<PaneSlot> table = {{"rows", true, false}};
     static const std::vector<PaneSlot> text = {{"value", false, false}};
     static const std::vector<PaneSlot> scene = {{"scene", true, false}};
+    static const std::vector<PaneSlot> ui = {};
     switch (p) {
         case Primitive::series: return series;
         case Primitive::heatmap:
@@ -294,6 +296,7 @@ const std::vector<PaneSlot>& pane_slots(Primitive p) {
         case Primitive::table: return table;
         case Primitive::text: return text;
         case Primitive::scene: return scene;   // a scene panel (blueprint version 1): its live scene
+        case Primitive::ui: return ui;         // a ui panel binds optional named slots in the blueprint
     }
     return text;
 }
@@ -314,6 +317,7 @@ const std::vector<PaneOption>& pane_options(Primitive p) {
     static const std::vector<PaneOption> image = {{"colormap", K::colormap, "Colormap"}, {"range", K::range, "Range"}};
     static const std::vector<PaneOption> text = {{"text", K::longtext, "Text"}};
     static const std::vector<PaneOption> scene = {};   // a scene panel's options are set through panel.patch
+    static const std::vector<PaneOption> ui = {};      // a ui panel has no fixed options
     switch (p) {
         case Primitive::series: return series;
         case Primitive::heatmap: return heatmap;
@@ -323,6 +327,7 @@ const std::vector<PaneOption>& pane_options(Primitive p) {
         case Primitive::image: return image;
         case Primitive::text: return text;
         case Primitive::scene: return scene;
+        case Primitive::ui: return ui;
     }
     return text;
 }
@@ -420,6 +425,7 @@ std::optional<std::map<std::string, SlotValue>> pane_auto_bind(Primitive p, cons
             case Primitive::heatmap:
             case Primitive::image:
             case Primitive::scene:   // a scene binds a live scene, not a source
+            case Primitive::ui:      // a ui panel binds optional named slots explicitly
                 return std::nullopt;
         }
         return std::nullopt;
@@ -454,6 +460,7 @@ std::optional<std::map<std::string, SlotValue>> pane_auto_bind(Primitive p, cons
             return b;
         case Primitive::table:
         case Primitive::scene:
+        case Primitive::ui:
             return std::nullopt;
     }
     return std::nullopt;
@@ -497,7 +504,8 @@ std::string pane_fit_hint(Primitive p, const std::string& source_id, const PaneS
         case Primitive::histogram: takes = "a numeric column or a tensor"; break;
         case Primitive::table: takes = "a table"; break;
         case Primitive::text:
-        case Primitive::scene: return {};
+        case Primitive::scene:
+        case Primitive::ui: return {};
     }
     const std::string what = std::string("a") + (p == Primitive::image ? "n " : " ") + blueprint::to_string(p);
     if (!shape.known) return source_id + "'s data is not known yet, and " + what + " takes " + takes + ".";

@@ -686,6 +686,12 @@ get_target_property(_sternbild_fonts_dir sternbild::tokens STERNBILD_FONTS_DIR)
 target_compile_definitions(caliper_sternbild_ui PRIVATE CALIPER_TOKEN_FONTS_DIR="${_sternbild_fonts_dir}")
 set_target_properties(caliper_sternbild_ui PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+# Sandboxed Luau UI piece VM and shared ImGui/ImPlot panel host (src/host/ui_piece).
+# Built unconditionally before tests and builder so caliper_ui_tests runs everywhere
+# and installs nothing into the sdk or embed components.
+caliper_fetch_luau()
+add_subdirectory(src/host/ui_piece)
+
 add_executable(caliper
     src/main.cpp
     # The landing screen, drawn with ImGui on every renderer backend.

@@ -271,13 +271,17 @@ void draw_ui_error_card(
 
     const float gap1 = 6.0f;
     const float gap2 = diag.message.empty() ? 0.0f : 8.0f;
-    const float content_h = head_sz.y + gap1 + meta_sz.y + gap2 + std::min(msg_sz.y, small_size * 8.0f);
     const float card_w = std::min(
         w - 2.0f * outer_inset,
-        std::max({head_sz.x, meta_sz.x, std::min(msg_sz.x, inner_w), 180.0f}) + 2.0f * pad_x);
+        std::ceil(std::max({head_sz.x, meta_sz.x, std::min(msg_sz.x, inner_w), 180.0f})) + 2.0f * pad_x + 2.0f);
+    const float wrap_w_est = std::max(16.0f, std::round(card_w) - 2.0f * pad_x);
+    const ImVec2 msg_sz_final = diag.message.empty()
+        ? ImVec2(0.0f, 0.0f)
+        : ui_font->CalcTextSizeA(small_size, FLT_MAX, wrap_w_est, diag.message.c_str());
+    const float content_h = head_sz.y + gap1 + meta_sz.y + gap2 + std::min(msg_sz_final.y, small_size * 8.0f);
     const float card_h = std::min(
         h - 2.0f * outer_inset,
-        accent_h + 2.0f * pad_y + content_h);
+        std::ceil(accent_h + 2.0f * pad_y + content_h));
 
     const float card_x = std::round(rect_min.x + std::max(outer_inset, (w - card_w) * 0.5f));
     const float card_y = std::round(rect_min.y + std::max(outer_inset, (h - card_h) * 0.5f));

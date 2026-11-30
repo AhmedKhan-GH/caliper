@@ -3203,6 +3203,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceMissing\b' },
+    { file = "web/wasm/src/web_ui_piece.cpp", pattern = '\bcaliper_codes::kPieceMissing\b' },
 ]
 
 [entries."piece.not_found"]
@@ -3227,6 +3228,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
 ]
 
 [entries."piece.ui_parse_error"]
@@ -3235,6 +3237,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiParseError\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiParseError\b' },
 ]
 
 [entries."piece.ui_type_error"]
@@ -3243,6 +3246,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiTypeError\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiTypeError\b' },
 ]
 
 [entries."piece.unknown_import"]
@@ -3668,8 +3672,10 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
     { file = "src/builder/session/panel_data_viewer.cpp", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
+    { file = "src/host/blueprint_runtime/blueprint_runtime.cpp", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
     { file = "src/host/live/live_programs.h", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
+    { file = "web/wasm/src/web_ui_piece.cpp", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
 ]
 
 [entries."program.no_entry"]
@@ -3832,6 +3838,8 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiError\b' },
+    { file = "src/host/ui_piece/ui_imgui.cpp", pattern = '\bcaliper_codes::kProgramUiError\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiError\b' },
 ]
 
 [entries."program.ui_over_limits"]
@@ -3840,6 +3848,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverLimits\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverLimits\b' },
 ]
 
 [entries."program.ui_over_memory"]
@@ -3848,6 +3857,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverMemory\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverMemory\b' },
 ]
 
 [entries."program.ui_over_steps"]
@@ -3856,6 +3866,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
 ]
 
 [entries."program.ui_over_time"]
@@ -3864,6 +3875,7 @@ source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
 ]
 
 [entries."program.unavailable"]

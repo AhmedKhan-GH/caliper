@@ -635,7 +635,7 @@ jobs:
       # Build only the conformance/harness binaries for builder_agent_py and the native parity tools.
       - run: >-
           cmake --build cmake-build-release
-          --target caliper-agent-conformance caliper-acp-harness caliper_draw_parity_app caliper_scene_parity_app caliper_dashboard_parity_app caliper_interp_piece_gpu
+          --target caliper-agent-conformance caliper-acp-harness caliper_draw_parity_app caliper_scene_parity_app caliper_dashboard_parity_app caliper_ui_parity_app caliper_interp_piece_gpu
           --parallel
       # The caliper-agent pytest suite (src/builder/agent/tests/), including conformance and ACP
       # schema validation. A skip here means CALIPER_BUILDER_TEST_PYTHON was not wired correctly.
@@ -781,6 +781,36 @@ jobs:
             exit 1
           fi
           echo "Dashboard parity: RAN, compared and passed"
+          # UI piece parity, app against the browser's blueprint page: healthy before/after click
+          # and mid-plot step-limit error card on Metal vs WebGPU (caliper-views.wasm).
+          cd ..
+          uipar="$RUNNER_TEMP/ui-parity"
+          set +e
+          cmake-build-release/caliper_ui_parity_app "$uipar" \
+            | tee "$RUNNER_TEMP/ui-parity-app.log"
+          uapp=$?
+          set -e
+          if [ "$uapp" -eq 0 ]; then
+            echo "UI parity, app side: drew healthy and error card fixtures on Metal"
+          elif [ "$uapp" -eq 77 ]; then
+            echo "::error::UI parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
+            exit 1
+          else
+            echo "::error::UI parity, app side: exit $uapp, neither drawn nor skipped for lack of Metal"
+            exit 1
+          fi
+          test -s "$uipar/app/report.json"
+          cd web
+          ulog="$RUNNER_TEMP/ui-parity-browser.log"
+          CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" CALIPER_UI_PARITY_DIR="$uipar" \
+          CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
+            npx playwright test --project=swiftshader --reporter=list test/ui_parity.spec.ts | tee "$ulog"
+          grep -q "ui parity: interior" "$ulog"
+          if grep -q "comparison skipped" "$ulog"; then
+            echo "::error::UI parity: the comparison was skipped"
+            exit 1
+          fi
+          echo "UI parity: RAN, compared and passed"
       # The figures of the pixel comparison that are reported, not gated (the shares of differing edge pixels, the
       # largest ΔE*ab, the gap of a picked position), also when a test failed: the `metrics` lines of both browser
       # logs in the job summary, and the parity-metrics-*.json files as an artifact.
@@ -791,7 +821,7 @@ jobs:
             echo "### Parity Metrics"
             echo
             echo '```text'
-            for log in "$RUNNER_TEMP/draw-parity-browser.log" "$RUNNER_TEMP/dashboard-parity-browser.log"; do
+            for log in "$RUNNER_TEMP/draw-parity-browser.log" "$RUNNER_TEMP/dashboard-parity-browser.log" "$RUNNER_TEMP/ui-parity-browser.log"; do
               if [ -f "$log" ]; then grep '^metrics ' "$log" || echo "no metrics line in $(basename "$log")"; fi
             done
             echo '```'
@@ -814,6 +844,7 @@ jobs:
             ${{ runner.temp }}/interp-piece-gpu.log
             ${{ runner.temp }}/dashboard-parity/app
             ${{ runner.temp }}/dashboard-parity-*.log
+            ${{ runner.temp }}/ui-parity*
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v7

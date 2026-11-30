@@ -210,6 +210,14 @@ target_link_libraries(caliper_scene_tests PRIVATE doctest::doctest caliper_scene
 set_target_properties(caliper_scene_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_scene_tests COMMAND caliper_scene_tests)
 
+# Sandboxed Luau UI piece VM and ImGui/ImPlot panel host tests (src/host/ui_piece):
+# headless, no GPU, runs on macOS and Windows even when CALIPER_WITH_BUILDER=OFF.
+add_executable(caliper_ui_tests test_main.cpp ui_piece/test_ui_piece.cpp)
+target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
+set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests)
+set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
+
 if(APPLE)
     add_executable(caliper_mouse_latency_tests test_mouse_latency_mac.mm)
     target_link_libraries(caliper_mouse_latency_tests PRIVATE libcaliper imgui_backends glfw)

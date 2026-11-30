@@ -1226,7 +1226,7 @@ void AppSession::start(Options options, Hooks hooks) {
     }
     if (im.opt.from.empty()) im.opt.from = im.opt.chosen ? "--workspace" : "default";
     if (im.opt.budget_ms <= 0.0) im.opt.budget_ms = 4.0;
-    if (im.opt.max_per_frame == 0) im.opt.max_per_frame = 1;
+    if (im.opt.max_per_frame == 0) im.opt.max_per_frame = 8;
     im.frame_thread = std::this_thread::get_id();
     // A command script counts as running from now until it is done, or until
     // the workspace fails to open, so `caliper shot` keeps drawing for it.
