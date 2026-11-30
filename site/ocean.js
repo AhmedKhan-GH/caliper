@@ -15,13 +15,10 @@ const SURF_H0 = 4, PITCH0 = THREE.MathUtils.degToRad(30), PITCH_END = 4, FADE_A 
 
 // Section presets. Values blend between section anchors while scrolling.
 const PRESETS = {
-  hero:     { density: 1.0,  twinkle: 0.8, curX: 0.035, curY: 0.004,  swell: 1.0, light: 1.0, patch: 0.2, sens: 1.0 },
-  stir:     { density: 0.9,  twinkle: 1.0, curX: 0.025, curY: 0.006,  swell: 0.4, light: 0.3, patch: 0.2, sens: 1.3 },
-  currents: { density: 0.8,  twinkle: 0.5, curX: 0.22,  curY: -0.015, swell: 0.1, light: 0.0, patch: 0.1, sens: 1.0 },
-  schools:  { density: 0.7,  twinkle: 0.6, curX: 0.04,  curY: 0.01,   swell: 0.0, light: 0.0, patch: 1.0, sens: 1.0 },
-  reef:     { density: 0.45, twinkle: 0.5, curX: 0.015, curY: 0.0,    swell: 0.0, light: 0.0, patch: 0.4, sens: 1.0 },
-  start:    { density: 0.3,  twinkle: 0.4, curX: 0.01,  curY: 0.0,    swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9 },
-  floor:    { density: 0.22, twinkle: 0.4, curX: 0.01,  curY: 0.0,    swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9 },
+  hero:  { density: 1.0,  twinkle: 0.8, curX: 0.035, curY: 0.004, swell: 1.0, light: 1.0, patch: 0.2, sens: 1.0 },
+  stir:  { density: 0.9,  twinkle: 1.0, curX: 0.025, curY: 0.006, swell: 0.4, light: 0.3, patch: 0.2, sens: 1.3 },
+  start: { density: 0.3,  twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9 },
+  floor: { density: 0.22, twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9 },
 };
 const PRESET_KEYS = Object.keys(PRESETS.hero);
 
@@ -43,7 +40,7 @@ function start() {
   const FOV = 50;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const U = {
-    uTime: { value: 0 }, uSink: { value: 0 }, uWater: { value: 0 }, uDim: { value: 0 },
+    uTime: { value: 0 }, uSink: { value: 0 }, uWater: { value: 0 },
     uDrift: { value: new THREE.Vector2() }, uSwell: { value: 1 }, uLight: { value: 1 },
     uTwinkle: { value: 0.8 }, uDensity: { value: 1 }, uPatch: { value: 0.2 }, uSens: { value: 1 },
     uCount: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uAspect: { value: 1 },
@@ -93,18 +90,16 @@ function start() {
   let pixelStep = 0;
   let cssW = 1, cssH = 1;
   let desired = 6000, target = 6000, ceiling = MAX_POINTS;
-  let oceanTime = 0, sink = 0, water = 0, dim = 0, dimTarget = 0;
+  let oceanTime = 0, sink = 0, water = 0;
   let maxScroll = 0, anchors = [], first = true, live = false;
   let raf = 0, lastNow = 0, lastRender = 0, prevFull = false;
   let lastInput = performance.now();
-  let easing = true, paused = false, stopped = false, lost = false;
+  let easing = true, stopped = false, lost = false;
   let trailIndex = 0, trailLast = -1e9, lastPx = null, lastPy = null, lastSampleAt = -1e9;
   // Frame budget: 60 frames per second. A display that runs faster still passes; a scene that cannot
   // hold 60 sheds points. No measurement delays the first frame.
   const refresh = 1000 / 60;
   let winSum = 0, winCount = 0, skipFrames = 8, slowWindows = 0;
-  const ratios = new Map();
-  let firstRatios = true;
   const drift = U.uDrift.value;
 
   renderer.setPixelRatio(pixelSteps[0]);
@@ -131,7 +126,11 @@ function start() {
       const preset = PRESETS[el.dataset.ocean];
       if (!preset) return;
       const r = el.getBoundingClientRect();
-      const centre = r.top + window.scrollY + r.height / 2 - window.innerHeight / 2;
+      const docTop = r.top + window.scrollY;
+      const centre = Math.min(
+        docTop + r.height / 2 - window.innerHeight / 2,
+        docTop + r.height - window.innerHeight,
+      );
       anchors.push({ y: Math.min(maxScroll, Math.max(0, centre)), preset });
     });
   }
@@ -157,15 +156,14 @@ function start() {
     const frac = maxScroll > 0 ? Math.min(1, Math.max(0, y / maxScroll)) : 0;
     const sinkT = frac * SINK_TOTAL;
     if (jump) {
-      sink = sinkT; water = frac; dim = dimTarget;
+      sink = sinkT; water = frac;
     } else {
       sink += (sinkT - sink) * (1 - Math.exp(-dt / 0.2));
       water += (frac - water) * (1 - Math.exp(-dt / 0.3));
-      dim += (dimTarget - dim) * (1 - Math.exp(-dt / 0.4));
     }
-    easing = Math.abs(sinkT - sink) > 0.005 || Math.abs(frac - water) > 0.0005 || Math.abs(dimTarget - dim) > 0.004;
+    easing = Math.abs(sinkT - sink) > 0.005 || Math.abs(frac - water) > 0.0005;
     const p = presetAt(y);
-    U.uSink.value = sink; U.uWater.value = water; U.uDim.value = dim;
+    U.uSink.value = sink; U.uWater.value = water;
     const lift = smooth(0, PITCH_END, sink);
     U.uPitch.value = PITCH0 * (1 - lift);
     U.uSurfH.value = SURF_H0 + sink;
@@ -213,7 +211,7 @@ function start() {
 
   // ---- Loop ----
   function schedule() {
-    if (!raf && !stopped && !paused && !lost && !reduced.matches && !document.hidden) raf = requestAnimationFrame(tick);
+    if (!raf && !stopped && !lost && !reduced.matches && !document.hidden) raf = requestAnimationFrame(tick);
   }
   function wake() {
     lastInput = performance.now();
@@ -266,7 +264,7 @@ function start() {
   }
 
   // ---- Pointer disturbance ----
-  const IGNORE = '.slot, .cal-head, .sb-bar';
+  const IGNORE = '.cal-head, .sb-bar';
   function sample(x, y, target_, force) {
     if (reduced.matches || lost) return;
     if (target_ && target_.closest && target_.closest(IGNORE)) return;
@@ -302,39 +300,6 @@ function start() {
   new ResizeObserver(onSize).observe(canvas);
   new ResizeObserver(() => { computeAnchors(); if (reduced.matches) still(); else wake(); }).observe(document.body);
   window.addEventListener('resize', onSize, opt);
-
-  // A mounted demo sets data-demo-state="running" on its slot. The ocean pauses while such a
-  // slot is at least half visible, and dims while any slot is on screen.
-  const slots = document.querySelectorAll('.slot[data-demo]');
-  function updatePause() {
-    let pause = false;
-    slots.forEach((s) => {
-      if (s.getAttribute('data-demo-state') === 'running' && (ratios.get(s) || 0) >= 0.5) pause = true;
-    });
-    if (pause && !paused) {
-      paused = true;
-      if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      if (!reduced.matches && !lost) { update(0, false); draw(); }
-    } else if (!pause && paused) {
-      paused = false;
-      wake();
-    }
-  }
-  if (slots.length) {
-    const thresholds = Array.from({ length: 21 }, (_, i) => i * 0.05);
-    const io = new IntersectionObserver((entries) => {
-      for (const e of entries) ratios.set(e.target, e.intersectionRatio);
-      let m = 0;
-      ratios.forEach((r) => { if (r > m) m = r; });
-      dimTarget = smooth(0.1, 0.8, m);
-      if (firstRatios) { dim = dimTarget; firstRatios = false; }
-      updatePause();
-      if (reduced.matches) onScrollStill(); else wake();
-    }, { threshold: thresholds });
-    slots.forEach((s) => io.observe(s));
-    const mo = new MutationObserver(updatePause);
-    slots.forEach((s) => mo.observe(s, { attributes: true, attributeFilter: ['data-demo-state'] }));
-  }
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
@@ -404,7 +369,7 @@ void main() {
 const BG_FRAG = /* glsl */`
 in vec2 vUv;
 layout(location = 0) out highp vec4 fragColor;
-uniform float uTime, uSink, uWater, uDim, uLight, uAspect, uTanHalf, uPitch, uSurfH, uSurface;
+uniform float uTime, uSink, uWater, uLight, uAspect, uTanHalf, uPitch, uSurfH, uSurface;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -495,7 +460,6 @@ void main() {
     col += vec3(0.45, 0.95, 0.92) * exp(-(1.0 - vUv.y) * 4.5) * 0.05 * uLight;
   }
 
-  col *= mix(1.0, 0.55, uDim);
   col += (hash21(gl_FragCoord.xy) - 0.5) * (2.0 / 255.0);
   fragColor = vec4(col, 1.0);
 }`;
@@ -504,7 +468,7 @@ const PT_VERT = /* glsl */`
 in vec4 aA; // u, v, distance, rank
 in vec4 aB; // wobble phase a, wobble phase b, size jitter, flare sensitivity
 in vec4 aC; // twinkle rate, twinkle phase, brightness random, kind
-uniform float uTime, uSink, uWater, uSwell, uTwinkle, uDensity, uPatch, uSens, uDim, uCount, uAspect, uTanHalf;
+uniform float uTime, uSink, uWater, uSwell, uTwinkle, uDensity, uPatch, uSens, uCount, uAspect, uTanHalf;
 uniform vec2 uRes, uDrift;
 uniform vec4 uTrail[${TRAIL_SIZE}];
 uniform int uTrailCount;
@@ -596,7 +560,7 @@ void main() {
   float glow = fl * (0.9 + 1.6 * br) * min(1.0, energy * 2.2) * pow(absorb, 0.35) * 2.0;
   vGlow = fl;
   float dark = smoothstep(0.06, 0.4, uWater);
-  float inten = (rest * (0.25 + 0.75 * dark) + glow * (0.55 + 0.45 * dark)) * mix(1.0, 0.65, uDim);
+  float inten = rest * (0.25 + 0.75 * dark) + glow * (0.55 + 0.45 * dark);
   float h = fract(br * 37.0) - 0.5;
   vec3 col = vec3(0.173, 0.624, 0.592) + h * vec3(-0.04, 0.05, 0.07);
   col = mix(col, vec3(0.376, 0.965, 0.925), clamp(fl + tw * 0.8, 0.0, 1.0));

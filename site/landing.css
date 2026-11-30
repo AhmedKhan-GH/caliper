@@ -60,9 +60,9 @@ body { background: transparent; }
 .demo-head.is-spacer { visibility: hidden; pointer-events: none; }
 [data-nb-head], [data-unet-head] { opacity: 0; }
 
-/* U-Net section: a sticky stage pinned for 400vh of scroll, rising over the notebook exit hold
-   and holding one stage height at the end for Word Attribution to rise over it. */
-.unet { --unet-top: 61px; position: relative; z-index: 3; height: calc(2 * (100svh - var(--unet-top)) + 400vh); margin-top: calc(var(--unet-top) - 100svh); pointer-events: none; }
+/* U-Net section: a sticky stage pinned for 400vh of scroll, rising over the editor exit hold
+   and holding one stage height at the end for the notebook to rise over it. */
+.unet { --unet-top: 61px; position: relative; z-index: 2; height: calc(2 * (100svh - var(--unet-top)) + 400vh); margin-top: calc(var(--unet-top) - 100svh); pointer-events: none; }
 .unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; pointer-events: none; }
 .unet-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); pointer-events: auto; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
 .unet-head { flex: none; display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #8d836a; font: 12px/1 var(--text); white-space: nowrap; }
@@ -72,12 +72,8 @@ body { background: transparent; }
 .unet-key { flex: none; color: #83827e; }
 .unet-view { position: relative; flex: 1; min-height: 0; margin: 0 10px 10px; background: #12110f; overflow: hidden; }
 
-.demo { display: flex; align-items: center; min-height: calc(100svh - 61px); padding: 22svh 0; }
 .demo-index { margin: 0 0 14px; font: 13px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
 .demo-title, .start-title { margin: 0 0 32px; font: 400 36px/1.15 var(--text); color: var(--parchment); }
-.demo-figure { margin: 0; }
-.slot { position: relative; overflow: hidden; width: 100%; aspect-ratio: 16 / 9; border: 1px solid rgba(179, 139, 89, .75); background: rgba(14, 14, 12, .55); }
-.demo-caption { margin: 14px 0 0; font: 15px/1.5 var(--text); color: var(--secondary); }
 
 .start { padding: 96px 0 128px; }
 .start-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
@@ -105,7 +101,6 @@ body { background: transparent; }
   .hero-heading { font-size: 40px; text-wrap: balance; }
   .hero-subtitle { font-size: 18px; }
   .hero-meta { margin-top: 14px; font-size: 12.5px; text-wrap: balance; }
-  .demo { min-height: calc(100svh - 93px); padding: 16svh 0; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
   .demo-head .demo-title { margin-bottom: 12px; }
   .start { padding: 64px 0 96px; }
@@ -195,8 +190,9 @@ body { background: transparent; }
   .editor-stage { position: relative; top: 0; height: min(900px, calc(100svh - var(--editor-top))); }
 }
 
-/* Notebook stage: a staged notebook window, scrubbed by scroll (notebook.js). */
-.notebook { --nb-top: 61px; position: relative; z-index: 2; height: calc(2 * (100svh - var(--nb-top)) + 360vh); margin-top: calc(var(--nb-top) - 100svh); pointer-events: none; }
+/* Notebook stage: a staged notebook window, scrubbed by scroll (notebook.js), rising over the
+   U-Net exit hold and holding one stage height at the end for Native Workspace to rise over it. */
+.notebook { --nb-top: 61px; position: relative; z-index: 3; height: calc(2 * (100svh - var(--nb-top)) + 360vh); margin-top: calc(var(--nb-top) - 100svh); pointer-events: none; }
 .nb-stage { position: sticky; top: var(--nb-top); height: calc(100svh - var(--nb-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; pointer-events: none; }
 .nb-panel { --fs: clamp(11px, calc(8.2px + .5vh), 12.5px); --lh: calc(var(--fs) * 1.52); display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; pointer-events: auto; transform-origin: 50% 0%; will-change: transform, opacity, filter; user-select: none; -webkit-user-select: none; }
 .nb-bar { flex: none; display: flex; align-items: center; height: 30px; padding-right: 12px; background: #1d1c19; border-bottom: 1px solid #2c2b28; gap: 12px; }
