@@ -316,6 +316,7 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"memoryBytes", out ? out->memory_bytes : std::size_t(0)},
         {"widgetsDrawn", out ? out->widgets_drawn : std::size_t(0)},
         {"plotPointsDrawn", out ? out->plot_points_drawn : std::size_t(0)},
+        {"canvasPrimitivesDrawn", out ? out->canvas_primitives_drawn : std::size_t(0)},
         {"errorCard", error_card},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
         {"widgets", std::move(widgets)},

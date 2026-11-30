@@ -1,0 +1,83 @@
+#pragma once
+
+#include "ui_piece/ui_vm.h"
+
+#include "lua.h"
+#include "lualib.h"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace caliper_ui {
+
+struct MemoryBudget {
+    std::size_t current_bytes = 0;
+    std::size_t peak_bytes = 0;
+    std::size_t max_bytes = limits::kMemoryBytesMax;
+    bool exceeded = false;
+};
+
+struct UiVm::Impl {
+    // Declared first so lua_close() inside ~Impl() always runs while memory is valid.
+    MemoryBudget memory;
+    UiFrameLimits limits;
+    UiDiagnostic diagnostic;
+
+    lua_State* L = nullptr;
+    lua_State* T = nullptr;
+    int thread_ref = LUA_NOREF;
+    int draw_ref = LUA_NOREF;
+    bool ready = false;
+
+    // Active frame execution state.
+    std::uint64_t steps = 0;
+    std::chrono::steady_clock::time_point frame_start{};
+    bool steps_exceeded = false;
+    bool time_exceeded = false;
+    bool limits_exceeded = false;
+    std::string limits_error_msg;
+
+    std::size_t widgets_drawn = 0;
+    std::size_t plot_points_drawn = 0;
+    std::size_t canvas_primitives_drawn = 0;
+    bool plot_open = false;
+    bool canvas_reserved = false;
+    int table_depth = 0;
+    int tab_bar_depth = 0;
+    int tab_item_depth = 0;
+
+    const UiFrameInput* active_input = nullptr;
+    UiBackend* active_backend = nullptr;
+    nlohmann::json working_states = nlohmann::json::object();
+    std::vector<UiStateWrite> state_writes;
+
+    ~Impl();
+    void close();
+
+    static Impl* from_state(lua_State* state) {
+        return static_cast<Impl*>(lua_callbacks(state)->userdata);
+    }
+
+    void require_frame(lua_State* state);
+    void consume_widget(lua_State* state);
+    void consume_plot_points(lua_State* state, std::size_t count);
+    void consume_canvas_primitives(lua_State* state, std::size_t count = 1);
+    void consume_command(lua_State* state);
+
+    static void step_interrupt(lua_State* state, int gc);
+    UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
+};
+
+void register_table_funcs(lua_State* L, const char* global_name, const luaL_Reg* funcs);
+void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0);
+
+// Implemented in ui_vm_widgets.cpp: registers global `ui` table.
+void register_ui_module(lua_State* L);
+
+// Implemented in ui_vm_graphics.cpp: registers global `plot`, `canvas`, and `theme` tables.
+void register_plot_canvas_theme_modules(lua_State* L);
+
+}  // namespace caliper_ui

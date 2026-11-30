@@ -114,11 +114,18 @@ The `ui` module provides Dear ImGui layout helpers and controls styled through `
 | `ui` (Layout) | `ui.dummy(w, h)` | Reserves an empty layout box of width `w` and height `h` |
 | `ui` (Layout) | `ui.indent(w, fn)` | Indents child calls by `w` logical pixels and restores indent on return |
 | `ui` (Layout) | `ui.scroll(id, w, h, fn)` | Opens a clipped scrollable child region with scoped ID `id` |
-| `ui` (Layout) | `ui.begin_table(id, cols, flags?)` | Starts a Sternbild booktabs table with `cols` columns |
+| `ui` (Layout) | `ui.begin_table(id, cols, flags?) -> boolean` | Starts a Sternbild booktabs table with `cols` columns |
+| `ui` (Layout) | `ui.table_setup_column(label, width?)` | Configures a column header and optional width inside an open table |
+| `ui` (Layout) | `ui.table_headers_row()` | Draws the header row for configured table columns |
 | `ui` (Layout) | `ui.table_next_row()` | Advances to the next row inside an open table |
-| `ui` (Layout) | `ui.table_next_column()` | Advances to the next column inside an open table |
+| `ui` (Layout) | `ui.table_next_column() -> boolean` | Advances to the next column inside an open table |
 | `ui` (Layout) | `ui.end_table()` | Closes an open table |
-| `ui` (Layout) | `ui.collapsing_header(label, default_open?)` | Draws a collapsible section header and returns its open state |
+| `ui` (Layout) | `ui.tabs(id, items, current?) -> (number, boolean)` | Draws a tab strip from `items` and returns `(1_based_index, changed)` |
+| `ui` (Layout) | `ui.begin_tab_bar(id) -> boolean` | Opens a tab bar container with scoped ID `id` |
+| `ui` (Layout) | `ui.begin_tab_item(label) -> boolean` | Opens a tab item and returns `true` when selected |
+| `ui` (Layout) | `ui.end_tab_item()` | Closes an active tab item |
+| `ui` (Layout) | `ui.end_tab_bar()` | Closes an open tab bar |
+| `ui` (Layout) | `ui.collapsing_header(label, default_open?) -> boolean` | Draws a collapsible section header and returns its open state |
 | `ui` (Layout) | `ui.avail_size() -> (number, number)` | Returns available content width and height in logical pixels |
 | `ui` (Widgets) | `ui.text(text)` | Draws primary parchment text in the UI font |
 | `ui` (Widgets) | `ui.text_muted(text)` | Draws secondary muted text for metadata and labels |
@@ -146,12 +153,12 @@ The `canvas` module provides hardware-clipped 2-D vector primitives through Dear
 | Module | Function Signature | Behavior |
 |---|---|---|
 | `plot` | `plot.begin(title, opts?) -> boolean` | Opens an ImPlot frame with optional size, axis labels, and flags |
-| `plot` | `plot.line(label, xs_or_ys, ys?, spec?)` | Plots a 1-D or 2-D line series with Sternbild `ImPlotSpec` defaults |
-| `plot` | `plot.scatter(label, xs, ys, spec?)` | Plots scatter markers over paired `xs` and `ys` coordinates |
-| `plot` | `plot.bars(label, values, spec?)` | Plots vertical bars from a value array |
-| `plot` | `plot.shaded(label, xs, y1, y2?, spec?)` | Fills the shaded band between `y1` and `y2` (or zero) |
-| `plot` | `plot.vline(label, xs, spec?)` | Draws vertical reference lines at `xs` |
-| `plot` | `plot.hline(label, ys, spec?)` | Draws horizontal reference lines at `ys` |
+| `plot` | `plot.line(label, xs_or_ys, ys?, style?)` | Plots a 1-D or 2-D line series with Sternbild `ImPlotSpec` defaults |
+| `plot` | `plot.scatter(label, xs, ys, style?)` | Plots scatter markers over paired `xs` and `ys` coordinates |
+| `plot` | `plot.bars(label, xs_or_values, ys?, style?)` | Plots vertical or horizontal bars from one or two arrays |
+| `plot` | `plot.shaded(label, xs, y1, y2?, style?)` | Fills the shaded band between `y1` and `y2` (or a reference line) |
+| `plot` | `plot.vline(label, xs, style?)` | Draws vertical reference lines at `xs` |
+| `plot` | `plot.hline(label, ys, style?)` | Draws horizontal reference lines at `ys` |
 | `plot` | `plot.hovered() -> boolean` | Returns `true` when the pointer hovers over the active plot area |
 | `plot` | `plot.mouse_pos() -> (number, number)` | Returns pointer coordinates in active plot axis units |
 | `plot` | `plot.finish()` | Closes the active ImPlot frame |
@@ -166,7 +173,7 @@ The `canvas` module provides hardware-clipped 2-D vector primitives through Dear
 
 ### Theme Tokens, Data Access, Picks, and Commands
 
-Four additional modules expose Sternbild design tokens, blueprint data, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`.
+Four additional modules expose Sternbild design tokens, blueprint data, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
 
 State and source tables connect a UI piece to the open blueprint session without raw pointers. `state.get(id)` and `state.set(id, value)` read and update session `ValueStore` (`src/builder/include/caliper_builder/session/values.h`). `params.get(name)` reads resolved `[[program]]` parameters and reference bindings. `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, and `sources.resource(name)` expose read-only snapshots at the active time cursor step. Through `sources.resource(name)`, a script also reads published `[[resources]]` from a companion `derive.wgsl` half.
 
@@ -177,7 +184,8 @@ All side effects outside panel-local state go through `cmd.run(name, args?)`. Ea
 | Module | Members and Signatures | Scope and Access |
 |---|---|---|
 | `theme` (Colors) | `ground`, `deep`, `plate`, `plate_hover`, `rule`, `rule_faint`, `text`, `secondary`, `faint`, `accent`, `line`, `flat_point`, `warning`, `status_error`, `error_text`, `status_run`, `status_wait` | Read-only packed Sternbild color tokens |
-| `theme` (Metrics and Map) | `ui_size`, `small_size`, `mono_size`, `text_scale`, `row_height`, `pad`, `gap`, `theme.colormap(name, t)` | Read-only scaled font metrics, layout spacing, and 16 colormaps |
+| `theme` (Metrics) | `ui_size`, `small_size`, `mono_size`, `text_scale`, `row_height`, `pad`, `gap` | Read-only scaled font metrics and layout spacing |
+| `theme` (Helpers) | `theme.colormap(name, t)`, `theme.rgba(r, g, b, a?)`, `theme.with_alpha(color, alpha)` | Evaluates 16 built-in colormaps, packs RGBA channels, and updates alpha |
 | `state` | `state.get(id)`, `state.set(id, value)` | Session `ValueStore` in Caliper App, page-local `localState` in Caliper Web |
 | `params` | `params.get(name)` | Read-only resolved program parameters and blueprint references |
 | `sources` | `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, `sources.resource(name)` | Read-only data snapshots and published piece resources at `ctx.step` |
@@ -199,7 +207,7 @@ Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`,
 
 A Luau error inside a widget or layout callback can stop `draw(ctx)` while Dear ImGui or ImPlot scopes remain open. Unclosed windows, child regions, groups, tables, IDs, styles, or plots would corrupt later frames or trip Dear ImGui assertions.
 
-Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `canvas.reserve`, and `plot.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` unwinds all open scopes back to their saved depths.
+Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.reserve`, and `plot.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` unwinds all open scopes back to their saved depths.
 
 After stack unwind, the runtime draws a framed Sternbild error card inside the panel rectangle. The card uses a `plate` fill and a 1 px `status_error` border. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
 
@@ -220,6 +228,10 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Widget cap per frame | `512` widgets | Counter checked on every `ui.*` widget call | Estimate (bounds Dear ImGui draw-list vertex buffers) |
 | Plot point cap per frame | `65,536` points | Counter checked across all `plot.*` series calls per frame | Estimate (bounds ImPlot vertex buffers) |
 | Outbound command cap per frame | `8` commands | Counter checked in `cmd.run(name, args?)` before queue append | Estimate (bounds per-frame `CommandQueue` submissions) |
+| Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
+| Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
+| Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
+| Canvas primitive cap per frame | `4,096` primitives | Counter checked on every `canvas.*` draw call | Estimate (`limits::kCanvasPrimitivesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`) |
 | Luau C stack limit | `8,000` slots | VM stack overflow error | Luau `0.748` (`LUAI_MAXCSTACK`) |
 | Luau call depth limit | `20,000` frames | VM call-stack overflow error | Luau `0.748` (`LUAI_MAXCALLS`) |
 | C call and pattern depth | `200` frames | VM C-stack or pattern overflow error | Luau `0.748` (`LUAI_MAXCCALLS`) |
@@ -248,7 +260,7 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
   program.ui_over_memory  VM allocation exceeded the 8 MiB heap cap (LUA_ERRMEM)
   program.ui_over_steps   Frame exceeded the 100,000-step safepoint budget
   program.ui_over_time    Frame exceeded the panel watchdog limit (frame_ms)
-  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), or command (8) cap
+  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), canvas-primitive (4,096), or command (8) cap
 ```
 
 ## Native and WebAssembly Builds

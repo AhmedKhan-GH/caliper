@@ -27,10 +27,15 @@ caliper_fetch_nlohmann_json()
 
 add_library(caliper_ui_vm STATIC
     ui_vm.cpp
+    ui_vm_widgets.cpp
+    ui_vm_graphics.cpp
 )
 target_include_directories(caliper_ui_vm PUBLIC
     ${_CALIPER_UI_PIECE_ROOT}/src
     ${_CALIPER_UI_PIECE_ROOT}/src/host
+)
+target_include_directories(caliper_ui_vm PRIVATE
+    ${_CALIPER_UI_PIECE_ROOT}/sdk/include
 )
 target_link_libraries(caliper_ui_vm
     PUBLIC nlohmann_json::nlohmann_json
@@ -48,6 +53,8 @@ set_target_properties(caliper_ui_vm PROPERTIES
 if(TARGET caliper::ui_stack)
     add_library(caliper_ui_imgui STATIC
         ui_imgui.cpp
+        ui_imgui_widgets.cpp
+        ui_imgui_graphics.cpp
     )
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm
@@ -68,6 +75,8 @@ if(TARGET caliper::ui_stack)
 elseif(TARGET caliper_view_layer)
     add_library(caliper_ui_imgui STATIC
         ui_imgui.cpp
+        ui_imgui_widgets.cpp
+        ui_imgui_graphics.cpp
     )
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm

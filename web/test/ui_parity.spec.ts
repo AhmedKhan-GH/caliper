@@ -93,6 +93,7 @@ interface UiStats {
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
+  canvasPrimitivesDrawn: number;
   errorCard: boolean;
   stateValues: Record<string, unknown>;
   widgets: { kind: string; label: string; rect: [number, number, number, number] }[];
@@ -108,6 +109,8 @@ interface UiComposite {
 }
 
 const STANDALONE_HEALTHY_SCRIPT = `--!strict
+
+local overlay_mode: number = 2
 
 local function draw(ctx: UiContext): ()
     local raw_gain: any = state.get("gain")
@@ -126,18 +129,27 @@ local function draw(ctx: UiContext): ()
         state.set("gain", gain)
     end
 
-    local next_show, show_changed = ui.checkbox("Show baseline", show_baseline)
-    if show_changed then
-        show_baseline = next_show
-        state.set("show_baseline", show_baseline)
+    ui.row(function(): ()
+        local next_show, show_changed = ui.checkbox("Show baseline", show_baseline)
+        if show_changed then
+            show_baseline = next_show
+            state.set("show_baseline", show_baseline)
+        end
+
+        if ui.button("Boost +0.5") then
+            gain = math.min(4.0, gain + 0.5)
+            clicks = clicks + 1
+            state.set("gain", gain)
+            state.set("boost_clicks", clicks)
+        end
+    end)
+
+    local next_mode, mode_changed = ui.segmented("Overlay", overlay_mode, { "Line", "Band" })
+    if mode_changed then
+        overlay_mode = next_mode
     end
 
-    if ui.button("Boost +0.5") then
-        gain = math.min(4.0, gain + 0.5)
-        clicks = clicks + 1
-        state.set("gain", gain)
-        state.set("boost_clicks", clicks)
-    end
+    ui.progress_bar(gain / 4.0, string.format("Gain %.0f%%", (gain / 4.0) * 100.0))
 
     local s = sources.series("raw")
     local xs: { number } = {}
@@ -151,8 +163,20 @@ local function draw(ctx: UiContext): ()
 
     ui.text_mono(string.format("gain=%.2f  boosts=%d", gain, clicks))
 
+    local strip = canvas.reserve("viridis_strip", 256, 20)
+    local sx0 = math.floor(strip.x)
+    local sy0 = math.floor(strip.y)
+    for i = 0, 15 do
+        canvas.rect_filled(sx0 + i * 16, sy0, 16, 20, theme.colormap("viridis", i / 15))
+    end
+    canvas.rect(sx0, sy0, 256, 20, theme.rule, 1.0)
+
     if plot.begin("Signal", { height = 220, x_label = "step", y_label = "value" }) then
-        plot.line("scaled", xs, ys)
+        plot.hline("zero", 0.0, { color = theme.rule })
+        if overlay_mode == 2 and #xs > 0 then
+            plot.shaded("envelope", xs, ys, 0.0, { fill_color = theme.accent, fill_alpha = 0.18 })
+        end
+        plot.line("scaled", xs, ys, { color = theme.accent, line_weight = 2.0 })
         plot.finish()
     end
 end
@@ -547,6 +571,7 @@ test.describe('standalone browser UI pieces', () => {
     const before = await waitUiStats(page, 'explorer', { minFrames: 3, expectErrorCard: false }, consoleLines);
     expect(before.state).toBe('ready');
     expect(before.errorCard).toBe(false);
+    expect(before.canvasPrimitivesDrawn).toBeGreaterThan(0);
     expect(before.stateValues.gain).toBe(1.5);
     expect(before.stateValues.boost_clicks).toBe(0);
 
@@ -564,6 +589,7 @@ test.describe('standalone browser UI pieces', () => {
     await page.mouse.move(1, 1);
 
     const after = await waitUiStats(page, 'explorer', { minFrames: before.frames + 1, expectErrorCard: false, expectClicks: 1 }, consoleLines);
+    expect(after.canvasPrimitivesDrawn).toBeGreaterThan(0);
     expect(after.stateValues.boost_clicks).toBe(1);
     expect(after.stateValues.gain).toBe(2);
 
@@ -763,6 +789,7 @@ test.describe('app-versus-browser UI piece parity', () => {
     const pagePanel = shotBefore.state.panels.find((p: Json) => p.id === repPanel.id);
     expect(pagePanel, `panel ${repPanel.id} present`).toBeDefined();
     expect(pagePanel.rect).toEqual(repPanel.rect);
+    expect(shotBefore.uiStats.explorer.canvasPrimitivesDrawn).toBeGreaterThan(0);
     expect(shotBefore.uiStats.explorer.stateValues).toEqual(rep.states_before);
 
     // Verify widget bounding boxes (browser content-local shifted by panel content origin == native area coords).
@@ -809,6 +836,7 @@ test.describe('app-versus-browser UI piece parity', () => {
       expectClicks: Number(rep.states_after.boost_clicks),
     }, consoleLines);
 
+    expect(shotAfter.uiStats.explorer.canvasPrimitivesDrawn).toBeGreaterThan(0);
     expect(shotAfter.uiStats.explorer.stateValues).toEqual(rep.states_after);
     runStageComparison('healthy_after', 'parity-ui-healthy-after', appAfter, shotAfter);
 

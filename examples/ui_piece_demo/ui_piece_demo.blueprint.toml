@@ -53,7 +53,7 @@ options = { format = "Latest {value:.3f}  |  Gain {gain:.2f}  |  Boosts {boosts:
 [[program]]
 id = "signal_ui"
 title = "Signal Explorer"
-piece = { name = "signal_explorer", version = 1, from = "workspace", hash = "sha256:feca04740d499953d3a182a4e0fd7af74541c725f04ffd4e49a97e41de3e180d" }
+piece = { name = "signal_explorer", version = 1, from = "workspace", hash = "sha256:236b1f11ead45e5af308b75be8d81db7ee15c5db3b101b80fc26e2999557c8af" }
 panel = "explorer"
 params = { default_gain = 1.5 }
 

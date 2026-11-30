@@ -4,7 +4,7 @@
 
 namespace caliper_ui {
 
-// Built-in Luau type declarations for the Caliper UI piece host surface.
+// Built-in Luau type declarations for the Caliper UI piece v1 host surface.
 inline constexpr std::string_view kUiPieceDefinitions = R"luau(
 export type UiContext = {
     width: number,
@@ -20,26 +20,155 @@ export type SeriesData = {
     y: { number },
 }
 
+export type SliderOpts = {
+    logarithmic: boolean?,
+    format: string?,
+}
+
+export type InputTextOpts = {
+    hint: string?,
+    max_length: number?,
+    enter_only: boolean?,
+}
+
+export type TableOpts = {
+    borders: boolean?,
+    row_bg: boolean?,
+    resizable: boolean?,
+    scroll_y: boolean?,
+    width: number?,
+    height: number?,
+}
+
 export type PlotOpts = {
     width: number?,
     height: number?,
     x_label: string?,
     y_label: string?,
+    x_min: number?,
+    x_max: number?,
+    y_min: number?,
+    y_max: number?,
+    x_log: boolean?,
+    y_log: boolean?,
+    legend: boolean?,
+}
+
+export type PlotSpec = {
+    color: number?,
+    line_weight: number?,
+    fill_color: number?,
+    fill_alpha: number?,
+    marker: string?,
+    marker_size: number?,
+    bar_size: number?,
+    horizontal: boolean?,
+}
+
+export type CanvasRect = {
+    x: number,
+    y: number,
+    w: number,
+    h: number,
 }
 
 declare ui: {
+    row: (fn: () -> ()) -> (),
+    same_line: (offset: number?, spacing: number?) -> (),
+    column: (fn: () -> ()) -> (),
+    group: (fn: () -> ()) -> (),
+    separator: () -> (),
+    spacing: () -> (),
+    dummy: (w: number, h: number) -> (),
+    indent: (w: number, fn: () -> ()) -> (),
+    scroll: (id: string, w: number, h: number, fn: () -> ()) -> (),
+    begin_table: (id: string, cols: number, flags: TableOpts?) -> boolean,
+    table_setup_column: (label: string, width: number?) -> (),
+    table_headers_row: () -> (),
+    table_next_row: () -> (),
+    table_next_column: () -> boolean,
+    end_table: () -> (),
+    tabs: (id: string, items: { string }, current: number?) -> (number, boolean),
+    begin_tab_bar: (id: string) -> boolean,
+    begin_tab_item: (label: string) -> boolean,
+    end_tab_item: () -> (),
+    end_tab_bar: () -> (),
+    collapsing_header: (label: string, default_open: boolean?) -> boolean,
+    avail_size: () -> (number, number),
+
     text: (text: string) -> (),
     text_muted: (text: string) -> (),
     text_mono: (text: string) -> (),
     button: (label: string, width: number?, height: number?) -> boolean,
-    slider: (label: string, value: number, min: number, max: number) -> (number, boolean),
+    small_button: (label: string) -> boolean,
     checkbox: (label: string, value: boolean) -> (boolean, boolean),
+    toggle: (label: string, value: boolean) -> (boolean, boolean),
+    slider: (label: string, value: number, min: number, max: number, opts: SliderOpts?) -> (number, boolean),
+    slider_int: (label: string, value: number, min: number, max: number) -> (number, boolean),
+    range: (label: string, lo: number, hi: number, min: number, max: number, opts: SliderOpts?) -> (number, number, boolean),
+    input_text: (label: string, value: string, opts: InputTextOpts?) -> (string, boolean),
+    combo: (label: string, current: number, items: { string }) -> (number, boolean),
+    segmented: (label: string, current: number, items: { string }) -> (number, boolean),
+    selectable: (label: string, selected: boolean) -> boolean,
+    progress_bar: (fraction: number, label: string?) -> (),
+    tooltip: (text: string) -> (),
 }
 
 declare plot: {
     begin: (title: string, opts: PlotOpts?) -> boolean,
-    line: ((label: string, ys: { number }) -> ()) & ((label: string, xs: { number }, ys: { number }) -> ()),
+    line: ((label: string, ys: { number }, style: PlotSpec?) -> ())
+        & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
+    scatter: (label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> (),
+    bars: ((label: string, values: { number }, style: PlotSpec?) -> ())
+        & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
+    shaded: ((label: string, xs: { number }, y1: { number }, style: PlotSpec?) -> ())
+        & ((label: string, xs: { number }, y1: { number }, y2: { number } | number, style: PlotSpec?) -> ()),
+    vline: (label: string, xs: { number } | number, style: PlotSpec?) -> (),
+    hline: (label: string, ys: { number } | number, style: PlotSpec?) -> (),
+    hovered: () -> boolean,
+    mouse_pos: () -> (number, number),
     finish: () -> (),
+}
+
+declare canvas: {
+    reserve: (id: string, w: number, h: number) -> CanvasRect,
+    line: (x1: number, y1: number, x2: number, y2: number, color: number, thickness: number?) -> (),
+    rect: (x: number, y: number, w: number, h: number, color: number, thickness: number?) -> (),
+    rect_filled: (x: number, y: number, w: number, h: number, color: number) -> (),
+    circle: (cx: number, cy: number, r: number, color: number, thickness: number?) -> (),
+    circle_filled: (cx: number, cy: number, r: number, color: number) -> (),
+    polyline: (points: { { number } } | { number }, color: number, closed: boolean?, thickness: number?) -> (),
+    text: (x: number, y: number, text: string, color: number, mono: boolean?) -> (),
+}
+
+declare theme: {
+    ground: number,
+    deep: number,
+    plate: number,
+    plate_hover: number,
+    rule: number,
+    rule_faint: number,
+    text: number,
+    secondary: number,
+    faint: number,
+    accent: number,
+    line: number,
+    flat_point: number,
+    warning: number,
+    status_error: number,
+    error_text: number,
+    status_run: number,
+    status_wait: number,
+    ui_size: number,
+    small_size: number,
+    mono_size: number,
+    text_scale: number,
+    row_height: number,
+    pad: number,
+    gap: number,
+    colormap: (name: string, t: number) -> number,
+    rgba: (r: number, g: number, b: number, a: number?) -> number,
+    with_alpha: (color: number, alpha: number) -> number,
 }
 
 declare state: {

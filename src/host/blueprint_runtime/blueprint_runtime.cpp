@@ -1175,14 +1175,19 @@ caliper_ui::UiLookColors to_ui_look(const BlueprintLook& L) {
     out.ui_size = L.ui_size;
     out.small_size = L.small_size;
     out.mono_size = L.mono_size;
+    out.text_scale = L.text_scale;
     out.ground = L.ground;
+    out.deep = L.deep;
     out.plate = L.plate;
+    out.plate_hover = L.plate_hover;
+    out.rule = L.rule;
     out.rule_faint = L.rule_faint;
     out.text = L.text;
     out.secondary = L.secondary;
     out.faint = L.faint;
     out.accent = L.accent;
     out.line = L.line;
+    out.flat_point = L.flat_point;
     return out;
 }
 

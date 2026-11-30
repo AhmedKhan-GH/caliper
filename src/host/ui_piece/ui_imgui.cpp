@@ -1,4 +1,4 @@
-#include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
 #include "ui/sternbild_fonts.h"
@@ -28,179 +28,49 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_frame_ms == b.max_frame_ms &&
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
-           a.max_commands == b.max_commands;
+           a.max_commands == b.max_commands &&
+           a.max_canvas_primitives == b.max_canvas_primitives;
 }
 
-class ImGuiUiBackend final : public UiBackend {
-public:
-    ImGuiUiBackend(const UiLookColors& look, std::vector<UiWidgetRect>& widgets)
-        : look_(look), widgets_(widgets) {}
-
-    void text(std::string_view content, bool muted, bool mono) override {
-        ImFont* font = mono ? look_.mono_font : look_.ui_font;
-        const float size = mono ? look_.mono_size : look_.ui_size;
-        const ImU32 color = muted
-            ? (look_.secondary ? look_.secondary : sternbild::col::secondary)
-            : (look_.text ? look_.text : sternbild::col::parchment);
-
-        const bool pushed_font = (font != nullptr);
-        if (pushed_font)
-            ImGui::PushFont(font, size);
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
-        ImGui::TextUnformatted(content.data(), content.data() + content.size());
-        ImGui::PopStyleColor();
-        if (pushed_font)
-            ImGui::PopFont();
-    }
-
-    bool button(std::string_view label, float width, float height) override {
-        const std::string label_str(label);
-        const bool clicked = ImGui::Button(label_str.c_str(), ImVec2(width, height));
-        record_last_item("button", label_str);
-        return clicked;
-    }
-
-    std::pair<double, bool> slider(
-        std::string_view label,
-        double value,
-        double min_v,
-        double max_v) override {
-        const std::string label_str(label);
-        double lo = min_v;
-        double hi = max_v;
-        if (lo > hi)
-            std::swap(lo, hi);
-        double current = value;
-        const bool changed = ImGui::SliderScalar(
-            label_str.c_str(),
-            ImGuiDataType_Double,
-            &current,
-            &lo,
-            &hi);
-        record_last_item("slider", label_str);
-        return {current, changed};
-    }
-
-    std::pair<bool, bool> checkbox(std::string_view label, bool value) override {
-        const std::string label_str(label);
-        bool current = value;
-        const bool changed = ImGui::Checkbox(label_str.c_str(), &current);
-        record_last_item("checkbox", label_str);
-        return {current, changed};
-    }
-
-    bool plot_begin(std::string_view title, const UiPlotOptions& opts) override {
-        const std::string title_str(title);
-        const ImU32 ground = look_.ground ? look_.ground : sternbild::col::ground;
-        const ImU32 rule_faint = look_.rule_faint ? look_.rule_faint : sternbild::col::rule_faint;
-        const ImU32 secondary = look_.secondary ? look_.secondary : sternbild::col::secondary;
-        const ImU32 faint = look_.faint ? look_.faint : sternbild::col::faint;
-
-        ImPlot::PushStyleColor(ImPlotCol_FrameBg, IM_COL32_BLACK_TRANS);
-        ImPlot::PushStyleColor(ImPlotCol_PlotBg, sternbild::col::deep);
-        ImPlot::PushStyleColor(ImPlotCol_PlotBorder, sternbild::col::rule);
-        ImPlot::PushStyleColor(ImPlotCol_LegendBg, sternbild::with_alpha(ground, 230));
-        ImPlot::PushStyleColor(ImPlotCol_LegendBorder, sternbild::col::rule);
-        ImPlot::PushStyleColor(ImPlotCol_LegendText, secondary);
-        ImPlot::PushStyleColor(ImPlotCol_InlayText, secondary);
-        ImPlot::PushStyleColor(ImPlotCol_AxisText, faint);
-        ImPlot::PushStyleColor(ImPlotCol_AxisGrid, rule_faint);
-        ImPlot::PushStyleColor(ImPlotCol_AxisTick, sternbild::col::rule);
-        ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f, 6.0f));
-        ImPlot::PushStyleVar(ImPlotStyleVar_LabelPadding, ImVec2(5.0f, 4.0f));
-        ImPlot::PushStyleVar(ImPlotStyleVar_MajorTickLen, ImVec2(4.0f, 4.0f));
-        ImPlot::PushStyleVar(ImPlotStyleVar_MinorTickLen, ImVec2(2.0f, 2.0f));
-        ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.0f, 0.05f));
-
-        plot_pushed_font_ = (look_.mono_font != nullptr);
-        if (plot_pushed_font_)
-            ImGui::PushFont(look_.mono_font, std::max(10.0f, look_.mono_size - 1.0f));
-
-        const float w = (opts.width == 0.0f) ? -1.0f : opts.width;
-        const float h = (opts.height <= 0.0f) ? 180.0f : opts.height;
-        const ImPlotFlags flags = ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect;
-        const bool opened = ImPlot::BeginPlot(title_str.c_str(), ImVec2(w, h), flags);
-        if (!opened) {
-            pop_plot_style();
-            return false;
-        }
-
-        const char* x_lbl = opts.x_label.empty() ? nullptr : opts.x_label.c_str();
-        const char* y_lbl = opts.y_label.empty() ? nullptr : opts.y_label.c_str();
-        ImPlot::SetupAxes(x_lbl, y_lbl, ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-
-        active_plot_title_ = title_str;
-        plot_style_active_ = true;
-        return true;
-    }
-
-    void plot_line(
-        std::string_view label,
-        const double* xs,
-        const double* ys,
-        std::size_t count) override {
-        if (!plot_style_active_ || count == 0 || !xs || !ys)
-            return;
-        const std::string label_str(label);
-        ImPlot::PlotLine(label_str.c_str(), xs, ys, static_cast<int>(count));
-    }
-
-    void plot_finish() override {
-        if (!plot_style_active_)
-            return;
-        const ImVec2 plot_pos = ImPlot::GetPlotPos();
-        const ImVec2 plot_size = ImPlot::GetPlotSize();
-        ImPlot::EndPlot();
-
-        const ImVec2 rmin = ImGui::GetItemRectMin();
-        const ImVec2 rmax = ImGui::GetItemRectMax();
-        if (rmax.x > rmin.x && rmax.y > rmin.y) {
-            widgets_.push_back(UiWidgetRect{
-                "plot",
-                active_plot_title_,
-                {rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y},
-            });
-        } else {
-            widgets_.push_back(UiWidgetRect{
-                "plot",
-                active_plot_title_,
-                {plot_pos.x, plot_pos.y, plot_size.x, plot_size.y},
-            });
-        }
-
-        pop_plot_style();
-        plot_style_active_ = false;
-        active_plot_title_.clear();
-    }
-
-private:
-    void pop_plot_style() {
-        if (plot_pushed_font_) {
-            ImGui::PopFont();
-            plot_pushed_font_ = false;
-        }
-        ImPlot::PopStyleVar(5);
-        ImPlot::PopStyleColor(10);
-    }
-
-    void record_last_item(const char* kind, const std::string& label) {
-        const ImVec2 rmin = ImGui::GetItemRectMin();
-        const ImVec2 rmax = ImGui::GetItemRectMax();
-        widgets_.push_back(UiWidgetRect{
-            kind,
-            label,
-            {rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y},
-        });
-    }
-
-    const UiLookColors& look_;
-    std::vector<UiWidgetRect>& widgets_;
-    std::string active_plot_title_;
-    bool plot_style_active_ = false;
-    bool plot_pushed_font_ = false;
-};
-
 }  // namespace
+
+ImGuiUiBackend::ImGuiUiBackend(
+    const UiLookColors& look,
+    ImVec2 panel_min,
+    ImVec2 panel_max,
+    std::vector<UiWidgetRect>& widgets)
+    : look_(look),
+      panel_min_(panel_min),
+      panel_max_(panel_max),
+      widgets_(widgets) {}
+
+void ImGuiUiBackend::before_item() {
+    if (manual_same_line_pending_) {
+        manual_same_line_pending_ = false;
+        if (!flow_stack_.empty())
+            ++flow_stack_.back().item_count;
+        return;
+    }
+    if (!flow_stack_.empty() && flow_stack_.back().is_row) {
+        if (flow_stack_.back().item_count > 0)
+            ImGui::SameLine();
+        ++flow_stack_.back().item_count;
+    }
+}
+
+void ImGuiUiBackend::record_last_item(const char* kind, const std::string& label) {
+    const ImVec2 rmin = ImGui::GetItemRectMin();
+    const ImVec2 rmax = ImGui::GetItemRectMax();
+    record_rect_item(kind, label, rmin, rmax);
+}
+
+void ImGuiUiBackend::record_rect_item(const char* kind, const std::string& label, ImVec2 rmin, ImVec2 rmax) {
+    widgets_.push_back(UiWidgetRect{
+        kind,
+        label,
+        {rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y},
+    });
+}
 
 UiLookColors sternbild_ui_look() {
     UiLookColors l;
@@ -209,14 +79,19 @@ UiLookColors sternbild_ui_look() {
     l.ui_size = sternbild::font_size::ui;
     l.small_size = sternbild::font_size::ui_small;
     l.mono_size = sternbild::font_size::ui_small;
+    l.text_scale = 1.0f;
     l.ground = sternbild::col::ground;
+    l.deep = sternbild::col::deep;
     l.plate = sternbild::col::plate;
+    l.plate_hover = sternbild::col::plate_hover;
+    l.rule = sternbild::col::rule;
     l.rule_faint = sternbild::col::rule_faint;
     l.text = sternbild::col::parchment;
     l.secondary = sternbild::col::secondary;
     l.faint = sternbild::col::faint;
     l.accent = sternbild::col::bronze;
     l.line = sternbild::col::parchment;
+    l.flat_point = sternbild::col::flat_point;
     return l;
 }
 
@@ -417,13 +292,14 @@ UiPanelDrawOutput UiPanelHost::draw(
         ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoBackground);
 
-    ImGuiUiBackend backend(look, out.widgets);
+    ImGuiUiBackend backend(look, content_min, content_max, out.widgets);
     UiFrameResult res = impl_->vm.frame(frame_input, backend);
 
     out.steps_used = res.steps_used;
     out.memory_bytes = res.memory_bytes;
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
+    out.canvas_primitives_drawn = res.canvas_primitives_drawn;
 
     if (!res.ok()) {
         cp.recover();

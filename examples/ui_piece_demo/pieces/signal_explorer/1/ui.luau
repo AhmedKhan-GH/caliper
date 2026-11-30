@@ -11,6 +11,8 @@ local function fallback_series(count: number, scale: number, phase: number): ({ 
     return xs, ys
 end
 
+local overlay_mode: number = 2
+
 local function draw(ctx: UiContext): ()
     local default_gain: number = params.get("default_gain") or 1.5
     local raw_gain: any = state.get("gain")
@@ -31,25 +33,34 @@ local function draw(ctx: UiContext): ()
         state.set("gain", gain)
     end
 
-    local next_show, show_changed = ui.checkbox("Show baseline", show_baseline)
-    if show_changed then
-        show_baseline = next_show
-        state.set("show_baseline", show_baseline)
+    ui.row(function(): ()
+        local next_show, show_changed = ui.checkbox("Show baseline", show_baseline)
+        if show_changed then
+            show_baseline = next_show
+            state.set("show_baseline", show_baseline)
+        end
+
+        if ui.button("Boost +0.5") then
+            gain = math.min(4.0, gain + 0.5)
+            clicks = clicks + 1
+            state.set("gain", gain)
+            state.set("boost_clicks", clicks)
+        end
+
+        if ui.button("Reset") then
+            gain = default_gain
+            clicks = 0
+            state.set("gain", gain)
+            state.set("boost_clicks", clicks)
+        end
+    end)
+
+    local next_mode, mode_changed = ui.segmented("Overlay", overlay_mode, { "Line", "Band" })
+    if mode_changed then
+        overlay_mode = next_mode
     end
 
-    if ui.button("Boost +0.5") then
-        gain = math.min(4.0, gain + 0.5)
-        clicks = clicks + 1
-        state.set("gain", gain)
-        state.set("boost_clicks", clicks)
-    end
-
-    if ui.button("Reset") then
-        gain = default_gain
-        clicks = 0
-        state.set("gain", gain)
-        state.set("boost_clicks", clicks)
-    end
+    ui.progress_bar(gain / 4.0, string.format("Gain %.0f%%", (gain / 4.0) * 100.0))
 
     local raw_series = sources.series("raw")
     local xs: { number }
@@ -74,16 +85,28 @@ local function draw(ctx: UiContext): ()
 
     ui.text_mono(string.format("gain=%.2f  peak=%.3f  boosts=%d", gain, peak, clicks))
 
-    local plot_height: number = math.max(160, ctx.height - 170)
+    local strip = canvas.reserve("viridis_strip", 256, 18)
+    local sx0 = math.floor(strip.x)
+    local sy0 = math.floor(strip.y)
+    for i = 0, 15 do
+        canvas.rect_filled(sx0 + i * 16, sy0, 16, 18, theme.colormap("viridis", i / 15))
+    end
+    canvas.rect(sx0, sy0, 256, 18, theme.rule, 1.0)
+
+    local plot_height: number = math.max(160, ctx.height - 230)
     if plot.begin("Scaled Signal", { height = plot_height, x_label = "step", y_label = "amplitude" }) then
-        plot.line("scaled", xs, scaled)
+        plot.hline("zero", 0.0, { color = theme.rule })
+        if overlay_mode == 2 and #xs > 0 then
+            plot.shaded("envelope", xs, scaled, 0.0, { fill_color = theme.accent, fill_alpha = 0.18 })
+        end
+        plot.line("scaled", xs, scaled, { color = theme.accent, line_weight = 2.0 })
         if show_baseline then
             local base_series = sources.series("baseline")
             if base_series ~= nil and #base_series.y > 0 then
-                plot.line("baseline", base_series.x, base_series.y)
+                plot.line("baseline", base_series.x, base_series.y, { color = theme.secondary })
             else
                 local bxs, bys = fallback_series(#xs, 0.5, 0.0)
-                plot.line("baseline", bxs, bys)
+                plot.line("baseline", bxs, bys, { color = theme.secondary })
             end
         end
         plot.finish()
