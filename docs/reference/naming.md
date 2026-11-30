@@ -47,7 +47,7 @@ Established public names that predate a rule stay valid only when the registry l
 
 ## Shared Strings
 
-Common prefixes, custom elements, program names, and file extensions come from one canonical definition. Code generators copy these values into C++, Python, and TypeScript.
+Common prefixes, bundle identifiers, custom elements, program names, and file extensions come from one canonical definition. Code generators copy these values into C++, Python, and TypeScript.
 
 | Name | Category | Value | Meaning |
 |---|---|---|---|
@@ -63,6 +63,8 @@ Common prefixes, custom elements, program names, and file extensions come from o
 | `program_agent` | `program` | `caliper-agent` | Executable name of Caliper Agent. |
 | `instrument_manifest_ext` | `extension` | `.caliper.toml` | File extension for instrument manifest files. |
 | `blueprint_manifest_ext` | `extension` | `.blueprint.toml` | File extension for blueprint source files. |
+| `app_bundle_id` | `bundle` | `ai.caliperapp.caliper` | macOS bundle identifier (`CFBundleIdentifier`) for `Caliper.app`. |
+| `app_bundle_name` | `bundle` | `Caliper.app` | macOS application bundle directory name for Caliper App. |
 
 ## Retired Names
 

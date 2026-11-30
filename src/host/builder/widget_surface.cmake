@@ -25,8 +25,13 @@ add_library(caliper_widget_surface STATIC
     ${_widget_dir}/diff_card.cpp)
 # Where the app finds caliper-agent's package and the command table until the
 # sidecar is packaged with a Python runtime (widget_app.h); only this file.
-set_source_files_properties(${_widget_dir}/widget_app.cpp PROPERTIES
-    COMPILE_DEFINITIONS "CALIPER_WIDGET_AGENT_SOURCE=\"${CMAKE_SOURCE_DIR}\"")
+if(CALIPER_PACKAGE_BUILD)
+    set_source_files_properties(${_widget_dir}/widget_app.cpp PROPERTIES
+        COMPILE_DEFINITIONS "CALIPER_WIDGET_AGENT_SOURCE=\"\"")
+else()
+    set_source_files_properties(${_widget_dir}/widget_app.cpp PROPERTIES
+        COMPILE_DEFINITIONS "CALIPER_WIDGET_AGENT_SOURCE=\"${CMAKE_SOURCE_DIR}\"")
+endif()
 target_include_directories(caliper_widget_surface PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_widget_surface PUBLIC caliper_blueprint_runtime caliper_builder_session caliper_builder_acp
     caliper_builder_agent)

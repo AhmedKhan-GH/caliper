@@ -4,6 +4,7 @@
 // ============================================================================
 
 #include "ui/sternbild_fonts.h"
+#include "app_paths.h"
 #include "../env_gen.h"
 
 #include <imgui.h>
@@ -18,13 +19,6 @@
 #include <string>
 #include <system_error>
 #include <vector>
-
-#ifdef __APPLE__
-  #include <mach-o/dyld.h>
-#elif defined(_WIN32)
-  #define WIN32_LEAN_AND_MEAN
-  #include <windows.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -45,25 +39,6 @@ std::string g_searched;
 bool is_file(const fs::path& path) {
     std::error_code ec;
     return fs::is_regular_file(path, ec);
-}
-
-// The same lookup main.cpp uses for <exe dir>/instruments.
-std::string exe_dir() {
-    std::string dir;
-#ifdef __APPLE__
-    char path_buf[1024];
-    uint32_t path_size = sizeof(path_buf);
-    if (_NSGetExecutablePath(path_buf, &path_size) == 0)
-        dir = fs::path(path_buf).parent_path().string();
-#elif defined(_WIN32)
-    char path_buf[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, path_buf, MAX_PATH) > 0)
-        dir = fs::path(path_buf).parent_path().string();
-#else
-    std::error_code ec;
-    dir = fs::read_symlink("/proc/self/exe", ec).parent_path().string();
-#endif
-    return dir;
 }
 
 // Vertical metrics as fractions of the ImGui size. stb_truetype, and so ImGui,
@@ -204,10 +179,15 @@ FontPaths default_font_paths() {
     std::vector<std::string> candidates;
     if (const char* env = std::getenv(caliper_env::kFontsDir); env && *env)
         candidates.emplace_back(env);
-    if (const std::string dir = exe_dir(); !dir.empty())
-        candidates.push_back((fs::path(dir) / "assets" / "fonts").string());
+    if (const std::string dir = caliper::executable_dir(); !dir.empty()) {
+        const fs::path exe(dir);
+        candidates.push_back((exe.parent_path() / "Resources" / "fonts").lexically_normal().string());
+        candidates.push_back((exe / "assets" / "fonts").string());
+    }
 #ifdef CALIPER_TOKEN_FONTS_DIR
-    candidates.emplace_back(CALIPER_TOKEN_FONTS_DIR);
+    const char* token_fonts = CALIPER_TOKEN_FONTS_DIR;
+    if (token_fonts[0] != '\0')
+        candidates.emplace_back(token_fonts);
 #endif
 
     // First directory that really holds the UI face: a stale or half-copied

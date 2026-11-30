@@ -392,6 +392,26 @@ copies = [
     { file = "src/host/builder/side_chat_agents.cpp", pattern = 'const std::string suffix = "(?P<value>\.blueprint\.toml)";' },
 ]
 
+[fixed.app_bundle_id]
+category = "bundle"
+value = "ai.caliperapp.caliper"
+summary = "macOS bundle identifier (`CFBundleIdentifier`) for `Caliper.app`."
+source = "cmake/Info.plist.in sets `CFBundleIdentifier` to `ai.caliperapp.caliper` under the `caliperapp.ai` domain."
+status = "active"
+copies = [
+    { file = "cmake/Info.plist.in", pattern = '<string>(?P<value>ai\.caliperapp\.caliper)</string>' },
+]
+
+[fixed.app_bundle_name]
+category = "bundle"
+value = "Caliper.app"
+summary = "macOS application bundle directory name for Caliper App."
+source = "cmake/CaliperBundle.cmake assembles `Caliper.app` with `Info.plist`, executables, fonts, and icon assets."
+status = "active"
+copies = [
+    { file = "cmake/CaliperBundle.cmake", pattern = 'set\(_bundle_app "\$\{CMAKE_BINARY_DIR\}/(?P<value>Caliper\.app)"\)' },
+]
+
 # ---------------------------------------------------------------------------
 # Retired Terms
 # ---------------------------------------------------------------------------

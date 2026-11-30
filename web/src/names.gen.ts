@@ -33,4 +33,6 @@ export const FIXED = {
   program_agent: "caliper-agent",
   instrument_manifest_ext: ".caliper.toml",
   blueprint_manifest_ext: ".blueprint.toml",
+  app_bundle_id: "ai.caliperapp.caliper",
+  app_bundle_name: "Caliper.app",
 } as const satisfies Readonly<Record<string, string>>;

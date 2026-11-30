@@ -86,6 +86,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_DUCKDB_DATA_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `data.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
 | `CALIPER_DUCKDB_ARTIFACTS_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_THREADS`. |
 | `CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
+| `CALIPER_LOGIN_SHELL` | `string` | `auto` | Controls startup login-shell environment loading on macOS (`auto` when `SHLVL` and `TERM` are unset, `1` to force, `0` to skip). |
 | `CALIPER_WATCHDOG_SILENCE_MS` | `string` | `30000` | Sets the default silence limit in milliseconds or duration syntax (`500ms`, `30s`, `2m`) for progress watchdogs when no specific variable applies. |
 | `CALIPER_ACP_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for ACP setup requests and before the side chat marks a turn `STALLED`. |
 | `CALIPER_MCP_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for Caliper MCP loopback HTTP requests while no socket bytes progress. |

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <system_error>
+#include <vector>
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -192,10 +193,26 @@ std::string app_data_path(const std::string& filename) {
 
 std::string executable_dir() {
 #ifdef __APPLE__
+    std::string raw;
     char buf[4096];
     uint32_t size = sizeof(buf);
-    if (_NSGetExecutablePath(buf, &size) != 0) return {};
-    return fs::path(buf).parent_path().string();
+    if (_NSGetExecutablePath(buf, &size) == 0) {
+        raw = buf;
+    } else if (size > 0) {
+        std::vector<char> dyn(size);
+        if (_NSGetExecutablePath(dyn.data(), &size) != 0) return {};
+        raw = dyn.data();
+    } else {
+        return {};
+    }
+    std::error_code ec;
+    fs::path exe = fs::canonical(fs::path(raw), ec);
+    if (ec) {
+        ec.clear();
+        exe = fs::weakly_canonical(fs::path(raw), ec);
+        if (ec) exe = fs::path(raw);
+    }
+    return exe.parent_path().string();
 #elif defined(_WIN32)
     char buf[MAX_PATH];
     const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
@@ -210,7 +227,16 @@ std::string executable_dir() {
 
 std::string shipped_instruments_dir() {
     const std::string dir = executable_dir();
-    return dir.empty() ? std::string() : (fs::path(dir) / "instruments").string();
+    if (dir.empty()) return {};
+#ifdef __APPLE__
+    const fs::path exe_dir(dir);
+    if (exe_dir.filename() == "MacOS") {
+        const fs::path plugins = exe_dir.parent_path() / "PlugIns";
+        std::error_code ec;
+        if (fs::is_directory(plugins, ec)) return plugins.string();
+    }
+#endif
+    return (fs::path(dir) / "instruments").string();
 }
 
 std::string user_instruments_dir() {
@@ -221,6 +247,83 @@ std::string user_instruments_dir() {
 
 std::string default_workspace_dir() {
     return (fs::path(app_data_location()) / "workspace").string();
+}
+
+std::string bundle_resources_dir() {
+#ifdef __APPLE__
+    const std::string dir = executable_dir();
+    if (dir.empty()) return {};
+    const fs::path exe_dir(dir);
+    if (exe_dir.filename() == "MacOS") {
+        const fs::path res = (exe_dir.parent_path() / "Resources").lexically_normal();
+        std::error_code ec;
+        if (fs::is_directory(res, ec)) {
+            std::error_code can_ec;
+            const fs::path canon = fs::canonical(res, can_ec);
+            return (can_ec ? res : canon).string();
+        }
+    }
+#endif
+    return {};
+}
+
+std::string managed_runtime_dir() {
+    // Calling app_data_location() in a guarded run without an explicit safe
+    // CALIPER_DATA_DIR (or embed override) terminates the process.
+    const auto can_query_app_data = []() -> bool {
+        if (!g_override_root.empty()) return true;
+        if (app_data_guard_reason().empty()) return true;
+        const char* env = std::getenv(caliper_env::kDataDir);
+        return env && *env && !is_or_under(fs::path(env), os_app_data_dir());
+    };
+
+    const bool app_data_safe = can_query_app_data();
+    std::string data_dir;
+    if (app_data_safe) {
+        data_dir = app_data_location();
+        std::error_code ec;
+        if (fs::is_directory(fs::path(data_dir) / "venv", ec)) return data_dir;
+    }
+
+    const std::string exe = executable_dir();
+    if (!exe.empty()) {
+        const fs::path exe_path(exe);
+        std::error_code ec;
+#ifdef __APPLE__
+        if (exe_path.filename() == "MacOS" && exe_path.parent_path().filename() == "Contents") {
+            const fs::path app_dir = exe_path.parent_path().parent_path();
+            const fs::path app_parent = app_dir.parent_path();
+            if (app_parent.filename() == "Applications") {
+                const fs::path prefix_share =
+                    (app_parent.parent_path() / "share" / "caliper").lexically_normal();
+                if (fs::is_directory(prefix_share / "venv", ec)) return prefix_share.string();
+                ec.clear();
+            }
+            const fs::path direct_share =
+                (app_parent / "share" / "caliper").lexically_normal();
+            if (fs::is_directory(direct_share / "venv", ec)) return direct_share.string();
+            ec.clear();
+        }
+#endif
+        const fs::path rel_share =
+            (exe_path.parent_path() / "share" / "caliper").lexically_normal();
+        if (fs::is_directory(rel_share / "venv", ec)) return rel_share.string();
+    }
+
+    return app_data_safe ? data_dir : std::string();
+}
+
+std::string managed_python_executable() {
+    const std::string dir = managed_runtime_dir();
+    if (dir.empty()) return {};
+#ifdef _WIN32
+    const fs::path py = fs::path(dir) / "venv" / "Scripts" / "python.exe";
+#else
+    const fs::path py = fs::path(dir) / "venv" / "bin" / "python";
+#endif
+    std::error_code ec;
+    if (fs::is_regular_file(py, ec)) return py.string();
+    return {};
 }
 
 } // namespace caliper

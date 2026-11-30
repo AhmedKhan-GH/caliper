@@ -227,7 +227,7 @@ NAMES_RETIRED_KEYS: frozenset[str] = frozenset(
     }
 )
 NAMES_FIXED_CATEGORIES: frozenset[str] = frozenset(
-    {"prefix", "element", "program", "extension"}
+    {"prefix", "bundle", "element", "program", "extension"}
 )
 NAMES_PY_RESERVED_CONSTS: frozenset[str] = frozenset(
     {"PRODUCTS", "PRODUCT_TITLES", "FIXED"}
@@ -1691,7 +1691,7 @@ def render_names_doc(data: dict[str, Any]) -> str:
             "## Shared Strings",
             "",
             (
-                "Common prefixes, custom elements, program names, and file extensions "
+                "Common prefixes, bundle identifiers, custom elements, program names, and file extensions "
                 "come from one canonical definition. "
                 "Code generators copy these values into C++, Python, and TypeScript."
             ),
