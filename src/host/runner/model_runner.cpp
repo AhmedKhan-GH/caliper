@@ -1,6 +1,7 @@
 // The app's model runner (model_runner.h, design/hosted-runs.md).
 #include "model_runner.h"
 
+#include "../../app_paths.h"
 #include "../../caliper_codes.gen.h"
 #include "../env_gen.h"
 #include "run_connection.h"
@@ -565,6 +566,8 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
 #endif
         std::error_code ec;
         if (fs::exists(venv, ec)) return venv.u8string();
+        const std::string managed = caliper::managed_python_executable();
+        if (!managed.empty()) return managed;
     }
     // An absolute path is used as it is, so that a virtual environment's
     // interpreter keeps its environment.

@@ -1,0 +1,16 @@
+[project]
+name = "caliper-agent-runtime"
+version = "0.1.0"
+description = "Locked dependency set for the private Caliper Agent Python environment"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "websockets",
+    "Pillow",
+    "pydantic-ai-slim[anthropic]>=2.74.0,<3",
+    "anthropic>=2.14.0,<3",
+    "openai>=3.59.0,<4",
+]
+
+[tool.uv]
+package = false

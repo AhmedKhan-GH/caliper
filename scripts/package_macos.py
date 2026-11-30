@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Package an Apple Silicon macOS release directory for Caliper.
+
+Builds or accepts a prebuilt Caliper.app bundle and a macosx_14_0_arm64 Python
+wheel, bundles the wheel and locked agent runtime requirements into
+Caliper.app/Contents/Resources/python/, re-signs and verifies the bundle, checks
+the minimum macOS 14.0 target on all Mach-O binaries and the wheel, and writes:
+
+  - Caliper-macos-arm64.tar.gz
+  - install.sh
+  - caliper-*.whl
+  - SHA256SUMS
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AGENT_DIR = REPO_ROOT / "src" / "builder" / "agent"
+UV_LOCK_SRC = AGENT_DIR / "uv.lock"
+REQ_LOCK_SRC = AGENT_DIR / "requirements.lock"
+INSTALL_SCRIPT_SRC = REPO_ROOT / "scripts" / "install.sh"
+BUILD_WASM_SCRIPT = REPO_ROOT / "scripts" / "build_wasm.py"
+CHECK_MACOS_MIN_SCRIPT = REPO_ROOT / "scripts" / "check_macos_min.py"
+PACKAGE_WEB_DIR = REPO_ROOT / "python" / "caliper" / "_web"
+
+WASM_VIEW_FILES = (
+    "caliper-views-loader.js",
+    "caliper-views.js",
+    "caliper-views.wasm",
+)
+MACOS_MIN_VERSION = "14.0"
+ARCHIVE_NAME = "Caliper-macos-arm64.tar.gz"
+INSTALLER_NAME = "install.sh"
+CHECKSUMS_NAME = "SHA256SUMS"
+
+
+class PackageError(RuntimeError):
+    """Raised when a packaging prerequisite, build step, or check fails."""
+
+
+def _run(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> None:
+    print("+", " ".join(cmd), flush=True)
+    try:
+        subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise PackageError(
+            f"command failed with exit code {exc.returncode}: {' '.join(cmd)}"
+        ) from exc
+    except OSError as exc:
+        raise PackageError(f"failed to execute {cmd[0]}: {exc}") from exc
+
+
+def _find_tool(name: str, fallback: str | None = None) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    if fallback and os.access(fallback, os.X_OK):
+        return fallback
+    raise PackageError(f"required tool not found on PATH: {name}")
+
+
+def wasm_views_present(web_dir: Path = PACKAGE_WEB_DIR) -> bool:
+    """Return True when all WebAssembly view assets exist and are non-empty."""
+    for name in WASM_VIEW_FILES:
+        path = web_dir / name
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+    return True
+
+
+def sha256_file(path: Path) -> str:
+    """Compute the lowercase hexadecimal SHA-256 digest of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_sha256sums(out_dir: Path, filenames: list[str]) -> Path:
+    """Write a standard SHA256SUMS manifest for the named files in out_dir."""
+    lines: list[str] = []
+    for name in filenames:
+        target = out_dir / name
+        if not target.is_file():
+            raise PackageError(f"cannot checksum missing release file: {target}")
+        lines.append(f"{sha256_file(target)}  {name}\n")
+    sums_path = out_dir / CHECKSUMS_NAME
+    sums_path.write_text("".join(lines), encoding="utf-8")
+    return sums_path
+
+
+def _ensure_wasm_views(skip_wasm: bool) -> None:
+    if wasm_views_present():
+        return
+    if skip_wasm:
+        print(
+            "package_macos: WebAssembly views missing in python/caliper/_web; "
+            "continuing because --skip-wasm was set",
+            file=sys.stderr,
+        )
+        return
+    if not BUILD_WASM_SCRIPT.is_file():
+        raise PackageError(f"missing WASM build helper: {BUILD_WASM_SCRIPT}")
+    _run([sys.executable, str(BUILD_WASM_SCRIPT)], cwd=REPO_ROOT)
+    if not wasm_views_present():
+        raise PackageError(
+            f"WebAssembly build finished without populating {PACKAGE_WEB_DIR}"
+        )
+
+
+def _build_app_bundle(work_dir: Path) -> Path:
+    cmake = _find_tool("cmake")
+    build_dir = work_dir / "cmake-package"
+    env = dict(os.environ)
+    env["MACOSX_DEPLOYMENT_TARGET"] = MACOS_MIN_VERSION
+
+    configure_cmd = [
+        cmake,
+        "-S",
+        str(REPO_ROOT),
+        "-B",
+        str(build_dir),
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DCMAKE_OSX_DEPLOYMENT_TARGET={MACOS_MIN_VERSION}",
+        "-DCALIPER_PACKAGE_BUILD=ON",
+        "-DCALIPER_WITH_TORCH=OFF",
+        "-DBUILD_TESTS=OFF",
+        "-DCALIPER_WGSL_FROM_SOURCE=ON",
+    ]
+    if not (build_dir / "CMakeCache.txt").is_file() and shutil.which("ninja"):
+        configure_cmd.extend(["-G", "Ninja"])
+
+    _run(configure_cmd, cwd=REPO_ROOT, env=env)
+    _run(
+        [cmake, "--build", str(build_dir), "--target", "caliper-bundle", "--parallel"],
+        cwd=REPO_ROOT,
+        env=env,
+    )
+
+    bundle = build_dir / "Caliper.app"
+    if not bundle.is_dir():
+        raise PackageError(f"caliper-bundle did not produce {bundle}")
+    return bundle
+
+
+def _build_wheel(work_dir: Path, python_version: str) -> Path:
+    uv = _find_tool("uv", fallback="/opt/homebrew/bin/uv")
+    wheels_dir = work_dir / "wheels"
+    wheels_dir.mkdir(parents=True, exist_ok=True)
+    for stale in wheels_dir.glob("caliper-*.whl"):
+        stale.unlink()
+
+    env = dict(os.environ)
+    env["MACOSX_DEPLOYMENT_TARGET"] = MACOS_MIN_VERSION
+
+    _run(
+        [
+            uv,
+            "build",
+            "--wheel",
+            "--python",
+            python_version,
+            "--out-dir",
+            str(wheels_dir),
+            str(REPO_ROOT),
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+    )
+
+    wheels = sorted(wheels_dir.glob("caliper-*.whl"))
+    if len(wheels) != 1:
+        raise PackageError(
+            f"expected exactly one caliper-*.whl in {wheels_dir}, found {len(wheels)}"
+        )
+    wheel = wheels[0]
+    if "macosx_14_0_arm64" not in wheel.name:
+        raise PackageError(
+            f"built wheel does not carry macosx_14_0_arm64 tag: {wheel.name}"
+        )
+    return wheel
+
+
+def _validate_inputs(
+    app_bundle: Path | None,
+    wheel: Path | None,
+) -> None:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        raise PackageError(
+            f"package_macos.py requires Apple Silicon macOS (Darwin arm64), "
+            f"got {platform.system()} {platform.machine()}"
+        )
+
+    for required in (UV_LOCK_SRC, REQ_LOCK_SRC, INSTALL_SCRIPT_SRC, CHECK_MACOS_MIN_SCRIPT):
+        if not required.is_file():
+            raise PackageError(f"missing required repository file: {required}")
+
+    if app_bundle is not None:
+        if not app_bundle.is_dir():
+            raise PackageError(f"--app-bundle directory does not exist: {app_bundle}")
+        if not (app_bundle / "Contents" / "Info.plist").is_file():
+            raise PackageError(f"--app-bundle lacks Contents/Info.plist: {app_bundle}")
+        if not (app_bundle / "Contents" / "MacOS" / "caliper").is_file():
+            raise PackageError(f"--app-bundle lacks Contents/MacOS/caliper: {app_bundle}")
+
+    if wheel is not None:
+        if not wheel.is_file() or not wheel.name.endswith(".whl"):
+            raise PackageError(f"--wheel must point to an existing .whl file: {wheel}")
+
+
+def stage_bundle(
+    app_bundle: Path,
+    wheel: Path,
+    stage_dir: Path,
+    *,
+    uv_lock: Path = UV_LOCK_SRC,
+    requirements_lock: Path = REQ_LOCK_SRC,
+) -> Path:
+    """Create a clean staged Caliper.app containing the wheel and lockfiles."""
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    staged_app = stage_dir / "Caliper.app"
+    shutil.copytree(app_bundle, staged_app, symlinks=True)
+
+    py_dir = staged_app / "Contents" / "Resources" / "python"
+    py_dir.mkdir(parents=True, exist_ok=True)
+    for stale in py_dir.glob("caliper-*.whl"):
+        stale.unlink()
+
+    shutil.copy2(wheel, py_dir / wheel.name)
+    shutil.copy2(uv_lock, py_dir / "uv.lock")
+    shutil.copy2(requirements_lock, py_dir / "requirements.lock")
+    return staged_app
+
+
+def _resign_and_verify(staged_app: Path, wheel: Path) -> None:
+    macos_dir = staged_app / "Contents" / "MacOS"
+    caliper_bin = macos_dir / "caliper"
+    mcp_bin = macos_dir / "caliper-mcp"
+    if not caliper_bin.is_file():
+        raise PackageError(f"staged bundle lacks Contents/MacOS/caliper: {staged_app}")
+
+    _run(["/usr/bin/xattr", "-cr", str(staged_app)])
+
+    if mcp_bin.is_file():
+        _run(["/usr/bin/codesign", "--force", "--sign", "-", str(mcp_bin)])
+    _run(["/usr/bin/codesign", "--force", "--sign", "-", str(caliper_bin)])
+    _run(["/usr/bin/codesign", "--force", "--sign", "-", str(staged_app)])
+    _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(staged_app)])
+
+    check_targets = [str(caliper_bin)]
+    if mcp_bin.is_file():
+        check_targets.append(str(mcp_bin))
+    check_targets.append(str(wheel))
+    _run(
+        [
+            sys.executable,
+            str(CHECK_MACOS_MIN_SCRIPT),
+            MACOS_MIN_VERSION,
+            *check_targets,
+        ],
+        cwd=REPO_ROOT,
+    )
+
+
+def _emit_release_artifacts(stage_dir: Path, wheel: Path, out_dir: Path) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    archive_path = out_dir / ARCHIVE_NAME
+    tar_env = dict(os.environ)
+    tar_env["COPYFILE_DISABLE"] = "1"
+    _run(
+        [
+            "/usr/bin/tar",
+            "-czf",
+            str(archive_path),
+            "-C",
+            str(stage_dir),
+            "Caliper.app",
+        ],
+        env=tar_env,
+    )
+
+    installer_dest = out_dir / INSTALLER_NAME
+    if INSTALL_SCRIPT_SRC.resolve() != installer_dest.resolve():
+        shutil.copy2(INSTALL_SCRIPT_SRC, installer_dest)
+    os.chmod(installer_dest, 0o755)
+
+    wheel_dest = out_dir / wheel.name
+    if wheel.resolve() != wheel_dest.resolve():
+        shutil.copy2(wheel, wheel_dest)
+
+    return write_sha256sums(out_dir, [ARCHIVE_NAME, INSTALLER_NAME, wheel.name])
+
+
+def package_release(
+    *,
+    out_dir: Path,
+    app_bundle: Path | None = None,
+    wheel: Path | None = None,
+    skip_wasm: bool = False,
+    work_dir: Path | None = None,
+    python_version: str = "3.12",
+) -> Path:
+    """Package Caliper.app, wheel, installer, and SHA256SUMS into out_dir."""
+    _validate_inputs(app_bundle, wheel)
+
+    tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        if work_dir is None:
+            tmp_ctx = tempfile.TemporaryDirectory(prefix="caliper-package-macos-")
+            resolved_work = Path(tmp_ctx.name)
+        else:
+            resolved_work = work_dir.resolve()
+            resolved_work.mkdir(parents=True, exist_ok=True)
+
+        if wheel is None:
+            _ensure_wasm_views(skip_wasm)
+
+        resolved_bundle = (
+            app_bundle.resolve()
+            if app_bundle is not None
+            else _build_app_bundle(resolved_work)
+        )
+        resolved_wheel = (
+            wheel.resolve()
+            if wheel is not None
+            else _build_wheel(resolved_work, python_version)
+        )
+
+        stage_dir = resolved_work / "stage"
+        staged_app = stage_bundle(resolved_bundle, resolved_wheel, stage_dir)
+        _resign_and_verify(staged_app, resolved_wheel)
+
+        resolved_out = out_dir.resolve()
+        sums_path = _emit_release_artifacts(stage_dir, resolved_wheel, resolved_out)
+        print(f"package_macos: wrote release artifacts to {resolved_out}")
+        print(f"package_macos: checksums written to {sums_path}")
+        return sums_path
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Package a distributable Apple Silicon macOS release directory."
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        required=True,
+        help="Output directory for Caliper-macos-arm64.tar.gz, install.sh, wheel, and SHA256SUMS.",
+    )
+    parser.add_argument(
+        "--app-bundle",
+        type=Path,
+        default=None,
+        help="Path to a prebuilt Caliper.app bundle (builds caliper-bundle if omitted).",
+    )
+    parser.add_argument(
+        "--wheel",
+        type=Path,
+        default=None,
+        help="Path to a prebuilt caliper-*.whl wheel (builds wheel via uv if omitted).",
+    )
+    parser.add_argument(
+        "--skip-wasm",
+        action="store_true",
+        help="Skip building WebAssembly views when they are absent from python/caliper/_web.",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help="Optional working directory for CMake build, wheels, and staging.",
+    )
+    parser.add_argument(
+        "--python",
+        default="3.12",
+        help="Python version passed to uv build --wheel when building the wheel (default: 3.12).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        package_release(
+            out_dir=args.out_dir,
+            app_bundle=args.app_bundle,
+            wheel=args.wheel,
+            skip_wasm=args.skip_wasm,
+            work_dir=args.work_dir,
+            python_version=args.python,
+        )
+    except PackageError as exc:
+        print(f"package_macos: error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

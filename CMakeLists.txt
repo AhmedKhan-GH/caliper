@@ -713,6 +713,7 @@ add_executable(caliper
     # the out-of-line part of host_cli.h. Compiled wherever host_cli.h
     # dispatches (here and in caliper_tests).
     src/host/cli_build.cpp
+    src/host/cli_setup.cpp
     src/host/host_cli.cpp
     src/host/login_shell_env.cpp
     # The builder session in the app (src/host/builder/app_session.h) and the
