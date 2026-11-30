@@ -1,7 +1,0 @@
-{"files": [
-  {"path": "attribution.py", "tab": "attribution.py", "half": "Derive", "lang": "python"},
-  {"path": "word_attribution/1/piece.toml", "tab": "piece.toml", "half": "Manifest", "lang": "toml"},
-  {"path": "word_attribution/1/common.wgsl", "tab": "common.wgsl", "half": "Shared", "lang": "wgsl"},
-  {"path": "word_attribution/1/derive.wgsl", "tab": "derive.wgsl", "half": "Derive", "lang": "wgsl"},
-  {"path": "word_attribution/1/draw.wgsl", "tab": "draw.wgsl", "half": "Draw", "lang": "wgsl"}
-]}
