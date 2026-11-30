@@ -1,0 +1,166 @@
+# .github/workflows/release.yml
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag for draft release'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  LIBTORCH_VERSION: 2.5.1
+  ACCEPTANCE_TORCH_VERSION: 2.15.0
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install ninja uv
+      - run: ./init-submodules.sh
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/caliper/mnist
+          key: mnist-dataset-v1
+      - id: emscripten-pin
+        run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
+      - name: Install Emscripten
+        env:
+          EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
+        run: |
+          if [ ! -x "$HOME/emsdk/emsdk" ]; then
+            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          echo "EMSDK=$HOME/emsdk" >> "$GITHUB_ENV"
+      - name: Check the Rust toolchain
+        run: |
+          if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
+            echo "::error::The runner image has no Rust toolchain (rustc and cargo), which the WGSL compiler build needs"
+            exit 1
+          fi
+          rustc --version
+          cargo --version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-registry-macos-arm64-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-macos-arm64-
+            caliper-wgsl-source-macos-arm64-
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/uv
+          key: uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-${{ hashFiles('pyproject.toml', 'src/builder/agent/requirements.lock') }}
+          restore-keys: |
+            uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
+            uv-acceptance-macos-arm64-interp-
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: Build WebAssembly views
+        run: python3 scripts/build_wasm.py
+      - name: Package macOS release artifacts
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+          CMAKE_OBJC_COMPILER_LAUNCHER: sccache
+          CMAKE_OBJCXX_COMPILER_LAUNCHER: sccache
+          CMAKE_ARGS: >-
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+            -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
+        run: |
+          python3 scripts/package_macos.py \
+            --out-dir "$RUNNER_TEMP/dist" \
+            --work-dir "$RUNNER_TEMP/pkg-build"
+      - name: Gate release with clean-prefix acceptance check
+        run: |
+          python3 scripts/acceptance_packaged_install.py \
+            --dist-dir "$RUNNER_TEMP/dist" \
+            --work-dir "$RUNNER_TEMP/accept" \
+            --mnist-data-dir "$HOME/.cache/caliper/mnist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: caliper-macos-arm64
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+      - name: Create or update draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          TAG="$RELEASE_TAG"
+          if [ -z "$TAG" ]; then
+            echo "::error::Release tag must not be empty"
+            exit 1
+          fi
+
+          DIST_DIR="$RUNNER_TEMP/dist"
+          WHEELS=("$DIST_DIR"/caliper-*.whl)
+          if [ "${#WHEELS[@]}" -eq 0 ]; then
+            echo "::error::No caliper-*.whl found in $DIST_DIR"
+            exit 1
+          fi
+          ASSETS=(
+            "$DIST_DIR/Caliper-macos-arm64.tar.gz"
+            "$DIST_DIR/install.sh"
+            "${WHEELS[@]}"
+            "$DIST_DIR/SHA256SUMS"
+          )
+          for asset in "${ASSETS[@]}"; do
+            if [ ! -f "$asset" ]; then
+              echo "::error::Missing expected release artifact: $asset"
+              exit 1
+            fi
+          done
+
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$TAG" --json isDraft -q .isDraft)"
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::Release $TAG is already published (isDraft=$IS_DRAFT); refusing to modify a non-draft release"
+              exit 1
+            fi
+            gh release upload "$TAG" --clobber "${ASSETS[@]}"
+          else
+            if [ "$EVENT_NAME" = "push" ] || git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes "${ASSETS[@]}"
+            else
+              gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --generate-notes "${ASSETS[@]}"
+            fi
+          fi
+
+          test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true"
+      - if: always()
+        run: sccache --show-stats

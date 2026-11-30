@@ -1,0 +1,975 @@
+#!/usr/bin/env python3
+"""Clean-prefix acceptance test for packaged Apple Silicon macOS Caliper builds.
+
+Verifies an end-to-end clean-machine installation from a release directory
+produced by scripts/package_macos.py without touching /Applications,
+/usr/local, real ~/Library, or /tmp:
+
+  1. Isolated clean environment with minimal system PATH and seeded ~/.zprofile
+     exposing an ACP v1 stub agent.
+  2. Idempotent installation via install.sh --from <dist> --prefix <work>/prefix
+     executed twice.
+  3. CLI health checks (caliper info, caliper list, caliper setup --json),
+     optional feature installation (caliper setup examples), and private
+     caliper-agent invocation.
+  4. Canonical MNIST live streaming (caliper.watch) with Finder-like hidden
+     Caliper.app attachment, automatic login-shell environment loading, ACP v1
+     agent discovery, and live catalog inspection through bundled caliper-mcp.
+  5. Clean uninstall verifying both preserved user profile content and zero
+     leftover files in a fresh home directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+CLEAN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+PROFILE_BEGIN = "# >>> caliper initialize >>>"
+PROFILE_END = "# <<< caliper initialize <<<"
+LOGIN_MARKER_VALUE = "login_shell_ok"
+STREAM_URL_RE = re.compile(r"or open (http://127\.0\.0\.1:\d+/\?token=[A-Za-z0-9_-]+)")
+MCP_PROTOCOL_VERSION = "2025-11-25"
+
+
+class AcceptanceError(RuntimeError):
+    """Raised when an acceptance check fails."""
+
+
+def _log(message: str) -> None:
+    print(f"[acceptance] {message}", flush=True)
+
+
+def _assert(condition: bool, message: str) -> None:
+    if not condition:
+        raise AcceptanceError(message)
+
+
+def _run(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    cwd: Path | None = None,
+    timeout: float = 600.0,
+    label: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    shown = label or " ".join(cmd)
+    _log(f"+ {shown}")
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AcceptanceError(
+            f"command timed out after {timeout:.0f}s: {shown}\n"
+            f"stdout:\n{exc.stdout or ''}\nstderr:\n{exc.stderr or ''}"
+        ) from exc
+    except OSError as exc:
+        raise AcceptanceError(f"failed to run {shown}: {exc}") from exc
+
+    if proc.returncode != 0:
+        raise AcceptanceError(
+            f"command exited with code {proc.returncode}: {shown}\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        )
+    return proc
+
+
+def _resolve_uv_cache_dir(outer_home: Path) -> str | None:
+    env_cache = os.environ.get("UV_CACHE_DIR", "").strip()
+    if env_cache:
+        candidate = Path(env_cache).expanduser()
+        if candidate.is_dir():
+            return str(candidate.resolve())
+    default_cache = outer_home / ".cache" / "uv"
+    if default_cache.is_dir():
+        return str(default_cache.resolve())
+    return None
+
+
+def _resolve_mnist_data_dir(arg: Path | None, outer_home: Path) -> Path:
+    if arg is not None:
+        return arg.expanduser().resolve()
+    env_dir = os.environ.get("CALIPER_MNIST_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return (outer_home / ".cache" / "caliper" / "mnist").resolve()
+
+
+def _prepare_work_dir(work_dir: Path, outer_home: Path) -> Path:
+    resolved = work_dir.expanduser().resolve()
+    forbidden = {Path("/"), outer_home.resolve(), Path("/Applications"), Path("/usr"), Path("/tmp")}
+    _assert(
+        resolved not in forbidden and not str(resolved).startswith("/tmp/"),
+        f"refusing unsafe --work-dir: {resolved}",
+    )
+    if resolved.exists():
+        shutil.rmtree(resolved)
+    resolved.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
+def _validate_dist_dir(dist_dir: Path) -> Path:
+    resolved = dist_dir.expanduser().resolve()
+    _assert(resolved.is_dir(), f"--dist-dir does not exist: {resolved}")
+    for name in ("install.sh", "Caliper-macos-arm64.tar.gz", "SHA256SUMS"):
+        _assert((resolved / name).is_file(), f"--dist-dir is missing {name}: {resolved}")
+    wheels = sorted(resolved.glob("caliper-*.whl"))
+    _assert(len(wheels) >= 1, f"--dist-dir has no caliper-*.whl: {resolved}")
+    return resolved
+
+
+def _write_acp_stub(stub_path: Path, report_path: Path) -> None:
+    """Write a Python 3.9-compatible ACP v1 stub agent for login-shell testing."""
+    stub_source = f"""#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPORT_PATH = Path({str(report_path)!r})
+MCP_PROTOCOL_VERSION = {MCP_PROTOCOL_VERSION!r}
+SESSION_ID = "s1"
+
+
+def send_acp(msg):
+    sys.stdout.write(json.dumps(msg) + "\\n")
+    sys.stdout.flush()
+
+
+def write_report(payload):
+    tmp_path = REPORT_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\\n", encoding="utf-8")
+    os.replace(str(tmp_path), str(REPORT_PATH))
+
+
+def find_caliper_server(session_params):
+    servers = session_params.get("mcpServers") or []
+    for entry in servers:
+        if isinstance(entry, dict) and entry.get("name") == "caliper":
+            return entry
+    for entry in servers:
+        if isinstance(entry, dict) and entry.get("command"):
+            return entry
+    return None
+
+
+def mcp_request(proc, req_id, method, params, timeout=30.0):
+    payload = {{"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}}
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(json.dumps(payload) + "\\n")
+    proc.stdin.flush()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            stderr_text = proc.stderr.read() if proc.stderr is not None else ""
+            raise RuntimeError(f"MCP server closed stdout during {{method}}; stderr={{stderr_text!r}}")
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(msg, dict) and msg.get("id") == req_id and "method" not in msg:
+            return msg
+    raise TimeoutError(f"timed out waiting for MCP response to {{method}}")
+
+
+def mcp_notify(proc, method, params=None):
+    payload = {{"jsonrpc": "2.0", "method": method}}
+    if params is not None:
+        payload["params"] = params
+    assert proc.stdin is not None
+    proc.stdin.write(json.dumps(payload) + "\\n")
+    proc.stdin.flush()
+
+
+def query_live_catalog(server):
+    command = server.get("command", "")
+    args = [str(a) for a in (server.get("args") or [])]
+    env = dict(os.environ)
+    for item in server.get("env") or []:
+        if isinstance(item, dict) and item.get("name"):
+            env[str(item["name"])] = str(item.get("value", ""))
+
+    proc = subprocess.Popen(
+        [command, *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        init_resp = mcp_request(
+            proc,
+            1,
+            "initialize",
+            {{
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {{}},
+                "clientInfo": {{"name": "agy-stub", "version": "1.0.0"}},
+            }},
+        )
+        if "result" not in init_resp:
+            raise RuntimeError(f"MCP initialize failed: {{init_resp}}")
+        mcp_notify(proc, "notifications/initialized")
+
+        last_result = None
+        req_id = 2
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            call_resp = mcp_request(
+                proc,
+                req_id,
+                "tools/call",
+                {{"name": "catalog_list", "arguments": {{}}}},
+            )
+            req_id += 1
+            last_result = call_resp.get("result")
+            if last_result is None:
+                raise RuntimeError(f"MCP catalog_list returned no result: {{call_resp}}")
+            serialized = json.dumps(last_result).lower()
+            if not last_result.get("isError") and ("live:" in serialized or "loss" in serialized):
+                return last_result
+            time.sleep(0.25)
+        return last_result
+    finally:
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+
+def main():
+    session_params = {{}}
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(msg, dict) or "method" not in msg:
+            continue
+
+        method = msg.get("method", "")
+        params = msg.get("params") or {{}}
+        req_id = msg.get("id")
+
+        if method == "initialize":
+            send_acp(
+                {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {{
+                        "protocolVersion": 1,
+                        "agentInfo": {{
+                            "name": "agy-stub",
+                            "title": "Agy Stub",
+                            "version": "1.0.0",
+                        }},
+                        "agentCapabilities": {{
+                            "loadSession": False,
+                            "promptCapabilities": {{
+                                "image": False,
+                                "audio": False,
+                                "embeddedContext": False,
+                            }},
+                            "mcpCapabilities": {{"http": False, "sse": False}},
+                        }},
+                        "authMethods": [],
+                    }},
+                }}
+            )
+        elif method == "session/new":
+            session_params = params
+            send_acp(
+                {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {{
+                        "sessionId": SESSION_ID,
+                        "modes": {{
+                            "currentModeId": "default",
+                            "availableModes": [{{"id": "default", "name": "Default"}}],
+                        }},
+                    }},
+                }}
+            )
+        elif method == "session/prompt":
+            server = find_caliper_server(session_params)
+            report = {{
+                "argv": sys.argv,
+                "path": os.environ.get("PATH", ""),
+                "login_marker": os.environ.get("TEST_LOGIN_MARKER", ""),
+                "mcp_command": server.get("command", "") if isinstance(server, dict) else "",
+                "mcp_args": server.get("args", []) if isinstance(server, dict) else [],
+                "catalog_response": None,
+            }}
+            reply_text = "Inspected live stream catalog."
+            try:
+                if server is None:
+                    raise RuntimeError("session/new did not supply a caliper MCP server")
+                report["catalog_response"] = query_live_catalog(server)
+            except Exception as exc:
+                report["error"] = f"{{type(exc).__name__}}: {{exc}}"
+                reply_text = f"Catalog inspection failed: {{exc}}"
+            write_report(report)
+            send_acp(
+                {{
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {{
+                        "sessionId": SESSION_ID,
+                        "update": {{
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {{"type": "text", "text": reply_text}},
+                        }},
+                    }},
+                }}
+            )
+            send_acp(
+                {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {{"stopReason": "end_turn"}},
+                }}
+            )
+        elif method == "session/cancel":
+            continue
+        elif req_id is not None:
+            send_acp(
+                {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {{"code": -32601, "message": f"Method not found: {{method}}"}},
+                }}
+            )
+
+
+if __name__ == "__main__":
+    main()
+"""
+    stub_path.write_text(stub_source, encoding="utf-8")
+    stub_path.chmod(0o755)
+
+
+def _check_clean_path() -> None:
+    segments = CLEAN_PATH.split(":")
+    for forbidden in ("/opt/homebrew", "/usr/local"):
+        for seg in segments:
+            _assert(
+                not seg.startswith(forbidden),
+                f"CLEAN_PATH must not include {forbidden}: {CLEAN_PATH}",
+            )
+
+
+def _step_install_idempotent(
+    dist_dir: Path,
+    home_dir: Path,
+    prefix_dir: Path,
+    tmp_dir: Path,
+    login_agents_dir: Path,
+    uv_cache_dir: str | None,
+) -> tuple[Path, Path, Path]:
+    _log("Step 2: Running idempotent install twice into isolated prefix")
+    install_sh = dist_dir / "install.sh"
+    env = {
+        "HOME": str(home_dir),
+        "PATH": CLEAN_PATH,
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+    }
+    if uv_cache_dir:
+        env["UV_CACHE_DIR"] = uv_cache_dir
+
+    cmd = ["/bin/sh", str(install_sh), "--from", str(dist_dir), "--prefix", str(prefix_dir)]
+    _run(cmd, env=env, label="install.sh (first pass)")
+    _run(cmd, env=env, label="install.sh (second pass)")
+
+    app_bundle = prefix_dir / "Applications" / "Caliper.app"
+    caliper_bin = app_bundle / "Contents" / "MacOS" / "caliper"
+    caliper_mcp = app_bundle / "Contents" / "MacOS" / "caliper-mcp"
+    cli_link = prefix_dir / "bin" / "caliper"
+    venv_python = prefix_dir / "share" / "caliper" / "venv" / "bin" / "python"
+
+    _assert(app_bundle.is_dir(), f"missing installed app bundle: {app_bundle}")
+    _assert(caliper_bin.is_file() and os.access(caliper_bin, os.X_OK), f"missing executable: {caliper_bin}")
+    _assert(caliper_mcp.is_file() and os.access(caliper_mcp, os.X_OK), f"missing executable: {caliper_mcp}")
+    _assert(cli_link.exists() and os.access(cli_link, os.X_OK), f"missing CLI symlink: {cli_link}")
+    _assert(venv_python.is_file() and os.access(venv_python, os.X_OK), f"missing private python: {venv_python}")
+
+    zprofile = home_dir / ".zprofile"
+    _assert(zprofile.is_file(), f"missing profile file after install: {zprofile}")
+    profile_text = zprofile.read_text(encoding="utf-8")
+    _assert(
+        profile_text.count(PROFILE_BEGIN) == 1,
+        f"expected exactly 1 caliper profile block in {zprofile}, found {profile_text.count(PROFILE_BEGIN)}\n"
+        f"{profile_text}",
+    )
+    _assert(
+        profile_text.count(PROFILE_END) == 1,
+        f"expected exactly 1 caliper profile end marker in {zprofile}",
+    )
+    expected_path_line = f'export PATH="{login_agents_dir}:$PATH"'
+    _assert(
+        expected_path_line in profile_text,
+        f"install.sh did not preserve pre-existing PATH line in {zprofile}:\n{profile_text}",
+    )
+    _assert(
+        f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"' in profile_text,
+        f"install.sh did not preserve TEST_LOGIN_MARKER in {zprofile}",
+    )
+    _log("Idempotent install verified")
+    return app_bundle, cli_link, venv_python
+
+
+def _parse_setup_json(raw: str) -> dict[str, Any]:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AcceptanceError(f"caliper setup --json did not return valid JSON: {exc}\n{raw}") from exc
+    _assert(isinstance(data, dict), f"expected JSON object from caliper setup --json, got: {type(data).__name__}")
+    return data
+
+
+def _feature_map(setup_state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    features = setup_state.get("features")
+    _assert(isinstance(features, list), f"missing features list in setup JSON: {setup_state}")
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in features:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            by_id[entry["id"]] = entry
+    return by_id
+
+
+def _step_cli_and_setup(
+    home_dir: Path,
+    prefix_dir: Path,
+    tmp_dir: Path,
+    uv_cache_dir: str | None,
+) -> None:
+    _log("Step 3: Checking caliper CLI, setup --json, feature installation, and caliper-agent")
+    env = {
+        "HOME": str(home_dir),
+        "PATH": f"{prefix_dir / 'bin'}:{CLEAN_PATH}",
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+    }
+    if uv_cache_dir:
+        env["UV_CACHE_DIR"] = uv_cache_dir
+
+    info_proc = _run(["caliper", "info"], env=env)
+    _assert(
+        "host " in info_proc.stdout and "caliper" in info_proc.stdout.lower(),
+        f"unexpected caliper info output:\n{info_proc.stdout}",
+    )
+
+    _run(["caliper", "list"], env=env)
+
+    before_proc = _run(["caliper", "setup", "--json"], env=env)
+    before = _parse_setup_json(before_proc.stdout)
+    _assert(bool(before.get("python")), f"expected non-empty python path in setup JSON: {before}")
+    _assert(before.get("caliper") is True, f"expected caliper=true in setup JSON: {before}")
+    _assert(before.get("agent") is True, f"expected agent=true in setup JSON: {before}")
+    before_features = _feature_map(before)
+    _assert("examples" in before_features, f"missing examples feature in setup JSON: {before}")
+    _assert(
+        before_features["examples"].get("installed") is False,
+        f"expected examples.installed=false before setup: {before}",
+    )
+
+    _run(["caliper", "setup", "examples"], env=env, timeout=600.0)
+
+    after_proc = _run(["caliper", "setup", "--json"], env=env)
+    after = _parse_setup_json(after_proc.stdout)
+    after_features = _feature_map(after)
+    _assert("torch" in after_features and "examples" in after_features, f"missing features after setup: {after}")
+    _assert(
+        after_features["torch"].get("installed") is True,
+        f"expected torch.installed=true after caliper setup examples: {after}",
+    )
+    _assert(
+        after_features["examples"].get("installed") is True,
+        f"expected examples.installed=true after caliper setup examples: {after}",
+    )
+
+    agent_exe = prefix_dir / "share" / "caliper" / "venv" / "bin" / "caliper-agent"
+    _assert(agent_exe.is_file() and os.access(agent_exe, os.X_OK), f"missing caliper-agent: {agent_exe}")
+    agent_env = dict(env)
+    agent_env["CALIPER_AGENT_OFFLINE"] = "1"
+    _run([str(agent_exe), "--help"], env=agent_env)
+    _log("CLI and feature setup verified")
+
+
+def _terminate_process(proc: subprocess.Popen[str] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError:
+        pass
+
+
+def _step_mnist_and_finder_app(
+    home_dir: Path,
+    prefix_dir: Path,
+    tmp_dir: Path,
+    app_data_dir: Path,
+    workspace_dir: Path,
+    login_agents_dir: Path,
+    report_path: Path,
+    app_bundle: Path,
+    venv_python: Path,
+    mnist_data_dir: Path,
+) -> None:
+    _log("Step 4: Running canonical MNIST + Finder-like Caliper.app attachment + ACP agent discovery")
+    side_chat_path = app_data_dir / "side-chat.json"
+    side_chat_path.write_text(
+        json.dumps({"agent": "antigravity", "open": False}) + "\n",
+        encoding="utf-8",
+    )
+
+    mnist_cmd = [
+        str(venv_python),
+        "-u",
+        "-m",
+        "caliper.examples.mnist",
+        "--mode",
+        "app",
+        "--steps",
+        "30",
+        "--pace",
+        "0.08",
+        "--probe-every",
+        "5",
+        "--wait",
+        "60",
+        "--data-dir",
+        str(mnist_data_dir),
+    ]
+    mnist_env = {
+        "HOME": str(home_dir),
+        "PATH": f"{prefix_dir / 'bin'}:{CLEAN_PATH}",
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+        "CALIPER_DATA_DIR": str(app_data_dir),
+    }
+
+    mnist_stdout_lines: list[str] = []
+    mnist_stderr_lines: list[str] = []
+    stream_url_holder: dict[str, str] = {}
+    stream_ready = threading.Event()
+
+    def _read_mnist_stdout(pipe: Any) -> None:
+        for line in pipe:
+            mnist_stdout_lines.append(line)
+            if "url" not in stream_url_holder:
+                match = STREAM_URL_RE.search(line)
+                if match:
+                    stream_url_holder["url"] = match.group(1)
+                    stream_ready.set()
+
+    def _read_mnist_stderr(pipe: Any) -> None:
+        for line in pipe:
+            mnist_stderr_lines.append(line)
+
+    mnist_proc: subprocess.Popen[str] | None = None
+    app_proc: subprocess.Popen[str] | None = None
+
+    try:
+        _log("+ starting caliper.examples.mnist (--mode app --steps 30)")
+        mnist_proc = subprocess.Popen(
+            mnist_cmd,
+            env=mnist_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        t_out = threading.Thread(target=_read_mnist_stdout, args=(mnist_proc.stdout,), daemon=True)
+        t_err = threading.Thread(target=_read_mnist_stderr, args=(mnist_proc.stderr,), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        deadline = time.monotonic() + 90.0
+        while not stream_ready.is_set() and time.monotonic() < deadline:
+            if mnist_proc.poll() is not None:
+                break
+            stream_ready.wait(timeout=0.2)
+
+        if "url" not in stream_url_holder:
+            _terminate_process(mnist_proc)
+            t_out.join(timeout=5.0)
+            t_err.join(timeout=5.0)
+            raise AcceptanceError(
+                "mnist.py did not print a stream URL before exiting or timing out\n"
+                f"stdout:\n{''.join(mnist_stdout_lines)}\n"
+                f"stderr:\n{''.join(mnist_stderr_lines)}"
+            )
+
+        stream_url = stream_url_holder["url"]
+        _log(f"Captured live stream URL from mnist.py (attached target ready)")
+
+        caliper_exe = app_bundle / "Contents" / "MacOS" / "caliper"
+        app_cmd = [
+            str(caliper_exe),
+            "--hidden",
+            "--url",
+            stream_url,
+            "--api",
+            "--api-port",
+            "0",
+            "--workspace",
+            str(workspace_dir),
+        ]
+        # Minimal Finder-like environment: no SHLVL, no TERM, no login-agents, no prefix/bin.
+        app_env = {
+            "HOME": str(home_dir),
+            "SHELL": "/bin/zsh",
+            "TMPDIR": str(tmp_dir),
+            "PATH": CLEAN_PATH,
+            "CALIPER_DATA_DIR": str(app_data_dir),
+            "CALIPER_AGENT_OFFLINE": "1",
+            "CALIPER_WINDOW_SIZE": "960x600",
+            "CALIPER_EXIT_AFTER": "90",
+            "CALIPER_TEST_BLUEPRINT_UI": (
+                "wait 60; chat open; wait 10; chat focus; wait 5; "
+                "type Inspect live stream; wait 3; key enter; "
+                "chat item stop - DONE; wait 15; quit"
+            ),
+        }
+
+        _log("+ launching Caliper.app --hidden with Finder-like environment")
+        app_proc = subprocess.Popen(
+            app_cmd,
+            env=app_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            app_stdout, app_stderr = app_proc.communicate(timeout=120.0)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process(app_proc)
+            raise AcceptanceError(
+                f"Caliper.app timed out after 120s\nstdout:\n{exc.stdout or ''}\nstderr:\n{exc.stderr or ''}"
+            ) from exc
+
+        try:
+            mnist_rc = mnist_proc.wait(timeout=120.0)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process(mnist_proc)
+            t_out.join(timeout=5.0)
+            t_err.join(timeout=5.0)
+            raise AcceptanceError(
+                "mnist.py timed out after Caliper.app exited\n"
+                f"stdout:\n{''.join(mnist_stdout_lines)}\nstderr:\n{''.join(mnist_stderr_lines)}"
+            ) from exc
+
+        t_out.join(timeout=5.0)
+        t_err.join(timeout=5.0)
+        mnist_stdout = "".join(mnist_stdout_lines)
+        mnist_stderr = "".join(mnist_stderr_lines)
+
+        _assert(
+            app_proc.returncode == 0,
+            f"Caliper.app exited with code {app_proc.returncode}\n"
+            f"stdout:\n{app_stdout}\nstderr:\n{app_stderr}",
+        )
+        _assert(
+            mnist_rc == 0,
+            f"mnist.py exited with code {mnist_rc}\nstdout:\n{mnist_stdout}\nstderr:\n{mnist_stderr}",
+        )
+        _assert(
+            "done  steps=30" in mnist_stdout,
+            f"mnist.py stdout missing 'done  steps=30':\n{mnist_stdout}\nstderr:\n{mnist_stderr}",
+        )
+        _assert(
+            "[renderer] metal" in app_stderr,
+            f"Caliper.app stderr missing '[renderer] metal':\n{app_stderr}",
+        )
+        _assert(
+            "[ui] done" in app_stderr,
+            f"Caliper.app stderr missing '[ui] done':\n{app_stderr}",
+        )
+        _assert(
+            "[ui] stopped" not in app_stderr,
+            f"Caliper.app UI script stopped early:\n{app_stderr}",
+        )
+        _assert(
+            report_path.is_file(),
+            f"ACP stub did not write agent report at {report_path}\nCaliper.app stderr:\n{app_stderr}",
+        )
+
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        _assert(isinstance(report, dict), f"agent report is not a JSON object: {report}")
+        _assert(
+            "error" not in report,
+            f"ACP stub reported an error: {report.get('error')}\nreport={json.dumps(report, indent=2)}",
+        )
+        reported_path = str(report.get("path", ""))
+        reported_path_parts = reported_path.split(":")
+        _assert(
+            str(login_agents_dir) in reported_path_parts,
+            f"login-shell PATH did not propagate {login_agents_dir}: {reported_path!r}",
+        )
+        _assert(
+            str(prefix_dir / "bin") in reported_path_parts,
+            f"login-shell PATH did not include installed CLI bin {prefix_dir / 'bin'}: {reported_path!r}",
+        )
+        _assert(
+            report.get("login_marker") == LOGIN_MARKER_VALUE,
+            f"expected login_marker={LOGIN_MARKER_VALUE!r}, got {report.get('login_marker')!r}",
+        )
+        expected_mcp = (app_bundle / "Contents" / "MacOS" / "caliper-mcp").resolve()
+        reported_mcp = str(report.get("mcp_command", ""))
+        _assert(
+            bool(reported_mcp) and Path(reported_mcp).resolve() == expected_mcp,
+            f"expected mcp_command={expected_mcp}, got {reported_mcp!r}",
+        )
+        catalog_resp = report.get("catalog_response")
+        _assert(
+            isinstance(catalog_resp, dict),
+            f"missing catalog_response in agent report: {json.dumps(report, indent=2)}",
+        )
+        _assert(
+            catalog_resp.get("isError") is not True,
+            f"MCP catalog_list returned an error: {json.dumps(catalog_resp, indent=2)}",
+        )
+        structured = catalog_resp.get("structuredContent")
+        entries = structured.get("entries") if isinstance(structured, dict) else None
+        live_ids = [
+            entry.get("id")
+            for entry in (entries or [])
+            if isinstance(entry, dict) and entry.get("kind") == "live"
+        ]
+        catalog_text = json.dumps(catalog_resp).lower()
+        _assert(
+            bool(live_ids) and ("live:loss" in live_ids or "loss" in catalog_text),
+            f"MCP catalog_list did not include live stream data: {json.dumps(catalog_resp, indent=2)}",
+        )
+        _log("MNIST live streaming, Finder-like login shell discovery, and bundled MCP verified")
+    finally:
+        _terminate_process(app_proc)
+        _terminate_process(mnist_proc)
+
+
+def _step_clean_uninstall(
+    dist_dir: Path,
+    work_dir: Path,
+    home_dir: Path,
+    prefix_dir: Path,
+    tmp_dir: Path,
+    login_agents_dir: Path,
+    uv_cache_dir: str | None,
+) -> None:
+    _log("Step 5: Verifying clean uninstall (preserved profile and fresh home)")
+    install_sh = dist_dir / "install.sh"
+    env = {
+        "HOME": str(home_dir),
+        "PATH": CLEAN_PATH,
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+    }
+    _run(
+        ["/bin/sh", str(install_sh), "--uninstall", "--prefix", str(prefix_dir)],
+        env=env,
+        label="install.sh --uninstall (primary prefix)",
+    )
+    _assert(not prefix_dir.exists(), f"prefix still exists after uninstall: {prefix_dir}")
+
+    zprofile = home_dir / ".zprofile"
+    _assert(zprofile.is_file(), f"pre-existing profile file was unexpectedly deleted: {zprofile}")
+    profile_text = zprofile.read_text(encoding="utf-8")
+    _assert(
+        "caliper initialize" not in profile_text,
+        f"caliper profile block remained in {zprofile} after uninstall:\n{profile_text}",
+    )
+    _assert(
+        f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"' in profile_text,
+        f"user TEST_LOGIN_MARKER line lost from {zprofile} after uninstall:\n{profile_text}",
+    )
+    _assert(
+        f'export PATH="{login_agents_dir}:$PATH"' in profile_text,
+        f"user PATH line lost from {zprofile} after uninstall:\n{profile_text}",
+    )
+
+    clean_home = work_dir / "clean-home"
+    prefix2 = work_dir / "prefix2"
+    clean_home.mkdir(parents=True, exist_ok=True)
+    clean_env = {
+        "HOME": str(clean_home),
+        "PATH": CLEAN_PATH,
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+    }
+    if uv_cache_dir:
+        clean_env["UV_CACHE_DIR"] = uv_cache_dir
+
+    _run(
+        ["/bin/sh", str(install_sh), "--from", str(dist_dir), "--prefix", str(prefix2)],
+        env=clean_env,
+        label="install.sh (fresh home install)",
+    )
+    _assert((prefix2 / "Applications" / "Caliper.app").is_dir(), f"fresh install missing app bundle: {prefix2}")
+    clean_zprofile = clean_home / ".zprofile"
+    _assert(clean_zprofile.is_file(), f"fresh install did not create {clean_zprofile}")
+    _assert(PROFILE_BEGIN in clean_zprofile.read_text(encoding="utf-8"), "fresh install profile missing block")
+
+    _run(
+        ["/bin/sh", str(install_sh), "--uninstall", "--prefix", str(prefix2)],
+        env={
+            "HOME": str(clean_home),
+            "PATH": CLEAN_PATH,
+            "TMPDIR": str(tmp_dir),
+            "SHELL": "/bin/zsh",
+        },
+        label="install.sh --uninstall (fresh home)",
+    )
+    _assert(not prefix2.exists(), f"prefix2 still exists after uninstall: {prefix2}")
+    _assert(not clean_zprofile.exists(), f"fresh home .zprofile was not removed on uninstall: {clean_zprofile}")
+    leftover = sorted(str(p.relative_to(clean_home)) for p in clean_home.rglob("*"))
+    _assert(not leftover, f"fresh home has leftover files after uninstall: {leftover}")
+    _log("Clean uninstall verified")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the unattended clean-prefix packaged macOS acceptance check."
+    )
+    parser.add_argument(
+        "--dist-dir",
+        type=Path,
+        required=True,
+        help="Release directory produced by scripts/package_macos.py.",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        required=True,
+        help="Scratch directory created fresh for this acceptance run.",
+    )
+    parser.add_argument(
+        "--mnist-data-dir",
+        type=Path,
+        default=None,
+        help="MNIST dataset cache directory (defaults to ~/.cache/caliper/mnist before HOME override).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    outer_home = Path.home().resolve()
+    uv_cache_dir = _resolve_uv_cache_dir(outer_home)
+    mnist_data_dir = _resolve_mnist_data_dir(args.mnist_data_dir, outer_home)
+
+    try:
+        _check_clean_path()
+        dist_dir = _validate_dist_dir(args.dist_dir)
+        work_dir = _prepare_work_dir(args.work_dir, outer_home)
+
+        _log("Step 1: Preparing isolated clean environment")
+        home_dir = work_dir / "home"
+        prefix_dir = work_dir / "prefix"
+        tmp_dir = work_dir / "tmp"
+        app_data_dir = work_dir / "app-data"
+        workspace_dir = work_dir / "workspace"
+        login_agents_dir = work_dir / "login-agents"
+        for directory in (home_dir, tmp_dir, app_data_dir, workspace_dir, login_agents_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+
+        report_path = work_dir / "agent-report.json"
+        _write_acp_stub(login_agents_dir / "agy", report_path)
+        (home_dir / ".zprofile").write_text(
+            f'export PATH="{login_agents_dir}:$PATH"\n'
+            f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"\n',
+            encoding="utf-8",
+        )
+
+        app_bundle, _cli_link, venv_python = _step_install_idempotent(
+            dist_dir=dist_dir,
+            home_dir=home_dir,
+            prefix_dir=prefix_dir,
+            tmp_dir=tmp_dir,
+            login_agents_dir=login_agents_dir,
+            uv_cache_dir=uv_cache_dir,
+        )
+        _step_cli_and_setup(
+            home_dir=home_dir,
+            prefix_dir=prefix_dir,
+            tmp_dir=tmp_dir,
+            uv_cache_dir=uv_cache_dir,
+        )
+        _step_mnist_and_finder_app(
+            home_dir=home_dir,
+            prefix_dir=prefix_dir,
+            tmp_dir=tmp_dir,
+            app_data_dir=app_data_dir,
+            workspace_dir=workspace_dir,
+            login_agents_dir=login_agents_dir,
+            report_path=report_path,
+            app_bundle=app_bundle,
+            venv_python=venv_python,
+            mnist_data_dir=mnist_data_dir,
+        )
+        _step_clean_uninstall(
+            dist_dir=dist_dir,
+            work_dir=work_dir,
+            home_dir=home_dir,
+            prefix_dir=prefix_dir,
+            tmp_dir=tmp_dir,
+            login_agents_dir=login_agents_dir,
+            uv_cache_dir=uv_cache_dir,
+        )
+    except AcceptanceError as exc:
+        print(f"[acceptance] FAILED: {exc}", file=sys.stderr, flush=True)
+        return 1
+
+    _log("ALL PACKAGED INSTALL ACCEPTANCE CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
