@@ -354,7 +354,8 @@ public:
         }
         const std::pair<const char*, std::vector<std::string>> halves[] = {
             {"derive", {"time_ms", "memory_mb", "every", "passes"}},
-            {"draw", {"camera", "frame_ms", "memory_mb", "buffers", "targets", "passes", "pick", "text"}}};
+            {"draw", {"camera", "frame_ms", "memory_mb", "buffers", "targets", "passes", "pick", "text"}},
+            {"ui", {"frame_ms"}}};
         for (const auto& [key, order] : halves) {
             auto it = j.find(key);
             if (it == j.end()) continue;
@@ -370,7 +371,7 @@ public:
         }
         if (auto it = j.find("files"); it != j.end()) {
             out_ += "\n[" + prefix + "files]\n";
-            table(*it, {"common", "derive", "draw"}, false, "");
+            table(*it, {"common", "derive", "draw", "ui"}, false, "");
         }
         return out_;
     }

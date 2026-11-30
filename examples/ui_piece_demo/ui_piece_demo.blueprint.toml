@@ -1,0 +1,66 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Signal Gain Explorer"
+description = "Interactive Luau UI piece with shared state and live signal plot."
+
+[[source]]
+id = "signal"
+catalog = "table:signal"
+
+[[state]]
+id = "gain"
+title = "Gain"
+type = "number"
+default = 1.5
+min = 0.1
+max = 4.0
+
+[[state]]
+id = "show_baseline"
+title = "Show Baseline"
+type = "boolean"
+default = true
+
+[[state]]
+id = "boost_clicks"
+title = "Boost Clicks"
+type = "integer"
+default = 0
+min = 0
+max = 10000
+
+[[panel]]
+id = "explorer"
+primitive = "ui"
+title = "Signal Explorer"
+bind = { raw = "signal.raw", baseline = "signal.baseline" }
+
+[[panel]]
+id = "raw_series"
+primitive = "series"
+title = "Source Signal"
+bind = { x = "signal.step", y = ["signal.raw", "signal.baseline"] }
+options = { x_label = "step", y_label = "amplitude" }
+
+[[panel]]
+id = "summary"
+primitive = "text"
+title = "Shared State"
+bind = { value = "signal.raw" }
+options = { format = "Latest {value:.3f}  |  Gain {gain:.2f}  |  Boosts {boosts:d}", fields = { gain = { state = "gain" }, boosts = { state = "boost_clicks" } } }
+
+[[program]]
+id = "signal_ui"
+title = "Signal Explorer"
+piece = { name = "signal_explorer", version = 1, from = "workspace", hash = "sha256:feca04740d499953d3a182a4e0fd7af74541c725f04ffd4e49a97e41de3e180d" }
+panel = "explorer"
+params = { default_gain = 1.5 }
+
+[layout]
+split = "horizontal"
+ratio = 0.62
+children = [
+    "explorer",
+    { split = "vertical", ratio = 0.72, children = ["raw_series", "summary"] },
+]

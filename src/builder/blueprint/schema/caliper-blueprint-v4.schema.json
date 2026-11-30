@@ -252,7 +252,8 @@
         { "$ref": "#/$defs/panel_table" },
         { "$ref": "#/$defs/panel_image" },
         { "$ref": "#/$defs/panel_text" },
-        { "$ref": "#/$defs/panel_scene" }
+        { "$ref": "#/$defs/panel_scene" },
+        { "$ref": "#/$defs/panel_ui" }
       ]
     },
     "panel_series": {
@@ -584,6 +585,32 @@
         "x": { "$ref": "#/$defs/extension" }
       },
       "anyOf": [ { "required": ["bind"], "properties": { "bind": { "required": ["scene"] } } }, { "required": ["entity"] } ]
+    },
+    "panel_ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "primitive"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "primitive": { "const": "ui" },
+        "title": { "$ref": "#/$defs/title" },
+        "closable": { "type": "boolean" },
+        "bind": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": { "$ref": "#/$defs/binding_or_reference" }
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": { "$ref": "#/$defs/extension" }
+          }
+        },
+        "annotation": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/annotation" } },
+        "x": { "$ref": "#/$defs/extension" }
+      }
     },
     "control": {
       "type": "object",
@@ -1096,6 +1123,7 @@
         },
         "derive": {"$ref": "#/$defs/piece_derive"},
         "draw": {"$ref": "#/$defs/piece_draw"},
+        "ui": {"$ref": "#/$defs/piece_ui"},
         "sample": {
           "type": "array",
           "maxItems": 8,
@@ -1117,9 +1145,22 @@
           "properties": {
             "common": {"type": "string", "maxLength": 65536},
             "derive": {"type": "string", "maxLength": 65536},
-            "draw": {"type": "string", "maxLength": 65536}
+            "draw": {"type": "string", "maxLength": 65536},
+            "ui": {"type": "string", "maxLength": 65536}
           }
         }
+      },
+      "anyOf": [
+        {"required": ["derive"]},
+        {"required": ["draw"]},
+        {"required": ["ui"]}
+      ]
+    },
+    "piece_ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frame_ms": {"type": "number", "exclusiveMinimum": 0, "maximum": 16}
       }
     },
     "piece_input": {

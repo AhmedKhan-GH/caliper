@@ -114,6 +114,13 @@ inline constexpr std::uint64_t kViewerResourceBytesMax = blueprint::piece_limits
 nlohmann::json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& panel_id, const ViewerInputs& in,
                                std::string* digest);
 
+// The UI piece instance targeting a `ui` panel `panel_id`, or null when none
+// targets it: {"id", "title", "piece": {name, version, from, hash}, "state",
+// "error", "frame_ms", "params", "source"}. Checks the pin hash, foreign
+// blueprint review status, and [ui] + ui.luau presence before exposing source.
+nlohmann::json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& panel_id, const ViewerInputs& in,
+                               std::string* digest);
+
 // The result of panel.data for a control `control` of the layout: primitive
 // "control" and `data` {"id", "kind", "title", "bind", "value", "text",
 // "enabled", "why", and "min", "max", "choices" when the control has them}:

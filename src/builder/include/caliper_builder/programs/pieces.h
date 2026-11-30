@@ -80,6 +80,15 @@ inline constexpr const char* kProgramDrawOverTime = caliper_codes::kProgramDrawO
 inline constexpr const char* kProgramDrawTimeout = caliper_codes::kProgramDrawTimeout;         // a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard
 inline constexpr const char* kProgramDrawOverMemory = caliper_codes::kProgramDrawOverMemory;  // over draw.memory_mb
 inline constexpr const char* kProgramBrowserRefused = caliper_codes::kProgramBrowserRefused;   // WebGPU refused a module or a pipeline
+// UI pieces (ui.luau): static check and runtime limits.
+inline constexpr const char* kPieceUiParseError = caliper_codes::kPieceUiParseError;           // Luau syntax or compile error, source over 64 KiB, or forbidden directive
+inline constexpr const char* kPieceUiTypeError = caliper_codes::kPieceUiTypeError;             // Luau strict static type-check error
+inline constexpr const char* kPieceUiCheckTimeout = caliper_codes::kPieceUiCheckTimeout;       // Luau static type check exceeded its time limit
+inline constexpr const char* kProgramUiError = caliper_codes::kProgramUiError;                 // runtime Luau error or missing draw export
+inline constexpr const char* kProgramUiOverMemory = caliper_codes::kProgramUiOverMemory;       // Luau VM heap allocation exceeded its memory limit
+inline constexpr const char* kProgramUiOverSteps = caliper_codes::kProgramUiOverSteps;         // UI piece frame exceeded its step limit
+inline constexpr const char* kProgramUiOverTime = caliper_codes::kProgramUiOverTime;           // UI piece frame exceeded its frame_ms watchdog
+inline constexpr const char* kProgramUiOverLimits = caliper_codes::kProgramUiOverLimits;       // UI piece frame exceeded widget, plot-point or command cap
 
 // ---- bind groups of a composed module (design/programmable-graphics.md, Generated Header)
 inline constexpr std::uint32_t kPreludeVersion = 1;

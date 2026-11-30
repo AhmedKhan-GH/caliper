@@ -1,0 +1,60 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "UI Piece Fixture"
+description = "Validates inline Luau UI pieces and ui panels."
+
+[[source]]
+id = "metrics"
+catalog = "table:run42_metrics"
+
+[[state]]
+id = "gain"
+title = "Gain"
+type = "number"
+default = 1.0
+min = 0.0
+max = 4.0
+
+[[panel]]
+id = "inspector"
+primitive = "ui"
+title = "Gain Inspector"
+bind = { loss = "metrics.loss" }
+
+[[piece]]
+name = "gain_inspector"
+version = 1
+description = "Inline Luau UI piece fixture."
+
+[[piece.params]]
+name = "scale"
+type = "f32"
+default = 1.0
+min = 0.0
+max = 4.0
+
+[piece.ui]
+frame_ms = 4.0
+
+[piece.files]
+ui = '''
+--!strict
+local function draw(ctx: UiContext): ()
+    local raw_gain: any = state.get("gain")
+    local gain: number = if type(raw_gain) == "number" then raw_gain else (params.get("scale") or 1.0)
+    local next_gain, changed = ui.slider("Gain", gain, 0.0, 4.0)
+    if changed then
+        state.set("gain", next_gain)
+    end
+    ui.text_mono(string.format("gain=%.2f (%.0fx%.0f)", gain, ctx.width, ctx.height))
+end
+return { draw = draw }
+'''
+
+[[program]]
+id = "gain_ui"
+title = "Gain Inspector"
+piece = { name = "gain_inspector", version = 1, from = "inline", hash = "sha256:31363f30efea75b3d5b0b7995b41b6c85bf3a708c97a5922f78aba923c4c8f50" }
+panel = "inspector"
+params = { scale = 1.0 }

@@ -257,6 +257,103 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
     return out;
 }
 
+json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& panel_id, const ViewerInputs& in,
+                     std::string* digest) {
+    namespace pg = programs;
+    std::uint64_t h = 1469598103934665603ull;
+    auto finish_digest = [&]() {
+        if (!digest) return;
+        static const char kHex[] = "0123456789abcdef";
+        std::string d(16, '0');
+        for (int i = 15; i >= 0; --i, h >>= 4) d[std::size_t(i)] = kHex[h & 15];
+        *digest = d;
+    };
+    const blueprint::Program* prog = nullptr;
+    for (const blueprint::Program& p : blueprint.programs) {
+        if (p.piece && p.panel.value_or("") == panel_id) {
+            prog = &p;
+            break;
+        }
+    }
+    if (!prog) {
+        mix(&h, "ui.none");
+        finish_digest();
+        return nullptr;
+    }
+    const blueprint::PieceRef& ref = *prog->piece;
+    json item = {{"id", prog->id},
+                 {"title", prog->title ? json(*prog->title) : json(nullptr)},
+                 {"piece",
+                  {{"name", ref.name},
+                   {"version", ref.version},
+                   {"from", blueprint::piece_from_name(ref.from)},
+                   {"hash", ref.hash}}},
+                 {"state", "ready"},
+                 {"error", nullptr},
+                 {"frame_ms", blueprint::piece_limits::kFrameMsDefault},
+                 {"params", json::object()},
+                 {"source", ""}};
+    auto refuse = [&](const std::string& state, const std::string& code, const std::string& message,
+                      int line = 0) -> json {
+        item["state"] = state;
+        item["error"] = {{"code", code}, {"message", message}, {"line", line}};
+        item["source"] = "";
+        mix(&h, prog->id + " " + state + " " + code + " " + message);
+        finish_digest();
+        return item;
+    };
+    const std::string pin = ref.name + "@" + std::to_string(ref.version);
+    if (ref.hash.empty()) {
+        return refuse("refused", caliper_codes::kBlueprintMissingKey, pin_without_hash_message(ref));
+    }
+    const FoundPiece f = in.library ? resolve_blueprint_pin(*in.library, in.workspace, blueprint, ref) : FoundPiece{};
+    if (!in.library || f.error) {
+        return refuse("refused", f.error ? f.error.code : std::string(pg::kPieceMissing),
+                      f.error ? f.error.message : "The piece " + pin + " is not available here.");
+    }
+    const std::string hash = pg::piece_hash(f.piece);
+    if (hash != ref.hash) {
+        return refuse("refused", pg::kPieceHashMismatch,
+                      "The piece " + pin + " has the hash " + hash + ", and the program " + prog->id + " pins " +
+                          ref.hash + ".");
+    }
+    if (blueprint.provenance.foreign) {
+        const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
+        const pg::Verdict v = pg::check_provenance(blueprint.provenance, blueprint::program_target(*prog), hex);
+        if (!v.ok()) {
+            return refuse("review", caliper_codes::kProgramNeedsReview, v.message);
+        }
+    }
+    if (!f.piece.ui) {
+        return refuse("refused", pg::kPieceBadManifest, "The piece " + pin + " has no UI script.");
+    }
+    const auto ui_it = f.piece.files.find("ui.luau");
+    if (ui_it == f.piece.files.end() || ui_it->second.empty()) {
+        return refuse("refused", pg::kPieceBadManifest, "The piece " + pin + " has no ui.luau file.");
+    }
+    const double frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
+    json params = json::object();
+    for (const blueprint::PieceParam& pp : f.piece.params) params[pp.name] = pp.default_value;
+    for (const auto& [name, place] : prog->params) {
+        double v = 0;
+        if (!blueprint::is_reference(place)) {
+            v = std::get<double>(place);
+        } else {
+            const blueprint::Reference& r = std::get<blueprint::Reference>(place);
+            const json now = read_reference(r, in);
+            if (now.is_number() && std::isfinite(now.get<double>())) v = now.get<double>();
+            else if (r.fallback.is_number()) v = r.fallback.get<double>();
+        }
+        params[name] = v;
+    }
+    item["frame_ms"] = frame_ms;
+    item["params"] = params;
+    item["source"] = ui_it->second;
+    mix(&h, prog->id + " " + hash + " " + std::to_string(frame_ms) + " " + params.dump() + " " + ui_it->second);
+    finish_digest();
+    return item;
+}
+
 json control_data_result(const blueprint::Blueprint& blueprint, const blueprint::Control& c, const ViewerInputs& in, RunControl* run,
                          const std::string& version) {
     using T = blueprint::ControlTarget::Kind;

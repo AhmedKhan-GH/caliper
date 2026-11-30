@@ -2,7 +2,7 @@
 
 # Piece Format Reference
 
-A piece defines a portable unit of programmable graphics with `piece.toml` and up to three WGSL files (`common.wgsl`, `derive.wgsl`, `draw.wgsl`).
+A piece defines a portable unit of programmable graphics or interactive UI with `piece.toml` and up to four source files (`common.wgsl`, `derive.wgsl`, `draw.wgsl`, `ui.luau`).
 Library pieces, workspace pieces, and inline `[[piece]]` entries in a blueprint share one schema, one manifest validator, and one SHA-256 content hash.
 The script `scripts/generate_piece_reference.py` generates this page from `piece.h`, `pieces.h`, `piece_checks.cpp`, and `caliper-blueprint-v4.schema.json`.
 Continuous integration runs `python scripts/generate_piece_reference.py --check` and fails when this page drifts from those sources.
@@ -31,6 +31,7 @@ Top-level keys in `piece.toml` or an inline `[[piece]]` table.
 | `depends` | array of `object` | No | max items `8` |
 | `derive` | `piece_derive` | No | None |
 | `draw` | `piece_draw` | No | None |
+| `ui` | `piece_ui` | No | None |
 | `sample` | array of `object` | No | max items `8` |
 | `hash` | `string` | No | pattern `^sha256:\[0-9a-f\]{64}$` |
 | `files` | `object` | No | None |
@@ -133,6 +134,14 @@ Keys of each `[[draw.passes]]` compute or render pass entry.
 | `blend` | `string` | No | enum: `opaque`, `alpha`, `additive` |
 | `depth` | `string` | No | enum: `none`, `test`, `write` |
 | `pick` | `boolean` | No | None |
+
+### UI Table Keys
+
+Keys of the `[ui]` table that runs a sandboxed Luau script in a `ui` panel every frame.
+
+| Key | Type | Required | Constraints |
+|---|---|---|---|
+| `frame_ms` | `number` | No | above `0` to `16` |
 
 ## Manifest Enumerations
 
@@ -246,3 +255,11 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `program.draw_timeout` | `kProgramDrawTimeout` | Host runtime | a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard |
 | `program.draw_over_memory` | `kProgramDrawOverMemory` | Host runtime | over draw.memory_mb |
 | `program.browser_refused` | `kProgramBrowserRefused` | Host runtime | WebGPU refused a module or a pipeline |
+| `piece.ui_parse_error` | `kPieceUiParseError` | UI static check | Luau syntax or compile error, source over 64 KiB, or forbidden directive |
+| `piece.ui_type_error` | `kPieceUiTypeError` | UI static check | Luau strict static type-check error |
+| `piece.ui_check_timeout` | `kPieceUiCheckTimeout` | UI static check | Luau static type check exceeded its time limit |
+| `program.ui_error` | `kProgramUiError` | Host runtime | runtime Luau error or missing draw export |
+| `program.ui_over_memory` | `kProgramUiOverMemory` | Host runtime | Luau VM heap allocation exceeded its memory limit |
+| `program.ui_over_steps` | `kProgramUiOverSteps` | Host runtime | UI piece frame exceeded its step limit |
+| `program.ui_over_time` | `kProgramUiOverTime` | Host runtime | UI piece frame exceeded its frame_ms watchdog |
+| `program.ui_over_limits` | `kProgramUiOverLimits` | Host runtime | UI piece frame exceeded widget, plot-point or command cap |

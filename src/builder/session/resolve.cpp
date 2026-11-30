@@ -315,6 +315,10 @@ public:
             resolve_entities(*panel, out);
             return out;
         }
+        if (panel->primitive == blueprint::Primitive::ui && panel->bind.empty()) {
+            if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
+            return out;
+        }
         Error reference_error;
         const std::vector<BoundSlot> bound = panel_bindings(*panel, ctx, &reference_error);
         if (reference_error) {

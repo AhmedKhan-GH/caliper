@@ -23,12 +23,14 @@
 #include <caliper_builder/blueprint/blueprint.h>
 
 #include "scene/camera.h"   // StartingCamera
+#include "ui_piece/ui_vm.h"
 
 #include <caliper_builder/session/values.h>   // PickFields
 #include <caliper_builder/blueprint/annotation.h>
 #include <caliper_builder/blueprint/entity.h>
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -150,6 +152,10 @@ struct PreparedText {
     nlohmann::json value_json;
 };
 
+struct PreparedUi {
+    std::map<std::string, caliper_ui::UiSeriesData> series;
+};
+
 // The ids of the first four colormaps of the format, as the live views number theirs, plus
 // greys. All sixteen names map to ids 0 to 15 (caliper_builder::blueprint::colormap_id).
 enum BlueprintColormap { kCmapViridis = 0, kCmapMagma = 1, kCmapRdbu = 2, kCmapGreys = 3 };
@@ -180,6 +186,7 @@ struct PreparedPanel {
     PreparedHistogram histogram;
     PreparedTable table;
     PreparedText text;
+    PreparedUi ui;
     // A scene panel (blueprint version 1): the live scene it draws, as catalog.list
     // names it ("model" for live:model), and its options. The runtime draws
     // the scene itself; nothing is prepared from data.

@@ -1,0 +1,14 @@
+name = "signal_explorer"
+version = 1
+description = "Interactive signal gain explorer rendered by a sandboxed Luau UI piece."
+
+[[params]]
+name = "default_gain"
+type = "f32"
+default = 1.5
+min = 0.1
+max = 4.0
+title = "Default Gain"
+
+[ui]
+frame_ms = 4.0

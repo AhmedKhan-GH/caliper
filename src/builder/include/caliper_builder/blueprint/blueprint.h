@@ -75,8 +75,8 @@ inline constexpr std::size_t kSavedViews = 16;
 inline constexpr std::int64_t kLeafMinimum = 400;            // a layout leaf's `min`, from 4
 }  // namespace limits
 
-// The primitives of a panel. `scene` is part of version 1 only.
-enum class Primitive { series, heatmap, points, histogram, table, image, text, scene };
+// The primitives of a panel. `scene` and `ui` are part of version 4.
+enum class Primitive { series, heatmap, points, histogram, table, image, text, scene, ui };
 // `window`, `surface` and `path` are part of version 1 only
 // (design/instrument-interface.md): a step over the kept steps of a source,
 // and the two operators that turn a tensor into geometry.

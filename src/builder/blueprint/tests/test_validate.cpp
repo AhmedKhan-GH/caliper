@@ -653,3 +653,38 @@ TEST_CASE("a Blueprint with a retired or unsupported version fails validation wi
         CHECK(r.diagnostics[0].code == "blueprint.unsupported_version");
     }
 }
+
+TEST_CASE("ui panels accept optional named slots and at most one targeting program") {
+    // Empty ui panel with no bindings and no program is valid (shows empty state).
+    auto empty_ui = check_v2("[[panel]]\nid = \"u\"\nprimitive = \"ui\"\n");
+    CHECK_MESSAGE(empty_ui.ok(), dump(empty_ui.diagnostics));
+
+    // Arbitrary valid identifier slot names work on ui panels.
+    auto named_slots = check_v2(
+        "[[source]]\nid = \"m\"\ncatalog = \"table:run42_metrics\"\n"
+        "[[panel]]\nid = \"u\"\nprimitive = \"ui\"\nbind = { primary = \"m.loss\", secondary = \"m.accuracy\" }\n");
+    CHECK_MESSAGE(named_slots.ok(), dump(named_slots.diagnostics));
+
+    // At most one program may target a ui panel.
+    auto two_programs = check_v2(
+        "[[panel]]\nid = \"u\"\nprimitive = \"ui\"\n"
+        "[[piece]]\nname = \"alpha\"\n[piece.ui]\nframe_ms = 4.0\n[piece.files]\n"
+        "ui = \"local x: number = (1 :: any) :: number\\nreturn { draw = function(ctx) end }\\n\"\n"
+        "[[program]]\nid = \"p1\"\npiece = { name = \"alpha\", version = 1, from = \"inline\" }\npanel = \"u\"\n"
+        "[[program]]\nid = \"p2\"\npiece = { name = \"alpha\", version = 1, from = \"inline\" }\npanel = \"u\"\n");
+    CHECK(has(two_programs.diagnostics, "program.bad_target", "program[1].panel"));
+
+    // Inline UI piece cannot target a scene panel and requires a panel.
+    auto wrong_panel = check_v2(
+        "[[panel]]\nid = \"s\"\nprimitive = \"scene\"\n"
+        "[[piece]]\nname = \"beta\"\n[piece.ui]\nframe_ms = 4.0\n[piece.files]\n"
+        "ui = \"return { draw = function(ctx) end }\\n\"\n"
+        "[[program]]\nid = \"p1\"\npiece = { name = \"beta\", version = 1, from = \"inline\" }\npanel = \"s\"\n");
+    CHECK(has(wrong_panel.diagnostics, "program.bad_target", "program[0].panel"));
+
+    auto missing_panel = check_v2(
+        "[[piece]]\nname = \"gamma\"\n[piece.ui]\nframe_ms = 4.0\n[piece.files]\n"
+        "ui = \"return { draw = function(ctx) end }\\n\"\n"
+        "[[program]]\nid = \"p1\"\npiece = { name = \"gamma\", version = 1, from = \"inline\" }\n");
+    CHECK(has(missing_panel.diagnostics, "blueprint.missing_key", "program[0].panel"));
+}

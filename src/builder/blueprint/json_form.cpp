@@ -875,7 +875,7 @@ public:
         if (!table(o, path, path)) return p;
         strict_keys(o, path,
                     {"name", "version", "description", "inputs", "params", "resources", "imports", "depends", "derive",
-                     "draw", "sample", "hash", "files"},
+                     "draw", "ui", "sample", "hash", "files"},
                     "a piece");
         p.name = required_string(o, "name", path, "A piece");
         if (auto v = count(o, "version", path)) p.version = *v;
@@ -973,6 +973,15 @@ public:
             const std::string dp = key_path(path, "draw");
             if (table(*it, dp, dp)) p.draw = draw_half(*it, dp);
         }
+        if (auto it = o.find("ui"); it != o.end()) {
+            const std::string up = key_path(path, "ui");
+            if (table(*it, up, up)) {
+                strict_keys(*it, up, {"frame_ms"}, "the ui table");
+                Ui u;
+                u.frame_ms = number(*it, "frame_ms", up);
+                p.ui = std::move(u);
+            }
+        }
         tables(o, "sample", path, [&](const json& t, const std::string& sp) {
             strict_keys(t, sp, {"input", "shape"}, "a sample");
             const std::string input = required_string(t, "input", sp, "A sample");
@@ -999,9 +1008,15 @@ public:
         if (auto it = o.find("files"); it != o.end()) {
             const std::string fp = key_path(path, "files");
             if (table(*it, fp, fp)) {
-                strict_keys(*it, fp, {"common", "derive", "draw"}, "the files of a piece");
-                for (const char* part : {"common", "derive", "draw"})
-                    if (auto text = string(*it, part, fp)) p.files[std::string(part) + ".wgsl"] = *text;
+                strict_keys(*it, fp, {"common", "derive", "draw", "ui"}, "the files of a piece");
+                static constexpr std::pair<const char*, const char*> kFileParts[] = {
+                    {"common", "common.wgsl"},
+                    {"derive", "derive.wgsl"},
+                    {"draw", "draw.wgsl"},
+                    {"ui", "ui.luau"},
+                };
+                for (const auto& [part, filename] : kFileParts)
+                    if (auto text = string(*it, part, fp)) p.files[filename] = *text;
             }
         }
         return p;
@@ -1347,7 +1362,13 @@ public:
             if (table(*it, bp, bp)) {
                 for (auto s = it->begin(); s != it->end(); ++s) {
                     const std::string sp = key_path(bp, s.key());
-                    if (!contains(slots_of(p.primitive), s.key())) {
+                    if (p.primitive == Primitive::ui) {
+                        if (!valid_id(s.key())) {
+                            sink_.error(caliper_codes::kBlueprintUnknownSlot,
+                                        quote(s.key()) + " is not a valid slot id of a ui panel.", sp);
+                            continue;
+                        }
+                    } else if (!contains(slots_of(p.primitive), s.key())) {
                         sink_.error(caliper_codes::kBlueprintUnknownSlot,
                                     quote(s.key()) + " is not a slot of a " + prim_name + "; its slots are " +
                                         join(slots_of(p.primitive)) + ".",
@@ -1389,8 +1410,9 @@ public:
                 for (auto k = opts.begin(); k != opts.end(); ++k) {
                     if (k.key() == "x" || contains(allowed, k.key())) continue;
                     sink_.error(caliper_codes::kBlueprintUnknownOption,
-                                quote(k.key()) + " is not an option of a " + prim_name + "; its options are " +
-                                    join(allowed) + ".",
+                                quote(k.key()) + " is not an option of a " + prim_name +
+                                    (allowed.empty() ? std::string("; it takes no options.")
+                                                     : "; its options are " + join(allowed) + "."),
                                 key_path(op, k.key()));
                 }
                 Options& out = p.options;
@@ -2245,8 +2267,14 @@ json to_json(const Piece& piece) {
     json j = json::parse(programs::canonical_manifest(piece));
     if (!piece.hash.empty()) j["hash"] = piece.hash;
     json files = json::object();
-    for (const char* part : {"common", "derive", "draw"})
-        if (auto it = piece.files.find(std::string(part) + ".wgsl"); it != piece.files.end()) files[part] = it->second;
+    static constexpr std::pair<const char*, const char*> kFileParts[] = {
+        {"common", "common.wgsl"},
+        {"derive", "derive.wgsl"},
+        {"draw", "draw.wgsl"},
+        {"ui", "ui.luau"},
+    };
+    for (const auto& [part, filename] : kFileParts)
+        if (auto it = piece.files.find(filename); it != piece.files.end()) files[part] = it->second;
     if (!files.empty()) j["files"] = std::move(files);
     return j;
 }

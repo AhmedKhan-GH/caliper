@@ -567,6 +567,57 @@ void encode_text(Encoded& e, const blueprint::Panel& panel, const PanelData& d, 
     e.data = {{"value", value}};
 }
 
+void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const PanelDataLimits& lim) {
+    json series = json::object();
+    for (const SlotData& s : d.slots) {
+        if (s.index != 0) continue;
+        std::vector<double> raw_x;
+        std::vector<double> raw_y;
+        bool has_x = false;
+        if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
+            if (!vector_of(s, &raw_y)) continue;
+            if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
+                raw_x.reserve(static_cast<std::size_t>(s.steps.numel()));
+                for (std::uint64_t i = 0; i < s.steps.numel(); ++i) raw_x.push_back(s.steps.element(i));
+                has_x = true;
+            }
+        } else if (s.kind == SlotData::Kind::table && s.values.is_array() && !s.columns.empty()) {
+            const std::size_t x_col = 0;
+            const std::size_t y_col = s.columns.size() >= 2 ? 1 : 0;
+            has_x = s.columns.size() >= 2;
+            raw_y.reserve(s.values.size());
+            if (has_x) raw_x.reserve(s.values.size());
+            for (const auto& row : s.values) {
+                if (!row.is_array() || y_col >= row.size()) continue;
+                if (has_x) raw_x.push_back(cell_number(row[x_col]));
+                raw_y.push_back(cell_number(row[y_col]));
+            }
+        } else {
+            continue;
+        }
+        Line l;
+        l.binding = s.binding;
+        const std::size_t n = has_x ? std::min(raw_x.size(), raw_y.size()) : raw_y.size();
+        l.x.reserve(n);
+        l.y.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const double x = has_x ? raw_x[i] : static_cast<double>(i);
+            const double y = raw_y[i];
+            if (!std::isfinite(x) || !std::isfinite(y)) continue;
+            l.x.push_back(x);
+            l.y.push_back(y);
+        }
+        if (l.y.size() > lim.series_raw_max) {
+            const std::size_t before = l.y.size();
+            decimate(l, lim.series_buckets);
+            e.bounds.push_back("series " + s.slot + " decimated from " + std::to_string(before) + " to " +
+                               std::to_string(l.y.size()) + " points");
+        }
+        series[s.slot] = {{"x", vector_json(l.x)}, {"y", vector_json(l.y)}};
+    }
+    e.data = {{"series", std::move(series)}};
+}
+
 }  // namespace
 
 std::string panel_data_version(const blueprint::Blueprint& blueprint, const std::string& panel_id, std::uint64_t catalog_revision,
@@ -626,6 +677,7 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                 if (!panel->entities.empty()) encode_scene_entities(*panel, data, limits, &e.data);
                 break;
             }
+            case blueprint::Primitive::ui: encode_ui(e, *panel, data, limits); break;
         }
     } catch (const std::exception&) {   // memory: the page shows a data error
         e = {};

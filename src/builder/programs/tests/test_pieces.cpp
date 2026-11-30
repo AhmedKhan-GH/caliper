@@ -834,3 +834,57 @@ TEST_CASE("an r32uint texture declares at most one scalar item field") {
     p.resources[0].format = "r8unorm";
     CHECK(cp::check_piece_manifest(p).code == cp::kProgramBadResource);
 }
+
+TEST_CASE("ui piece manifest, hash pinning, Luau :: preservation and UI refusal codes") {
+    // All 8 UI refusal code constants are exposed and distinct.
+    const std::set<std::string> ui_codes = {
+        cp::kPieceUiParseError,   cp::kPieceUiTypeError,   cp::kPieceUiCheckTimeout,
+        cp::kProgramUiError,      cp::kProgramUiOverMemory, cp::kProgramUiOverSteps,
+        cp::kProgramUiOverTime,   cp::kProgramUiOverLimits,
+    };
+    CHECK(ui_codes.size() == 8);
+
+    cs::Piece p;
+    p.name = "slider_demo";
+    p.version = 1;
+    p.ui = cs::Ui{4.0};
+    p.files["ui.luau"] =
+        "--!strict\nlocal function draw(ctx: UiContext): ()\n"
+        "    local v = (state.get(\"x\") :: any) :: number\n"
+        "    ui.text(tostring(v))\nend\nreturn { draw = draw }\n";
+    CHECK_MESSAGE(cp::check_piece_manifest(p).ok(), cp::check_piece_manifest(p).message);
+    CHECK(cp::check_piece_file(p, "ui.luau").ok());
+
+    // resolve_imports skips ui.luau so Luau :: type assertions pass through untouched.
+    const cp::Resolved r = cp::resolve_imports(p);
+    CHECK_MESSAGE(r.verdict.ok(), r.verdict.message);
+    REQUIRE(r.files.count("ui.luau") == 1);
+    CHECK(r.files.at("ui.luau") == p.files.at("ui.luau"));
+
+    // piece_hash covers both [ui] manifest fields and ui.luau content.
+    const std::string h0 = cp::piece_hash(p);
+    CHECK(h0.rfind("sha256:", 0) == 0);
+    CHECK(h0.size() == 71);
+    cs::Piece p_ms = p;
+    p_ms.ui->frame_ms = 8.0;
+    CHECK(cp::piece_hash(p_ms) != h0);
+    cs::Piece p_src = p;
+    p_src.files["ui.luau"] += "-- comment\n";
+    CHECK(cp::piece_hash(p_src) != h0);
+
+    // Reject missing ui.luau when [ui] is present, and ui.luau without [ui].
+    cs::Piece no_file = p;
+    no_file.files.clear();
+    CHECK(cp::check_piece_manifest(no_file).code == cp::kPieceBadManifest);
+    cs::Piece no_section = p;
+    no_section.ui.reset();
+    CHECK(cp::check_piece_manifest(no_section).code == cp::kPieceBadManifest);
+
+    // Validate ui.frame_ms bounds.
+    for (double bad_ms : {0.0, -1.0, 16.5, std::numeric_limits<double>::quiet_NaN(),
+                          std::numeric_limits<double>::infinity()}) {
+        cs::Piece bad = p;
+        bad.ui->frame_ms = bad_ms;
+        CHECK(cp::check_piece_manifest(bad).code == cp::kPieceBadManifest);
+    }
+}

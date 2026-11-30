@@ -422,8 +422,8 @@ Verdict check_piece_file(const blueprint::Piece& piece, std::string_view relativ
         if (is_input && piece.sample.count(input) && check_piece_name(input, 1).ok()) return {};
     }
     return fail(kPieceBadPath,
-                "A piece holds only piece.toml, common.wgsl, derive.wgsl, draw.wgsl and sample/<input>.bin for an "
-                "input that its sample names; " +
+                "A piece holds only piece.toml, common.wgsl, derive.wgsl, draw.wgsl, ui.luau and sample/<input>.bin "
+                "for an input that its sample names; " +
                     quote(relative_path.substr(0, 128)) + " is none of them.",
                 "files");
 }
@@ -464,6 +464,10 @@ Resolved resolve_imports(const blueprint::Piece& piece) {
     for (const auto& entry : piece.files) {
         const std::string& file = entry.first;
         const std::string& text = entry.second;
+        if (file == "ui.luau") {
+            r.files[file] = text;
+            continue;
+        }
         std::string out = text;
         Verdict bad;
         walk(text, [&](std::size_t i, std::uint32_t l, std::uint32_t column) -> std::size_t {
@@ -638,6 +642,11 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
         if (d.frame_ms) o.num("frame_ms", *d.frame_ms);
         if (d.memory_mb) o.uint("memory_mb", *d.memory_mb);
         m.set("draw", o.text());
+    }
+    if (piece.ui) {
+        Object o;
+        if (piece.ui->frame_ms) o.num("frame_ms", *piece.ui->frame_ms);
+        m.set("ui", o.text());
     }
     if (!piece.sample.empty()) {
         std::vector<std::string> list;
