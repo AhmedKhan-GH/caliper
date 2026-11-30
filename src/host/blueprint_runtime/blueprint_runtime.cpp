@@ -1191,14 +1191,203 @@ caliper_ui::UiLookColors to_ui_look(const BlueprintLook& L) {
     return out;
 }
 
+constexpr std::size_t kForeignSourcePreviewMaxBytes = 16384;
+
+std::string build_piece_source_preview(const blueprint::Piece& piece) {
+    std::string out;
+    const std::string manifest = blueprint::piece_to_toml(piece);
+    if (!manifest.empty()) {
+        out += "-- piece.toml --\n";
+        out += manifest;
+        if (out.back() != '\n') out += '\n';
+    }
+    static constexpr const char* kPreviewFiles[] = {"common.wgsl", "derive.wgsl", "draw.wgsl", "ui.luau"};
+    for (const char* fname : kPreviewFiles) {
+        const auto it = piece.files.find(fname);
+        if (it == piece.files.end() || it->second.empty()) continue;
+        if (!out.empty()) out += '\n';
+        out += "-- ";
+        out += fname;
+        out += " --\n";
+        out += it->second;
+        if (out.back() != '\n') out += '\n';
+    }
+    if (out.size() > kForeignSourcePreviewMaxBytes) {
+        std::size_t cut = kForeignSourcePreviewMaxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) --cut;
+        out.resize(cut);
+        out += "\n... (truncated)\n";
+    }
+    return out;
+}
+
+caliper_ui::UiForeignReviewInfo build_foreign_review_info(const blueprint::Blueprint& shown,
+                                                          const blueprint::Program& prog,
+                                                          const blueprint::Piece& piece,
+                                                          const std::string& hash,
+                                                          bool is_ui) {
+    caliper_ui::UiForeignReviewInfo info;
+    info.program_id = prog.id;
+    if (prog.piece) {
+        info.piece_pin = prog.piece->name + "@" + std::to_string(prog.piece->version);
+        info.piece_from = blueprint::piece_from_name(prog.piece->from);
+    } else {
+        info.piece_pin = piece.name + "@" + std::to_string(piece.version);
+        info.piece_from = "inline";
+    }
+    info.piece_hash = hash;
+    info.origin = shown.provenance.from.value_or("foreign blueprint");
+    if (is_ui) {
+        info.frame_ms = piece.ui ? piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)
+                                 : blueprint::piece_limits::kFrameMsDefault;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= 8 MiB, steps <= 100,000", info.frame_ms);
+        info.limits_summary = buf;
+    } else {
+        info.frame_ms = piece.draw ? piece.draw->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)
+                                   : blueprint::piece_limits::kFrameMsDefault;
+        const std::uint32_t mem_mb = piece.draw
+                                         ? piece.draw->memory_mb.value_or(blueprint::piece_limits::kDrawMemoryMbDefault)
+                                         : blueprint::piece_limits::kDrawMemoryMbDefault;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= %u MiB", info.frame_ms,
+                      static_cast<unsigned>(mem_mb));
+        info.limits_summary = buf;
+    }
+    info.source_preview = build_piece_source_preview(piece);
+    info.allow_approve = false;
+    return info;
+}
+
+struct ResourceFieldShape {
+    std::uint32_t components = 0;
+    char kind = 'f';   // 'f' f32, 'i' i32, 'u' u32
+};
+
+ResourceFieldShape resource_field_shape(const std::string& type) {
+    if (type == "f32") return {1, 'f'};
+    if (type == "i32") return {1, 'i'};
+    if (type == "u32") return {1, 'u'};
+    if (type == "vec2<f32>") return {2, 'f'};
+    if (type == "vec4<f32>") return {4, 'f'};
+    if (type == "vec2<u32>") return {2, 'u'};
+    if (type == "vec4<u32>") return {4, 'u'};
+    return {};
+}
+
+void read_resource_scalar(const std::uint8_t* p, char kind, nlohmann::json& out) {
+    if (kind == 'f') {
+        float f = 0.0f;
+        std::memcpy(&f, p, 4);
+        out.push_back(static_cast<double>(f));
+    } else if (kind == 'i') {
+        std::int32_t i = 0;
+        std::memcpy(&i, p, 4);
+        out.push_back(i);
+    } else {
+        std::uint32_t u = 0;
+        std::memcpy(&u, p, 4);
+        out.push_back(u);
+    }
+}
+
+caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResource& kr,
+                                              const caliper_builder::ResourceVersion& rv) {
+    caliper_ui::UiResourceData rd;
+    rd.step = rv.step;
+    rd.count = rv.count;
+    rd.stride = rv.stride;
+    rd.width = rv.width;
+    rd.height = rv.height;
+    rd.fields.reserve(kr.fields.size());
+    for (const caliper_builder::ResourceField& rf : kr.fields) rd.fields.push_back(rf.name);
+
+    rd.values = nlohmann::json::array();
+    if (!rv.bytes || rv.stride == 0) return rd;
+    const std::vector<std::uint8_t>& bytes = *rv.bytes;
+    const std::uint64_t stride = rv.stride;
+    const std::uint64_t valid = rv.count;
+    const std::uint64_t take = std::min<std::uint64_t>(valid, caliper_ui::limits::kResourceElementsMax);
+    rd.truncated = valid > caliper_ui::limits::kResourceElementsMax;
+    const bool scalar_f32 = kr.fields.empty() && stride == 4;
+    for (std::uint64_t i = 0; i < take; ++i) {
+        const std::uint64_t at = i * stride;
+        if (at + stride > bytes.size()) break;
+        if (scalar_f32) {
+            float f = 0.0f;
+            std::memcpy(&f, bytes.data() + at, 4);
+            rd.values.push_back(static_cast<double>(f));
+        } else {
+            nlohmann::json elem = nlohmann::json::array();
+            if (kr.fields.empty()) {
+                for (std::uint32_t w = 0; w + 4 <= stride; w += 4)
+                    read_resource_scalar(bytes.data() + at + w, 'f', elem);
+            } else {
+                for (const caliper_builder::ResourceField& rf : kr.fields) {
+                    const ResourceFieldShape shape = resource_field_shape(rf.type);
+                    const std::uint64_t end = std::uint64_t(rf.offset) + std::uint64_t(shape.components) * 4;
+                    if (shape.components == 0 || end > stride) continue;
+                    for (std::uint32_t c = 0; c < shape.components; ++c)
+                        read_resource_scalar(bytes.data() + at + rf.offset + 4 * c, shape.kind, elem);
+                }
+            }
+            rd.values.push_back(std::move(elem));
+        }
+    }
+    return rd;
+}
+
+caliper_builder::PickFields pick_fields_from_ui_write(const std::string& panel_id, const nlohmann::json& f) {
+    caliper_builder::PickFields out;
+    out.entity = panel_id;
+    if (!f.is_object()) return out;
+    auto opt_int = [&](const char* k) -> std::optional<std::int64_t> {
+        const auto it = f.find(k);
+        if (it == f.end() || !it->is_number()) return std::nullopt;
+        const double d = it->get<double>();
+        if (!std::isfinite(d) || std::fabs(d) > 9007199254740991.0) return std::nullopt;
+        return static_cast<std::int64_t>(std::llround(d));
+    };
+    auto opt_num = [&](const char* k) -> std::optional<double> {
+        const auto it = f.find(k);
+        if (it == f.end() || !it->is_number()) return std::nullopt;
+        const double d = it->get<double>();
+        if (!std::isfinite(d)) return std::nullopt;
+        return d;
+    };
+    if (const auto it = f.find("entity"); it != f.end() && it->is_string()) out.entity = it->get<std::string>();
+    out.index = opt_int("index");
+    out.row_id = opt_int("row_id");
+    out.row = opt_int("row");
+    out.column = opt_int("column");
+    out.step = opt_int("step");
+    out.value = opt_num("value");
+    const auto x = opt_num("x");
+    const auto y = opt_num("y");
+    const auto z = opt_num("z");
+    if (x || y || z) out.position = std::array<double, 3>{x.value_or(0.0), y.value_or(0.0), z.value_or(0.0)};
+    if (const auto it = f.find("annotation"); it != f.end() && it->is_string())
+        out.annotation = it->get<std::string>();
+    if (const auto it = f.find("fields"); it != f.end() && it->is_object() && !it->empty()) {
+        for (auto fit = it->begin(); fit != it->end() && out.program_fields.size() < 32; ++fit) {
+            if (fit.value().is_number() && std::isfinite(fit.value().get<double>()))
+                out.program_fields.emplace_back(fit.key(), fit.value().get<double>());
+        }
+        if (!out.program_fields.empty()) out.program = out.entity.empty() ? panel_id : out.entity;
+    }
+    return out;
+}
+
 struct ResolvedUiProgram {
     bool has_program = false;
     std::string program_id;
     std::string piece_hash;
+    std::string piece_hash_hex;
     std::string source;
     double frame_ms = blueprint::piece_limits::kFrameMsDefault;
     std::vector<blueprint::PieceParam> piece_params;
     caliper_ui::UiDiagnostic refusal;
+    std::optional<caliper_ui::UiForeignReviewInfo> foreign_review;
 };
 
 const blueprint::Program* find_ui_program(const blueprint::Blueprint& shown, const std::string& panel_id) {
@@ -1243,8 +1432,11 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
         const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
         const pg::Verdict v = pg::check_provenance(shown.provenance, blueprint::program_target(prog), hex);
         if (!v.ok()) {
+            out.piece_hash = hash;
+            out.piece_hash_hex = hex;
             out.refusal.code = caliper_codes::kProgramNeedsReview;
             out.refusal.message = v.message;
+            out.foreign_review = build_foreign_review_info(shown, prog, f.piece, hash, /*is_ui=*/true);
             return out;
         }
     }
@@ -1260,6 +1452,7 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
         return out;
     }
     out.piece_hash = hash;
+    out.piece_hash_hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
     out.source = ui_it->second;
     out.frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
     out.piece_params = f.piece.params;
@@ -1278,13 +1471,15 @@ nlohmann::json read_ui_ref(const blueprint::Reference& r, const caliper_builder:
     return values ? values->value(r) : r.fallback;
 }
 
-caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown, const blueprint::Program& prog,
-                                              const ResolvedUiProgram& resolved, const ImRect& content,
-                                              std::uint64_t frame, bool viewer_only,
+caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown, const std::string& panel_id,
+                                              const blueprint::Program& prog, const ResolvedUiProgram& resolved,
+                                              const ImRect& content, std::uint64_t frame, bool viewer_only,
                                               const caliper_builder::ValueStore* values,
                                               const caliper_builder::StepHistory* history,
-                                              const std::map<std::string, caliper_ui::UiSeriesData>& series) {
+                                              const PreparedUi& ui_data,
+                                              const nlohmann::json* hovered = nullptr) {
     caliper_ui::UiFrameInput input;
+    input.panel_id = panel_id;
     input.width = content.GetWidth();
     input.height = content.GetHeight();
     const float dt = ImGui::GetIO().DeltaTime;
@@ -1295,6 +1490,21 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
         const caliper_builder::CursorState cur = history->cursor();
         if (!history->kept_steps().empty() || cur.latest > 0 || cur.step > 0)
             input.step = cur.live ? cur.latest : cur.step;
+        const std::int64_t rstep = cur.live ? std::numeric_limits<std::int64_t>::max() : cur.step;
+        const std::string own_prefix = prog.id + "/";
+        for (const caliper_builder::KeptResource& kr : history->kept_resources()) {
+            const std::optional<caliper_builder::ResourceVersion> rv = history->resource_at(kr.key, rstep);
+            if (!rv || !rv->bytes) continue;
+            caliper_ui::UiResourceData rd = decode_ui_resource(kr, *rv);
+            if (kr.key.size() > own_prefix.size() && kr.key.compare(0, own_prefix.size(), own_prefix) == 0) {
+                input.resources[kr.key.substr(own_prefix.size())] = rd;
+            }
+            const std::string prog_binding = "program:" + kr.key;
+            for (const auto& [slot_name, target] : prog.bind) {
+                if (target == prog_binding) input.resources[slot_name] = rd;
+            }
+            input.resources[kr.key] = std::move(rd);
+        }
     }
     input.states = nlohmann::json::object();
     for (const blueprint::StateVar& sv : shown.states) {
@@ -1318,7 +1528,17 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
         }
         input.params[name] = v;
     }
-    input.series = series;
+    input.series = ui_data.series;
+    input.tensors = ui_data.tensors;
+    input.tables = ui_data.tables;
+    input.selections = nlohmann::json::object();
+    if (values) {
+        for (const blueprint::Panel& p : shown.panels) {
+            if (const std::optional<caliper_builder::PickFields> pk = values->last_pick(p.id))
+                input.selections[p.id] = caliper_builder::pick_fields_json(*pk);
+        }
+    }
+    input.hovered = (hovered && hovered->is_object()) ? *hovered : nlohmann::json(nullptr);
     return input;
 }
 
@@ -1429,7 +1649,11 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                         const ResolvedUiProgram resolved =
                             resolve_ui_program(shown, *prog, current_program_workspace());
                         caliper_ui::UiPanelHost host;
-                        if (!resolved.refusal.ok()) {
+                        if (resolved.foreign_review.has_value()) {
+                            caliper_ui::UiForeignReviewInfo info = *resolved.foreign_review;
+                            info.allow_approve = false;
+                            host.set_foreign_review(std::move(info));
+                        } else if (!resolved.refusal.ok()) {
                             host.set_refused(resolved.program_id, resolved.refusal);
                         } else {
                             caliper_ui::UiFrameLimits lim;
@@ -1437,8 +1661,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
                         }
                         const caliper_ui::UiFrameInput input = build_ui_frame_input(
-                            shown, *prog, resolved, f.content, 1, /*viewer_only=*/true,
-                            view.instruments->values, view.instruments->history, view.data.ui.series);
+                            shown, view.data.id, *prog, resolved, f.content, 1, /*viewer_only=*/true,
+                            view.instruments->values, view.instruments->history, view.data.ui);
                         host.draw(f.content.Min, f.content.Max, input, to_ui_look(L));
                     } else {
                         draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
@@ -1856,10 +2080,23 @@ struct BlueprintRuntime::UiPanelStates {
         std::string key;
         ResolvedUiProgram resolved;
     };
+    struct SceneReviewEntry {
+        std::string key;
+        bool needs_review = false;
+        std::string target;
+        std::string sha256;
+        caliper_ui::UiForeignReviewInfo info;
+    };
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
     std::map<std::string, CacheEntry> cache;
+    std::map<std::string, SceneReviewEntry> scene_review_cache;
+    std::map<std::string, nlohmann::json> last_hovered;
+    std::map<std::string, ImRect> foreign_approve_rects;
     std::vector<caliper_ui::UiStateWrite> pending_writes;
+    std::vector<UiPanelPickWrite> pending_picks;
+    std::vector<UiPanelCommand> pending_commands;
+    std::vector<ForeignPieceApproval> pending_foreign_approvals;
     std::uint64_t frame_counter = 0;
     std::uint64_t blueprint_gen = 0;
 };
@@ -2100,6 +2337,7 @@ void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
     for (auto& gone : entries_) textures_.release(gone.second.view.texture);
     entries_ = std::move(kept);
     ++ui_states_->blueprint_gen;
+    ui_states_->scene_review_cache.clear();
     for (auto it = ui_states_->hosts.begin(); it != ui_states_->hosts.end();) {
         const blueprint::Panel* p = blueprint_->find_panel(it->first);
         if (!p || p->primitive != blueprint::Primitive::ui) {
@@ -2118,7 +2356,13 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->hosts.clear();
     ui_states_->outputs.clear();
     ui_states_->cache.clear();
+    ui_states_->scene_review_cache.clear();
+    ui_states_->last_hovered.clear();
+    ui_states_->foreign_approve_rects.clear();
     ui_states_->pending_writes.clear();
+    ui_states_->pending_picks.clear();
+    ui_states_->pending_commands.clear();
+    ui_states_->pending_foreign_approvals.clear();
     ++ui_states_->blueprint_gen;
     blueprint_.reset();
     layout_ = {};
@@ -2260,11 +2504,58 @@ std::vector<caliper_ui::UiStateWrite> BlueprintRuntime::take_ui_state_writes() {
     return out;
 }
 
+std::vector<BlueprintRuntime::UiPanelPickWrite> BlueprintRuntime::take_ui_pick_writes() {
+    std::vector<UiPanelPickWrite> out;
+    out.swap(ui_states_->pending_picks);
+    return out;
+}
+
+std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands() {
+    std::vector<UiPanelCommand> out;
+    out.swap(ui_states_->pending_commands);
+    return out;
+}
+
+std::vector<BlueprintRuntime::ForeignPieceApproval> BlueprintRuntime::take_foreign_piece_approvals() {
+    std::vector<ForeignPieceApproval> out;
+    out.swap(ui_states_->pending_foreign_approvals);
+    return out;
+}
+
+std::map<std::string, ImRect> BlueprintRuntime::foreign_approve_rects() const {
+    return ui_states_->foreign_approve_rects;
+}
+
 void BlueprintRuntime::flush_ui_state_writes() {
     auto writes = take_ui_state_writes();
+    auto picks = take_ui_pick_writes();
     if (!values_) return;
     for (const auto& w : writes) {
         values_->set_state(w.id, w.value, "ui_piece", caliper_builder::CommandOrigin::ui, events_);
+    }
+    for (const auto& pw : picks) {
+        if (pw.pick.clear) {
+            values_->clear_pick(pw.panel_id);
+            if (events_) {
+                caliper_builder::Event ev;
+                ev.kind = caliper_builder::EventKind::select;
+                ev.panel = pw.panel_id;
+                ev.origin = "ui";
+                ev.fields = {{"entities", nlohmann::json::array()}, {"truncated", false}};
+                events_->push(std::move(ev));
+            }
+        } else {
+            const caliper_builder::PickFields pf = pick_fields_from_ui_write(pw.panel_id, pw.pick.fields);
+            if (events_) {
+                caliper_builder::Event ev;
+                ev.kind = caliper_builder::EventKind::pick;
+                ev.panel = pw.panel_id;
+                ev.origin = "ui";
+                ev.fields = caliper_builder::pick_fields_json(pf);
+                events_->push(std::move(ev));
+            }
+            values_->record_pick(pw.panel_id, pf, caliper_builder::CommandOrigin::ui, events_);
+        }
     }
 }
 
@@ -2392,6 +2683,10 @@ void BlueprintRuntime::clear_blueprint_preview() {
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     textures_.collect();
     ui_states_->pending_writes.clear();
+    ui_states_->pending_picks.clear();
+    ui_states_->pending_commands.clear();
+    ui_states_->pending_foreign_approvals.clear();
+    ui_states_->foreign_approve_rects.clear();
     ++ui_states_->frame_counter;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // The rules between the panels: the area in the rule colour, which the
@@ -2475,7 +2770,39 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         e.view.added = added;
         e.view.selection = &selection_;
         e.view.progress.reset();
-        {
+        const UiPanelStates::SceneReviewEntry* scene_review = nullptr;
+        if (e.view.data.primitive == blueprint::Primitive::scene && shown.provenance.foreign) {
+            const std::string workspace = current_program_workspace();
+            const std::string rkey =
+                lp.id + "\x1f" + workspace + "\x1f" + std::to_string(ui_states_->blueprint_gen) +
+                (e.view.preview ? "\x1f" "1" : "\x1f" "0");
+            UiPanelStates::SceneReviewEntry& sre = ui_states_->scene_review_cache[lp.id];
+            if (sre.key != rkey) {
+                sre = UiPanelStates::SceneReviewEntry{};
+                sre.key = rkey;
+                namespace pg = caliper_builder::programs;
+                for (const blueprint::Program& p : shown.programs) {
+                    if (!p.piece || p.panel.value_or("") != lp.id) continue;
+                    const blueprint::PieceRef& ref = *p.piece;
+                    const caliper_builder::FoundPiece fp = caliper_builder::resolve_blueprint_pin(
+                        caliper_builder::PieceLibrary::builtin(), workspace, shown, ref);
+                    if (fp.error) continue;
+                    const std::string hash = pg::piece_hash(fp.piece);
+                    if (!ref.hash.empty() && hash != ref.hash) continue;
+                    const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
+                    const pg::Verdict v = pg::check_provenance(shown.provenance, blueprint::program_target(p), hex);
+                    if (!v.ok()) {
+                        sre.needs_review = true;
+                        sre.target = blueprint::program_target(p);
+                        sre.sha256 = hex;
+                        sre.info = build_foreign_review_info(shown, p, fp.piece, hash, /*is_ui=*/false);
+                        break;
+                    }
+                }
+            }
+            if (sre.needs_review) scene_review = &sre;
+        }
+        if (!scene_review) {
             // Determine whether a scene panel with programs has drawn its first frame yet.
             bool has_programs = false;
             bool scene_drawn = false;
@@ -2547,7 +2874,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, panel_id = lp.id, &series = e.view.data.ui.series](
+                e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const blueprint::Program* prog = find_ui_program(shown, panel_id);
                     if (!prog) {
@@ -2561,7 +2888,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     const std::string cache_key =
                         prog->id + "\x1f" + ref.name + "@" + std::to_string(ref.version) + "\x1f" +
                         blueprint::piece_from_name(ref.from) + "\x1f" + ref.hash + "\x1f" + workspace + "\x1f" +
-                        std::to_string(ui_states_->blueprint_gen);
+                        std::to_string(ui_states_->blueprint_gen) + (panel_preview ? "\x1f" "1" : "\x1f" "0");
                     UiPanelStates::CacheEntry& ce = ui_states_->cache[panel_id];
                     if (ce.key != cache_key) {
                         ce.resolved = resolve_ui_program(shown, *prog, workspace);
@@ -2569,24 +2896,66 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     }
                     std::unique_ptr<caliper_ui::UiPanelHost>& host = ui_states_->hosts[panel_id];
                     if (!host) host = std::make_unique<caliper_ui::UiPanelHost>();
-                    if (!ce.resolved.refusal.ok()) {
+                    if (ce.resolved.foreign_review.has_value()) {
+                        caliper_ui::UiForeignReviewInfo info = *ce.resolved.foreign_review;
+                        info.allow_approve = !panel_preview;
+                        host->set_foreign_review(std::move(info));
+                    } else if (!ce.resolved.refusal.ok()) {
                         host->set_refused(ce.resolved.program_id, ce.resolved.refusal);
                     } else {
                         caliper_ui::UiFrameLimits lim;
                         lim.max_frame_ms = ce.resolved.frame_ms;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
+                    const nlohmann::json* hovered = nullptr;
+                    if (const auto hit = ui_states_->last_hovered.find(panel_id); hit != ui_states_->last_hovered.end())
+                        hovered = &hit->second;
                     const caliper_ui::UiFrameInput input = build_ui_frame_input(
-                        shown, *prog, ce.resolved, content, ui_states_->frame_counter, /*viewer_only=*/false,
-                        values_, history_, series);
+                        shown, panel_id, *prog, ce.resolved, content, ui_states_->frame_counter,
+                        /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered);
                     caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
-                    for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
+                    if (ce.resolved.foreign_review.has_value()) {
+                        for (const auto& w : out.widgets) {
+                            if (w.label == "Approve piece") {
+                                ui_states_->foreign_approve_rects[panel_id] = ImRect(
+                                    ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
+                            }
+                        }
+                        if (out.foreign_approved && !panel_preview && !ce.resolved.piece_hash_hex.empty()) {
+                            ui_states_->pending_foreign_approvals.push_back(
+                                ForeignPieceApproval{blueprint::program_target(*prog), ce.resolved.piece_hash_hex});
+                        }
+                    }
+                    if (!input.viewer_only) {
+                        for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
+                        if (out.pick_write.has_value())
+                            ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
+                        for (const auto& cmd : out.commands)
+                            ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, prog->id, cmd});
+                    }
                     ui_states_->outputs[panel_id] = std::move(out);
                     return true;
                 };
             }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             e.view.ui = nullptr;
+            if (scene_review && f.content.GetWidth() >= 8.0f && f.content.GetHeight() >= 8.0f) {
+                caliper_ui::UiForeignReviewInfo info = scene_review->info;
+                info.allow_approve = !e.view.preview;
+                std::vector<caliper_ui::UiWidgetRect> review_widgets;
+                const bool approved = caliper_ui::draw_ui_foreign_review_card(
+                    f.content.Min, f.content.Max, info, to_ui_look(L), &review_widgets);
+                for (const auto& w : review_widgets) {
+                    if (w.label == "Approve piece") {
+                        ui_states_->foreign_approve_rects[lp.id] = ImRect(
+                            ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
+                    }
+                }
+                if (approved && !e.view.preview && !scene_review->sha256.empty()) {
+                    ui_states_->pending_foreign_approvals.push_back(
+                        ForeignPieceApproval{scene_review->target, scene_review->sha256});
+                }
+            }
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
             if (e.view.added) {
                 // A panel the preview adds: a dashed bronze frame inside its rectangle.

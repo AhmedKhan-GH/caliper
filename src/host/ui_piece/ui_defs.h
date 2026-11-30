@@ -20,6 +20,64 @@ export type SeriesData = {
     y: { number },
 }
 
+export type TensorData = {
+    shape: { number },
+    dtype: string,
+    values: { number },
+    truncated: boolean?,
+}
+
+export type TableData = {
+    columns: { string },
+    rows: { { any } },
+    total_rows: number,
+    truncated: boolean?,
+}
+
+export type ResourceData = {
+    step: number,
+    count: number,
+    stride: number,
+    width: number,
+    height: number,
+    fields: { string },
+    values: { any },
+    truncated: boolean?,
+}
+
+export type PickData = {
+    entity: string?,
+    index: number?,
+    row_id: number?,
+    row: number?,
+    column: number?,
+    x: number?,
+    y: number?,
+    z: number?,
+    value: number?,
+    step: number?,
+    annotation: string?,
+    program: string?,
+    item: number?,
+    fields: { [string]: number }?,
+}
+
+export type PickTarget = number | {
+    clear: boolean?,
+    entity: string?,
+    index: number?,
+    row_id: number?,
+    row: number?,
+    column: number?,
+    x: number?,
+    y: number?,
+    z: number?,
+    value: number?,
+    step: number?,
+    annotation: string?,
+    fields: { [string]: number }?,
+}
+
 export type SliderOpts = {
     logarithmic: boolean?,
     format: string?,
@@ -182,6 +240,19 @@ declare params: {
 
 declare sources: {
     series: (slot: string) -> SeriesData?,
+    tensor: (slot: string) -> TensorData?,
+    table: (slot: string) -> TableData?,
+    resource: (name: string) -> ResourceData?,
+}
+
+declare picks: {
+    selection: (panel_id: string?) -> PickData?,
+    hovered: () -> PickData?,
+    select: (target: PickTarget?) -> (),
+}
+
+declare cmd: {
+    run: (name: string, args: { [string]: any }?) -> (),
 }
 )luau";
 

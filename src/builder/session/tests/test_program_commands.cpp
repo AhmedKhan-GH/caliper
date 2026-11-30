@@ -9,7 +9,10 @@
 #include "helpers.h"
 
 #include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/programs/sandbox.h>
+#include <caliper_builder/session/panel_data.h>
+#include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/program_commands.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
@@ -447,4 +450,177 @@ TEST_CASE("operator steps: only the first step of a live tensor source runs in t
     CHECK_FALSE(operator_runs_in_script(s, s.sources[4], 0));   // not live
     s.sources[1].transforms = {window};
     CHECK_FALSE(operator_runs_in_script(s, s.sources[2], 0));   // its root has a step
+}
+
+TEST_CASE("programs: UI piece authored, bound, saved, and updated through builder commands alone") {
+    const std::string ws = fresh_dir("ui_piece_builder_e2e") + "/workspace";
+    write_text(ws + "/data/metrics.csv", "step,loss,acc\n0,1.2,0.4\n1,0.8,0.65\n2,0.5,0.82\n");
+    auto s = open_session(ws);
+    ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
+    ok(*s, "blueprint.new");
+    ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
+
+    // panel.create with primitive = "ui" accepts arbitrary named bind slots.
+    ok(*s, "panel.create",
+       {{"id", "inspector"},
+        {"primitive", "ui"},
+        {"title", "Metrics Inspector"},
+        {"bind", {{"loss", "m.loss"}, {"table_slot", "m"}}}});
+    {
+        const blueprint::Blueprint bp = s->open_blueprint()->blueprint;
+        const blueprint::Panel* p = bp.find_panel("inspector");
+        REQUIRE(p != nullptr);
+        CHECK(p->primitive == blueprint::Primitive::ui);
+        REQUIRE(p->bind.count("loss") == 1);
+        CHECK(p->bind.at("loss").bindings == std::vector<std::string>{"m.loss"});
+        REQUIRE(p->bind.count("table_slot") == 1);
+        CHECK(p->bind.at("table_slot").bindings == std::vector<std::string>{"m"});
+    }
+
+    // panel.patch updates custom bind slots (adding acc and removing table_slot).
+    ok(*s, "panel.patch",
+       {{"id", "inspector"},
+        {"patch", {{"bind", {{"acc", "m.acc"}, {"table_slot", nullptr}}}}}});
+    {
+        const blueprint::Blueprint bp = s->open_blueprint()->blueprint;
+        const blueprint::Panel* p = bp.find_panel("inspector");
+        REQUIRE(p != nullptr);
+        CHECK(p->bind.count("loss") == 1);
+        CHECK(p->bind.count("acc") == 1);
+        CHECK(p->bind.count("table_slot") == 0);
+    }
+
+    const std::string ui_v1 =
+        "--!strict\n"
+        "local function draw(_ctx: UiContext): ()\n"
+        "    local s = sources.series(\"loss\")\n"
+        "    ui.text(if s then tostring(#s.y) else \"empty\")\n"
+        "end\n"
+        "return { draw = draw }\n";
+    json inline_piece = {
+        {"name", "metrics_ui"},
+        {"description", "Inspects loss and accuracy"},
+        {"ui", {{"frame_ms", 8.0}}},
+        {"files", {{"ui", ui_v1}}},
+    };
+    ok(*s, "program.create", {{"id", "ui_prog"}, {"inline", inline_piece}, {"panel", "inspector"}});
+    {
+        const blueprint::Blueprint bp = s->open_blueprint()->blueprint;
+        REQUIRE(bp.pieces.size() == 1);
+        const blueprint::Program* prog = bp.find_program("ui_prog");
+        REQUIRE(prog != nullptr);
+        REQUIRE(prog->piece.has_value());
+        CHECK(prog->piece->from == blueprint::PieceFrom::inline_piece);
+        CHECK_FALSE(prog->piece->hash.empty());
+    }
+
+    // piece.save moves the inline UI piece into the workspace and repins the program.
+    const json saved = ok(*s, "piece.save", {{"name", "metrics_ui"}});
+    CHECK(saved["path"] == "pieces/metrics_ui/1");
+    CHECK(saved["programs"] == json::array({"ui_prog"}));
+    CHECK(fs::exists(ws + "/pieces/metrics_ui/1/ui.luau"));
+    CHECK(read_text(ws + "/pieces/metrics_ui/1/ui.luau") == ui_v1);
+    {
+        const blueprint::Blueprint bp = s->open_blueprint()->blueprint;
+        CHECK(bp.pieces.empty());
+        CHECK(bp.find_program("ui_prog")->piece->from == blueprint::PieceFrom::workspace);
+    }
+
+    // piece.update writes version 2 of the workspace UI piece.
+    const std::string ui_v2 =
+        "--!strict\n"
+        "local function draw(_ctx: UiContext): ()\n"
+        "    ui.text(\"metrics v2\")\n"
+        "end\n"
+        "return { draw = draw }\n";
+    json updated_piece = inline_piece;
+    updated_piece["files"]["ui"] = ui_v2;
+    const json upd = ok(*s, "piece.update", {{"piece", updated_piece}});
+    CHECK(upd["version"] == 2);
+    CHECK(upd["path"] == "pieces/metrics_ui/2");
+    CHECK(upd["hash"] != saved["hash"]);
+    CHECK(read_text(ws + "/pieces/metrics_ui/2/ui.luau") == ui_v2);
+}
+
+TEST_CASE("programs: Session::approve_foreign_piece approves foreign UI pieces with person-only gate and undo") {
+    const std::string ws = fresh_dir("foreign_ui_review") + "/workspace";
+    const std::string ui_src =
+        "--!strict\n"
+        "local function draw(_ctx: UiContext): ()\n"
+        "    ui.text(\"reviewed ok\")\n"
+        "end\n"
+        "return { draw = draw }\n";
+
+    blueprint::Piece piece;
+    piece.name = "foreign_ui_card";
+    piece.version = 1;
+    piece.ui = blueprint::Ui{4.0};
+    piece.files["ui.luau"] = ui_src;
+    const std::string hash = programs::piece_hash(piece);
+    const std::string hash_hex = hash.substr(7);
+
+    blueprint::Blueprint bp;
+    bp.version = 4;
+    bp.provenance.foreign = true;
+    bp.provenance.from = "external";
+    blueprint::Panel panel;
+    panel.id = "ui_panel";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "ui_prog";
+    prog.panel = "ui_panel";
+    prog.piece = blueprint::PieceRef{"foreign_ui_card", 1, hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    auto s = open_session(ws);
+    write_text(ws + "/foreign_ui.blueprint.toml", blueprint::to_toml(bp));
+    ok(*s, "blueprint.open", {{"path", "foreign_ui.blueprint.toml"}});
+
+    // Initially in review: program.status reports review and viewer_ui_piece strips source.
+    const json st0 = ok(*s, "program.status");
+    REQUIRE(st0["programs"].size() == 1);
+    CHECK(st0["programs"][0]["state"] == "review");
+
+    ViewerInputs vin;
+    vin.library = &PieceLibrary::builtin();
+    vin.workspace = ws;
+    vin.values = &s->values();
+    vin.history = &s->history();
+    const json v0 = viewer_ui_piece(s->open_blueprint()->blueprint, "ui_panel", vin, nullptr);
+    CHECK(v0["state"] == "review");
+    CHECK(v0["error"]["code"] == "program.needs_review");
+    CHECK(v0["source"] == "");
+
+    // Agent and MCP callers cannot invoke provenance.approve.
+    const json approve_args = {{"target", "program:ui_prog"}, {"sha256", hash_hex}};
+    CHECK(err(*s, "provenance.approve", approve_args, CommandOrigin::agent) == "command.not_allowed");
+    CHECK(err(*s, "provenance.approve", approve_args, CommandOrigin::mcp) == "command.not_allowed");
+
+    // Person approves via Session::approve_foreign_piece -> reviewed entry written and source exposed.
+    const Error app_err = s->approve_foreign_piece("program:ui_prog", hash);
+    REQUIRE_MESSAGE(app_err.ok(), app_err.code << ": " << app_err.message);
+    {
+        const blueprint::Blueprint cur = s->open_blueprint()->blueprint;
+        REQUIRE(cur.provenance.reviewed.size() == 1);
+        CHECK(cur.provenance.reviewed[0].target == "program:ui_prog");
+        CHECK(cur.provenance.reviewed[0].sha256 == hash_hex);
+    }
+    const json v1 = viewer_ui_piece(s->open_blueprint()->blueprint, "ui_panel", vin, nullptr);
+    CHECK(v1["state"] == "ready");
+    CHECK(v1["source"] == ui_src);
+
+    // Undo reverts approval back to review with source stripped; redo restores ready.
+    ok(*s, "history.undo");
+    CHECK(s->open_blueprint()->blueprint.provenance.reviewed.empty());
+    const json v_undo = viewer_ui_piece(s->open_blueprint()->blueprint, "ui_panel", vin, nullptr);
+    CHECK(v_undo["state"] == "review");
+    CHECK(v_undo["source"] == "");
+
+    ok(*s, "history.redo");
+    REQUIRE(s->open_blueprint()->blueprint.provenance.reviewed.size() == 1);
+    const json v_redo = viewer_ui_piece(s->open_blueprint()->blueprint, "ui_panel", vin, nullptr);
+    CHECK(v_redo["state"] == "ready");
+    CHECK(v_redo["source"] == ui_src);
 }

@@ -46,9 +46,44 @@ struct UiSeriesData {
     std::vector<double> y;
 };
 
+struct UiTensorData {
+    std::vector<std::int64_t> shape;
+    std::string dtype;
+    std::vector<double> values;
+    bool truncated = false;
+};
+
+struct UiTableData {
+    std::vector<std::string> columns;
+    nlohmann::json rows = nlohmann::json::array();
+    std::uint64_t total_rows = 0;
+    bool truncated = false;
+};
+
+struct UiResourceData {
+    std::int64_t step = 0;
+    std::uint32_t count = 0;
+    std::uint32_t stride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::string> fields;
+    nlohmann::json values = nlohmann::json::array();
+    bool truncated = false;
+};
+
 struct UiStateWrite {
     std::string id;
     nlohmann::json value;
+};
+
+struct UiPickWrite {
+    bool clear = false;
+    nlohmann::json fields = nlohmann::json::object();
+};
+
+struct UiCommandCall {
+    std::string name;
+    nlohmann::json args = nlohmann::json::object();
 };
 
 struct UiFrameLimits {
@@ -62,6 +97,7 @@ struct UiFrameLimits {
 };
 
 struct UiFrameInput {
+    std::string panel_id;
     float width = 0.0f;
     float height = 0.0f;
     float dt = 1.0f / 60.0f;
@@ -71,6 +107,11 @@ struct UiFrameInput {
     nlohmann::json states = nlohmann::json::object();
     std::map<std::string, double> params;
     std::map<std::string, UiSeriesData> series;
+    std::map<std::string, UiTensorData> tensors;
+    std::map<std::string, UiTableData> tables;
+    std::map<std::string, UiResourceData> resources;
+    nlohmann::json selections = nlohmann::json::object();
+    nlohmann::json hovered = nullptr;
 };
 
 struct UiSliderOptions {
@@ -315,6 +356,10 @@ bool evaluate_ui_colormap(std::string_view name, double t, std::uint32_t* out_rg
 struct UiFrameResult {
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
+    std::optional<UiPickWrite> pick_write;
+    // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
+    std::vector<UiCommandCall> commands;
+    std::size_t commands_queued = 0;
     std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;

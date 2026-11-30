@@ -219,6 +219,84 @@ CommandOutput program_pick(const CommandContext& ctx, InteractiveContext& ic, co
     return CommandOutput::ok(json{{"fields", all}});
 }
 
+CommandOutput ui_pick(const CommandContext& ctx, InteractiveContext& ic, const std::string& panel_id) {
+    const json& args = ctx.invocation.args;
+    const std::string entity_path = str_arg(args, "entity");
+    const std::string program_id = str_arg(args, "program");
+    std::int64_t index = 0;
+    bool have_index = false;
+    if (args.contains("program")) {
+        const blueprint::Program* program = nullptr;
+        for (const blueprint::Program& p : ic.blueprint.programs)
+            if (p.id == program_id) program = &p;
+        if (!program)
+            return CommandOutput::fail(Error(programs::kProgramNotFound,
+                                             "The open blueprint has no program " + program_id + ".", "args.program"));
+        if (!program->piece || program->panel.value_or("") != panel_id)
+            return CommandOutput::fail(
+                bad_item("The program " + program_id + " runs no piece in the panel " + panel_id + "."));
+        if (args.contains("item")) {
+            const json& given = args["item"];
+            const bool whole =
+                given.is_number_unsigned() || (given.is_number_integer() && given.get<std::int64_t>() >= 0);
+            if (!whole || given.get<std::uint64_t>() > 0xffffffffull)
+                return CommandOutput::fail(Error(caliper_codes::kSelectionBadItem,
+                                                 "The item of a program is a whole number from 0 to 4294967295.",
+                                                 "args.item"));
+            index = static_cast<std::int64_t>(given.get<std::uint64_t>());
+            have_index = true;
+        }
+    }
+    if (!have_index && args.contains("index")) {
+        const json& given = args["index"];
+        if (!given.is_number_integer() ||
+            (given.is_number_unsigned() && given.get<std::uint64_t>() > std::uint64_t(INT64_MAX)) ||
+            (!given.is_number_unsigned() && given.get<std::int64_t>() < 0))
+            return CommandOutput::fail(Error(caliper_codes::kSelectionBadItem,
+                                             "The index of an item is a whole number from 0, and it is " +
+                                                 given.dump() + ".",
+                                             "args.index"));
+        index = given.get<std::int64_t>();
+        have_index = true;
+    }
+    if (!have_index && !args.contains("program") && args.contains("item")) {
+        const json& given = args["item"];
+        const bool whole = given.is_number_unsigned() || (given.is_number_integer() && given.get<std::int64_t>() >= 0);
+        if (!whole || given.get<std::uint64_t>() > 0xffffffffull)
+            return CommandOutput::fail(Error(caliper_codes::kSelectionBadItem,
+                                             "The item of a program is a whole number from 0 to 4294967295.",
+                                             "args.item"));
+        index = static_cast<std::int64_t>(given.get<std::uint64_t>());
+        have_index = true;
+    }
+    if (!have_index)
+        return CommandOutput::fail(bad_item("selection.set names an index, or a program and item, or clear."));
+
+    PickFields fields;
+    fields.entity = entity_path.empty() ? panel_id : entity_path;
+    fields.index = index;
+    fields.value = static_cast<double>(index);
+    if (!program_id.empty()) {
+        fields.program = program_id;
+        fields.item = index;
+    }
+    const json all = pick_fields_json(fields);
+    if (ic.events) {
+        Event e;
+        e.kind = EventKind::pick;
+        e.panel = panel_id;
+        e.origin = command_origin_name(ctx.invocation.origin);
+        e.fields = json{{"entity", fields.entity}, {"primitive", "ui"}, {"index", index}, {"fields", all}};
+        if (!program_id.empty()) {
+            e.fields["program"] = program_id;
+            e.fields["item"] = index;
+        }
+        ic.events->push(std::move(e));
+    }
+    ic.values.record_pick(panel_id, fields, ctx.invocation.origin, ic.events);
+    return CommandOutput::ok(json{{"fields", all}});
+}
+
 CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
     const json& args = ctx.invocation.args;
     const std::string panel_id = str_arg(args, "panel");
@@ -238,10 +316,11 @@ CommandOutput selection_set(const CommandContext& ctx, InteractiveContext& ic) {
         }
         return CommandOutput::ok(json{{"fields", nullptr}});
     }
+    if (panel->primitive == blueprint::Primitive::ui) return ui_pick(ctx, ic, panel_id);
     if (panel->primitive == blueprint::Primitive::scene && args.contains("program")) return program_pick(ctx, ic, panel_id);
     if (panel->primitive != blueprint::Primitive::scene)
         return CommandOutput::fail(bad_item("The panel " + panel_id + " is a " + blueprint::to_string(panel->primitive) +
-                                            " panel; only the items of a scene panel's entities are picked."));
+                                            " panel; only a scene or ui panel has picks."));
     const std::string entity_path = str_arg(args, "entity");
     if (entity_path.empty() || !args.contains("index") || !args["index"].is_number_integer())
         return CommandOutput::fail(bad_item("selection.set names an entity and the index of an item, or clear."));

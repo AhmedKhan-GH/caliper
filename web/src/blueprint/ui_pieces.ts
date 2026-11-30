@@ -15,7 +15,7 @@
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PanelProgress } from './draw.js';
 import type { Rect } from './layout.js';
-import type { Blueprint, BlueprintPanel, UiPieceDescriptor, UiPiecePayload } from './types.js';
+import type { Blueprint, BlueprintPanel, UiPieceDescriptor, UiPiecePayload, UiPiecePick } from './types.js';
 
 export interface ModuleUiWidget {
   kind: string;
@@ -35,8 +35,12 @@ export interface ModuleUiStats {
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
+  canvasPrimitivesDrawn?: number;
+  commandsQueued?: number;
   errorCard: boolean;
   stateValues: Record<string, unknown>;
+  pickValue?: UiPiecePick | null;
+  selections?: Record<string, UiPiecePick>;
   widgets: ModuleUiWidget[];
 }
 
@@ -51,7 +55,14 @@ interface UiHandle {
   ready: Promise<void>;
   readonly stats: { ui?: string | ModuleUiStats; [k: string]: unknown };
   feedUiPiece(piece: UiPieceDescriptor | null): boolean;
-  feedUiData(data: { series: Record<string, unknown>; step: number | null }): boolean;
+  feedUiData(data: {
+    series: Record<string, unknown>;
+    tensors: Record<string, unknown>;
+    tables: Record<string, unknown>;
+    resources: Record<string, unknown>;
+    selections: Record<string, unknown>;
+    step: number | null;
+  }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
   destroy(): void;
 }
@@ -61,8 +72,8 @@ interface Loader {
   preloadCaliperViews?(assetBase?: string, assetQuery?: string): Promise<unknown>;
 }
 
-/** A state reference in a program's params (blueprint version 4). */
-type StateRef = { state?: string };
+/** A state or selection reference in a program's params (blueprint version 4). */
+type ParamRef = { state?: string; selection?: string; field?: string };
 
 class UiMount {
   readonly box: HTMLDivElement;
@@ -95,6 +106,8 @@ export class UiPieceViews {
   private loader: Promise<Loader> | null = null;
   private gpuAvailable: Promise<boolean> | null = null;
   private blueprint: Blueprint | null = null;
+  /** Page-local picks emitted by UI pieces (null marks a cleared selection). */
+  readonly localPicks: Record<string, UiPiecePick | null> = {};
 
   constructor(
     private readonly area: HTMLElement,
@@ -103,6 +116,7 @@ export class UiPieceViews {
     readonly localState: Record<string, unknown>,
     private readonly onLocalStateChange: () => void,
     private readonly onChange: () => void,
+    private readonly programPicks: Record<string, unknown> = {},
   ) {}
 
   setBlueprint(blueprint: Blueprint | null): void {
@@ -214,6 +228,7 @@ export class UiPieceViews {
         assetBase,
         assetQuery,
         onUiState: (id: string, value: unknown) => this.onUiState(panel.id, id, value),
+        onUiPick: (pick: UiPiecePick | null) => this.onUiPick(panel.id, pick),
       });
       void m.handle.ready.then(() => {
         m.ready = true;
@@ -234,16 +249,27 @@ export class UiPieceViews {
     }
   }
 
-  /** Numeric params bound to blueprint state keys, overridden by page-local state. */
+  /** Numeric params bound to blueprint state or selection keys, overridden by page-local values. */
   private localParams(programId: string): Record<string, number> {
     const out: Record<string, number> = {};
     const prog = (this.blueprint as { program?: { id: string; params?: Record<string, unknown> }[] } | null)?.program
       ?.find((p) => p.id === programId);
     for (const [name, place] of Object.entries(prog?.params ?? {})) {
       if (!place || typeof place !== 'object') continue;
-      const r = place as StateRef;
-      if (r.state === undefined) continue;
-      const v = this.localState[r.state];
+      const r = place as ParamRef;
+      let v: unknown;
+      if (r.state !== undefined) {
+        v = this.localState[r.state];
+      } else if (r.selection !== undefined) {
+        const pick = r.selection in this.localPicks
+          ? this.localPicks[r.selection]
+          : (this.programPicks[r.selection] as UiPiecePick | undefined);
+        if (pick) {
+          v = r.field
+            ? (pick.fields && r.field in pick.fields ? pick.fields[r.field] : (pick as Record<string, unknown>)[r.field])
+            : (pick.item ?? pick.index);
+        }
+      }
       if (typeof v === 'number' && Number.isFinite(v)) out[name] = v;
     }
     return out;
@@ -263,21 +289,38 @@ export class UiPieceViews {
       m.lastStateJson = stateJson;
     }
 
-    const dataObj = { series: payload.series ?? {}, step: payload.step ?? null };
+    const mergedSelections: Record<string, unknown> = { ...(piece.selections ?? {}) };
+    for (const [pid, p] of Object.entries(this.programPicks)) {
+      if (p && typeof p === 'object') mergedSelections[pid] = p;
+    }
+    for (const [pid, p] of Object.entries(this.localPicks)) {
+      if (p === null) delete mergedSelections[pid];
+      else mergedSelections[pid] = p;
+    }
+
+    const dataObj = {
+      series: payload.series ?? {},
+      tensors: payload.tensors ?? {},
+      tables: payload.tables ?? {},
+      resources: piece.resources ?? {},
+      selections: mergedSelections,
+      step: payload.step ?? null,
+    };
     const dataJson = JSON.stringify(dataObj);
     if (m.lastDataJson !== dataJson && h.feedUiData(dataObj)) {
       m.lastDataJson = dataJson;
     }
 
     const mergedParams = { ...(piece.params ?? {}), ...this.localParams(piece.id) };
-    const effectivePiece: UiPieceDescriptor = { ...piece, params: mergedParams };
+    const { resources: _res, selections: _sel, ...pieceBase } = piece;
+    const effectivePiece: UiPieceDescriptor = { ...pieceBase, params: mergedParams };
     const pieceJson = JSON.stringify(effectivePiece);
     if (m.lastPieceJson !== pieceJson && h.feedUiPiece(effectivePiece)) {
       m.lastPieceJson = pieceJson;
     }
   }
 
-  /** Pushes updated shared localState to every mounted UI piece. */
+  /** Pushes updated shared localState and localPicks to every mounted UI piece. */
   syncStates(): void {
     for (const m of this.mounts.values()) {
       if (!m.handle || !m.payload || !m.payload.ui_piece || m.payload.ui_piece.state === 'review') continue;
@@ -287,6 +330,25 @@ export class UiPieceViews {
 
   private onUiState(_panelId: string, stateId: string, value: unknown): void {
     this.localState[stateId] = value;
+    this.syncStates();
+    this.onLocalStateChange();
+    this.onChange();
+  }
+
+  private onUiPick(panelId: string, pick: UiPiecePick | null): void {
+    this.localPicks[panelId] = pick;
+    if (pick) {
+      const panel = this.blueprint?.panel?.find((p) => p.id === panelId);
+      const sel = panel?.options?.select;
+      if (sel?.state && sel.field && (!sel.entity || pick.entity === sel.entity)) {
+        const val = pick.fields && sel.field in pick.fields
+          ? pick.fields[sel.field]
+          : (pick as Record<string, unknown>)[sel.field];
+        if (val !== undefined && val !== null) {
+          this.localState[sel.state] = val;
+        }
+      }
+    }
     this.syncStates();
     this.onLocalStateChange();
     this.onChange();
@@ -370,7 +432,9 @@ export class UiPieceViews {
     if (!m || !m.payload) return null;
     const piece = m.payload.ui_piece;
     if (!piece) return { kind: 'empty', label: 'No UI piece', detail: '' };
-    if (piece.state === 'review') return { kind: 'empty', label: 'UI piece in review', detail: piece.id };
+    if (piece.state === 'review') {
+      return { kind: 'empty', label: 'UI piece in review', detail: 'Approve this piece in Caliper App to run it.' };
+    }
     if (m.webgpuUnavailable) {
       return { kind: 'empty', label: 'WebGPU unavailable', detail: 'UI pieces require WebGPU in the browser.' };
     }
@@ -385,6 +449,7 @@ export class UiPieceViews {
     mounted: boolean;
     failed: string;
     piece: { id: string; state: string; code: string } | null;
+    pick: UiPiecePick | null;
     stats: ModuleUiStats | null;
   }> {
     const out: ReturnType<UiPieceViews['debug']> = {};
@@ -395,6 +460,7 @@ export class UiPieceViews {
         mounted: !!m.handle,
         failed: m.failed,
         piece: piece ? { id: piece.id, state: piece.state, code: piece.error?.code ?? stats?.code ?? '' } : null,
+        pick: this.localPicks[id] ?? null,
         stats,
       };
     }

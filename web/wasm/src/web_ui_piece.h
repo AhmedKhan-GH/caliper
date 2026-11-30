@@ -21,13 +21,14 @@ public:
     WebUiPieceController(const WebUiPieceController&) = delete;
     WebUiPieceController& operator=(const WebUiPieceController&) = delete;
 
+    void set_panel_id(std::string panel_id);
+
     // Loads or updates the panel's UI piece from panel.data's "ui_piece" JSON:
-    // {id, piece: {name, version, from, hash}, state, error, frame_ms, params, source},
+    // {id, panel_id?, piece: {name, version, from, hash}, state, error, frame_ms, params, source, resources?},
     // or null to clear the active piece. Returns true when valid JSON was accepted.
     bool feed_piece(const char* piece_json);
 
-    // Updates bound series slots and active step from JSON:
-    // {"series": {slot: {"x": WireArray, "y": WireArray}}, "step": int|null}.
+    // Updates bound series, tensors, tables, resources, selections, hovered, and active step from JSON.
     bool feed_data(const char* data_json);
 
     // Merges blueprint state values from JSON {"<state_id>": value, ...} into
@@ -35,10 +36,11 @@ public:
     bool feed_state(const char* state_json);
 
     // Executes and renders one frame inside [content_min, content_max], applies
-    // any emitted state writes locally, populates state_writes_out, and updates
-    // stats_json(). Returns true if published diagnostics changed.
+    // any emitted state and pick writes locally, populates state_writes_out and
+    // pick_write_out, and updates stats_json(). Returns true if published diagnostics changed.
     bool draw(ImVec2 content_min, ImVec2 content_max, float dt,
-              std::vector<caliper_ui::UiStateWrite>* state_writes_out);
+              std::vector<caliper_ui::UiStateWrite>* state_writes_out,
+              std::optional<caliper_ui::UiPickWrite>* pick_write_out = nullptr);
 
     const std::string& stats_json() const { return stats_json_; }
     bool has_piece() const { return has_piece_; }
@@ -48,13 +50,19 @@ private:
 
     caliper_ui::UiPanelHost host_;
     bool has_piece_ = false;
+    std::string panel_id_;
     std::string program_id_;
     std::string piece_hash_;
     std::string piece_state_;
     std::string piece_source_;
     nlohmann::json states_ = nlohmann::json::object();
+    nlohmann::json selections_ = nlohmann::json::object();
+    nlohmann::json hovered_ = nullptr;
     std::map<std::string, double> params_;
     std::map<std::string, caliper_ui::UiSeriesData> series_;
+    std::map<std::string, caliper_ui::UiTensorData> tensors_;
+    std::map<std::string, caliper_ui::UiTableData> tables_;
+    std::map<std::string, caliper_ui::UiResourceData> resources_;
     std::optional<std::int64_t> step_;
     caliper_ui::UiPanelDrawOutput last_output_;
     std::uint64_t rendered_frames_ = 0;

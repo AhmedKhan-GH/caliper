@@ -415,9 +415,32 @@ public:
     const PreparedPanel* prepared(const std::string& panel_id) const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+
+    struct UiPanelPickWrite {
+        std::string panel_id;
+        caliper_ui::UiPickWrite pick;
+    };
+    struct UiPanelCommand {
+        std::string panel_id;
+        std::string program_id;
+        caliper_ui::UiCommandCall command;
+    };
+    struct ForeignPieceApproval {
+        std::string target;   // "program:<id>"
+        std::string sha256;   // 64 lowercase hex chars
+    };
+
     // Drains state.set writes emitted by UI piece scripts during the last draw().
     std::vector<caliper_ui::UiStateWrite> take_ui_state_writes();
-    // Applies queued UI piece state writes directly into the bound ValueStore
+    // Drains picks.select writes emitted by UI piece scripts during the last draw().
+    std::vector<UiPanelPickWrite> take_ui_pick_writes();
+    // Drains outbound cmd.run calls emitted by UI piece scripts during the last draw().
+    std::vector<UiPanelCommand> take_ui_commands();
+    // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
+    std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
+    // Bounding rectangles of "Approve piece" buttons drawn on foreign review cards, by panel id.
+    std::map<std::string, ImRect> foreign_approve_rects() const;
+    // Applies queued UI piece state writes and pick writes directly into the bound ValueStore
     // (for standalone BlueprintOffscreen tests without a Session command queue).
     void flush_ui_state_writes();
 

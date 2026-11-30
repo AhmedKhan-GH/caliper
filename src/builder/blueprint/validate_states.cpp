@@ -167,10 +167,10 @@ void check_select(const AdditionsCheck& c, std::size_t i) {
     const Panel& p = c.blueprint.panels[i];
     const StateWrite& w = *p.options.select;
     const std::string path = index_path("panel", i) + ".options.select";
-    if (p.primitive != Primitive::scene) {
+    if (p.primitive != Primitive::scene && p.primitive != Primitive::ui) {
         c.sink.error(caliper_codes::kBlueprintUnknownOption,
-                     std::string("select is an option of a scene panel, where a person picks items; a ") + to_string(p.primitive) +
-                         " panel has no picks.",
+                     std::string("select is an option of a scene or ui panel, where a person picks items; a ") +
+                         to_string(p.primitive) + " panel has no picks.",
                      path);
         return;
     }

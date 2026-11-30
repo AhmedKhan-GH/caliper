@@ -3346,7 +3346,49 @@
             "type": "array"
           },
           "bind": {
-            "additionalProperties": false,
+            "additionalProperties": {
+              "additionalProperties": false,
+              "description": "ui: a named slot binding (up to 16 slots whose names match id) read by ui.luau through sources.series, sources.tensor or sources.table.",
+              "maxLength": 320,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_-]{0,63}([.].+)?$",
+              "properties": {
+                "control": {
+                  "description": "The id of a control whose current value the place takes.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "default": {
+                  "description": "The literal the place takes while the input has no value."
+                },
+                "entity": {
+                  "description": "selection: the entity path; only a pick on that entity counts.",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "The field to read: lo or hi of a range, a pick field of a selection, or a field of a state such as the cursor's first and latest.",
+                  "type": "string"
+                },
+                "selection": {
+                  "description": "The id of a panel whose last pick the place reads.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "state": {
+                  "description": "The id of a state variable whose current value the place takes.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": [
+                "string",
+                "object"
+              ]
+            },
             "description": "The bindings by slot: a blueprint source id, or <source>.<column> for one column of a tabular source.",
             "properties": {
               "color": {
@@ -4387,7 +4429,65 @@
                 ]
               },
               "bind": {
-                "additionalProperties": false,
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "description": "ui: a named slot binding (up to 16 slots whose names match id) read by ui.luau through sources.series, sources.tensor or sources.table.",
+                  "maxLength": 320,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9_-]{0,63}([.].+)?$",
+                  "properties": {
+                    "control": {
+                      "description": "The id of a control whose current value the place takes.",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "default": {
+                      "description": "The literal the place takes while the input has no value."
+                    },
+                    "entity": {
+                      "description": "selection: the entity path; only a pick on that entity counts.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "field": {
+                      "description": "The field to read: lo or hi of a range, a pick field of a selection, or a field of a state such as the cursor's first and latest.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "selection": {
+                      "description": "The id of a panel whose last pick the place reads.",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "description": "The id of a state variable whose current value the place takes.",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [],
+                  "type": [
+                    "string",
+                    "object",
+                    "null"
+                  ]
+                },
                 "description": "Slots to bind, or null to unbind one.",
                 "properties": {
                   "color": {
@@ -5607,7 +5707,49 @@
             "description": "The panel as it is now, or would be after a dry run.",
             "properties": {
               "bind": {
-                "additionalProperties": false,
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "description": "ui: a named slot binding (up to 16 slots whose names match id) read by ui.luau through sources.series, sources.tensor or sources.table.",
+                  "maxLength": 320,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9_-]{0,63}([.].+)?$",
+                  "properties": {
+                    "control": {
+                      "description": "The id of a control whose current value the place takes.",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "default": {
+                      "description": "The literal the place takes while the input has no value."
+                    },
+                    "entity": {
+                      "description": "selection: the entity path; only a pick on that entity counts.",
+                      "type": "string"
+                    },
+                    "field": {
+                      "description": "The field to read: lo or hi of a range, a pick field of a selection, or a field of a state such as the cursor's first and latest.",
+                      "type": "string"
+                    },
+                    "selection": {
+                      "description": "The id of a panel whose last pick the place reads.",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "state": {
+                      "description": "The id of a state variable whose current value the place takes.",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                },
                 "description": "The panel's bindings, by slot.",
                 "properties": {
                   "color": {

@@ -19,6 +19,9 @@ inline constexpr std::size_t kInputTextBytesMax = 4096;
 inline constexpr std::size_t kTableColumnsMax = 256;
 inline constexpr std::size_t kChoiceItemsMax = 1024;
 inline constexpr std::size_t kCanvasPrimitivesMax = 4096;
+inline constexpr std::size_t kTensorValuesMax = 65536;
+inline constexpr std::size_t kTableRowsMax = 1024;
+inline constexpr std::size_t kResourceElementsMax = 4096;
 
 }  // namespace limits
 }  // namespace caliper_ui

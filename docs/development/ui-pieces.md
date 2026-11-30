@@ -211,6 +211,14 @@ Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPl
 
 After stack unwind, the runtime draws a framed Sternbild error card inside the panel rectangle. The card uses a `plate` fill and a 1 px `status_error` border. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
 
+### Foreign Piece Review Card
+
+A blueprint from outside the workspace carries `provenance.foreign = true`. Until `provenance.reviewed` holds the piece hash for `program:<id>`, neither Caliper App nor Caliper Web executes its `ui.luau` script.
+
+In Caliper App, `UiPanelHost` draws a Sternbild foreign piece review card inside the panel rectangle. The card shows the piece pin, origin, content hash, active limits, and a source preview of `ui.luau`. When a person clicks `Approve piece`, `Session::approve_foreign_piece` writes the piece target and hash into `provenance.reviewed` as an undoable edit.
+
+No agent, MCP tool, or API caller can approve a foreign piece because `provenance.approve` accepts only the UI origin. Offscreen `panel.render` frames omit the approval button. In Caliper Web, `panel.data` strips `ui.luau` source while the piece stays in review, and the page shows a read-only review notice.
+
 ### Resource Limits
 
 Every limit below cites a repository constant, a direct Luau `0.748` measurement, an upstream Luau `0.748` constant, or an explicit `Estimate`.
@@ -232,6 +240,9 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
 | Canvas primitive cap per frame | `4,096` primitives | Counter checked on every `canvas.*` draw call | Estimate (`limits::kCanvasPrimitivesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`) |
+| Tensor values cap per frame | `65,536` values | Checked when encoding and exposing `sources.tensor(slot)` | Estimate (`limits::kTensorValuesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_tensor_values_max` in `registry/limits.toml`) |
+| Table row cap per frame | `1,024` rows | Checked when encoding and exposing `sources.table(slot)` | Estimate (`limits::kTableRowsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_table_rows_max` in `registry/limits.toml`) |
+| Resource element cap per frame | `4,096` elements | Checked when decoding published resources for `sources.resource(name)` | `limits::kResourceElementsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_resource_elements_max` in `registry/limits.toml`, matches `kResourceKeepMax`) |
 | Luau C stack limit | `8,000` slots | VM stack overflow error | Luau `0.748` (`LUAI_MAXCSTACK`) |
 | Luau call depth limit | `20,000` frames | VM call-stack overflow error | Luau `0.748` (`LUAI_MAXCALLS`) |
 | C call and pattern depth | `200` frames | VM C-stack or pattern overflow error | Luau `0.748` (`LUAI_MAXCCALLS`) |

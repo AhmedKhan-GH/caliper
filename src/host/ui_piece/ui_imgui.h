@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,10 +52,33 @@ struct UiWidgetRect {
     std::array<float, 4> rect = {};    // [x, y, w, h] in window coordinates
 };
 
+struct UiForeignReviewInfo {
+    std::string program_id;
+    std::string piece_pin;
+    std::string piece_from;
+    std::string piece_hash;
+    std::string origin;
+    double frame_ms = limits::kFrameMsDefault;
+    std::string limits_summary;
+    std::string source_preview;
+    bool allow_approve = false;
+};
+
+bool draw_ui_foreign_review_card(
+    ImVec2 rect_min,
+    ImVec2 rect_max,
+    const UiForeignReviewInfo& info,
+    const UiLookColors& look,
+    std::vector<UiWidgetRect>* widgets_out = nullptr);
+
 struct UiPanelDrawOutput {
     UiDiagnostic error;
     bool error_card = false;
+    bool foreign_approved = false;
     std::vector<UiStateWrite> state_writes;
+    std::optional<UiPickWrite> pick_write;
+    std::vector<UiCommandCall> commands;
+    std::size_t commands_queued = 0;
     std::uint64_t frames = 0;
     std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
@@ -78,6 +102,8 @@ public:
         const UiFrameLimits& lim = {});
 
     void set_refused(std::string program_id, UiDiagnostic refusal);
+
+    void set_foreign_review(UiForeignReviewInfo info);
 
     UiPanelDrawOutput draw(
         ImVec2 content_min,

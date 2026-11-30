@@ -125,6 +125,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -363,6 +364,12 @@ public:
 
     // The open blueprint, or nothing.
     std::optional<OpenBlueprint> open_blueprint() const;
+
+    // Records the person's review approval of a foreign blueprint piece
+    // (`target` = "program:<id>", `sha256` = 64 lowercase hex digits or
+    // "sha256:<64-hex>") into `provenance.reviewed` as an undoable edit.
+    Error approve_foreign_piece(const std::string& target, const std::string& sha256);
+    std::future<CommandResult> submit_approve_foreign_piece(const std::string& target, const std::string& sha256);
 
     // The resolver that the edits validate with: what the catalog knows of a
     // catalog id.

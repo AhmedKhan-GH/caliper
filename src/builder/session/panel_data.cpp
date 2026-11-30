@@ -567,10 +567,68 @@ void encode_text(Encoded& e, const blueprint::Panel& panel, const PanelData& d, 
     e.data = {{"value", value}};
 }
 
+constexpr std::size_t kUiTensorValuesMax = 65536;
+constexpr std::size_t kUiTableRowsMax = 1024;
+
 void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const PanelDataLimits& lim) {
     json series = json::object();
+    json tensors = json::object();
+    json tables = json::object();
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
+
+        if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
+            const TensorData& t = s.tensor;
+            const std::uint64_t total = t.numel();
+            const std::size_t count = static_cast<std::size_t>(std::min<std::uint64_t>(total, kUiTensorValuesMax));
+            const bool truncated = total > kUiTensorValuesMax;
+            std::vector<double> vals;
+            vals.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) vals.push_back(t.element(static_cast<std::uint64_t>(i)));
+            if (truncated)
+                e.bounds.push_back("tensor " + s.slot + " cut at " + std::to_string(kUiTensorValuesMax) + " values");
+            tensors[s.slot] = {{"shape", t.shape()},
+                               {"dtype", dtype_name(t.dtype())},
+                               {"values", vector_json(vals)},
+                               {"truncated", truncated}};
+        } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {
+            json col_names = json::array();
+            for (const ColumnInfo& c : s.columns) col_names.push_back(c.name);
+            const std::size_t total_rows = s.values.size();
+            const std::size_t shown = std::min<std::size_t>(total_rows, kUiTableRowsMax);
+            const bool truncated = s.truncated || shown < total_rows;
+            if (shown < total_rows)
+                e.bounds.push_back("table " + s.slot + " cut from " + std::to_string(total_rows) + " to " +
+                                   std::to_string(shown) + " rows");
+            json capped_rows = json::array();
+            for (std::size_t r = 0; r < shown; ++r) {
+                const json& row = s.values[r];
+                json cells = json::array();
+                for (std::size_t c = 0; c < s.columns.size(); ++c)
+                    cells.push_back(row.is_array() && c < row.size() ? table_cell(row[c], lim.max_cell_chars) : json(nullptr));
+                capped_rows.push_back(std::move(cells));
+            }
+            tables[s.slot] = {{"columns", std::move(col_names)},
+                              {"rows", std::move(capped_rows)},
+                              {"total_rows", total_rows},
+                              {"truncated", truncated}};
+        } else if (s.kind == SlotData::Kind::column && s.values.is_array()) {
+            const std::string col = !s.column.empty() ? s.column : (!s.columns.empty() ? s.columns.front().name : s.slot);
+            const std::size_t total_rows = s.values.size();
+            const std::size_t shown = std::min<std::size_t>(total_rows, kUiTableRowsMax);
+            const bool truncated = s.truncated || shown < total_rows;
+            if (shown < total_rows)
+                e.bounds.push_back("table " + s.slot + " cut from " + std::to_string(total_rows) + " to " +
+                                   std::to_string(shown) + " rows");
+            json capped_rows = json::array();
+            for (std::size_t r = 0; r < shown; ++r)
+                capped_rows.push_back(json::array({table_cell(s.values[r], lim.max_cell_chars)}));
+            tables[s.slot] = {{"columns", json::array({col})},
+                              {"rows", std::move(capped_rows)},
+                              {"total_rows", total_rows},
+                              {"truncated", truncated}};
+        }
+
         std::vector<double> raw_x;
         std::vector<double> raw_y;
         bool has_x = false;
@@ -615,7 +673,7 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
         }
         series[s.slot] = {{"x", vector_json(l.x)}, {"y", vector_json(l.y)}};
     }
-    e.data = {{"series", std::move(series)}};
+    e.data = {{"series", std::move(series)}, {"tensors", std::move(tensors)}, {"tables", std::move(tables)}};
 }
 
 }  // namespace

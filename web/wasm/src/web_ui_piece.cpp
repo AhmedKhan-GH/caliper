@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -98,6 +99,82 @@ int int_field(const nlohmann::json& obj, const char* key, int fallback = 0) {
     return fallback;
 }
 
+std::int64_t int64_field(const nlohmann::json& obj, const char* key, std::int64_t fallback = 0) {
+    const auto it = obj.find(key);
+    if (it == obj.end()) return fallback;
+    if (it->is_number_integer()) return it->get<std::int64_t>();
+    if (it->is_number_unsigned()) {
+        const std::uint64_t u = it->get<std::uint64_t>();
+        return u <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+            ? static_cast<std::int64_t>(u)
+            : fallback;
+    }
+    if (it->is_number_float()) {
+        const double d = it->get<double>();
+        if (std::isfinite(d)) return static_cast<std::int64_t>(d);
+    }
+    return fallback;
+}
+
+std::uint32_t uint32_field(const nlohmann::json& obj, const char* key, std::uint32_t fallback = 0) {
+    const std::int64_t v = int64_field(obj, key, static_cast<std::int64_t>(fallback));
+    if (v < 0 || v > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) return fallback;
+    return static_cast<std::uint32_t>(v);
+}
+
+std::uint64_t uint64_field(const nlohmann::json& obj, const char* key, std::uint64_t fallback = 0) {
+    const auto it = obj.find(key);
+    if (it == obj.end()) return fallback;
+    if (it->is_number_unsigned()) return it->get<std::uint64_t>();
+    if (it->is_number_integer()) {
+        const std::int64_t v = it->get<std::int64_t>();
+        return v >= 0 ? static_cast<std::uint64_t>(v) : fallback;
+    }
+    if (it->is_number_float()) {
+        const double d = it->get<double>();
+        if (std::isfinite(d) && d >= 0.0) return static_cast<std::uint64_t>(d);
+    }
+    return fallback;
+}
+
+bool bool_field(const nlohmann::json& obj, const char* key, bool fallback = false) {
+    const auto it = obj.find(key);
+    if (it != obj.end() && it->is_boolean()) return it->get<bool>();
+    return fallback;
+}
+
+std::map<std::string, caliper_ui::UiResourceData> decode_resources_map(const nlohmann::json& obj) {
+    std::map<std::string, caliper_ui::UiResourceData> out;
+    if (!obj.is_object()) return out;
+    for (const auto& [name, entry] : obj.items()) {
+        if (!entry.is_object()) continue;
+        caliper_ui::UiResourceData rd;
+        rd.step = int64_field(entry, "step", 0);
+        rd.count = uint32_field(entry, "count", 0);
+        rd.stride = uint32_field(entry, "stride", 0);
+        rd.width = uint32_field(entry, "width", 0);
+        rd.height = uint32_field(entry, "height", 0);
+        rd.truncated = bool_field(entry, "truncated", false);
+        if (const auto fit = entry.find("fields"); fit != entry.end() && fit->is_array()) {
+            rd.fields.reserve(fit->size());
+            for (const auto& f : *fit) {
+                if (f.is_string()) rd.fields.push_back(f.get<std::string>());
+            }
+        }
+        if (const auto vit = entry.find("values"); vit != entry.end() && vit->is_array()) {
+            const std::size_t n = vit->size();
+            const std::size_t shown = std::min(n, caliper_ui::limits::kResourceElementsMax);
+            if (shown < n) rd.truncated = true;
+            rd.values = nlohmann::json::array();
+            for (std::size_t i = 0; i < shown; ++i) {
+                rd.values.push_back((*vit)[i]);
+            }
+        }
+        out[name] = std::move(rd);
+    }
+    return out;
+}
+
 }  // namespace
 
 WebUiPieceController::WebUiPieceController() {
@@ -105,6 +182,10 @@ WebUiPieceController::WebUiPieceController() {
 }
 
 WebUiPieceController::~WebUiPieceController() = default;
+
+void WebUiPieceController::set_panel_id(std::string panel_id) {
+    panel_id_ = std::move(panel_id);
+}
 
 bool WebUiPieceController::feed_piece(const char* piece_json) {
     if (!piece_json) return false;
@@ -129,6 +210,12 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
     if (!j.is_object()) return false;
 
     const std::string id = string_field(j, "id");
+    if (const std::string pid = string_field(j, "panel_id"); !pid.empty()) {
+        panel_id_ = pid;
+    }
+    if (const auto rit = j.find("resources"); rit != j.end() && rit->is_object()) {
+        resources_ = decode_resources_map(*rit);
+    }
     std::string hash;
     if (const auto pit = j.find("piece"); pit != j.end() && pit->is_object()) {
         hash = string_field(*pit, "hash");
@@ -232,6 +319,77 @@ bool WebUiPieceController::feed_data(const char* data_json) {
         series_ = std::move(next_series);
     }
 
+    if (const auto ten_it = j.find("tensors"); ten_it != j.end() && ten_it->is_object()) {
+        std::map<std::string, caliper_ui::UiTensorData> next_tensors;
+        for (const auto& [slot, entry] : ten_it->items()) {
+            if (!entry.is_object()) continue;
+            caliper_ui::UiTensorData td;
+            td.dtype = string_field(entry, "dtype");
+            td.truncated = bool_field(entry, "truncated", false);
+            if (const auto shit = entry.find("shape"); shit != entry.end() && shit->is_array()) {
+                td.shape.reserve(shit->size());
+                for (const auto& dim : *shit) {
+                    if (dim.is_number_integer()) td.shape.push_back(dim.get<std::int64_t>());
+                    else if (dim.is_number_float() && std::isfinite(dim.get<double>()))
+                        td.shape.push_back(static_cast<std::int64_t>(dim.get<double>()));
+                }
+            }
+            if (const auto vit = entry.find("values"); vit != entry.end()) {
+                td.values = decode_wire_doubles(*vit);
+                if (td.values.size() > caliper_ui::limits::kTensorValuesMax) {
+                    td.values.resize(caliper_ui::limits::kTensorValuesMax);
+                    td.truncated = true;
+                }
+            }
+            next_tensors[slot] = std::move(td);
+        }
+        tensors_ = std::move(next_tensors);
+    }
+
+    if (const auto tab_it = j.find("tables"); tab_it != j.end() && tab_it->is_object()) {
+        std::map<std::string, caliper_ui::UiTableData> next_tables;
+        for (const auto& [slot, entry] : tab_it->items()) {
+            if (!entry.is_object()) continue;
+            caliper_ui::UiTableData td;
+            td.truncated = bool_field(entry, "truncated", false);
+            if (const auto cit = entry.find("columns"); cit != entry.end() && cit->is_array()) {
+                td.columns.reserve(cit->size());
+                for (const auto& c : *cit) {
+                    if (c.is_string()) td.columns.push_back(c.get<std::string>());
+                    else if (c.is_object()) {
+                        const std::string cname = string_field(c, "name");
+                        if (!cname.empty()) td.columns.push_back(cname);
+                    }
+                }
+            }
+            if (const auto rit = entry.find("rows"); rit != entry.end() && rit->is_array()) {
+                const std::size_t n = rit->size();
+                const std::size_t shown = std::min(n, caliper_ui::limits::kTableRowsMax);
+                if (shown < n) td.truncated = true;
+                td.rows = nlohmann::json::array();
+                for (std::size_t i = 0; i < shown; ++i) {
+                    td.rows.push_back((*rit)[i]);
+                }
+            }
+            td.total_rows = uint64_field(entry, "total_rows", static_cast<std::uint64_t>(td.rows.size()));
+            next_tables[slot] = std::move(td);
+        }
+        tables_ = std::move(next_tables);
+    }
+
+    if (const auto res_it = j.find("resources"); res_it != j.end() && res_it->is_object()) {
+        resources_ = decode_resources_map(*res_it);
+    }
+
+    if (const auto sel_it = j.find("selections"); sel_it != j.end() && sel_it->is_object()) {
+        selections_ = *sel_it;
+    }
+
+    if (const auto hov_it = j.find("hovered"); hov_it != j.end()) {
+        hovered_ = hov_it->is_object() ? *hov_it : nlohmann::json(nullptr);
+    }
+
+    rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
     return true;
 }
 
@@ -244,18 +402,25 @@ bool WebUiPieceController::feed_state(const char* state_json) {
 
     if (!states_.is_object()) states_ = nlohmann::json::object();
     for (const auto& [k, v] : j.items()) {
-        states_[k] = v;
+        if (k == "__selections" && v.is_object()) {
+            selections_ = v;
+        } else {
+            states_[k] = v;
+        }
     }
     rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
     return true;
 }
 
 bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt,
-                                std::vector<caliper_ui::UiStateWrite>* state_writes_out) {
+                                std::vector<caliper_ui::UiStateWrite>* state_writes_out,
+                                std::optional<caliper_ui::UiPickWrite>* pick_write_out) {
     if (state_writes_out) state_writes_out->clear();
+    if (pick_write_out) pick_write_out->reset();
     if (!has_piece_) return false;
 
     caliper_ui::UiFrameInput input;
+    input.panel_id = panel_id_;
     input.width = std::max(0.0f, content_max.x - content_min.x);
     input.height = std::max(0.0f, content_max.y - content_min.y);
     input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
@@ -265,6 +430,11 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.states = states_.is_object() ? states_ : nlohmann::json::object();
     input.params = params_;
     input.series = series_;
+    input.tensors = tensors_;
+    input.tables = tables_;
+    input.resources = resources_;
+    input.selections = selections_.is_object() ? selections_ : nlohmann::json::object();
+    input.hovered = hovered_;
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
     caliper_ui::UiPanelDrawOutput out = host_.draw(content_min, content_max, input, look);
@@ -278,6 +448,24 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             *state_writes_out = out.state_writes;
         }
     }
+
+    if (out.pick_write.has_value()) {
+        if (!selections_.is_object()) selections_ = nlohmann::json::object();
+        const std::string key = !panel_id_.empty() ? panel_id_ : program_id_;
+        if (!key.empty()) {
+            if (out.pick_write->clear) {
+                selections_.erase(key);
+            } else {
+                selections_[key] = out.pick_write->fields;
+            }
+        }
+        if (pick_write_out) {
+            *pick_write_out = out.pick_write;
+        }
+    }
+
+    // Viewer mode never forwards outbound commands to the host.
+    out.commands.clear();
 
     last_output_ = std::move(out);
     ++rendered_frames_;
@@ -304,6 +492,12 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
     const bool error_card = out ? out->error_card : !diag.ok();
     const char* state_str = !has_piece_ ? "waiting" : (error_card ? "error" : "ready");
     const std::uint64_t frames = out ? std::max(out->frames, rendered_frames_) : rendered_frames_;
+    const std::string pick_key = !panel_id_.empty() ? panel_id_ : program_id_;
+    nlohmann::json pick_value = nullptr;
+    if (selections_.is_object() && !pick_key.empty()) {
+        const auto pit = selections_.find(pick_key);
+        if (pit != selections_.end()) pick_value = *pit;
+    }
 
     nlohmann::json s = {
         {"id", program_id_},
@@ -317,8 +511,11 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"widgetsDrawn", out ? out->widgets_drawn : std::size_t(0)},
         {"plotPointsDrawn", out ? out->plot_points_drawn : std::size_t(0)},
         {"canvasPrimitivesDrawn", out ? out->canvas_primitives_drawn : std::size_t(0)},
+        {"commandsQueued", out ? out->commands.size() : std::size_t(0)},
         {"errorCard", error_card},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
+        {"pickValue", std::move(pick_value)},
+        {"selections", selections_.is_object() ? selections_ : nlohmann::json::object()},
         {"widgets", std::move(widgets)},
     };
     stats_json_ = s.dump();

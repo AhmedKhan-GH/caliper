@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace caliper_builder {
@@ -98,6 +99,117 @@ json read_reference(const blueprint::Reference& r, const ViewerInputs& in,
 
 json error_json(const std::string& code, const std::string& message) {
     return {{"code", code}, {"message", message}};
+}
+
+constexpr std::size_t kUiResourceElementsMax = 4096;
+
+struct UiFieldShape {
+    std::uint32_t components = 0;
+    char kind = 'f';   // 'f' f32, 'i' i32, 'u' u32
+};
+
+UiFieldShape ui_field_shape(const std::string& type) {
+    if (type == "f32") return {1, 'f'};
+    if (type == "i32") return {1, 'i'};
+    if (type == "u32") return {1, 'u'};
+    if (type == "vec2<f32>") return {2, 'f'};
+    if (type == "vec4<f32>") return {4, 'f'};
+    if (type == "vec2<u32>") return {2, 'u'};
+    if (type == "vec4<u32>") return {4, 'u'};
+    return {};
+}
+
+json decode_resource_scalar(const std::uint8_t* p, char kind) {
+    if (kind == 'f') {
+        float f = 0.0f;
+        std::memcpy(&f, p, 4);
+        return std::isfinite(f) ? json(static_cast<double>(f)) : json(nullptr);
+    }
+    if (kind == 'i') {
+        std::int32_t i = 0;
+        std::memcpy(&i, p, 4);
+        return json(i);
+    }
+    std::uint32_t u = 0;
+    std::memcpy(&u, p, 4);
+    return json(u);
+}
+
+json decode_resource_field_value(const std::uint8_t* elem, std::uint32_t stride, const ResourceField& field) {
+    const UiFieldShape shape = ui_field_shape(field.type);
+    const std::uint64_t end = std::uint64_t(field.offset) + std::uint64_t(shape.components) * 4;
+    if (shape.components == 0 || end > stride) return nullptr;
+    if (shape.components == 1) return decode_resource_scalar(elem + field.offset, shape.kind);
+    json arr = json::array();
+    for (std::uint32_t c = 0; c < shape.components; ++c)
+        arr.push_back(decode_resource_scalar(elem + field.offset + 4 * c, shape.kind));
+    return arr;
+}
+
+json decode_ui_resource(const ResourceVersion& v, const std::vector<ResourceField>& fields) {
+    json field_names = json::array();
+    bool has_named_fields = false;
+    for (const ResourceField& f : fields) {
+        if (!f.name.empty()) {
+            has_named_fields = true;
+            field_names.push_back(f.name);
+        }
+    }
+
+    json values = json::array();
+    bool truncated = false;
+    const std::vector<std::uint8_t>& bytes = *v.bytes;
+    const bool is_narrow_u8 = v.elements.has_value() && fields.size() == 1 && fields[0].type == "u8";
+    const bool is_narrow_u16 = v.elements.has_value() && fields.size() == 1 && fields[0].type == "u16";
+
+    if (is_narrow_u8) {
+        const std::uint64_t valid = std::min<std::uint64_t>(*v.elements, bytes.size());
+        const std::uint64_t shown = std::min<std::uint64_t>(valid, kUiResourceElementsMax);
+        truncated = valid > kUiResourceElementsMax;
+        for (std::uint64_t i = 0; i < shown; ++i) values.push_back(static_cast<std::uint32_t>(bytes[static_cast<std::size_t>(i)]));
+    } else if (is_narrow_u16) {
+        const std::uint64_t valid = std::min<std::uint64_t>(*v.elements, bytes.size() / 2);
+        const std::uint64_t shown = std::min<std::uint64_t>(valid, kUiResourceElementsMax);
+        truncated = valid > kUiResourceElementsMax;
+        for (std::uint64_t i = 0; i < shown; ++i) {
+            std::uint16_t u = 0;
+            std::memcpy(&u, bytes.data() + static_cast<std::size_t>(i * 2), 2);
+            values.push_back(static_cast<std::uint32_t>(u));
+        }
+    } else if (v.stride > 0) {
+        const std::uint64_t max_from_bytes = bytes.size() / v.stride;
+        const std::uint64_t valid = std::min<std::uint64_t>(v.count, max_from_bytes);
+        const std::uint64_t shown = std::min<std::uint64_t>(valid, kUiResourceElementsMax);
+        truncated = valid > kUiResourceElementsMax;
+        for (std::uint64_t i = 0; i < shown; ++i) {
+            const std::uint8_t* elem = bytes.data() + static_cast<std::size_t>(i * v.stride);
+            if (has_named_fields) {
+                json obj = json::object();
+                for (const ResourceField& f : fields) {
+                    if (f.name.empty()) continue;
+                    obj[f.name] = decode_resource_field_value(elem, v.stride, f);
+                }
+                values.push_back(std::move(obj));
+            } else if (!fields.empty()) {
+                values.push_back(decode_resource_field_value(elem, v.stride, fields[0]));
+            } else if (v.stride == 4) {
+                values.push_back(decode_resource_scalar(elem, 'f'));
+            } else {
+                json words = json::array();
+                for (std::uint32_t w = 0; w + 4 <= v.stride; w += 4) words.push_back(decode_resource_scalar(elem + w, 'f'));
+                values.push_back(std::move(words));
+            }
+        }
+    }
+
+    return {{"step", v.step},
+            {"count", v.elements ? *v.elements : v.count},
+            {"stride", v.stride},
+            {"width", v.width},
+            {"height", v.height},
+            {"fields", std::move(field_names)},
+            {"values", std::move(values)},
+            {"truncated", truncated}};
 }
 
 }  // namespace
@@ -292,12 +404,16 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
                  {"error", nullptr},
                  {"frame_ms", blueprint::piece_limits::kFrameMsDefault},
                  {"params", json::object()},
-                 {"source", ""}};
+                 {"source", ""},
+                 {"resources", json::object()},
+                 {"selections", json::object()}};
     auto refuse = [&](const std::string& state, const std::string& code, const std::string& message,
                       int line = 0) -> json {
         item["state"] = state;
         item["error"] = {{"code", code}, {"message", message}, {"line", line}};
         item["source"] = "";
+        item["resources"] = json::object();
+        item["selections"] = json::object();
         mix(&h, prog->id + " " + state + " " + code + " " + message);
         finish_digest();
         return item;
@@ -346,9 +462,52 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
         }
         params[name] = v;
     }
+    json resources = json::object();
+    if (in.history) {
+        std::int64_t step = std::numeric_limits<std::int64_t>::max();
+        const CursorState cur = in.history->cursor();
+        if (!cur.live) step = cur.step;
+        std::uint64_t resource_bytes = 0;
+        for (const KeptResource& kr : in.history->kept_resources()) {
+            const std::optional<ResourceVersion> v = in.history->resource_at(kr.key, step);
+            if (!v || !v->bytes) continue;
+            if (resource_bytes + v->nbytes() > kViewerResourceBytesMax) continue;
+            resource_bytes += v->nbytes();
+            const json decoded = decode_ui_resource(*v, kr.fields);
+            mix(&h, "res " + kr.key + " " + std::to_string(v->step) + " " + std::to_string(v->serial));
+
+            resources[kr.key] = decoded;
+
+            const std::size_t slash = kr.key.find('/');
+            if (slash != std::string::npos && kr.key.compare(0, slash, prog->id) == 0 && slash + 1 < kr.key.size()) {
+                resources[kr.key.substr(slash + 1)] = decoded;
+            }
+
+            const std::string bind_target = "program:" + kr.key;
+            for (const auto& [slot_name, binding] : prog->bind) {
+                if (binding == bind_target) {
+                    resources[slot_name] = decoded;
+                }
+            }
+        }
+    }
+
+    json selections = json::object();
+    if (in.values) {
+        for (const blueprint::Panel& p : blueprint.panels) {
+            if (const std::optional<PickFields> pick = in.values->last_pick(p.id)) {
+                json pj = pick_fields_json(*pick);
+                mix(&h, "sel " + p.id + " " + pj.dump());
+                selections[p.id] = std::move(pj);
+            }
+        }
+    }
+
     item["frame_ms"] = frame_ms;
     item["params"] = params;
     item["source"] = ui_it->second;
+    item["resources"] = std::move(resources);
+    item["selections"] = std::move(selections);
     mix(&h, prog->id + " " + hash + " " + std::to_string(frame_ms) + " " + params.dump() + " " + ui_it->second);
     finish_digest();
     return item;

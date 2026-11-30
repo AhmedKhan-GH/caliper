@@ -40,6 +40,179 @@ constexpr const char* kUiModuleName = "ui.luau";
 constexpr const char* kUiChunkName = "=ui.luau";
 constexpr int kTypeFunctionHeapLimitBytes = 4 * 1024 * 1024;
 constexpr int kMaxJsonNestingDepth = 32;
+constexpr int kCmdArgsMaxDepth = 8;
+constexpr std::size_t kCmdArgsMaxContainerEntries = 256;
+constexpr std::size_t kCmdNameMaxBytes = 64;
+constexpr std::size_t kPickAnnotationMaxBytes = 256;
+constexpr std::size_t kPickFieldsMaxKeys = 32;
+constexpr std::size_t kPickFieldKeyMaxBytes = 64;
+constexpr double kMaxSafeInt = 9007199254740991.0;
+
+bool is_valid_command_name(std::string_view name) {
+    if (name.empty() || name.size() > kCmdNameMaxBytes)
+        return false;
+    const std::size_t dot = name.find('.');
+    if (dot == std::string_view::npos || dot == 0 || dot + 1 >= name.size())
+        return false;
+    if (name.find('.', dot + 1) != std::string_view::npos)
+        return false;
+
+    const std::string_view group = name.substr(0, dot);
+    if (group[0] < 'a' || group[0] > 'z')
+        return false;
+    for (std::size_t i = 1; i < group.size(); ++i) {
+        const char c = group[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if (!ok)
+            return false;
+    }
+
+    const std::string_view verb = name.substr(dot + 1);
+    if (verb[0] < 'a' || verb[0] > 'z')
+        return false;
+    for (std::size_t i = 1; i < verb.size(); ++i) {
+        const char c = verb[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+nlohmann::json lua_table_to_cmd_json(
+    lua_State* state,
+    int idx,
+    int depth,
+    std::vector<const void*>& ancestors);
+
+nlohmann::json lua_value_to_cmd_json(
+    lua_State* state,
+    int idx,
+    int depth,
+    std::vector<const void*>& ancestors) {
+    const int abs_idx = lua_absindex(state, idx);
+    const int t = lua_type(state, abs_idx);
+    if (t == LUA_TNIL)
+        return nullptr;
+    if (t == LUA_TBOOLEAN)
+        return lua_toboolean(state, abs_idx) != 0;
+    if (t == LUA_TNUMBER) {
+        const double d = lua_tonumber(state, abs_idx);
+        if (!std::isfinite(d))
+            luaL_error(state, "cmd.run args numbers must be finite");
+        if (std::floor(d) == d && std::fabs(d) <= kMaxSafeInt)
+            return static_cast<std::int64_t>(d);
+        return d;
+    }
+    if (t == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, abs_idx, &slen);
+        if (slen > limits::kInputTextBytesMax)
+            luaL_error(state, "cmd.run args string exceeds maximum byte length");
+        return std::string(s, slen);
+    }
+    if (t == LUA_TTABLE)
+        return lua_table_to_cmd_json(state, abs_idx, depth + 1, ancestors);
+
+    luaL_error(state, "cmd.run args values must be booleans, finite numbers, strings, or tables");
+    return nullptr;
+}
+
+nlohmann::json lua_table_to_cmd_json(
+    lua_State* state,
+    int idx,
+    int depth,
+    std::vector<const void*>& ancestors) {
+    if (depth > kCmdArgsMaxDepth)
+        luaL_error(state, "cmd.run args exceeds maximum nesting depth (%d)", kCmdArgsMaxDepth);
+
+    const int abs_idx = lua_absindex(state, idx);
+    const void* table_ptr = lua_topointer(state, abs_idx);
+    if (table_ptr != nullptr &&
+        std::find(ancestors.begin(), ancestors.end(), table_ptr) != ancestors.end()) {
+        luaL_error(state, "cmd.run args must not contain cyclic tables");
+    }
+
+    struct AncestorGuard {
+        std::vector<const void*>& stack;
+        bool pushed = false;
+        AncestorGuard(std::vector<const void*>& s, const void* p) : stack(s) {
+            if (p != nullptr) {
+                stack.push_back(p);
+                pushed = true;
+            }
+        }
+        ~AncestorGuard() {
+            if (pushed)
+                stack.pop_back();
+        }
+    } guard(ancestors, table_ptr);
+
+    std::size_t total_keys = 0;
+    bool has_string_key = false;
+    bool has_int_key = false;
+    std::size_t max_int_key = 0;
+
+    lua_pushnil(state);
+    while (lua_next(state, abs_idx) != 0) {
+        ++total_keys;
+        if (total_keys > kCmdArgsMaxContainerEntries) {
+            lua_pop(state, 2);
+            luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", kCmdArgsMaxContainerEntries);
+        }
+        const int kt = lua_type(state, -2);
+        if (kt == LUA_TSTRING) {
+            has_string_key = true;
+        } else if (kt == LUA_TNUMBER) {
+            const double kd = lua_tonumber(state, -2);
+            if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 ||
+                kd > static_cast<double>(kCmdArgsMaxContainerEntries)) {
+                lua_pop(state, 2);
+                luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
+            }
+            has_int_key = true;
+            const std::size_t ki = static_cast<std::size_t>(kd);
+            if (ki > max_int_key)
+                max_int_key = ki;
+        } else {
+            lua_pop(state, 2);
+            luaL_error(state, "cmd.run args table keys must be strings or 1..n integers");
+        }
+        lua_pop(state, 1);
+    }
+
+    if (depth == 1 && has_int_key)
+        luaL_error(state, "cmd.run args must be a string-keyed table");
+    if (has_string_key && has_int_key)
+        luaL_error(state, "cmd.run args table cannot mix string and integer keys");
+
+    if (total_keys > 0 && has_int_key) {
+        if (max_int_key != total_keys)
+            luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
+        nlohmann::json arr = nlohmann::json::array();
+        for (std::size_t i = 1; i <= total_keys; ++i) {
+            lua_rawgeti(state, abs_idx, static_cast<int>(i));
+            arr.push_back(lua_value_to_cmd_json(state, -1, depth, ancestors));
+            lua_pop(state, 1);
+        }
+        return arr;
+    }
+
+    nlohmann::json obj = nlohmann::json::object();
+    lua_pushnil(state);
+    while (lua_next(state, abs_idx) != 0) {
+        std::size_t klen = 0;
+        const char* k = lua_tolstring(state, -2, &klen);
+        if (klen > limits::kInputTextBytesMax) {
+            lua_pop(state, 2);
+            luaL_error(state, "cmd.run args key exceeds maximum byte length");
+        }
+        std::string key(k, klen);
+        obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors);
+        lua_pop(state, 1);
+    }
+    return obj;
+}
 
 std::uint32_t pack_rgba(float r, float g, float b) {
     auto q = [](float x) -> std::uint32_t {
@@ -233,7 +406,6 @@ int l_state_get(lua_State* state) {
 int l_state_set(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
-    self->consume_command(state);
 
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
@@ -282,6 +454,8 @@ int l_state_set(lua_State* state) {
     } else {
         luaL_error(state, "state value must be number, boolean, string, or number array");
     }
+
+    self->consume_command(state);
 
     if (!self->working_states.is_object())
         self->working_states = nlohmann::json::object();
@@ -340,6 +514,401 @@ int l_sources_series(lua_State* state) {
     return 1;
 }
 
+int l_sources_tensor(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    std::size_t len = 0;
+    const char* slot = luaL_checklstring(state, 1, &len);
+    const auto it = self->active_input->tensors.find(std::string(slot, len));
+    if (it == self->active_input->tensors.end()) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const UiTensorData& entry = it->second;
+    const std::size_t nshape = entry.shape.size();
+    const std::size_t nvals = entry.values.size();
+
+    lua_createtable(state, 0, 4);
+
+    lua_createtable(state, static_cast<int>(nshape), 0);
+    for (std::size_t i = 0; i < nshape; ++i) {
+        lua_pushnumber(state, static_cast<double>(entry.shape[i]));
+        lua_rawseti(state, -2, static_cast<int>(i) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "shape");
+
+    lua_pushlstring(state, entry.dtype.data(), entry.dtype.size());
+    lua_setfield(state, -2, "dtype");
+
+    lua_createtable(state, static_cast<int>(nvals), 0);
+    for (std::size_t i = 0; i < nvals; ++i) {
+        lua_pushnumber(state, entry.values[i]);
+        lua_rawseti(state, -2, static_cast<int>(i) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "values");
+
+    lua_pushboolean(state, entry.truncated ? 1 : 0);
+    lua_setfield(state, -2, "truncated");
+
+    lua_setreadonly(state, -1, 1);
+    return 1;
+}
+
+int l_sources_table(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    std::size_t len = 0;
+    const char* slot = luaL_checklstring(state, 1, &len);
+    const auto it = self->active_input->tables.find(std::string(slot, len));
+    if (it == self->active_input->tables.end()) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const UiTableData& entry = it->second;
+    const std::size_t ncols = std::min<std::size_t>(entry.columns.size(), limits::kTableColumnsMax);
+    const std::size_t nrows = entry.rows.is_array()
+        ? std::min<std::size_t>(entry.rows.size(), limits::kTableRowsMax)
+        : 0;
+
+    lua_createtable(state, 0, 4);
+
+    lua_createtable(state, static_cast<int>(ncols), 0);
+    for (std::size_t i = 0; i < ncols; ++i) {
+        lua_pushlstring(state, entry.columns[i].data(), entry.columns[i].size());
+        lua_rawseti(state, -2, static_cast<int>(i) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "columns");
+
+    lua_createtable(state, static_cast<int>(nrows), 0);
+    for (std::size_t r = 0; r < nrows; ++r) {
+        const nlohmann::json& row = entry.rows[r];
+        if (row.is_array()) {
+            const std::size_t ncells = std::min<std::size_t>(row.size(), limits::kTableColumnsMax);
+            lua_createtable(state, static_cast<int>(ncells), 0);
+            for (std::size_t c = 0; c < ncells; ++c) {
+                push_json_value(state, row[c]);
+                lua_rawseti(state, -2, static_cast<int>(c) + 1);
+            }
+        } else {
+            lua_createtable(state, 0, 0);
+        }
+        lua_setreadonly(state, -1, 1);
+        lua_rawseti(state, -2, static_cast<int>(r) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "rows");
+
+    lua_pushnumber(state, static_cast<double>(entry.total_rows));
+    lua_setfield(state, -2, "total_rows");
+
+    lua_pushboolean(state, entry.truncated ? 1 : 0);
+    lua_setfield(state, -2, "truncated");
+
+    lua_setreadonly(state, -1, 1);
+    return 1;
+}
+
+int l_sources_resource(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    std::size_t len = 0;
+    const char* name = luaL_checklstring(state, 1, &len);
+    const auto it = self->active_input->resources.find(std::string(name, len));
+    if (it == self->active_input->resources.end()) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const UiResourceData& entry = it->second;
+    const std::size_t nfields = entry.fields.size();
+    const std::size_t nvals = entry.values.is_array()
+        ? std::min<std::size_t>(entry.values.size(), 65536)
+        : 0;
+
+    lua_createtable(state, 0, 8);
+
+    lua_pushnumber(state, static_cast<double>(entry.step));
+    lua_setfield(state, -2, "step");
+    lua_pushnumber(state, static_cast<double>(entry.count));
+    lua_setfield(state, -2, "count");
+    lua_pushnumber(state, static_cast<double>(entry.stride));
+    lua_setfield(state, -2, "stride");
+    lua_pushnumber(state, static_cast<double>(entry.width));
+    lua_setfield(state, -2, "width");
+    lua_pushnumber(state, static_cast<double>(entry.height));
+    lua_setfield(state, -2, "height");
+
+    lua_createtable(state, static_cast<int>(nfields), 0);
+    for (std::size_t i = 0; i < nfields; ++i) {
+        lua_pushlstring(state, entry.fields[i].data(), entry.fields[i].size());
+        lua_rawseti(state, -2, static_cast<int>(i) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "fields");
+
+    lua_createtable(state, static_cast<int>(nvals), 0);
+    for (std::size_t i = 0; i < nvals; ++i) {
+        push_json_value(state, entry.values[i]);
+        if (lua_istable(state, -1))
+            lua_setreadonly(state, -1, 1);
+        lua_rawseti(state, -2, static_cast<int>(i) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "values");
+
+    lua_pushboolean(state, entry.truncated ? 1 : 0);
+    lua_setfield(state, -2, "truncated");
+
+    lua_setreadonly(state, -1, 1);
+    return 1;
+}
+
+int l_picks_selection(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+
+    std::string target_panel = self->active_input->panel_id;
+    if (!lua_isnoneornil(state, 1)) {
+        if (lua_type(state, 1) != LUA_TSTRING)
+            luaL_error(state, "picks.selection panel_id must be a string or nil");
+        std::size_t len = 0;
+        const char* p = lua_tolstring(state, 1, &len);
+        target_panel.assign(p, len);
+    }
+
+    if (self->pending_pick_write.has_value() && target_panel == self->active_input->panel_id) {
+        if (self->pending_pick_write->clear) {
+            lua_pushnil(state);
+        } else {
+            push_json_value(state, self->pending_pick_write->fields);
+        }
+        return 1;
+    }
+
+    if (self->active_input->selections.is_object()) {
+        const auto it = self->active_input->selections.find(target_panel);
+        if (it != self->active_input->selections.end() && it->is_object()) {
+            push_json_value(state, *it);
+            return 1;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+int l_picks_hovered(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    if (self->active_input->hovered.is_object()) {
+        push_json_value(state, self->active_input->hovered);
+        return 1;
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+int l_picks_select(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+
+    if (lua_isnoneornil(state, 1)) {
+        self->pending_pick_write = UiPickWrite{true, nlohmann::json::object()};
+        return 0;
+    }
+
+    const int t = lua_type(state, 1);
+    if (t == LUA_TNUMBER) {
+        const double n = lua_tonumber(state, 1);
+        if (!std::isfinite(n))
+            luaL_error(state, "picks.select number must be finite");
+        nlohmann::json fields = nlohmann::json::object();
+        fields["entity"] = self->active_input->panel_id;
+        fields["value"] = n;
+        if (std::floor(n) == n && std::fabs(n) <= kMaxSafeInt)
+            fields["index"] = static_cast<std::int64_t>(n);
+        self->pending_pick_write = UiPickWrite{false, std::move(fields)};
+        return 0;
+    }
+
+    if (t != LUA_TTABLE)
+        luaL_error(state, "picks.select target must be nil, a finite number, or a table");
+
+    const int tbl = lua_absindex(state, 1);
+
+    lua_pushstring(state, "clear");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'clear' must be a boolean");
+        }
+        const bool do_clear = lua_toboolean(state, -1) != 0;
+        lua_pop(state, 1);
+        if (do_clear) {
+            self->pending_pick_write = UiPickWrite{true, nlohmann::json::object()};
+            return 0;
+        }
+    } else {
+        lua_pop(state, 1);
+    }
+
+    nlohmann::json fields = nlohmann::json::object();
+    fields["entity"] = self->active_input->panel_id;
+
+    lua_pushstring(state, "entity");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'entity' must be a string");
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        if (slen > limits::kInputTextBytesMax) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'entity' exceeds maximum byte length");
+        }
+        fields["entity"] = std::string(s, slen);
+    }
+    lua_pop(state, 1);
+
+    auto read_opt_int = [&](const char* key) {
+        lua_pushstring(state, key);
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TNUMBER) {
+                lua_pop(state, 1);
+                luaL_error(state, "picks.select field '%s' must be an integer", key);
+            }
+            const double d = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            if (!std::isfinite(d) || std::floor(d) != d || std::fabs(d) > kMaxSafeInt)
+                luaL_error(state, "picks.select field '%s' must be a finite integer", key);
+            fields[key] = static_cast<std::int64_t>(d);
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    auto read_opt_num = [&](const char* key) {
+        lua_pushstring(state, key);
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TNUMBER) {
+                lua_pop(state, 1);
+                luaL_error(state, "picks.select field '%s' must be a finite number", key);
+            }
+            const double d = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            if (!std::isfinite(d))
+                luaL_error(state, "picks.select field '%s' must be a finite number", key);
+            fields[key] = d;
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    read_opt_int("index");
+    read_opt_int("row_id");
+    read_opt_int("row");
+    read_opt_int("column");
+    read_opt_num("x");
+    read_opt_num("y");
+    read_opt_num("z");
+    read_opt_num("value");
+    read_opt_int("step");
+
+    lua_pushstring(state, "annotation");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'annotation' must be a string");
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        if (slen > kPickAnnotationMaxBytes) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'annotation' exceeds %zu bytes", kPickAnnotationMaxBytes);
+        }
+        fields["annotation"] = std::string(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "fields");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TTABLE) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'fields' must be a table");
+        }
+        const int ftbl = lua_absindex(state, -1);
+        nlohmann::json extra = nlohmann::json::object();
+        lua_pushnil(state);
+        while (lua_next(state, ftbl) != 0) {
+            if (lua_type(state, -2) != LUA_TSTRING) {
+                lua_pop(state, 3);
+                luaL_error(state, "picks.select 'fields' keys must be strings");
+            }
+            std::size_t klen = 0;
+            const char* k = lua_tolstring(state, -2, &klen);
+            if (klen == 0 || klen > kPickFieldKeyMaxBytes) {
+                lua_pop(state, 3);
+                luaL_error(state, "picks.select 'fields' key must be 1..%zu bytes", kPickFieldKeyMaxBytes);
+            }
+            if (lua_type(state, -1) != LUA_TNUMBER) {
+                lua_pop(state, 3);
+                luaL_error(state, "picks.select 'fields' values must be finite numbers");
+            }
+            const double v = lua_tonumber(state, -1);
+            if (!std::isfinite(v)) {
+                lua_pop(state, 3);
+                luaL_error(state, "picks.select 'fields' values must be finite numbers");
+            }
+            if (extra.size() >= kPickFieldsMaxKeys) {
+                lua_pop(state, 3);
+                luaL_error(state, "picks.select 'fields' exceeds maximum of %zu keys", kPickFieldsMaxKeys);
+            }
+            extra[std::string(k, klen)] = v;
+            lua_pop(state, 1);
+        }
+        fields["fields"] = std::move(extra);
+    }
+    lua_pop(state, 1);
+
+    self->pending_pick_write = UiPickWrite{false, std::move(fields)};
+    return 0;
+}
+
+int l_cmd_run(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+
+    if (lua_type(state, 1) != LUA_TSTRING)
+        luaL_error(state, "cmd.run command name must be a string");
+    std::size_t nlen = 0;
+    const char* name_raw = lua_tolstring(state, 1, &nlen);
+    const std::string name(name_raw, nlen);
+    if (!is_valid_command_name(name))
+        luaL_error(state, "cmd.run command name must match group.verb (<= 64 bytes)");
+
+    nlohmann::json args = nlohmann::json::object();
+    if (!lua_isnoneornil(state, 2)) {
+        if (lua_type(state, 2) != LUA_TTABLE)
+            luaL_error(state, "cmd.run args must be a table or nil");
+        std::vector<const void*> ancestors;
+        args = lua_table_to_cmd_json(state, 2, 1, ancestors);
+    }
+
+    self->consume_command(state);
+
+    if (!self->active_input->viewer_only)
+        self->pending_commands.push_back(UiCommandCall{name, std::move(args)});
+    return 0;
+}
+
 int setup_vm_protected(lua_State* state) {
     static const luaL_Reg kSafeLibs[] = {
         {"", luaopen_base},
@@ -377,6 +946,19 @@ int setup_vm_protected(lua_State* state) {
     };
     static const luaL_Reg kSourcesFuncs[] = {
         {"series", &l_sources_series},
+        {"tensor", &l_sources_tensor},
+        {"table", &l_sources_table},
+        {"resource", &l_sources_resource},
+        {nullptr, nullptr},
+    };
+    static const luaL_Reg kPicksFuncs[] = {
+        {"selection", &l_picks_selection},
+        {"hovered", &l_picks_hovered},
+        {"select", &l_picks_select},
+        {nullptr, nullptr},
+    };
+    static const luaL_Reg kCmdFuncs[] = {
+        {"run", &l_cmd_run},
         {nullptr, nullptr},
     };
 
@@ -385,6 +967,8 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "state", kStateFuncs);
     register_table_funcs(state, "params", kParamsFuncs);
     register_table_funcs(state, "sources", kSourcesFuncs);
+    register_table_funcs(state, "picks", kPicksFuncs);
+    register_table_funcs(state, "cmd", kCmdFuncs);
 
     luaL_sandbox(state);
     return 0;
@@ -708,6 +1292,10 @@ void UiVm::Impl::close() {
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
+    commands_count = 0;
+    state_writes.clear();
+    pending_pick_write.reset();
+    pending_commands.clear();
 }
 
 void UiVm::Impl::require_frame(lua_State* state) {
@@ -759,13 +1347,14 @@ void UiVm::Impl::consume_canvas_primitives(lua_State* state, std::size_t count) 
 void UiVm::Impl::consume_command(lua_State* state) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (state_writes.size() >= limits.max_commands) {
+    if (commands_count >= limits.max_commands) {
         limits_exceeded = true;
         limits_error_msg =
-            "UI piece exceeded per-frame command limit (" +
-            std::to_string(limits.max_commands) + ").";
+            "UI piece exceeded maximum outbound commands per frame (" +
+            std::to_string(limits.max_commands) + ")";
         luaL_error(state, "%s", limits_error_msg.c_str());
     }
+    ++commands_count;
 }
 
 void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
@@ -969,12 +1558,15 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->widgets_drawn = 0;
     impl_->plot_points_drawn = 0;
     impl_->canvas_primitives_drawn = 0;
+    impl_->commands_count = 0;
     impl_->plot_open = false;
     impl_->canvas_reserved = false;
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;
     impl_->tab_item_depth = 0;
     impl_->state_writes.clear();
+    impl_->pending_pick_write.reset();
+    impl_->pending_commands.clear();
     impl_->working_states = input.states.is_object() ? input.states : nlohmann::json::object();
     impl_->active_input = &input;
     impl_->active_backend = &backend;
@@ -1033,6 +1625,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     }
 
     out.state_writes = std::move(impl_->state_writes);
+    out.pick_write = std::move(impl_->pending_pick_write);
+    out.commands = std::move(impl_->pending_commands);
+    out.commands_queued = out.commands.size();
     return out;
 }
 

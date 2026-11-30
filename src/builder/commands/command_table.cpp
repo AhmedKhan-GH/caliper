@@ -178,7 +178,8 @@ const std::pair<const char*, const char*> kFragments[] = {
         "history": {"type": "integer", "minimum": 0, "maximum": 65536, "description": "The steps the app keeps for a source whose root is a live tensor, from 0 to 65536; 64 when absent for such a source without from."}}})json"},
 
     {"bind", R"json({
-      "type": "object", "additionalProperties": false, "required": [],
+      "type": "object", "required": [],
+      "additionalProperties": {"$use": "reference", "type": ["string", "object"], "minLength": 1, "maxLength": 320, "pattern": "^[a-z][a-z0-9_-]{0,63}([.].+)?$", "description": "ui: a named slot binding (up to 16 slots whose names match id) read by ui.luau through sources.series, sources.tensor or sources.table."},
       "properties": {
         "x": {"$use": "reference", "type": ["string", "object"], "minLength": 1, "maxLength": 320, "pattern": "^[a-z][a-z0-9_-]{0,63}([.].+)?$", "description": "series: the x values, a binding such as loss.step; points: the x coordinates. A reference to a text state whose choices are source ids also works."},
         "y": {"$use": "reference", "type": ["string", "array", "object"], "minLength": 1, "maxLength": 320, "pattern": "^[a-z][a-z0-9_-]{0,63}([.].+)?$",
@@ -2019,23 +2020,26 @@ const Row kRows[] = {
 json patch_of(const json& schema) {
     json out = schema;
     out["required"] = json::array();
-    if (!out.contains("properties")) return out;
-    out["properties"].erase("id");
-    for (auto& item : out["properties"].items()) {
-        json& p = item.value();
+    auto patch_value = [](json& p) {
         if (p.contains("properties")) p = patch_of(p);
         // A property of any JSON value (a description and nothing else)
         // already admits null; any other property without a type is a string.
         bool any_value = !p.contains("type");
         for (auto k = p.begin(); any_value && k != p.end(); ++k) any_value = k.key() == "description";
-        if (any_value) continue;
+        if (any_value) return;
         json type = p.contains("type") ? p["type"] : json("string");
         if (type.is_string()) type = json::array({type});
         if (std::find(type.begin(), type.end(), json("null")) == type.end()) type.push_back("null");
         p["type"] = type;
         if (p.contains("enum") && std::find(p["enum"].begin(), p["enum"].end(), json(nullptr)) == p["enum"].end())
             p["enum"].push_back(nullptr);
+    };
+    if (out.contains("properties")) {
+        out["properties"].erase("id");
+        for (auto& item : out["properties"].items()) patch_value(item.value());
     }
+    if (out.contains("additionalProperties") && out["additionalProperties"].is_object())
+        patch_value(out["additionalProperties"]);
     return out;
 }
 
@@ -2253,7 +2257,9 @@ std::string command_table_json_text() {
 }
 
 std::vector<std::pair<std::string, std::string>> command_table_open_paths() {
-    return {{"blueprint.get", "result.json"}, {"panel.data", "result.data"},
+    return {{"blueprint.get", "result.json"}, {"panel.create", "args.bind"},
+            {"panel.patch", "args.patch.bind"}, {"panel.patch", "result.panel.bind"},
+            {"panel.data", "result.data"},
             {"feature.dictionary", "result.result"}, {"feature.show", "result.result"},
             {"feature.examples", "result.result"}, {"trace.run", "result.result"},
             {"trace.status", "result.result"}, {"trace.read", "result.result"},

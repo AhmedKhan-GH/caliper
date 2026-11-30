@@ -38,7 +38,7 @@ import { UiPieceViews } from './ui_pieces.js';
 import { COL, ColorKey } from './look.js';
 import { drawCloseButton, drawPanel, drawProgressOverlay, drawState, drawTabs, type PanelProgress, type PanelView } from './draw.js';
 import { preparePanel, type PreparedPanel } from './prepare.js';
-import type { LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint } from './types.js';
+import type { LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, UiPiecePayload } from './types.js';
 
 export interface CommandEnvelope { ok: boolean; result?: any; error?: { code: string; message: string; where: string } }
 export interface CloseResult { ok: boolean; error?: { code: string; message: string; where: string } }
@@ -167,6 +167,7 @@ export class BlueprintPage {
       this.programs.localState,
       () => this.syncProgramParams(),
       () => this.redraw(),
+      this.programs.localPicks,
     );
     new ResizeObserver(() => this.redraw()).observe(parts.area);
     parts.canvas.addEventListener('click', (e) => this.onClick(e));
@@ -413,7 +414,16 @@ export class BlueprintPage {
           if (this.notOpen && e.prepared.state?.label === 'Source offline') e.prepared.state = { ...NOT_OPEN_STATE };
           e.version = r.version;
           if (e.prepared.programs) this.programs.update(panel!, e.prepared.programs);
-          if (e.prepared.uiPiece) this.uiPieces.update(panel!, e.prepared.uiPiece);
+          if (e.prepared.uiPiece) {
+            const rawUi = r.data as UiPiecePayload | null;
+            const uiPayload: UiPiecePayload = {
+              ...e.prepared.uiPiece,
+              tensors: rawUi?.tensors && typeof rawUi.tensors === 'object' ? rawUi.tensors : {},
+              tables: rawUi?.tables && typeof rawUi.tables === 'object' ? rawUi.tables : {},
+            };
+            e.prepared.uiPiece = uiPayload;
+            this.uiPieces.update(panel!, uiPayload);
+          }
         }
       }
     } catch {

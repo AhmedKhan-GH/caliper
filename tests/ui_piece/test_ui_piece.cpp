@@ -1348,3 +1348,371 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
+
+TEST_CASE("ui_piece: sources.tensor, sources.table, and sources.resource expose typed snapshots") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local missing_t = sources.tensor("absent")
+        if missing_t ~= nil then
+            error("expected nil for absent tensor")
+        end
+        local t = sources.tensor("weights")
+        if t == nil then
+            error("expected weights tensor")
+        end
+        if #t.shape ~= 2 or t.shape[1] ~= 2 or t.shape[2] ~= 3 then
+            error("unexpected tensor shape")
+        end
+        if t.dtype ~= "f32" or #t.values ~= 6 or t.values[1] ~= 1.5 or t.values[6] ~= 6.5 then
+            error("unexpected tensor values")
+        end
+        if t.truncated ~= true then
+            error("expected tensor truncated flag")
+        end
+
+        local missing_tb = sources.table("absent")
+        if missing_tb ~= nil then
+            error("expected nil for absent table")
+        end
+        local tb = sources.table("metrics")
+        if tb == nil then
+            error("expected metrics table")
+        end
+        if #tb.columns ~= 4 or tb.columns[1] ~= "step" or tb.columns[3] ~= "tag" then
+            error("unexpected table columns")
+        end
+        if #tb.rows ~= 2 or tb.total_rows ~= 10 or tb.truncated ~= true then
+            error("unexpected table row counts")
+        end
+        if tb.rows[1][1] ~= 0 or tb.rows[1][2] ~= 1.25 or tb.rows[1][3] ~= "train" or tb.rows[1][4] ~= true then
+            error("unexpected table row 1 values")
+        end
+        if tb.rows[2][1] ~= 1 or tb.rows[2][3] ~= "val" or tb.rows[2][4] ~= false then
+            error("unexpected table row 2 values")
+        end
+
+        local missing_r = sources.resource("absent")
+        if missing_r ~= nil then
+            error("expected nil for absent resource")
+        end
+        local rf = sources.resource("features")
+        if rf == nil then
+            error("expected features resource")
+        end
+        if rf.step ~= 42 or rf.count ~= 2 or rf.stride ~= 8 or #rf.fields ~= 2 or rf.fields[2] ~= "score" then
+            error("unexpected structured resource metadata")
+        end
+        if rf.values[1].id ~= 7 or rf.values[1].score ~= 0.9 or rf.values[2].id ~= 11 then
+            error("unexpected structured resource values")
+        end
+
+        local rn = sources.resource("norms")
+        if rn == nil then
+            error("expected norms scalar resource")
+        end
+        if rn.step ~= 42 or rn.count ~= 3 or rn.stride ~= 4 or #rn.fields ~= 0 then
+            error("unexpected scalar resource metadata")
+        end
+        if rn.values[1] ~= 0.25 or rn.values[2] ~= 0.5 or rn.values[3] ~= 0.75 or rn.truncated ~= true then
+            error("unexpected scalar resource values")
+        end
+
+        ui.text("sources ok")
+    end,
+}
+)luau";
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    input.panel_id = "inspector";
+    input.tensors["weights"] = caliper_ui::UiTensorData{
+        {2, 3},
+        "f32",
+        {1.5, 2.5, 3.5, 4.5, 5.5, 6.5},
+        true,
+    };
+    input.tables["metrics"] = caliper_ui::UiTableData{
+        {"step", "loss", "tag", "ok"},
+        nlohmann::json::array({
+            nlohmann::json::array({0, 1.25, "train", true}),
+            nlohmann::json::array({1, 0.75, "val", false}),
+        }),
+        10,
+        true,
+    };
+    input.resources["features"] = caliper_ui::UiResourceData{
+        42,
+        2,
+        8,
+        0,
+        0,
+        {"id", "score"},
+        nlohmann::json::array({
+            nlohmann::json::object({{"id", 7}, {"score", 0.9}}),
+            nlohmann::json::object({{"id", 11}, {"score", 0.4}}),
+        }),
+        false,
+    };
+    input.resources["norms"] = caliper_ui::UiResourceData{
+        42,
+        3,
+        4,
+        0,
+        0,
+        {},
+        nlohmann::json::array({0.25, 0.5, 0.75}),
+        true,
+    };
+
+    RecordingBackend backend;
+    const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+    REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+    REQUIRE(backend.calls.size() == 1);
+    CHECK(backend.calls[0].label == "sources ok");
+}
+
+TEST_CASE("ui_piece: picks.selection, picks.hovered, and picks.select read, update, and clear picks") {
+    caliper_ui::UiFrameInput base_input;
+    base_input.panel_id = "inspector";
+    base_input.selections = nlohmann::json::object({
+        {"inspector", {{"entity", "inspector"}, {"index", 2}, {"value", 0.5}}},
+        {"other_panel", {{"entity", "cloud"}, {"index", 9}, {"fields", {{"score", 0.8}}}}},
+    });
+    base_input.hovered = nlohmann::json::object({{"entity", "cloud"}, {"index", 4}, {"x", 1.25}, {"y", -0.5}});
+
+    SUBCASE("reads current selection, named panel selection, hovered hit, and selects numeric index") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local cur = picks.selection()
+        if cur == nil or cur.index ~= 2 or cur.value ~= 0.5 then
+            error("unexpected current selection")
+        end
+        local other = picks.selection("other_panel")
+        if other == nil or other.index ~= 9 or other.fields == nil or other.fields.score ~= 0.8 then
+            error("unexpected other_panel selection")
+        end
+        local hov = picks.hovered()
+        if hov == nil or hov.index ~= 4 or hov.x ~= 1.25 then
+            error("unexpected hovered pick")
+        end
+        picks.select(3)
+        local after = picks.selection()
+        if after == nil or after.index ~= 3 then
+            error("expected in-frame selection update")
+        end
+        ui.text("pick num ok")
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(base_input, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        REQUIRE(res.pick_write.has_value());
+        CHECK_FALSE(res.pick_write->clear);
+        CHECK(res.pick_write->fields["index"] == 3);
+        CHECK(res.pick_write->fields["value"].get<double>() == doctest::Approx(3.0));
+    }
+
+    SUBCASE("picks.select table target carries index, value, and custom fields") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        picks.select({ index = 5, value = 0.75, fields = { score = 0.75 } })
+        ui.text("pick table ok")
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(base_input, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        REQUIRE(res.pick_write.has_value());
+        CHECK_FALSE(res.pick_write->clear);
+        CHECK(res.pick_write->fields["index"] == 5);
+        CHECK(res.pick_write->fields["value"].get<double>() == doctest::Approx(0.75));
+        CHECK(res.pick_write->fields["fields"]["score"].get<double>() == doctest::Approx(0.75));
+    }
+
+    SUBCASE("picks.select(nil) clears selection") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        picks.select(nil)
+        if picks.selection() ~= nil then
+            error("expected selection to be cleared in-frame")
+        end
+        ui.text("pick clear ok")
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(base_input, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        REQUIRE(res.pick_write.has_value());
+        CHECK(res.pick_write->clear);
+    }
+}
+
+TEST_CASE("ui_piece: cmd.run queues commands, enforces caps and validation, and suppresses in viewer mode") {
+    const std::string run_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        cmd.run("run.pause", { op = "pause" })
+        cmd.run("run.set_param", { name = "lr", value = 0.001 })
+        ui.text("cmd ok")
+    end,
+}
+)luau";
+
+    SUBCASE("interactive mode populates outbound commands with exact names and JSON args") {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(run_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.viewer_only = false;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        REQUIRE(res.commands.size() == 2);
+        CHECK(res.commands_queued == 2);
+        CHECK(res.commands[0].name == "run.pause");
+        CHECK(res.commands[0].args == nlohmann::json::object({{"op", "pause"}}));
+        CHECK(res.commands[1].name == "run.set_param");
+        CHECK(res.commands[1].args["name"] == "lr");
+        CHECK(res.commands[1].args["value"].get<double>() == doctest::Approx(0.001));
+    }
+
+    SUBCASE("viewer_only mode suppresses outbound commands completely") {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(run_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.viewer_only = true;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        CHECK(res.commands.empty());
+        CHECK(res.commands_queued == 0);
+    }
+
+    SUBCASE("exceeding 8 commands in one frame trips program.ui_over_limits") {
+        const std::string over_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        for _i = 1, 9 do
+            cmd.run("run.pause", { op = "pause" })
+        end
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(over_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.viewer_only = false;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        CHECK_FALSE(res.ok());
+        CHECK(res.error.code == caliper_codes::kProgramUiOverLimits);
+    }
+
+    SUBCASE("invalid command names and non-serializable args trip program.ui_error") {
+        const char* bad_sources[] = {
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cmd.run(\"bad\", {})\n    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cmd.run(\"\", {})\n    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cmd.run(\"run.pause\", { fn = function() end })\n    end,\n}\n",
+        };
+        for (const char* bad_src : bad_sources) {
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(bad_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            caliper_ui::UiFrameInput input;
+            input.viewer_only = false;
+            const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: UiPanelHost::set_foreign_review renders Sternbild review card and approve button gate") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    auto make_info = [](bool allow_approve) {
+        caliper_ui::UiForeignReviewInfo info;
+        info.program_id = "foreign_inspector";
+        info.piece_pin = "loss_inspector@1";
+        info.piece_from = "inline";
+        info.piece_hash = "sha256:" + std::string(64, 'a');
+        info.origin = "external blueprint";
+        info.frame_ms = 4.0;
+        info.limits_summary = "4.0 ms frame, 8 MiB heap, 100,000 steps";
+        info.source_preview = "--!strict\nreturn { draw = function(_ctx: UiContext): () ui.text(\"hi\") end }\n";
+        info.allow_approve = allow_approve;
+        return info;
+    };
+
+    auto has_approve_button = [](const std::vector<caliper_ui::UiWidgetRect>& widgets) -> bool {
+        for (const auto& w : widgets) {
+            if (w.kind == "button" && w.label == "Approve piece" && w.rect[2] > 0.0f && w.rect[3] > 0.0f)
+                return true;
+        }
+        return false;
+    };
+
+    SUBCASE("allow_approve = true records Approve piece button rect") {
+        caliper_ui::UiPanelHost host;
+        host.set_foreign_review(make_info(true));
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f));
+        ImGui::Begin("Foreign Review Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(12.0f, 32.0f), ImVec2(700.0f, 500.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramNeedsReview);
+        CHECK_FALSE(out.foreign_approved);
+        CHECK(has_approve_button(out.widgets));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("allow_approve = false omits Approve piece button") {
+        caliper_ui::UiPanelHost host;
+        host.set_foreign_review(make_info(false));
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f));
+        ImGui::Begin("Foreign Review Host ReadOnly");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(12.0f, 32.0f), ImVec2(700.0f, 500.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramNeedsReview);
+        CHECK_FALSE(out.foreign_approved);
+        CHECK_FALSE(has_approve_button(out.widgets));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}

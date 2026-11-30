@@ -106,7 +106,7 @@ TEST_CASE("every schema is closed, lists its required properties and describes e
         CAPTURE(d.name);
         CHECK(cb::check_command_schema(d.args).ok());
         CHECK(cb::check_command_schema(d.result).ok());
-        const auto args = cb::check_closed_command_schema(d.args, "args");
+        const auto args = cb::check_closed_command_schema(d.args, "args", open_paths_of(d.name));
         CHECK_MESSAGE(args.ok(), (args.where + ": " + args.message));
         const auto result = cb::check_closed_command_schema(d.result, "result", open_paths_of(d.name));
         CHECK_MESSAGE(result.ok(), (result.where + ": " + result.message));
@@ -322,4 +322,58 @@ TEST_CASE("data.query schema supports unbounded cursor paging and silence timeou
     json bad_cursor = page;
     bad_cursor["next_cursor"] = -1;
     CHECK_FALSE(cb::validate_command_value(query->result, bad_cursor, "result").ok());
+}
+
+TEST_CASE("panel.create and panel.patch accept custom ui bind slots and reject invalid values") {
+    const auto* create = cb::find_command_descriptor("panel.create");
+    const auto* patch = cb::find_command_descriptor("panel.patch");
+    REQUIRE(create);
+    REQUIRE(patch);
+
+    CHECK(cb::validate_command_value(
+              create->args,
+              json{{"id", "ctrl"}, {"primitive", "ui"}, {"bind", {{"loss", "metrics.loss"}, {"logits", "probe"}}}},
+              "args")
+              .ok());
+    CHECK(cb::validate_command_value(
+              create->args,
+              json{{"id", "ctrl"}, {"primitive", "ui"}, {"bind", {{"picked", {{"state", "source_choice"}}}}}},
+              "args")
+              .ok());
+    CHECK_FALSE(cb::validate_command_value(
+                    create->args,
+                    json{{"id", "ctrl"}, {"primitive", "ui"}, {"bind", {{"loss", 42}}}},
+                    "args")
+                    .ok());
+    CHECK_FALSE(cb::validate_command_value(
+                    create->args,
+                    json{{"id", "ctrl"}, {"primitive", "ui"}, {"bind", {{"loss", ""}}}},
+                    "args")
+                    .ok());
+    CHECK_FALSE(cb::validate_command_value(
+                    create->args,
+                    json{{"id", "ctrl"}, {"primitive", "ui"}, {"bind", {{"loss", "BadName"}}}},
+                    "args")
+                    .ok());
+
+    CHECK(cb::validate_command_value(
+              patch->args,
+              json{{"id", "ctrl"}, {"patch", {{"bind", {{"loss", "metrics.loss"}, {"logits", "probe"}}}}}},
+              "args")
+              .ok());
+    CHECK(cb::validate_command_value(
+              patch->args,
+              json{{"id", "ctrl"}, {"patch", {{"bind", {{"loss", nullptr}}}}}},
+              "args")
+              .ok());
+    CHECK_FALSE(cb::validate_command_value(
+                    patch->args,
+                    json{{"id", "ctrl"}, {"patch", {{"bind", {{"loss", 123}}}}}},
+                    "args")
+                    .ok());
+    CHECK_FALSE(cb::validate_command_value(
+                    patch->args,
+                    json{{"id", "ctrl"}, {"patch", {{"bind", {{"loss", ""}}}}}},
+                    "args")
+                    .ok());
 }
