@@ -1,0 +1,7 @@
+name = "mnist_training_control"
+version = 1
+description = "MNIST training controls, live NLL loss, clickable 10x10 confusion matrix, and per-class accuracy bars"
+hash = "sha256:01c5953cc47ae29bae98e7c7abbcf5a1d50a039603f35a31ef791b10bca28cb5"
+
+[ui]
+frame_ms = 8

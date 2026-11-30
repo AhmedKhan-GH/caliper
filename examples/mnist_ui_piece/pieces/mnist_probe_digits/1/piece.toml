@@ -1,0 +1,7 @@
+name = "mnist_probe_digits"
+version = 1
+description = "Linked MNIST 28x28 probe digit inspector and per-class prediction breakdown"
+hash = "sha256:49f2459bd09dd392d86821061f3cfedee7a4a094498cd76f2fc4e92de51a20e3"
+
+[ui]
+frame_ms = 8

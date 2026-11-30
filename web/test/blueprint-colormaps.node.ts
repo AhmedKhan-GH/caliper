@@ -130,7 +130,7 @@ test('parseBoundText and formatBoundText match bound_text.cpp formats, escapes, 
     return formatBoundText(parsed, { v: value });
   };
 
-  // Exact ui_piece_demo format string
+  // Exact signal_gain_explorer fixture format string
   const demo = parseBoundText('Latest {value:.3f}  |  Gain {gain:.2f}  |  Boosts {boosts:d}', ['value', 'gain', 'boosts']);
   assert.ok(demo);
   assert.equal(

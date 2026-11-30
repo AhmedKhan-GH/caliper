@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.mnist-ui-piece"
+name = "MNIST Probe Explorer"
+version = "0.1.0"
+kind = "blueprint"
+summary = "Interactive Luau UI piece instrument for live MNIST training control, 10x10 confusion matrix clicks, and 28x28 probe digit inspection."
+blueprint = "mnist_ui_piece.blueprint.toml"

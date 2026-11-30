@@ -86,6 +86,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     target_include_directories(caliper_blueprint_runtime_tests PRIVATE ${THIRD_PARTY_DIR}/stb)
     target_compile_definitions(caliper_blueprint_runtime_tests PRIVATE
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
+        CALIPER_TEST_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures"
+        CALIPER_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples"
         CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/test-tmp"
         CALIPER_BLUEPRINT_SHOT_EXE="$<TARGET_FILE:caliper-blueprint-shot>")
     set_target_properties(caliper_blueprint_runtime_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
