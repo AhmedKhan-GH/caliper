@@ -191,7 +191,28 @@
   let lastExit = -1;
   const JUMP = 0.2;
 
+  // Shrink the code font on narrow windows so that the longest line fits instead of being cut off.
+  // Plex Mono advances 0.6 em per character. The longest line is read from the markup once, before typing.
+  const edWindow = q('.editor-window');
+  const edView = q('.ed-view');
+  const codeChars = Math.max(0, ...[...section.querySelectorAll('.ed-view .cl-t')]
+    .map((e) => e.textContent.replace(/\s+$/, '').length));
+  function fitCode() {
+    if (!edWindow || !edView || !codeChars) return;
+    edWindow.style.removeProperty('--fs');
+    const t = edView.querySelector('.cl-t');
+    if (!t) return;
+    const base = parseFloat(getComputedStyle(edView).fontSize) || 12;
+    const offset = t.getBoundingClientRect().left - edView.getBoundingClientRect().left;
+    const avail = edView.clientWidth - offset - 4;
+    if (avail > 0 && codeChars * 0.6 * base > avail) {
+      const fs = Math.max(7.5, Math.floor((avail / (codeChars * 0.6)) * 10) / 10);
+      edWindow.style.setProperty('--fs', `${fs}px`);
+    }
+  }
+
   function layout() {
+    fitCode();
     stickTop = parseFloat(getComputedStyle(stage).top) || 0;
     measure();
   }
