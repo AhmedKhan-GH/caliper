@@ -76,6 +76,19 @@ function(caliper_draw_parity_targets)
                     "${CMAKE_BINARY_DIR}/tests/draw_parity/dashboard_out")
         set_tests_properties(caliper_draw_parity_dashboard_app PROPERTIES
             LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK gpu)
+
+        # UI piece parity (tests/ui_parity/ui_parity_app.cpp): renders a healthy UI piece
+        # before/after interaction and a mid-plot faulting piece offscreen on Metal into
+        # <build>/tests/ui_parity/out for web/test/ui_parity.spec.ts.
+        add_executable(caliper_ui_parity_app "${CMAKE_SOURCE_DIR}/tests/ui_parity/ui_parity_app.cpp")
+        target_include_directories(caliper_ui_parity_app PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
+        target_link_libraries(caliper_ui_parity_app PRIVATE caliper_blueprint_runtime)
+        set_target_properties(caliper_ui_parity_app PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+        caliper_blueprint_runtime_fonts(caliper_ui_parity_app)
+        add_test(NAME caliper_ui_parity_app
+            COMMAND caliper_ui_parity_app "${CMAKE_BINARY_DIR}/tests/ui_parity/out")
+        set_tests_properties(caliper_ui_parity_app PROPERTIES
+            LABELS "gfx;draw_parity;ui_parity" SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK gpu)
     endif()
 endfunction()
 

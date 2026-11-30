@@ -36,6 +36,7 @@
 // changed; nothing else is resolved per frame.
 #include "blueprint_runtime/blueprint_layout.h"
 #include "blueprint_runtime/blueprint_prepare.h"
+#include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/blueprint.h>
@@ -255,6 +256,9 @@ struct BlueprintPanelView {
     // returns true, or returns false when the scene is not there, and the
     // panel then shows "Source offline". Null: always offline.
     std::function<bool(const ImRect& content)> scene;
+    // A ui panel: draws the panel's UI piece into the content rectangle and
+    // returns true, or returns false when no UI piece targets the panel.
+    std::function<bool(const ImRect& content, const BlueprintLook& look)> ui;
     // design/instrument-interface.md: the panel's blueprint item and the
     // instrument hooks, for the cursor line and the annotations that a 2-D
     // panel draws inside its plot. Null: none drawn.
@@ -409,6 +413,13 @@ public:
     // A panel's prepared data, or null when it has none yet (a panel in a
     // hidden tab, or a change not drawn yet).
     const PreparedPanel* prepared(const std::string& panel_id) const;
+    // The output of the last draw of a ui panel, or nullopt before its first draw.
+    std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    // Drains state.set writes emitted by UI piece scripts during the last draw().
+    std::vector<caliper_ui::UiStateWrite> take_ui_state_writes();
+    // Applies queued UI piece state writes directly into the bound ValueStore
+    // (for standalone BlueprintOffscreen tests without a Session command queue).
+    void flush_ui_state_writes();
 
 private:
     struct Entry {
@@ -431,6 +442,7 @@ private:
     void bind_entity_scene(Entry& e);
 
     struct SceneStates;   // the gesture and pick state of each scene panel (live_views_scene.h)
+    struct UiPanelStates; // cached UI piece hosts, outputs and queued state writes
 
     BlueprintTextures& textures_;
     std::optional<caliper_builder::blueprint::Blueprint> blueprint_;
@@ -458,6 +470,7 @@ private:
     std::function<CaliperCore*()> core_;
     SceneLayer scene_layer_;
     std::unique_ptr<SceneStates> scenes_;
+    std::unique_ptr<UiPanelStates> ui_states_;
 };
 
 // Where the programs of the blueprint's scene panels find workspace pieces: a function that gives the

@@ -140,6 +140,8 @@ export function panelTitle(blueprint: Blueprint, panel: BlueprintPanel): string 
       if (b && b[0].startsWith('live:') && b[0].length > 5) return b[0].slice(5);
       break;
     }
+    case 'ui':
+      return 'UI';
   }
   return panel.primitive.charAt(0).toUpperCase() + panel.primitive.slice(1);
 }

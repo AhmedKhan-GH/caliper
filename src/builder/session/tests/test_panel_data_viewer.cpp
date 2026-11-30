@@ -351,3 +351,93 @@ TEST_CASE("viewer readouts use current unplaced script parameters") {
     CHECK(shown() == "Unavailable");
     CHECK(control_data_result(s, readout, in, nullptr, "")["data"]["text"] == "Unavailable");
 }
+
+TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and version invalidation") {
+    sp::Piece piece;
+    piece.name = "viewer_ui_test";
+    piece.version = 1;
+    piece.ui = sp::Ui{4.0};
+    sp::PieceParam pp;
+    pp.name = "scale";
+    pp.default_value = 2.0;
+    piece.params.push_back(pp);
+    piece.files["ui.luau"] =
+        "--!strict\nlocal function draw(ctx: UiContext): ()\n    ui.text(\"ok\")\nend\nreturn { draw = draw }\n";
+    const std::string hash = programs::piece_hash(piece);
+
+    sp::Blueprint s;
+    s.version = 4;
+    sp::StateVar sv;
+    sv.id = "gain";
+    sv.type = sp::StateType::number;
+    sv.default_value = 1.25;
+    s.states.push_back(sv);
+    sp::Panel panel;
+    panel.id = "ui_panel";
+    panel.primitive = sp::Primitive::ui;
+    s.panels.push_back(panel);
+    s.pieces.push_back(piece);
+    sp::Program prog;
+    prog.id = "ui_prog";
+    prog.title = "UI Program";
+    prog.piece = sp::PieceRef{"viewer_ui_test", 1, hash, sp::PieceFrom::inline_piece};
+    prog.panel = "ui_panel";
+    prog.params["scale"] = 3.5;
+    s.programs.push_back(prog);
+
+    ViewerInputs in;
+    in.library = &PieceLibrary::builtin();
+    std::string d0;
+    json ui = viewer_ui_piece(s, "ui_panel", in, &d0);
+    REQUIRE(ui.is_object());
+    CHECK(ui["id"] == "ui_prog");
+    CHECK(ui["title"] == "UI Program");
+    CHECK(ui["state"] == "ready");
+    CHECK(ui["error"].is_null());
+    CHECK(ui["frame_ms"] == 4.0);
+    CHECK(ui["params"]["scale"] == 3.5);
+    CHECK(ui["piece"]["hash"] == hash);
+    CHECK(ui["source"] == piece.files["ui.luau"]);
+    CHECK(d0.size() == 16);
+    CHECK(viewer_ui_piece(s, "other_panel", in, nullptr).is_null());
+
+    // Hash mismatch refuses and strips source.
+    sp::Blueprint bad_hash = s;
+    bad_hash.programs[0].piece->hash = "sha256:" + std::string(64, '0');
+    json refused = viewer_ui_piece(bad_hash, "ui_panel", in, nullptr);
+    CHECK(refused["state"] == "refused");
+    CHECK(refused["error"]["code"] == programs::kPieceHashMismatch);
+    CHECK(refused["source"] == "");
+
+    // Unreviewed foreign blueprint enters review and strips source.
+    sp::Blueprint foreign = s;
+    foreign.provenance.foreign = true;
+    json review = viewer_ui_piece(foreign, "ui_panel", in, nullptr);
+    CHECK(review["state"] == "review");
+    CHECK(review["error"]["code"] == "program.needs_review");
+    CHECK(review["source"] == "");
+
+    // Full Session panel.data returns series, states, step, ui_piece, and invalidates version on state.set.
+    const std::string ws = fresh_dir("ui-panel-data") + "/workspace";
+    std::unique_ptr<Session> ses = open_session(ws);
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(s)}});
+    const json p0 = ok(*ses, "panel.data", {{"panel", "ui_panel"}}, CommandOrigin::viewer);
+    CHECK(p0["primitive"] == "ui");
+    CHECK(p0["error"].is_null());
+    CHECK(p0["state"].is_null());
+    REQUIRE(p0["data"].is_object());
+    CHECK(p0["data"]["series"].is_object());
+    CHECK(p0["data"]["states"]["gain"] == 1.25);
+    CHECK(p0["data"]["ui_piece"]["state"] == "ready");
+    CHECK(p0["data"]["ui_piece"]["source"] == piece.files["ui.luau"]);
+
+    const json same = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", p0["version"]}}, CommandOrigin::viewer);
+    CHECK(same["unchanged"] == true);
+
+    ok(*ses, "state.set", {{"id", "gain"}, {"value", 2.5}});
+    const json p1 = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", p0["version"]}}, CommandOrigin::viewer);
+    CHECK(p1["unchanged"] == false);
+    CHECK(p1["version"] != p0["version"]);
+    CHECK(p1["data"]["states"]["gain"] == 2.5);
+}

@@ -1,0 +1,326 @@
+// web_ui_piece.cpp: WebAssembly host controller for a single UI piece panel.
+#include "web_ui_piece.h"
+
+#include "caliper_codes.gen.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+#include <utility>
+
+namespace caliper_web {
+
+namespace {
+
+constexpr std::size_t kMaxPieceJsonBytes = 4u << 20;
+constexpr std::size_t kMaxDataJsonBytes = 64u << 20;
+constexpr std::size_t kMaxStateJsonBytes = 4u << 20;
+constexpr std::size_t kMaxBase64Bytes = 32u << 20;
+
+std::vector<std::uint8_t> decode_base64(std::string_view s) {
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::vector<std::uint8_t> out;
+    out.reserve((s.size() / 4) * 3);
+    unsigned acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        if (c == '=') break;
+        const int v = val(c);
+        if (v < 0) continue;
+        acc = (acc << 6) | static_cast<unsigned>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((acc >> bits) & 0xffu));
+        }
+    }
+    return out;
+}
+
+// Decodes a panel.data WireArray ({"dtype": "f64"|"f32", "shape": [...], "base64": "..."})
+// or a plain JSON number array into doubles (WebAssembly is little-endian).
+std::vector<double> decode_wire_doubles(const nlohmann::json& a) {
+    std::vector<double> out;
+    if (a.is_array()) {
+        out.reserve(a.size());
+        for (const auto& v : a) {
+            if (v.is_number()) out.push_back(v.get<double>());
+        }
+        return out;
+    }
+    if (!a.is_object()) return out;
+    const auto b64_it = a.find("base64");
+    if (b64_it == a.end() || !b64_it->is_string()) return out;
+    const std::string& b64 = b64_it->get_ref<const std::string&>();
+    if (b64.size() > kMaxBase64Bytes) return out;
+    const std::vector<std::uint8_t> bytes = decode_base64(b64);
+    std::string dtype = "f64";
+    if (const auto dt_it = a.find("dtype"); dt_it != a.end() && dt_it->is_string()) {
+        dtype = dt_it->get_ref<const std::string&>();
+    }
+    if (dtype == "f64") {
+        const std::size_t count = bytes.size() / sizeof(double);
+        out.resize(count);
+        if (count > 0) std::memcpy(out.data(), bytes.data(), count * sizeof(double));
+    } else if (dtype == "f32") {
+        const std::size_t count = bytes.size() / sizeof(float);
+        std::vector<float> tmp(count);
+        if (count > 0) std::memcpy(tmp.data(), bytes.data(), count * sizeof(float));
+        out.assign(tmp.begin(), tmp.end());
+    }
+    return out;
+}
+
+std::string string_field(const nlohmann::json& obj, const char* key, std::string fallback = {}) {
+    const auto it = obj.find(key);
+    if (it != obj.end() && it->is_string()) return it->get<std::string>();
+    return fallback;
+}
+
+int int_field(const nlohmann::json& obj, const char* key, int fallback = 0) {
+    const auto it = obj.find(key);
+    if (it == obj.end()) return fallback;
+    if (it->is_number_integer()) return static_cast<int>(it->get<std::int64_t>());
+    if (it->is_number_float()) {
+        const double d = it->get<double>();
+        if (std::isfinite(d)) return static_cast<int>(d);
+    }
+    return fallback;
+}
+
+}  // namespace
+
+WebUiPieceController::WebUiPieceController() {
+    rebuild_stats(nullptr);
+}
+
+WebUiPieceController::~WebUiPieceController() = default;
+
+bool WebUiPieceController::feed_piece(const char* piece_json) {
+    if (!piece_json) return false;
+    const std::size_t len = std::strlen(piece_json);
+    if (len > kMaxPieceJsonBytes) return false;
+    const nlohmann::json j = nlohmann::json::parse(piece_json, piece_json + len, nullptr, false);
+    if (j.is_discarded()) return false;
+
+    if (j.is_null()) {
+        has_piece_ = false;
+        program_id_.clear();
+        piece_hash_.clear();
+        piece_state_.clear();
+        piece_source_.clear();
+        params_.clear();
+        last_output_ = {};
+        rendered_frames_ = 0;
+        has_drawn_ = false;
+        rebuild_stats(nullptr);
+        return true;
+    }
+    if (!j.is_object()) return false;
+
+    const std::string id = string_field(j, "id");
+    std::string hash;
+    if (const auto pit = j.find("piece"); pit != j.end() && pit->is_object()) {
+        hash = string_field(*pit, "hash");
+    }
+    if (hash.empty()) {
+        hash = string_field(j, "hash");
+    }
+    const std::string state = string_field(j, "state", "ready");
+    const std::string source = string_field(j, "source");
+
+    double frame_ms = caliper_ui::limits::kFrameMsDefault;
+    if (const auto fit = j.find("frame_ms"); fit != j.end() && fit->is_number()) {
+        const double raw = fit->get<double>();
+        if (std::isfinite(raw)) {
+            frame_ms = std::clamp(raw, 0.1, caliper_ui::limits::kFrameMsMax);
+        }
+    }
+
+    params_.clear();
+    if (const auto pmit = j.find("params"); pmit != j.end() && pmit->is_object()) {
+        for (const auto& [k, v] : pmit->items()) {
+            if (v.is_number()) {
+                const double d = v.get<double>();
+                if (std::isfinite(d)) params_[k] = d;
+            }
+        }
+    }
+
+    const bool changed_piece = !has_piece_ || id != program_id_ || hash != piece_hash_ ||
+                               state != piece_state_ || source != piece_source_;
+    program_id_ = id;
+    piece_hash_ = hash;
+    piece_state_ = state;
+    piece_source_ = source;
+    has_piece_ = true;
+
+    if (state == "review" || state == "refused") {
+        caliper_ui::UiDiagnostic diag;
+        if (const auto eit = j.find("error"); eit != j.end() && eit->is_object()) {
+            diag.code = string_field(*eit, "code");
+            diag.message = string_field(*eit, "message");
+            diag.line = int_field(*eit, "line", 0);
+            diag.column = int_field(*eit, "column", 0);
+        }
+        if (diag.code.empty()) {
+            diag.code = (state == "review") ? caliper_codes::kProgramNeedsReview : caliper_codes::kPieceMissing;
+        }
+        if (diag.message.empty()) {
+            diag.message = (state == "review")
+                ? "UI piece requires review before running."
+                : "UI piece was refused.";
+        }
+        host_.set_refused(id, std::move(diag));
+    } else {
+        caliper_ui::UiFrameLimits limits{};
+        limits.max_frame_ms = frame_ms;
+        host_.set_piece(id, hash, source, limits);
+    }
+
+    if (changed_piece) {
+        last_output_ = {};
+        rendered_frames_ = 0;
+        has_drawn_ = false;
+    }
+    rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
+    return true;
+}
+
+bool WebUiPieceController::feed_data(const char* data_json) {
+    if (!data_json) return false;
+    const std::size_t len = std::strlen(data_json);
+    if (len > kMaxDataJsonBytes) return false;
+    const nlohmann::json j = nlohmann::json::parse(data_json, data_json + len, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+
+    if (const auto sit = j.find("step"); sit != j.end()) {
+        if (sit->is_number_integer()) {
+            step_ = sit->get<std::int64_t>();
+        } else if (sit->is_number_float()) {
+            const double d = sit->get<double>();
+            if (std::isfinite(d)) step_ = static_cast<std::int64_t>(d);
+            else step_.reset();
+        } else {
+            step_.reset();
+        }
+    }
+
+    if (const auto ser_it = j.find("series"); ser_it != j.end() && ser_it->is_object()) {
+        std::map<std::string, caliper_ui::UiSeriesData> next_series;
+        for (const auto& [slot, entry] : ser_it->items()) {
+            if (!entry.is_object()) continue;
+            caliper_ui::UiSeriesData sd;
+            if (const auto xit = entry.find("x"); xit != entry.end()) {
+                sd.x = decode_wire_doubles(*xit);
+            }
+            if (const auto yit = entry.find("y"); yit != entry.end()) {
+                sd.y = decode_wire_doubles(*yit);
+            }
+            next_series[slot] = std::move(sd);
+        }
+        series_ = std::move(next_series);
+    }
+
+    return true;
+}
+
+bool WebUiPieceController::feed_state(const char* state_json) {
+    if (!state_json) return false;
+    const std::size_t len = std::strlen(state_json);
+    if (len > kMaxStateJsonBytes) return false;
+    const nlohmann::json j = nlohmann::json::parse(state_json, state_json + len, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+
+    if (!states_.is_object()) states_ = nlohmann::json::object();
+    for (const auto& [k, v] : j.items()) {
+        states_[k] = v;
+    }
+    rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
+    return true;
+}
+
+bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt,
+                                std::vector<caliper_ui::UiStateWrite>* state_writes_out) {
+    if (state_writes_out) state_writes_out->clear();
+    if (!has_piece_) return false;
+
+    caliper_ui::UiFrameInput input;
+    input.width = std::max(0.0f, content_max.x - content_min.x);
+    input.height = std::max(0.0f, content_max.y - content_min.y);
+    input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
+    input.frame = host_.frames_drawn();
+    input.step = step_;
+    input.viewer_only = true;
+    input.states = states_.is_object() ? states_ : nlohmann::json::object();
+    input.params = params_;
+    input.series = series_;
+
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    caliper_ui::UiPanelDrawOutput out = host_.draw(content_min, content_max, input, look);
+
+    if (!out.state_writes.empty()) {
+        if (!states_.is_object()) states_ = nlohmann::json::object();
+        for (const auto& sw : out.state_writes) {
+            states_[sw.id] = sw.value;
+        }
+        if (state_writes_out) {
+            *state_writes_out = out.state_writes;
+        }
+    }
+
+    last_output_ = std::move(out);
+    ++rendered_frames_;
+    has_drawn_ = true;
+
+    const std::string prev = stats_json_;
+    rebuild_stats(&last_output_);
+    return stats_json_ != prev;
+}
+
+void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* out) {
+    nlohmann::json widgets = nlohmann::json::array();
+    if (out) {
+        for (const auto& w : out->widgets) {
+            widgets.push_back({
+                {"kind", w.kind},
+                {"label", w.label},
+                {"rect", {w.rect[0], w.rect[1], w.rect[2], w.rect[3]}},
+            });
+        }
+    }
+
+    const caliper_ui::UiDiagnostic& diag = out ? out->error : host_.diagnostic();
+    const bool error_card = out ? out->error_card : !diag.ok();
+    const char* state_str = !has_piece_ ? "waiting" : (error_card ? "error" : "ready");
+    const std::uint64_t frames = out ? std::max(out->frames, rendered_frames_) : rendered_frames_;
+
+    nlohmann::json s = {
+        {"id", program_id_},
+        {"state", state_str},
+        {"code", diag.code},
+        {"message", diag.message},
+        {"line", diag.line},
+        {"frames", frames},
+        {"stepsUsed", out ? out->steps_used : std::uint64_t(0)},
+        {"memoryBytes", out ? out->memory_bytes : std::size_t(0)},
+        {"widgetsDrawn", out ? out->widgets_drawn : std::size_t(0)},
+        {"plotPointsDrawn", out ? out->plot_points_drawn : std::size_t(0)},
+        {"errorCard", error_card},
+        {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
+        {"widgets", std::move(widgets)},
+    };
+    stats_json_ = s.dump();
+}
+
+}  // namespace caliper_web

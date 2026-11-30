@@ -28,7 +28,7 @@ add_library(caliper_blueprint_runtime STATIC
     blueprint_transport.cpp
     blueprint_annotations.cpp)
 target_include_directories(caliper_blueprint_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_blueprint_runtime PUBLIC libcaliper caliper_builder_session caliper_sternbild_ui)
+target_link_libraries(caliper_blueprint_runtime PUBLIC libcaliper caliper_builder_session caliper_sternbild_ui caliper_ui_imgui)
 set_target_properties(caliper_blueprint_runtime PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_blueprint_runtime PRIVATE -Wall -Wextra)

@@ -221,6 +221,7 @@ TEST_CASE("a toggle binds an intervention point or a parameter, and takes no opt
 
 TEST_CASE("every older fixture reads as before and has no programs") {
     for (const std::string& name : valid_fixtures()) {
+        if (name == "ui-piece.blueprint.toml") continue;
         CAPTURE(name);
         const auto r = cs::parse_toml(fixture(name));
         REQUIRE(r.ok());
@@ -228,6 +229,15 @@ TEST_CASE("every older fixture reads as before and has no programs") {
         CHECK(r.blueprint.provenance.empty());
         CHECK(cs::to_json(r.blueprint).count("program") == 0);
     }
+    const auto ui = cs::parse_toml(fixture("ui-piece.blueprint.toml"));
+    REQUIRE(ui.ok());
+    REQUIRE(ui.blueprint.panels.size() == 1);
+    CHECK(ui.blueprint.panels[0].primitive == cs::Primitive::ui);
+    REQUIRE(ui.blueprint.pieces.size() == 1);
+    CHECK(ui.blueprint.pieces[0].ui.has_value());
+    CHECK(ui.blueprint.pieces[0].files.count("ui.luau") == 1);
+    REQUIRE(ui.blueprint.programs.size() == 1);
+    CHECK(ui.blueprint.programs[0].panel == std::optional<std::string>("inspector"));
     const auto v1 = cs::parse_toml(fixture("instruments.blueprint.toml"));
     REQUIRE(v1.ok());
     CHECK(v1.blueprint.programs.empty());

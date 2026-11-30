@@ -118,6 +118,10 @@ FETCHCONTENT_META = {
         "`CALIPER_WITH_BUILDER=ON` and `web/wasm`",
         "JSON parser and serializer for blueprints, commands, MCP messages, and WebAssembly program metadata.",
     ),
+    "luau": (
+        "Native host (`caliper_ui_vm`), builder, and `web/wasm`",
+        "Sandboxed Luau language runtime, bytecode compiler, and strict static type checker for UI pieces.",
+    ),
     "doctest": (
         "C++ tests (`BUILD_TESTS=ON`) and `caliper-sdk`",
         "Header-only C++ unit test framework.",

@@ -375,6 +375,33 @@ private:
         }
     }
 
+    // The panel a piece instance targets: a scene panel (draw half) or a ui panel (ui script).
+    // A ui panel hosts at most one program.
+    void program_panel_target(const Program& prog, const std::string& panel, const std::string& path) {
+        const Panel* p = blueprint_.find_panel(panel);
+        if (!p) {
+            sink_.error(caliper_codes::kBlueprintUnknownPanel,
+                        "The program names the panel " + quote(panel) + ", which is not a panel of this blueprint.",
+                        path);
+            return;
+        }
+        if (p->primitive != Primitive::scene && p->primitive != Primitive::ui) {
+            sink_.error(programs::kProgramBadTarget,
+                        "The program names the panel " + quote(panel) + ", which is a " + to_string(p->primitive) +
+                            " panel; it must be a scene or ui panel.",
+                        path);
+            return;
+        }
+        if (p->primitive == Primitive::ui) {
+            const auto [it, inserted] = ui_panel_program_.emplace(panel, prog.id);
+            if (!inserted)
+                sink_.error(programs::kProgramBadTarget,
+                            "The ui panel " + quote(panel) + " already has the program " + quote(it->second) +
+                                "; a ui panel hosts at most one program.",
+                            path);
+        }
+    }
+
     // ---- pieces and their instances (design/programmable-graphics.md) ----------
     // The validator holds the form of a pin, the bindings and the panel of an
     // instance, and checks each inline piece alone (programs/pieces.h). Whether
@@ -406,7 +433,7 @@ private:
         verdict(programs::check_piece_name(pin.name, pin.version), path + ".piece");
         if (!pin.hash.empty() && !hash_form(pin.hash))
             sink_.error(caliper_codes::kBlueprintBadValue, "A pin's hash is sha256: and 64 lowercase hex digits.", path + ".piece.hash");
-        if (p.panel) scene_target(*p.panel, path + ".panel", programs::kProgramBadTarget, "The program's draw half");
+        if (p.panel) program_panel_target(p, *p.panel, path + ".panel");
         for (const auto& [input, target] : p.bind) {
             const std::string bp = path + ".bind." + input;
             if (!lower_id(input)) {
@@ -442,10 +469,29 @@ private:
             if (!lower_id(kv.first))
                 sink_.error(caliper_codes::kBlueprintBadValue, quote(kv.first) + " is not the name of a parameter of a piece.",
                             path + ".params." + kv.first);
-        if (pin.from == PieceFrom::inline_piece)
-            if (const Piece* piece = inline_piece(pin.name, pin.version); piece && piece->draw && !p.panel)
-                sink_.error(caliper_codes::kBlueprintMissingKey, "A program of a piece that draws needs the key \"panel\".",
-                            path + ".panel");
+        if (pin.from == PieceFrom::inline_piece) {
+            if (const Piece* piece = inline_piece(pin.name, pin.version)) {
+                if ((piece->draw || piece->ui) && !p.panel) {
+                    sink_.error(caliper_codes::kBlueprintMissingKey,
+                                piece->ui ? "A program of a UI piece needs the key \"panel\"."
+                                          : "A program of a piece that draws needs the key \"panel\".",
+                                path + ".panel");
+                } else if (p.panel) {
+                    if (const Panel* target = blueprint_.find_panel(*p.panel)) {
+                        if (target->primitive == Primitive::ui && !piece->ui)
+                            sink_.error(programs::kProgramBadTarget,
+                                        "The program targets the ui panel " + quote(*p.panel) +
+                                            ", and the inline piece " + quote(piece->name) + " has no ui table.",
+                                        path + ".panel");
+                        else if (target->primitive == Primitive::scene && !piece->draw)
+                            sink_.error(programs::kProgramBadTarget,
+                                        "The program targets the scene panel " + quote(*p.panel) +
+                                            ", and the inline piece " + quote(piece->name) + " has no draw half.",
+                                        path + ".panel");
+                    }
+                }
+            }
+        }
     }
 
     void pieces() {
@@ -460,11 +506,21 @@ private:
                             path + ".name");
             if (piece.description.size()) text(piece.description, path + ".description", limits::kTitleChars,
                                                TextKind::line, false);
-            const programs::Verdict manifest = programs::check_piece_manifest(piece);
-            verdict(manifest, path);
-            if (!manifest.ok()) continue;
+            programs::Verdict manifest = programs::check_piece_manifest(piece);
+            if (!manifest.ok()) {
+                if (manifest.where == "ui.luau") {
+                    if (manifest.line)
+                        manifest.message += " (ui.luau, line " + std::to_string(manifest.line) + ", column " +
+                                            std::to_string(manifest.column) + ")";
+                    sink_.error(manifest.code, manifest.message, path + ".files.ui");
+                } else {
+                    verdict(manifest, path);
+                }
+                continue;
+            }
             bool sources_ok = true;
             for (const auto& [file, wgsl] : piece.files) {
+                if (file == "ui.luau") continue;
                 programs::Verdict v = programs::check_piece_source(wgsl, piece_limits::kFileBytes);
                 if (v.ok()) continue;
                 sources_ok = false;
@@ -1114,10 +1170,20 @@ private:
         }
 
         // Slots: names, then the bindings each one holds.
+        if (p.primitive == Primitive::ui && p.bind.size() > 16)
+            sink_.error(caliper_codes::kBlueprintTooMany,
+                        path + ".bind holds " + std::to_string(p.bind.size()) + " slots; the limit is 16.",
+                        path + ".bind");
         std::map<std::string, std::vector<Bound>> bound;
         for (const auto& [slot, value] : p.bind) {
             const std::string sp = path + ".bind." + slot;
-            if (!contains(slots_of(p.primitive), slot)) {
+            if (p.primitive == Primitive::ui) {
+                if (!valid_id(slot)) {
+                    sink_.error(caliper_codes::kBlueprintUnknownSlot,
+                                quote(slot) + " is not a valid slot id of a ui panel.", sp);
+                    continue;
+                }
+            } else if (!contains(slots_of(p.primitive), slot)) {
                 sink_.error(caliper_codes::kBlueprintUnknownSlot,
                             quote(slot) + " is not a slot of a " + prim + "; its slots are " +
                                 join(slots_of(p.primitive)) + ".",
@@ -1242,6 +1308,7 @@ private:
                 break;
             }
             case Primitive::scene: break;   // scene_panel() above
+            case Primitive::ui: break;      // arbitrary named slots bound above; program optional
             case Primitive::text: {
                 if (!has("value") && !p.options.text)
                     sink_.error(caliper_codes::kBlueprintMissingSlot, "A text panel needs bind.value, options.text or both.",
@@ -1328,8 +1395,9 @@ private:
         for (const std::string& name : o.set_names())
             if (!contains(allowed, name))
                 sink_.error(caliper_codes::kBlueprintUnknownOption,
-                            quote(name) + " is not an option of a " + to_string(p.primitive) + "; its options are " +
-                                join(allowed) + ".",
+                            quote(name) + " is not an option of a " + to_string(p.primitive) +
+                                (allowed.empty() ? std::string("; it takes no options.")
+                                                 : "; its options are " + join(allowed) + "."),
                             op + "." + name);
         using Label = std::pair<const char*, const std::optional<std::string>*>;
         const Label labels[] = {{"x_label", &o.x_label}, {"y_label", &o.y_label}, {"z_label", &o.z_label}};
@@ -1552,6 +1620,7 @@ private:
     std::map<std::string, int> sources_;  // id to the index of its first source
     std::map<std::string, int> panels_;
     std::map<std::string, int> controls_;  // control id to its index; a control that repeats a panel id is left out
+    std::map<std::string, std::string> ui_panel_program_;  // ui panel id to the first program targeting it
     std::vector<int> state_;  // 0 not seen, 1 on the chain being resolved, 2 resolved
     std::vector<int> root_;   // the catalog source a source derives from, or -1
     std::vector<bool> form_ok_;

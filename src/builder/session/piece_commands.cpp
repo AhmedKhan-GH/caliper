@@ -948,6 +948,23 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
     if (piece.draw && !program.panel)
         return fail(caliper_codes::kBlueprintMissingKey,
                     "The piece " + piece.name + " draws, so its program names a scene panel.", "panel");
+    if (piece.ui && !program.panel)
+        return fail(caliper_codes::kBlueprintMissingKey,
+                    "The piece " + piece.name + " has a UI script, so its program names a ui panel.", "panel");
+    if (program.panel && !program.panel->empty()) {
+        if (const blueprint::Panel* target = blueprint.find_panel(*program.panel)) {
+            if (piece.ui && !piece.draw && target->primitive != blueprint::Primitive::ui)
+                return fail(cp::kProgramBadTarget,
+                            "The piece " + piece.name + " has a UI script, so its program names a ui panel; " +
+                                *program.panel + " is " + blueprint::to_string(target->primitive) + ".",
+                            "panel");
+            if (piece.draw && !piece.ui && target->primitive != blueprint::Primitive::scene)
+                return fail(cp::kProgramBadTarget,
+                            "The piece " + piece.name + " draws, so its program names a scene panel; " +
+                                *program.panel + " is " + blueprint::to_string(target->primitive) + ".",
+                            "panel");
+        }
+    }
     return {};
 }
 
@@ -1050,8 +1067,10 @@ json check_piece_json(const json& piece_json, bool headers, blueprint::Piece* ou
     blueprint::Piece piece = std::move(parsed.piece);
     // piece.check and piece.update take the name alone: a missing version is 1.
     const cp::Verdict manifest = cp::check_piece_manifest(piece);
-    if (!manifest.ok()) messages.push_back(verdict_message(manifest, "piece.toml"));
+    if (!manifest.ok())
+        messages.push_back(verdict_message(manifest, manifest.where == "ui.luau" ? "ui.luau" : "piece.toml"));
     for (const auto& [file, text] : piece.files) {
+        if (file == "ui.luau") continue;
         const cp::Verdict v = cp::check_piece_source(text, blueprint::piece_limits::kFileBytes);
         if (!v.ok()) messages.push_back(verdict_message(v, file));
     }

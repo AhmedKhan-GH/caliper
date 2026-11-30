@@ -20,6 +20,9 @@
 
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/colormaps.h>   // colormap_names
+#include <caliper_builder/blueprint/state.h>
+#include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/session/piece_commands.h>   // resolve_pin
 #include <caliper_builder/session/history.h>
@@ -1163,6 +1166,157 @@ void preview_tag(ImDrawList* dl, const BlueprintLook& L, ImVec2 pos) {
     sternbild::text_tracked(dl, L.ui, L.small_size, pos, L.accent, "PREVIEW", std::round(L.small_size * 0.08f));
 }
 
+std::string current_program_workspace();
+
+caliper_ui::UiLookColors to_ui_look(const BlueprintLook& L) {
+    caliper_ui::UiLookColors out = caliper_ui::sternbild_ui_look();
+    if (L.ui) out.ui_font = L.ui;
+    if (L.mono) out.mono_font = L.mono;
+    out.ui_size = L.ui_size;
+    out.small_size = L.small_size;
+    out.mono_size = L.mono_size;
+    out.ground = L.ground;
+    out.plate = L.plate;
+    out.rule_faint = L.rule_faint;
+    out.text = L.text;
+    out.secondary = L.secondary;
+    out.faint = L.faint;
+    out.accent = L.accent;
+    out.line = L.line;
+    return out;
+}
+
+struct ResolvedUiProgram {
+    bool has_program = false;
+    std::string program_id;
+    std::string piece_hash;
+    std::string source;
+    double frame_ms = blueprint::piece_limits::kFrameMsDefault;
+    std::vector<blueprint::PieceParam> piece_params;
+    caliper_ui::UiDiagnostic refusal;
+};
+
+const blueprint::Program* find_ui_program(const blueprint::Blueprint& shown, const std::string& panel_id) {
+    for (const blueprint::Program& p : shown.programs)
+        if (p.piece && p.panel.value_or("") == panel_id) return &p;
+    return nullptr;
+}
+
+ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const blueprint::Program& prog,
+                                     const std::string& workspace) {
+    namespace pg = caliper_builder::programs;
+    ResolvedUiProgram out;
+    out.has_program = true;
+    out.program_id = prog.id;
+    if (!prog.piece) {
+        out.refusal.code = pg::kPieceMissing;
+        out.refusal.message = "The program " + prog.id + " pins no piece.";
+        return out;
+    }
+    const blueprint::PieceRef& ref = *prog.piece;
+    const std::string pin = ref.name + "@" + std::to_string(ref.version);
+    if (ref.hash.empty()) {
+        out.refusal.code = caliper_codes::kBlueprintMissingKey;
+        out.refusal.message = caliper_builder::pin_without_hash_message(ref);
+        return out;
+    }
+    const caliper_builder::FoundPiece f =
+        caliper_builder::resolve_blueprint_pin(caliper_builder::PieceLibrary::builtin(), workspace, shown, ref);
+    if (f.error) {
+        out.refusal.code = f.error.code;
+        out.refusal.message = f.error.message;
+        return out;
+    }
+    const std::string hash = pg::piece_hash(f.piece);
+    if (hash != ref.hash) {
+        out.refusal.code = pg::kPieceHashMismatch;
+        out.refusal.message = "The piece " + pin + " has the hash " + hash + ", and the program " + prog.id +
+                              " pins " + ref.hash + ".";
+        return out;
+    }
+    if (shown.provenance.foreign) {
+        const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
+        const pg::Verdict v = pg::check_provenance(shown.provenance, blueprint::program_target(prog), hex);
+        if (!v.ok()) {
+            out.refusal.code = caliper_codes::kProgramNeedsReview;
+            out.refusal.message = v.message;
+            return out;
+        }
+    }
+    if (!f.piece.ui) {
+        out.refusal.code = pg::kPieceBadManifest;
+        out.refusal.message = "The piece " + pin + " has no UI script.";
+        return out;
+    }
+    const auto ui_it = f.piece.files.find("ui.luau");
+    if (ui_it == f.piece.files.end() || ui_it->second.empty()) {
+        out.refusal.code = pg::kPieceBadManifest;
+        out.refusal.message = "The piece " + pin + " has no ui.luau file.";
+        return out;
+    }
+    out.piece_hash = hash;
+    out.source = ui_it->second;
+    out.frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
+    out.piece_params = f.piece.params;
+    return out;
+}
+
+nlohmann::json read_ui_ref(const blueprint::Reference& r, const caliper_builder::ValueStore* values,
+                           const caliper_builder::StepHistory* history) {
+    if (r.kind == blueprint::Reference::Kind::state && r.target == blueprint::kCursorState && history) {
+        const caliper_builder::CursorState cur = history->cursor();
+        const std::string f = r.field.value_or("step");
+        if (f == "first") return cur.first;
+        if (f == "latest") return cur.latest;
+        if (f == "step") return cur.step;
+    }
+    return values ? values->value(r) : r.fallback;
+}
+
+caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown, const blueprint::Program& prog,
+                                              const ResolvedUiProgram& resolved, const ImRect& content,
+                                              std::uint64_t frame, bool viewer_only,
+                                              const caliper_builder::ValueStore* values,
+                                              const caliper_builder::StepHistory* history,
+                                              const std::map<std::string, caliper_ui::UiSeriesData>& series) {
+    caliper_ui::UiFrameInput input;
+    input.width = content.GetWidth();
+    input.height = content.GetHeight();
+    const float dt = ImGui::GetIO().DeltaTime;
+    input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
+    input.frame = frame;
+    input.viewer_only = viewer_only;
+    if (history) {
+        const caliper_builder::CursorState cur = history->cursor();
+        if (!history->kept_steps().empty() || cur.latest > 0 || cur.step > 0)
+            input.step = cur.live ? cur.latest : cur.step;
+    }
+    input.states = nlohmann::json::object();
+    for (const blueprint::StateVar& sv : shown.states) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = sv.id;
+        nlohmann::json v = values ? values->value(ref) : nlohmann::json();
+        if (v.is_null()) v = blueprint::state_initial_value(sv);
+        input.states[sv.id] = std::move(v);
+    }
+    for (const blueprint::PieceParam& pp : resolved.piece_params) input.params[pp.name] = pp.default_value;
+    for (const auto& [name, place] : prog.params) {
+        double v = 0.0;
+        if (!blueprint::is_reference(place)) {
+            v = std::get<double>(place);
+        } else {
+            const blueprint::Reference& r = std::get<blueprint::Reference>(place);
+            const nlohmann::json now = read_ui_ref(r, values, history);
+            if (now.is_number() && std::isfinite(now.get<double>())) v = now.get<double>();
+            else if (r.fallback.is_number()) v = r.fallback.get<double>();
+        }
+        input.params[name] = v;
+    }
+    input.series = series;
+    return input;
+}
+
 }  // namespace
 
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& L, BlueprintTextures& textures,
@@ -1257,6 +1411,35 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                         draw_state({PanelStateKind::offline, "Source offline",
                                     view.data.scene.empty() ? std::string() : "live:" + view.data.scene},
                                    f.content, L);
+                }
+                break;
+            case blueprint::Primitive::ui:
+                if (view.ui) {
+                    if (!view.ui(f.content, L))
+                        draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
+                } else if (view.instruments && view.instruments->blueprint) {
+                    // Offscreen single-panel render (panel.render): run one viewer-only frame.
+                    const blueprint::Blueprint& shown = *view.instruments->blueprint;
+                    if (const blueprint::Program* prog = find_ui_program(shown, view.data.id)) {
+                        const ResolvedUiProgram resolved =
+                            resolve_ui_program(shown, *prog, current_program_workspace());
+                        caliper_ui::UiPanelHost host;
+                        if (!resolved.refusal.ok()) {
+                            host.set_refused(resolved.program_id, resolved.refusal);
+                        } else {
+                            caliper_ui::UiFrameLimits lim;
+                            lim.max_frame_ms = resolved.frame_ms;
+                            host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
+                        }
+                        const caliper_ui::UiFrameInput input = build_ui_frame_input(
+                            shown, *prog, resolved, f.content, 1, /*viewer_only=*/true,
+                            view.instruments->values, view.instruments->history, view.data.ui.series);
+                        host.draw(f.content.Min, f.content.Max, input, to_ui_look(L));
+                    } else {
+                        draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
+                    }
+                } else {
+                    draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
                 }
                 break;
         }
@@ -1395,6 +1578,11 @@ ProgramHost& program_host() {
         return p;
     }();
     return *h;
+}
+
+std::string current_program_workspace() {
+    ProgramHost& p = program_host();
+    return p.workspace ? p.workspace() : std::string();
 }
 
 // The cursor of the step history for the programs, before a panel draws them.
@@ -1658,7 +1846,21 @@ const BlueprintScene* BlueprintRuntime::entity_scene(const std::string& panel_id
     return it == scenes_->entities.end() ? nullptr : &it->second->scene;
 }
 
-BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures) : textures_(textures), scenes_(std::make_unique<SceneStates>()) {}
+struct BlueprintRuntime::UiPanelStates {
+    struct CacheEntry {
+        std::string key;
+        ResolvedUiProgram resolved;
+    };
+    std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
+    std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
+    std::map<std::string, CacheEntry> cache;
+    std::vector<caliper_ui::UiStateWrite> pending_writes;
+    std::uint64_t frame_counter = 0;
+    std::uint64_t blueprint_gen = 0;
+};
+
+BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
+    : textures_(textures), scenes_(std::make_unique<SceneStates>()), ui_states_(std::make_unique<UiPanelStates>()) {}
 
 void BlueprintRuntime::set_instruments(caliper_builder::EventSink* events, caliper_builder::RunControl* run) {
     events_ = events;
@@ -1892,11 +2094,27 @@ void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
     }
     for (auto& gone : entries_) textures_.release(gone.second.view.texture);
     entries_ = std::move(kept);
+    ++ui_states_->blueprint_gen;
+    for (auto it = ui_states_->hosts.begin(); it != ui_states_->hosts.end();) {
+        const blueprint::Panel* p = blueprint_->find_panel(it->first);
+        if (!p || p->primitive != blueprint::Primitive::ui) {
+            ui_states_->outputs.erase(it->first);
+            ui_states_->cache.erase(it->first);
+            it = ui_states_->hosts.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void BlueprintRuntime::clear_blueprint() {
     for (auto& e : entries_) textures_.release(e.second.view.texture);
     entries_.clear();
+    ui_states_->hosts.clear();
+    ui_states_->outputs.clear();
+    ui_states_->cache.clear();
+    ui_states_->pending_writes.clear();
+    ++ui_states_->blueprint_gen;
     blueprint_.reset();
     layout_ = {};
 }
@@ -1908,6 +2126,7 @@ void BlueprintRuntime::set_source(BlueprintPanelSource* source) {
 
 void BlueprintRuntime::invalidate() {
     for (auto& e : entries_) e.second.stale = true;
+    ++ui_states_->blueprint_gen;
 }
 
 namespace {
@@ -1995,9 +2214,9 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
         if (shown && !shown->find(kv.first)) continue;   // a hidden tab waits until it shows
         // A shown panel whose served data has a new generation is resolved
         // again; the probe reads no data.
-        if (e.panel.primitive == blueprint::Primitive::scene && e.panel.entities.empty()) {
-            // A scene panel without entities binds no source: its scene comes from the live core
-            // at each draw. One with entities resolves their arrays as any panel resolves its slots.
+        if ((e.panel.primitive == blueprint::Primitive::scene && e.panel.entities.empty()) ||
+            (e.panel.primitive == blueprint::Primitive::ui && e.panel.bind.empty())) {
+            // A scene panel without entities or a ui panel without slot bindings binds no source.
             if (!e.stale) continue;
             PanelData data;
             data.panel = e.panel.id;
@@ -2022,6 +2241,26 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
 const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) const {
     auto it = entries_.find(panel_id);
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
+}
+
+std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(const std::string& panel_id) const {
+    auto it = ui_states_->outputs.find(panel_id);
+    if (it == ui_states_->outputs.end()) return std::nullopt;
+    return it->second;
+}
+
+std::vector<caliper_ui::UiStateWrite> BlueprintRuntime::take_ui_state_writes() {
+    std::vector<caliper_ui::UiStateWrite> out;
+    out.swap(ui_states_->pending_writes);
+    return out;
+}
+
+void BlueprintRuntime::flush_ui_state_writes() {
+    auto writes = take_ui_state_writes();
+    if (!values_) return;
+    for (const auto& w : writes) {
+        values_->set_state(w.id, w.value, "ui_piece", caliper_builder::CommandOrigin::ui, events_);
+    }
 }
 
 void BlueprintRuntime::draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& L) {
@@ -2134,6 +2373,7 @@ void BlueprintRuntime::set_blueprint_preview(const blueprint::Blueprint& s, std:
         const blueprint::Panel* p = s.find_panel(e.first);
         if (p) e.second.panel = *p;
     }
+    ++ui_states_->blueprint_gen;
 }
 
 void BlueprintRuntime::clear_blueprint_preview() {
@@ -2141,10 +2381,13 @@ void BlueprintRuntime::clear_blueprint_preview() {
     blueprint_preview_entries_.clear();
     blueprint_preview_.reset();
     blueprint_preview_added_.clear();
+    ++ui_states_->blueprint_gen;
 }
 
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     textures_.collect();
+    ui_states_->pending_writes.clear();
+    ++ui_states_->frame_counter;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // The rules between the panels: the area in the rule colour, which the
     // panels leave showing in the gaps of the layout.
@@ -2204,7 +2447,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 }
                 if (e.stale) {
                     PanelData data;
-                    if (pp->primitive == blueprint::Primitive::scene && pp->entities.empty()) {
+                    if ((pp->primitive == blueprint::Primitive::scene && pp->entities.empty()) ||
+                        (pp->primitive == blueprint::Primitive::ui && pp->bind.empty())) {
                         data.panel = lp.id;
                         data.primitive = pp->primitive;
                     } else if (source_) {
@@ -2297,7 +2541,47 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             ImGui::PopStyleVar(2);
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
+            if (e.view.data.primitive == blueprint::Primitive::ui) {
+                e.view.ui = [this, &shown, panel_id = lp.id, &series = e.view.data.ui.series](
+                                const ImRect& content, const BlueprintLook& look) -> bool {
+                    const blueprint::Program* prog = find_ui_program(shown, panel_id);
+                    if (!prog) {
+                        ui_states_->hosts.erase(panel_id);
+                        ui_states_->outputs.erase(panel_id);
+                        ui_states_->cache.erase(panel_id);
+                        return false;
+                    }
+                    const std::string workspace = current_program_workspace();
+                    const blueprint::PieceRef& ref = *prog->piece;
+                    const std::string cache_key =
+                        prog->id + "\x1f" + ref.name + "@" + std::to_string(ref.version) + "\x1f" +
+                        blueprint::piece_from_name(ref.from) + "\x1f" + ref.hash + "\x1f" + workspace + "\x1f" +
+                        std::to_string(ui_states_->blueprint_gen);
+                    UiPanelStates::CacheEntry& ce = ui_states_->cache[panel_id];
+                    if (ce.key != cache_key) {
+                        ce.resolved = resolve_ui_program(shown, *prog, workspace);
+                        ce.key = cache_key;
+                    }
+                    std::unique_ptr<caliper_ui::UiPanelHost>& host = ui_states_->hosts[panel_id];
+                    if (!host) host = std::make_unique<caliper_ui::UiPanelHost>();
+                    if (!ce.resolved.refusal.ok()) {
+                        host->set_refused(ce.resolved.program_id, ce.resolved.refusal);
+                    } else {
+                        caliper_ui::UiFrameLimits lim;
+                        lim.max_frame_ms = ce.resolved.frame_ms;
+                        host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
+                    }
+                    const caliper_ui::UiFrameInput input = build_ui_frame_input(
+                        shown, *prog, ce.resolved, content, ui_states_->frame_counter, /*viewer_only=*/false,
+                        values_, history_, series);
+                    caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
+                    for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
+                    ui_states_->outputs[panel_id] = std::move(out);
+                    return true;
+                };
+            }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
+            e.view.ui = nullptr;
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
             if (e.view.added) {
                 // A panel the preview adds: a dashed bronze frame inside its rectangle.

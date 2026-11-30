@@ -308,7 +308,7 @@ In a torch-free build the core carries no libtorch at all. The libtorch row of t
 | `CALIPER_BUILD_VIEWER` | ON | Builds Caliper Viewer (`caliper-viewer`), the live viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
 | `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into core DuckDB, thus `libcaliper`, the embed library, and the `caliper` executable carry that extension. The wheel sets it OFF. |
 
-Three `FetchContent` downloads run in `cmake/Dependencies.cmake`: `sternbild_tokens` (`sternbild::tokens`), `tomlplusplus` (`caliper_host_lib`), and `doctest` (`caliper::sdk_testing` and tests). With `CALIPER_WITH_BUILDER` on, `cmake/Dependencies.cmake` also downloads the `nlohmann/json` archive.
+Three `FetchContent` downloads run in `cmake/Dependencies.cmake`: `sternbild_tokens` (`sternbild::tokens`), `tomlplusplus` (`caliper_host_lib`), and `doctest` (`caliper::sdk_testing` and tests). With `CALIPER_WITH_BUILDER` on, `cmake/Dependencies.cmake` also downloads the `nlohmann/json` archive and `luau` (`0.748`, for `caliper_ui_vm` and UI pieces).
 
 The wheel build sets `CALIPER_BUILD_PYTHON` ON. It sets `CALIPER_WITH_TORCH`, `CALIPER_BUILD_INSTRUMENTS`, `CALIPER_BUILD_EXAMPLES`, `BUILD_TESTS`, `USE_CUDA`, and `CALIPER_WITH_BUILDER` OFF. It builds only the `_native`, `_live`, `_netio` and `caliper-viewer` targets.
 

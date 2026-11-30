@@ -337,6 +337,9 @@ CODES: dict[str, str] = {
     "piece.missing": "piece.missing",
     "piece.not_found": "piece.not_found",
     "piece.read_only": "piece.read_only",
+    "piece.ui_check_timeout": "piece.ui_check_timeout",
+    "piece.ui_parse_error": "piece.ui_parse_error",
+    "piece.ui_type_error": "piece.ui_type_error",
     "piece.unknown_import": "piece.unknown_import",
     "preview.bad_scope": "preview.bad_scope",
     "preview.exists": "preview.exists",
@@ -402,6 +405,11 @@ CODES: dict[str, str] = {
     "program.target_cycle": "program.target_cycle",
     "program.timeout": "program.timeout",
     "program.too_large": "program.too_large",
+    "program.ui_error": "program.ui_error",
+    "program.ui_over_limits": "program.ui_over_limits",
+    "program.ui_over_memory": "program.ui_over_memory",
+    "program.ui_over_steps": "program.ui_over_steps",
+    "program.ui_over_time": "program.ui_over_time",
     "program.unavailable": "program.unavailable",
     "program.unknown_input": "program.unknown_input",
     "program.unknown_resource": "program.unknown_resource",
@@ -872,6 +880,9 @@ PIECE_INTERNAL = "piece.internal"
 PIECE_MISSING = "piece.missing"
 PIECE_NOT_FOUND = "piece.not_found"
 PIECE_READ_ONLY = "piece.read_only"
+PIECE_UI_CHECK_TIMEOUT = "piece.ui_check_timeout"
+PIECE_UI_PARSE_ERROR = "piece.ui_parse_error"
+PIECE_UI_TYPE_ERROR = "piece.ui_type_error"
 PIECE_UNKNOWN_IMPORT = "piece.unknown_import"
 PREVIEW_BAD_SCOPE = "preview.bad_scope"
 PREVIEW_EXISTS = "preview.exists"
@@ -937,6 +948,11 @@ PROGRAM_RESOURCES_UNAVAILABLE = "program.resources_unavailable"
 PROGRAM_TARGET_CYCLE = "program.target_cycle"
 PROGRAM_TIMEOUT = "program.timeout"
 PROGRAM_TOO_LARGE = "program.too_large"
+PROGRAM_UI_ERROR = "program.ui_error"
+PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits"
+PROGRAM_UI_OVER_MEMORY = "program.ui_over_memory"
+PROGRAM_UI_OVER_STEPS = "program.ui_over_steps"
+PROGRAM_UI_OVER_TIME = "program.ui_over_time"
 PROGRAM_UNAVAILABLE = "program.unavailable"
 PROGRAM_UNKNOWN_INPUT = "program.unknown_input"
 PROGRAM_UNKNOWN_RESOURCE = "program.unknown_resource"

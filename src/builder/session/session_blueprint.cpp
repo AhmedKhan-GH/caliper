@@ -375,14 +375,38 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     }
     // The cursor goes into the version, so that a move of a held cursor
     // gives new data; for a scene panel, so do its programs and their
-    // newest resources.
+    // newest resources; for a ui panel, so do its UI piece, states and step.
     const ChainContext chain = chain_context();
     std::uint64_t generation = panel_generation(s, id, sources, &chain);
+    const blueprint::Panel* panel = s.find_panel(id);
     json programs;
+    json ui_piece;
+    json ui_states;
+    json ui_step;
+    bool is_ui = false;
     std::string digest;
-    if (s.find_panel(id)->primitive == blueprint::Primitive::scene) {
+    if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
         generation ^= std::hash<std::string>{}(digest);
+    } else if (panel->primitive == blueprint::Primitive::ui) {
+        is_ui = true;
+        ui_piece = viewer_ui_piece(s, id, in, &digest);
+        ui_states = json::object();
+        for (const blueprint::StateVar& sv : s.states) {
+            blueprint::Reference ref;
+            ref.kind = blueprint::Reference::Kind::state;
+            ref.target = sv.id;
+            json v = in.values ? in.values->value(ref) : json();
+            if (v.is_null()) v = blueprint::state_initial_value(sv);
+            ui_states[sv.id] = std::move(v);
+        }
+        ui_step = nullptr;
+        if (in.history) {
+            const CursorState cur = in.history->cursor();
+            if (!in.history->kept_steps().empty() || cur.latest > 0 || cur.step > 0)
+                ui_step = cur.live ? cur.latest : cur.step;
+        }
+        generation ^= std::hash<std::string>{}(digest + "\n" + ui_states.dump() + "\n" + ui_step.dump());
     }
     const std::string version = panel_data_version(s, id, revision, generation);
     if (str_arg(args, "known") == version) return CommandOutput::ok(panel_data_unchanged(s, id, version));
@@ -390,6 +414,13 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     if (!programs.is_null()) {
         r["version"] = version;
         if (r["data"].is_object()) r["data"]["programs"] = std::move(programs);
+    } else if (is_ui) {
+        r["version"] = version;
+        if (r["data"].is_object()) {
+            r["data"]["ui_piece"] = std::move(ui_piece);
+            r["data"]["states"] = std::move(ui_states);
+            r["data"]["step"] = std::move(ui_step);
+        }
     }
     return CommandOutput::ok(std::move(r));
 }

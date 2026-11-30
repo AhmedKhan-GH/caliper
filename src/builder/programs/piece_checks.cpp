@@ -7,6 +7,10 @@
 // sum or product can wrap.
 #include <caliper_builder/programs/pieces.h>
 
+#if defined(CALIPER_HAVE_UI_VM)
+#include "ui_piece/ui_vm.h"
+#endif
+
 #include <cmath>
 #include <optional>
 #include <set>
@@ -140,7 +144,7 @@ public:
         if (!v.ok()) return v;
         for (auto step : {&ManifestCheck::top, &ManifestCheck::names, &ManifestCheck::inputs, &ManifestCheck::params,
                           &ManifestCheck::resources, &ManifestCheck::imports, &ManifestCheck::derive,
-                          &ManifestCheck::draw, &ManifestCheck::sample, &ManifestCheck::structs}) {
+                          &ManifestCheck::draw, &ManifestCheck::ui, &ManifestCheck::sample, &ManifestCheck::structs}) {
             v = (this->*step)();
             if (!v.ok()) return v;
         }
@@ -170,14 +174,14 @@ private:
                             "The piece has " + std::to_string(l.n) + " " + l.key + "; the limit is " +
                                 std::to_string(l.limit) + ".",
                             l.key);
-        if (!p_.derive && !p_.draw)
-            return fail(kPieceBadManifest, "A piece has a derive half, a draw half or both; this one has neither.");
+        if (!p_.derive && !p_.draw && !p_.ui)
+            return fail(kPieceBadManifest, "A piece has a derive half, a draw half, or a UI script; this one has none.");
         for (const auto& [file, text] : p_.files) {
             bool known = false;
             for (const char* f : blueprint::kPieceFiles) known = known || file == f;
             if (!known)
                 return fail(kPieceBadPath,
-                            "A piece's files are common.wgsl, derive.wgsl and draw.wgsl; " + quote(file) +
+                            "A piece's files are common.wgsl, derive.wgsl, draw.wgsl and ui.luau; " + quote(file) +
                                 " is none of them.",
                             "files");
         }
@@ -189,6 +193,10 @@ private:
             return fail(kPieceBadManifest, "The piece has a derive half but no derive.wgsl.", "files.derive");
         if (p_.draw && !has("draw.wgsl"))
             return fail(kPieceBadManifest, "The piece has a draw half but no draw.wgsl.", "files.draw");
+        if (p_.ui && !has("ui.luau"))
+            return fail(kPieceBadManifest, "The piece has a ui table but no ui.luau.", "files.ui");
+        if (!p_.ui && p_.files.find("ui.luau") != p_.files.end())
+            return fail(kPieceBadManifest, "The piece has ui.luau but no ui table.", "ui");
         if (!p_.hash.empty()) {
             bool ok = p_.hash.size() == 71 && p_.hash.compare(0, 7, "sha256:") == 0;
             for (std::size_t i = 7; ok && i < p_.hash.size(); ++i)
@@ -260,9 +268,10 @@ private:
                                 where + ".rank_max");
                 if (has_layout(in.layout))
                     return fail(kPieceBadManifest, "A tensor input has no element, struct or fields.", where);
-                if (!p_.derive)
+                if (!p_.derive && !p_.draw)
                     return fail(kPieceBadManifest,
-                                "A tensor input is read by the derive half, and the piece has none.", where + ".kind");
+                                "A tensor input is read by the derive or draw half, and the piece has none.",
+                                where + ".kind");
             } else {
                 ElementLayout l;
                 if (Verdict v = element_layout(in.layout, &l); !v.ok()) {
@@ -773,6 +782,34 @@ private:
                 if (!checked.ok()) return checked;
             }
         }
+        return {};
+    }
+
+    Verdict ui() {
+        if (!p_.ui) return {};
+        const blueprint::Ui& u = *p_.ui;
+        if (u.frame_ms && !(std::isfinite(*u.frame_ms) && *u.frame_ms > 0.0 && *u.frame_ms <= pl::kFrameMsMax))
+            return fail(kPieceBadManifest, "ui.frame_ms is above 0 and at most 16.", "ui.frame_ms");
+        auto it = p_.files.find("ui.luau");
+        if (it == p_.files.end() || it->second.empty())
+            return fail(kPieceBadManifest, "The piece has a ui table but no ui.luau.", "files.ui");
+        if (it->second.size() > pl::kFileBytes)
+            return fail(kPieceBadPath,
+                        "The file ui.luau has " + std::to_string(it->second.size()) +
+                            " bytes; a file of a piece holds at most " + std::to_string(pl::kFileBytes) + " bytes.",
+                        "files.ui");
+#if defined(CALIPER_HAVE_UI_VM)
+        const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(it->second);
+        if (!res.ok()) {
+            Verdict v;
+            v.code = res.diagnostic.code;
+            v.message = res.diagnostic.message;
+            v.where = "ui.luau";
+            v.line = res.diagnostic.line > 0 ? static_cast<std::uint32_t>(res.diagnostic.line) : 0u;
+            v.column = res.diagnostic.column > 0 ? static_cast<std::uint32_t>(res.diagnostic.column) : 0u;
+            return v;
+        }
+#endif
         return {};
     }
 

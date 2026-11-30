@@ -2,8 +2,8 @@
 // caliper_builder::blueprint: the value types of pieces, the unit of programmable
 // graphics (design/programmable-graphics.md, Pieces and Piece Manifest).
 //
-// A piece is a folder: piece.toml (its manifest) and up to three WGSL files,
-// common.wgsl, derive.wgsl and draw.wgsl. Its derive half is compute passes
+// A piece is a folder: piece.toml (its manifest) and up to four source files,
+// common.wgsl, derive.wgsl, draw.wgsl and ui.luau. Its derive half is compute passes
 // that run in the training script at caliper.step(), read tensors and publish
 // named, typed resources. Its draw half is compute and render passes that run
 // in the viewer every frame, read the published resources, keep buffers
@@ -132,7 +132,7 @@ inline std::uint32_t tensor_dtype_bytes(std::string_view t) {
 }
 
 // The only file names of a piece folder besides piece.toml and sample/.
-inline constexpr std::array<const char*, 3> kPieceFiles{"common.wgsl", "derive.wgsl", "draw.wgsl"};
+inline constexpr std::array<const char*, 4> kPieceFiles{"common.wgsl", "derive.wgsl", "draw.wgsl", "ui.luau"};
 
 // What an input binds: a tensor of the script (derive half), or a published
 // buffer resource of another program (draw half).
@@ -504,6 +504,12 @@ inline bool operator==(const Draw& a, const Draw& b) {
            a.pick == b.pick && a.text == b.text && a.frame_ms == b.frame_ms && a.memory_mb == b.memory_mb;
 }
 
+// The table `ui`; its source is ui.luau.
+struct Ui {
+    std::optional<double> frame_ms;          // kFrameMsDefault when absent
+};
+inline bool operator==(const Ui& a, const Ui& b) { return a.frame_ms == b.frame_ms; }
+
 // A piece that this one depends on: its output feeds one of this piece's
 // buffer inputs, or the piece is drawn with it.
 struct PieceDependency {
@@ -536,14 +542,16 @@ struct Piece {
     std::vector<PieceDependency> depends;
     std::optional<Derive> derive;
     std::optional<Draw> draw;
+    std::optional<Ui> ui;
     std::map<std::string, SampleInput> sample;   // by input name
-    std::string hash;                        // "sha256:<64 hex>", over the manifest and the resolved WGSL
-    std::map<std::string, std::string> files;    // common.wgsl, derive.wgsl and draw.wgsl
+    std::string hash;                        // "sha256:<64 hex>", over the manifest and the resolved sources
+    std::map<std::string, std::string> files;    // common.wgsl, derive.wgsl, draw.wgsl and ui.luau
 };
 inline bool operator==(const Piece& a, const Piece& b) {
     return a.name == b.name && a.version == b.version && a.description == b.description && a.inputs == b.inputs &&
            a.params == b.params && a.resources == b.resources && a.imports == b.imports && a.depends == b.depends &&
-           a.derive == b.derive && a.draw == b.draw && a.sample == b.sample && a.hash == b.hash && a.files == b.files;
+           a.derive == b.derive && a.draw == b.draw && a.ui == b.ui && a.sample == b.sample && a.hash == b.hash &&
+           a.files == b.files;
 }
 
 // The pin of a piece in a program: its name, version, hash and source.

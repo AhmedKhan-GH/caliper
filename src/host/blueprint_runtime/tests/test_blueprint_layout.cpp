@@ -346,6 +346,18 @@ TEST_CASE("layout: a scene panel's default title is its scene") {
     CHECK(blueprint_panel_title(s, p) == "model");
 }
 
+TEST_CASE("layout: a ui panel defaults to UI title and tiles cleanly") {
+    blueprint::Blueprint s = fixture("ui-piece.blueprint.toml");
+    REQUIRE(!s.panels.empty());
+    blueprint::Panel p = s.panels[0];
+    p.title.reset();
+    CHECK(blueprint_panel_title(s, p) == "UI");
+    const BlueprintLayout l = lay(s, 800, 550);
+    REQUIRE(l.panels.size() == 1);
+    CHECK(same(l.panels[0].rect, 0, 0, 800, 550));
+    check_tiling(l, 800, 550);
+}
+
 // ---- Layout shares and leaf minimums (design/instrument-interface.md) ------
 
 namespace {

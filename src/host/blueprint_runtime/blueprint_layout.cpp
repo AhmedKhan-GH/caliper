@@ -236,6 +236,8 @@ std::string blueprint_panel_title(const blueprint::Blueprint& s, const blueprint
             if (bound(blueprint::kSceneSlot))
                 if (auto scene = blueprint::live_scene_name(bound(blueprint::kSceneSlot)->bindings.front())) return *scene;
             break;
+        case blueprint::Primitive::ui:
+            return "UI";
     }
     std::string t = blueprint::to_string(panel.primitive);
     if (!t.empty()) t[0] = (char)(t[0] - 'a' + 'A');

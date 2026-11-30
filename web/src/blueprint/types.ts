@@ -4,7 +4,7 @@
 
 import type { BlueprintColormapName } from '../render/colormaps.gen.js';
 
-export type Primitive = 'series' | 'heatmap' | 'points' | 'histogram' | 'table' | 'image' | 'text' | 'scene';
+export type Primitive = 'series' | 'heatmap' | 'points' | 'histogram' | 'table' | 'image' | 'text' | 'scene' | 'ui';
 
 /**
  * A layout node: a panel or control id, a leaf table { panel, min } (min in
@@ -82,6 +82,44 @@ export interface TextData { value: Cell }
 /** A scene panel: its live scene's name, and the instances of pieces it draws (programs.ts, ViewerProgram). */
 export interface SceneData { scene: string | null; programs?: import('./programs.js').ViewerProgram[] }
 
+export interface UiPieceRef {
+  name: string;
+  version: number;
+  from: string;
+  hash?: string;
+}
+
+export interface UiPieceError {
+  code: string;
+  message: string;
+  line?: number;
+  column?: number;
+}
+
+export interface UiPieceDescriptor {
+  id: string;
+  title: string | null;
+  piece: UiPieceRef;
+  state: 'ready' | 'review' | 'refused';
+  error: UiPieceError | null;
+  frame_ms?: number;
+  params?: Record<string, number>;
+  source: string;
+}
+
+export interface UiPieceSeriesSlot {
+  x: WireArray;
+  y: WireArray;
+}
+
+/** A UI panel: its UI piece descriptor, blueprint state values, bound series, and active step. */
+export interface UiPiecePayload {
+  ui_piece: UiPieceDescriptor | null;
+  states?: Record<string, unknown>;
+  series?: Record<string, UiPieceSeriesSlot>;
+  step?: number | null;
+}
+
 export interface ProgressPanelState {
   state: string;
   stage: string;
@@ -111,7 +149,7 @@ export interface PanelDataResult {
   error: { code: string; message: string; where: string } | null;
   state: { kind: 'empty' | 'mismatch'; detail: string } | null;
   bounds: string[];
-  data: SeriesData | HeatmapData | ImageData | PointsData | HistogramData | TableData | TextData | SceneData | null;
+  data: SeriesData | HeatmapData | ImageData | PointsData | HistogramData | TableData | TextData | SceneData | UiPiecePayload | null;
 }
 
 /** Decodes a wire array into a Float32Array or Float64Array. */

@@ -91,6 +91,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Caliper Python | `0.1.0` | Active | Semantic version that tracks the caliper Python package and Caliper Agent. |
 | Caliper HTTP API Prefix | `v0` | Active | Path prefix that routes loopback HTTP endpoints on Caliper HTTP API. |
 | LibTorch | `2.5.1` | Active | Pinned prebuilt LibTorch version that C++ instruments and torch adapter tests link. |
+| Luau | `0.748` | Active | Pinned upstream Luau release that backs the sandboxed UI piece type checker, compiler, and VM. |
 <!-- END generated versions -->
 
 ### Instrument ABI Epoch and Service Revisions

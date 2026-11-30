@@ -21,6 +21,7 @@ const std::vector<std::string>& slots_of(Primitive p) {
     static const std::vector<std::string> table = {"rows"};
     static const std::vector<std::string> text = {"value"};
     static const std::vector<std::string> scene = {"scene"};
+    static const std::vector<std::string> ui = {};
     switch (p) {
         case Primitive::series: return series;
         case Primitive::heatmap: return values;
@@ -30,6 +31,7 @@ const std::vector<std::string>& slots_of(Primitive p) {
         case Primitive::image: return values;
         case Primitive::text: return text;
         case Primitive::scene: return scene;
+        case Primitive::ui: return ui;
     }
     return values;
 }
@@ -48,6 +50,7 @@ const std::vector<std::string>& options_of(Primitive p) {
     static const std::vector<std::string> text = {"fields", "format", "text"};
     static const std::vector<std::string> scene = {"axes",    "box",       "exclude", "include", "labels", "legend",
                                                    "scale_bar", "select", "up",      "view_camera", "views"};
+    static const std::vector<std::string> ui = {};
     switch (p) {
         case Primitive::series: return series;
         case Primitive::heatmap: return heatmap;
@@ -57,6 +60,7 @@ const std::vector<std::string>& options_of(Primitive p) {
         case Primitive::image: return image;
         case Primitive::text: return text;
         case Primitive::scene: return scene;
+        case Primitive::ui: return ui;
     }
     return text;
 }
@@ -106,7 +110,8 @@ const std::vector<std::string>& all_primitive_names() { return primitive_names(k
 
 const std::vector<std::string>& primitive_names(std::int64_t /*version*/) {
     static const std::vector<std::string> v = {"series", "heatmap", "points", "histogram",
-                                               "table",  "image",   "text",   "scene"};
+                                               "table",  "image",   "text",   "scene",
+                                               "ui"};
     return v;
 }
 

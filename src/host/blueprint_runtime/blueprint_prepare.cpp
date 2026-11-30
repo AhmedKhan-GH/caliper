@@ -719,6 +719,58 @@ void prepare_text(PreparedPanel& p, const blueprint::Panel& panel, const PanelDa
     if (X.text.empty() && !X.has_value && !X.bound) p.state = empty_state(p.id);
 }
 
+void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) {
+    for (const SlotData& s : d.slots) {
+        if (s.index != 0) continue;
+        std::vector<double> raw_x;
+        std::vector<double> raw_y;
+        bool has_x = false;
+        if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
+            if (!vector_of(s, &raw_y)) continue;
+            if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
+                raw_x.reserve((size_t)s.steps.numel());
+                for (uint64_t i = 0; i < s.steps.numel(); ++i) raw_x.push_back(s.steps.element(i));
+                has_x = true;
+            }
+        } else if (s.kind == SlotData::Kind::table && s.values.is_array() && !s.columns.empty()) {
+            const size_t x_col = 0;
+            const size_t y_col = s.columns.size() >= 2 ? 1 : 0;
+            has_x = s.columns.size() >= 2;
+            raw_y.reserve(s.values.size());
+            if (has_x) raw_x.reserve(s.values.size());
+            for (const auto& row : s.values) {
+                if (!row.is_array() || y_col >= row.size()) continue;
+                if (has_x) raw_x.push_back(cell_number(row[x_col]));
+                raw_y.push_back(cell_number(row[y_col]));
+            }
+        } else {
+            continue;
+        }
+        SeriesLine l;
+        l.name = s.slot;
+        const size_t n = has_x ? std::min(raw_x.size(), raw_y.size()) : raw_y.size();
+        l.x.reserve(n);
+        l.y.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            const double x = has_x ? raw_x[i] : (double)i;
+            const double y = raw_y[i];
+            if (!std::isfinite(x) || !std::isfinite(y)) continue;
+            l.x.push_back(x);
+            l.y.push_back(y);
+        }
+        if (l.y.size() > lim.series_raw_max) {
+            const size_t before = l.y.size();
+            decimate(l, lim.series_buckets);
+            p.bounds.push_back("series " + s.slot + " decimated from " + std::to_string(before) + " to " +
+                               std::to_string(l.y.size()) + " points");
+        }
+        caliper_ui::UiSeriesData out;
+        out.x = std::move(l.x);
+        out.y = std::move(l.y);
+        p.ui.series[s.slot] = std::move(out);
+    }
+}
+
 }  // namespace
 
 std::string blueprint_fmt4(double v) {
@@ -837,6 +889,7 @@ PreparedPanel prepare_panel(const blueprint::Blueprint& s, const blueprint::Pane
             p.info = p.scene.empty() ? std::string() : "live:" + p.scene;
             break;
         }
+        case blueprint::Primitive::ui: prepare_ui(p, d, lim); break;
     }
     // A state names the source's catalog id rather than the blueprint's own id.
     if (!p.state.ready() && !p.state.detail.empty()) {

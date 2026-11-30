@@ -26,7 +26,8 @@ inline std::string fixture(const std::string& name) { return read_file(std::stri
 
 inline const std::vector<std::string>& valid_fixtures() {
     static const std::vector<std::string> v = {"attention-entropy.blueprint.toml", "dashboard.blueprint.toml",
-                                               "every-primitive.blueprint.toml", "minimal.blueprint.toml"};
+                                               "every-primitive.blueprint.toml", "minimal.blueprint.toml",
+                                               "ui-piece.blueprint.toml"};
     return v;
 }
 

@@ -8,7 +8,7 @@ Caliper separates five visual taxonomies across its headers and runtimes. Mixed 
 
 | Taxonomy | Definition Location | Current Scope |
 |---|---|---|
-| `blueprint::Primitive` | `src/builder/include/caliper_builder/blueprint/blueprint.h` | Eight panel kinds: `series`, `heatmap`, `points`, `histogram`, `table`, `image`, `text`, `scene` |
+| `blueprint::Primitive` | `src/builder/include/caliper_builder/blueprint/blueprint.h` | Nine panel kinds: `series`, `heatmap`, `points`, `histogram`, `table`, `image`, `text`, `scene`, `ui` |
 | `blueprint::DrawKind` | `src/builder/include/caliper_builder/blueprint/entity.h` | Three declarative geometry kinds inside a `scene` panel: `points`, `lines`, `surface` |
 | `blueprint::ControlKind` | `src/builder/include/caliper_builder/blueprint/control.h` | Nine layout control widgets (`slider` through `transport`) |
 | `CaliperLiveKind` | `include/caliper/live.h` | Five live view payloads: `HEATMAP`, `IMAGE`, `POINTS`, `SERIES`, `HISTOGRAM` |

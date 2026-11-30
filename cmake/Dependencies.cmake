@@ -21,6 +21,8 @@
 set(CALIPER_TOMLPLUSPLUS_TAG v3.4.0)
 set(CALIPER_NLOHMANN_JSON_VERSION 3.11.3)
 set(CALIPER_NLOHMANN_JSON_SHA256 d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
+set(CALIPER_LUAU_VERSION 0.748)
+set(CALIPER_LUAU_SHA256 810b13d1480a7a2efa66fe356d7e551d2ba3548823a69a4df5a6597f2beb35e5)
 set(CALIPER_DOCTEST_TAG v2.4.11)
 set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization.git)
 set(STERNBILD_TOKENS_TAG design-v2.0.0)
@@ -135,6 +137,50 @@ function(caliper_fetch_sternbild_tokens)
         SOURCE_SUBDIR packages/sternbild-tokens-c)
     _caliper_sternbild_tokens_check_reachable()
     FetchContent_MakeAvailable(sternbild_tokens)
+endfunction()
+
+function(caliper_fetch_luau)
+    if(TARGET Luau.VM)
+        return()
+    endif()
+    include(FetchContent)
+    set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
+    set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
+    set(LUAU_WERROR OFF CACHE BOOL "" FORCE)
+    set(LUAU_STATIC_CRT OFF CACHE BOOL "" FORCE)
+    set(LUAU_EXTERN_C OFF CACHE BOOL "" FORCE)
+    set(LUAU_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(_caliper_luau_exclude)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        set(_caliper_luau_exclude EXCLUDE_FROM_ALL)
+    endif()
+    FetchContent_Declare(luau
+        URL https://github.com/luau-lang/luau/archive/refs/tags/${CALIPER_LUAU_VERSION}.tar.gz
+        URL_HASH SHA256=${CALIPER_LUAU_SHA256}
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        ${_caliper_luau_exclude})
+    FetchContent_MakeAvailable(luau)
+    foreach(_caliper_luau_target
+            Luau.Common
+            Luau.Ast
+            Luau.Bytecode
+            Luau.Compiler
+            Luau.Config
+            Luau.Analysis
+            Luau.VM)
+        if(TARGET ${_caliper_luau_target})
+            set_target_properties(${_caliper_luau_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            get_target_property(_caliper_luau_inc ${_caliper_luau_target} INTERFACE_INCLUDE_DIRECTORIES)
+            if(_caliper_luau_inc)
+                set_target_properties(${_caliper_luau_target} PROPERTIES
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_caliper_luau_inc}")
+            endif()
+            if(EMSCRIPTEN)
+                target_compile_options(${_caliper_luau_target} PRIVATE -fwasm-exceptions)
+            endif()
+        endif()
+    endforeach()
 endfunction()
 
 if(CALIPER_DEPENDENCIES_DECLARATIONS_ONLY)

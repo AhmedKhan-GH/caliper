@@ -335,6 +335,9 @@ export const CODES = {
   "piece.missing": "piece.missing",
   "piece.not_found": "piece.not_found",
   "piece.read_only": "piece.read_only",
+  "piece.ui_check_timeout": "piece.ui_check_timeout",
+  "piece.ui_parse_error": "piece.ui_parse_error",
+  "piece.ui_type_error": "piece.ui_type_error",
   "piece.unknown_import": "piece.unknown_import",
   "preview.bad_scope": "preview.bad_scope",
   "preview.exists": "preview.exists",
@@ -400,6 +403,11 @@ export const CODES = {
   "program.target_cycle": "program.target_cycle",
   "program.timeout": "program.timeout",
   "program.too_large": "program.too_large",
+  "program.ui_error": "program.ui_error",
+  "program.ui_over_limits": "program.ui_over_limits",
+  "program.ui_over_memory": "program.ui_over_memory",
+  "program.ui_over_steps": "program.ui_over_steps",
+  "program.ui_over_time": "program.ui_over_time",
   "program.unavailable": "program.unavailable",
   "program.unknown_input": "program.unknown_input",
   "program.unknown_resource": "program.unknown_resource",
@@ -870,6 +878,9 @@ export const PIECE_INTERNAL = "piece.internal";
 export const PIECE_MISSING = "piece.missing";
 export const PIECE_NOT_FOUND = "piece.not_found";
 export const PIECE_READ_ONLY = "piece.read_only";
+export const PIECE_UI_CHECK_TIMEOUT = "piece.ui_check_timeout";
+export const PIECE_UI_PARSE_ERROR = "piece.ui_parse_error";
+export const PIECE_UI_TYPE_ERROR = "piece.ui_type_error";
 export const PIECE_UNKNOWN_IMPORT = "piece.unknown_import";
 export const PREVIEW_BAD_SCOPE = "preview.bad_scope";
 export const PREVIEW_EXISTS = "preview.exists";
@@ -935,6 +946,11 @@ export const PROGRAM_RESOURCES_UNAVAILABLE = "program.resources_unavailable";
 export const PROGRAM_TARGET_CYCLE = "program.target_cycle";
 export const PROGRAM_TIMEOUT = "program.timeout";
 export const PROGRAM_TOO_LARGE = "program.too_large";
+export const PROGRAM_UI_ERROR = "program.ui_error";
+export const PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits";
+export const PROGRAM_UI_OVER_MEMORY = "program.ui_over_memory";
+export const PROGRAM_UI_OVER_STEPS = "program.ui_over_steps";
+export const PROGRAM_UI_OVER_TIME = "program.ui_over_time";
 export const PROGRAM_UNAVAILABLE = "program.unavailable";
 export const PROGRAM_UNKNOWN_INPUT = "program.unknown_input";
 export const PROGRAM_UNKNOWN_RESOURCE = "program.unknown_resource";

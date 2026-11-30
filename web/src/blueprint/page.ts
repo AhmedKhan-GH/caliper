@@ -34,6 +34,7 @@ import { HTTP_API_PREFIX } from '../versions.gen.js';
 import { computeLayout, effectiveLayout, findControl, findPanel, leafId, metricsForTextScale, panelTitle, type Rect, type BlueprintLayout, type TabChoice } from './layout.js';
 import { drawControl, formatProgressStatus, progressElapsedSeconds, type ControlData } from './controls.js';
 import { ProgramViews, type ProgramPick } from './programs.js';
+import { UiPieceViews } from './ui_pieces.js';
 import { COL, ColorKey } from './look.js';
 import { drawCloseButton, drawPanel, drawProgressOverlay, drawState, drawTabs, type PanelProgress, type PanelView } from './draw.js';
 import { preparePanel, type PreparedPanel } from './prepare.js';
@@ -119,6 +120,8 @@ export interface BlueprintPageState {
   lines: Record<string, { name: string; color: string }[]>;
   /** The scene panels' programs (programs.ts, ProgramViews.debug). */
   programs: ReturnType<ProgramViews['debug']>;
+  /** The UI panels' pieces (ui_pieces.ts, UiPieceViews.debug). */
+  uiPieces: ReturnType<UiPieceViews['debug']>;
   /** The page's own state and the picks it saw, which never reach the app. */
   localState: Record<string, unknown>;
   picks: { panel: string; detail: ProgramPick }[];
@@ -149,16 +152,39 @@ export class BlueprintPage {
   private readonly lastPanelProgress = new Map<string, PanelProgress>();
   private readonly startedAtMs = performance.now();
   readonly programs: ProgramViews;
+  readonly uiPieces: UiPieceViews;
 
   constructor(private readonly parts: PageParts, private readonly base: URL, private readonly token: string,
               private readonly instrument: string, private readonly period = 1000) {
-    this.programs = new ProgramViews(parts.area, base, token, () => this.redraw());
+    this.programs = new ProgramViews(parts.area, base, token, () => {
+      this.uiPieces.syncStates();
+      this.redraw();
+    });
+    this.uiPieces = new UiPieceViews(
+      parts.area,
+      base,
+      token,
+      this.programs.localState,
+      () => this.syncProgramParams(),
+      () => this.redraw(),
+    );
     new ResizeObserver(() => this.redraw()).observe(parts.area);
     parts.canvas.addEventListener('click', (e) => this.onClick(e));
     parts.canvas.addEventListener('mousemove', (e) => this.onMove(e));
     parts.canvas.addEventListener('mouseleave', () => this.onLeave());
     parts.canvas.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     parts.lock?.addEventListener('click', () => this.setLayoutLocked(!this.layoutLocked));
+  }
+
+  /** Re-pushes localState-bound params to all mounted scene ProgramViews instances. */
+  private syncProgramParams(): void {
+    const blueprint = this.blueprint;
+    if (!blueprint) return;
+    for (const panel of blueprint.panel ?? []) {
+      if (panel.primitive !== 'scene') continue;
+      const programs = this.panels.get(panel.id)?.prepared?.programs;
+      if (programs?.length) this.programs.update(panel, programs);
+    }
   }
 
   /** Locks or unlocks the whole layout in this viewer. */
@@ -327,6 +353,7 @@ export class BlueprintPage {
       this.syncLockButton();
       this.key = new ColorKey(this.blueprint);
       this.programs.setBlueprint(this.blueprint);
+      this.uiPieces.setBlueprint(this.blueprint);
       for (const id of [...this.panels.keys()]) if (!findPanel(this.blueprint, id) && !findControl(this.blueprint, id)) this.panels.delete(id);
       const t = this.blueprint.instrument?.title || this.instrument;
       this.parts.title.textContent = t;
@@ -386,6 +413,7 @@ export class BlueprintPage {
           if (this.notOpen && e.prepared.state?.label === 'Source offline') e.prepared.state = { ...NOT_OPEN_STATE };
           e.version = r.version;
           if (e.prepared.programs) this.programs.update(panel!, e.prepared.programs);
+          if (e.prepared.uiPiece) this.uiPieces.update(panel!, e.prepared.uiPiece);
         }
       }
     } catch {
@@ -441,7 +469,9 @@ export class BlueprintPage {
     const elapsedS = progressElapsedSeconds(rp);
     const hasScenePrograms = primitive === 'scene' && this.programs.has(panelId);
     const sceneWaiting = hasScenePrograms && !this.programs.hasDrawnFrame(panelId);
-    const emptyOrPlaceholder = this.isPlaceholderPanel(e.prepared) || sceneWaiting;
+    const hasUiPiece = primitive === 'ui' && this.uiPieces.has(panelId);
+    const uiWaiting = hasUiPiece && !this.uiPieces.hasDrawnFrame(panelId);
+    const emptyOrPlaceholder = this.isPlaceholderPanel(e.prepared) || sceneWaiting || uiWaiting;
 
     if (rp?.panels && rp.panels[panelId]) {
       const p = this.panelProgressFromRun(rp.panels[panelId], elapsedS, !emptyOrPlaceholder);
@@ -453,6 +483,10 @@ export class BlueprintPage {
     if (hasScenePrograms) {
       const bp = this.programs.progressOf(panelId, nowMs);
       if (bp) return bp;
+    }
+    if (hasUiPiece) {
+      const up = this.uiPieces.progressOf(panelId, nowMs);
+      if (up) return up;
     }
     if (!e.prepared && e.busy) {
       return {
@@ -506,6 +540,7 @@ export class BlueprintPage {
     let needsAnim = this.isRunProgressActive();
     if (!blueprint || !root) {
       this.programs.hideAll(new Set());
+      this.uiPieces.hideAll(new Set());
       ctx.fillStyle = COL.ground;
       ctx.fillRect(0, 0, w, h);
       if (!this.whole && !blueprint && this.status === 'connecting') {
@@ -559,6 +594,19 @@ export class BlueprintPage {
           }
         } else if (panel.primitive === 'scene' && prog) {
           drawProgressOverlay(octx ?? ctx, prog, frame.content, nowMs);
+        } else if (panel.primitive === 'ui') {
+          const st = this.notOpen ? NOT_OPEN_STATE : this.uiPieces.stateOf(panel.id);
+          if (st) {
+            if (!e.prepared?.state) drawState(ctx, st, frame.content);
+            this.uiPieces.place(panel.id, null);
+          } else if (this.uiPieces.has(panel.id)) {
+            this.uiPieces.place(panel.id, frame.content);
+            if (prog) {
+              drawProgressOverlay(octx ?? ctx, prog, frame.content, nowMs);
+            }
+          } else if (prog) {
+            drawProgressOverlay(octx ?? ctx, prog, frame.content, nowMs);
+          }
         }
         if (!this.layoutLocked && panel.closable !== false) {
           const side = frame.header.h >= 1 ? frame.header.h : 22;
@@ -572,7 +620,9 @@ export class BlueprintPage {
           }
         }
       }
-      this.programs.hideAll(new Set(this.layout.panels.map((p) => p.id)));
+      const visible = new Set(this.layout.panels.map((p) => p.id));
+      this.programs.hideAll(visible);
+      this.uiPieces.hideAll(visible);
       // A panel that a tab has just shown is fetched at once.
       if (this.layout.panels.map((p) => p.id).join(' ') !== before)
         for (const lp of this.layout.panels) {
@@ -693,9 +743,12 @@ export class BlueprintPage {
         const e = this.panels.get(lp.id);
         const p = e?.prepared ?? null;
         const panel = blueprint ? findPanel(blueprint, lp.id) : undefined;
-        // A scene panel's programs may show a state over it: the instrument not open, or no program views.
+        // A scene or UI panel may show a state over it: the instrument not open, WebGPU unavailable, or review.
         const over = panel?.primitive === 'scene' && this.programs.has(lp.id)
-          ? (this.notOpen ? NOT_OPEN_STATE : this.programs.stateOf(lp.id)) : null;
+          ? (this.notOpen ? NOT_OPEN_STATE : this.programs.stateOf(lp.id))
+          : panel?.primitive === 'ui' && this.uiPieces.has(lp.id)
+            ? (this.notOpen ? NOT_OPEN_STATE : this.uiPieces.stateOf(lp.id))
+            : null;
         const hit = this.closeHits.find((h) => h.id === lp.id);
         return { id: lp.id, title: p?.title ?? (blueprint && panel ? panelTitle(blueprint, panel) : lp.id), primitive: panel?.primitive ?? '',
           drawn: !!p && !p.state && !over, state: over?.label ?? p?.state?.label ?? null, info: p?.info ?? '',
@@ -705,6 +758,7 @@ export class BlueprintPage {
       progress: this.runProgress,
       tabs: this.layout.tabs.map((t) => ({ path: t.path, labels: [...t.labels], active: t.active })),
       programs: this.programs.debug(),
+      uiPieces: this.uiPieces.debug(),
       localState: { ...this.programs.localState },
       picks: [...this.programs.picks],
       requests: this.requests,

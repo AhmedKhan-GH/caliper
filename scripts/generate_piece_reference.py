@@ -214,8 +214,12 @@ def format_schema_constraints(prop: dict) -> str:
         parts.append("pattern `%s`" % prop["pattern"])
     if "minimum" in prop and "maximum" in prop:
         parts.append("range `%s` to `%s`" % (prop["minimum"], prop["maximum"]))
+    elif "exclusiveMinimum" in prop and "maximum" in prop:
+        parts.append("above `%s` to `%s`" % (prop["exclusiveMinimum"], prop["maximum"]))
     elif "minimum" in prop:
         parts.append("min `%s`" % prop["minimum"])
+    elif "exclusiveMinimum" in prop:
+        parts.append("above `%s`" % prop["exclusiveMinimum"])
     elif "maximum" in prop:
         parts.append("max `%s`" % prop["maximum"])
     if "minLength" in prop and "maxLength" in prop:
@@ -245,6 +249,7 @@ SCHEMA_SECTIONS = [
     ("piece_derive", "Derive Table Keys", "Keys of the `[derive]` compute table that runs in the producer on `caliper.step()`."),
     ("piece_draw", "Draw Table Keys", "Keys of the `[draw]` table that runs each viewer frame on Metal, Vulkan, or WebGPU."),
     ("piece_draw_pass", "Draw Pass Keys", "Keys of each `[[draw.passes]]` compute or render pass entry."),
+    ("piece_ui", "UI Table Keys", "Keys of the `[ui]` table that runs a sandboxed Luau script in a `ui` panel every frame."),
 ]
 
 
@@ -321,7 +326,7 @@ def render_markdown(parsed: dict) -> str:
         "",
         "# Piece Format Reference",
         "",
-        "A piece defines a portable unit of programmable graphics with `piece.toml` and up to three WGSL files (%s)." % piece_files,
+        "A piece defines a portable unit of programmable graphics or interactive UI with `piece.toml` and up to four source files (%s)." % piece_files,
         "Library pieces, workspace pieces, and inline `[[piece]]` entries in a blueprint share one schema, one manifest validator, and one SHA-256 content hash.",
         "The script `scripts/generate_piece_reference.py` generates this page from `piece.h`, `pieces.h`, `piece_checks.cpp`, and `caliper-blueprint-v4.schema.json`.",
         "Continuous integration runs `python scripts/generate_piece_reference.py --check` and fails when this page drifts from those sources.",
@@ -413,10 +418,20 @@ def render_markdown(parsed: dict) -> str:
         ]
     )
     for cname, code_str, note in codes:
-        stage = "Manifest check" if cname in used_in_checks else (
-            "Host runtime" if code_str.startswith("program.resources_") or code_str.startswith("program.resource_") or code_str.startswith("program.draw_") or code_str == "program.browser_refused"
-            else "Composer and reflection"
-        )
+        if cname in used_in_checks:
+            stage = "Manifest check"
+        elif code_str.startswith("piece.ui_"):
+            stage = "UI static check"
+        elif (
+            code_str.startswith("program.resources_")
+            or code_str.startswith("program.resource_")
+            or code_str.startswith("program.draw_")
+            or code_str.startswith("program.ui_")
+            or code_str == "program.browser_refused"
+        ):
+            stage = "Host runtime"
+        else:
+            stage = "Composer and reflection"
         lines.append("| `%s` | `%s` | %s | %s |" % (code_str, cname, stage, md_cell(note)))
     lines.append("")
 

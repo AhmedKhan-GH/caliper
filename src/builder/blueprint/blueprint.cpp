@@ -19,7 +19,8 @@ constexpr Name kPrimitives[] = {
     {"series", static_cast<int>(Primitive::series)},       {"heatmap", static_cast<int>(Primitive::heatmap)},
     {"points", static_cast<int>(Primitive::points)},       {"histogram", static_cast<int>(Primitive::histogram)},
     {"table", static_cast<int>(Primitive::table)},         {"image", static_cast<int>(Primitive::image)},
-    {"text", static_cast<int>(Primitive::text)},         {"scene", static_cast<int>(Primitive::scene)},
+    {"text", static_cast<int>(Primitive::text)},           {"scene", static_cast<int>(Primitive::scene)},
+    {"ui", static_cast<int>(Primitive::ui)},
 };
 constexpr Name kOps[] = {
     {"slice", static_cast<int>(TransformOp::slice)},

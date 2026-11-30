@@ -6,7 +6,7 @@
 //   const handle = await mountCaliperViews(container, {
 //     src,          // 'ws://127.0.0.1:<port>/v3/stream?token=<token>'
 //     view,         // the view to show; '' or absent: every view of the session
-//     kind,         // 'heatmap' | 'image' | 'points' | 'series' | 'histogram' | 'scene', optional
+//     kind,         // 'heatmap' | 'image' | 'points' | 'series' | 'histogram' | 'scene' | 'ui', optional
 //     height,       // CSS pixels, optional (default: fill the container)
 //     header,       // false: the page shows the view's name itself, so the view has no title bar
 //     assetBase,    // where caliper-views.js and .wasm are; default: beside this file
@@ -18,8 +18,9 @@
 //     onDataView,   // (dataView) => {}, every data view the producer resolved
 //     compat,       // true: a WebGPU device in compatibility mode; default globalThis.caliperViewsCompat
 //                   // pieces, for a comparison; default globalThis.caliperViewsShapes, else 'pieces'
-//     feed,         // 'page': scene programs; 'frames': wire v3 frames from the page (no WebSocket)
+//     feed,         // 'page': scene programs; 'ui': Luau UI piece; 'frames': wire v3 frames from the page (no WebSocket)
 //     onFrame,      // feed 'frames': (bytes, handle) => {}, outgoing wire v3 frames from the viewer
+//     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     scene,        // feed 'page': the scene view's {space, up, units, labels, scale_bar, view_camera, views}
 //     assetQuery,   // a query such as '?token=<token>' for the module's two files, when their server needs one
 //   });
@@ -89,7 +90,7 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
-          onFrame, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
+          onFrame, onUiState, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
   if (!container) throw new Error('caliper-views: no container element');
   if (!navigator.gpu) throw new Error('caliper-views: this browser has no WebGPU');
 
@@ -114,6 +115,17 @@ export async function mountCaliperViews(container, options = {}) {
     }
     queueMicrotask(() => { if (!destroyed) onFrame(bytes, handle); });
   };
+  const emitUiState = (panel, id, valueJson) => {
+    if (!onUiState || destroyed) return;
+    if (view && panel !== view) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(valueJson);
+    } catch {
+      parsed = valueJson;
+    }
+    onUiState(id, parsed, panel);
+  };
   let module;
   try {
     module = await factory({
@@ -134,9 +146,11 @@ export async function mountCaliperViews(container, options = {}) {
       onToggle: (v, name, on) => { if (onToggle && (!view || v === view)) onToggle(name, on, v); },
       onAugment: (v, detail) => (augment ? augment(detail, v) : null),
       onFrame: emitFrame,
+      ['onUiState']: emitUiState,
       print: () => {},
       printErr: (t) => console.warn('[caliper-views]', t),
     });
+    module['onUiState'] = emitUiState;
   } catch (e) {
     canvas.remove();
     throw e;
@@ -249,6 +263,36 @@ export async function mountCaliperViews(container, options = {}) {
       const ok = module._caliper_views_feed_frame(at, bytes.length) === 1;
       module._free(at);
       return ok;
+    },
+    // feed 'ui': one UI piece payload ({id, piece, state, error, frame_ms, params, source}) or null.
+    feedUiPiece(pieceObj) {
+      if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
+      const ptr = module.stringToNewUTF8(JSON.stringify(pieceObj ?? null));
+      try {
+        return module._caliper_views_feed_ui_piece(ptr) === 1;
+      } finally {
+        module._free(ptr);
+      }
+    },
+    // feed 'ui': bound panel series slots and active step ({series, step}).
+    feedUiData(dataObj) {
+      if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
+      const ptr = module.stringToNewUTF8(JSON.stringify(dataObj ?? {}));
+      try {
+        return module._caliper_views_feed_ui_data(ptr) === 1;
+      } finally {
+        module._free(ptr);
+      }
+    },
+    // feed 'ui': blueprint state values ({<state_id>: value, ...}).
+    feedUiState(stateObj) {
+      if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
+      const ptr = module.stringToNewUTF8(JSON.stringify(stateObj ?? {}));
+      try {
+        return module._caliper_views_feed_ui_state(ptr) === 1;
+      } finally {
+        module._free(ptr);
+      }
     },
     // Says goodbye to the producer, releases the GPU and removes the canvas.
     destroy() {

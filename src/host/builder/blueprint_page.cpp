@@ -908,6 +908,16 @@ struct BlueprintPage::Impl {
                 runtime->draw(area, look);
                 focus_and_frame();
             }
+            if (cb::Session* ses = app ? app->session() : nullptr) {
+                for (auto& w : runtime->take_ui_state_writes()) {
+                    cb::CommandInvocation inv;
+                    inv.name = "state.set";
+                    inv.args = {{"id", w.id}, {"value", std::move(w.value)}};
+                    inv.origin = cb::CommandOrigin::ui;
+                    inv.merge_key = "ui_piece.state." + w.id;
+                    ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
+                }
+            }
             for (const auto& lp : runtime->layout().panels)
                 items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
             panel_menu();

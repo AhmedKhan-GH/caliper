@@ -4254,7 +4254,7 @@
             "type": "object"
           },
           "primitive": {
-            "description": "What the panel draws. Required slots: series y; heatmap values; points x and y, or positions; histogram values; table rows; image values; text none; scene scene.",
+            "description": "What the panel draws. Required slots: series y; heatmap values; points x and y, or positions; histogram values; table rows; image values; text none; scene scene; ui none (optional named series slots).",
             "enum": [
               "series",
               "heatmap",
@@ -4263,7 +4263,8 @@
               "table",
               "image",
               "text",
-              "scene"
+              "scene",
+              "ui"
             ],
             "type": "string"
           },
@@ -4351,7 +4352,7 @@
         ],
         "type": "object"
       },
-      "summary": "Adds a panel to the open blueprint. A panel draws one primitive from the sources it binds: series (lines), heatmap (a colour-mapped grid), points (a 2-D or 3-D cloud), histogram, table, image or text. bind maps each slot of the primitive to a blueprint source id, or to <source>.<column> for one column of a tabular source. place puts it beside, above, below or in tabs with another panel; without place, the panel goes to the right of the whole layout. Undo removes it. The result holds the change as a diff; with dry_run true the change is only checked and not applied."
+      "summary": "Adds a panel to the open blueprint. A panel draws one primitive from the sources it binds: series (lines), heatmap (a colour-mapped grid), points (a 2-D or 3-D cloud), histogram, table, image, text, scene or ui. bind maps each slot of the primitive to a blueprint source id, or to <source>.<column> for one column of a tabular source. place puts it beside, above, below or in tabs with another panel; without place, the panel goes to the right of the whole layout. Undo removes it. The result holds the change as a diff; with dry_run true the change is only checked and not applied."
     },
     {
       "agents": true,
@@ -5548,7 +5549,8 @@
                   "table",
                   "image",
                   "text",
-                  "scene"
+                  "scene",
+                  "ui"
                 ],
                 "type": "string"
               },
@@ -6474,7 +6476,8 @@
                   "table",
                   "image",
                   "text",
-                  "scene"
+                  "scene",
+                  "ui"
                 ],
                 "type": "string"
               },
@@ -6741,7 +6744,7 @@
           },
           "data": {
             "additionalProperties": true,
-            "description": "The primitive's data, null with an error, a state or unchanged. Arrays of numbers are objects of dtype (f32 or f64), shape and base64, the little-endian bytes; tables, cells and counts are JSON. series: x_index, steps and lines of binding, row, count, last, x and y. heatmap: source_rows, source_cols, stride_rows, stride_cols and values. image: source_rows, source_cols, stride, channels, float and values. points: three_d, total, stride, x, y, z, color, color_integer and size. histogram: lo, hi, total, outside and counts. table: columns, rows, total_rows and truncated. text: value.",
+            "description": "The primitive's data, null with an error, a state or unchanged. Arrays of numbers are objects of dtype (f32 or f64), shape and base64, the little-endian bytes; tables, cells and counts are JSON. series: x_index, steps and lines of binding, row, count, last, x and y. heatmap: source_rows, source_cols, stride_rows, stride_cols and values. image: source_rows, source_cols, stride, channels, float and values. points: three_d, total, stride, x, y, z, color, color_integer and size. histogram: lo, hi, total, outside and counts. table: columns, rows, total_rows and truncated. text: value. ui: series, states, step and ui_piece.",
             "type": [
               "object",
               "null"
@@ -12441,7 +12444,7 @@
               },
               "derive": {
                 "additionalProperties": false,
-                "description": "The derive half, which runs in the training script; absent for a piece that only draws.",
+                "description": "The derive half, which runs in the training script; absent for a piece that only draws or runs a UI script.",
                 "properties": {
                   "every": {
                     "description": "The fewest steps between two runs; the shared cadence may run it less often, never more often.",
@@ -12514,7 +12517,7 @@
               },
               "draw": {
                 "additionalProperties": false,
-                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes.",
+                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes or runs a UI script.",
                 "properties": {
                   "buffers": {
                     "description": "Buffers that the draw half keeps between frames.",
@@ -12897,7 +12900,7 @@
               },
               "files": {
                 "additionalProperties": false,
-                "description": "The WGSL files, with no binding and no directive; the prelude, the composer and the imports declare the rest.",
+                "description": "The WGSL and Luau files of the piece; WGSL files carry no binding and no directive, because the prelude, the composer and the imports declare the rest.",
                 "properties": {
                   "common": {
                     "description": "common.wgsl: structs, constants and functions that both halves include.",
@@ -12913,13 +12916,18 @@
                     "description": "draw.wgsl: the draw half's entry points.",
                     "maxLength": 65536,
                     "type": "string"
+                  },
+                  "ui": {
+                    "description": "ui.luau: the sandboxed Luau script for a ui panel.",
+                    "maxLength": 65536,
+                    "type": "string"
                   }
                 },
                 "required": [],
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved source files; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -13212,6 +13220,20 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "ui": {
+                "additionalProperties": false,
+                "description": "The UI script half, which runs in a ui panel every frame; absent for a GPU-only piece.",
+                "properties": {
+                  "frame_ms": {
+                    "description": "The most CPU time of the UI script in one frame in milliseconds; 4 when absent.",
+                    "maximum": 16,
+                    "minimum": 0.01,
+                    "type": "number"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
               "version": {
                 "description": "The piece's version; 1 when absent. A saved version never changes.",
                 "maximum": 1000000,
@@ -13408,7 +13430,7 @@
             "type": "object"
           },
           "panel": {
-            "description": "An instance: the scene panel that the piece's draw half writes; necessary when the piece draws.",
+            "description": "An instance: the scene or ui panel that the piece draws into; necessary when the piece draws or runs a UI script.",
             "maxLength": 64,
             "minLength": 1,
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -13894,7 +13916,7 @@
                 ]
               },
               "panel": {
-                "description": "An instance: the scene panel that the piece's draw half writes; necessary when the piece draws.",
+                "description": "An instance: the scene or ui panel that the piece draws into; necessary when the piece draws or runs a UI script.",
                 "maxLength": 64,
                 "minLength": 1,
                 "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -14281,7 +14303,7 @@
                 "type": "object"
               },
               "panel": {
-                "description": "An instance: the scene panel that the piece's draw half writes; necessary when the piece draws.",
+                "description": "An instance: the scene or ui panel that the piece draws into; necessary when the piece draws or runs a UI script.",
                 "maxLength": 64,
                 "minLength": 1,
                 "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -14929,7 +14951,7 @@
               },
               "derive": {
                 "additionalProperties": false,
-                "description": "The derive half, which runs in the training script; absent for a piece that only draws.",
+                "description": "The derive half, which runs in the training script; absent for a piece that only draws or runs a UI script.",
                 "properties": {
                   "every": {
                     "description": "The fewest steps between two runs; the shared cadence may run it less often, never more often.",
@@ -15002,7 +15024,7 @@
               },
               "draw": {
                 "additionalProperties": false,
-                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes.",
+                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes or runs a UI script.",
                 "properties": {
                   "buffers": {
                     "description": "Buffers that the draw half keeps between frames.",
@@ -15385,7 +15407,7 @@
               },
               "files": {
                 "additionalProperties": false,
-                "description": "The WGSL files, with no binding and no directive; the prelude, the composer and the imports declare the rest.",
+                "description": "The WGSL and Luau files of the piece; WGSL files carry no binding and no directive, because the prelude, the composer and the imports declare the rest.",
                 "properties": {
                   "common": {
                     "description": "common.wgsl: structs, constants and functions that both halves include.",
@@ -15401,13 +15423,18 @@
                     "description": "draw.wgsl: the draw half's entry points.",
                     "maxLength": 65536,
                     "type": "string"
+                  },
+                  "ui": {
+                    "description": "ui.luau: the sandboxed Luau script for a ui panel.",
+                    "maxLength": 65536,
+                    "type": "string"
                   }
                 },
                 "required": [],
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved source files; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -15699,6 +15726,20 @@
                 },
                 "maxItems": 8,
                 "type": "array"
+              },
+              "ui": {
+                "additionalProperties": false,
+                "description": "The UI script half, which runs in a ui panel every frame; absent for a GPU-only piece.",
+                "properties": {
+                  "frame_ms": {
+                    "description": "The most CPU time of the UI script in one frame in milliseconds; 4 when absent.",
+                    "maximum": 16,
+                    "minimum": 0.01,
+                    "type": "number"
+                  }
+                },
+                "required": [],
+                "type": "object"
               },
               "version": {
                 "description": "The piece's version; 1 when absent. A saved version never changes.",
@@ -16099,7 +16140,7 @@
               },
               "derive": {
                 "additionalProperties": false,
-                "description": "The derive half, which runs in the training script; absent for a piece that only draws.",
+                "description": "The derive half, which runs in the training script; absent for a piece that only draws or runs a UI script.",
                 "properties": {
                   "every": {
                     "description": "The fewest steps between two runs; the shared cadence may run it less often, never more often.",
@@ -16172,7 +16213,7 @@
               },
               "draw": {
                 "additionalProperties": false,
-                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes.",
+                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes or runs a UI script.",
                 "properties": {
                   "buffers": {
                     "description": "Buffers that the draw half keeps between frames.",
@@ -16555,7 +16596,7 @@
               },
               "files": {
                 "additionalProperties": false,
-                "description": "The WGSL files, with no binding and no directive; the prelude, the composer and the imports declare the rest.",
+                "description": "The WGSL and Luau files of the piece; WGSL files carry no binding and no directive, because the prelude, the composer and the imports declare the rest.",
                 "properties": {
                   "common": {
                     "description": "common.wgsl: structs, constants and functions that both halves include.",
@@ -16571,13 +16612,18 @@
                     "description": "draw.wgsl: the draw half's entry points.",
                     "maxLength": 65536,
                     "type": "string"
+                  },
+                  "ui": {
+                    "description": "ui.luau: the sandboxed Luau script for a ui panel.",
+                    "maxLength": 65536,
+                    "type": "string"
                   }
                 },
                 "required": [],
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved source files; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -16869,6 +16915,20 @@
                 },
                 "maxItems": 8,
                 "type": "array"
+              },
+              "ui": {
+                "additionalProperties": false,
+                "description": "The UI script half, which runs in a ui panel every frame; absent for a GPU-only piece.",
+                "properties": {
+                  "frame_ms": {
+                    "description": "The most CPU time of the UI script in one frame in milliseconds; 4 when absent.",
+                    "maximum": 16,
+                    "minimum": 0.01,
+                    "type": "number"
+                  }
+                },
+                "required": [],
+                "type": "object"
               },
               "version": {
                 "description": "The piece's version; 1 when absent. A saved version never changes.",
@@ -17143,7 +17203,7 @@
               },
               "derive": {
                 "additionalProperties": false,
-                "description": "The derive half, which runs in the training script; absent for a piece that only draws.",
+                "description": "The derive half, which runs in the training script; absent for a piece that only draws or runs a UI script.",
                 "properties": {
                   "every": {
                     "description": "The fewest steps between two runs; the shared cadence may run it less often, never more often.",
@@ -17216,7 +17276,7 @@
               },
               "draw": {
                 "additionalProperties": false,
-                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes.",
+                "description": "The draw half, which runs in the viewer every frame; absent for a piece that only publishes or runs a UI script.",
                 "properties": {
                   "buffers": {
                     "description": "Buffers that the draw half keeps between frames.",
@@ -17599,7 +17659,7 @@
               },
               "files": {
                 "additionalProperties": false,
-                "description": "The WGSL files, with no binding and no directive; the prelude, the composer and the imports declare the rest.",
+                "description": "The WGSL and Luau files of the piece; WGSL files carry no binding and no directive, because the prelude, the composer and the imports declare the rest.",
                 "properties": {
                   "common": {
                     "description": "common.wgsl: structs, constants and functions that both halves include.",
@@ -17615,13 +17675,18 @@
                     "description": "draw.wgsl: the draw half's entry points.",
                     "maxLength": 65536,
                     "type": "string"
+                  },
+                  "ui": {
+                    "description": "ui.luau: the sandboxed Luau script for a ui panel.",
+                    "maxLength": 65536,
+                    "type": "string"
                   }
                 },
                 "required": [],
                 "type": "object"
               },
               "hash": {
-                "description": "The piece's hash over its canonical manifest and its resolved WGSL; Caliper App computes it, and a given value must match.",
+                "description": "The piece's hash over its canonical manifest and its resolved source files; Caliper App computes it, and a given value must match.",
                 "pattern": "^sha256:[0-9a-f]{64}$",
                 "type": "string"
               },
@@ -17913,6 +17978,20 @@
                 },
                 "maxItems": 8,
                 "type": "array"
+              },
+              "ui": {
+                "additionalProperties": false,
+                "description": "The UI script half, which runs in a ui panel every frame; absent for a GPU-only piece.",
+                "properties": {
+                  "frame_ms": {
+                    "description": "The most CPU time of the UI script in one frame in milliseconds; 4 when absent.",
+                    "maximum": 16,
+                    "minimum": 0.01,
+                    "type": "number"
+                  }
+                },
+                "required": [],
+                "type": "object"
               },
               "version": {
                 "description": "The piece's version; 1 when absent. A saved version never changes.",

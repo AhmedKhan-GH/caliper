@@ -629,6 +629,9 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.missing` | `src/builder/include/caliper_builder/programs/pieces.h` | A blueprint program pins a piece name and version absent from the library and workspace. |
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |
 | `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses deletion of a read-only built-in library piece. |
+| `piece.ui_check_timeout` | `src/host/ui_piece/ui_vm.cpp` | Luau static type checking of a `ui.luau` piece exceeds the type-check time limit. |
+| `piece.ui_parse_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script exceeds the 64 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`. |
+| `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations. |
 | `piece.unknown_import` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece imports an unknown library module or calls an item absent from that module. |
 
 ### Blueprint Edit Previews
@@ -722,6 +725,11 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.target_cycle` | `src/builder/include/caliper_builder/programs/pieces.h` | A draw pass reads the render target it writes, or reads an unwritten offscreen target. |
 | `program.timeout` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer GPU compute pass times out and halts all programs on the runtime. |
 | `program.too_large` | `src/builder/include/caliper_builder/programs/sandbox.h` | The program WGSL source exceeds the 64 KiB maximum byte limit. |
+| `program.ui_error` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export. |
+| `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
+| `program.ui_over_memory` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`. |
+| `program.ui_over_steps` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget. |
+| `program.ui_over_time` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds its configured wall-clock frame time watchdog. |
 | `program.unavailable` | `src/builder/include/caliper_builder/programs/sandbox.h` | The producer GPU program runtime is closed, unsupported on this platform, or not announced. |
 | `program.unknown_input` | `src/builder/include/caliper_builder/programs/sandbox.h` | A program names an input tensor handle or live name absent from the producer runtime. |
 | `program.unknown_resource` | `src/builder/include/caliper_builder/programs/pieces.h` | A pass, pick map, or text table names a resource or target ID absent from the piece. |
