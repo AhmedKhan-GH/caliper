@@ -1,6 +1,7 @@
 // Scroll-driven notebook section for Python Integration.
-// Scrubs four notebook cells, live heatmap/x0 widgets from the recorded Stable Diffusion 1.5 run,
-// a real diffusers tqdm bar, and a mid-run Pause handoff into the 3D U-Net section.
+// Ordinary notebook code is already present in Cells 1, 2, and 4; scroll inserts and types
+// only the Caliper lines (with green diff marks) and the new widget cell (Cell 3), then runs
+// the live heatmap/x0 widgets, diffusers tqdm bar, and mid-run Pause handoff into the 3D U-Net.
 // The markup in index.html represents the final state for no-JS and reduced-motion viewers.
 
 const DATA_URL = 'assets/diffusion/';
@@ -84,37 +85,90 @@ function mountNotebook(section) {
   const heatmapSlots = [slotConv, slotUs2];
   const allSlots = [slotConv, slotUs2, slotX0];
 
-  // Measure each code line's exact character length from the HTML markup at startup.
+  // Measure only the added Caliper lines (.cl.cl-new) and optional anchor cursors per cell.
+  // Ordinary rows (:not(.cl-new)) stay permanently visible from p = 0 to p = 1.
+  function buildRowSchedule(newRows, startP, endP, { firstRowPreOpened = false, openWeight = 8, fixedOpenSpan = null } = {}) {
+    if (!newRows.length) return;
+    const span = Math.max(0.0001, endP - startP);
+    if (newRows.length === 1 && fixedOpenSpan !== null && !firstRowPreOpened) {
+      const r = newRows[0];
+      r.openStart = startP;
+      r.typeStart = Math.min(endP, startP + fixedOpenSpan);
+      r.typeEnd = endP;
+      return;
+    }
+    let totalW = 0;
+    const weights = newRows.map((r, idx) => {
+      const oW = idx === 0 && firstRowPreOpened ? 0 : openWeight;
+      const tW = r.typeWeight;
+      totalW += oW + tW;
+      return { oW, tW };
+    });
+    const denom = Math.max(1, totalW);
+    let acc = 0;
+    for (let i = 0; i < newRows.length; i += 1) {
+      const r = newRows[i];
+      const { oW, tW } = weights[i];
+      r.openStart = startP + (acc / denom) * span;
+      acc += oW;
+      r.typeStart = startP + (acc / denom) * span;
+      acc += tW;
+      r.typeEnd = i === newRows.length - 1 ? endP : startP + (acc / denom) * span;
+    }
+  }
+
   const cells = [1, 2, 3, 4].map((index) => {
     const el = q(`[data-nb-cell="${index}"]`);
     const prompt = q(`[data-nb-prompt="${index}"]`);
     const code = q(`[data-nb-code="${index}"]`);
-    const rows = code ? [...code.querySelectorAll('.cl')].map((row) => {
+    const anchorRow = code
+      ? (code.querySelector(`[data-nb-anchor="${index}"]`) || code.querySelector('[data-nb-anchor]'))
+      : null;
+    const anchorCur = anchorRow ? anchorRow.querySelector('.cur') : null;
+    const newRows = code ? [...code.querySelectorAll('.cl.cl-new')].map((row) => {
       const ty = row.querySelector('.ty');
-      const cur = row.querySelector('.cur');
-      const len = ty ? ty.textContent.replace(/\r?\n/g, '').length : 0;
-      return { row, cur, len, lastChars: -1, lastCur: null };
+      const cur = row.querySelector('.cur-ty') || row.querySelector('.cur');
+      const diff = row.querySelector('.cl-d i');
+      const rawText = ty ? ty.textContent.replace(/\r?\n/g, '') : '';
+      const len = rawText.length;
+      const lead = rawText.match(/^ +/);
+      const indent = lead ? Math.min(len, lead[0].length) : 0;
+      const typeWeight = Math.max(4, len - indent);
+      return {
+        row,
+        cur,
+        diff,
+        len,
+        indent,
+        typeWeight,
+        openStart: 0,
+        typeStart: 0,
+        typeEnd: 0,
+        lastOpen: null,
+        lastDiff: null,
+        lastChars: -1,
+        lastCur: null,
+      };
     }) : [];
-    let totalChars = 0;
-    let lastNonEmpty = -1;
-    for (let i = 0; i < rows.length; i += 1) {
-      if (rows[i].len > 0) {
-        totalChars += rows[i].len;
-        lastNonEmpty = i;
-      }
-    }
+    const isNewCell = Boolean(el && el.hasAttribute('data-nb-new-cell')) || index === 3;
     return {
       index,
       el,
       prompt,
-      rows,
-      totalChars: Math.max(1, totalChars),
-      lastNonEmpty,
+      anchorCur,
+      newRows,
+      isNewCell,
       lastPrompt: null,
       lastActive: null,
-      lastOpacity: null,
+      lastAnchorCur: null,
     };
   });
+
+  // Precompute deterministic open/type intervals for each cell's .cl.cl-new rows.
+  buildRowSchedule(cells[0].newRows, 0.01, 0.052, { fixedOpenSpan: 0.01 });
+  buildRowSchedule(cells[1].newRows, 0.07, 0.112, { fixedOpenSpan: 0.01 });
+  buildRowSchedule(cells[2].newRows, 0.135, 0.23, { firstRowPreOpened: true, openWeight: 8 });
+  buildRowSchedule(cells[3].newRows, 0.24, 0.30, { firstRowPreOpened: false, openWeight: 9 });
 
   if (cursor) {
     cursor.style.left = '0px';
@@ -228,7 +282,25 @@ function mountNotebook(section) {
     drawX0(ei);
   }
 
-  // Cell typing helpers with DOM write memoization.
+  // Added-line (.cl.cl-new) open, diff mark, typing, and cursor helpers with DOM write memoization.
+  function setRowOpen(r, val) {
+    const u = clamp01(val);
+    const openStr = u >= 0.9995 ? '1' : u <= 0.0005 ? '0' : u.toFixed(4);
+    if (r.lastOpen === openStr) return;
+    r.lastOpen = openStr;
+    r.row.style.setProperty('--open', openStr);
+    // Explicitly bind height to calc(var(--lh) * var(--open, 1)) while opening/closed so
+    // rows collapse cleanly even if a stylesheet rule sets .nb-input .cl { height: var(--lh); }.
+    r.row.style.height = openStr === '1' ? '' : 'calc(var(--lh) * var(--open, 1))';
+  }
+  function setRowDiff(r, val) {
+    if (!r.diff) return;
+    const u = clamp01(val);
+    const diffStr = u >= 0.9995 ? '1' : u <= 0.0005 ? '0' : u.toFixed(4);
+    if (r.lastDiff === diffStr) return;
+    r.lastDiff = diffStr;
+    r.diff.style.opacity = diffStr;
+  }
   function setRowChars(r, count) {
     if (r.lastChars === count) return;
     r.lastChars = count;
@@ -239,53 +311,167 @@ function mountNotebook(section) {
     r.lastCur = on;
     r.cur.style.opacity = on ? '1' : '0';
   }
-  function setCellTyping(cell, progress, showCursor) {
-    const u = clamp01(progress);
-    if (u <= 0) {
-      let firstNonEmpty = -1;
-      for (let i = 0; i < cell.rows.length; i += 1) {
-        const r = cell.rows[i];
-        setRowChars(r, 0);
-        if (firstNonEmpty === -1 && r.len > 0) firstNonEmpty = i;
-      }
-      for (let i = 0; i < cell.rows.length; i += 1) {
-        setRowCursor(cell.rows[i], showCursor && i === firstNonEmpty);
-      }
+  function setAnchorCursor(cell, on) {
+    if (!cell.anchorCur || cell.lastAnchorCur === on) return;
+    cell.lastAnchorCur = on;
+    cell.anchorCur.style.opacity = on ? '1' : '0';
+  }
+
+  function setCellNewRowsState(cell, p, {
+    anchorStart = -1,
+    revealStart = -1,
+    revealEnd = -1,
+    showCursor = false,
+    forceComplete = false,
+  } = {}) {
+    const rows = cell.newRows;
+    if (!rows.length) {
+      setAnchorCursor(cell, false);
       return;
     }
-    if (u >= 1) {
-      for (let i = 0; i < cell.rows.length; i += 1) {
-        const r = cell.rows[i];
+
+    if (forceComplete) {
+      setAnchorCursor(cell, false);
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        setRowOpen(r, 1);
+        setRowDiff(r, 1);
         setRowChars(r, r.len);
-        setRowCursor(r, showCursor && i === cell.lastNonEmpty);
+        setRowCursor(r, false);
       }
       return;
     }
-    let remaining = u * cell.totalChars;
+
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+
+    // Cell 3 reveal window: row 0 is already open (--open: 1) with its diff mark fading in,
+    // cursor ready at column 0, and subsequent rows closed until typing reaches them.
+    if (revealStart >= 0 && p >= revealStart && p < revealEnd) {
+      const revealK = ease((p - revealStart) / Math.max(0.0001, revealEnd - revealStart));
+      setAnchorCursor(cell, false);
+      setRowOpen(first, 1);
+      setRowDiff(first, revealK);
+      setRowChars(first, first.indent);
+      setRowCursor(first, showCursor);
+      for (let i = 1; i < rows.length; i += 1) {
+        const r = rows[i];
+        setRowOpen(r, 0);
+        setRowDiff(r, 0);
+        setRowChars(r, 0);
+        setRowCursor(r, false);
+      }
+      return;
+    }
+
+    // Before this cell's edit window starts.
+    if (p < first.openStart) {
+      const anchorOn = showCursor && anchorStart >= 0 && p >= anchorStart;
+      setAnchorCursor(cell, anchorOn);
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        setRowOpen(r, 0);
+        setRowDiff(r, 0);
+        setRowChars(r, 0);
+        setRowCursor(r, false);
+      }
+      return;
+    }
+
+    // After all added lines in this cell have finished typing.
+    if (p >= last.typeEnd) {
+      setAnchorCursor(cell, false);
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        setRowOpen(r, 1);
+        setRowDiff(r, 1);
+        setRowChars(r, r.len);
+        setRowCursor(r, false);
+      }
+      return;
+    }
+
+    // Active opening and typing across the cell's .cl.cl-new rows.
+    let anchorOn = false;
     let cursorRow = -1;
-    for (let i = 0; i < cell.rows.length; i += 1) {
-      const r = cell.rows[i];
-      if (r.len === 0) {
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      if (p < r.openStart) {
+        setRowOpen(r, 0);
+        setRowDiff(r, 0);
         setRowChars(r, 0);
-        continue;
-      }
-      if (remaining >= r.len) {
-        setRowChars(r, r.len);
-        remaining -= r.len;
+      } else if (p < r.typeStart) {
+        const openK = ease((p - r.openStart) / Math.max(0.0001, r.typeStart - r.openStart));
+        const diffK = ease((openK - 0.15) / 0.85);
+        setRowOpen(r, openK);
+        setRowDiff(r, diffK);
+        setRowChars(r, r.indent);
+        if (i === 0 && anchorStart >= 0) {
+          anchorOn = showCursor;
+        } else if (i > 0) {
+          cursorRow = i - 1;
+        }
+      } else if (p < r.typeEnd) {
+        const u = clamp01((p - r.typeStart) / Math.max(0.0001, r.typeEnd - r.typeStart));
+        const typed = r.len - r.indent;
+        const chars = Math.min(r.len, Math.max(r.indent, r.indent + Math.round(u * typed)));
+        setRowOpen(r, 1);
+        setRowDiff(r, 1);
+        setRowChars(r, chars);
+        cursorRow = i;
       } else {
-        setRowChars(r, Math.min(r.len, Math.max(0, Math.round(remaining))));
-        if (cursorRow === -1) cursorRow = i;
-        remaining = 0;
+        setRowOpen(r, 1);
+        setRowDiff(r, 1);
+        setRowChars(r, r.len);
       }
     }
-    if (cursorRow === -1 && showCursor && cell.lastNonEmpty >= 0) {
-      cursorRow = cell.lastNonEmpty;
-    }
-    for (let i = 0; i < cell.rows.length; i += 1) {
-      setRowCursor(cell.rows[i], showCursor && i === cursorRow);
+
+    setAnchorCursor(cell, anchorOn);
+    for (let i = 0; i < rows.length; i += 1) {
+      setRowCursor(rows[i], showCursor && !anchorOn && i === cursorRow);
     }
   }
-  function setCellMeta(cell, { promptText, active, opacity }) {
+
+  let lastCell3Mode = '';
+  function updateCell3Reveal(cell, p, isReduced) {
+    if (!cell || !cell.el) return;
+    const el = cell.el;
+    if (p < 0.12 && !isReduced) {
+      if (lastCell3Mode === 'hidden') return;
+      lastCell3Mode = 'hidden';
+      el.style.display = 'none';
+      el.style.opacity = '0';
+      el.style.maxHeight = '';
+      el.style.marginBottom = '';
+      el.style.overflow = '';
+    } else if (p < 0.135 && !isReduced) {
+      lastCell3Mode = 'reveal';
+      const revealK = ease((p - 0.12) / 0.015);
+      const gap = track ? (parseFloat(getComputedStyle(track).rowGap) || 8) : 8;
+      el.style.display = '';
+      el.style.opacity = revealK.toFixed(4);
+      el.style.maxHeight = '';
+      el.style.marginBottom = '';
+      el.style.overflow = '';
+      const fullH = el.offsetHeight;
+      if (fullH > 0) {
+        el.style.overflow = 'hidden';
+        el.style.maxHeight = `${Math.ceil(fullH * revealK)}px`;
+        el.style.marginBottom = `${(-gap * (1 - revealK)).toFixed(1)}px`;
+      }
+    } else {
+      if (lastCell3Mode === 'shown') return;
+      lastCell3Mode = 'shown';
+      el.style.display = '';
+      el.style.opacity = '';
+      el.style.maxHeight = '';
+      el.style.marginBottom = '';
+      el.style.overflow = '';
+    }
+  }
+
+  function setCellMeta(cell, { promptText, active }) {
     if (cell.prompt && cell.lastPrompt !== promptText) {
       cell.lastPrompt = promptText;
       cell.prompt.textContent = promptText;
@@ -293,13 +479,6 @@ function mountNotebook(section) {
     if (cell.el && cell.lastActive !== active) {
       cell.lastActive = active;
       cell.el.classList.toggle('is-active', active);
-    }
-    if (cell.el) {
-      const opStr = opacity >= 0.9995 ? '' : opacity <= 0.0005 ? '0' : opacity.toFixed(4);
-      if (cell.lastOpacity !== opStr) {
-        cell.lastOpacity = opStr;
-        cell.el.style.opacity = opStr;
-      }
     }
   }
 
@@ -469,30 +648,43 @@ function mountNotebook(section) {
     return Math.max(0, contentBottom - viewport.clientHeight);
   }
 
-  function cellBottomRel(el) {
-    if (!el) return 0;
-    const top = el.offsetParent === track ? track.offsetTop + el.offsetTop : el.offsetTop;
-    return top + el.offsetHeight;
+  function cellTopRel(el) {
+    if (!el || el.style.display === 'none') return 0;
+    return el.offsetParent === track ? track.offsetTop + el.offsetTop : el.offsetTop;
   }
 
-  function updateTrackScroll(p, activeIdx, isReduced) {
+  function cellScrollNeed(el, vh, maxScroll) {
+    if (!el || el.style.display === 'none') return 0;
+    const top = cellTopRel(el);
+    const bot = top + el.offsetHeight;
+    const want = Math.min(Math.max(0, top - 8), Math.max(0, bot + 12 - vh));
+    return Math.min(maxScroll, want);
+  }
+
+  function updateTrackScroll(p, isReduced) {
     if (!viewport || !track) return;
     const vh = viewport.clientHeight;
     if (!(vh > 0)) return;
     const maxScroll = computeMaxScroll();
 
+    const need0 = cellScrollNeed(cells[0] && cells[0].el, vh, maxScroll);
+    const need1 = cellScrollNeed(cells[1] && cells[1].el, vh, maxScroll);
+    const need2 = cellScrollNeed(cells[2] && cells[2].el, vh, maxScroll);
+    const need3 = cellScrollNeed(cells[3] && cells[3].el, vh, maxScroll);
+
     let scrollPx = 0;
     if (isReduced || p >= 0.36) {
       scrollPx = maxScroll;
     } else if (p >= 0.30) {
-      const c4 = cells[3] && cells[3].el;
-      const startNeed = c4 ? Math.max(0, cellBottomRel(c4) + 12 - vh) : 0;
-      const startScroll = Math.min(maxScroll, startNeed);
-      scrollPx = lerp(startScroll, maxScroll, ease((p - 0.30) / 0.06));
+      scrollPx = lerp(need3, maxScroll, ease((p - 0.30) / 0.06));
+    } else if (p >= 0.23) {
+      scrollPx = lerp(need2, need3, ease((p - 0.23) / 0.015));
+    } else if (p >= 0.12) {
+      scrollPx = lerp(need1, need2, ease((p - 0.12) / 0.015));
+    } else if (p >= 0.06) {
+      scrollPx = lerp(need0, need1, ease((p - 0.06) / 0.01));
     } else {
-      const activeEl = cells[activeIdx] && cells[activeIdx].el;
-      const need = activeEl ? Math.max(0, cellBottomRel(activeEl) + 12 - vh) : 0;
-      scrollPx = Math.min(maxScroll, need);
+      scrollPx = need0;
     }
 
     const railH = thumb ? ((thumb.parentElement && thumb.parentElement.clientHeight) || vh) : 0;
@@ -527,96 +719,72 @@ function mountNotebook(section) {
     if (forceRender) {
       lastTrackKey = '';
       lastCursorKey = '';
+      lastCell3Mode = '';
     }
 
     if (p < 0.36 && manualActive) clearManual();
 
-    // 1. Determine cell typing progress, prompts, active cell, and kernel state.
+    // 1. Determine active cell, execution prompts, and kernel state.
+    // Ordinary notebook cells (1, 2, 4) are already present at p = 0; Cells 1 and 2 start loaded.
     let activeIdx = 0;
     let busy = false;
-    const prompts = ['[ ]:', '[ ]:', '[ ]:', '[ ]:'];
-    const typing = [0, 0, 0, 0];
-    const showCur = [false, false, false, false];
-    const opacities = [1, 0, 0, 0];
+    const prompts = ['[1]:', '[2]:', '[ ]:', '[ ]:'];
 
     if (p < 0.06) {
       activeIdx = 0;
-      typing[0] = clamp01(p / 0.054);
-      if (p >= 0.054) {
+      if (p >= 0.052) {
         prompts[0] = '[*]:';
         busy = true;
-      } else {
-        showCur[0] = true;
       }
-    } else if (p < 0.13) {
+    } else if (p < 0.12) {
       activeIdx = 1;
-      prompts[0] = '[1]:';
-      typing[0] = 1;
-      opacities[1] = ease((p - 0.06) / 0.006);
-      typing[1] = clamp01((p - 0.06) / 0.064);
-      if (p >= 0.124) {
+      if (p >= 0.112) {
         prompts[1] = '[*]:';
         busy = true;
-      } else {
-        showCur[1] = true;
       }
-    } else if (p < 0.20) {
+    } else if (p < 0.23) {
       activeIdx = 2;
-      prompts[0] = '[1]:';
-      prompts[1] = '[2]:';
-      typing[0] = 1;
-      typing[1] = 1;
-      opacities[1] = 1;
-      opacities[2] = ease((p - 0.13) / 0.006);
-      typing[2] = clamp01((p - 0.13) / 0.07);
-      showCur[2] = true;
-    } else if (p < 0.28) {
+    } else if (p < 0.30) {
       activeIdx = 3;
-      prompts[0] = '[1]:';
-      prompts[1] = '[2]:';
-      typing[0] = 1;
-      typing[1] = 1;
-      typing[2] = 1;
-      opacities[1] = 1;
-      opacities[2] = 1;
-      opacities[3] = ease((p - 0.20) / 0.006);
-      typing[3] = clamp01((p - 0.20) / 0.08);
-      showCur[3] = true;
     } else if (p < 0.36) {
       activeIdx = 2;
-      prompts[0] = '[1]:';
-      prompts[1] = '[2]:';
       prompts[2] = p < 0.31 ? '[*]:' : '[3]:';
       busy = p < 0.31;
-      typing[0] = 1;
-      typing[1] = 1;
-      typing[2] = 1;
-      typing[3] = 1;
-      opacities[1] = 1;
-      opacities[2] = 1;
-      opacities[3] = 1;
     } else {
       activeIdx = 3;
-      prompts[0] = '[1]:';
-      prompts[1] = '[2]:';
       prompts[2] = '[3]:';
       prompts[3] = '[*]:';
       busy = true;
-      typing[0] = 1;
-      typing[1] = 1;
-      typing[2] = 1;
-      typing[3] = 1;
-      opacities[1] = 1;
-      opacities[2] = 1;
-      opacities[3] = 1;
     }
 
+    // Update only the added Caliper lines (.cl.cl-new) and anchor cursors per cell.
+    setCellNewRowsState(cells[0], p, {
+      anchorStart: 0.00,
+      showCursor: !reduced && p < 0.052,
+      forceComplete: reduced,
+    });
+    setCellNewRowsState(cells[1], p, {
+      anchorStart: 0.06,
+      showCursor: !reduced && p >= 0.06 && p < 0.112,
+      forceComplete: reduced,
+    });
+    setCellNewRowsState(cells[2], p, {
+      revealStart: 0.12,
+      revealEnd: 0.135,
+      showCursor: !reduced && p >= 0.12 && p < 0.23,
+      forceComplete: reduced,
+    });
+    updateCell3Reveal(cells[2], p, reduced);
+    setCellNewRowsState(cells[3], p, {
+      anchorStart: 0.23,
+      showCursor: !reduced && p >= 0.23 && p < 0.30,
+      forceComplete: reduced,
+    });
+
     for (let i = 0; i < 4; i += 1) {
-      setCellTyping(cells[i], typing[i], !reduced && showCur[i]);
       setCellMeta(cells[i], {
         promptText: prompts[i],
         active: i === activeIdx,
-        opacity: reduced ? 1 : opacities[i],
       });
     }
     updateKernel(busy);
@@ -703,7 +871,7 @@ function mountNotebook(section) {
     }
 
     // 5. Scroll inner track first so cursor coordinates reflect the updated layout.
-    updateTrackScroll(p, activeIdx, reduced);
+    updateTrackScroll(p, reduced);
     updateCursor(p, reduced || manualActive);
   }
 
