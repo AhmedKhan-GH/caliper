@@ -324,6 +324,13 @@ TEST_CASE("cli setup: find_bundled_installer, install command builders, and chan
     CHECK(cli_setup_change_summary(st) ==
           "Links /sample/home2/.local/bin/caliper to this app and adds /sample/home2/.local/bin to PATH in "
           "~/.zprofile.");
+
+    SetupEnvironmentState win_st;
+    win_st.home_dir = "C:\\Users\\Alice";
+    win_st.runtime_dir = "C:\\Users\\Alice\\AppData\\Roaming\\Caliper";
+    CHECK(runtime_setup_change_summary(win_st) ==
+          "Creates a Python 3.12 environment in ~\\AppData\\Roaming\\Caliper\\venv with Caliper Python and "
+          "Caliper Agent.");
 }
 
 #ifndef _WIN32

@@ -740,10 +740,17 @@ std::string cli_setup_change_summary(const SetupEnvironmentState& state) {
 }
 
 std::string runtime_setup_change_summary(const SetupEnvironmentState& state) {
-    const std::string venv_dir =
-        state.runtime_dir.empty()
-            ? std::string("~/Library/Application Support/Caliper/venv")
-            : shorten_home_path((fs::path(state.runtime_dir) / "venv").string(), state.home_dir);
+    std::string venv_dir;
+    if (state.runtime_dir.empty()) {
+        venv_dir = "~/Library/Application Support/Caliper/venv";
+    } else {
+        std::string base = state.runtime_dir;
+        while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) {
+            base.pop_back();
+        }
+        const char sep = (base.find('\\') != std::string::npos && base.find('/') == std::string::npos) ? '\\' : '/';
+        venv_dir = shorten_home_path(base + sep + "venv", state.home_dir);
+    }
     return "Creates a Python 3.12 environment in " + venv_dir + " with Caliper Python and Caliper Agent.";
 }
 
