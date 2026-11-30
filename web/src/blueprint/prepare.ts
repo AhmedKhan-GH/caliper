@@ -22,13 +22,16 @@ import {
 } from '../codes.gen.js';
 import { lutIndex } from '../render/colormap.js';
 import { isBlueprintColormapName, blueprintColormapLut, type BlueprintColormapName } from '../render/colormaps.gen.js';
-import { cellText, columnFormat, fmt4, numericType, withCommas } from './format.js';
+import {
+  cellText, columnFormat, fmt4, formatBoundText, numericType, parseBoundText, withCommas, type ParsedBoundText,
+} from './format.js';
 import { bindingName, panelTitle } from './layout.js';
 import { classRgb } from './look.js';
 import {
-  decodeArray, type HeatmapData, type HistogramData, type ImageData, type PanelDataResult, type PointsData,
-  type SceneData, type SeriesData, type Blueprint, type BlueprintPanel, type TableData, type TextData,
-  type UiPiecePayload,
+  decodeArray, type Blueprint, type BlueprintPanel, type BlueprintReference, type BlueprintStateVar,
+  type BoundFieldSpec, type HeatmapData, type HistogramData, type ImageData, type PanelDataResult,
+  type PointsData, type SceneData, type SeriesData, type TableData, type TextData, type UiPiecePayload,
+  type UiPiecePick,
 } from './types.js';
 import type { ViewerProgram } from './programs.js';
 
@@ -54,7 +57,119 @@ export interface PreparedHistogram { counts: number[]; lo: number; hi: number }
 
 export interface PreparedTable { columns: string[]; numeric: boolean[]; cells: string[][] }
 
-export interface PreparedText { text: string; value: string; hasValue: boolean }
+export interface PreparedText {
+  text: string;
+  value: string;
+  hasValue: boolean;
+  bound: boolean;
+  hasBoundValue: boolean;
+  rawValue: unknown;
+  serverFields: Record<string, unknown>;
+  parsedFormat: ParsedBoundText | null;
+  fieldSpecs: Record<string, BoundFieldSpec>;
+  stateDefaults: Record<string, unknown>;
+  controlStates: Record<string, string>;
+}
+
+/** Browser-local overrides for bound-text evaluation without an HTTP round-trip. */
+export interface BoundTextLive {
+  localState?: Record<string, unknown>;
+  localPicks?: Record<string, UiPiecePick | null>;
+  programPicks?: Record<string, UiPiecePick | null>;
+}
+
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+
+function stateInitialValue(s: BlueprintStateVar): unknown {
+  if (s.default !== undefined && s.default !== null) return s.default;
+  switch (s.type) {
+    case 'number': return 0;
+    case 'integer': return s.choices?.length ? s.choices[0] : 0;
+    case 'boolean': return false;
+    case 'text': return s.choices?.length ? s.choices[0] : '';
+    case 'range': return [s.min ?? 0, s.max ?? 0];
+    case 'list': return [];
+    default: return null;
+  }
+}
+
+function pairField(v: unknown, field?: string): unknown {
+  if (!field) return v;
+  if (!Array.isArray(v) || v.length !== 2) return null;
+  if (field === 'lo') return v[0];
+  if (field === 'hi') return v[1];
+  return null;
+}
+
+function pickField(pick: UiPiecePick, field?: string): unknown {
+  if (!field) return pick.item ?? pick.index ?? pick;
+  if (pick.fields && hasOwn(pick.fields, field)) return pick.fields[field];
+  const rec = pick as Record<string, unknown>;
+  return hasOwn(rec, field) ? rec[field] : null;
+}
+
+/** Evaluates a bound text panel by merging live browser overrides, server fields, state defaults, and ref fallbacks. */
+export function resolveBoundText(X: PreparedText, live?: BoundTextLive): string {
+  if (!X.parsedFormat) return '';
+  const values: Record<string, unknown> = {};
+  const localState = live?.localState;
+  const localPicks = live?.localPicks;
+  const programPicks = live?.programPicks;
+
+  for (const [name, spec] of Object.entries(X.fieldSpecs)) {
+    if (typeof spec === 'string') {
+      values[name] = hasOwn(X.serverFields, name) ? X.serverFields[name] : null;
+      continue;
+    }
+    if (!spec || typeof spec !== 'object') {
+      values[name] = null;
+      continue;
+    }
+    const ref = spec as BlueprintReference;
+    let val: unknown = null;
+    if (ref.state !== undefined) {
+      if (localState && hasOwn(localState, ref.state)) {
+        val = pairField(localState[ref.state], ref.field);
+      } else if (hasOwn(X.serverFields, name) && X.serverFields[name] !== null && X.serverFields[name] !== undefined) {
+        val = X.serverFields[name];
+      } else if (hasOwn(X.stateDefaults, ref.state)) {
+        val = pairField(X.stateDefaults[ref.state], ref.field);
+      }
+    } else if (ref.selection !== undefined) {
+      if (localPicks && hasOwn(localPicks, ref.selection)) {
+        const pick = localPicks[ref.selection];
+        if (pick && (ref.entity === undefined || pick.entity === ref.entity)) {
+          val = pickField(pick, ref.field);
+        }
+      } else if (programPicks && hasOwn(programPicks, ref.selection)) {
+        const pick = programPicks[ref.selection];
+        if (pick && (ref.entity === undefined || pick.entity === ref.entity)) {
+          val = pickField(pick, ref.field);
+        }
+      } else if (hasOwn(X.serverFields, name)) {
+        val = X.serverFields[name];
+      }
+    } else if (ref.control !== undefined) {
+      const boundState = hasOwn(X.controlStates, ref.control) ? X.controlStates[ref.control] : undefined;
+      if (boundState !== undefined && localState && hasOwn(localState, boundState)) {
+        val = pairField(localState[boundState], ref.field);
+      } else if (hasOwn(X.serverFields, name) && X.serverFields[name] !== null && X.serverFields[name] !== undefined) {
+        val = X.serverFields[name];
+      } else if (boundState !== undefined && hasOwn(X.stateDefaults, boundState)) {
+        val = pairField(X.stateDefaults[boundState], ref.field);
+      }
+    } else if (hasOwn(X.serverFields, name)) {
+      val = X.serverFields[name];
+    }
+    if ((val === null || val === undefined) && ref.default !== undefined) {
+      val = ref.default;
+    }
+    values[name] = val ?? null;
+  }
+
+  if (X.hasBoundValue) values.value = X.rawValue ?? null;
+  return formatBoundText(X.parsedFormat, values);
+}
 
 export interface PreparedPanel {
   id: string;
@@ -337,9 +452,45 @@ export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result
     }
     case 'text': {
       const d = data as TextData;
-      const v = d.value;
-      const value = v === null ? '' : typeof v === 'number' ? fmt4(v) : typeof v === 'boolean' ? fmt4(v ? 1 : 0) : v;
-      p.text = { text: o.text ?? '', value, hasValue: v !== null };
+      const v = d.value ?? null;
+      let value = '';
+      if (v !== null) {
+        if (typeof v === 'number') value = fmt4(v);
+        else if (typeof v === 'boolean') value = fmt4(v ? 1 : 0);
+        else if (typeof v === 'string') value = v;
+        else if (typeof v === 'object' && Array.isArray((v as { shape?: unknown }).shape)) {
+          value = `[${(v as { shape: unknown[] }).shape.join(', ')}]`;
+        }
+      }
+      const bound = typeof o.format === 'string';
+      const hasBoundValue = panel.bind?.value !== undefined;
+      const fieldSpecs: Record<string, BoundFieldSpec> = o.fields && typeof o.fields === 'object' ? o.fields : {};
+      const serverFields: Record<string, unknown> = d.fields && typeof d.fields === 'object' ? d.fields : {};
+      const stateDefaults: Record<string, unknown> = {};
+      for (const st of blueprint.state ?? []) stateDefaults[st.id] = stateInitialValue(st);
+      const controlStates: Record<string, string> = {};
+      for (const ctl of blueprint.control ?? []) {
+        if (ctl.bind?.startsWith('state:')) controlStates[ctl.id] = ctl.bind.slice(6);
+      }
+      let parsedFormat: ParsedBoundText | null = null;
+      if (bound) {
+        const fieldNames = new Set<string>(Object.keys(fieldSpecs));
+        if (hasBoundValue) fieldNames.add('value');
+        parsedFormat = parseBoundText(o.format!, fieldNames);
+      }
+      p.text = {
+        text: o.text ?? '',
+        value,
+        hasValue: v !== null,
+        bound,
+        hasBoundValue,
+        rawValue: v,
+        serverFields,
+        parsedFormat,
+        fieldSpecs,
+        stateDefaults,
+        controlStates,
+      };
       break;
     }
     case 'scene': {

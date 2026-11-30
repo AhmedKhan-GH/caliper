@@ -37,7 +37,7 @@ import { ProgramViews, type ProgramPick } from './programs.js';
 import { UiPieceViews } from './ui_pieces.js';
 import { COL, ColorKey } from './look.js';
 import { drawCloseButton, drawPanel, drawProgressOverlay, drawState, drawTabs, type PanelProgress, type PanelView } from './draw.js';
-import { preparePanel, type PreparedPanel } from './prepare.js';
+import { preparePanel, type BoundTextLive, type PreparedPanel } from './prepare.js';
 import type { LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, UiPiecePayload } from './types.js';
 
 export interface CommandEnvelope { ok: boolean; result?: any; error?: { code: string; message: string; where: string } }
@@ -165,7 +165,10 @@ export class BlueprintPage {
       base,
       token,
       this.programs.localState,
-      () => this.syncProgramParams(),
+      () => {
+        this.syncProgramParams();
+        this.redraw();
+      },
       () => this.redraw(),
       this.programs.localPicks,
     );
@@ -447,7 +450,7 @@ export class BlueprintPage {
 
   private isPlaceholderPanel(p: PreparedPanel | null): boolean {
     if (!p || p.state) return true;
-    if (p.primitive === 'text' && p.text && !p.text.hasValue) {
+    if (p.primitive === 'text' && p.text && !p.text.hasValue && !p.text.bound) {
       const t = p.text.text;
       return !t || t === 'The trace is not available.' || t === 'No feature is selected.';
     }
@@ -575,6 +578,11 @@ export class BlueprintPage {
         const info = e?.prepared && !e.prepared.state ? e.prepared.info : '';
         drawTabs(ctx, t, info).forEach((rect, index) => this.tabHits.push({ path: t.path, index, rect }));
       }
+      const live: BoundTextLive = {
+        localState: this.programs.localState,
+        localPicks: this.uiPieces.localPicks,
+        programPicks: this.programs.localPicks,
+      };
       for (const lp of this.layout.panels) {
         if (lp.rect.w < 1 || lp.rect.h < 1) continue;
         const e = this.entry(lp.id);
@@ -590,7 +598,7 @@ export class BlueprintPage {
           this.lastPanelProgress.set(panel.id, prog);
           if (!prog.error) needsAnim = true;
         }
-        const frame = drawPanel(ctx, e.prepared, panelTitle(blueprint, panel), lp.rect, !lp.tab, this.key!, e.view, prog, nowMs);
+        const frame = drawPanel(ctx, e.prepared, panelTitle(blueprint, panel), lp.rect, !lp.tab, this.key!, e.view, prog, nowMs, live);
         if (panel.primitive === 'scene' && this.programs.has(panel.id)) {
           const st = this.notOpen ? NOT_OPEN_STATE : this.programs.stateOf(panel.id);
           if (st) {

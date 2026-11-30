@@ -367,3 +367,31 @@ M9 advances through four sequential phases while keeping builds green, preservin
 2. **Phase 2 (Full Interface and Builder Integration):** Complete the remaining v1 layout, widget, ImPlot, clipped 2-D `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. Widen `panel.create` and `panel.patch` `bind` schemas for `primitive = "ui"`, expose foreign-piece review cards (`SPC-53`), and let agents author UI pieces over Caliper MCP alone.
 3. **Phase 3 (Library UI Pieces and Built-In Removal):** Re-express all eight panel primitives and nine control kinds as library UI pieces in `src/builder/programs/library/`. After each piece reaches parity in Caliper App and Caliper Web, delete its hard-coded C++ version, as M6 removed the built-in draw route. Native app chrome (landing screen, docking, and panes) and C++ instruments stay native.
 4. **Phase 4 (Packages and Node Editor):** Add saved and editable blueprint-based instruments, workspace pieces, and installable instrument packages, then build the node editor last.
+
+## Alternatives
+
+Caliper runs sandboxed Luau scripts over Dear ImGui and ImPlot in place of five alternative panel designs. Each alternative trades away frame determinism, GPU integration, static safety, or fast edit loops.
+
+### Embedded Web Views
+
+Embedded HTML and JavaScript web views break the single-surface architecture of Caliper App. OS window composition places each native web view above the Metal view, thus Dear ImGui popups, tooltips, and menus clip behind it. Web views share no GPU buffers or textures with WGSL pieces, and every tensor transfer needs host copies.
+
+Asynchronous IPC also moves HTML panels out of step with the `StepHistory` cursor, thus adjacent panels display different steps. Offscreen capture commands (`panel.render` and `caliper shot`) read only the Caliper App GPU surface and miss web view pixels completely. Each web view starts a separate renderer process per panel, which multiplies memory overhead and startup time. Embedded web views also conflict with Dear ImGui docking over keyboard focus and pointer capture. HTML panels then add a second design system of CSS and DOM rules beside Sternbild.
+
+### JavaScript Engines
+
+An embedded JavaScript engine such as QuickJS can bind to the same Dear ImGui and ImPlot APIs. QuickJS lacks a built-in type checker, thus `piece.check` misses type errors until a panel frame runs. Authors and agents then detect wrong argument types or absent fields only after they load the blueprint.
+
+QuickJS also runs immediate-mode numeric loops more slowly than the Luau bytecode VM. Immediate-mode panels process arrays and emit hundreds of calls inside a 4 ms frame budget. Luau supplies both strict static analysis and fast bytecode execution inside one C++ library.
+
+### Larger Declarative Schemas
+
+A larger TOML and JSON schema can expose more layout containers, widget flags, and chart options. That schema still offers only a fixed widget menu. Authors cannot draw custom 2-D geometry, build bespoke domain interactions, or compute algorithmic layouts inside declarative tables. Every new visualization idea then waits for a C++ release and a schema revision.
+
+### Python Widgets in the Training Script
+
+Python UI code inside the training script runs with full OS privileges and no sandbox. Untrusted or foreign blueprints cannot safely execute arbitrary Python code on the local machine. The interface also couples to the training process, thus panels freeze or stop when the script pauses, crashes, or exits. Saved blueprints and offline recordings still need interactive panels in Caliper App and Caliper Web with no Python process.
+
+### Guest WebAssembly and Live C++
+
+Guest WebAssembly modules and live C++ plugins run near native speed, but both place a compiler inside every edit loop. Each panel edit needs an external toolchain such as `clang`, `rustc`, or Emscripten before Caliper loads the panel. External toolchains add build latency, setup failures, and binary compatibility hazards across macOS, Windows, and browsers. Luau avoids external compilers because `check_and_compile_ui_piece` checks and compiles `ui.luau` in memory in under a millisecond inside Caliper App and `caliper-views.wasm`.

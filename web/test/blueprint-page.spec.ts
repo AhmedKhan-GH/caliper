@@ -387,3 +387,52 @@ test('a waiting panel renders its progress overlay, live status and error state'
   await expect.poll(async () => ((await pageState(page)).panels[0] as any)?.progress ?? null, { timeout: 15_000 }).toBeNull();
   expect(errors).toEqual([]);
 });
+
+test('a bound text panel formats value and state fields and reacts to localState overrides', async ({ page }) => {
+  const errors = await noErrors(page);
+  await page.addInitScript(() => { (window as any).caliperTextLog = []; });
+  const blueprint = {
+    caliper_blueprint: 4,
+    instrument: { title: 'Signal Gain Explorer' },
+    source: [{ id: 'signal', catalog: 'table:signal' }],
+    state: [
+      { id: 'gain', title: 'Gain', type: 'number', default: 1.5, min: 0.1, max: 4.0 },
+      { id: 'boost_clicks', title: 'Boost Clicks', type: 'integer', default: 0, min: 0, max: 10000 },
+    ],
+    panel: [
+      {
+        id: 'summary',
+        primitive: 'text',
+        title: 'Shared State',
+        bind: { value: 'signal.raw' },
+        options: {
+          format: 'Latest {value:.3f}  |  Gain {gain:.2f}  |  Boosts {boosts:d}',
+          fields: { gain: { state: 'gain' }, boosts: { state: 'boost_clicks' } },
+        },
+      },
+    ],
+    layout: 'summary',
+  };
+  const data = {
+    summary: ready('summary', 'text', { value: 0.7452, fields: { gain: 1.5, boosts: 0 } }),
+  };
+  await mockApp(page, app({ 'ui-demo': blueprint }, { 'ui-demo': data }));
+  await page.setViewportSize({ width: 960, height: 320 });
+  await openBlueprint(page, 'ui-demo');
+  await settled(page, 1);
+
+  const logged = () => page.evaluate(() => ((window as any).caliperTextLog as { s: string }[]).map((e) => e.s));
+  expect(await logged()).toContain('Latest 0.745  |  Gain 1.50  |  Boosts 0');
+
+  // Local state mutations from browser interactions update the bound text panel on the next frame.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.caliperTextLog.length = 0;
+    w.caliperBlueprint.programs.localState.gain = 2.75;
+    w.caliperBlueprint.programs.localState.boost_clicks = 4;
+    w.caliperBlueprint.redraw();
+  });
+  await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+  expect(await logged()).toContain('Latest 0.745  |  Gain 2.75  |  Boosts 4');
+  expect(errors).toEqual([]);
+});
