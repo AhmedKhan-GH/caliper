@@ -4,7 +4,7 @@ kind: concept
 
 # Network Streaming
 
-Network streaming sends live views over a loopback WebSocket while the script trains at full speed. Viewers include notebook widgets, Caliper Web, Caliper App, and the hub.
+Network streaming sends live views over a loopback WebSocket while the script trains at full speed. Viewers include notebook widgets, Caliper JS, Caliper App, and the hub.
 
 ```mermaid
 flowchart LR
@@ -23,19 +23,19 @@ A reduced snapshot travels from the training thread through the pump and the nat
 | Component | Role |
 |---|---|
 | Producer | The Python process that calls live views, such as a training script or notebook kernel. `caliper.serve()` starts its loopback server. |
-| Viewer | Any client that reads the stream and draws views, such as Caliper Web, a notebook widget, Caliper Viewer (`caliper-viewer`), or Caliper App. |
+| Viewer | Any client that reads the stream and draws views, such as Caliper JS, a notebook widget, Caliper Viewer (`caliper-viewer`), or Caliper App. |
 | Hub | The `caliper serve` process that relays multiple producers to multiple viewers. |
 | Training Thread | The thread in the producer that executes model steps and calls `caliper` view functions. |
 | Pump | The `caliper.net` Python thread that polls GPU copy events and hands completed bytes to the sender. |
 | Native Sender | The `caliper._netio` C++ module that serves browser assets and sends wire frames without the GIL. |
 
-Multiple producers can stream to one hub, and multiple viewers can watch that hub simultaneously. The hub outlives individual scripts and keeps each ended session inspectable. Any viewer built for `caliper.serve()` connects to a hub unchanged ([Roles and Terms](../reference/wire-protocol.md#roles-and-terms)). [Caliper Wire Protocol](../reference/wire-protocol.md) defines every version 3 message on the wire.
+Multiple producers can stream to one hub, and multiple viewers can watch that hub simultaneously. The hub outlives individual scripts and keeps each ended session inspectable. Any viewer built for `caliper.serve()` connects to a hub unchanged ([Roles and Terms](../reference/wire-protocol.md#roles-and-terms)). [Caliper Protocol](../reference/wire-protocol.md) defines every version 3 message on the wire.
 
 ## Calls and Transports
 
 A script calls `show()`, `points()`, `series()`, `histogram()`, `scene()`, and `watch()` once, regardless of which viewers attach. Every open route inspects each call, and every route with an attached viewer takes its own snapshot. Local sessions write to shared memory and in-process windows use a local render thread ([Live Sessions](live-streaming.md)). The network route sends copies over a loopback WebSocket.
 
-View names, arguments, rate limits, and device-side preparation remain identical across routes. As a result, the same training script displays in Caliper App, a notebook widget, and Caliper Web at the same time.
+View names, arguments, rate limits, and device-side preparation remain identical across routes. As a result, the same training script displays in Caliper App, a notebook widget, and Caliper JS at the same time.
 
 Only snapshot delivery differs. Local transports share physical tensor pages with zero copies ([Zero-Copy Tensors](zero-copy-tensors.md)). A WebSocket transmits raw bytes, so the network route copies reduced snapshots off the device into pinned host memory and encodes binary wire frames. The zero-copy property thus applies only to local shared-memory sessions and in-process windows.
 

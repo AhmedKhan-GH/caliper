@@ -1806,7 +1806,7 @@ def drive(args) -> dict:
             "web_ran": web_ready,
         }
 
-        # 3. Verify in Caliper Web (headless Chromium) when browser + WASM views are present.
+        # 3. Verify in Caliper JS (headless Chromium) when browser + WASM views are present.
         if web_ready:
             api_info = json.loads(api_file.read_text(encoding="utf-8"))
             viewer_url = api_info["blueprint_url"] + "&instrument=mnist_ui_control"

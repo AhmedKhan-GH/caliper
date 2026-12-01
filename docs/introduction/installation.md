@@ -174,7 +174,7 @@ cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
 
 Caliper Python builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
 
-To include prebuilt WebAssembly views for Caliper Web without Emscripten, run `scripts/fetch_wasm.py` before you build the wheel. That script uses only the Python standard library and copies three WebAssembly files into `python/caliper/_web/`.
+To include prebuilt WebAssembly views for Caliper JS without Emscripten, run `scripts/fetch_wasm.py` before you build the wheel. That script uses only the Python standard library and copies three WebAssembly files into `python/caliper/_web/`.
 
 ```sh
 python scripts/fetch_wasm.py
@@ -204,7 +204,7 @@ The root `pyproject.toml` file splits optional Python dependencies by workflow, 
 |---|---|---|---|
 | `[torch]` | Users | PyTorch (`torch`) for tensor views and model hooks | Install when a script streams PyTorch tensors and PyTorch is absent |
 | `[examples]` | Users | PyTorch (`torch`) and `torchvision` | Install to run `python -m caliper.examples.mnist` and other shipped examples |
-| `[notebook]` | Users | `anywidget` interactive notebook widgets | Install to display Caliper Web views inside JupyterLab or notebook cells |
+| `[notebook]` | Users | `anywidget` interactive notebook widgets | Install to display Caliper JS views inside JupyterLab or notebook cells |
 | `[interp]` | Users | PyTorch, Hugging Face libraries, `transformer-lens`, `sae-lens`, `nnsight`, and attribution packages | Install for mechanistic interpretability captures, dictionary queries, and attribution graphs |
 | `[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for `caliper-agent` | Install to run Caliper Agent from the command line |
 | `[test]` | **Contributors only** | `pytest`, schema validators, `pyarrow`, agent test packages, and interpretability packages | Install in a contributor environment to run repository test suites |

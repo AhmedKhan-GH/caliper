@@ -36,7 +36,7 @@ Next, implement validation, bounded serialization, native display, and browser d
 2. Serialize bounded JSON and base64 arrays for `/v0/blueprint` in `src/builder/session/panel_data.cpp`.
 3. Implement native data preparation in `src/host/blueprint_runtime/blueprint_prepare.cpp` and ImGui draw code in `src/host/blueprint_runtime/blueprint_runtime.cpp`.
 4. Mirror layout, preparation, and Canvas 2D draw code in `web/src/blueprint/layout.ts`, `web/src/blueprint/prepare.ts`, and `web/src/blueprint/draw.ts`.
-5. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and Caliper Web assets.
+5. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and Caliper JS assets.
 
 ## Primitive Parity Tests
 

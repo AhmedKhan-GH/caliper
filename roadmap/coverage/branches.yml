@@ -637,7 +637,7 @@ entries:
   - main
   wip: false
   commits: 1 commit, 6a86cf8c; the other 16 are on main
-  item: A roadmap edit that marks the controls of Caliper Wire Protocol 3.1 as done through caliper.serve() and
+  item: A roadmap edit that marks the controls of Caliper Protocol 3.1 as done through caliper.serve() and
     the hub on both senders, with interventions on a model as the next step.
   ids:
   - STR-03
@@ -1011,7 +1011,7 @@ entries:
   - sprint4-integ3
   wip: false
   commits: 70 commits, none outside sprint4-integ3
-  item: Verification fixes of Caliper Web views.
+  item: Verification fixes of Caliper JS views.
   ids:
   - REN-13
 - branch: sprint4-view
@@ -1112,7 +1112,7 @@ entries:
 - branch: sprint4-integ3
   state: unique
   commits: 82cc4160, 12910c3f, b004c31b, d7a0c19c, a6fe68f2, b56fa3d3, 9b4e0b50
-  item: The WebGPU backend of the graphics layer on webgpu.h, with Caliper Web views drawing their resources
+  item: The WebGPU backend of the graphics layer on webgpu.h, with Caliper JS views drawing their resources
     through the layer, a validation error scope per submit and a self-test in the page.
   ids:
   - REN-13
@@ -1128,7 +1128,7 @@ entries:
 - branch: sprint4-integ3
   state: unique
   commits: 0e8f6bfb, a70a8911, 25cab979
-  item: Caliper Web docs and module sizes.
+  item: Caliper JS docs and module sizes.
   ids:
   - REN-13
 - branch: sprint4-integ3

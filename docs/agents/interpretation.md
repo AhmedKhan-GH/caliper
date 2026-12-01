@@ -2,7 +2,7 @@
 
 Caliper MCP queries feature dictionaries, example windows, attribution graphs, activation sweeps, and hosted inference runs.
 The model, transcoders, and sparse autoencoders stay inside the Python process.
-Caliper App forwards bounded requests over Caliper Wire Protocol and never blocks its render thread on model execution.
+Caliper App forwards bounded requests over Caliper Protocol and never blocks its render thread on model execution.
 
 ## Commands
 
@@ -119,6 +119,6 @@ When you press Return or leave the prompt field, the app retraces the graph, upd
 
 ## Structured Wire Metadata
 
-Interpretation requests travel over Caliper Wire Protocol CONTROL and CONTROL_REPLY frames when both peers announce `interpretation`.
+Interpretation requests travel over Caliper Protocol CONTROL and CONTROL_REPLY frames when both peers announce `interpretation`.
 Requests use `op = "interpret"` with `{"version": 1, "method": ..., "params": ...}`, and replies return `queued`, `ok`, or `error` with structured JSON payloads.
 Each structured payload has a 256 KiB byte limit, at most eight nesting levels, 64 keys per object, 512 items per list, and 16,384 total values.

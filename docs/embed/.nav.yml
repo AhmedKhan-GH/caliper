@@ -7,4 +7,4 @@ nav:
       - Windowless Mode: windowless-mode.md
       - Host Services: host-services.md
   - Reference:
-      - Caliper Embed Reference: embedding-api.md
+      - Caliper C++ View Part Reference: embedding-api.md

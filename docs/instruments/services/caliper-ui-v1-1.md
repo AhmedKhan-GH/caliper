@@ -23,7 +23,7 @@ Service id `caliper.ui.v1_1` is an additive revision of [`caliper.ui.v1`](calipe
 - **The user's layout wins.** A hint places only a window that has no saved layout, that is, no entry in `imgui.ini`. The app places each window once per process, the first time it appears. Thus a window that the user moves or undocks stays where the user put it. The app also docks a hinted window with `ImGuiWindowFlags_NoSavedSettings`, but the app writes nothing about it to `imgui.ini`.
 - **Windows without a hint.** The app docks an ordinary window in the center the first time it appears. An ordinary window is not a child window, a popup, a tooltip or a modal. It also has none of `ImGuiWindowFlags_NoDocking`, `NoSavedSettings`, `NoMove`, `NoResize`, `NoTitleBar` and `AlwaysAutoResize`. Any other window, such as a tool window that sizes itself, keeps the placement ImGui gives it. To keep an ordinary window floating, such as a non-modal file dialog, give it `ImGuiWindowFlags_NoDocking`.
 - **Optional for the instrument.** An instrument that uses hints lists only `caliper.ui.v1` in `[services].required`. The sugar `caliper::ui::dock_hint(host, title, role)` probes `caliper.ui.v1_1`. On a host that lacks it, the call does nothing and the windows keep the placement ImGui gives them.
-- **Where hints apply.** The `caliper` executable applies hints on its instrument page. An embedding host that has no docked layout, such as Caliper Embed, accepts the calls and ignores them.
+- **Where hints apply.** The `caliper` executable applies hints on its instrument page. An embedding host that has no docked layout, such as the Caliper C++ view part, accepts the calls and ignores them.
 
 ## Worked Example
 
