@@ -149,7 +149,15 @@
 //                        skips and persists that First-Launch Setup step
 //   setup install cli|python|feature <id>
 //                        starts that setup or optional Python feature install
+//   setup remove feature <id>
+//                        starts removing that optional Python feature
 //   setup dismiss        dismisses First-Launch Setup for this session
+//   demo until done [<seconds>]
+//                        wait until no demo or setup action runs (failing on demo_note)
+//   demo request <id>    opens the inline license prompt for that external demo
+//   demo accept|cancel   confirms or cancels the inline demo license prompt
+//   demo install|update|remove <id>
+//                        starts that external demo action
 //   files <folder> <prefix> <count>
 //                        wait until the folder holds that many files whose
 //                        names begin with <prefix> (the API's agent files)
@@ -431,14 +439,71 @@ public:
                     error_ = "setup install feature " + rest + " refused: " + settings_->feature_note();
                 else
                     next("setup install feature " + rest);
+            } else if (what == "remove" && which == "feature" && !rest.empty()) {
+                if (!settings_->remove_feature(rest))
+                    error_ = "setup remove feature " + rest + " refused: " + settings_->feature_note();
+                else
+                    next("setup remove feature " + rest);
             } else if (what == "dismiss") {
                 settings_->dismiss_first_launch();
                 next("setup dismiss");
             } else {
-                error_ = "setup takes until offered|done, skip cli|python, install cli|python|feature <id>, or dismiss";
+                error_ = "setup takes until offered|done, skip cli|python, install cli|python|feature <id>, "
+                         "remove feature <id>, or dismiss";
             }
 #else
             error_ = "setup: the builder is not in this build";
+#endif
+            return;
+        }
+        if (s.verb == "demo") {
+#if CALIPER_WITH_BUILDER
+            if (!settings_) return void(error_ = "demo: the app has no widget agent settings");
+            std::stringstream words(s.arg);
+            std::string what, which, rest;
+            words >> what >> which;
+            std::getline(words, rest);
+            while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+            if (what == "until" && which == "done") {
+                if (!started_) started_ = std::chrono::steady_clock::now();
+                idle_frames_ = (settings_->demos_busy() || settings_->features_busy()) ? 0 : idle_frames_ + 1;
+                if (idle_frames_ < 3) return patience_for(rest, "demo action is still running");
+                if (!settings_->demo_note().empty())
+                    return void(error_ = "demo failed: " + settings_->demo_note());
+                next("demo done");
+            } else if (what == "request" && !which.empty()) {
+                if (!settings_->request_install_demo(which))
+                    error_ = "demo request " + which + " refused: " + settings_->demo_note();
+                else
+                    next("demo request " + which);
+            } else if (what == "accept") {
+                if (!settings_->confirm_install_demo())
+                    error_ = "demo accept refused: " + settings_->demo_note();
+                else
+                    next("demo accept");
+            } else if (what == "cancel") {
+                settings_->cancel_demo_license();
+                next("demo cancel");
+            } else if (what == "install" && !which.empty()) {
+                if (!settings_->install_demo(which))
+                    error_ = "demo install " + which + " refused: " + settings_->demo_note();
+                else
+                    next("demo install " + which);
+            } else if (what == "update" && !which.empty()) {
+                if (!settings_->update_demo(which))
+                    error_ = "demo update " + which + " refused: " + settings_->demo_note();
+                else
+                    next("demo update " + which);
+            } else if (what == "remove" && !which.empty()) {
+                if (!settings_->remove_demo(which))
+                    error_ = "demo remove " + which + " refused: " + settings_->demo_note();
+                else
+                    next("demo remove " + which);
+            } else {
+                error_ = "demo takes until done, request <id>, accept, cancel, or install|update|remove <id>";
+            }
+#else
+            error_ = "demo: the builder is not in this build";
 #endif
             return;
         }
