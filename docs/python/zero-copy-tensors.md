@@ -34,12 +34,14 @@ Apple Silicon uses unified memory, where CPU and GPU share one physical RAM pool
 4. A GPU pass reads the buffer in place and writes the `MTLTexture` through a colormap compute kernel for `float32` or a blit for `uint8`.
 5. The frame thread draws that texture with `ImGui::Image` in the same frame.
 
-<video autoplay muted loop playsinline width="1600" height="900" style="width: 100%; height: auto;" poster="../../assets/animations/zero-copy-handoff.png" aria-label="Measured stages of one MPS tensor from PyTorch to Caliper's renderer on Apple silicon">
+<video autoplay muted loop playsinline width="1600" height="900" style="width: 100%; height: auto;" poster="../../assets/animations/zero-copy-handoff.png" aria-label="Measured Apple silicon Metal frame trace of zero-copy MPS tensor handoff across threads and GPU queues">
   <source src="../../assets/animations/zero-copy-handoff.webm" type="video/webm">
   <source src="../../assets/animations/zero-copy-handoff.mp4" type="video/mp4">
 </video>
 
-The animation shows these steps as `docs/assets/animations/zero-copy-handoff/record.py` measured them on an Apple M5 Max with PyTorch 2.15.0. After each training step of the PyTorch MNIST model on MPS, the Caliper Embed view call imports the `MTLBuffer` of `fc1.weight` as an [imported allocation](#imported-allocations). Over 400 frames, the median training step takes 1.68 ms on the GPU. The handoff takes 22.2 µs on the CPU, from the DLPack export to the commit of the colormap pass. Then the colormap pass takes 9.6 µs and the frame pass takes 27.0 µs on the GPU, and the renderer counts 0 copies. CUDA and Vulkan paths get figures when someone traces them on real hardware.
+The animation replays a 20 ms frame trace from `docs/assets/animations/zero-copy-handoff/record.py` on an Apple M5 Max with PyTorch 2.15.0. Playback runs at 1/471 speed across the frame and 34 times slower inside two magnified handoff bands. Bronze marks GPU compute and Caliper zero-copy spans, while teal marks the Display Engine and the `CAMetalDrawable` frame. A worker thread trains the MNIST model on MPS while the 60 Hz host imports `fc1.weight` (4.50 MiB) without `torch.mps.synchronize()`. Across 200 recorded frames, the CPU view call takes a median of 21.2 µs and queues an `MTLSharedEvent` signal and wait. On Caliper's GPU queue, the event wait takes a median of 99.8 µs, `cmap_f32` takes 10.0 µs, and ImGui draw takes 9.7 µs.
+
+The Metal renderer reads 4.50 MiB and writes 4.50 MiB per update with 0 copies and 0 bytes of CPU touch. Because the host display slept during capture, `MTLDrawable.presentedTime` returned zero, and thus VSYNC scan-out appears without a number. CUDA and Vulkan paths get figures when someone traces them on real hardware.
 
 ### Windows NVIDIA Path
 
