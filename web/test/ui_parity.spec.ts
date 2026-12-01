@@ -6,19 +6,20 @@
 //     and zero WASM asset fetches.
 //   - swiftshader / webgpu: mounts healthy Luau UI pieces in blueprint.html via mockApp(),
 //     verifies clicks, Shift modifiers, canvas scroll-wheel ownership inside ui.scroll,
-//     outside-canvas drag termination via pointer capture, ui.image, plot.heatmap /
+//     outside-canvas drag termination via pointer capture, 2-D vector surface hit-testing
+//     and transformed local_pointer drag, ui.image, plot.heatmap /
 //     plot.clicked / plot.drag_line_x / plot.plot_to_pixels / plot.draw_rect, local
 //     state updates with zero outbound write commands, and refusal cards (type error,
-//     step-limit, memory-cap, and canvas.reserve inside plot.begin).
+//     step-limit, memory-cap, invalid vector option, and canvas.reserve inside plot.begin).
 //
 // Group 2 (App-versus-Browser UI Piece Parity Check):
 //   Reads CALIPER_UI_PARITY_DIR (default cmake-build-release/tests/ui_parity/out) produced by
 //   caliper_ui_parity_app on Metal. Skips on canvas2d; calls appSideMissing() when the native
 //   report is absent (failing under CALIPER_REQUIRE_PARITY_APP=1 in CI). Serves the exact
 //   serialized blueprints and panel.data payloads from report.json, captures healthy_before,
-//   healthy_after, error_card, interaction_before, and interaction_after, and verifies layout,
-//   state transitions, error metadata, and 100% interior pixel agreement (ΔE*ab <= 2.3 and
-//   equal alpha) with Canvas 2D header text boxes masked.
+//   healthy_after, error_card, interaction_before, interaction_after, vector_before, and
+//   vector_after, and verifies layout, state transitions, error metadata, and 100% interior
+//   pixel agreement (ΔE*ab <= 2.3 and equal alpha) with Canvas 2D header text boxes masked.
 
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
@@ -1297,6 +1298,216 @@ return { draw = draw }
     expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
     expect(pageErrors).toEqual([]);
   });
+
+  test('2-D vector canvas handles hit-testing, nested transforms, local_pointer drag, and invalid option refusal', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(180_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const vectorScript = `--!strict
+
+local dragging_knob: boolean = false
+
+local function draw(_ctx: UiContext): ()
+    local raw_kx: any = state.get("knob_x")
+    local knob_x: number = if type(raw_kx) == "number" then raw_kx else 60
+    local raw_ky: any = state.get("knob_y")
+    local knob_y: number = if type(raw_ky) == "number" then raw_ky else 40
+    local raw_sel: any = state.get("picked_shape")
+    local picked_shape: string = if type(raw_sel) == "string" then raw_sel else "none"
+    local raw_drags: any = state.get("drag_done")
+    local drag_done: number = if type(raw_drags) == "number" then raw_drags else 0
+    local raw_dx: any = state.get("drag_dx")
+    local drag_dx: number = if type(raw_dx) == "number" then raw_dx else 0
+    local raw_dy: any = state.get("drag_dy")
+    local drag_dy: number = if type(raw_dy) == "number" then raw_dy else 0
+
+    ui.text("Standalone Vector Surface")
+    local inp = canvas.begin("vec_box", 420, 220)
+    canvas.rect_filled(0, 0, 420, 220, theme.deep)
+
+    -- Evenodd holed square: outer [20..120, 20..120], inner hole [45..95, 45..95]
+    canvas.rect_filled(20, 20, 100, 100, theme.plate, { id = "back_plate" })
+    canvas.begin_path()
+    canvas.move_to(20, 20)
+    canvas.line_to(120, 20)
+    canvas.line_to(120, 120)
+    canvas.line_to(20, 120)
+    canvas.close_path()
+    canvas.move_to(45, 45)
+    canvas.line_to(95, 45)
+    canvas.line_to(95, 95)
+    canvas.line_to(45, 95)
+    canvas.close_path()
+    canvas.fill(theme.accent, { rule = "evenodd", id = "donut_ring" })
+
+    -- Cubic & quadratic Bezier strokes + aligned text
+    canvas.bezier_cubic(20, 175, 90, 130, 150, 205, 220, 175, theme.warning, 5.0, { cap = "round", join = "round", id = "bezier_c" })
+    canvas.bezier_quad(240, 180, 300, 130, 380, 180, theme.status_run, 4.0, { cap = "square", join = "bevel", id = "bezier_q" })
+    canvas.text(70, 70, "HOLE", theme.text, { mono = true, size = 12, align_x = 0.5, align_y = 0.5 })
+
+    -- Translated + scaled draggable knob: local (60, 40) -> canvas (140 + 120, 20 + 80) = (260, 100)
+    canvas.push_transform()
+    canvas.translate(140, 20)
+    canvas.scale(2.0, 2.0)
+    local lp = canvas.local_pointer()
+    if lp.pressed and inp.hit == "knob" then
+        dragging_knob = true
+    end
+    if dragging_knob and lp.dragging then
+        local nx = math.clamp(math.floor(lp.x + 0.5), 10, 130)
+        local ny = math.clamp(math.floor(lp.y + 0.5), 10, 90)
+        if nx ~= knob_x or ny ~= knob_y then
+            knob_x = nx
+            knob_y = ny
+            state.set("knob_x", knob_x)
+            state.set("knob_y", knob_y)
+        end
+    elseif dragging_knob and lp.released then
+        dragging_knob = false
+        knob_x = math.clamp(math.floor(lp.x + 0.5), 10, 130)
+        knob_y = math.clamp(math.floor(lp.y + 0.5), 10, 90)
+        drag_done = drag_done + 1
+        drag_dx = math.floor(lp.drag_x + 0.5)
+        drag_dy = math.floor(lp.drag_y + 0.5)
+        state.set("knob_x", knob_x)
+        state.set("knob_y", knob_y)
+        state.set("drag_done", drag_done)
+        state.set("drag_dx", drag_dx)
+        state.set("drag_dy", drag_dy)
+    end
+    canvas.circle_filled(knob_x, knob_y, 12, theme.warning, { id = "knob", hit_padding = 4 })
+    canvas.pop_transform()
+
+    local live = canvas.hit()
+    local done = canvas.finish()
+    if live ~= done then
+        error("canvas.hit() diverged from canvas.finish()")
+    end
+    if inp.clicked and done ~= nil then
+        picked_shape = done
+        state.set("picked_shape", picked_shape)
+    end
+    ui.text_mono(string.format("sel=%s knob=(%.0f,%.0f) done=%d d=(%.0f,%.0f)", picked_shape, knob_x, knob_y, drag_done, drag_dx, drag_dy))
+end
+
+return { draw = draw }
+`;
+
+    const badJoinScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    canvas.begin("bad_vec", 120, 80)
+    canvas.line(10, 10, 80, 40, theme.accent, 2.0, { join = "sharp" })
+    canvas.finish()
+end
+return { draw = draw }
+`;
+
+    const vecMock = standaloneUiMock('ui_vector_standalone', 'vec', 'Vector Surface', vectorScript, {
+      knob_x: 60,
+      knob_y: 40,
+      picked_shape: 'none',
+      drag_done: 0,
+      drag_dx: 0,
+      drag_dy: 0,
+    }, false);
+    const badMock = standaloneUiMock('ui_vector_bad_join', 'panel', 'Bad Vector Opts', badJoinScript, {}, false);
+    const mock: MockApp = {
+      blueprints: {
+        ui_vector_standalone: vecMock.blueprints.ui_vector_standalone,
+        ui_vector_bad_join: badMock.blueprints.ui_vector_bad_join,
+      },
+      data: {
+        ui_vector_standalone: vecMock.data.ui_vector_standalone,
+        ui_vector_bad_join: badMock.data.ui_vector_bad_join,
+      },
+      requests: [],
+    };
+
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openBlueprint(page, 'ui_vector_standalone');
+
+    const init = await waitUiStats(page, 'vec', { minFrames: 3, expectErrorCard: false }, consoleLines);
+    expect(init.errorCard).toBe(false);
+    expect(init.canvasPrimitivesDrawn).toBeGreaterThan(0);
+
+    const vecW = init.widgets.find((w) => w.kind === 'canvas' && w.label === 'vec_box');
+    expect(vecW, 'vec_box canvas widget reported').toBeDefined();
+
+    const cbox = await page.evaluate(() => {
+      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('vec') as HTMLCanvasElement;
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top };
+    });
+
+    // 1. Click center of evenodd hole (70, 70): misses donut_ring and hits back_plate underneath.
+    await pacedClick(page, 'vec', cbox.left + vecW!.rect[0] + 70, cbox.top + vecW!.rect[1] + 70, consoleLines);
+    const afterHole = await waitUiStats(page, 'vec', {
+      minFrames: init.frames + 2,
+      expectErrorCard: false,
+      expectStates: { picked_shape: 'back_plate' },
+    }, consoleLines);
+    expect(afterHole.stateValues.picked_shape).toBe('back_plate');
+
+    // 2. Click on filled rim of donut_ring (30, 30): hits donut_ring.
+    await pacedClick(page, 'vec', cbox.left + vecW!.rect[0] + 30, cbox.top + vecW!.rect[1] + 30, consoleLines);
+    const afterRim = await waitUiStats(page, 'vec', {
+      minFrames: afterHole.frames + 2,
+      expectErrorCard: false,
+      expectStates: { picked_shape: 'donut_ring' },
+    }, consoleLines);
+    expect(afterRim.stateValues.picked_shape).toBe('donut_ring');
+
+    // 3. Drag knob inside translate(140, 20) + scale(2.0): canvas (260, 100) -> (310, 130) (+50, +30 px = +25, +15 local).
+    const startX = cbox.left + vecW!.rect[0] + 260;
+    const startY = cbox.top + vecW!.rect[1] + 100;
+    const endX = cbox.left + vecW!.rect[0] + 310;
+    const endY = cbox.top + vecW!.rect[1] + 130;
+
+    await page.mouse.move(startX, startY);
+    const hoveredKnob = await waitUiStats(page, 'vec', { minFrames: afterRim.frames + 2, expectErrorCard: false }, consoleLines);
+    await page.mouse.down();
+    const pressedKnob = await waitUiStats(page, 'vec', { minFrames: hoveredKnob.frames + 2, expectErrorCard: false }, consoleLines);
+    await page.mouse.move(endX, endY, { steps: 5 });
+    const draggedKnob = await waitUiStats(page, 'vec', {
+      minFrames: pressedKnob.frames + 2,
+      expectErrorCard: false,
+      expectStates: { knob_x: 85, knob_y: 55 },
+    }, consoleLines);
+    await page.mouse.up();
+    const afterKnob = await waitUiStats(page, 'vec', {
+      minFrames: draggedKnob.frames + 2,
+      expectErrorCard: false,
+      expectStates: { knob_x: 85, knob_y: 55, drag_done: 1, drag_dx: 25, drag_dy: 15 },
+    }, consoleLines);
+    expect(afterKnob.stateValues.drag_done).toBe(1);
+    expect(afterKnob.stateValues.drag_dx).toBe(25);
+    expect(afterKnob.stateValues.drag_dy).toBe(15);
+
+    // 4. Unknown StrokeOpts.join triggers Sternbild program.ui_error refusal card cleanly.
+    await openBlueprint(page, 'ui_vector_bad_join');
+    const badStats = await waitUiStats(page, 'panel', {
+      minFrames: 1,
+      expectErrorCard: true,
+      expectCodes: [PROGRAM_UI_ERROR],
+    }, consoleLines);
+    expect(badStats.errorCard).toBe(true);
+    expect(badStats.code).toBe(PROGRAM_UI_ERROR);
+
+    const allowed = mock.requests.every((r) =>
+      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+    );
+    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
+    expect(pageErrors).toEqual([]);
+  });
 });
 
 // ============================================================================
@@ -1339,16 +1550,26 @@ test.describe('app-versus-browser UI piece parity', () => {
     expect(appInteractBefore.length).toBe(W * H * 4);
     expect(appInteractAfter.length).toBe(W * H * 4);
 
+    const repVector = rep.vector as Json;
+    expect(repVector, 'report.vector present').toBeDefined();
+    const vectorPanelId = String(repVector.panel_id ?? 'vector');
+    const appVectorBefore = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'vector_before.rgba')));
+    const appVectorAfter = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'vector_after.rgba')));
+    expect(appVectorBefore.length).toBe(W * H * 4);
+    expect(appVectorAfter.length).toBe(W * H * 4);
+
     const mock: MockApp = {
       blueprints: {
         ui_parity_healthy: rep.blueprint_healthy,
         ui_parity_error: rep.blueprint_error,
         ui_parity_interaction: repInteract.blueprint,
+        ui_parity_vector: repVector.blueprint,
       },
       data: {
         ui_parity_healthy: { explorer: rep.panel_data_healthy },
         ui_parity_error: { broken: rep.panel_data_error },
         ui_parity_interaction: { [interactPanelId]: repInteract.panel_data },
+        ui_parity_vector: { [vectorPanelId]: repVector.panel_data },
       },
       requests: [],
     };
@@ -1623,6 +1844,115 @@ test.describe('app-versus-browser UI piece parity', () => {
     expect(shotInteractAfter.uiStats[interactPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
     expect(shotInteractAfter.uiStats[interactPanelId].stateValues).toEqual(expectedAfter);
     runStageComparison('interaction_after', 'parity-ui-interaction-after', appInteractAfter, shotInteractAfter);
+
+    // ---- Stage 6: vector_before ----
+    await openBlueprint(page, 'ui_parity_vector');
+    await page.mouse.move(1, 1);
+    const uiVectorBefore = await waitUiStats(page, vectorPanelId, { minFrames: 3, expectErrorCard: false }, consoleLines);
+    const shotVectorBefore = await captureComposite(page, {
+      minFrames: Math.max(4, uiVectorBefore.frames + 1),
+      expectErrorCard: false,
+      expectClicks: null,
+    }, consoleLines);
+
+    const repVectorPanel = (repVector.layout as Json[])[0];
+    const pageVectorPanel = shotVectorBefore.state.panels.find((p: Json) => p.id === repVectorPanel.id);
+    expect(pageVectorPanel, `panel ${repVectorPanel.id} present`).toBeDefined();
+    expect(pageVectorPanel.rect).toEqual(repVectorPanel.rect);
+    expect(shotVectorBefore.uiStats[vectorPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
+    expect(shotVectorBefore.uiStats[vectorPanelId].stateValues).toEqual(repVector.before_states);
+
+    const vectorOrigin = repVectorPanel.content as { x: number; y: number };
+    const browserVectorWidgets = shotVectorBefore.uiStats[vectorPanelId].widgets.map((w) => ({
+      kind: w.kind,
+      label: w.label,
+      rect: [
+        Math.round(w.rect[0] + vectorOrigin.x),
+        Math.round(w.rect[1] + vectorOrigin.y),
+        Math.round(w.rect[2]),
+        Math.round(w.rect[3]),
+      ],
+    }));
+    const appVectorWidgets = (repVector.widgets_before as Json[]).map((w) => ({
+      kind: w.kind,
+      label: w.label,
+      rect: (w.rect as number[]).map((v) => Math.round(v)),
+    }));
+    expect(browserVectorWidgets).toEqual(appVectorWidgets);
+
+    runStageComparison('vector_before', 'parity-ui-vector-before', appVectorBefore, shotVectorBefore);
+
+    // ---- Stage 7: vector hit-test click + transformed local_pointer drag -> vector_after ----
+    const vectorAreaBox = await page.evaluate(() => {
+      const r = document.getElementById('area')!.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    });
+    expect([Math.round(vectorAreaBox.width), Math.round(vectorAreaBox.height)]).toEqual([W, H]);
+
+    const vecActions = repVector.actions as Json;
+    const expectedVecAfter = repVector.after_states as Json;
+
+    // 1. Click oval_b.
+    const afterOvalClick = await pacedClick(
+      page,
+      vectorPanelId,
+      vectorAreaBox.left + Number(vecActions.oval_click.x),
+      vectorAreaBox.top + Number(vecActions.oval_click.y),
+      consoleLines,
+    );
+    const settledOval = await waitUiStats(page, vectorPanelId, {
+      minFrames: afterOvalClick.frames + 1,
+      expectErrorCard: false,
+      expectStates: { selected_id: expectedVecAfter.selected_id },
+    }, consoleLines);
+
+    // 2. Hover drag_handle so inp.hit caches "drag_handle", press, drag (+60, +30 px = +30, +15 local), release.
+    const hStartX = vectorAreaBox.left + Number(vecActions.handle_drag.start_x);
+    const hStartY = vectorAreaBox.top + Number(vecActions.handle_drag.start_y);
+    const hEndX = vectorAreaBox.left + Number(vecActions.handle_drag.end_x);
+    const hEndY = vectorAreaBox.top + Number(vecActions.handle_drag.end_y);
+
+    await page.mouse.move(hStartX, hStartY);
+    const hoveredHandle = await waitUiStats(page, vectorPanelId, {
+      minFrames: settledOval.frames + 2,
+      expectErrorCard: false,
+    }, consoleLines);
+    await page.mouse.down();
+    const pressedHandle = await waitUiStats(page, vectorPanelId, {
+      minFrames: hoveredHandle.frames + 2,
+      expectErrorCard: false,
+    }, consoleLines);
+    await page.mouse.move(hEndX, hEndY, { steps: 5 });
+    const draggedHandle = await waitUiStats(page, vectorPanelId, {
+      minFrames: pressedHandle.frames + 2,
+      expectErrorCard: false,
+      expectStates: {
+        handle_x: expectedVecAfter.handle_x,
+        handle_y: expectedVecAfter.handle_y,
+      },
+    }, consoleLines);
+    await page.mouse.up();
+    const releasedHandle = await waitUiStats(page, vectorPanelId, {
+      minFrames: draggedHandle.frames + 2,
+      expectErrorCard: false,
+      expectStates: expectedVecAfter,
+    }, consoleLines);
+    await page.mouse.move(1, 1);
+
+    const uiVectorAfter = await waitUiStats(page, vectorPanelId, {
+      minFrames: releasedHandle.frames + 2,
+      expectErrorCard: false,
+      expectStates: expectedVecAfter,
+    }, consoleLines);
+    const shotVectorAfter = await captureComposite(page, {
+      minFrames: uiVectorAfter.frames + 2,
+      expectErrorCard: false,
+      expectClicks: null,
+    }, consoleLines);
+
+    expect(shotVectorAfter.uiStats[vectorPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
+    expect(shotVectorAfter.uiStats[vectorPanelId].stateValues).toEqual(expectedVecAfter);
+    runStageComparison('vector_after', 'parity-ui-vector-after', appVectorAfter, shotVectorAfter);
 
     // Viewer isolation: zero write commands sent to the mock server.
     expect(
