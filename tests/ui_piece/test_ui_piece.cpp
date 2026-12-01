@@ -1731,9 +1731,13 @@ return {
         local inp2 = canvas.input()
         local _h: boolean = inp.hovered and inp2.active
         local _mx: number = inp.x + inp.y + inp.dx + inp.dy + inp.drag_x + inp.drag_y + inp.wheel + inp.wheel_x
-        local _btn: boolean = inp.down.left or inp.clicked.right or inp.double_clicked.middle or inp.released.left
+        local _primary: boolean = inp.down or inp.clicked or inp.double_clicked or inp.released
+        if inp.clicked or inp.double_clicked or inp.down or inp.released then
+            _primary = true
+        end
+        local _btn: boolean = inp.buttons_down.left or inp.buttons_clicked.right or inp.buttons_double_clicked.middle or inp.buttons_released.left
         local _mod: boolean = inp.mods.ctrl or inp.mods.shift or inp.mods.alt or inp.mods.super
-        local _unused = { _h, _mx, _btn, _mod }
+        local _unused = { _h, _mx, _primary, _btn, _mod }
 
         local arr_vals: { number } = { 0.0, 0.5, 1.0, 0.25 }
         canvas.image(r2.x, r2.y, 40, 40, arr_vals, 2, 2, { colormap = "viridis", min = 0.0, max = 1.0, border = true })
@@ -1744,11 +1748,13 @@ return {
             local img_inp: ImageInput = ui.image("img_tensor", t, { width = 64, height = 64, colormap = "magma" })
             local _tx: number? = img_inp.tex_x
             local _ty: number? = img_inp.tex_y
-            local _ = { _tx, _ty }
+            local _ib: boolean = img_inp.clicked or img_inp.double_clicked or img_inp.down or img_inp.released
+            local _im: boolean = img_inp.buttons_clicked.left or img_inp.buttons_double_clicked.right or img_inp.buttons_down.middle or img_inp.buttons_released.left
+            local _ = { _tx, _ty, _ib, _im }
         end
 
         local img_inp2: ImageInput = ui.image("img_arr", arr_vals, 2, 2, { width = 32, height = 32 })
-        local _ih: boolean = img_inp2.hovered
+        local _ih: boolean = img_inp2.hovered and img_inp2.clicked
         local _ = _ih
 
         if plot.begin("Interact", { height = 200, x_min = 0, x_max = 10, y_min = 0, y_max = 10 }) then
@@ -1829,6 +1835,54 @@ return {
         CHECK_FALSE(res2.ok());
         CHECK(res2.diagnostic.code == caliper_codes::kPieceUiTypeError);
     }
+
+    SUBCASE("indexing primary mouse-button booleans like inp.clicked.left is rejected by strict checker") {
+        const char* const bad_canvas_fields[] = {
+            "inp.clicked.left",
+            "inp.double_clicked.left",
+            "inp.down.left",
+            "inp.released.left",
+        };
+        for (const char* expr : bad_canvas_fields) {
+            CAPTURE(expr);
+            const std::string src =
+                "--!strict\n"
+                "return {\n"
+                "    draw = function(_ctx: UiContext): ()\n"
+                "        local _r, inp = canvas.reserve(\"c\", 80, 40)\n"
+                "        if " + std::string(expr) + " then\n"
+                "            ui.text(\"clicked\")\n"
+                "        end\n"
+                "    end,\n"
+                "}\n";
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+            CHECK_FALSE(res.ok());
+            CHECK(res.diagnostic.code == caliper_codes::kPieceUiTypeError);
+        }
+
+        const char* const bad_image_fields[] = {
+            "img_inp.clicked.left",
+            "img_inp.double_clicked.left",
+            "img_inp.down.left",
+            "img_inp.released.left",
+        };
+        for (const char* expr : bad_image_fields) {
+            CAPTURE(expr);
+            const std::string src =
+                "--!strict\n"
+                "return {\n"
+                "    draw = function(_ctx: UiContext): ()\n"
+                "        local img_inp = ui.image(\"img\", { 0.0, 1.0, 1.0, 0.0 }, 2, 2)\n"
+                "        if " + std::string(expr) + " then\n"
+                "            ui.text(\"clicked\")\n"
+                "        end\n"
+                "    end,\n"
+                "}\n";
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+            CHECK_FALSE(res.ok());
+            CHECK(res.diagnostic.code == caliper_codes::kPieceUiTypeError);
+        }
+    }
 }
 
 TEST_CASE("ui_piece: every canvas.* function is refused inside plot.begin/plot.finish") {
@@ -1907,15 +1961,29 @@ return {
     draw = function(_ctx: UiContext): ()
         local r, inp = canvas.reserve("pad", 200, 120)
         local inp2 = canvas.input()
-        if not table.isfrozen(inp) or not table.isfrozen(inp.down) or
-           not table.isfrozen(inp.clicked) or not table.isfrozen(inp.double_clicked) or
-           not table.isfrozen(inp.released) or not table.isfrozen(inp.mods) then
+        if not table.isfrozen(inp) or not table.isfrozen(inp.buttons_down) or
+           not table.isfrozen(inp.buttons_clicked) or not table.isfrozen(inp.buttons_double_clicked) or
+           not table.isfrozen(inp.buttons_released) or not table.isfrozen(inp.mods) then
             error("CanvasInput tables must be readonly")
         end
-        if inp2.hovered ~= inp.hovered or inp2.active ~= inp.active or inp2.x ~= inp.x or inp2.y ~= inp.y then
+        if type(inp.down) ~= "boolean" or type(inp.clicked) ~= "boolean" or
+           type(inp.double_clicked) ~= "boolean" or type(inp.released) ~= "boolean" then
+            error("CanvasInput primary mouse fields must be booleans")
+        end
+        if inp2.hovered ~= inp.hovered or inp2.active ~= inp.active or inp2.x ~= inp.x or inp2.y ~= inp.y or
+           inp2.clicked ~= inp.clicked or inp2.down ~= inp.down or
+           inp2.double_clicked ~= inp.double_clicked or inp2.released ~= inp.released then
             error("canvas.input() diverged from canvas.reserve second return value")
         end
         canvas.rect_filled(r.x, r.y, r.w, r.h, theme.deep)
+        local b_down = 0
+        if inp.down then b_down = 1 end
+        local b_clicked = 0
+        if inp.clicked then b_clicked = 1 end
+        local b_dbl = 0
+        if inp.double_clicked then b_dbl = 1 end
+        local b_rel = 0
+        if inp.released then b_rel = 1 end
         state.set("snap", {
             inp.hovered and 1 or 0,
             inp.active and 1 or 0,
@@ -1927,22 +1995,26 @@ return {
             inp.drag_y,
             inp.wheel,
             inp.wheel_x,
-            inp.down.left and 1 or 0,
-            inp.down.right and 1 or 0,
-            inp.down.middle and 1 or 0,
-            inp.clicked.left and 1 or 0,
-            inp.clicked.right and 1 or 0,
-            inp.clicked.middle and 1 or 0,
-            inp.double_clicked.left and 1 or 0,
-            inp.double_clicked.right and 1 or 0,
-            inp.double_clicked.middle and 1 or 0,
-            inp.released.left and 1 or 0,
-            inp.released.right and 1 or 0,
-            inp.released.middle and 1 or 0,
+            inp.buttons_down.left and 1 or 0,
+            inp.buttons_down.right and 1 or 0,
+            inp.buttons_down.middle and 1 or 0,
+            inp.buttons_clicked.left and 1 or 0,
+            inp.buttons_clicked.right and 1 or 0,
+            inp.buttons_clicked.middle and 1 or 0,
+            inp.buttons_double_clicked.left and 1 or 0,
+            inp.buttons_double_clicked.right and 1 or 0,
+            inp.buttons_double_clicked.middle and 1 or 0,
+            inp.buttons_released.left and 1 or 0,
+            inp.buttons_released.right and 1 or 0,
+            inp.buttons_released.middle and 1 or 0,
             inp.mods.ctrl and 1 or 0,
             inp.mods.shift and 1 or 0,
             inp.mods.alt and 1 or 0,
             inp.mods.super and 1 or 0,
+            b_down,
+            b_clicked,
+            b_dbl,
+            b_rel,
         })
     end,
 }
@@ -1987,18 +2059,26 @@ return {
     const float ry = f1.widgets[0].rect[1];
     const float rw = f1.widgets[0].rect[2];
     const float rh = f1.widgets[0].rect[3];
-    CHECK(snap_at(f1, 0) == 0.0);  // hovered
-    CHECK(snap_at(f1, 1) == 0.0);  // active
+    CHECK(snap_at(f1, 0) == 0.0);   // hovered
+    CHECK(snap_at(f1, 1) == 0.0);   // active
+    CHECK(snap_at(f1, 26) == 0.0);  // down (idle -> false)
+    CHECK(snap_at(f1, 27) == 0.0);  // clicked (idle -> false)
+    CHECK(snap_at(f1, 28) == 0.0);  // double_clicked (idle -> false)
+    CHECK(snap_at(f1, 29) == 0.0);  // released (idle -> false)
 
     // Frame 2: hover at local (50, 40).
     const float cx = rx + 50.0f;
     const float cy = ry + 40.0f;
     io.AddMousePosEvent(cx, cy);
     const auto f2 = run_frame();
-    CHECK(snap_at(f2, 0) == 1.0);  // hovered
-    CHECK(snap_at(f2, 1) == 0.0);  // active
+    CHECK(snap_at(f2, 0) == 1.0);   // hovered
+    CHECK(snap_at(f2, 1) == 0.0);   // active
     CHECK(snap_at(f2, 2) == doctest::Approx(50.0));
     CHECK(snap_at(f2, 3) == doctest::Approx(40.0));
+    CHECK(snap_at(f2, 26) == 0.0);  // down (idle -> false)
+    CHECK(snap_at(f2, 27) == 0.0);  // clicked (idle -> false)
+    CHECK(snap_at(f2, 28) == 0.0);  // double_clicked (idle -> false)
+    CHECK(snap_at(f2, 29) == 0.0);  // released (idle -> false)
 
     // Frame 2b: verify all 4 modifier keys report accurately while hovering (separate from
     // Left press because macOS ConfigMacOSXBehaviors swaps Ctrl/Super and aliases Super+Left -> Right).
@@ -2023,7 +2103,9 @@ return {
     const auto f3 = run_frame();
     CHECK(snap_at(f3, 0) == 1.0);   // hovered
     CHECK(snap_at(f3, 1) == 1.0);   // active
-    CHECK(snap_at(f3, 10) == 1.0);  // down.left
+    CHECK(snap_at(f3, 10) == 1.0);  // buttons_down.left
+    CHECK(snap_at(f3, 26) == 1.0);  // down
+    CHECK(snap_at(f3, 27) == 0.0);  // clicked
     CHECK(snap_at(f3, 22) == 0.0);  // ctrl
     CHECK(snap_at(f3, 23) == 1.0);  // shift
     CHECK(snap_at(f3, 24) == 1.0);  // alt
@@ -2039,18 +2121,19 @@ return {
     CHECK(snap_at(f4, 6) == doctest::Approx(20.0));  // drag_x
     CHECK(snap_at(f4, 7) == doctest::Approx(15.0));  // drag_y
 
-    // Frame 5: drag outside canvas bounds -> hovered=false, active=true, down.left=true.
+    // Frame 5: drag outside canvas bounds -> hovered=false, active=true, down=true.
     const float out_x = rx + rw + 60.0f;
     const float out_y = ry + rh + 50.0f;
     io.AddMousePosEvent(out_x, out_y);
     const auto f5 = run_frame();
     CHECK(snap_at(f5, 0) == 0.0);   // hovered
     CHECK(snap_at(f5, 1) == 1.0);   // active
-    CHECK(snap_at(f5, 10) == 1.0);  // down.left
+    CHECK(snap_at(f5, 10) == 1.0);  // buttons_down.left
+    CHECK(snap_at(f5, 26) == 1.0);  // down
     CHECK(snap_at(f5, 6) == doctest::Approx(out_x - cx));
     CHECK(snap_at(f5, 7) == doctest::Approx(out_y - cy));
 
-    // Frame 6: release outside canvas -> active=false, released.left=true, clicked.left=false.
+    // Frame 6: release outside canvas -> active=false, released=true, clicked=false.
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     io.AddKeyEvent(ImGuiMod_Ctrl, false);
     io.AddKeyEvent(ImGuiMod_Shift, false);
@@ -2059,8 +2142,11 @@ return {
     const auto f6 = run_frame();
     CHECK(snap_at(f6, 0) == 0.0);   // hovered
     CHECK(snap_at(f6, 1) == 0.0);   // active
-    CHECK(snap_at(f6, 13) == 0.0);  // clicked.left == false
-    CHECK(snap_at(f6, 19) == 1.0);  // released.left == true
+    CHECK(snap_at(f6, 13) == 0.0);  // buttons_clicked.left == false
+    CHECK(snap_at(f6, 19) == 1.0);  // buttons_released.left == true
+    CHECK(snap_at(f6, 26) == 0.0);  // down == false
+    CHECK(snap_at(f6, 27) == 0.0);  // clicked == false
+    CHECK(snap_at(f6, 29) == 1.0);  // released == true
 
     // Clean left, right, and middle clicks inside canvas (at a distinct point > MouseDoubleClickMaxDist
     // from the prior drag start so the first left press starts a fresh click sequence).
@@ -2071,36 +2157,47 @@ return {
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
     const auto fl_down = run_frame();
     CHECK(snap_at(fl_down, 1) == 1.0);
-    CHECK(snap_at(fl_down, 10) == 1.0);
+    CHECK(snap_at(fl_down, 10) == 1.0);  // buttons_down.left
+    CHECK(snap_at(fl_down, 26) == 1.0);  // down
+    CHECK(snap_at(fl_down, 27) == 0.0);  // clicked
 
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     const auto fl_up = run_frame();
-    CHECK(snap_at(fl_up, 13) == 1.0);  // clicked.left
-    CHECK(snap_at(fl_up, 19) == 1.0);  // released.left
+    CHECK(snap_at(fl_up, 13) == 1.0);  // buttons_clicked.left
+    CHECK(snap_at(fl_up, 19) == 1.0);  // buttons_released.left
+    CHECK(snap_at(fl_up, 27) == 1.0);  // clicked
+    CHECK(snap_at(fl_up, 29) == 1.0);  // released
 
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
     const auto fl_dbl = run_frame();
-    CHECK(snap_at(fl_dbl, 16) == 1.0);  // double_clicked.left
+    CHECK(snap_at(fl_dbl, 16) == 1.0);  // buttons_double_clicked.left
+    CHECK(snap_at(fl_dbl, 28) == 1.0);  // double_clicked
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     run_frame();
 
-    // Right click.
+    // Right click: buttons_*.right fires, primary (left) booleans stay false.
     io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
     const auto fr_down = run_frame();
-    CHECK(snap_at(fr_down, 11) == 1.0);  // down.right
+    CHECK(snap_at(fr_down, 11) == 1.0);  // buttons_down.right
+    CHECK(snap_at(fr_down, 26) == 0.0);  // down (left) stays false
     io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
     const auto fr_up = run_frame();
-    CHECK(snap_at(fr_up, 14) == 1.0);  // clicked.right
-    CHECK(snap_at(fr_up, 20) == 1.0);  // released.right
+    CHECK(snap_at(fr_up, 14) == 1.0);  // buttons_clicked.right
+    CHECK(snap_at(fr_up, 20) == 1.0);  // buttons_released.right
+    CHECK(snap_at(fr_up, 27) == 0.0);  // clicked (left) stays false
+    CHECK(snap_at(fr_up, 29) == 0.0);  // released (left) stays false
 
-    // Middle click.
+    // Middle click: buttons_*.middle fires, primary (left) booleans stay false.
     io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
     const auto fm_down = run_frame();
-    CHECK(snap_at(fm_down, 12) == 1.0);  // down.middle
+    CHECK(snap_at(fm_down, 12) == 1.0);  // buttons_down.middle
+    CHECK(snap_at(fm_down, 26) == 0.0);  // down (left) stays false
     io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
     const auto fm_up = run_frame();
-    CHECK(snap_at(fm_up, 15) == 1.0);  // clicked.middle
-    CHECK(snap_at(fm_up, 21) == 1.0);  // released.middle
+    CHECK(snap_at(fm_up, 15) == 1.0);  // buttons_clicked.middle
+    CHECK(snap_at(fm_up, 21) == 1.0);  // buttons_released.middle
+    CHECK(snap_at(fm_up, 27) == 0.0);  // clicked (left) stays false
+    CHECK(snap_at(fm_up, 29) == 0.0);  // released (left) stays false
 
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 
@@ -2539,8 +2636,14 @@ return {
         end
 
         local inp = ui.image("digit", t28, { width = 112, height = 112, colormap = "greys", min = 0.0, max = 1.0 })
-        if not table.isfrozen(inp) then
-            error("ImageInput must be readonly")
+        if not table.isfrozen(inp) or not table.isfrozen(inp.buttons_down) or
+           not table.isfrozen(inp.buttons_clicked) or not table.isfrozen(inp.buttons_double_clicked) or
+           not table.isfrozen(inp.buttons_released) or not table.isfrozen(inp.mods) then
+            error("ImageInput tables must be readonly")
+        end
+        if type(inp.down) ~= "boolean" or type(inp.clicked) ~= "boolean" or
+           type(inp.double_clicked) ~= "boolean" or type(inp.released) ~= "boolean" then
+            error("ImageInput primary mouse fields must be booleans")
         end
         local _i2 = ui.image("digit_1hw", t128, { width = 56, height = 56, colormap = "viridis" })
         local _i3 = ui.image("rgb_hwc", thwc, { width = 32, height = 32 })
@@ -2552,10 +2655,28 @@ return {
         canvas.image(r.x + 60, r.y + 4, 48, 48, tchw, { border = false })
         canvas.image(r.x + 112, r.y + 4, 24, 24, { 0.0, 0.5, 0.5, 1.0 }, 2, 2, { colormap = "viridis" })
 
+        local b_down = 0
+        if inp.down then b_down = 1 end
+        local b_clicked = 0
+        if inp.clicked then b_clicked = 1 end
+        local b_dbl = 0
+        if inp.double_clicked then b_dbl = 1 end
+        local b_rel = 0
+        if inp.released then b_rel = 1 end
         state.set("img_hover", {
             inp.hovered and 1 or 0,
             inp.tex_x ~= nil and inp.tex_x or -1,
             inp.tex_y ~= nil and inp.tex_y or -1,
+            b_down,
+            b_clicked,
+            b_dbl,
+            b_rel,
+            inp.buttons_down.left and 1 or 0,
+            inp.buttons_clicked.left and 1 or 0,
+            inp.buttons_double_clicked.left and 1 or 0,
+            inp.buttons_released.left and 1 or 0,
+            inp.buttons_clicked.right and 1 or 0,
+            inp.buttons_clicked.middle and 1 or 0,
         })
     end,
 }
@@ -2630,6 +2751,10 @@ return {
         CHECK(f1.state_writes[0].value[0].get<double>() == 0.0);
         CHECK(f1.state_writes[0].value[1].get<double>() == -1.0);
         CHECK(f1.state_writes[0].value[2].get<double>() == -1.0);
+        CHECK(f1.state_writes[0].value[3].get<double>() == 0.0);  // down (idle -> false)
+        CHECK(f1.state_writes[0].value[4].get<double>() == 0.0);  // clicked (idle -> false)
+        CHECK(f1.state_writes[0].value[5].get<double>() == 0.0);  // double_clicked (idle -> false)
+        CHECK(f1.state_writes[0].value[6].get<double>() == 0.0);  // released (idle -> false)
         CHECK(ImGui::GetDrawData() != nullptr);
         CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
 
@@ -2641,6 +2766,59 @@ return {
         CHECK(f2.state_writes[0].value[0].get<double>() == 1.0);
         CHECK(f2.state_writes[0].value[1].get<double>() == 10.0);
         CHECK(f2.state_writes[0].value[2].get<double>() == 15.0);
+        CHECK(f2.state_writes[0].value[3].get<double>() == 0.0);  // down (idle -> false)
+        CHECK(f2.state_writes[0].value[4].get<double>() == 0.0);  // clicked (idle -> false)
+        CHECK(f2.state_writes[0].value[5].get<double>() == 0.0);  // double_clicked (idle -> false)
+        CHECK(f2.state_writes[0].value[6].get<double>() == 0.0);  // released (idle -> false)
+
+        // Frame 3-5: left press, release (click), and second press (double-click) on ImageInput.
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        const auto f3 = run_frame();
+        REQUIRE(!f3.state_writes.empty());
+        CHECK(f3.state_writes[0].value[3].get<double>() == 1.0);  // down
+        CHECK(f3.state_writes[0].value[4].get<double>() == 0.0);  // clicked
+        CHECK(f3.state_writes[0].value[7].get<double>() == 1.0);  // buttons_down.left
+
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        const auto f4 = run_frame();
+        REQUIRE(!f4.state_writes.empty());
+        CHECK(f4.state_writes[0].value[4].get<double>() == 1.0);  // clicked
+        CHECK(f4.state_writes[0].value[6].get<double>() == 1.0);  // released
+        CHECK(f4.state_writes[0].value[8].get<double>() == 1.0);  // buttons_clicked.left
+        CHECK(f4.state_writes[0].value[10].get<double>() == 1.0);  // buttons_released.left
+
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        const auto f5 = run_frame();
+        REQUIRE(!f5.state_writes.empty());
+        CHECK(f5.state_writes[0].value[5].get<double>() == 1.0);  // double_clicked
+        CHECK(f5.state_writes[0].value[9].get<double>() == 1.0);  // buttons_double_clicked.left
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        run_frame();
+
+        // Right click: buttons_clicked.right triggers while primary booleans stay false.
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        const auto f_right_down = run_frame();
+        REQUIRE(!f_right_down.state_writes.empty());
+        CHECK(f_right_down.state_writes[0].value[3].get<double>() == 0.0);  // down (left) stays false
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+        const auto f_right = run_frame();
+        REQUIRE(!f_right.state_writes.empty());
+        CHECK(f_right.state_writes[0].value[4].get<double>() == 0.0);   // clicked (left) stays false
+        CHECK(f_right.state_writes[0].value[6].get<double>() == 0.0);   // released (left) stays false
+        CHECK(f_right.state_writes[0].value[11].get<double>() == 1.0);  // buttons_clicked.right
+
+        // Middle click: buttons_clicked.middle triggers while primary booleans stay false.
+        io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+        const auto f_mid_down = run_frame();
+        REQUIRE(!f_mid_down.state_writes.empty());
+        CHECK(f_mid_down.state_writes[0].value[3].get<double>() == 0.0);  // down (left) stays false
+        io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+        const auto f_mid = run_frame();
+        REQUIRE(!f_mid.state_writes.empty());
+        CHECK(f_mid.state_writes[0].value[4].get<double>() == 0.0);   // clicked (left) stays false
+        CHECK(f_mid.state_writes[0].value[6].get<double>() == 0.0);   // released (left) stays false
+        CHECK(f_mid.state_writes[0].value[12].get<double>() == 1.0);  // buttons_clicked.middle
+
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 

@@ -1176,7 +1176,7 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
         lua_setreadonly(state, -1, 1);
     };
 
-    lua_createtable(state, 0, include_tex ? 17 : 15);
+    lua_createtable(state, 0, include_tex ? 21 : 19);
     lua_pushboolean(state, inp.hovered ? 1 : 0);
     lua_setfield(state, -2, "hovered");
     lua_pushboolean(state, inp.active ? 1 : 0);
@@ -1198,14 +1198,23 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
     lua_pushnumber(state, static_cast<double>(inp.wheel_x));
     lua_setfield(state, -2, "wheel_x");
 
-    push_buttons(inp.down);
+    lua_pushboolean(state, inp.down.left ? 1 : 0);
     lua_setfield(state, -2, "down");
-    push_buttons(inp.clicked);
+    lua_pushboolean(state, inp.clicked.left ? 1 : 0);
     lua_setfield(state, -2, "clicked");
-    push_buttons(inp.double_clicked);
+    lua_pushboolean(state, inp.double_clicked.left ? 1 : 0);
     lua_setfield(state, -2, "double_clicked");
-    push_buttons(inp.released);
+    lua_pushboolean(state, inp.released.left ? 1 : 0);
     lua_setfield(state, -2, "released");
+
+    push_buttons(inp.down);
+    lua_setfield(state, -2, "buttons_down");
+    push_buttons(inp.clicked);
+    lua_setfield(state, -2, "buttons_clicked");
+    push_buttons(inp.double_clicked);
+    lua_setfield(state, -2, "buttons_double_clicked");
+    push_buttons(inp.released);
+    lua_setfield(state, -2, "buttons_released");
 
     lua_createtable(state, 0, 4);
     lua_pushboolean(state, inp.mods.ctrl ? 1 : 0);

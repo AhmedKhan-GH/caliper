@@ -290,7 +290,7 @@ return {
                         m.true_conf * 100.0
                     ))
                 end
-                if img_in.clicked.left then
+                if img_in.clicked then
                     state.set("selected_true", m.true_cls)
                     state.set("selected_pred", m.pred_cls)
                     picks.select({
