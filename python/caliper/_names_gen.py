@@ -8,7 +8,7 @@ PRODUCTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "python": ("Caliper Python", ("import caliper",)),
     "sdk": ("Caliper SDK", ("caliper-sdk",)),
     "instrument_abi": ("Instrument ABI", ()),
-    "cpp": ("Caliper C++", ("caliper/embed.h",)),
+    "cpp": ("Caliper C++", ("Caliper::Caliper", "Caliper::Embed", "caliper/embed.h")),
     "web": ("Caliper Web", ()),
     "js": ("Caliper JS", ("<caliper-view>",)),
     "mcp": ("Caliper MCP", ("caliper-mcp",)),

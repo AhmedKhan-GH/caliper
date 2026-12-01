@@ -11,7 +11,7 @@ export const PRODUCTS = {
   python: { title: "Caliper Python", codeNames: ["import caliper"] },
   sdk: { title: "Caliper SDK", codeNames: ["caliper-sdk"] },
   instrument_abi: { title: "Instrument ABI", codeNames: [] },
-  cpp: { title: "Caliper C++", codeNames: ["caliper/embed.h"] },
+  cpp: { title: "Caliper C++", codeNames: ["Caliper::Caliper", "Caliper::Embed", "caliper/embed.h"] },
   web: { title: "Caliper Web", codeNames: [] },
   js: { title: "Caliper JS", codeNames: ["<caliper-view>"] },
   mcp: { title: "Caliper MCP", codeNames: ["caliper-mcp"] },

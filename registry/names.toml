@@ -97,10 +97,10 @@ copies = [
 
 [products.cpp]
 title = "Caliper C++"
-code_names = ["caliper/embed.h"]
-summary = "C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) for native programs; it is not released yet, and its view part is the shared C library (`caliper/embed.h`)."
-glossary = "C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) that streams from native programs and shows live views in them. It is not released yet. The view part is the shared library behind `caliper/embed.h`, which owns the canvas, renderer, and one LibTorch instance, and `caliper-embed` installs `libcaliper_embed.dylib` or `caliper_embed.dll`. See [Caliper C++](../cpp/index.md) and [Caliper C++ View Part Reference](../cpp/embedding-api.md)."
-source = "include/caliper/embed.h declares the C interface of the view part, and `cmake/CaliperEmbed.cmake` packages `caliper-embed`."
+code_names = ["Caliper::Caliper", "Caliper::Embed", "caliper/embed.h"]
+summary = "C++ package (`Caliper` `0.1.0`, `--component cpp`, with `Caliper::Caliper` and `Caliper::Embed`) and C view library (`caliper-embed`, `caliper/embed.h`) for native programs."
+glossary = "C++ package (`Caliper` `0.1.0`, installed with `--component cpp`) with two CMake targets: `Caliper::Caliper` for headless local and network streaming, run control, scenes, and `caliper::watch`, and `Caliper::Embed` for in-window and offscreen views. The standalone `caliper-embed` package (`caliper/embed.h`) installs the shared C view library (`libcaliper_embed.dylib` or `caliper_embed.dll`), which owns the canvas, renderer, and one LibTorch instance. See [Caliper C++](../cpp/index.md) and [Caliper C++ View Part Reference](../cpp/embedding-api.md)."
+source = "cpp/CMakeLists.txt and `cmake/CaliperPackage.cmake` build and install the `Caliper` CMake package, `include/caliper/embed.h` declares the C interface of the view part, and `cmake/CaliperEmbed.cmake` packages `caliper-embed`."
 status = "active"
 site_order = 4
 site_id = "caliper-cpp"
@@ -109,7 +109,9 @@ menu_summary = "Stream and show views in C++ and C"
 site_doc = "docs/cpp/index.md"
 site_status = "In progress"
 copies = [
-    { file = "include/caliper/embed.h", pattern = '^ \* (?P<value>caliper/embed\.h) - the embed C ABI of libcaliper$' },
+    { file = "include/caliper/embed.h", pattern = '^ \* caliper/embed\.h - the embed C ABI of libcaliper$' },
+    { file = "cmake/CaliperPackage.cmake", pattern = '^# ---- Sending library \((?P<value>Caliper::Caliper)\) ----$' },
+    { file = "cmake/CaliperPackage.cmake", pattern = '^# ---- Optional Embed component \(Caliper::Embed on macOS and Windows\) ----$' },
 ]
 
 [products.web]

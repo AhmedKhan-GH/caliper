@@ -1041,3 +1041,48 @@ add_test(NAME caliper_demo_workspace_tests COMMAND caliper_demo_workspace_tests)
 set_tests_properties(caliper_demo_workspace_tests PROPERTIES
     LABELS "unit;landing"
     ENVIRONMENT "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_demo_workspace_tests")
+
+# caliper_cpp_install: install the unified Caliper C++ package (`--component cpp`)
+# alone into an isolated prefix, verify its layout and relocatability, and build
+# and run standalone out-of-tree consumers for Caliper::Caliper (`sending_only`)
+# and Caliper::Embed (`with_embed`, on macOS and Windows).
+set(CALIPER_CPP_PROBE_DIR "${CMAKE_BINARY_DIR}/cpp-probe" CACHE PATH
+    "Work folder of the caliper_cpp_install test")
+if((APPLE OR WIN32) AND TARGET caliper_embed)
+    set(_cpp_probe_with_embed ON)
+else()
+    set(_cpp_probe_with_embed OFF)
+endif()
+set(_cpp_probe_extra "")
+if(APPLE)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        list(APPEND _cpp_probe_extra "-DPYTHON_EXECUTABLE=${Python3_EXECUTABLE}")
+    endif()
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND _cpp_probe_extra "-DMACOS_MIN=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    else()
+        list(APPEND _cpp_probe_extra "-DMACOS_MIN=14.0")
+    endif()
+endif()
+if(WIN32 AND CALIPER_WITH_TORCH AND DEFINED LIBTORCH_DIR)
+    list(APPEND _cpp_probe_extra "-DTORCH_DLL_DIR=${LIBTORCH_DIR}/lib")
+endif()
+add_test(NAME caliper_cpp_install COMMAND "${CMAKE_COMMAND}"
+    "-DCALIPER_BUILD_DIR=${CMAKE_BINARY_DIR}"
+    "-DCALIPER_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+    "-DWORK_DIR=${CALIPER_CPP_PROBE_DIR}"
+    "-DEXPECT_VERSION=${CALIPER_VERSION_CPP_PACKAGE}"
+    "-DGENERATOR=${CMAKE_GENERATOR}"
+    "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+    "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DBUILD_TYPE=$<CONFIG>"
+    "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+    "-DWITH_EMBED=${_cpp_probe_with_embed}"
+    ${_cpp_probe_extra}
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cpp_install/run.cmake")
+set_tests_properties(caliper_cpp_install PROPERTIES LABELS "cpp;install" TIMEOUT 900
+    RESOURCE_LOCK "cmake_install;gpu"
+    SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
+unset(_cpp_probe_with_embed)
+unset(_cpp_probe_extra)

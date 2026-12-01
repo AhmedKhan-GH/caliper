@@ -85,6 +85,14 @@ source = "registry/versions.toml generates PYTHON_PACKAGE in python/caliper/_ver
 status = "active"
 copies = []
 
+[entries.cpp_package]
+title = "Caliper C++"
+value = "0.1.0"
+summary = "Semantic version that tracks the Caliper C++ CMake package."
+source = "registry/versions.toml generates CALIPER_VERSION_CPP_PACKAGE in cmake/caliper_versions.gen.cmake for the Caliper CMake package under SameMajorVersion compatibility."
+status = "active"
+copies = []
+
 [entries.http_api_prefix]
 title = "Caliper API Prefix"
 value = "v0"
