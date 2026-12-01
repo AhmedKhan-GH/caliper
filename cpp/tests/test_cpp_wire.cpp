@@ -12,6 +12,7 @@
 #  include "test_viewer_helper.h"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <filesystem>
@@ -43,9 +44,86 @@ Json read_json(const fs::path& p) {
 
 fs::path fixtures_dir() { return fs::path(CALIPER_WIRE_FIXTURES_DIR); }
 
+uint64_t json_u64(const Json& j, const char* key) {
+    uint64_t v = 0;
+    REQUIRE(j.find(key) != nullptr);
+    REQUIRE(j.find(key)->get_u64(&v));
+    return v;
+}
+
+template <typename T>
+T read_elem(const wire::Section& s, size_t k) {
+    T v{};
+    std::memcpy(&v, s.data + sizeof(T) * k, sizeof(T));
+    return v;
+}
+
+void check_emitted_against_golden(const std::shared_ptr<const caliper_net::Bytes>& raw,
+                                  const fs::path& golden_json_rel,
+                                  const std::vector<std::string>& required_meta_keys,
+                                  const std::vector<std::string>& expected_section_names) {
+    REQUIRE(raw != nullptr);
+    REQUIRE_FALSE(raw->empty());
+    const Json golden = read_json(fixtures_dir() / golden_json_rel);
+    const Json* ghdr = golden.find("header");
+    const Json* gmeta = golden.find("meta");
+    const Json* gsecs = golden.find("sections");
+    REQUIRE(ghdr != nullptr);
+    REQUIRE(gmeta != nullptr);
+    REQUIRE(gsecs != nullptr);
+
+    wire::Frame f;
+    wire::FrameError fe;
+    INFO("golden=" << golden_json_rel.string());
+    REQUIRE_MESSAGE(wire::decode_frame(raw->data(), raw->size(), &f, &fe), fe.reason << ": " << fe.message);
+    CHECK(f.type == json_u64(*ghdr, "type"));
+    CHECK(f.major == CALIPER_NET_PROTOCOL_MAJOR);
+    CHECK(f.minor == CALIPER_NET_PROTOCOL_MINOR);
+    CHECK(f.meta.is_object());
+
+    for (const std::string& key : required_meta_keys) {
+        INFO("key=" << key << " golden=" << golden_json_rel.string());
+        const Json* gv = gmeta->find(key);
+        const Json* fv = f.meta.find(key);
+        REQUIRE(gv != nullptr);
+        REQUIRE(fv != nullptr);
+        CHECK(fv->is_object() == gv->is_object());
+        CHECK(fv->is_array() == gv->is_array());
+        CHECK(fv->is_string() == gv->is_string());
+        CHECK(fv->is_bool() == gv->is_bool());
+        CHECK(fv->is_number() == gv->is_number());
+    }
+
+    REQUIRE(f.sections.size() == expected_section_names.size());
+    for (size_t i = 0; i < expected_section_names.size(); ++i) {
+        CHECK(f.sections[i].name == expected_section_names[i]);
+        CHECK(f.sections[i].offset % 8 == 0);
+        // Check section dtype matches the golden fixture's section of the same name.
+        bool matched_golden = false;
+        for (const Json& gs : gsecs->items()) {
+            if (gs.find("name") && gs.find("name")->as_string() == expected_section_names[i]) {
+                CHECK(f.sections[i].dtype == static_cast<int64_t>(json_u64(gs, "dtype")));
+                matched_golden = true;
+                break;
+            }
+        }
+        CHECK(matched_golden);
+    }
+
+    wire::Message msg;
+    const wire::DecodeResult dr = wire::decode(raw->data(), raw->size(), &msg);
+    REQUIRE_MESSAGE(dr.ok(), dr.error_code << ": " << dr.message);
+    CHECK(wire::message_type(msg) == f.type);
+
+    std::vector<uint8_t> reenc;
+    std::string err;
+    REQUIRE_MESSAGE(wire::encode(msg, &reenc, &err, f.minor), err);
+    CHECK(reenc == *raw);
+}
+
 }  // namespace
 
-TEST_CASE("wire golden fixtures: v3, v3_1, and v3_2 decode cleanly") {
+TEST_CASE("wire golden fixtures: v3, v3_1, and v3_2 match metadata, sections, and canonical bytes") {
     const std::vector<fs::path> dirs = {
         fixtures_dir(),
         fixtures_dir() / "v3_1",
@@ -54,35 +132,93 @@ TEST_CASE("wire golden fixtures: v3, v3_1, and v3_2 decode cleanly") {
     size_t checked = 0;
     for (const auto& dir : dirs) {
         REQUIRE(fs::is_directory(dir));
+        std::vector<fs::path> bins;
         for (const auto& entry : fs::directory_iterator(dir)) {
-            if (!entry.is_regular_file() || entry.path().extension() != ".bin") continue;
-            const fs::path bin_path = entry.path();
-            const fs::path json_path = bin_path.parent_path() / (bin_path.stem().string() + ".json");
+            if (entry.is_regular_file() && entry.path().extension() == ".bin") {
+                bins.push_back(entry.path());
+            }
+        }
+        std::sort(bins.begin(), bins.end());
+        for (const fs::path& bin_path : bins) {
+            const std::string stem = bin_path.stem().string();
+            const fs::path json_path = bin_path.parent_path() / (stem + ".json");
             if (!fs::exists(json_path)) continue;
 
             const auto bytes = read_bin(bin_path);
             const Json expected = read_json(json_path);
-            wire::Message msg;
-            const wire::DecodeResult res = wire::decode(bytes.data(), bytes.size(), &msg);
-            INFO("fixture: " << bin_path.string() << " error: " << res.message);
-            REQUIRE(res.ok());
+
+            wire::Frame f;
+            wire::FrameError fe;
+            INFO("fixture: " << bin_path.string());
+            REQUIRE_MESSAGE(wire::decode_frame(bytes.data(), bytes.size(), &f, &fe),
+                            fe.reason << ": " << fe.message);
 
             const Json* hdr = expected.find("header");
             REQUIRE(hdr != nullptr);
-            int64_t expected_type = 0;
-            REQUIRE(hdr->find("type")->get_i64(&expected_type));
-            CHECK(res.type == static_cast<uint16_t>(expected_type));
+            CHECK(f.type == json_u64(*hdr, "type"));
+            CHECK(f.major == json_u64(*hdr, "major"));
+            CHECK(f.minor == json_u64(*hdr, "minor"));
+            CHECK(f.flags == json_u64(*hdr, "flags"));
+            CHECK(bytes.size() == json_u64(*hdr, "frame_len"));
+            REQUIRE(expected.find("meta") != nullptr);
+            CHECK(*expected.find("meta") == f.meta);
 
-            // Re-encode non-unknown messages and verify decoded frame matches cleanly.
-            if (!std::holds_alternative<wire::Unknown>(msg)) {
-                std::vector<uint8_t> reenc;
-                std::string ferr;
-                INFO("re-encoding: " << bin_path.string());
-                REQUIRE_MESSAGE(wire::encode(msg, &reenc, &ferr), ferr);
+            const Json* secs = expected.find("sections");
+            REQUIRE(secs != nullptr);
+            REQUIRE(f.sections.size() == secs->size());
+            for (size_t i = 0; i < f.sections.size(); ++i) {
+                const wire::Section& s = f.sections[i];
+                const Json& d = secs->at(i);
+                CHECK(s.name == d.find("name")->as_string());
+                CHECK(s.dtype == static_cast<int64_t>(json_u64(d, "dtype")));
+                CHECK(s.offset == json_u64(d, "offset"));
+                CHECK(s.size == json_u64(d, "length"));
+                CHECK(s.offset % 8 == 0);
+                const Json& shape = *d.find("shape");
+                REQUIRE(s.shape.size() == shape.size());
+                for (size_t k = 0; k < shape.size(); ++k) {
+                    int64_t dim = 0;
+                    REQUIRE(shape.at(k).get_i64(&dim));
+                    CHECK(s.shape[k] == dim);
+                }
+                const Json& vals = *d.find("values");
+                REQUIRE(static_cast<int64_t>(vals.size()) == s.count());
+                for (size_t k = 0; k < vals.size(); ++k) {
+                    if (s.dtype == CALIPER_NET_DTYPE_F32) {
+                        CHECK(read_elem<float>(s, k) == static_cast<float>(vals.at(k).as_double()));
+                    } else if (s.dtype == CALIPER_NET_DTYPE_U8) {
+                        CHECK(read_elem<uint8_t>(s, k) == static_cast<uint8_t>(vals.at(k).as_double()));
+                    } else if (s.dtype == CALIPER_NET_DTYPE_I32) {
+                        CHECK(read_elem<int32_t>(s, k) == static_cast<int32_t>(vals.at(k).as_double()));
+                    } else if (s.dtype == CALIPER_NET_DTYPE_U16) {
+                        CHECK(read_elem<uint16_t>(s, k) == static_cast<uint16_t>(vals.at(k).as_double()));
+                    } else if (s.dtype == CALIPER_NET_DTYPE_I64) {
+                        int64_t want = 0;
+                        REQUIRE(vals.at(k).get_i64(&want));
+                        CHECK(read_elem<int64_t>(s, k) == want);
+                    }
+                }
+            }
+
+            wire::Message msg;
+            const wire::DecodeResult res = wire::decode(bytes.data(), bytes.size(), &msg);
+            INFO("decode error: " << res.message);
+            REQUIRE(res.ok());
+            CHECK(wire::message_type(msg) == f.type);
+            if (std::string(wire::type_name(f.type)) != "?") {
+                CHECK(std::string(wire::type_name(f.type)) == expected.find("type_name")->as_string());
+            }
+
+            std::vector<uint8_t> reenc;
+            std::string ferr;
+            REQUIRE_MESSAGE(wire::encode(msg, &reenc, &ferr, f.minor), ferr);
+            if (stem == "ping_future" || stem == "scene_update_points_future") {
                 wire::Message msg2;
                 const wire::DecodeResult res2 = wire::decode(reenc.data(), reenc.size(), &msg2);
                 REQUIRE(res2.ok());
                 CHECK(res2.type == res.type);
+            } else {
+                CHECK(reenc == bytes);
             }
             ++checked;
         }
@@ -173,18 +309,24 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     CHECK(welcome.role == CALIPER_NET_ROLE_PRODUCER);
 
     wire::Views views;
-    REQUIRE(viewer.wait_for<wire::Views>(&views));
+    std::shared_ptr<const caliper_net::Bytes> views_raw;
+    REQUIRE(viewer.wait_for<wire::Views>(&views, nullptr, 5000, &views_raw));
     CHECK(views.list.size() == 3);  // grid, loss, world
+    check_emitted_against_golden(views_raw, "views.json", {"views"}, {});
 
     wire::Controls controls;
-    REQUIRE(viewer.wait_for<wire::Controls>(&controls));
+    std::shared_ptr<const caliper_net::Bytes> controls_raw;
+    REQUIRE(viewer.wait_for<wire::Controls>(&controls, nullptr, 5000, &controls_raw));
     CHECK(controls.params.size() == 1);
     CHECK(controls.actions.size() == 1);
+    check_emitted_against_golden(controls_raw, fs::path("v3_1") / "controls.json", {"run", "params", "actions"}, {});
 
     wire::Selection sel;
-    REQUIRE(viewer.wait_for<wire::Selection>(&sel));
+    std::shared_ptr<const caliper_net::Bytes> sel_raw;
+    REQUIRE(viewer.wait_for<wire::Selection>(&sel, nullptr, 5000, &sel_raw));
     CHECK(sel.space == "samples");
     CHECK(caliper_test::json_i64_vec(sel.items) == std::vector<int64_t>{1, 3, 5});
+    check_emitted_against_golden(sel_raw, fs::path("v3_1") / "selection.json", {"space", "items"}, {});
 
     // Subscribe to heatmap `grid`
     wire::Subscribe sub_grid;
@@ -201,6 +343,10 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     std::shared_ptr<const caliper_net::Bytes> snap_raw;
     REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const wire::Snapshot& s) { return s.view == "grid"; }, 5000,
                                             &snap_raw));
+    check_emitted_against_golden(snap_raw, fs::path("v3_2") / "snapshot_stamped.json",
+                                 {"sub", "view", "seq", "stamp_ns", "kind", "colormap", "flags", "vmin", "vmax",
+                                  "stats", "sections"},
+                                 {"data", "stamp"});
     CHECK(snap.data.shape == std::vector<int64_t>{2, 3});
     REQUIRE(snap.data.size == 6 * sizeof(float));
     float vals[6];
@@ -219,6 +365,8 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     std::shared_ptr<const caliper_net::Bytes> ser_raw;
     REQUIRE(viewer.wait_for<wire::Series>(&ser, [](const wire::Series& s) { return s.view == "loss"; }, 5000,
                                           &ser_raw));
+    check_emitted_against_golden(ser_raw, "series.json", {"sub", "view", "start", "total", "stamp_ns", "sections"},
+                                 {"values"});
     CHECK(ser.total == 2);
     REQUIRE(ser.values.size == 2 * sizeof(float));
     float svals[2];
@@ -234,22 +382,43 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     REQUIRE(viewer.send(sub_scene));
 
     wire::SceneClear sc_reset;
-    REQUIRE(viewer.wait_for<wire::SceneClear>(&sc_reset, [](const wire::SceneClear& c) { return c.reset; }));
+    std::shared_ptr<const caliper_net::Bytes> sc_reset_raw;
+    REQUIRE(viewer.wait_for<wire::SceneClear>(
+        &sc_reset, [](const wire::SceneClear& c) { return c.reset; }, 5000, &sc_reset_raw));
+    check_emitted_against_golden(sc_reset_raw, fs::path("v3_2") / "scene_clear_reset.json",
+                                 {"sub", "view", "seq", "stamp_ns", "path", "reset", "state"}, {});
+
     wire::SceneClasses sc_cls;
-    REQUIRE(viewer.wait_for<wire::SceneClasses>(&sc_cls));
+    std::shared_ptr<const caliper_net::Bytes> sc_cls_raw;
+    REQUIRE(viewer.wait_for<wire::SceneClasses>(&sc_cls, nullptr, 5000, &sc_cls_raw));
+    check_emitted_against_golden(sc_cls_raw, fs::path("v3_2") / "scene_classes.json",
+                                 {"sub", "view", "seq", "stamp_ns", "classes"}, {});
+
     wire::SceneTransforms sc_tr;
-    REQUIRE(viewer.wait_for<wire::SceneTransforms>(&sc_tr));
+    std::shared_ptr<const caliper_net::Bytes> sc_tr_raw;
+    REQUIRE(viewer.wait_for<wire::SceneTransforms>(&sc_tr, nullptr, 5000, &sc_tr_raw));
     CHECK(sc_tr.paths == std::vector<std::string>{"boxes"});
+    check_emitted_against_golden(sc_tr_raw, fs::path("v3_2") / "scene_transforms_static.json",
+                                 {"sub", "view", "seq", "stamp_ns", "paths", "sections"}, {"matrices"});
+
     wire::Resource res_boxes;
     std::shared_ptr<const caliper_net::Bytes> res_raw;
     REQUIRE(viewer.wait_for<wire::Resource>(&res_boxes, [](const wire::Resource& r) { return r.resource == "boxes"; },
                                             5000, &res_raw));
+    check_emitted_against_golden(res_raw, fs::path("v3_2") / "resource_scene_boxes_bundle_boxes.json",
+                                 {"program", "resource", "step", "count", "stride", "sections"}, {"resource"});
     CHECK(res_boxes.count == 2);
     CHECK(res_boxes.stride == 64);
     CHECK(wire::scene_program_id(res_boxes.program));
 
     wire::SceneUpdate sc_upd;
-    REQUIRE(viewer.wait_for<wire::SceneUpdate>(&sc_upd, [](const wire::SceneUpdate& u) { return u.part == "boxes"; }));
+    std::shared_ptr<const caliper_net::Bytes> sc_upd_raw;
+    REQUIRE(viewer.wait_for<wire::SceneUpdate>(
+        &sc_upd, [](const wire::SceneUpdate& u) { return u.part == "boxes"; }, 5000, &sc_upd_raw));
+    check_emitted_against_golden(sc_upd_raw, fs::path("v3_2") / "scene_update_boxes_bundle.json",
+                                 {"sub", "view", "seq", "stamp_ns", "path", "part", "program", "piece", "resources",
+                                  "arrays"},
+                                 {});
     REQUIRE(sc_upd.program.has_value());
     CHECK(*sc_upd.program == res_boxes.program);
     CHECK(sc_upd.piece.find("name")->as_string() == "boxes");
@@ -265,7 +434,11 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     REQUIRE(viewer.send(ctl_set));
 
     wire::ControlReply ctl_rep;
-    REQUIRE(viewer.wait_for<wire::ControlReply>(&ctl_rep, [](const wire::ControlReply& r) { return r.request_id == 20; }));
+    std::shared_ptr<const caliper_net::Bytes> ctl_rep_raw;
+    REQUIRE(viewer.wait_for<wire::ControlReply>(
+        &ctl_rep, [](const wire::ControlReply& r) { return r.request_id == 20; }, 5000, &ctl_rep_raw));
+    check_emitted_against_golden(ctl_rep_raw, fs::path("v3_1") / "control_reply_set.json",
+                                 {"request_id", "op", "status", "name", "value"}, {});
     CHECK(ctl_rep.status == CALIPER_NET_STATUS_OK);
     CHECK(p_lr.value() == doctest::Approx(0.05));
 

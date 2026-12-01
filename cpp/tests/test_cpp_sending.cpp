@@ -17,11 +17,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -751,14 +754,31 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
     // Pause, step(2), and disconnect auto-resume grace
     {
         std::atomic<int> steps_done{0};
+        std::atomic<bool> in_step{false};
         std::atomic<bool> stop_train{false};
-        std::thread trainer([&]() {
-            while (!stop_train.load()) {
-                sess.step();
-                steps_done.fetch_add(1);
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::mutex step_mu;
+        std::condition_variable step_cv;
+        struct TrainerGuard {
+            std::atomic<bool>& stop;
+            caliper::Session& s;
+            std::thread t;
+            ~TrainerGuard() {
+                stop.store(true);
+                s.resume();
+                if (t.joinable()) t.join();
             }
-        });
+        } trainer{stop_train, sess, std::thread([&]() {
+                      while (!stop_train.load()) {
+                          in_step.store(true, std::memory_order_release);
+                          sess.step();
+                          in_step.store(false, std::memory_order_release);
+                          {
+                              std::lock_guard<std::mutex> lk(step_mu);
+                              steps_done.fetch_add(1, std::memory_order_release);
+                          }
+                          step_cv.notify_all();
+                      }
+                  })};
 
         wire::Control cp;
         cp.request_id = 30;
@@ -770,9 +790,29 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
             [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; },
             3000));
         CHECK(sess.paused());
-        const int at_pause = steps_done.load();
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        CHECK(steps_done.load() == at_pause);
+        CHECK(in_step.load(std::memory_order_acquire));
+        const int at_pause = steps_done.load(std::memory_order_acquire);
+
+        // Service a live parameter update while paused to confirm the trainer is blocked inside wait_while_paused()
+        // without advancing steps_done.
+        wire::Control set_while_paused;
+        set_while_paused.request_id = 301;
+        set_while_paused.op = CALIPER_NET_OP_SET;
+        set_while_paused.name = "flag";
+        set_while_paused.value = Json(false);
+        REQUIRE(viewer.send(set_while_paused));
+        wire::ControlReply set_rep;
+        REQUIRE(viewer.wait_for<wire::ControlReply>(
+            &set_rep, [](const wire::ControlReply& r) { return r.request_id == 301; }, 3000));
+        CHECK(set_rep.status == CALIPER_NET_STATUS_OK);
+        wire::Controls applied_ctl;
+        REQUIRE(viewer.wait_for<wire::Controls>(
+            &applied_ctl,
+            [&](const wire::Controls& c) {
+                return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED && flag.value() == false;
+            },
+            3000));
+        CHECK(steps_done.load(std::memory_order_acquire) == at_pause);
 
         // Advance exactly 2 steps while paused
         wire::Control cst;
@@ -785,22 +825,19 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
             &repaused,
             [&](const wire::Controls& c) {
                 return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED &&
-                       steps_done.load() >= at_pause + 2;
+                       steps_done.load(std::memory_order_acquire) >= at_pause + 2;
             },
             3000));
-        CHECK(steps_done.load() == at_pause + 2);
+        CHECK(steps_done.load(std::memory_order_acquire) == at_pause + 2);
 
         // Disconnect viewer while paused -> auto-resumes after 150ms release grace
         viewer.close();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
-        while (steps_done.load() <= at_pause + 2 && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        {
+            std::unique_lock<std::mutex> lk(step_mu);
+            REQUIRE(step_cv.wait_for(lk, std::chrono::milliseconds(2000),
+                                     [&] { return steps_done.load(std::memory_order_acquire) > at_pause + 2; }));
         }
-        CHECK(steps_done.load() > at_pause + 2);
-
-        stop_train.store(true);
-        sess.resume();
-        trainer.join();
+        CHECK(steps_done.load(std::memory_order_acquire) > at_pause + 2);
     }
 
     sess.close();
@@ -834,4 +871,380 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         ro.close();
     }
 }
+
+TEST_CASE("regression: non-square HWC/CHW images, range slice data_view, and 4-D image batch") {
+    caliper::Session sess;
+    caliper::ServeOptions so;
+    so.port = 0;
+    so.script = "image_regression_test";
+    sess.serve(so);
+
+    constexpr int H = 6;
+    constexpr int W = 10;
+    auto px_rgb = [](int y, int x) -> std::array<uint8_t, 3> {
+        return {static_cast<uint8_t>(y * 30 + x), static_cast<uint8_t>(100 + y * 10 + x),
+                static_cast<uint8_t>(200 - y * 15 - x)};
+    };
+
+    // HWC (6, 10, 3)
+    std::vector<uint8_t> hwc(static_cast<size_t>(H * W * 3));
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const auto c = px_rgb(y, x);
+            const size_t base = static_cast<size_t>((y * W + x) * 3);
+            hwc[base + 0] = c[0];
+            hwc[base + 1] = c[1];
+            hwc[base + 2] = c[2];
+        }
+    }
+
+    // CHW (3, 6, 10)
+    std::vector<uint8_t> chw(static_cast<size_t>(3 * H * W));
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const auto c = px_rgb(y, x);
+            for (int ch = 0; ch < 3; ++ch) {
+                chw[static_cast<size_t>((ch * H + y) * W + x)] = c[static_cast<size_t>(ch)];
+            }
+        }
+    }
+
+    // 4-D HWC batch (2, 6, 10, 3): frame 1 has R += 1
+    std::vector<uint8_t> batch(static_cast<size_t>(2 * H * W * 3), 0);
+    std::memcpy(batch.data(), hwc.data(), hwc.size());
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const auto c = px_rgb(y, x);
+            const size_t base = hwc.size() + static_cast<size_t>((y * W + x) * 3);
+            batch[base + 0] = static_cast<uint8_t>(c[0] + 1);
+            batch[base + 1] = c[1];
+            batch[base + 2] = c[2];
+        }
+    }
+
+    caliper::ShowOptions show_now;
+    show_now.rate_hz = 0.0;
+    REQUIRE(sess.show(caliper::TensorView::from_vector(hwc, {H, W, 3}), "img_hwc", show_now));
+    REQUIRE(sess.show(caliper::TensorView::from_vector(chw, {3, H, W}), "img_chw", show_now));
+    REQUIRE(sess.show(caliper::TensorView::from_vector(batch, {2, H, W, 3}), "img_batch", show_now));
+
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(sess.stream_url()));
+    wire::Views views;
+    REQUIRE(viewer.wait_for<wire::Views>(&views));
+
+    // Verify VIEWS omits channel axis from image dims and announces height=6, width=10.
+    auto check_image_view_entry = [&](const std::string& name, size_t expected_dims) {
+        const wire::ViewInfo* found = nullptr;
+        for (const auto& vi : views.list) {
+            if (vi.name == name) {
+                found = &vi;
+                break;
+            }
+        }
+        REQUIRE(found != nullptr);
+        CHECK(found->kind == CALIPER_NET_KIND_IMAGE);
+        REQUIRE(found->sources.size() == 1);
+        const auto& dims = found->sources[0].dims;
+        REQUIRE(dims.size() == expected_dims);
+        const auto& dh = dims[expected_dims - 2];
+        const auto& dw = dims[expected_dims - 1];
+        CHECK(dh.name == "height");
+        CHECK(dh.size == static_cast<uint64_t>(H));
+        CHECK(dw.name == "width");
+        CHECK(dw.size == static_cast<uint64_t>(W));
+    };
+    check_image_view_entry("img_hwc", 2);
+    check_image_view_entry("img_chw", 2);
+    check_image_view_entry("img_batch", 3);
+
+    auto verify_full_and_slice = [&](uint32_t sub_id, const std::string& view_name, uint32_t req_base) {
+        wire::Subscribe sub;
+        sub.sub = sub_id;
+        sub.view = view_name;
+        sub.request_id = req_base;
+        REQUIRE(viewer.send(sub));
+
+        wire::Snapshot full;
+        std::shared_ptr<const caliper_net::Bytes> raw_full;
+        REQUIRE(viewer.wait_for<wire::Snapshot>(
+            &full, [&](const wire::Snapshot& s) { return s.sub == sub_id && s.view == view_name; }, 5000, &raw_full));
+        CHECK(full.kind == CALIPER_NET_KIND_IMAGE);
+        CHECK(full.data.dtype == CALIPER_NET_DTYPE_U8);
+        REQUIRE(full.data.shape == std::vector<int64_t>{H, W, 4});
+        REQUIRE(full.data.size == static_cast<size_t>(H * W * 4));
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                const auto c = px_rgb(y, x);
+                const size_t off = static_cast<size_t>((y * W + x) * 4);
+                CHECK(full.data.data[off + 0] == c[0]);
+                CHECK(full.data.data[off + 1] == c[1]);
+                CHECK(full.data.data[off + 2] == c[2]);
+                CHECK(full.data.data[off + 3] == 255);
+            }
+        }
+
+        // Request non-square range slice height=[1,5), width=[2,8) -> (4, 6, 4)
+        wire::ViewRequest vr;
+        vr.request_id = req_base + 1;
+        vr.sub = sub_id;
+        vr.view = view_name;
+        Json dv = Json::object();
+        Json rng = Json::object();
+        Json hr = Json::array();
+        hr.push(int64_t(1));
+        hr.push(int64_t(5));
+        Json wr = Json::array();
+        wr.push(int64_t(2));
+        wr.push(int64_t(8));
+        rng.set("height", std::move(hr));
+        rng.set("width", std::move(wr));
+        dv.set("index", std::move(rng));
+        vr.data_view = std::move(dv);
+        REQUIRE(viewer.send(vr));
+
+        wire::ViewReply rep;
+        REQUIRE(viewer.wait_for<wire::ViewReply>(
+            &rep, [&](const wire::ViewReply& r) { return r.request_id == req_base + 1; }, 5000));
+        CHECK(rep.error.is_null());
+
+        wire::Snapshot sliced;
+        std::shared_ptr<const caliper_net::Bytes> raw_sl;
+        REQUIRE(viewer.wait_for<wire::Snapshot>(
+            &sliced,
+            [&](const wire::Snapshot& s) {
+                return s.sub == sub_id && s.view == view_name && s.data.shape == std::vector<int64_t>{4, 6, 4};
+            },
+            5000, &raw_sl));
+        REQUIRE(sliced.data.size == static_cast<size_t>(4 * 6 * 4));
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 6; ++x) {
+                const auto c = px_rgb(y + 1, x + 2);
+                const size_t off = static_cast<size_t>((y * 6 + x) * 4);
+                CHECK(sliced.data.data[off + 0] == c[0]);
+                CHECK(sliced.data.data[off + 1] == c[1]);
+                CHECK(sliced.data.data[off + 2] == c[2]);
+                CHECK(sliced.data.data[off + 3] == 255);
+            }
+        }
+    };
+
+    verify_full_and_slice(1, "img_hwc", 10);
+    verify_full_and_slice(2, "img_chw", 20);
+
+    // Subscribe to 4-D batch frame 1 via index: {dim0: 1}
+    wire::Subscribe sub_b;
+    sub_b.sub = 3;
+    sub_b.view = "img_batch";
+    sub_b.request_id = 30;
+    Json bdv = Json::object();
+    Json bidx = Json::object();
+    bidx.set("dim0", int64_t(1));
+    bdv.set("index", std::move(bidx));
+    sub_b.data_view = std::move(bdv);
+    REQUIRE(viewer.send(sub_b));
+
+    wire::Snapshot bsnap;
+    std::shared_ptr<const caliper_net::Bytes> raw_b;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(
+        &bsnap, [](const wire::Snapshot& s) { return s.sub == 3 && s.view == "img_batch"; }, 5000, &raw_b));
+    REQUIRE(bsnap.data.shape == std::vector<int64_t>{H, W, 4});
+    const auto c00 = px_rgb(0, 0);
+    CHECK(bsnap.data.data[0] == static_cast<uint8_t>(c00[0] + 1));
+    CHECK(bsnap.data.data[1] == c00[1]);
+    CHECK(bsnap.data.data[2] == c00[2]);
+    CHECK(bsnap.data.data[3] == 255);
+
+    viewer.close();
+    sess.close();
+}
+
+TEST_CASE("regression: 0-D scalar and 1-D vector show() work over network and local shm") {
+    const float scalar_val = 42.5f;
+    const std::vector<float> vec_vals = {1.5f, -2.0f, 3.25f, 4.0f, 5.5f};
+
+    caliper::Session sess;
+    caliper::ServeOptions so;
+    so.port = 0;
+    so.script = "scalar_vec_test";
+    sess.serve(so);
+
+#if defined(__APPLE__)
+    const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "local_scalar_vec_test";
+    std::error_code ec;
+    fs::remove_all(scratch_dir, ec);
+    fs::create_directories(scratch_dir, ec);
+    caliper::LocalOptions lo;
+    lo.session = "cpp-0d1d-" + std::to_string(getpid());
+    lo.script = "scalar_vec_test";
+    lo.data_dir = scratch_dir.string();
+    lo.write_session_file = true;
+    sess.open_local(lo);
+    REQUIRE(sess.local_open());
 #endif
+
+    caliper::ShowOptions show_now;
+    show_now.rate_hz = 0.0;
+    REQUIRE(sess.show(caliper::TensorView::from_cpu(&scalar_val, caliper::DType::F32, {}), "scalar0", show_now));
+    REQUIRE(sess.show(caliper::TensorView::from_vector(vec_vals, {5}), "vec1", show_now));
+
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(sess.stream_url()));
+    wire::Views views;
+    REQUIRE(viewer.wait_for<wire::Views>(&views));
+
+    wire::Subscribe s0;
+    s0.sub = 1;
+    s0.view = "scalar0";
+    s0.request_id = 1;
+    REQUIRE(viewer.send(s0));
+    wire::ViewReply r0;
+    REQUIRE(viewer.wait_for<wire::ViewReply>(&r0, [](const wire::ViewReply& r) { return r.request_id == 1; }, 5000));
+    CHECK(r0.error.is_null());
+
+    wire::Snapshot snap0;
+    std::shared_ptr<const caliper_net::Bytes> raw0;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(
+        &snap0, [](const wire::Snapshot& s) { return s.view == "scalar0"; }, 5000, &raw0));
+    REQUIRE(snap0.data.shape == std::vector<int64_t>{1, 1});
+    float got0 = 0.0f;
+    std::memcpy(&got0, snap0.data.data, sizeof(float));
+    CHECK(got0 == doctest::Approx(42.5f));
+
+    wire::Subscribe s1;
+    s1.sub = 2;
+    s1.view = "vec1";
+    s1.request_id = 2;
+    REQUIRE(viewer.send(s1));
+    wire::ViewReply r1;
+    REQUIRE(viewer.wait_for<wire::ViewReply>(&r1, [](const wire::ViewReply& r) { return r.request_id == 2; }, 5000));
+    CHECK(r1.error.is_null());
+
+    wire::Snapshot snap1;
+    std::shared_ptr<const caliper_net::Bytes> raw1;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(
+        &snap1, [](const wire::Snapshot& s) { return s.view == "vec1"; }, 5000, &raw1));
+    REQUIRE(snap1.data.shape == std::vector<int64_t>{1, 5});
+    float got1[5];
+    std::memcpy(got1, snap1.data.data, sizeof(got1));
+    for (size_t i = 0; i < 5; ++i) CHECK(got1[i] == doctest::Approx(vec_vals[i]));
+
+#if defined(__APPLE__)
+    const std::string ctl_name = "/" + lo.session + "-ctl";
+    int cfd = shm_open(ctl_name.c_str(), O_RDONLY, 0);
+    REQUIRE(cfd >= 0);
+    void* cp = mmap(nullptr, sizeof(CaliperLiveControl), PROT_READ, MAP_SHARED, cfd, 0);
+    ::close(cfd);
+    REQUIRE(cp != MAP_FAILED);
+    const auto* ctl = static_cast<const CaliperLiveControl*>(cp);
+    bool saw0 = false, saw1 = false;
+    for (const auto& e : ctl->views) {
+        if (e.state != CALIPER_LIVE_ENTRY_ACTIVE) continue;
+        if (std::strcmp(e.name, "scalar0") == 0) {
+            CHECK(e.ndim == 2);
+            CHECK(e.shape[0] == 1);
+            CHECK(e.shape[1] == 1);
+            saw0 = true;
+        } else if (std::strcmp(e.name, "vec1") == 0) {
+            CHECK(e.ndim == 2);
+            CHECK(e.shape[0] == 1);
+            CHECK(e.shape[1] == 5);
+            saw1 = true;
+        }
+    }
+    CHECK(saw0);
+    CHECK(saw1);
+    munmap(cp, sizeof(CaliperLiveControl));
+    fs::remove_all(scratch_dir, ec);
+#endif
+
+    viewer.close();
+    sess.close();
+}
+#endif
+
+TEST_CASE("regression: ParamHandle, ActionHandle, ItemSpace, and Scene remain safe after remove and Session destruction") {
+    caliper::ParamHandle<double> removed_param;
+    caliper::ParamHandle<double> replaced_param;
+    caliper::ParamHandle<int64_t> live_param;
+    caliper::ActionHandle removed_act;
+    caliper::ActionHandle live_act;
+    caliper::ItemSpace space;
+    caliper::Scene scene_handle;
+
+    {
+        caliper::Session sess;
+        removed_param = sess.param("lr", 0.01);
+        CHECK_FALSE(removed_param.removed());
+        CHECK(removed_param.value() == doctest::Approx(0.01));
+        CHECK(removed_param.remove());
+        CHECK(removed_param.removed());
+        CHECK_FALSE(removed_param.remove());
+
+        replaced_param = sess.param("alpha", 1.0);
+        auto newer_param = sess.param("alpha", 2.0);
+        CHECK(replaced_param.removed());
+        CHECK_FALSE(newer_param.removed());
+
+        live_param = sess.param("epochs", int64_t(10));
+
+        removed_act = sess.action("reset", []() { return std::string("reset"); });
+        CHECK(removed_act.remove());
+        CHECK(removed_act.removed());
+        live_act = sess.action("ping", []() { return std::string("pong"); });
+
+        space = sess.items("samples");
+        space.select({3, 1});
+        CHECK(space.selection() == std::vector<int64_t>{1, 3});
+
+        scene_handle = sess.scene("world", true);
+        CHECK(scene_handle.is_3d());
+
+        // Validation guards: INT64_MIN, invalid UTF-8, malformed view_camera_json, scene bounds.
+        CHECK_THROWS_AS(sess.param("bad_i64", INT64_MIN), std::invalid_argument);
+        CHECK_THROWS_AS(sess.param("bad_utf8", std::string("\xFF\xFE")), std::invalid_argument);
+        caliper::SceneOptions bad_scene;
+        bad_scene.view_camera_json = "{not valid json";
+        CHECK_THROWS_AS(sess.scene("bad_cam_scene", bad_scene), std::invalid_argument);
+
+        std::vector<float> orig = {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+        std::vector<float> vecs = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+        std::vector<float> short_vals = {1.0f};
+        caliper::SceneArrowsOptions bad_arrows;
+        bad_arrows.values = caliper::TensorView::from_vector(short_vals, {1});
+        CHECK_THROWS_AS(scene_handle.arrows("bad_a", caliper::TensorView::from_vector(orig, {2, 3}),
+                                            caliper::TensorView::from_vector(vecs, {2, 3}), bad_arrows),
+                        std::invalid_argument);
+        std::vector<uint8_t> bad_img(30, 0);
+        CHECK_THROWS_AS(scene_handle.image("bad_i", caliper::TensorView::from_vector(bad_img, {5, 6, 1})),
+                        std::invalid_argument);
+    }
+
+    // Session is destroyed: every handle must degrade safely with zero UAF.
+    CHECK(removed_param.removed());
+    CHECK(removed_param.value() == doctest::Approx(0.0));
+    CHECK_FALSE(removed_param.pending().has_value());
+    CHECK(removed_param.version() == 0);
+    CHECK_FALSE(removed_param.remove());
+    CHECK_THROWS_AS(removed_param.set(0.5), std::runtime_error);
+
+    CHECK(replaced_param.removed());
+    CHECK(replaced_param.value() == doctest::Approx(0.0));
+    CHECK(live_param.removed());
+    CHECK(live_param.value() == 0);
+    CHECK_THROWS_AS(live_param.set(int64_t(5)), std::runtime_error);
+
+    CHECK(removed_act.removed());
+    CHECK_FALSE(removed_act.remove());
+    CHECK(live_act.removed());
+    CHECK_FALSE(live_act.remove());
+
+    CHECK(space.selection().empty());
+    CHECK_FALSE(space.truncated());
+    CHECK(space.select({1, 2}).empty());
+    space.clear();
+
+    CHECK_FALSE(scene_handle.is_3d());
+    CHECK_FALSE(scene_handle.watched());
+    CHECK_FALSE(scene_handle.clear());
+}

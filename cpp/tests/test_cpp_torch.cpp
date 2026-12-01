@@ -18,6 +18,7 @@
 #  include "test_viewer_helper.h"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -428,55 +429,186 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     CHECK(last_lr == doctest::Approx(0.025f));
 
     // Live viewer `pause` + `step(1)` + `resume` on training thread
-    std::atomic<int> bg_steps{0};
-    std::atomic<bool> stop_bg{false};
-    std::thread bg([&]() {
-        while (!stop_bg.load()) {
-            optimizer.zero_grad();
-            auto l = torch::nll_loss(torch::log_softmax(model->forward(x), 1), y);
-            l.backward();
-            optimizer.step();
-            bg_steps.fetch_add(1);
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-    });
+    {
+        std::atomic<int> bg_steps{0};
+        std::atomic<bool> in_backward{false};
+        std::atomic<bool> stop_bg{false};
+        struct BgGuard {
+            std::atomic<bool>& stop;
+            caliper::Session& s;
+            std::thread t;
+            ~BgGuard() {
+                stop.store(true);
+                s.resume();
+                if (t.joinable()) t.join();
+            }
+        } bg{stop_bg, sess, std::thread([&]() {
+                 while (!stop_bg.load()) {
+                     optimizer.zero_grad();
+                     auto l = torch::nll_loss(torch::log_softmax(model->forward(x), 1), y);
+                     in_backward.store(true, std::memory_order_release);
+                     l.backward();
+                     in_backward.store(false, std::memory_order_release);
+                     optimizer.step();
+                     bg_steps.fetch_add(1, std::memory_order_release);
+                 }
+             })};
 
-    wire::Control cp;
-    cp.request_id = 20;
-    cp.op = CALIPER_NET_OP_PAUSE;
-    REQUIRE(viewer.send(cp));
-    wire::Controls paused_c;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &paused_c,
-        [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; }, 5000));
-    const int frozen = bg_steps.load();
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
-    CHECK(bg_steps.load() == frozen);
+        wire::Control cp;
+        cp.request_id = 20;
+        cp.op = CALIPER_NET_OP_PAUSE;
+        REQUIRE(viewer.send(cp));
+        wire::Controls paused_c;
+        REQUIRE(viewer.wait_for<wire::Controls>(
+            &paused_c,
+            [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; },
+            5000));
+        CHECK(sess.paused());
+        CHECK(in_backward.load(std::memory_order_acquire));
+        const int frozen = bg_steps.load(std::memory_order_acquire);
 
-    wire::Control cs;
-    cs.request_id = 21;
-    cs.op = CALIPER_NET_OP_STEP;
-    cs.count = 1;
-    REQUIRE(viewer.send(cs));
-    wire::Controls repaused;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &repaused,
-        [&](const wire::Controls& c) {
-            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED && bg_steps.load() >= frozen + 1;
-        },
-        5000));
-    CHECK(bg_steps.load() == frozen + 1);
+        // Apply a param update while paused to deterministically confirm wait_while_paused() is active
+        // without advancing bg_steps.
+        wire::Control set_lr_paused;
+        set_lr_paused.request_id = 201;
+        set_lr_paused.op = CALIPER_NET_OP_SET;
+        set_lr_paused.name = "lr";
+        set_lr_paused.value = Json(0.02);
+        REQUIRE(viewer.send(set_lr_paused));
+        wire::ControlReply set_lr_rep;
+        REQUIRE(viewer.wait_for<wire::ControlReply>(
+            &set_lr_rep, [](const wire::ControlReply& r) { return r.request_id == 201; }, 5000));
+        CHECK(set_lr_rep.status == CALIPER_NET_STATUS_OK);
+        wire::Controls applied_c;
+        REQUIRE(viewer.wait_for<wire::Controls>(
+            &applied_c,
+            [](const wire::Controls& c) {
+                if (caliper_test::controls_run_state(c) != CALIPER_NET_RUN_PAUSED) return false;
+                for (const Json& p : c.params.items()) {
+                    if (p.find("name") && p.find("name")->as_string() == "lr" && p.find("pending") == nullptr &&
+                        p.find("value") && std::fabs(p.find("value")->as_double() - 0.02) < 1e-6) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            5000));
+        CHECK(bg_steps.load(std::memory_order_acquire) == frozen);
 
-    stop_bg.store(true);
-    wire::Control cr;
-    cr.request_id = 22;
-    cr.op = CALIPER_NET_OP_RESUME;
-    REQUIRE(viewer.send(cr));
-    bg.join();
+        wire::Control cs;
+        cs.request_id = 21;
+        cs.op = CALIPER_NET_OP_STEP;
+        cs.count = 1;
+        REQUIRE(viewer.send(cs));
+        wire::Controls repaused;
+        REQUIRE(viewer.wait_for<wire::Controls>(
+            &repaused,
+            [&](const wire::Controls& c) {
+                return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED &&
+                       bg_steps.load(std::memory_order_acquire) >= frozen + 1;
+            },
+            5000));
+        CHECK(bg_steps.load(std::memory_order_acquire) == frozen + 1);
+
+        stop_bg.store(true);
+        wire::Control cr;
+        cr.request_id = 22;
+        cr.op = CALIPER_NET_OP_RESUME;
+        REQUIRE(viewer.send(cr));
+    }
 
     handle.remove();
     CHECK_FALSE(handle.active());
     viewer.close();
     sess.close();
 }
+
+TEST_CASE("regression: caliper::watch with gradients=true skips 1-D biases, omits interventions cap, and cleans up") {
+    torch::manual_seed(7);
+    TinyConvNet model;
+    torch::optim::SGD optimizer(model->parameters(), torch::optim::SGDOptions(0.01));
+
+    caliper::Session sess;
+    caliper::WatchOptions wopts;
+    wopts.gradients = true;
+    wopts.rate_hz = 0.0;
+    wopts.session = &sess;
+    auto handle = caliper::watch(*model, optimizer, wopts);
+    REQUIRE(handle.active());
+
+    caliper_test::TestViewer viewer;
+    wire::Welcome welcome;
+    REQUIRE(viewer.connect(sess.stream_url(), 5000, &welcome));
+    // Must NOT advertise unimplemented interventions capability.
+    CHECK(std::find(welcome.capabilities.begin(), welcome.capabilities.end(), CALIPER_NET_CAP_INTERVENTIONS) ==
+          welcome.capabilities.end());
+
+    auto x = torch::randn({4, 1, 4, 4});
+    auto y = torch::tensor({0, 1, 2, 3}, torch::kLong);
+    for (int s = 0; s < 2; ++s) {
+        optimizer.zero_grad();
+        auto logits = model->forward(x);
+        auto loss = torch::nll_loss(torch::log_softmax(logits, 1), y);
+        loss.backward();
+        optimizer.step();
+    }
+
+    wire::Views views;
+    REQUIRE(viewer.wait_for<wire::Views>(
+        &views,
+        [](const wire::Views& v) {
+            return has_view(v, "conv1.weight.grad") && has_view(v, "fc1.weight.grad") && has_view(v, "gradients");
+        },
+        5000));
+    // 1-D bias parameters must NOT create .grad heatmap views.
+    CHECK_FALSE(has_view(views, "conv1.bias.grad"));
+    CHECK_FALSE(has_view(views, "fc1.bias.grad"));
+
+    wire::Subscribe sg;
+    sg.sub = 1;
+    sg.view = "conv1.weight.grad";
+    sg.request_id = 1;
+    REQUIRE(viewer.send(sg));
+    wire::Snapshot gsnap;
+    std::shared_ptr<const caliper_net::Bytes> graw;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(
+        &gsnap, [](const wire::Snapshot& s) { return s.view == "conv1.weight.grad"; }, 5000, &graw));
+    CHECK(gsnap.data.shape == std::vector<int64_t>{4, 9});
+    CHECK(gsnap.data.dtype == CALIPER_NET_DTYPE_F32);
+
+    handle.remove();
+    CHECK_FALSE(handle.active());
+
+    wire::Views after_remove;
+    REQUIRE(viewer.wait_for<wire::Views>(
+        &after_remove,
+        [](const wire::Views& v) {
+            return !has_view(v, "conv1.act") && !has_view(v, "conv1.weight.grad") && !has_view(v, "weights") &&
+                   !has_view(v, "gradients") && !has_view(v, "model") && !has_view(v, "loss") && !has_view(v, "lr");
+        },
+        5000));
+
+    viewer.close();
+    sess.close();
+}
 #endif
+
+TEST_CASE("regression: WatchHandle outliving a destroyed Session does not UAF") {
+    TinyConvNet model;
+    caliper::WatchHandle handle;
+    {
+        caliper::Session ephemeral;
+        caliper::WatchOptions wopts;
+        wopts.gradients = true;
+        wopts.rate_hz = 0.0;
+        wopts.session = &ephemeral;
+        handle = caliper::watch(*model, wopts);
+        REQUIRE(handle.active());
+    }
+    // Session is now destroyed; forward pass and handle.remove() must be safe no-ops.
+    auto x = torch::randn({2, 1, 4, 4});
+    auto y = model->forward(x);
+    CHECK(y.sizes() == torch::IntArrayRef({2, 10}));
+    handle.remove();
+    CHECK_FALSE(handle.active());
+}
