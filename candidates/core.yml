@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=schema.json
 pillar: COR
-title: Core Runtime and Caliper Instrument SDK
+title: Core Runtime and Caliper SDK
 proposed: false
 candidates:
   - key: single-instrument-app

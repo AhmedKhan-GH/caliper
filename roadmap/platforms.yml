@@ -26,7 +26,7 @@ features:
     title: Continuous Integration
     status: shipped
     scope: supporting
-    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed Caliper Instrument SDK, and checks that Caliper App names no instrument.
+    summary: Continuous integration builds and tests the core on macOS and on windows-latest, builds the instruments and packages against the installed Caliper SDK, and checks that Caliper App names no instrument.
     depends_on: []
     docs: docs/development/ci.md
     issue: null
@@ -70,12 +70,12 @@ features:
     issue: null
 
   - id: PLT-08
-    title: Streaming, the Hub, and Caliper HTTP API on Windows
+    title: Streaming, the Hub, and Caliper API on Windows
     status: planned
     scope: supporting
-    summary: Windows gets the app's network source, the caliper serve hub, and Caliper HTTP API on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
+    summary: Windows gets the app's network source, the caliper serve hub, and Caliper API on Winsock, bound to 127.0.0.1, with their refusals lifted once their tests run there.
     depends_on: [AGT-01, PLT-05, STR-06]
-    design: design/windows-parity.md#4-streaming-hub-and-caliper-http-api
+    design: design/windows-parity.md#4-streaming-hub-and-caliper-api
     issue: null
 
   - id: PLT-09

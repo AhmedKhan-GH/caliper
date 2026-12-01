@@ -12,7 +12,7 @@ flowchart LR
 
 Settings choose the provider, and a ⌘K request on a panel returns a preview that you accept or reject.
 
-In a packaged install, Caliper App locates Caliper Agent automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) after a disk-image install, open **Settings** (**⌘,**) to finish setup. Settings offer **Install** for the `caliper` command and **Set Up** for the private Python environment. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper HTTP API, thus start the app with `--api`.
+In a packaged install, Caliper App locates Caliper Agent automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) after a disk-image install, open **Settings** (**⌘,**) to finish setup. Settings offer **Install** for the `caliper` command and **Set Up** for the private Python environment. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper API, thus start the app with `--api`.
 
 ## Settings Access
 

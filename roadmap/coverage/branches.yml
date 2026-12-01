@@ -179,7 +179,7 @@ entries:
 - branch: sprint3-int-api
   state: on-main
   commits: 0 commits that main lacks (96 ahead of the merge base)
-  item: Work on the command endpoints of Caliper HTTP API, which reached main through a pull request (patch
+  item: Work on the command endpoints of Caliper API, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-01

@@ -9,8 +9,8 @@ entries:
   ids:
   - COR-06
   - STR-43
-- page: docs/reference/cli.md#caliper-http-api
-  item: The --api, --api-port and --allow-control options that serve Caliper HTTP API from the running app.
+- page: docs/reference/cli.md#caliper-api
+  item: The --api, --api-port and --allow-control options that serve Caliper API from the running app.
   ids:
   - AGT-01
 - page: docs/reference/cli.md#workspace
@@ -24,7 +24,7 @@ entries:
   - EMB-06
 - page: docs/reference/cli.md#hidden-window
   item: The --hidden option runs the real app with its window never shown, so a test or an agent can drive
-    it through Caliper HTTP API.
+    it through Caliper API.
   ids:
   - COR-42
 - page: docs/reference/cli.md#search-order
@@ -58,12 +58,12 @@ entries:
   ids:
   - COR-41
 - page: docs/reference/instrument-commands.md#caliper-build
-  item: caliper build configures and builds an instrument folder against the installed Caliper Instrument SDK and runs the
+  item: caliper build configures and builds an instrument folder against the installed Caliper SDK and runs the
     checks.
   ids:
   - COR-10
 - page: docs/reference/instrument-commands.md#caliper-info
-  item: caliper info prints the host version, Instrument ABI epoch, Caliper Instrument SDK version, libtorch version, UI-stack hash
+  item: caliper info prints the host version, Instrument ABI epoch, Caliper SDK version, libtorch version, UI-stack hash
     and every service the host serves.
   ids:
   - COR-40
@@ -314,7 +314,7 @@ entries:
   ids:
   - COR-51
 - page: docs/agents/http-api.md#startup
-  item: Caliper HTTP API starts with --api or CALIPER_API=1, and from the app for Open in browser and the side
+  item: Caliper API starts with --api or CALIPER_API=1, and from the app for Open in browser and the side
     chat.
   ids:
   - AGT-01
@@ -324,7 +324,7 @@ entries:
   - AGT-01
   - EMB-06
 - page: docs/agents/http-api.md#windowless-mode
-  item: Caliper HTTP API with caliper shot and the hidden app runs without a visible window.
+  item: Caliper API with caliper shot and the hidden app runs without a visible window.
   ids:
   - AGT-01
   - COR-42
@@ -585,7 +585,7 @@ entries:
   - SPC-01
   - SPC-07
 - page: docs/builder/builder-pane.md#browser-preview
-  item: Open in browser shows the saved dashboard at Caliper Web served by Caliper HTTP API.
+  item: Open in browser shows the saved dashboard at Caliper Web served by Caliper API.
   ids:
   - EMB-06
 - page: docs/builder/builder-pane.md#keys
@@ -597,7 +597,7 @@ entries:
   ids:
   - SPC-05
 - page: docs/agents/mcp-server.md#requirements
-  item: caliper-mcp needs the app running with Caliper HTTP API on.
+  item: caliper-mcp needs the app running with Caliper API on.
   ids:
   - AGT-02
 - page: docs/agents/mcp-server.md#command-line
@@ -762,11 +762,11 @@ entries:
   ids:
   - COR-05
 - page: docs/instruments/sdk-package.md#installation
-  item: Installing Caliper Instrument SDK from a core build folder.
+  item: Installing Caliper SDK from a core build folder.
   ids:
   - COR-04
 - page: docs/instruments/sdk-package.md#installed-files
-  item: What Caliper Instrument SDK installs.
+  item: What Caliper SDK installs.
   ids:
   - COR-04
 - page: docs/instruments/sdk-package.md#package-usage
@@ -1002,7 +1002,7 @@ entries:
   - AGT-03
   - AGT-05
 - page: docs/introduction/architecture.md#components
-  item: The layers of Caliper App, Caliper Instrument SDK and the instruments.
+  item: The layers of Caliper App, Caliper SDK and the instruments.
   ids:
   - COR-01
 - page: docs/introduction/architecture.md#design-decisions
@@ -1023,7 +1023,7 @@ entries:
   ids:
   - COR-02
 - page: docs/development/compatibility-and-epochs.md#versioning
-  item: Versioning of the Instrument ABI epoch, service revisions, Caliper Instrument SDK and instruments.
+  item: Versioning of the Instrument ABI epoch, service revisions, Caliper SDK and instruments.
   ids:
   - COR-02
   - COR-03

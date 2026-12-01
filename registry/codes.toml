@@ -32,7 +32,7 @@ copies = []
 
 [prefixes.app]
 title = "Application Launch"
-summary = "Caliper App and Caliper HTTP API emit these codes when instrument lookup or launch fails."
+summary = "Caliper App and Caliper API emit these codes when instrument lookup or launch fails."
 source = "src/main.cpp"
 status = "active"
 copies = []
@@ -1372,7 +1372,7 @@ copies = [
 ]
 
 [entries."caliper.no_command_layer"]
-summary = "Caliper HTTP API returns HTTP 404 on the command endpoint."
+summary = "Caliper API returns HTTP 404 on the command endpoint."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1412,7 +1412,7 @@ copies = [
 ]
 
 [entries."caliper.unreachable"]
-summary = "The Caliper Agent client cannot connect to Caliper HTTP API on the loopback address."
+summary = "The Caliper Agent client cannot connect to Caliper API on the loopback address."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1554,7 +1554,7 @@ copies = [
 ]
 
 [entries."chat.no_api"]
-summary = "Side chat cannot start because Caliper HTTP API does not run or fails to start."
+summary = "Side chat cannot start because Caliper API does not run or fails to start."
 source = "src/host/builder/side_chat_agents.cpp"
 status = "active"
 copies = [
@@ -2835,7 +2835,7 @@ copies = [
 # --- mcp.* ---
 
 [entries."mcp.app_busy"]
-summary = "Caliper HTTP API returns HTTP 503 because Caliper App is busy or shuts down."
+summary = "Caliper API returns HTTP 503 because Caliper App is busy or shuts down."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2843,7 +2843,7 @@ copies = [
 ]
 
 [entries."mcp.app_timeout"]
-summary = "Caliper HTTP API returns HTTP 504 because the frame thread of Caliper App times out."
+summary = "Caliper API returns HTTP 504 because the frame thread of Caliper App times out."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2851,7 +2851,7 @@ copies = [
 ]
 
 [entries."mcp.app_unreachable"]
-summary = "Caliper MCP cannot reach Caliper HTTP API at the address in `api.json`."
+summary = "Caliper MCP cannot reach Caliper API at the address in `api.json`."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2899,7 +2899,7 @@ copies = [
 ]
 
 [entries."mcp.bad_response"]
-summary = "Caliper HTTP API returns an unexpected HTTP status or malformed JSON envelope to Caliper MCP."
+summary = "Caliper API returns an unexpected HTTP status or malformed JSON envelope to Caliper MCP."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2907,7 +2907,7 @@ copies = [
 ]
 
 [entries."mcp.cancelled"]
-summary = "The caller cancels the MCP tool call before Caliper HTTP API answers."
+summary = "The caller cancels the MCP tool call before Caliper API answers."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2915,7 +2915,7 @@ copies = [
 ]
 
 [entries."mcp.forbidden"]
-summary = "Caliper HTTP API refuses the Caliper MCP request with HTTP 403."
+summary = "Caliper API refuses the Caliper MCP request with HTTP 403."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2923,7 +2923,7 @@ copies = [
 ]
 
 [entries."mcp.http_error"]
-summary = "Caliper HTTP API returns an unhandled non-200 HTTP status to Caliper MCP."
+summary = "Caliper API returns an unhandled non-200 HTTP status to Caliper MCP."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
@@ -2987,7 +2987,7 @@ copies = [
 ]
 
 [entries."mcp.unauthorized"]
-summary = "Caliper HTTP API rejects the bearer token in `api.json` with HTTP 401."
+summary = "Caliper API rejects the bearer token in `api.json` with HTTP 401."
 source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [

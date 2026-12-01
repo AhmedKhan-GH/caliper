@@ -53,7 +53,7 @@ features:
     title: Blueprint Page
     status: shipped
     scope: core
-    summary: A saved blueprint-based instrument opens in a browser tab at the page that Caliper HTTP API serves at /v0/blueprint, drawn with the blueprint page's layout and look from the app's panel data.
+    summary: A saved blueprint-based instrument opens in a browser tab at the page that Caliper API serves at /v0/blueprint, drawn with the blueprint page's layout and look from the app's panel data.
     depends_on: [AGT-01, SPC-08]
     docs: docs/agents/http-api.md#get-v0blueprint
     issue: null
