@@ -1,58 +1,31 @@
 // Canonical ML instrument: the PyTorch C++ MNIST CNN trained live with LibTorch.
 //
-// Model, optimizer, loss, and dataset pipeline follow the official PyTorch C++
-// LibTorch MNIST example:
+// Model, optimizer, loss, and dataset pipeline are shared with train.cpp in
+// mnist_common.hpp and follow the official PyTorch C++ LibTorch MNIST example:
 //   https://github.com/pytorch/examples/blob/main/cpp/mnist/mnist.cpp
 //
 // Sections marked with `// --8<-- [start:<name>]` are embedded verbatim in the
 // documentation through pymdownx.snippets.
+#include "mnist_common.hpp"
+
 #include <caliper/caliper.hpp>
 #include <caliper/adapters/torch.hpp>
-#include <torch/torch.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <vector>
 
 namespace mnist {
 
-namespace F = torch::nn::functional;
-
 namespace {
-
-// Published hyperparameters from pytorch/examples/cpp/mnist/mnist.cpp.
-constexpr int64_t kTrainBatchSize = 64;
-constexpr int64_t kTestBatchSize  = 1000;
-constexpr int64_t kNumberOfEpochs = 10;
-constexpr double  kLearningRate   = 0.01;
-constexpr double  kMomentum       = 0.5;
-constexpr double  kMnistMean      = 0.1307;
-constexpr double  kMnistStd       = 0.3081;
-
-// Live visualization settings matching python -m caliper.examples.mnist.
-constexpr int64_t kProbeSize  = 512;
-constexpr int64_t kProbeEvery = 10;
-
-// Mosaic dimensions: 10 conv1 filters (5x5 -> 40x40 tiles) and 10 conv1
-// post-ReLU feature maps (24x24 -> 48x48 tiles), arranged 2 rows x 5 columns.
-constexpr int kTileRows   = 2;
-constexpr int kTileCols   = 5;
-constexpr int kFilterScale = 8;
-constexpr int kActScale    = 2;
-constexpr int kTilePad     = 4;
 
 // Tab10 palette for the 10 MNIST digit classes (0..9).
 constexpr ImU32 kClassColors[10] = {
@@ -68,194 +41,7 @@ constexpr ImU32 kClassColors[10] = {
     IM_COL32( 23, 190, 207, 255),
 };
 
-std::string read_env(const char* name) {
-#ifdef _WIN32
-    char* value = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&value, &len, name) != 0 || !value) return {};
-    std::string out(value);
-    std::free(value);
-    return out;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : std::string();
-#endif
-}
-
-bool has_mnist_files(const std::filesystem::path& dir) {
-    namespace fs = std::filesystem;
-    static constexpr const char* kRequired[4] = {
-        "train-images-idx3-ubyte",
-        "train-labels-idx1-ubyte",
-        "t10k-images-idx3-ubyte",
-        "t10k-labels-idx1-ubyte",
-    };
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return false;
-    for (const char* file : kRequired) {
-        if (!fs::is_regular_file(dir / file, ec)) return false;
-    }
-    return true;
-}
-
-// Look up the cached MNIST IDX files downloaded by python -m caliper.examples.mnist.
-std::string find_mnist_dir() {
-    namespace fs = std::filesystem;
-    std::vector<fs::path> candidates;
-    if (std::string env_dir = read_env("CALIPER_MNIST_DATA_DIR"); !env_dir.empty()) {
-        fs::path root(env_dir);
-        candidates.push_back(root / "MNIST" / "raw");
-        candidates.push_back(root);
-    }
-    if (std::string home = read_env("HOME"); !home.empty()) {
-        fs::path root = fs::path(home) / ".cache" / "caliper" / "mnist";
-        candidates.push_back(root / "MNIST" / "raw");
-        candidates.push_back(root);
-    }
-#ifdef _WIN32
-    if (std::string profile = read_env("USERPROFILE"); !profile.empty()) {
-        fs::path root = fs::path(profile) / ".cache" / "caliper" / "mnist";
-        candidates.push_back(root / "MNIST" / "raw");
-        candidates.push_back(root);
-    }
-#endif
-    for (const fs::path& candidate : candidates) {
-        if (has_mnist_files(candidate)) return candidate.string();
-    }
-    return {};
-}
-
-std::string expected_cache_path() {
-    namespace fs = std::filesystem;
-    if (std::string env_dir = read_env("CALIPER_MNIST_DATA_DIR"); !env_dir.empty())
-        return (fs::path(env_dir) / "MNIST" / "raw").string();
-    if (std::string home = read_env("HOME"); !home.empty())
-        return (fs::path(home) / ".cache" / "caliper" / "mnist" / "MNIST" / "raw").string();
-#ifdef _WIN32
-    if (std::string profile = read_env("USERPROFILE"); !profile.empty())
-        return (fs::path(profile) / ".cache" / "caliper" / "mnist" / "MNIST" / "raw").string();
-#endif
-    return "~/.cache/caliper/mnist/MNIST/raw";
-}
-
-// Fixed seeded orthonormal (in_dim, out_dim) projection built on CPU with
-// modified Gram-Schmidt so it does not depend on LAPACK or MPS QR kernels.
-torch::Tensor make_orthonormal_projection(int64_t in_dim, int64_t out_dim) {
-    std::mt19937 rng(0);
-    std::normal_distribution<float> dist(0.0f, 1.0f);
-    std::vector<float> mat(static_cast<size_t>(in_dim * out_dim), 0.0f);
-    for (int64_t c = 0; c < out_dim; ++c) {
-        for (int64_t r = 0; r < in_dim; ++r)
-            mat[static_cast<size_t>(r * out_dim + c)] = dist(rng);
-        for (int64_t prev = 0; prev < c; ++prev) {
-            double dot = 0.0;
-            for (int64_t r = 0; r < in_dim; ++r) {
-                dot += static_cast<double>(mat[static_cast<size_t>(r * out_dim + c)]) *
-                       static_cast<double>(mat[static_cast<size_t>(r * out_dim + prev)]);
-            }
-            for (int64_t r = 0; r < in_dim; ++r) {
-                mat[static_cast<size_t>(r * out_dim + c)] -=
-                    static_cast<float>(dot) * mat[static_cast<size_t>(r * out_dim + prev)];
-            }
-        }
-        double norm2 = 0.0;
-        for (int64_t r = 0; r < in_dim; ++r) {
-            const double v = mat[static_cast<size_t>(r * out_dim + c)];
-            norm2 += v * v;
-        }
-        const float inv = norm2 > 1e-12 ? static_cast<float>(1.0 / std::sqrt(norm2)) : 0.0f;
-        for (int64_t r = 0; r < in_dim; ++r)
-            mat[static_cast<size_t>(r * out_dim + c)] *= inv;
-    }
-    return torch::from_blob(mat.data(), {in_dim, out_dim}, torch::kFloat32).clone();
-}
-
-// Tile (C, H, W) CPU float32 maps into a 2-D mosaic with integer block scaling
-// and a fixed pad value between tiles.
-torch::Tensor build_mosaic(const torch::Tensor& maps_cpu, int rows, int cols,
-                           int scale, int pad, float pad_val) {
-    const int64_t count = maps_cpu.size(0);
-    const int64_t h = maps_cpu.size(1);
-    const int64_t w = maps_cpu.size(2);
-    const int64_t tile_h = h * scale;
-    const int64_t tile_w = w * scale;
-    const int64_t out_h = rows * tile_h + (rows - 1) * pad;
-    const int64_t out_w = cols * tile_w + (cols - 1) * pad;
-
-    auto out = torch::full({out_h, out_w}, pad_val, torch::kFloat32);
-    const float* src = maps_cpu.data_ptr<float>();
-    float* dst = out.data_ptr<float>();
-
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
-            const int64_t idx = static_cast<int64_t>(r * cols + c);
-            if (idx >= count) continue;
-            const float* tile = src + idx * h * w;
-            const int64_t y0 = static_cast<int64_t>(r) * (tile_h + pad);
-            const int64_t x0 = static_cast<int64_t>(c) * (tile_w + pad);
-            for (int64_t y = 0; y < h; ++y) {
-                for (int64_t x = 0; x < w; ++x) {
-                    const float val = tile[y * w + x];
-                    for (int sy = 0; sy < scale; ++sy) {
-                        float* row_ptr = dst + (y0 + y * scale + sy) * out_w + x0 + x * scale;
-                        for (int sx = 0; sx < scale; ++sx) row_ptr[sx] = val;
-                    }
-                }
-            }
-        }
-    }
-    return out;
-}
-
 } // namespace
-
-// --8<-- [start:model]
-// Official PyTorch C++ LibTorch MNIST CNN:
-// https://github.com/pytorch/examples/blob/main/cpp/mnist/mnist.cpp
-struct NetImpl : torch::nn::Module {
-    torch::nn::Conv2d conv1{nullptr};
-    torch::nn::Conv2d conv2{nullptr};
-    torch::nn::Dropout2d conv2_drop{nullptr};
-    torch::nn::Linear fc1{nullptr};
-    torch::nn::Linear fc2{nullptr};
-
-    NetImpl() {
-        conv1 = register_module(
-            "conv1", torch::nn::Conv2d(torch::nn::Conv2dOptions(1, 10, /*kernel_size=*/5)));
-        conv2 = register_module(
-            "conv2", torch::nn::Conv2d(torch::nn::Conv2dOptions(10, 20, /*kernel_size=*/5)));
-        conv2_drop = register_module("conv2_drop", torch::nn::Dropout2d());
-        fc1 = register_module("fc1", torch::nn::Linear(320, 50));
-        fc2 = register_module("fc2", torch::nn::Linear(50, 10));
-    }
-
-    torch::Tensor forward(torch::Tensor x) {
-        x = torch::relu(torch::max_pool2d(conv1->forward(x), 2));
-        x = torch::relu(
-            torch::max_pool2d(conv2_drop->forward(conv2->forward(x)), 2));
-        x = x.reshape({-1, 320});
-        x = torch::relu(fc1->forward(x));
-        x = torch::dropout(x, /*p=*/0.5, /*training=*/is_training());
-        x = fc2->forward(x);
-        return torch::log_softmax(x, /*dim=*/1);
-    }
-
-    // Post-ReLU conv1 feature maps for live activation inspection.
-    torch::Tensor conv1_activations(const torch::Tensor& x) {
-        return torch::relu(conv1->forward(x));
-    }
-
-    // Post-ReLU fc1 hidden representation (50-D) for 3-D embedding projection.
-    torch::Tensor hidden(torch::Tensor x) {
-        x = torch::relu(torch::max_pool2d(conv1->forward(x), 2));
-        x = torch::relu(
-            torch::max_pool2d(conv2_drop->forward(conv2->forward(x)), 2));
-        x = x.reshape({-1, 320});
-        return torch::relu(fc1->forward(x));
-    }
-};
-TORCH_MODULE(Net);
-// --8<-- [end:model]
 
 // --8<-- [start:state]
 struct MnistState {
@@ -335,26 +121,11 @@ torch::Device select_torch_device(const MnistState& st, std::string* label_out) 
     }
 
     if (!candidate.is_cpu()) {
-        try {
-            Net probe;
-            probe->to(candidate);
-            probe->train();
-            torch::optim::SGD opt(
-                probe->parameters(),
-                torch::optim::SGDOptions(kLearningRate).momentum(kMomentum));
-            auto x = torch::zeros({2, 1, 28, 28}, torch::TensorOptions(candidate).dtype(torch::kFloat32));
-            auto y = torch::zeros({2}, torch::TensorOptions(candidate).dtype(torch::kInt64));
-            opt.zero_grad();
-            auto out = probe->forward(x);
-            auto loss = F::nll_loss(out, y);
-            loss.backward();
-            opt.step();
-            if (candidate.is_mps()) torch::mps::synchronize();
-            else if (candidate.is_cuda()) torch::cuda::synchronize();
-        } catch (const std::exception& e) {
+        std::string err;
+        if (!verify_device_ops(candidate, &err)) {
             if (st.host) {
                 std::string msg = std::string("mnist: device ") + label +
-                                  " unsupported by installed LibTorch ops, using CPU: " + e.what();
+                                  " unsupported by installed LibTorch ops, using CPU: " + err;
                 st.host->log_info(msg.c_str());
             }
             candidate = torch::Device(torch::kCPU);
@@ -481,42 +252,7 @@ void train_job(void* user, const CaliperJobControl* ctl) {
         }
         if (ctl->cancelled(ctl)) return;
 
-        // Official PyTorch C++ MNIST dataset pipeline:
-        // https://github.com/pytorch/examples/blob/main/cpp/mnist/mnist.cpp
-        auto train_dataset =
-            torch::data::datasets::MNIST(st->data_dir, torch::data::datasets::MNIST::Mode::kTrain)
-                .map(torch::data::transforms::Normalize<>(kMnistMean, kMnistStd))
-                .map(torch::data::transforms::Stack<>());
-        const size_t train_size = train_dataset.size().value();
-        auto train_loader =
-            torch::data::make_data_loader<torch::data::samplers::RandomSampler>(
-                std::move(train_dataset), kTrainBatchSize);
-
-        auto test_dataset =
-            torch::data::datasets::MNIST(st->data_dir, torch::data::datasets::MNIST::Mode::kTest)
-                .map(torch::data::transforms::Normalize<>(kMnistMean, kMnistStd))
-                .map(torch::data::transforms::Stack<>());
-        const size_t test_size = test_dataset.size().value();
-
-        // Build the fixed 512-digit test probe (item 0 is the fixed digit for conv1).
-        auto probe_dataset =
-            torch::data::datasets::MNIST(st->data_dir, torch::data::datasets::MNIST::Mode::kTest)
-                .map(torch::data::transforms::Normalize<>(kMnistMean, kMnistStd))
-                .map(torch::data::transforms::Stack<>());
-        auto probe_loader =
-            torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
-                std::move(probe_dataset), static_cast<size_t>(kProbeSize));
-
-        torch::Tensor probe_x, probe_y_cpu;
-        for (auto& batch : *probe_loader) {
-            probe_x = batch.data.to(dev);
-            probe_y_cpu = batch.target.to(torch::kCPU).to(torch::kInt64).contiguous();
-            break;
-        }
-        auto test_loader =
-            torch::data::make_data_loader<torch::data::samplers::SequentialSampler>(
-                std::move(test_dataset), kTestBatchSize);
-
+        auto bundle = load_mnist_bundle(st->data_dir, dev, kTrainBatchSize, kTestBatchSize, kProbeSize);
         if (ctl->cancelled(ctl)) return;
 
         torch::manual_seed(1);
@@ -538,7 +274,7 @@ void train_job(void* user, const CaliperJobControl* ctl) {
         }
 
         // Initial probe snapshot before step 1 so all views populate immediately.
-        publish_probe(st, model, probe_x, probe_y_cpu, proj, 0, run_guard.run_id);
+        publish_probe(st, model, bundle.probe_x, bundle.probe_y_cpu, proj, 0, run_guard.run_id);
         {
             torch::NoGradGuard ng;
             auto w = model->conv1->weight.detach().squeeze(1).to(torch::kCPU).to(torch::kFloat32).contiguous();
@@ -551,13 +287,13 @@ void train_job(void* user, const CaliperJobControl* ctl) {
         }
 
         const int64_t batches_per_epoch =
-            static_cast<int64_t>((train_size + kTrainBatchSize - 1) / kTrainBatchSize);
+            static_cast<int64_t>((bundle.train_size + kTrainBatchSize - 1) / kTrainBatchSize);
         const int64_t total_steps = batches_per_epoch * kNumberOfEpochs;
         int64_t step = 0;
 
         for (int epoch = 1; epoch <= kNumberOfEpochs; ++epoch) {
             model->train();
-            for (auto& batch : *train_loader) {
+            for (auto& batch : *bundle.train_loader) {
                 while (st->paused.load(std::memory_order_relaxed)) {
                     if (ctl->cancelled(ctl)) return;
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -566,47 +302,27 @@ void train_job(void* user, const CaliperJobControl* ctl) {
 
                 auto data = batch.data.to(dev);
                 auto targets = batch.target.to(dev);
-                optimizer.zero_grad();
-                auto output = model->forward(data);
-                auto loss = F::nll_loss(output, targets);
-                loss.backward();
-                optimizer.step();
-
-                const float loss_val = loss.item<float>();
-                const float batch_acc_pct =
-                    100.0f * output.argmax(1).eq(targets).to(torch::kFloat32).mean().item<float>();
+                const BatchMetrics bm = train_batch(model, optimizer, data, targets);
+                const float batch_acc_pct = 100.0f * bm.accuracy;
                 ++step;
 
-                publish_step(st, model, epoch, step, loss_val, batch_acc_pct, run_guard.run_id);
+                publish_step(st, model, epoch, step, bm.loss, batch_acc_pct, run_guard.run_id);
                 if (step == 1 || step % kProbeEvery == 0)
-                    publish_probe(st, model, probe_x, probe_y_cpu, proj, step, run_guard.run_id);
+                    publish_probe(st, model, bundle.probe_x, bundle.probe_y_cpu, proj, step, run_guard.run_id);
 
                 char prog[96];
                 std::snprintf(prog, sizeof prog, "epoch %d/%lld  loss %.4f",
-                              epoch, static_cast<long long>(kNumberOfEpochs), loss_val);
+                              epoch, static_cast<long long>(kNumberOfEpochs), bm.loss);
                 ctl->progress(ctl, std::min(1.0f, static_cast<float>(step) / static_cast<float>(total_steps)), prog);
             }
 
             // Full test split evaluation at the end of each epoch.
-            model->eval();
-            double test_loss_sum = 0.0;
-            int64_t correct = 0;
-            {
-                torch::NoGradGuard ng;
-                for (const auto& batch : *test_loader) {
-                    if (ctl->cancelled(ctl)) return;
-                    auto data = batch.data.to(dev);
-                    auto targets = batch.target.to(dev);
-                    auto output = model->forward(data);
-                    test_loss_sum +=
-                        F::nll_loss(output, targets, F::NLLLossFuncOptions().reduction(torch::kSum))
-                            .item<double>();
-                    correct += output.argmax(1).eq(targets).sum().item<int64_t>();
-                }
-            }
-            const double test_loss = test_loss_sum / static_cast<double>(std::max<size_t>(test_size, 1));
-            const float test_acc_pct =
-                100.0f * static_cast<float>(correct) / static_cast<float>(std::max<size_t>(test_size, 1));
+            const EvalMetrics ev = evaluate_dataset(
+                model, *bundle.test_loader, bundle.test_size, dev,
+                [&]() { return ctl->cancelled(ctl) != 0; });
+            if (ev.cancelled) return;
+
+            const float test_acc_pct = 100.0f * static_cast<float>(ev.accuracy);
             {
                 std::lock_guard<std::mutex> lk(st->mtx);
                 st->test_acc = test_acc_pct;
@@ -614,10 +330,10 @@ void train_job(void* user, const CaliperJobControl* ctl) {
                 st->test_acc_hist.push_back(test_acc_pct);
             }
             if (run_guard.run_id != 0) {
-                st->metrics.scalar(run_guard.run_id, "test/loss", step, test_loss);
+                st->metrics.scalar(run_guard.run_id, "test/loss", step, ev.loss);
                 st->metrics.scalar(run_guard.run_id, "test/accuracy", step, test_acc_pct);
             }
-            publish_probe(st, model, probe_x, probe_y_cpu, proj, step, run_guard.run_id);
+            publish_probe(st, model, bundle.probe_x, bundle.probe_y_cpu, proj, step, run_guard.run_id);
         }
 
         set_status(st, "training complete");
