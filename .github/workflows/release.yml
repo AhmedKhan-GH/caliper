@@ -136,6 +136,7 @@ jobs:
           ASSETS=(
             "$DIST_DIR/Caliper-macos-arm64.dmg"
             "$DIST_DIR/Caliper-macos-arm64.tar.gz"
+            "$DIST_DIR/Caliper-cpp-macos-arm64.tar.gz"
             "$DIST_DIR/install.sh"
             "${WHEELS[@]}"
             "$DIST_DIR/SHA256SUMS"

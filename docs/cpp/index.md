@@ -6,7 +6,7 @@ The C interface of the view part (`caliper/embed.h`, `caliper/live.h`, and `cali
 
 Caliper C++ stays separate from [Caliper SDK](../instruments/sdk-package.md) (`caliper-sdk`). Caliper SDK builds loadable library instruments that run inside Caliper App through [Instrument ABI](../instruments/instrument-contract.md). Caliper C++ instruments external applications and embeds Caliper views inside native hosts.
 
-Inside a Caliper repository build (CMake `3.20` or later), link `Caliper::Caliper` for headless streaming and `Caliper::Embed` for C++17 embedded views. From an out-of-tree host project, install the `caliper-embed` package (`--component embed`) and link `caliper::embed` with `find_package(caliper-embed 2.0 CONFIG REQUIRED)`.
+Install the `Caliper` CMake package (`0.1.0`) with `cmake --install <build> --prefix <prefix> --component cpp`. External projects then discover `Caliper::Caliper` with `find_package(Caliper 0.1.0 CONFIG REQUIRED)` or `Caliper::Embed` with `find_package(Caliper 0.1.0 CONFIG REQUIRED COMPONENTS Embed)`. To embed only the shared C view library from C, Swift, or Rust, install `--component embed` and link `caliper::embed` with `find_package(caliper-embed 2.0 CONFIG REQUIRED)`.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ The concept pages explain the target layout, transports, zero-copy tensor views,
 
 Each guide shows one focused task with verified C++17, C, and CMake examples:
 
-- [CMake Setup](cmake-setup.md): Link `Caliper::Caliper`, `Caliper::Embed`, optional LibTorch, and the installed `caliper-embed` package.
+- [CMake Setup](cmake-setup.md): Install `--component cpp` (`Caliper` `0.1.0`), link `Caliper::Caliper`, `Caliper::Embed`, optional LibTorch, and the standalone `caliper-embed` package.
 - [Tensor Views](tensor-views.md): Publish heatmaps, scalar series, point clouds, and histograms from CPU or Metal tensors.
 - [Model Watching](model-watching.md): Attach `caliper::watch()` to a LibTorch module and optimizer with one line.
 - [Network Streams](stream-links.md): Start a loopback server with `serve()` or connect to a `caliper serve` hub with `connect()`.

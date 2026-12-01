@@ -984,9 +984,9 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(web_name), md_code(web_ver)),
         "When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten %s from `web/wasm/emscripten-version.txt`."
         % md_code(emsdk_ver),
-        "**Caliper C++** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
+        "**Caliper C++** ships the `Caliper` CMake package (`0.1.0`, `--component cpp`) with `Caliper::Caliper` and `Caliper::Embed`, alongside the standalone `caliper-embed` C view library (`include/caliper/embed.h`).",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
-        "See [Caliper JS Elements](../web/browser-elements.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
+        "See [Caliper JS Elements](../web/browser-elements.md), [Caliper C++](../cpp/index.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
         "### Shipped Package Summary",
         "",
@@ -999,7 +999,7 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
         "| Caliper JS | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
-        "| Caliper C++ | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |",
+        "| Caliper C++ | `Caliper` (`--component cpp`), `caliper-embed` (`libcaliper_cpp`, `libcaliper_embed`) | `0.1.0` (`Caliper`), ABI v2 (`caliper-embed`) | `Caliper::Caliper`, `Caliper::Embed`, `caliper::embed` (`include/caliper/embed.h`) |",
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
         "",
         "### Python Package Extras",

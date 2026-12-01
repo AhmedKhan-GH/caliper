@@ -4,42 +4,66 @@ kind: procedure
 
 # CMake Setup
 
-This guide builds the Caliper C++ targets (`Caliper::Caliper` and `Caliper::Embed`) in CMake, links optional LibTorch support, and installs the standalone `caliper-embed` C view package (`caliper::embed`). See [Package Components](package-components.md) for target boundaries and header isolation rules.
+This guide installs the `Caliper` CMake package (`0.1.0`), links an external C++17 project to `Caliper::Caliper` or `Caliper::Embed`, adds optional LibTorch support, and installs the standalone `caliper-embed` C view package (`caliper::embed`). See [Package Components](package-components.md) for component boundaries and header isolation rules.
 
-## Repository Targets
+## Package Installation
 
-Configure the repository with `release-notorch` when you do not need LibTorch in the Caliper build itself, then build the targets for your platform:
+Build the targets for your platform and install the `cpp` component into a prefix folder. Use `release-notorch` when you do not need LibTorch in the Caliper build itself:
 
 ```sh
 cmake --preset release-notorch
-# macOS (sending, lazy Metal producer, and C view library):
+# macOS (sending, lazy Metal producer, and Embed):
 cmake --build cmake-build-notorch --target caliper_cpp caliper_producer_shared caliper_embed
-# Windows (sending and C view library):
+# Windows (sending and Embed):
 cmake --build cmake-build-notorch --target caliper_cpp caliper_embed
 # Linux (headless sending):
 cmake --build cmake-build-notorch --target caliper_cpp
+
+cmake --install cmake-build-notorch --prefix <prefix> --component cpp
 ```
 
-Both `Caliper::Caliper` (`caliper_cpp`) and `Caliper::Embed` (`caliper_cpp_embed`, which links `caliper_embed` and `Caliper::Caliper`) are repository-build CMake alias targets defined in `cpp/CMakeLists.txt`. The repository build requires CMake `3.20` (`cmake_minimum_required(VERSION 3.20)`) and resolves internal paths from the repository root. Out-of-tree hosts outside this repository use the installed `caliper-embed` package (`--component embed`) below.
+Both `caliper_producer_shared` and `caliper_embed` install optionally when built, so a headless build of `caliper_cpp` alone also installs cleanly. On Apple Silicon macOS, release archives also distribute the prebuilt prefix as `Caliper-cpp-macos-arm64.tar.gz`. The `cpp` component places these files under `<prefix>`:
+
+| Installed Path | Contents |
+|---|---|
+| `<prefix>/lib/libcaliper_cpp.dylib` (macOS) | Headless C++17 sender library (`libcaliper_cpp.so` on Linux) |
+| `<prefix>/bin/caliper_cpp.dll`, `<prefix>/lib/caliper_cpp.lib` | Headless sender DLL and import library on Windows |
+| `<prefix>/lib/libcaliper_producer.dylib` (macOS) | Optional Metal producer runtime loaded via `dlopen` on demand |
+| `<prefix>/lib/libcaliper_embed.dylib` (macOS) | Optional view runtime (`caliper_embed.dll` and `.lib` on Windows) |
+| `<prefix>/include/caliper-cpp/caliper/` | Public C++17 headers (`caliper.hpp`, `torch.hpp`, `embed.hpp`) and C headers |
+| `<prefix>/lib/cmake/Caliper/` | `CaliperConfig.cmake`, `CaliperConfigVersion.cmake`, and `CaliperTargets.cmake` |
+| `<prefix>/share/caliper-cpp/` | `LICENSE` and `NOTICE` |
 
 ## Headless Target Configuration
 
-Add a C++17 target inside the Caliper repository build and link `Caliper::Caliper`. This target requires C++17, adds `cpp/include` for `<caliper/caliper.hpp>`, and links no GPU, window, or LibTorch frameworks:
+Find the package with `find_package(Caliper 0.1.0 CONFIG REQUIRED)` and link `Caliper::Caliper`. This target requires C++17 and links no GPU, window, or LibTorch frameworks:
 
 ```cmake
-# Inside a subdirectory of the Caliper repository (root requires CMake 3.20):
+cmake_minimum_required(VERSION 3.18)
+project(my_trainer LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Caliper 0.1.0 CONFIG REQUIRED)
+
 add_executable(my_trainer main.cpp)
-target_compile_features(my_trainer PRIVATE cxx_std_17)
 target_link_libraries(my_trainer PRIVATE Caliper::Caliper)
 ```
 
-On macOS, build `caliper_producer_shared` alongside `caliper_cpp` when you want `libcaliper_producer.dylib` available for on-demand GPU derive programs.
+Configure and build outside this repository with `CMAKE_PREFIX_PATH`:
+
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH=<prefix>
+cmake --build build
+```
 
 ## Optional LibTorch Setup
 
 Include `<caliper/torch.hpp>` only in targets that also link LibTorch. Find `Torch` in your project. Your binary then controls the LibTorch version and ABI flags:
 
 ```cmake
+find_package(Caliper 0.1.0 CONFIG REQUIRED)
 find_package(Torch REQUIRED)
 
 add_executable(torch_trainer train.cpp)
@@ -48,22 +72,28 @@ target_link_libraries(torch_trainer PRIVATE Caliper::Caliper "${TORCH_LIBRARIES}
 
 `Caliper::Caliper` carries no LibTorch symbols and adds no LibTorch rpath.
 
-## Embed Target Configuration
+## Embed Component Configuration
 
-Link `Caliper::Embed` in a repository-build C++17 target when your program draws live views in a native window or offscreen target. `Caliper::Embed` links both `Caliper::Caliper` and `caliper_embed` and provides `<caliper/embed.hpp>`:
+Request the `Embed` component when your C++17 program draws live views in a native window or offscreen target. `Caliper::Embed` links both `Caliper::Caliper` and `libcaliper_embed` and adds `<caliper/embed.hpp>`:
 
 ```cmake
-# Inside a subdirectory of the Caliper repository (root requires CMake 3.20):
+cmake_minimum_required(VERSION 3.18)
+project(my_viewer LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Caliper 0.1.0 CONFIG REQUIRED COMPONENTS Embed)
+
 add_executable(my_viewer main.cpp)
-target_compile_features(my_viewer PRIVATE cxx_std_17)
 target_link_libraries(my_viewer PRIVATE Caliper::Embed)
 ```
 
-On macOS, enable `OBJCXX` if your own code opens an `NSWindow` or `NSView`. Link only the Apple frameworks your window code calls, because `libcaliper_embed.dylib` carries its own framework links.
+On macOS, add `OBJCXX` to `project(...)` if your own code opens an `NSWindow` or `NSView`. Link only the Apple frameworks your window code calls, because `libcaliper_embed.dylib` carries its own framework links.
 
 ## Standalone View Package
 
-For out-of-tree hosts outside the Caliper repository, install the standalone `caliper-embed` package (`--component embed`) into a prefix folder. This package provides the C view library (`caliper/embed.h`, `caliper/live.h`, and `caliper/live_views.h`):
+For external projects that link only the C view library (`caliper/embed.h`, `caliper/live.h`, and `caliper/live_views.h`), install `--component embed` into a prefix folder:
 
 ```sh
 cmake --install cmake-build-notorch --prefix <prefix> --component embed
@@ -87,8 +117,8 @@ Configure the external project with `-DCMAKE_PREFIX_PATH=<prefix>`. See [Package
 
 macOS, Linux, and Windows locate shared libraries through different mechanisms:
 
-- **macOS deployment target:** Caliper requires macOS 14.0 (Sonoma) or later. `cmake/CaliperMacOSTarget.cmake` and `caliper-embed-config.cmake` set `CALIPER_MACOS_MIN` to `14.0` when `CMAKE_OSX_DEPLOYMENT_TARGET` is unset.
-- **macOS and Linux rpath:** `caliper_cpp` sets `@loader_path` on macOS and `$ORIGIN` on Linux, and CMake adds build-tree rpaths automatically. Keep `libcaliper_producer.dylib` beside `libcaliper_cpp.dylib` on macOS, and set an rpath to `<prefix>/lib` for installed binaries that link `libcaliper_embed.dylib`.
-- **Windows DLL placement:** Copy `caliper_cpp.dll` (and `caliper_embed.dll` when linking views) beside your executable or add its folder to `PATH`.
+- **macOS deployment target:** Caliper requires macOS 14.0 (Sonoma) or later. Both `CaliperConfig.cmake` and `caliper-embed-config.cmake` set `CALIPER_MACOS_MIN` to `14.0` and apply it to `CMAKE_OSX_DEPLOYMENT_TARGET` when unset.
+- **macOS and Linux rpath:** CMake adds build-tree rpaths automatically, and `caliper_cpp` sets `@loader_path` on macOS and `$ORIGIN` on Linux. Set `-DCMAKE_INSTALL_RPATH=<prefix>/lib` on installed binaries to locate `libcaliper_cpp` and `libcaliper_embed`, and keep `libcaliper_producer.dylib` beside `libcaliper_cpp.dylib` on macOS.
+- **Windows DLL placement:** Copy `caliper_cpp.dll` (and `caliper_embed.dll` for `Caliper::Embed` or `caliper::embed`) beside your executable or add `<prefix>/bin` to `PATH`.
 
 For pure C programs and FFI hosts in Swift or Rust, see [Package Linking](linking.md) and [Program Embedding](program-embedding.md).

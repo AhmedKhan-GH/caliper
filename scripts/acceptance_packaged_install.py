@@ -155,6 +155,7 @@ def _validate_dist_dir(dist_dir: Path) -> Path:
     required_files = (
         "Caliper-macos-arm64.dmg",
         "Caliper-macos-arm64.tar.gz",
+        "Caliper-cpp-macos-arm64.tar.gz",
         "install.sh",
         "SHA256SUMS",
     )
@@ -173,7 +174,13 @@ def _validate_dist_dir(dist_dir: Path) -> Path:
         name = parts[1].lstrip("*").removeprefix("./")
         sums_entries[name] = parts[0]
 
-    for expected_name in ("Caliper-macos-arm64.dmg", "Caliper-macos-arm64.tar.gz", "install.sh", wheels[0].name):
+    for expected_name in (
+        "Caliper-macos-arm64.dmg",
+        "Caliper-macos-arm64.tar.gz",
+        "Caliper-cpp-macos-arm64.tar.gz",
+        "install.sh",
+        wheels[0].name,
+    ):
         _assert(expected_name in sums_entries, f"SHA256SUMS missing entry for {expected_name}: {sums_entries}")
         actual = _sha256_file(resolved / expected_name)
         _assert(
@@ -186,6 +193,67 @@ def _validate_dist_dir(dist_dir: Path) -> Path:
     _run(["/usr/bin/codesign", "--verify", "--verbose=2", str(dmg_path)], env=clean_env)
     _run(["/usr/bin/hdiutil", "verify", str(dmg_path)], env=clean_env)
     return resolved
+
+
+def _step_cpp_package_check(dist_dir: Path, work_dir: Path) -> None:
+    _log("Step 1b: Verifying Caliper-cpp-macos-arm64.tar.gz layout and code signatures")
+    cpp_archive = dist_dir / "Caliper-cpp-macos-arm64.tar.gz"
+    cpp_pkg_dir = work_dir / "cpp-pkg"
+    if cpp_pkg_dir.exists():
+        shutil.rmtree(cpp_pkg_dir)
+    cpp_pkg_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_env = {"PATH": CLEAN_PATH}
+    _run(
+        ["/usr/bin/tar", "-xzf", str(cpp_archive), "-C", str(cpp_pkg_dir)],
+        env=clean_env,
+        label="tar -xzf Caliper-cpp-macos-arm64.tar.gz",
+    )
+
+    cpp_root = cpp_pkg_dir / "caliper-cpp"
+    expected_files = (
+        cpp_root / "lib" / "cmake" / "Caliper" / "CaliperConfig.cmake",
+        cpp_root / "lib" / "cmake" / "Caliper" / "CaliperConfigVersion.cmake",
+        cpp_root / "lib" / "cmake" / "Caliper" / "CaliperTargets.cmake",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "caliper.hpp",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "torch.hpp",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "embed.hpp",
+        cpp_root / "lib" / "libcaliper_cpp.dylib",
+        cpp_root / "lib" / "libcaliper_producer.dylib",
+        cpp_root / "lib" / "libcaliper_embed.dylib",
+    )
+    for expected in expected_files:
+        _assert(expected.is_file(), f"extracted C++ package missing {expected}")
+    _assert(
+        not (cpp_root / "include" / "caliper").exists(),
+        f"extracted C++ package unexpectedly created {cpp_root / 'include' / 'caliper'}",
+    )
+
+    for lib_name in (
+        "libcaliper_cpp.dylib",
+        "libcaliper_producer.dylib",
+        "libcaliper_embed.dylib",
+    ):
+        dylib = cpp_root / "lib" / lib_name
+        _run(
+            ["/usr/bin/codesign", "--verify", "--strict", str(dylib)],
+            env=clean_env,
+            label=f"codesign --verify --strict {lib_name}",
+        )
+        otool_res = _run(
+            ["/usr/bin/otool", "-l", str(dylib)],
+            env=clean_env,
+            label=f"otool -l {lib_name}",
+        )
+        for line in otool_res.stdout.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("path ") and " (" in stripped:
+                rpath_val = stripped[5:].split(" (", 1)[0]
+                _assert(
+                    not rpath_val.startswith("/"),
+                    f"{lib_name} leaked absolute LC_RPATH: {rpath_val!r}",
+                )
+    _log("Caliper C++ archive layout and signatures verified")
 
 
 def _write_acp_stub(stub_path: Path, report_path: Path) -> None:
@@ -1723,6 +1791,8 @@ def main(argv: list[str] | None = None) -> int:
             f'export TEST_LOGIN_MARKER="{LOGIN_MARKER_VALUE}"\n',
             encoding="utf-8",
         )
+
+        _step_cpp_package_check(dist_dir=dist_dir, work_dir=work_dir)
 
         app_bundle, _cli_link, venv_python = _step_install_idempotent(
             dist_dir=dist_dir,
