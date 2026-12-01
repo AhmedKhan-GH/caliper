@@ -184,6 +184,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self.params: dict[str, Param] = {}
         self.actions: dict[str, Action] = {}
         self.interpretation_service = None
+        self.eval_service = None
         self.interpretation_registration_lock = threading.Lock()
         self.queue: collections.deque = collections.deque()
         self.spaces: dict[str, ItemSpace] = {}
@@ -261,8 +262,10 @@ class Controls(_SelectionMixin, _InterventionsMixin):
     def _update_busy(self) -> None:
         self.busy = (self.state in (RUN_NONE, RUN_PAUSING, RUN_STEPPING)
                      or self._npending > 0 or bool(self.queue) or self._report_due
-                     or self._iv_due or (self.interpretation_service is not None
-                                         and self.interpretation_service.pending))
+                     or self._iv_due
+                     or (self.interpretation_service is not None
+                         and self.interpretation_service.pending)
+                     or (self.eval_service is not None and self.eval_service.pending))
 
     def _arm_report(self) -> None:
         if self.state == RUN_RUNNING and not self._report_armed:
@@ -334,6 +337,8 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self._raise_resource_stop()
         if self.interpretation_service is not None:
             self.interpretation_service.step(self.n)
+        if self.eval_service is not None:
+            self.eval_service.step(self.n)
         while True:
             self._raise_resource_stop()
             with self.lock:
@@ -416,7 +421,11 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 with self.lock:
                     if self.state != RUN_PAUSED:
                         return
-                    if not self.queue and not self._npending:
+                    if (not self.queue and not self._npending
+                            and not (self.interpretation_service is not None
+                                     and self.interpretation_service.pending)
+                            and not (self.eval_service is not None
+                                     and self.eval_service.pending)):
                         self.cond.wait(WAIT_POLL_S)
         except BaseException:
             self._release()
@@ -563,13 +572,20 @@ class Controls(_SelectionMixin, _InterventionsMixin):
 
         if op == "interpret":
             from . import _interpret_protocol as protocol
-            from .interp._service import Refused
-            if msg.interpretation["method"] not in protocol.READ_METHODS:
+            method = msg.interpretation["method"]
+            if method not in protocol.READ_METHODS:
                 if not route.transport.may_control(conn):
                     return error(w.ERR_FORBIDDEN, "This connection may not change the run.")
-            service = self.interpretation_service
-            if service is None:
-                return error(INTERPRET_UNSUPPORTED, "The run has no interpretation service.")
+            if method == protocol.EVAL_METHOD:
+                service = self.eval_service
+                if service is None:
+                    return error(INTERPRET_UNSUPPORTED, "The run has no model evaluation service.")
+                from ._watch_eval import Refused as refused_cls
+            else:
+                service = self.interpretation_service
+                if service is None:
+                    return error(INTERPRET_UNSUPPORTED, "The run has no interpretation service.")
+                from .interp._service import Refused as refused_cls
 
             def completed(status, result, refused):
                 route._reply(conn, w.ControlReply(rid, op, status, result=result, error=refused).to_meta())
@@ -578,7 +594,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 queued = (lambda: acknowledge(w.ControlReply(rid, op, w.STATUS_QUEUED).to_meta())) \
                     if acknowledge is not None else None
                 status, result = service.submit(msg.interpretation, completed, acknowledge=queued)
-            except Refused as exc:
+            except refused_cls as exc:
                 return error(exc.code, str(exc))
             with self.lock:
                 self._update_busy()

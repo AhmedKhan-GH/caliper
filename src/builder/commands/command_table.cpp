@@ -1756,6 +1756,13 @@ const Row kRows[] = {
         "run": {"type": "string", "description": "The run's id."},
         "lines": {"type": "array", "maxItems": 200, "items": {"type": "string"}, "description": "The last lines, oldest first."}}})json",
      R"json({"run": "train-1", "lines": 20})json"},
+    {"run.eval", false, false, true,
+     "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run "
+     "state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and "
+     "eval.<module>.act live sources.",
+     R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"values": {"type": "array", "minItems": 1, "maxItems": 16384, "items": {"type": "number"}, "description": "Flat row-major finite float32 input elements, from 1 to 16384 numbers."}, "shape": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "integer", "minimum": 1, "maximum": 16384}, "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches values; defaults to [len(values)]."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model evaluation."}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded evaluation summary, or null while pending."}}})json",
+     R"json({"shape": [1, 1, 2, 2], "values": [0.0, 0.5, 0.5, 1.0]})json"},
 
     // events (design/instruments.md)
     {"events.wait", false, false, false,
@@ -2152,6 +2159,7 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"run.fork", E::run},
     {"run.stop", E::run},
     {"run.logs", E::read},
+    {"run.eval", E::read},
     {"events.wait", E::read},
     {"program.create", E::edit},
     {"program.patch", E::edit},
@@ -2263,7 +2271,8 @@ std::vector<std::pair<std::string, std::string>> command_table_open_paths() {
             {"feature.dictionary", "result.result"}, {"feature.show", "result.result"},
             {"feature.examples", "result.result"}, {"trace.run", "result.result"},
             {"trace.status", "result.result"}, {"trace.read", "result.result"},
-            {"patch.sweep", "result.result"}, {"trace.validate", "result.result"}};
+            {"patch.sweep", "result.result"}, {"trace.validate", "result.result"},
+            {"run.eval", "result.result"}};
 }
 
 }  // namespace caliper_builder

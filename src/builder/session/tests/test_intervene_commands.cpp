@@ -264,7 +264,7 @@ TEST_CASE("interventions: the effect run asks an agent, with a rule key for one 
 
 TEST_CASE("interpretation: every command binds with bounded schema and correct effects") {
     auto session = open_session(fresh_dir("interpret_bound") + "/workspace");
-    for (const char* name : {"feature.dictionary", "feature.show", "feature.examples", "trace.run", "trace.status", "trace.read", "patch.sweep", "trace.validate"}) {
+    for (const char* name : {"feature.dictionary", "feature.show", "feature.examples", "trace.run", "trace.status", "trace.read", "patch.sweep", "trace.validate", "run.eval"}) {
         CAPTURE(name);
         const auto* descriptor = find_command_descriptor(name);
         REQUIRE(descriptor);
@@ -408,5 +408,97 @@ TEST_CASE("interpretation: trace settings reach the transport with unified limit
     CHECK(ok(*session, "trace.read", {{"node_offset", 8192}, {"edge_offset", 262144},
                                      {"node_limit", 256}, {"edge_limit", 256}})["pending"] == true);
     CHECK(err(*session, "trace.read", {{"edge_limit", 257}}) == "command.invalid_args");
+    session->set_run_control(nullptr);
+}
+
+TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, and runs without approval cards") {
+    auto session = open_session(fresh_dir("run_eval") + "/workspace");
+    FakeRun run = training();
+    run.run.control = false;  // Read-only stream still allows run.eval.
+    session->set_run_control(&run);
+
+    // MCP origin succeeds immediately with zero review cards, even in AgentMode::read_only.
+    {
+        const json args = {{"shape", {1, 1, 2, 2}}, {"values", {0.0, 0.5, 0.5, 1.0}}};
+        const CommandResult r = invoke(*session, "run.eval", args, CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        CHECK(session->registry().pending_approvals().empty());
+        CHECK(r.result["pending"] == true);
+        REQUIRE(run.interpretations.size() == 1);
+        CHECK(run.interpretations.back()["shape"] == json::array({1, 1, 2, 2}));
+        REQUIRE(run.interpretations.back()["data_b64"].is_array());
+        REQUIRE(run.interpretations.back()["data_b64"].size() == 1);
+        // Little-endian IEEE-754 float32 for [0.0, 0.5, 0.5, 1.0]:
+        // 00 00 00 00 | 00 00 00 3f | 00 00 00 3f | 00 00 80 3f -> base64 "AAAAAAAAAD8AAAA/AACAPw==".
+        CHECK(run.interpretations.back()["data_b64"][0] == "AAAAAAAAAD8AAAA/AACAPw==");
+
+        // Poll retained request_id without submitting new work.
+        const auto id = r.result["request_id"];
+        const CommandResult polled = invoke(*session, "run.eval", {{"request_id", id}}, CommandOrigin::mcp);
+        REQUIRE(polled.ok);
+        CHECK(polled.result["request_id"] == id);
+        CHECK(run.interpretations.size() == 1);
+    }
+
+    // AgentMode::read_only still admits run.eval for MCP.
+    REQUIRE(session->set_agent_mode(AgentPrincipal::mcp, AgentMode::read_only).ok());
+    {
+        const CommandResult r = invoke(*session, "run.eval", {{"values", {1.0, 2.0, 3.0}}}, CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        CHECK(session->registry().pending_approvals().empty());
+        REQUIRE(run.interpretations.size() == 2);
+        // Omitted shape defaults to [values.size()].
+        CHECK(run.interpretations.back()["shape"] == json::array({3}));
+    }
+
+    // UI piece origin (CommandOrigin::agent, client = "piece") runs with zero review cards.
+    {
+        CommandInvocation inv;
+        inv.name = "run.eval";
+        inv.args = {{"shape", {1, 1, 28, 28}}, {"values", json::array()}};
+        for (int i = 0; i < 784; ++i) inv.args["values"].push_back(static_cast<double>(i) / 784.0);
+        inv.origin = CommandOrigin::agent;
+        inv.client = "piece";
+        const CommandResult r = session->registry().invoke(inv);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        CHECK(session->registry().pending_approvals().empty());
+        REQUIRE(run.interpretations.size() == 3);
+        const auto& chunks = run.interpretations.back()["data_b64"];
+        REQUIRE(chunks.size() == 2);
+        CHECK(chunks[0].get<std::string>().size() == 4096);
+        CHECK(chunks[1].get<std::string>().size() == 88);
+    }
+
+    // Max size (16,384 floats) packs into exactly 22 chunks <= 4,096 chars each.
+    {
+        json values = json::array();
+        for (int i = 0; i < 16384; ++i) values.push_back(0.25);
+        const CommandResult r = invoke(*session, "run.eval", {{"shape", {1, 1, 128, 128}}, {"values", values}},
+                                       CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        REQUIRE(run.interpretations.size() == 4);
+        const auto& chunks = run.interpretations.back()["data_b64"];
+        REQUIRE(chunks.size() == 22);
+        for (const auto& c : chunks) CHECK(c.get<std::string>().size() <= 4096);
+    }
+
+    // Invalid requests stop before the transport with command.invalid_args.
+    CHECK(err(*session, "run.eval", json::object(), CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", json::array()}}, CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"shape", {2, 2}}, {"values", {1.0, 2.0, 3.0}}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"shape", {1, 1, 1, 1, 1, 1, 1, 1, 1}}, {"values", {1.0}}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"shape", {1.0, 2.0}}, {"values", {1.0, 2.0}}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1e300}}}, CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"request_id", 1}, {"values", {1.0}}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    {
+        json too_many = json::array();
+        for (int i = 0; i < 16385; ++i) too_many.push_back(0.0);
+        CHECK(err(*session, "run.eval", {{"values", too_many}}, CommandOrigin::mcp) == "command.invalid_args");
+    }
+    CHECK(run.interpretations.size() == 4);
     session->set_run_control(nullptr);
 }

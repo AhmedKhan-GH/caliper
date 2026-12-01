@@ -352,7 +352,8 @@ json RunConnection::interpret(const std::string& method, const json& params, std
         return error(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id.");
     if (state_ != State::open) return error(caliper_codes::kRunNotAttached, "The run connection is closed.");
     if (!interpretation_) return error(caliper_codes::kInterpretUnsupported, "The producer did not announce interpretation.");
-    const bool read = method.rfind("feature.",0) == 0 || method == "trace.read" || method == "trace.status";
+    const bool read = method.rfind("feature.",0) == 0 || method == "trace.read" ||
+        method == "trace.status" || method == "run.eval";
     if (!read && !control_allowed_) return error(caliper_codes::kRunControlNotAllowed, "The connection cannot change the run.");
     if (!request) {
         if (interpretation_replies_.size() >= 64) {

@@ -14,6 +14,7 @@ The run commands act on the script attached to the app. The app sends each reque
 | `run.set_param` | `name`, `value` | `name`, `value`, `pending` |
 | `run.action` | `name` | `name`, `queued` |
 | `run.pause` | `op` (`pause`, `resume` or `step`), `count` (1 to 1,000,000, for `step`) | `op`, `state` |
+| `run.eval` | `values` (1 to 16,384 finite numbers), optional `shape` (1 to 8 positive integers), or `request_id` | `request_id`, `pending`, `result` |
 
 `run.state` changes nothing. Its `state` is `none` before the first step of the script, then `running`, `pausing`, `paused` or `stepping`. The key `step` is the count of `caliper.step()` calls, or null before the first one. The key `steps_left` counts the steps that remain while the run steps, and it is null otherwise. Each entry of `params` has `name`, `type` (`number`, `integer`, `boolean` or `choice`), `value`, `pending`, and when the script gave them, `min`, `max`, `log`, `choices` and `help`. Each entry of `actions` has `name`, `help`, `running` and `queued`. The keys `script` and `why_not` are absent when they do not apply.
 
@@ -23,7 +24,7 @@ The run commands act on the script attached to the app. The app sends each reque
 
 ## Approval Rules
 
-A run command is of the effect class `run`. It changes the running script and nothing in the workspace. It has no undo, and the journal does not record it. The origins `agent` and `mcp` need your approval. The origins `ui`, `builder` and `api` run it at once.
+The mutating run commands (`run.set_param`, `run.action`, and `run.pause`) have the effect class `run`. Each changes the running script and nothing in the workspace. It has no undo, and the journal does not record it. The origins `agent` and `mcp` need your approval. The origins `ui`, `builder` and `api` run it at once. `run.state` and `run.eval` have the effect class `read` and run with no card.
 
 | Mode | A `run` command |
 |---|---|
@@ -50,6 +51,16 @@ Each error has a code and one plain sentence.
 | `run.refused` | The script or the hub refused the request, with its message |
 
 A script allows control when it starts its server with `caliper.serve(control=True)`, which is the default. A hub allows control only when you start it with `--allow-control`. Thus you decide at the start of the run, and the agent cannot change it. The shared memory session of `caliper.show` takes no control. The run control needs the network connection that `caliper.watch` starts.
+
+## Read-Only Model Evaluation
+
+The command `run.eval` (`run_eval` in Caliper MCP and `cmd.run("run.eval", { shape = ..., values = ... })` in `ui.luau`) evaluates a custom input tensor on the attached watched model. It accepts `values`, a flat row-major array of 1 to `16,384` finite `float32` numbers. An optional `shape` holds 1 to `8` positive integers whose product matches the length of `values`. When `shape` is absent, the shape defaults to `[len(values)]`. Passing `request_id` alone polls a retained reply without another forward pass.
+
+The builder encodes `values` into little-endian IEEE-754 `float32` bytes split across at most `22` base64 chunks of `4,096` bytes each. During rapid pointer drags, `RunControls` keeps at most one `run.eval` request in flight and overwrites one pending slot with the newest input. As soon as the active reply arrives, the transport sends the newest pending input immediately. Rapid UI piece updates thus stay responsive and never trigger `interpret.busy`.
+
+Every completed evaluation publishes live sources on the watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile to `[C, H, W]` for `sources.tensor(slot)`. Panels can bind those sources beside training views while training plots stay unchanged.
+
+`run.eval` carries `effect = "read"` and shows no review card for UI pieces (`client = "piece"`), read-only viewers, or `AgentMode::read_only` sessions. Review cards guard commands that alter the run or the workspace. `run.eval` runs under `torch.no_grad()` and `internal_forward()`. It saves and restores every submodule `training` flag and device RNG state, and it suspends interventions for the pass. It leaves optimizer state, parameter gradients, loss records, training `<module>.act` views, and step count untouched. Input validation bounds every payload to `16,384` finite `float32` elements and rank `8`, and latest-wins coalescing bounds in-flight work to one request.
 
 ## Intervention Commands
 
