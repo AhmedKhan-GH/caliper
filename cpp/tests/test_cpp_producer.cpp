@@ -111,7 +111,12 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
     }
 
     caliper::Session sess;
-    sess.serve({.port = 0, .script = "producer_test", .control = true, .programs = true});
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "producer_test";
+    serve_opts.control = true;
+    serve_opts.programs = true;
+    sess.serve(serve_opts);
     REQUIRE(sess.serving());
 
     // Producer runtime must NOT be loaded before any PROGRAM arrives.

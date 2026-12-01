@@ -19,11 +19,14 @@
 #if defined(_WIN32)
 #  if defined(CALIPER_CPP_EXPORTS)
 #    define CALIPER_CPP_API __declspec(dllexport)
+#    define CALIPER_CPP_EXTERN_TEMPLATE_API
 #  else
 #    define CALIPER_CPP_API __declspec(dllimport)
+#    define CALIPER_CPP_EXTERN_TEMPLATE_API __declspec(dllimport)
 #  endif
 #else
 #  define CALIPER_CPP_API __attribute__((visibility("default")))
+#  define CALIPER_CPP_EXTERN_TEMPLATE_API __attribute__((visibility("default")))
 #endif
 
 namespace caliper {
@@ -298,7 +301,7 @@ struct SceneImpl;
 }  // namespace detail
 
 template <typename T>
-class CALIPER_CPP_API ParamHandle {
+class ParamHandle {
 public:
     ParamHandle() = default;
     explicit ParamHandle(std::shared_ptr<detail::ParamImpl> impl) : impl_(std::move(impl)) {}
@@ -607,10 +610,10 @@ private:
 };
 
 // Explicit template instantiations exported from libcaliper_cpp.
-extern template class CALIPER_CPP_API ParamHandle<double>;
-extern template class CALIPER_CPP_API ParamHandle<int64_t>;
-extern template class CALIPER_CPP_API ParamHandle<bool>;
-extern template class CALIPER_CPP_API ParamHandle<std::string>;
+extern template class CALIPER_CPP_EXTERN_TEMPLATE_API ParamHandle<double>;
+extern template class CALIPER_CPP_EXTERN_TEMPLATE_API ParamHandle<int64_t>;
+extern template class CALIPER_CPP_EXTERN_TEMPLATE_API ParamHandle<bool>;
+extern template class CALIPER_CPP_EXTERN_TEMPLATE_API ParamHandle<std::string>;
 
 // ---- Process default session convenience functions --------------------------
 

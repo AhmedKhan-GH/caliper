@@ -14,7 +14,9 @@
 #include "net/json.h"
 #include "net/wire.h"
 #include "sha256.h"
-#include "test_viewer_helper.h"
+#if !defined(_WIN32)
+#  include "test_viewer_helper.h"
+#endif
 
 #include <array>
 #include <atomic>
@@ -88,26 +90,56 @@ bool has_view(const wire::Views& v, const std::string& name) {
 
 }  // namespace
 
+TEST_CASE("from_torch converts contiguous, strided, and typed CPU tensors cleanly") {
+    auto t_base = torch::arange(1, 7, torch::kFloat32).reshape({3, 2});
+    auto t_strided = t_base.t();  // shape (2, 3), non-contiguous
+    CHECK_FALSE(t_strided.is_contiguous());
+    auto tv = caliper::from_torch(t_strided);
+    CHECK(tv.device.is_cpu());
+    CHECK(tv.dtype == caliper::DType::F32);
+    CHECK(tv.shape == std::vector<int64_t>{2, 3});
+    CHECK_FALSE(tv.is_contiguous());
+    CHECK(tv.data != nullptr);
+
+    auto t_u8 = torch::zeros({4, 5, 3}, torch::kUInt8);
+    auto tv_u8 = caliper::from_torch(t_u8);
+    CHECK(tv_u8.dtype == caliper::DType::U8);
+    CHECK(tv_u8.shape == std::vector<int64_t>{4, 5, 3});
+}
+
+#if !defined(_WIN32)
 TEST_CASE("from_torch and tensor overloads work on CPU (contiguous, strided, typed)") {
     caliper::Session sess;
-    sess.serve({.port = 0, .script = "torch_cpu_test"});
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "torch_cpu_test";
+    sess.serve(serve_opts);
 
     // Strided transposed float tensor
     auto t_base = torch::arange(1, 7, torch::kFloat32).reshape({3, 2});
     auto t_strided = t_base.t();  // shape (2, 3), non-contiguous
     CHECK_FALSE(t_strided.is_contiguous());
-    REQUIRE(caliper::show(sess, t_strided, "hm", {.rate_hz = 0.0}));
+    caliper::ShowOptions show_now;
+    show_now.rate_hz = 0.0;
+    REQUIRE(caliper::show(sess, t_strided, "hm", show_now));
 
     // Points + scalar aux
     auto pts = torch::tensor({{0.0f, 1.0f, 2.0f}, {3.0f, 4.0f, 5.0f}}, torch::kFloat32);
     auto aux = torch::tensor({0.2f, 0.8f}, torch::kFloat32);
-    REQUIRE(caliper::points(sess, pts, aux, "cloud", {.rate_hz = 0.0}));
+    caliper::PointsOptions pts_now;
+    pts_now.rate_hz = 0.0;
+    REQUIRE(caliper::points(sess, pts, aux, "cloud", pts_now));
 
     // Series from tensor + Histogram from tensor
     auto ser = torch::tensor({1.25f, 0.75f, 0.5f}, torch::kFloat32);
     REQUIRE(caliper::series(sess, ser, "curve"));
     auto hvals = torch::linspace(0.0f, 1.0f, 32);
-    REQUIRE(caliper::histogram(sess, hvals, "dist", {.bins = 8, .min = 0.0, .max = 1.0, .rate_hz = 0.0}));
+    caliper::HistogramOptions hist_opts;
+    hist_opts.bins = 8;
+    hist_opts.min = 0.0;
+    hist_opts.max = 1.0;
+    hist_opts.rate_hz = 0.0;
+    REQUIRE(caliper::histogram(sess, hvals, "dist", hist_opts));
 
     caliper_test::TestViewer viewer;
     REQUIRE(viewer.connect(sess.stream_url()));
@@ -151,7 +183,12 @@ TEST_CASE("from_torch zero-copy MPS tensors stream views and drive GPU confusion
     }
 
     caliper::Session sess;
-    sess.serve({.port = 0, .script = "torch_mps_test", .control = true, .programs = true});
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "torch_mps_test";
+    serve_opts.control = true;
+    serve_opts.programs = true;
+    sess.serve(serve_opts);
     sess.set_pre_program_sync([]() { torch::mps::commit(); });
 
     // Show an MPS heatmap via lazy to_cpu staging
@@ -160,7 +197,9 @@ TEST_CASE("from_torch zero-copy MPS tensors stream views and drive GPU confusion
     auto tv_hm = caliper::from_torch(mps_hm);
     CHECK(tv_hm.device.is_metal());
     CHECK(tv_hm.native_handle != nullptr);
-    REQUIRE(caliper::show(sess, mps_hm, "mps_hm", {.rate_hz = 0.0}));
+    caliper::ShowOptions show_now;
+    show_now.rate_hz = 0.0;
+    REQUIRE(caliper::show(sess, mps_hm, "mps_hm", show_now));
 
     // Publish MPS logits & labels zero-copy via DLPack and execute WGSL confusion kernel
     constexpr int64_t N = 256;
@@ -271,7 +310,10 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     caliper::Session sess;
     sess.set_release_grace_ms(200);
     // One-line watch on model + optimizer (starts serve() automatically on sess!)
-    auto handle = caliper::watch(*model, optimizer, {.rate_hz = 0.0, .session = &sess});
+    caliper::WatchOptions watch_opts;
+    watch_opts.rate_hz = 0.0;
+    watch_opts.session = &sess;
+    auto handle = caliper::watch(*model, optimizer, watch_opts);
     REQUIRE(handle.active());
     REQUIRE(sess.serving());
     CHECK(handle.modules().size() == 2);
@@ -437,3 +479,4 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     viewer.close();
     sess.close();
 }
+#endif

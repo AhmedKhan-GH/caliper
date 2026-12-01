@@ -8,7 +8,9 @@
 #include "caliper/live_net.h"
 #include "net/json.h"
 #include "net/wire.h"
-#include "test_viewer_helper.h"
+#if !defined(_WIN32)
+#  include "test_viewer_helper.h"
+#endif
 
 #include <array>
 #include <cstring>
@@ -130,6 +132,7 @@ TEST_CASE("wire golden invalid fixtures: v3 and v3_2 invalid frames rejected") {
     }
 }
 
+#if !defined(_WIN32)
 TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, SELECTION, and 3.2 piece SCENE frames") {
     caliper::Session sess;
     caliper::ServeOptions so;
@@ -143,7 +146,11 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     sess.show(caliper::TensorView::from_vector(mat, {2, 3}), "grid");
     sess.series(0.5, "loss");
     sess.series(0.25, "loss");
-    auto p_lr = sess.param("lr", 0.01, {.min = 0.0001, .max = 1.0, .log = true});
+    caliper::ParamOptions lr_opts;
+    lr_opts.min = 0.0001;
+    lr_opts.max = 1.0;
+    lr_opts.log = true;
+    auto p_lr = sess.param("lr", 0.01, lr_opts);
     auto act = sess.action("snap", []() { return std::string("ok"); });
     auto sp = sess.items("samples");
     sp.select({1, 3, 5});
@@ -151,8 +158,11 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     auto sc = sess.scene("world", true);
     std::vector<float> centers = {0.0f, 0.0f, 0.0f, 1.0f, 2.0f, 3.0f};
     std::vector<float> halves = {0.5f, 0.5f, 0.5f, 0.25f, 0.25f, 0.25f};
+    caliper::SceneBoxesOptions box_opts;
+    box_opts.fill = true;
+    box_opts.rate_hz = 0.0;
     sc.boxes("boxes", caliper::TensorView::from_vector(centers, {2, 3}),
-             caliper::TensorView::from_vector(halves, {2, 3}), {.fill = true, .rate_hz = 0.0});
+             caliper::TensorView::from_vector(halves, {2, 3}), box_opts);
     sc.classes({{0, "bg", std::array<uint8_t, 4>{10, 20, 30, 255}}, {1, "fg", std::nullopt}});
     std::array<float, 16> id_mat = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1};
     sc.transform("boxes", id_mat);
@@ -262,3 +272,4 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     viewer.close();
     sess.close();
 }
+#endif

@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -312,11 +313,11 @@ inline std::array<uint8_t, 4> viridis_rgba(float t) {
         {0.369f, 0.789f, 0.383f},
         {0.993f, 0.906f, 0.144f},
     }};
-    const float u = std::max(0.0f, std::min(1.0f, t)) * 4.0f;
-    const size_t i = std::min<size_t>(3, static_cast<size_t>(std::floor(u)));
+    const float u = (std::max)(0.0f, (std::min)(1.0f, t)) * 4.0f;
+    const size_t i = (std::min)(size_t(3), static_cast<size_t>(std::floor(u)));
     const float f = u - static_cast<float>(i);
     auto to_u8 = [](float x) -> uint8_t {
-        const float c = std::max(0.0f, std::min(1.0f, x));
+        const float c = (std::max)(0.0f, (std::min)(1.0f, x));
         return static_cast<uint8_t>(std::lround(c * 255.0f));
     };
     return {
@@ -392,7 +393,7 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
             bool any = false;
             for (const auto& m : mods) {
                 if (m.last_mean_abs.has_value() && std::isfinite(*m.last_mean_abs)) {
-                    max_m = std::max(max_m, *m.last_mean_abs);
+                    max_m = (std::max)(max_m, *m.last_mean_abs);
                     any = true;
                 }
             }
@@ -665,7 +666,7 @@ struct WatchDispatcher {
             const size_t midx = ctx->matches[k].mod_idx;
             for (size_t j = stack.size(); j-- > 0;) {
                 if (stack[j].st == st && stack[j].mod_idx == midx) {
-                    stack.erase(stack.begin() + static_cast<ptrdiff_t>(j));
+                    stack.erase(stack.begin() + static_cast<std::ptrdiff_t>(j));
                     break;
                 }
             }
@@ -860,7 +861,7 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
 
             if (p.dim() >= 2 && opts.groups && weight_sources.size() < 64) {
                 const int64_t out_d = p.size(0);
-                const int64_t in_d = p.numel() / std::max<int64_t>(1, out_d);
+                const int64_t in_d = p.numel() / (std::max)(int64_t(1), out_d);
                 OfferSource ws;
                 ws.name = pname;
                 ws.dims = {"out", "in"};
@@ -904,7 +905,7 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
         }
 
         param_counts.push_back(mi.param_count);
-        max_params = std::max(max_params, mi.param_count);
+        max_params = (std::max)(max_params, mi.param_count);
         st->module_names.push_back(label);
         st->mods.push_back(std::move(mi));
     }

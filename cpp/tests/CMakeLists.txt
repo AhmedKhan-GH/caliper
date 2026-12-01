@@ -15,11 +15,15 @@ target_compile_definitions(caliper_cpp_wire_tests PRIVATE
     CALIPER_WIRE_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/wire_v3"
 )
 set_target_properties(caliper_cpp_wire_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-if(APPLE)
+if(APPLE OR UNIX)
     set_target_properties(caliper_cpp_wire_tests PROPERTIES BUILD_RPATH "$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
 add_test(NAME caliper_cpp_wire_tests COMMAND caliper_cpp_wire_tests)
 set_tests_properties(caliper_cpp_wire_tests PROPERTIES LABELS "cpp;wire" TIMEOUT 120)
+if(WIN32)
+    set_tests_properties(caliper_cpp_wire_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
+endif()
 
 # 2. Core sending tests (otool isolation, local shm, serve, Hub connect, data views, scenes, controls)
 add_executable(caliper_cpp_sending_tests test_cpp_sending.cpp)
@@ -37,11 +41,15 @@ target_compile_definitions(caliper_cpp_sending_tests PRIVATE
     CALIPER_CPP_TEST_SCRATCH_DIR="${_cpp_test_scratch}"
 )
 set_target_properties(caliper_cpp_sending_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-if(APPLE)
+if(APPLE OR UNIX)
     set_target_properties(caliper_cpp_sending_tests PROPERTIES BUILD_RPATH "$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
 add_test(NAME caliper_cpp_sending_tests COMMAND caliper_cpp_sending_tests)
 set_tests_properties(caliper_cpp_sending_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 120)
+if(WIN32)
+    set_tests_properties(caliper_cpp_sending_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
+endif()
 
 # 3. Lazy GPU producer runtime tests (Apple Metal)
 if(APPLE AND TARGET caliper_producer_shared)
@@ -116,4 +124,9 @@ if(CALIPER_WITH_TORCH)
         RUN_SERIAL TRUE
         RESOURCE_LOCK "gpu"
     )
+    if(WIN32)
+        set_tests_properties(caliper_cpp_torch_tests PROPERTIES
+            ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>;PATH=path_list_prepend:${LIBTORCH_DIR}/lib")
+    endif()
 endif()

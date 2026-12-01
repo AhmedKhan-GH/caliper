@@ -7,10 +7,12 @@
 #include <caliper/caliper.hpp>
 
 #include "caliper/live_net.h"
-#include "net/hub.h"
 #include "net/json.h"
 #include "net/wire.h"
-#include "test_viewer_helper.h"
+#if !defined(_WIN32)
+#  include "net/hub.h"
+#  include "test_viewer_helper.h"
+#endif
 
 #include <array>
 #include <atomic>
@@ -80,22 +82,29 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
     // 1. Strided f32 heatmap (transposed 2x3 from 3x2 backing array)
     std::vector<float> backing = {1.0f, 4.0f, 2.0f, 5.0f, 3.0f, 6.0f};
     auto strided = caliper::TensorView::from_cpu(backing.data(), caliper::DType::F32, {2, 3}, {1, 2});
-    REQUIRE(sess.show(strided, "strided_hm", {.cmap = "magma", .rate_hz = 0.0}));
+    caliper::ShowOptions show_magma;
+    show_magma.cmap = "magma";
+    show_magma.rate_hz = 0.0;
+    REQUIRE(sess.show(strided, "strided_hm", show_magma));
 
     // 2. f16 heatmap (IEEE 754 half: 1.0 = 0x3C00, 2.0 = 0x4000, -1.0 = 0xBC00, 0.5 = 0x3800)
     std::vector<uint16_t> f16_data = {0x3C00, 0x4000, 0xBC00, 0x3800};
     auto f16_tv = caliper::TensorView::from_cpu(f16_data.data(), caliper::DType::F16, {2, 2});
-    REQUIRE(sess.show(f16_tv, "half_hm", {.rate_hz = 0.0}));
+    caliper::ShowOptions show_now;
+    show_now.rate_hz = 0.0;
+    REQUIRE(sess.show(f16_tv, "half_hm", show_now));
 
     // 3. RGB u8 image (2x2x3 -> promoted to RGBA u8)
     std::vector<uint8_t> rgb = {255, 0, 0, 0, 255, 0, 0, 0, 255, 128, 128, 128};
-    REQUIRE(sess.show(caliper::TensorView::from_vector(rgb, {2, 2, 3}), "img", {.rate_hz = 0.0}));
+    REQUIRE(sess.show(caliper::TensorView::from_vector(rgb, {2, 2, 3}), "img", show_now));
 
     // 4. 2D points with scalar aux
     std::vector<float> xy = {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
     std::vector<float> aux = {0.25f, 0.5f, 0.75f};
+    caliper::PointsOptions pts_now;
+    pts_now.rate_hz = 0.0;
     REQUIRE(sess.points(caliper::TensorView::from_vector(xy, {3, 2}),
-                        caliper::TensorView::from_vector(aux, {3}), "pts", {.rate_hz = 0.0}));
+                        caliper::TensorView::from_vector(aux, {3}), "pts", pts_now));
 
     // 5. Series ring buffer
     REQUIRE(sess.series(1.5, "loss"));
@@ -104,7 +113,12 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
 
     // 6. Histogram
     std::vector<float> vals = {0.0f, 0.1f, 0.2f, 0.9f, 1.0f};
-    REQUIRE(sess.histogram(caliper::TensorView::from_vector(vals), "hist", {.bins = 4, .min = 0.0, .max = 1.0, .rate_hz = 0.0}));
+    caliper::HistogramOptions hist_opts;
+    hist_opts.bins = 4;
+    hist_opts.min = 0.0;
+    hist_opts.max = 1.0;
+    hist_opts.rate_hz = 0.0;
+    REQUIRE(sess.histogram(caliper::TensorView::from_vector(vals), "hist", hist_opts));
 
     // Inspect shared memory control block & segments directly
     const std::string ctl_name = "/" + lo.session + "-ctl";
@@ -209,9 +223,13 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
 }
 #endif
 
+#if !defined(_WIN32)
 TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosaic tiles") {
     caliper::Session sess;
-    sess.serve({.port = 0, .script = "offer_test"});
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "offer_test";
+    sess.serve(serve_opts);
 
     // Source 0: (2, 2, 2) tensor with distinct values per channel
     std::vector<float> a_data = {
@@ -235,7 +253,10 @@ TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosa
     s1.dtype = caliper::DType::F32;
     s1.getter = [&]() { return caliper::TensorView::from_vector(b_data, {2, 3}); };
 
-    sess.offer("layers", {s0, s1}, {.kind = caliper::ViewKind::Heatmap, .rate_hz = 0.0});
+    caliper::OfferOptions offer_opts;
+    offer_opts.kind = caliper::ViewKind::Heatmap;
+    offer_opts.rate_hz = 0.0;
+    sess.offer("layers", {s0, s1}, offer_opts);
 
     caliper_test::TestViewer viewer;
     REQUIRE(viewer.connect(sess.stream_url()));
@@ -370,15 +391,21 @@ TEST_CASE("connect() streams views and 3.2 piece scenes through caliper_net::Hub
                                CALIPER_NET_TOKEN_PARAM + "=" + hopt.token;
 
     caliper::Session sess;
-    sess.connect(hub_ws, {.script = "hub_producer"});
+    caliper::ConnectOptions conn_opts;
+    conn_opts.script = "hub_producer";
+    sess.connect(hub_ws, conn_opts);
     REQUIRE(sess.wait_connected(5000));
     CHECK(sess.connected());
 
     std::vector<float> mat = {7.0f, 8.0f, 9.0f, 10.0f};
-    sess.show(caliper::TensorView::from_vector(mat, {2, 2}), "weights", {.rate_hz = 0.0});
+    caliper::ShowOptions show_now;
+    show_now.rate_hz = 0.0;
+    sess.show(caliper::TensorView::from_vector(mat, {2, 2}), "weights", show_now);
     auto sc = sess.scene("sim", true);
     std::vector<float> pts = {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
-    sc.points("cloud", caliper::TensorView::from_vector(pts, {2, 3}), {.rate_hz = 0.0});
+    caliper::ScenePointsOptions sp_now;
+    sp_now.rate_hz = 0.0;
+    sc.points("cloud", caliper::TensorView::from_vector(pts, {2, 3}), sp_now);
 
     caliper_test::TestViewer viewer;
     REQUIRE(viewer.connect(hub_ws));
@@ -418,7 +445,10 @@ TEST_CASE("connect() streams views and 3.2 piece scenes through caliper_net::Hub
 
 TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     caliper::Session sess;
-    sess.serve({.port = 0, .script = "scene_test"});
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "scene_test";
+    sess.serve(serve_opts);
     auto sc = sess.scene("all_parts", true);
 
     caliper_test::TestViewer viewer;
@@ -438,15 +468,20 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     // Points
     std::vector<float> p3 = {0, 0, 0, 1, 2, 3};
     std::vector<float> pval = {0.1f, 0.9f};
-    REQUIRE(sc.points("p", caliper::TensorView::from_vector(p3, {2, 3}),
-                      {.values = caliper::TensorView::from_vector(pval), .rate_hz = 0.0}));
+    caliper::ScenePointsOptions sp_opts;
+    sp_opts.values = caliper::TensorView::from_vector(pval);
+    sp_opts.rate_hz = 0.0;
+    REQUIRE(sc.points("p", caliper::TensorView::from_vector(p3, {2, 3}), sp_opts));
     wire::SceneUpdate u_pts;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(&u_pts, [](const wire::SceneUpdate& u) { return u.part == "points"; }));
     CHECK(u_pts.piece.find("name")->as_string() == "points");
 
     // Lines
     std::vector<float> l3 = {0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0};
-    REQUIRE(sc.lines("l", caliper::TensorView::from_vector(l3, {4, 3}), {.mode = "segments", .rate_hz = 0.0}));
+    caliper::SceneLinesOptions sl_opts;
+    sl_opts.mode = "segments";
+    sl_opts.rate_hz = 0.0;
+    REQUIRE(sc.lines("l", caliper::TensorView::from_vector(l3, {4, 3}), sl_opts));
     wire::SceneUpdate u_lines;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(&u_lines, [](const wire::SceneUpdate& u) { return u.part == "lines"; }));
     CHECK(u_lines.piece.find("name")->as_string() == "lines");
@@ -454,8 +489,10 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     // Arrows
     std::vector<float> orig = {0, 0, 0};
     std::vector<float> vec = {0, 1, 0};
+    caliper::SceneArrowsOptions sa_opts;
+    sa_opts.rate_hz = 0.0;
     REQUIRE(sc.arrows("a", caliper::TensorView::from_vector(orig, {1, 3}),
-                      caliper::TensorView::from_vector(vec, {1, 3}), {.rate_hz = 0.0}));
+                      caliper::TensorView::from_vector(vec, {1, 3}), sa_opts));
     wire::SceneUpdate u_arr;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(&u_arr, [](const wire::SceneUpdate& u) { return u.part == "arrows"; }));
     CHECK(u_arr.piece.find("name")->as_string() == "arrows");
@@ -463,8 +500,10 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     // Mesh
     std::vector<float> mpos = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     std::vector<int32_t> midx = {0, 1, 2};
-    REQUIRE(sc.mesh("m", caliper::TensorView::from_vector(mpos, {3, 3}),
-                    {.indices = caliper::TensorView::from_vector(midx, {1, 3}), .rate_hz = 0.0}));
+    caliper::SceneMeshOptions sm_opts;
+    sm_opts.indices = caliper::TensorView::from_vector(midx, {1, 3});
+    sm_opts.rate_hz = 0.0;
+    REQUIRE(sc.mesh("m", caliper::TensorView::from_vector(mpos, {3, 3}), sm_opts));
     wire::SceneUpdate u_mesh;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(&u_mesh, [](const wire::SceneUpdate& u) { return u.part == "mesh"; }));
     CHECK(u_mesh.piece.find("name")->as_string() == "mesh");
@@ -482,21 +521,27 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(&u_cam, [](const wire::SceneUpdate& u) { return u.part == "camera"; }));
 
     std::vector<uint8_t> rgba(2 * 2 * 4, 200);
-    REQUIRE(sc.image("cam/rgb", caliper::TensorView::from_vector(rgba, {2, 2, 4}), {.rate_hz = 0.0}));
+    caliper::SceneImageOptions si_opts;
+    si_opts.rate_hz = 0.0;
+    REQUIRE(sc.image("cam/rgb", caliper::TensorView::from_vector(rgba, {2, 2, 4}), si_opts));
     wire::SceneUpdate u_img;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(
         &u_img, [](const wire::SceneUpdate& u) { return u.part == "image" && u.path == "cam/rgb"; }));
     CHECK(u_img.piece.find("name")->as_string() == "image");
 
     std::vector<float> dep = {1.0f, 2.0f, 3.0f, 4.0f};
-    REQUIRE(sc.depth("cam/depth", caliper::TensorView::from_vector(dep, {2, 2}), {.rate_hz = 0.0}));
+    caliper::SceneDepthOptions sd_opts;
+    sd_opts.rate_hz = 0.0;
+    REQUIRE(sc.depth("cam/depth", caliper::TensorView::from_vector(dep, {2, 2}), sd_opts));
     wire::SceneUpdate u_dep;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(
         &u_dep, [](const wire::SceneUpdate& u) { return u.part == "image" && u.path == "cam/depth"; }));
     CHECK(u_dep.piece.find("name")->as_string() == "depth");
 
     std::vector<uint8_t> seg = {0, 1, 2, 3};
-    REQUIRE(sc.segmentation("cam/seg", caliper::TensorView::from_vector(seg, {2, 2}), {.rate_hz = 0.0}));
+    caliper::SceneSegmentationOptions ss_opts;
+    ss_opts.rate_hz = 0.0;
+    REQUIRE(sc.segmentation("cam/seg", caliper::TensorView::from_vector(seg, {2, 2}), ss_opts));
     wire::SceneUpdate u_seg;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(
         &u_seg, [](const wire::SceneUpdate& u) { return u.part == "image" && u.path == "cam/seg"; }));
@@ -514,13 +559,26 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
 
 TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/step/resume, grace, control=false, items") {
     caliper::Session sess;
-    sess.serve({.port = 0, .script = "ctl_test", .control = true});
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "ctl_test";
+    serve_opts.control = true;
+    sess.serve(serve_opts);
     sess.set_release_grace_ms(150);
 
-    auto lr = sess.param("lr", 0.01, {.min = 0.001, .max = 1.0, .log = true});
-    auto k = sess.param("k", int64_t(4), {.min = 1.0, .max = 10.0});
+    caliper::ParamOptions lr_opts;
+    lr_opts.min = 0.001;
+    lr_opts.max = 1.0;
+    lr_opts.log = true;
+    auto lr = sess.param("lr", 0.01, lr_opts);
+    caliper::ParamOptions k_opts;
+    k_opts.min = 1.0;
+    k_opts.max = 10.0;
+    auto k = sess.param("k", int64_t(4), k_opts);
     auto flag = sess.param("flag", false);
-    auto mode = sess.param("mode", "sgd", {.choices = {"sgd", "adam"}});
+    caliper::ParamOptions mode_opts;
+    mode_opts.choices = {"sgd", "adam"};
+    auto mode = sess.param("mode", "sgd", mode_opts);
     auto note = sess.param("note", "init");
 
     std::vector<std::string> action_log;
@@ -534,8 +592,12 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
     });
 
     std::vector<int64_t> last_sel;
-    auto sp = sess.items("batch", {.on_select = [&](const std::vector<int64_t>& ids) { last_sel = ids; }});
-    sess.series(1.0, "loss", {.items = "batch"});
+    caliper::ItemSpaceOptions sp_opts;
+    sp_opts.on_select = [&](const std::vector<int64_t>& ids) { last_sel = ids; };
+    auto sp = sess.items("batch", sp_opts);
+    caliper::SeriesOptions loss_opts;
+    loss_opts.items = "batch";
+    sess.series(1.0, "loss", loss_opts);
 
     caliper_test::TestViewer viewer;
     REQUIRE(viewer.connect(sess.stream_url()));
@@ -746,7 +808,11 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
     // control = false refuses CONTROL with forbidden
     {
         caliper::Session ro;
-        ro.serve({.port = 0, .script = "readonly_test", .control = false});
+        caliper::ServeOptions ro_opts;
+        ro_opts.port = 0;
+        ro_opts.script = "readonly_test";
+        ro_opts.control = false;
+        ro.serve(ro_opts);
         auto p = ro.param("x", 1.0);
         caliper_test::TestViewer v2;
         wire::Welcome w;
@@ -768,3 +834,4 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         ro.close();
     }
 }
+#endif

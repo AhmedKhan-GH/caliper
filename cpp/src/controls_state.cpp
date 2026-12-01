@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -544,7 +545,7 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
     if (details_cb && !sorted.empty()) {
         std::vector<int64_t> sub(
             sorted.begin(),
-            sorted.begin() + static_cast<ptrdiff_t>(std::min<size_t>(sorted.size(), CALIPER_NET_MAX_DETAIL_ITEMS)));
+            sorted.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(sorted.size(), CALIPER_NET_MAX_DETAIL_ITEMS)));
         try {
             const std::string dj = details_cb(sub);
             if (!dj.empty()) {

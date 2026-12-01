@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -1304,8 +1305,8 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, i
                 }
             }
             cur = std::move(next);
-            cur_shape.erase(cur_shape.begin() + static_cast<ptrdiff_t>(axis));
-            cur_names.erase(cur_names.begin() + static_cast<ptrdiff_t>(axis));
+            cur_shape.erase(cur_shape.begin() + static_cast<std::ptrdiff_t>(axis));
+            cur_names.erase(cur_names.begin() + static_cast<std::ptrdiff_t>(axis));
         }
     }
 

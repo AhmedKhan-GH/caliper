@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -438,8 +439,8 @@ std::vector<SharedBytes> SceneRecord::initial_state_frames(uint32_t sub, bool pi
         std::sort(grp.begin(), grp.end(), [](const auto& a, const auto& b) { return a.path < b.path; });
         for (size_t k = 0; k < grp.size(); k += CALIPER_NET_MAX_TRANSFORMS) {
             std::vector<SceneTransformItem> chunk(
-                grp.begin() + static_cast<ptrdiff_t>(k),
-                grp.begin() + static_cast<ptrdiff_t>(std::min(grp.size(), k + CALIPER_NET_MAX_TRANSFORMS)));
+                grp.begin() + static_cast<std::ptrdiff_t>(k),
+                grp.begin() + static_cast<std::ptrdiff_t>(std::min(grp.size(), k + CALIPER_NET_MAX_TRANSFORMS)));
             if (SharedBytes f = encode_scene_transforms(sub, name, chunk, st, /*state=*/true))
                 frames.push_back(std::move(f));
         }
