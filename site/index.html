@@ -84,7 +84,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="landing.css?v=202612011000">
 <link rel="stylesheet" href="finetune.css?v=202611301925">
-<link rel="stylesheet" href="player.css?v=202612011700">
+<link rel="stylesheet" href="player.css?v=202612011900">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 <link rel="preload" href="assets/fonts/DMSans-VF.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -406,26 +406,40 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     <div class="inner">
       <p class="demo-index">Version 0.1.0</p>
       <h2 class="start-title" id="download-title">Download</h2>
-      <p class="dl-lead">Caliper 0.1.0 runs on Apple Silicon Macs with macOS 14 Sonoma or later. The Windows build with NVIDIA CUDA is in preparation.</p>
-      <div class="dl-grid">
-        <article class="dl-card">
-          <h3>Disk Image</h3>
-          <p>Drag Caliper.app to Applications. On first open, Caliper offers to set up the caliper command and its private Python environment.</p>
-          <span class="dl-file">Caliper-macos-arm64.dmg · 65 MB</span>
-          <a class="btn btn-solid" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.dmg">Download</a>
-          <p class="dl-note">Caliper is not signed yet. If macOS stops the first open, follow <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/#first-open-without-signing">First Open Without Signing</a>.</p>
-        </article>
+      <p class="dl-lead">Caliper 0.1.0 runs on Apple Silicon Macs with macOS 14 Sonoma or later. Windows and Linux follow.</p>
+      <div class="dl-rows">
         <article class="dl-card">
           <h3>Install Script</h3>
-          <p>For developers and CI. The script checks the release checksums, then installs Caliper.app, the caliper command and the private Python environment.</p>
+          <p>For developers and CI on Apple Silicon Macs. The script checks the release checksums, then installs Caliper.app, the caliper command and the private Python environment.</p>
           <div class="dl-cmd"><code>curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh</code><button type="button" class="dl-copy" data-copy>Copy</button></div>
         </article>
-        <article class="dl-card">
-          <h3>Python Package</h3>
-          <p>Caliper Python on its own, for Python 3.12 on Apple Silicon.</p>
-          <span class="dl-file">caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl · 36 MB</span>
+        <article class="dl-card dl-row">
+          <div class="dl-body">
+            <h3>Python Package</h3>
+            <p>Caliper Python on its own, for Python 3.12 on Apple Silicon.</p>
+            <span class="dl-file">caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl · 36 MB</span>
+          </div>
           <a class="btn btn-outline" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl">Download</a>
         </article>
+        <div class="dl-grid">
+          <article class="dl-card">
+            <h3>macOS</h3>
+            <p>Apple Silicon with macOS 14 Sonoma or later. Drag Caliper.app to Applications. On first open, Caliper offers to set up the caliper command and its private Python environment.</p>
+            <span class="dl-file">Caliper-macos-arm64.dmg · 65 MB</span>
+            <a class="btn btn-solid" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.dmg">Download</a>
+            <p class="dl-note">Caliper is not signed yet. If macOS stops the first open, follow <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/#first-open-without-signing">First Open Without Signing</a>.</p>
+          </article>
+          <article class="dl-card is-soon" aria-disabled="true">
+            <h3>Windows</h3>
+            <p>Windows with NVIDIA CUDA.</p>
+            <span class="btn btn-outline is-disabled" role="link" aria-disabled="true">In Preparation</span>
+          </article>
+          <article class="dl-card is-soon" aria-disabled="true">
+            <h3>Linux</h3>
+            <p>Linux on arm64.</p>
+            <span class="btn btn-outline is-disabled" role="link" aria-disabled="true">Planned</span>
+          </article>
+        </div>
       </div>
       <p class="dl-more">The release also holds the <a href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.tar.gz">app archive</a> (61 MB) and the <a href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/SHA256SUMS">checksums</a>, on its <a href="https://github.com/AhmedKhan-GH/caliper/releases/tag/v0.1.0">release page</a>. The <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/">installation guide</a> covers every option.</p>
     </div>
