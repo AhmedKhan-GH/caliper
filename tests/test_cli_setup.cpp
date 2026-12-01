@@ -383,11 +383,11 @@ TEST_CASE("cli setup: --remove parsing and build_feature_remove_argv preserve sh
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
                                    "torchvision"});
 
-    // Removing torch also removes torch-dependent packages from examples and interp.
+    // Removing torch also removes all packages of torch-dependent features (examples and interp).
     CHECK(build_feature_remove_argv(state, {"torch"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
-                                   "torch", "torchvision", "transformer-lens", "sae-lens", "nnsight",
-                                   "circuit-tracer"});
+                                   "torch", "torchvision", "safetensors", "psutil", "datasets", "transformers",
+                                   "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"});
 
     // Removing notebook only removes anywidget.
     CHECK(build_feature_remove_argv(state, {"notebook"}) ==
@@ -667,7 +667,8 @@ TEST_CASE("cli setup: run_setup --remove probes installed features and invokes u
     CHECK(r_torch.err.empty());
     CHECK(read_lines(log_file) ==
           std::vector<std::string>{"pip", "uninstall", "--python", py.string(), "torch", "torchvision",
-                                   "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"});
+                                   "safetensors", "psutil", "datasets", "transformers", "transformer-lens",
+                                   "sae-lens", "nnsight", "circuit-tracer"});
 
     // Non-zero exit from uv fails with clear diagnostic.
     write_text(uv, "#!/bin/sh\necho 'boom' >&2\nexit 7\n", true);

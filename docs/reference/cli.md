@@ -115,7 +115,7 @@ Manages optional Python features in the private Python environment of a packaged
 | `--json` | Prints the status report from `setup` or `setup --list` as a single JSON object. Takes no operands and no value. |
 | `--remove` | Uninstalls the selected feature packages from the private environment and keeps packages that other installed features still need. Needs at least one feature name and takes no value. Cannot combine with `--list`, `--python`, or `--json`. |
 
-Pass feature names (`torch`, `examples`, `interp`, or `notebook`) to install optional stacks into the private environment with `uv`. Pass `caliper setup --remove <feature>...` to uninstall optional stacks from the private environment. Removal uninstalls the packages of each named feature, but it keeps any package that another installed feature still needs. Output from `uv` streams directly to standard output and standard error. `setup --list` and `setup --python` create nothing in the app-data folder.
+Pass feature names (`torch`, `examples`, `interp`, or `notebook`) to install optional stacks into the private environment with `uv`. Pass `caliper setup --remove <feature>...` to uninstall optional stacks from the private environment. Removal uninstalls the packages of each named feature, and it keeps packages that other installed features still need. If you remove `torch`, Caliper also removes `examples` and `interp` because both depend on PyTorch. Output from `uv` streams directly to standard output and standard error. `setup --list` and `setup --python` create nothing in the app-data folder.
 
 `setup` exits with 0 on success and 2 for an unknown feature, no feature name with `--remove`, a bad option combination, or extra operands. It exits with 1 when no private Python environment or `uv` binary exists, when installation or removal fails, or on Windows ([Windows Limits](#windows-limits)).
 
@@ -160,7 +160,7 @@ Prints the usage to standard output and exits with 0. `-h` and `help` do the sam
 
 ## Windows Limits
 
-The Windows build refuses `caliper serve`, `caliper build`, `caliper setup`, `caliper demo`, `--api` (when starting the app, with `dev` and with `shot`) and `--url` before anything starts. It prints one line, such as `caliper: caliper serve is not available on Windows yet`, `caliper: caliper setup is not available on Windows yet` or `caliper: caliper demo is not available on Windows yet`, and exits with 1. A wrong command line is still a usage error with exit code 2. `CALIPER_API=1` is ignored on Windows, and a line on standard error says so. Every other subcommand behaves as this page describes.
+The Windows build refuses `caliper serve`, `caliper build`, `caliper setup`, `caliper demo`, `--api`, and `--url` before anything starts. That refusal applies to `--api` when you start the app and with `dev` or `shot`. Caliper prints one error line, such as `caliper: caliper demo is not available on Windows yet`, and exits with 1. A wrong command line is still a usage error with exit code 2. `CALIPER_API=1` is ignored on Windows, and a line on standard error says so. Every other subcommand behaves as this page describes.
 
 ## Environment Variables
 

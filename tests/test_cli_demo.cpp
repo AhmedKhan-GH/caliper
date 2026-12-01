@@ -473,9 +473,11 @@ TEST_CASE("cli demo: format_demo_size and catalog loading priority") {
     REQUIRE_MESSAGE(load_demo_catalog(&demos, &source, &err, "", t.str("no-res")), err);
     CHECK(source == "built-in");
     REQUIRE(demos.size() == 2);
-    CHECK(find_demo_by_id(demos, "mnist") != nullptr);
+    REQUIRE(find_demo_by_id(demos, "mnist") != nullptr);
+    REQUIRE(find_demo_by_id(demos, "ai.caliperapp.mnist") != nullptr);
     CHECK(find_demo_by_id(demos, "ai.caliperapp.mnist")->id == "mnist");
-    CHECK(find_demo_by_id(demos, "circuit-trace") != nullptr);
+    REQUIRE(find_demo_by_id(demos, "circuit-trace") != nullptr);
+    REQUIRE(find_demo_by_id(demos, "ai.caliperapp.circuit-trace") != nullptr);
     CHECK(find_demo_by_id(demos, "ai.caliperapp.circuit-trace")->id == "circuit-trace");
     CHECK(find_demo_by_id(demos, "nonexistent") == nullptr);
 

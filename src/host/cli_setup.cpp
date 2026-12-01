@@ -871,9 +871,13 @@ std::vector<std::string> build_feature_remove_argv(const SetupEnvironmentState& 
         }
     }
     if (removing_torch) {
-        // Removing torch also removes torch-dependent packages from examples and interp.
-        for (const char* dep : {"torchvision", "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"}) {
-            add_candidate(dep);
+        // Removing torch also removes all packages of torch-dependent features (examples and interp).
+        for (const char* dep_id : {"examples", "interp"}) {
+            if (const SetupFeatureSpec* df = find_feature_by_id(dep_id)) {
+                for (const std::string& pkg : df->uninstall_packages) {
+                    add_candidate(pkg);
+                }
+            }
         }
     }
 

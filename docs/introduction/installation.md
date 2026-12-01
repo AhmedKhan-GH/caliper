@@ -88,7 +88,7 @@ caliper setup --remove interp
 caliper setup --remove examples notebook
 ```
 
-Removal uninstalls the packages of each named feature and keeps any package that another installed feature still needs. See [`caliper setup`](../reference/cli.md#caliper-setup) for all options.
+Removal uninstalls the packages of each named feature and keeps any package that another installed feature still needs. If you remove `torch`, Caliper also removes `examples` and `interp` because both depend on PyTorch. See [`caliper setup`](../reference/cli.md#caliper-setup) for all options.
 
 ## Demo Setup
 

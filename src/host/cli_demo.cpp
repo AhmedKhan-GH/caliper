@@ -993,8 +993,9 @@ bool check_or_prompt_licenses(const DemoSpec& demo,
             << "); re-run interactively or pass --accept-license\n";
         return false;
     }
-    out << "Accept license (" << lic_str << ") for " << demo.title << "? [y/N]: ";
-    out.flush();
+    std::ostream& prompt_out = opts.json_output ? err : out;
+    prompt_out << "Accept license (" << lic_str << ") for " << demo.title << "? [y/N]: ";
+    prompt_out.flush();
     std::string line;
     if (!std::getline(*opts.input, line)) {
         err << "caliper: license not accepted for demo '" << demo.id << "'\n";
@@ -1305,13 +1306,13 @@ bool update_single_demo(const DemoStatus& st,
         return false;
     }
 
-    const bool should_download_models = !opts.no_models && prev.models_downloaded && !demo.downloads.empty();
+    const bool should_download_models = !opts.no_models && !demo.downloads.empty();
     if (should_download_models) {
         if (!download_demo_models(demo, demo_dir, demo_python, runtime_dir, opts, out, err)) {
             return false;
         }
     }
-    const bool models_downloaded = should_download_models;
+    const bool models_downloaded = opts.no_models ? prev.models_downloaded : !demo.downloads.empty();
 
     std::string write_err;
     if (!write_demo_env_and_receipt(demo_dir, demo, actual_commit, combined_licenses, models_downloaded, &write_err)) {
@@ -1449,6 +1450,9 @@ const DemoSpec* find_demo_by_id(const std::vector<DemoSpec>& catalog,
     for (const DemoSpec& spec : catalog) {
         if (!spec.example_id.empty() && spec.example_id == id_or_example_id) return &spec;
     }
+    for (const DemoSpec& spec : catalog) {
+        if (!spec.id.empty() && ("ai.caliperapp." + spec.id) == id_or_example_id) return &spec;
+    }
     return nullptr;
 }
 
@@ -1550,6 +1554,7 @@ DemoCatalogState probe_demos(const std::string& override_runtime_dir,
                 }
                 const bool has_venv = fs::is_regular_file(venv_py, ec);
                 if (fs::is_directory(repo_dir, ec) && !spec.commit.empty() &&
+                    receipt.present && receipt.installed_commit == spec.commit &&
                     st.installed_commit == spec.commit && has_venv) {
                     st.status = DemoInstallStatus::Installed;
                 } else {
