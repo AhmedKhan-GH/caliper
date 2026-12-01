@@ -4,7 +4,7 @@ kind: page
 source: design/windows-parity.md
 ref: main
 summary: The plan page design/windows-parity.md on main, covering the ten steps for Windows parity across
-  the instrument platform, Caliper Python, Winsock streaming and Caliper HTTP API, Caliper Web, Caliper Embed, caliper_gfx
+  the instrument platform, Caliper Python, Winsock streaming and Caliper API, Caliper Web, Caliper Embed, caliper_gfx
   Vulkan backend, builder agents, scenes and recordings, and distribution.
 not_features:
 - Steps
@@ -74,8 +74,8 @@ entries:
   - STR-09
   - STR-20
   - STR-36
-- heading: 4. Streaming, Hub, and Caliper HTTP API
-  item: Winsock net and Caliper HTTP API tests, NetSource on caliper_gfx imports, loopback-only binding, owner-only
+- heading: 4. Streaming, Hub, and Caliper API
+  item: Winsock net and Caliper API tests, NetSource on caliper_gfx imports, loopback-only binding, owner-only
     token file ACLs, console control handler, Vulkan window capture, and hub recording on Windows.
   ids:
   - PLT-08

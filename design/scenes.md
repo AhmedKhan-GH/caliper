@@ -416,7 +416,7 @@ An instrument's scene is the same model that protocol 3.2 carries, so the host c
 
 ### Tests
 
-Headless tests of the service run on the graphics layer's recording backend in both CI lanes: each record compiles to the expected draw list, every refusal above is hit with its reason, tokens retire after the frames that read them, and a scene removed with live imports releases them. Capture rows draw one fixture instrument scene on Metal against references under the parity rules. An instrument built against the installed Caliper Instrument SDK draws a scene, logs its events, and exports it in the Caliper Instrument SDK install test.
+Headless tests of the service run on the graphics layer's recording backend in both CI lanes: each record compiles to the expected draw list, every refusal above is hit with its reason, tokens retire after the frames that read them, and a scene removed with live imports releases them. Capture rows draw one fixture instrument scene on Metal against references under the parity rules. An instrument built against the installed Caliper SDK draws a scene, logs its events, and exports it in the Caliper SDK install test.
 
 ### Mapping from the Geometry Service
 

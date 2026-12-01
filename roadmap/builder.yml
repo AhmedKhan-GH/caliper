@@ -44,7 +44,7 @@ features:
     title: Command Layer
     status: shipped
     scope: core
-    summary: The command layer is a table of typed commands with undo, a journal, approvals, and previews, served to programs through Caliper HTTP API.
+    summary: The command layer is a table of typed commands with undo, a journal, approvals, and previews, served to programs through Caliper API.
     depends_on: []
     docs: docs/agents/http-api.md#get-v0commands
     issue: null
@@ -179,7 +179,7 @@ features:
     title: Viz Components
     status: planned
     scope: supporting
-    summary: The caliper viz components add an annotation scene for geometry, color by value with a key, and a catalog tree, promoted from instrument code into Caliper Instrument SDK.
+    summary: The caliper viz components add an annotation scene for geometry, color by value with a key, and a catalog tree, promoted from instrument code into Caliper SDK.
     depends_on: []
     design: design/platform-candidates.md#candidates
     issue: null

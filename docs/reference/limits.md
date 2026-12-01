@@ -69,17 +69,17 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `login_shell_timeout_ms` | `2000` | None | Maximum wait in milliseconds for the macOS login shell to print its environment at startup before Caliper App terminates the shell process group. | Startup hang guard for Finder and Dock launches in `src/host/login_shell_env.h`. |
 | `subprocess_kill_grace_ms` | `2000` | None | Grace wait in milliseconds between SIGTERM and SIGKILL for builder child processes. | Bounded shutdown grace period shared by acp::Process, Python loader, and Caliper MCP. |
 | `subprocess_run_timeout_ms` | `60000` | None | Default hang guard in milliseconds for helper commands launched through run_process. | Bounded run limit in RunLimits for one-shot helper subprocesses. |
-| `mcp_command_approval_timeout_ms` | `130000` | None | Maximum wait in milliseconds for a Caliper MCP command call that waits on approval. | Sum of the 120 s approval hold in Caliper HTTP API plus 10 s transport margin. |
+| `mcp_command_approval_timeout_ms` | `130000` | None | Maximum wait in milliseconds for a Caliper MCP command call that waits on approval. | Sum of the 120 s approval hold in Caliper API plus 10 s transport margin. |
 | `mcp_connect_timeout_ms` | `2000` | None | TCP connect timeout in milliseconds for loopback HTTP calls from Caliper MCP. | Bounded loopback socket connect limit in HttpLimits. |
-| `api_approval_wait_ms` | `120000` | None | Maximum hold in milliseconds while Caliper HTTP API waits for user approval of a command. | Two-minute user approval hold defined by Caliper HTTP API and CommandServer. |
-| `api_command_timeout_ms` | `600000` | None | Maximum wait in milliseconds for a queued command in Caliper HTTP API before HTTP 504. | Matches the 600 s CALIPER_NET_ACTION_WAIT_MS upper wait across Caliper HTTP API and CommandServer. |
-| `api_frame_timeout_ms` | `5000` | None | Maximum wait in milliseconds for the frame thread to answer a Caliper HTTP API call. | Returns HTTP 504 if the frame thread stalls past 5 s in caliper_api::Options. |
+| `api_approval_wait_ms` | `120000` | None | Maximum hold in milliseconds while Caliper API waits for user approval of a command. | Two-minute user approval hold defined by Caliper API and CommandServer. |
+| `api_command_timeout_ms` | `600000` | None | Maximum wait in milliseconds for a queued command in Caliper API before HTTP 504. | Matches the 600 s CALIPER_NET_ACTION_WAIT_MS upper wait across Caliper API and CommandServer. |
+| `api_frame_timeout_ms` | `5000` | None | Maximum wait in milliseconds for the frame thread to answer a Caliper API call. | Returns HTTP 504 if the frame thread stalls past 5 s in caliper_api::Options. |
 | `command_server_head_timeout_ms` | `5000` | None | Maximum wait in milliseconds for CommandServer to read an HTTP request head. | Rejects stalled local HTTP request headers with HTTP 408 in CommandServerOptions. |
 | `command_server_body_timeout_ms` | `10000` | None | Maximum wait in milliseconds for CommandServer to read an HTTP request body. | Rejects stalled local HTTP request bodies with HTTP 408 in CommandServerOptions. |
 | `command_server_write_timeout_ms` | `10000` | None | Maximum wait in milliseconds for CommandServer to write an HTTP response. | Stops a stalled local client from a long hold on a CommandServer worker slot. |
 | `command_server_drain_timeout_ms` | `2000` | None | Maximum wait in milliseconds to drain unread request bytes before CommandServer closes. | Bounds error-response socket drain in src/builder/session/command_server.cpp. |
 | `events_wait_default_s` | `10` | None | Default long-poll wait in seconds for the events.wait command. | Default timeout when a caller omits timeout_s in src/builder/session/event_ring.cpp. |
-| `events_wait_max_s` | `60` | None | Maximum long-poll wait in seconds for the events.wait command. | Bounds how long one events.wait request holds a command slot in Caliper HTTP API. |
+| `events_wait_max_s` | `60` | None | Maximum long-poll wait in seconds for the events.wait command. | Bounds how long one events.wait request holds a command slot in Caliper API. |
 | `ws_body_timeout_ms` | `10000` | None | Maximum wait in milliseconds for the WebSocket server to read an HTTP request body. | Matches the 10 s handshake timeout in src/host/net/ws.h. |
 | `ws_close_timeout_ms` | `2000` | None | Maximum wait in milliseconds for a peer WebSocket close frame before socket drop. | Bounded RFC 6455 close handshake timeout in src/host/net/ws.h. |
 | `ws_shutdown_timeout_ms` | `1000` | None | Maximum wait in milliseconds for ws::Server::shutdown to flush open connections on close. | Bounded server teardown wait in src/host/net/ws.h. |
@@ -129,8 +129,8 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `agent_probe_silence_watchdog` | silence_watchdog (default=30 s, heartbeat=10 s, missed_heartbeats=3) | `CALIPER_PROBE_SILENCE_S`, `CALIPER_PROBE_SILENCE_MS`, `CALIPER_WATCHDOG_SILENCE_MS` | Silence watchdog window for model capability probe streams in Caliper Agent. | Inherits the 30 s default from `python/caliper/_watchdog.py` and resets on every streamed token or chunk. |
 | `agent_acp_shutdown_grace_s` | `2.0` | None | Shutdown grace wait in seconds for in-flight ACP tasks in Caliper Agent. | Bounds graceful sidecar shutdown in `python/caliper/agent/acp.py` when stdin closes. |
 | `agent_close_wait_s` | `10.0` | None | Maximum wait in seconds for a cancelled turn to end during `session/close`. | Matches `design/widget-agent.md` teardown wait in `python/caliper/agent/agent.py`. |
-| `agent_api_call_timeout_s` | `130.0` | None | HTTP read timeout in seconds for Caliper Agent calls to Caliper HTTP API. | Equals the 120 s user approval wait in Caliper App plus 10 s execution headroom. |
-| `agent_api_connect_timeout_s` | `5.0` | None | Loopback TCP connect timeout in seconds for Caliper Agent requests to Caliper HTTP API. | Bounds local connection setup in `python/caliper/agent/caliper_api.py`. |
+| `agent_api_call_timeout_s` | `130.0` | None | HTTP read timeout in seconds for Caliper Agent calls to Caliper API. | Equals the 120 s user approval wait in Caliper App plus 10 s execution headroom. |
+| `agent_api_connect_timeout_s` | `5.0` | None | Loopback TCP connect timeout in seconds for Caliper Agent requests to Caliper API. | Bounds local connection setup in `python/caliper/agent/caliper_api.py`. |
 | `agent_probe_list_timeout_s` | `10.0` | None | HTTP timeout in seconds when Caliper Agent lists models from a provider endpoint. | Bounds metadata listing calls in `python/caliper/agent/probe.py`. |
 | `agent_probe_connect_timeout_s` | `10.0` | None | TCP connect timeout in seconds for model capability probes in Caliper Agent. | Bounds initial socket connection in `python/caliper/agent/probe.py`. |
 | `agent_retry_backoff_cap_s` | exponential_backoff (cap=30 s, max_attempts=5, retry_after_cap=60 s) | None | Retry attempt count and backoff caps for transient model provider errors in Caliper Agent. | Matches `docs/agents/widget-agent.md` retry policy of 5 attempts, 30 s backoff cap, and 60 s retry-after cap. |
@@ -262,10 +262,10 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `live_shm_session_max` | `20` | None | Maximum character length of a shared-memory live session token. | Fixed C struct field width in CaliperLiveControl (include/caliper/live.h). |
 | `live_shm_script_max` | `128` | None | Fixed byte buffer size of a NUL-terminated script name in shared memory. | Fixed C struct field width in CaliperLiveControl (include/caliper/live.h). |
 | `live_shm_stats_bytes` | `256` | None | Fixed byte size of the per-slot float statistics region in shared memory. | Holds 64 float32 statistics values in CaliperLiveSegmentHeader (include/caliper/live.h). |
-| `api_max_command_body` | `1048576` | None | Maximum byte size of a JSON command request body in Caliper HTTP API. | 1 MiB POST body limit shared by api_server.h and command_server.h (HTTP 413 above). |
-| `api_max_json_depth` | `64` | None | Maximum JSON nesting depth accepted in Caliper HTTP API command bodies. | 64-level JSON parser guard shared by api_server.h and command_server.cpp. |
-| `api_max_pending_calls` | `8` | None | Maximum concurrent Caliper HTTP API calls queued for the frame thread. | Returns HTTP 503 past 8 pending frame-thread calls in caliper_api::Options. |
-| `api_max_commands` | `32` | None | Maximum concurrent command requests served or held in Caliper HTTP API. | 32 concurrent command slots shared by api_server.h and command_server.h (HTTP 503 above). |
+| `api_max_command_body` | `1048576` | None | Maximum byte size of a JSON command request body in Caliper API. | 1 MiB POST body limit shared by api_server.h and command_server.h (HTTP 413 above). |
+| `api_max_json_depth` | `64` | None | Maximum JSON nesting depth accepted in Caliper API command bodies. | 64-level JSON parser guard shared by api_server.h and command_server.cpp. |
+| `api_max_pending_calls` | `8` | None | Maximum concurrent Caliper API calls queued for the frame thread. | Returns HTTP 503 past 8 pending frame-thread calls in caliper_api::Options. |
+| `api_max_commands` | `32` | None | Maximum concurrent command requests served or held in Caliper API. | 32 concurrent command slots shared by api_server.h and command_server.h (HTTP 503 above). |
 | `api_blueprint_asset_max_bytes` | `67108864` | None | Maximum byte size of one served WebAssembly asset file under /v0/blueprint/. | 64 MiB safety cap in src/host/api/api_server.cpp that matches the wire frame bound. |
 | `ws_max_header_bytes` | `16384` | None | Maximum byte size of an HTTP request or response head in WebSocket and loopback HTTP. | 16 KiB header bound shared by ws.h, command_server.h, and loopback_http.h (HTTP 431 above). |
 | `ws_max_connections` | `1024` | None | Maximum concurrent TCP connections accepted by the WebSocket server. | Socket exhaustion guard in caliper_net::Options inside src/host/net/ws.h. |
@@ -280,7 +280,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `hub_meta_queue_limit_bytes` | `262144` | None | Viewer send queue byte threshold above which hub state broadcasts coalesce. | 256 KiB metadata backpressure threshold in src/host/net/hub_internal.h. |
 | `hub_max_controls_waiting` | `64` | None | Maximum in-flight CONTROL requests that one viewer connection may hold in the hub. | Per-viewer control flood bound in src/host/net/hub_internal.h. |
 | `hub_max_routes` | `1024` | None | Maximum routed control requests tracked concurrently per session in the hub. | Per-session control routing bound in src/host/net/hub_internal.h. |
-| `blueprint_max_text_bytes` | `524288` | None | Maximum byte size of one blueprint document in TOML or JSON form. | Half of the 1 MiB Caliper HTTP API request body limit in blueprint.h and instrument_loader.h. |
+| `blueprint_max_text_bytes` | `524288` | None | Maximum byte size of one blueprint document in TOML or JSON form. | Half of the 1 MiB Caliper API request body limit in blueprint.h and instrument_loader.h. |
 | `blueprint_max_values` | `65536` | None | Maximum total JSON or TOML values parsed inside one blueprint document. | Blueprint parser complexity cap in src/builder/include/caliper_builder/blueprint/blueprint.h. |
 | `blueprint_max_json_depth` | `32` | None | Maximum table or array nesting depth allowed inside one blueprint document. | Blueprint parser depth guard in src/builder/include/caliper_builder/blueprint/blueprint.h. |
 | `blueprint_max_sources` | `64` | None | Maximum source definitions allowed inside one blueprint document. | Blueprint format bound in src/builder/include/caliper_builder/blueprint/blueprint.h. |
@@ -402,9 +402,9 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `catalog_max_slice_values` | `4096` | None | Maximum tensor elements returned in one catalog.sample slice. | 4,096-element slice cap in CatalogSampleLimits (catalog/catalog.h). |
 | `catalog_max_providers` | `32` | None | Maximum catalog providers registered simultaneously inside one Catalog. | 32-provider bound in CatalogSampleLimits (catalog/catalog.h). |
 | `mcp_max_message_bytes` | `8388608` | None | Maximum byte length of one Caliper MCP JSON-RPC line or command table payload. | 8 MiB message bound shared by mcp/server.h and mcp/app_client.h. |
-| `mcp_max_in_flight` | `32` | None | Maximum concurrent Caliper MCP requests active on worker threads. | Matches the 32 command slots in Caliper HTTP API (mcp/server.h). |
+| `mcp_max_in_flight` | `32` | None | Maximum concurrent Caliper MCP requests active on worker threads. | Matches the 32 command slots in Caliper API (mcp/server.h). |
 | `mcp_max_subscriptions` | `16` | None | Maximum active resource subscriptions held by one Caliper MCP server. | Subscription bound in ServerOptions inside src/builder/include/caliper_builder/mcp/server.h. |
-| `mcp_max_response_bytes` | `67108864` | None | Maximum HTTP response body bytes accepted by Caliper MCP from Caliper HTTP API. | 64 MiB response cap shared by mcp/app_client.h and mcp/loopback_http.h. |
+| `mcp_max_response_bytes` | `67108864` | None | Maximum HTTP response body bytes accepted by Caliper MCP from Caliper API. | 64 MiB response cap shared by mcp/app_client.h and mcp/loopback_http.h. |
 | `mcp_max_resource_file_bytes` | `4194304` | None | Maximum file byte size served by Caliper MCP under caliper://docs/ or caliper://sdk/. | 4 MiB resource file cap in ResourceOptions inside mcp/resources.h. |
 | `mcp_max_resource_files` | `5000` | None | Maximum files listed per folder by the Caliper MCP resource store. | Directory scan bound of 5,000 files in ResourceOptions inside mcp/resources.h. |
 | `mcp_max_resource_depth` | `16` | None | Maximum folder traversal depth for the Caliper MCP resource store. | 16-level directory recursion bound in ResourceOptions inside mcp/resources.h. |
@@ -435,7 +435,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `preview_max_count` | `16` | None | Maximum stacked blueprint previews open concurrently in one Session. | 16-preview bound in PreviewLimits inside src/builder/include/caliper_builder/session/session.h. |
 | `preview_max_edits` | `64` | None | Maximum stacked edits accumulated inside one blueprint preview. | 64-edit bound in PreviewLimits inside src/builder/include/caliper_builder/session/session.h. |
 | `preview_max_bytes` | `4194304` | None | Maximum JSON argument bytes stored across edits of one stacked preview. | 4 MiB preview size bound in PreviewLimits inside session/session.h. |
-| `events_max_waits` | `8` | None | Maximum concurrent held events.wait long-poll requests. | 8 held waits leave 24 of the 32 Caliper HTTP API slots free for other commands. |
+| `events_max_waits` | `8` | None | Maximum concurrent held events.wait long-poll requests. | 8 held waits leave 24 of the 32 Caliper API slots free for other commands. |
 | `events_read_max_limit` | `256` | None | Maximum events returned in one events.wait response. | 256-event batch cap in src/builder/session/event_ring.cpp. |
 | `command_queue_max_waiting` | `1024` | None | Maximum queued command invocations held in CommandQueue. | 1,024-item queue bound in CommandQueue::Options inside commands/queue.h. |
 | `command_journal_max_bytes` | `16777216` | None | Maximum file byte size before CommandJournal rotates commands.jsonl. | 16 MiB journal rotation size in JournalOptions inside commands/journal.h. |
@@ -495,8 +495,8 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `agent_max_sessions` | `16` | None | Maximum concurrent ACP sessions held by one Caliper Agent process. | Matches the 16-session cap in `docs/agents/widget-agent.md`. |
 | `agent_max_prompt_chars` | `200000` | None | Maximum prompt characters accepted in one `session/prompt` request by Caliper Agent. | Input length bound in `python/caliper/agent/agent.py`. |
 | `agent_api_file_max_bytes` | `64 KiB` | None | Maximum byte size of the `api.json` endpoint file read by Caliper Agent. | Treats the local endpoint file as untrusted input in `python/caliper/agent/caliper_api.py`. |
-| `agent_api_args_max_bytes` | `1 MiB` | None | Maximum JSON request body size sent by Caliper Agent to Caliper HTTP API. | Matches the 1 MiB request body cap of Caliper HTTP API. |
-| `agent_api_response_max_bytes` | `32 MiB` | None | Maximum HTTP response body size accepted by Caliper Agent from Caliper HTTP API. | Bounds response reads in `python/caliper/agent/caliper_api.py`. |
+| `agent_api_args_max_bytes` | `1 MiB` | None | Maximum JSON request body size sent by Caliper Agent to Caliper API. | Matches the 1 MiB request body cap of Caliper API. |
+| `agent_api_response_max_bytes` | `32 MiB` | None | Maximum HTTP response body size accepted by Caliper Agent from Caliper API. | Bounds response reads in `python/caliper/agent/caliper_api.py`. |
 | `agent_api_image_max_bytes` | `3.75 MB` | None | Maximum raw PNG image size forwarded to a vision model by Caliper Agent. | Equals 3/4 of 5 MB so base64 encoding stays under the 5 MB image limit of the Anthropic Claude endpoint. |
 | `agent_api_result_max_text` | `96 KiB` | None | Maximum UTF-8 tool result size returned to the model by Caliper Agent. | Bounds serialized tool output in `python/caliper/agent/caliper_api.py`. |
 | `agent_api_max_mcp_servers` | `64` | None | Maximum Caliper MCP server descriptors and argument items inspected during `session/new`. | Bounds untrusted server metadata scanning in `python/caliper/agent/caliper_api.py`. |
@@ -510,7 +510,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `agent_probe_max_id_chars` | `256` | None | Maximum character length of one model identifier accepted by Caliper Agent. | Bounds model identifier strings in `python/caliper/agent/probe.py`. |
 | `agent_probe_max_error_chars` | `300` | None | Maximum characters retained from a provider error detail in Caliper Agent probes. | Bounds scrubbed probe failure summaries in `python/caliper/agent/probe.py`. |
 | `agent_probe_max_stream_chars` | `64 KiB` | None | Maximum streamed characters read from one capability probe reply in Caliper Agent. | Bounds streamed reply accumulation in `python/caliper/agent/probe.py`. |
-| `agent_schema_max_depth` | `64` | None | Maximum JSON nesting depth validated in tool inputs by Caliper Agent. | Matches the 64-level JSON depth bound of Caliper HTTP API in `python/caliper/agent/schema.py`. |
+| `agent_schema_max_depth` | `64` | None | Maximum JSON nesting depth validated in tool inputs by Caliper Agent. | Matches the 64-level JSON depth bound of Caliper API in `python/caliper/agent/schema.py`. |
 | `agent_schema_max_values` | `1048576` | None | Maximum total JSON values walked during tool-input validation in Caliper Agent. | Prevents excessive validator work on model output in `python/caliper/agent/schema.py`. |
 | `agent_schema_max_schema_depth` | `32` | None | Maximum JSON Schema nesting depth accepted for command descriptors in Caliper Agent. | Bounds schema recursion in `python/caliper/agent/schema.py` and `python/caliper/agent/tools.py`. |
 | `agent_schema_pattern_max_bytes` | `4096` | None | Maximum string byte length matched against regex patterns in Caliper Agent. | Limits regular-expression runtime on untrusted tool strings in `python/caliper/agent/schema.py`. |

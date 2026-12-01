@@ -59,6 +59,8 @@ plugins:
       candidates: candidates/
       coverage: true
       repo_url: https://github.com/AhmedKhan-GH/caliper
+      # The header shows the product name in Caliper Display.
+      product_font: caliper
       icon: assets/brand/caliper-icon-minerals.svg
   # The Caliper Python reference: `::: caliper.<name>` in a page renders that object from its docstring
   # (Google style). The source is read statically, so the build imports neither caliper nor torch.
