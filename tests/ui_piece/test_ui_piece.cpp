@@ -3055,13 +3055,14 @@ return {
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set(\"bad\")\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ step = \"bad\" })\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ live = 1 })\n    end,\n}\n",
-            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ bogus = 1 })\n    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        local _bad = cursor.get().bogus\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.step(\"bad\")\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.follow(1)\n    end,\n}\n",
         };
         for (const char* bad_src : bad_type_sources) {
             const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(bad_src);
-            CAPTURE(bad_src);
+            const std::string src_str(bad_src);
+            CAPTURE(src_str);
             CHECK_FALSE(res.ok());
             CHECK(res.diagnostic.code == caliper_codes::kPieceUiTypeError);
         }
@@ -3072,7 +3073,7 @@ return {
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ speed = 0 })\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ speed = -2 })\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ step = 0 / 0 })\n    end,\n}\n",
-            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set(({ bogus = 1 } :: any))\n    end,\n}\n",
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.set({ bogus = 1 })\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        cursor.step(0 / 0)\n    end,\n}\n",
             "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        (cursor :: any).get = nil\n    end,\n}\n",
         };
@@ -3082,7 +3083,8 @@ return {
             RecordingBackend backend;
             caliper_ui::UiFrameInput in;
             const caliper_ui::UiFrameResult res = vm.frame(in, backend);
-            CAPTURE(bad_src);
+            const std::string src_str(bad_src);
+            CAPTURE(src_str);
             CHECK_FALSE(res.ok());
             CHECK(res.error.code == caliper_codes::kProgramUiError);
         }
