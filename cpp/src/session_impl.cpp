@@ -35,6 +35,9 @@ namespace wire = caliper_net::wire;
 
 namespace {
 
+constexpr int kWaitConnectedPollMs = 10;
+constexpr int kSceneDrainPollMs = 4;
+
 uint64_t process_pid() {
 #if defined(_WIN32)
     return static_cast<uint64_t>(_getpid());
@@ -403,7 +406,7 @@ void SessionImpl::connect(const std::string& hub_url, const ConnectOptions& opts
         allow_control_ = opts.control;
         programs_enabled_ = opts.programs;
         if (!net_) {
-            ensure_net_started_locked(-1, "", 64, opts.series_retain);
+            ensure_net_started_locked(-1, "", kDefaultMaxConnections, opts.series_retain);
         } else {
             net_->enable_controls(allow_control_);
             net_->enable_programs(programs_enabled_);
@@ -523,23 +526,43 @@ bool SessionImpl::wait_connected(int timeout_ms) const {
     for (;;) {
         if (connected()) return true;
         if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(kWaitConnectedPollMs));
     }
 }
 
 // ---- Pump thread ------------------------------------------------------------
 
+bool SessionImpl::flush_scene_pending() {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!net_) return false;
+    bool more = false;
+    for (auto& [k, vr] : views_) {
+        if (!vr.scene) continue;
+        for (auto& ss : vr.scene->subs) {
+            while (!ss.pending_state.empty() && net_->queued(ss.conn) < caliper_net::kSceneBacklog) {
+                SharedBytes f = std::move(ss.pending_state.front());
+                ss.pending_state.pop_front();
+                if (f) net_->send_bytes(ss.conn, f->data(), f->size(), /*scene=*/true);
+            }
+            if (!ss.pending_state.empty()) more = true;
+        }
+    }
+    return more;
+}
+
 void SessionImpl::pump_loop_entry(std::weak_ptr<SessionImpl> weak) {
     for (;;) {
         auto self = weak.lock();
         if (!self || self->pump_stop_.load(std::memory_order_acquire)) break;
+        const bool pending_scenes = self->flush_scene_pending();
         NetSender* net = nullptr;
         {
             std::lock_guard<std::mutex> lk(self->mu_);
             net = self->net_.get();
         }
         if (!net) break;
-        std::vector<NetSender::Ctl> batch = net->wait_control(caliper_net::kMaxPollMs);
+        const int poll_ms = pending_scenes ? kSceneDrainPollMs : caliper_net::kMaxPollMs;
+        std::vector<NetSender::Ctl> batch = net->wait_control(poll_ms);
         if (self->pump_stop_.load(std::memory_order_acquire)) break;
         for (const auto& ctl : batch) {
             if (self->pump_stop_.load(std::memory_order_acquire)) break;
@@ -717,7 +740,17 @@ void SessionImpl::handle_subscribe(ConnId conn, const wire::Subscribe& msg) {
             ss.sub = msg.sub;
             ss.piece_form = piece_form;
             ss.interval_s = max_rate > 0.0 ? 1.0 / max_rate : 0.0;
-            vr.scene->subs.push_back(ss);
+            for (auto& f : scene_frames) {
+                if (f) ss.pending_state.push_back(std::move(f));
+            }
+            if (net_) {
+                while (!ss.pending_state.empty() && net_->queued(conn) < caliper_net::kSceneBacklog) {
+                    SharedBytes f = std::move(ss.pending_state.front());
+                    ss.pending_state.pop_front();
+                    if (f) net_->send_bytes(conn, f->data(), f->size(), /*scene=*/true);
+                }
+            }
+            vr.scene->subs.push_back(std::move(ss));
             ActiveSub as;
             as.conn = conn;
             as.sub = msg.sub;
@@ -726,11 +759,6 @@ void SessionImpl::handle_subscribe(ConnId conn, const wire::Subscribe& msg) {
             as.group = -1;
             as.max_rate = max_rate;
             subs_[{conn, msg.sub}] = std::move(as);
-            if (net_) {
-                for (const auto& f : scene_frames) {
-                    if (f) net_->send_bytes(conn, f->data(), f->size(), /*scene=*/true);
-                }
-            }
             return;
         }
 
@@ -1291,6 +1319,7 @@ bool SessionImpl::series(const float* values, size_t count, const std::string& n
     const uint64_t now = mono_ns();
 
     bool views_changed = false;
+    bool emitted = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto [it, inserted] = views_.try_emplace(name);
@@ -1303,21 +1332,29 @@ bool SessionImpl::series(const float* values, size_t count, const std::string& n
             vr.offer.kind = CALIPER_NET_KIND_SERIES;
             vr.offer.sources.clear();
             vr.offer.default_view = Json();
+            vr.rate_hz = 0.0;
             view_order_.push_back(name);
             views_changed = true;
         }
-        vr.rate_hz = opts.rate_hz.value_or(vr.rate_hz);
-        vr.last_emit_ns = now;
+        if (opts.rate_hz.has_value()) vr.rate_hz = *opts.rate_hz;
+        bool publish_local = true;
+        if (vr.seq > 0 && vr.rate_hz > 0.0) {
+            const uint64_t interval_ns = static_cast<uint64_t>(1e9 / vr.rate_hz);
+            if (now - vr.last_emit_ns < interval_ns) publish_local = false;
+        }
+        if (publish_local) vr.last_emit_ns = now;
         vr.seq++;
-        if (local_.is_open()) local_.append_series(name, values, count, now);
+        const bool local_pub = local_.is_open() ? local_.append_series(name, values, count, now, publish_local) : false;
+        const bool net_rec = net_ != nullptr;
         if (net_) net_->series_append_values(name, values, count, now);
+        emitted = local_pub || net_rec || (!local_.is_open() && publish_local);
     }
 
     if (!opts.items.empty()) {
         controls_->set_view_items(name, CALIPER_NET_KIND_SERIES, opts.items, {});
     }
     if (views_changed) sync_views();
-    return true;
+    return emitted;
 }
 
 bool SessionImpl::series(const TensorView& values, const std::string& name, const SeriesOptions& opts) {
@@ -1628,7 +1665,7 @@ void SessionImpl::trigger_source(const std::string& view_name, const std::string
 void SessionImpl::set_data_view(const std::string& view_name, const std::string& data_view_json) {
     Json parsed;
     std::string err;
-    if (!Json::parse(data_view_json.data(), data_view_json.size(), &parsed, &err, 32)) {
+    if (!Json::parse(data_view_json.data(), data_view_json.size(), &parsed, &err, CALIPER_NET_MAX_JSON_DEPTH)) {
         throw std::invalid_argument("invalid data_view JSON: " + err);
     }
     {
@@ -1713,6 +1750,18 @@ bool SessionImpl::producer_loaded() const { return programs_.is_producer_loaded(
 
 std::shared_ptr<SceneImpl> SessionImpl::scene(const std::string& name, const SceneOptions& opts) {
     if (!valid_view_name(name)) throw std::invalid_argument("invalid scene name: '" + name + "'");
+    std::optional<Json> parsed_view_camera;
+    if (!opts.view_camera_json.empty()) {
+        Json vc;
+        std::string err;
+        if (!Json::parse(opts.view_camera_json.data(), opts.view_camera_json.size(), &vc, &err,
+                         CALIPER_NET_MAX_JSON_DEPTH) ||
+            !vc.is_object()) {
+            throw std::invalid_argument("invalid view_camera JSON: " +
+                                        (err.empty() ? std::string("expected a JSON object") : err));
+        }
+        parsed_view_camera = std::move(vc);
+    }
     bool views_changed = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -1729,13 +1778,8 @@ std::shared_ptr<SceneImpl> SessionImpl::scene(const std::string& name, const Sce
             vr.scene->up = opts.up.empty() ? (opts.is_3d ? "+y" : "-y") : opts.up;
             vr.scene->units = opts.units.empty() ? "m" : opts.units;
             vr.scene->rate_hz = opts.rate_hz.value_or(kDefaultRateHz);
-            if (!opts.view_camera_json.empty()) {
-                Json vc;
-                std::string err;
-                if (Json::parse(opts.view_camera_json.data(), opts.view_camera_json.size(), &vc, &err, 16) &&
-                    vc.is_object()) {
-                    vr.scene->view_camera = std::move(vc);
-                }
+            if (parsed_view_camera.has_value()) {
+                vr.scene->view_camera = std::move(*parsed_view_camera);
             }
             view_order_.push_back(name);
             views_changed = true;
@@ -1816,13 +1860,31 @@ bool SessionImpl::emit_scene_batch(
     }
 
     if (net_) {
-        for (const auto& sub : sr.subs) {
+        const auto pkey = std::make_pair(path, part);
+        const bool must_deliver = is_static || part == CALIPER_NET_PART_CAMERA;
+        bool wake_pump = false;
+        for (auto& sub : sr.subs) {
+            if (!must_deliver && sub.interval_s > 0.0) {
+                auto lit = sub.last_sent_ns.find(pkey);
+                const uint64_t min_ns = static_cast<uint64_t>(sub.interval_s * 1e9);
+                if (lit != sub.last_sent_ns.end() && now - lit->second < min_ns) continue;
+            }
+            const bool backlogged = !sub.pending_state.empty() || net_->queued(sub.conn) >= caliper_net::kSceneBacklog;
+            if (!must_deliver && backlogged) continue;
             auto frames = encode_scene_batch(sub.sub, sr.name, batch, /*state=*/false, sub.piece_form,
                                              &next_split_version_);
-            for (const auto& f : frames) {
-                if (f) net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            sub.last_sent_ns[pkey] = now;
+            for (auto& f : frames) {
+                if (!f) continue;
+                if (sub.pending_state.empty() && net_->queued(sub.conn) < caliper_net::kSceneBacklog) {
+                    net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+                } else {
+                    sub.pending_state.push_back(std::move(f));
+                    wake_pump = true;
+                }
             }
         }
+        if (wake_pump) net_->wake();
     }
     return true;
 }
@@ -1961,28 +2023,24 @@ bool SessionImpl::scene_transform(const std::string& name, const std::string& pa
     item.matrix = col_major_4x4;
     sr.transforms[path] = item;
     if (net_) {
-        for (const auto& sub : sr.subs) {
+        bool wake_pump = false;
+        for (auto& sub : sr.subs) {
             SharedBytes f = encode_scene_transforms(sub.sub, sr.name, {item}, is_static, /*state=*/false);
-            if (f) net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            if (!f) continue;
+            if (sub.pending_state.empty() && net_->queued(sub.conn) < caliper_net::kSceneBacklog) {
+                net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            } else {
+                sub.pending_state.push_back(std::move(f));
+                wake_pump = true;
+            }
         }
+        if (wake_pump) net_->wake();
     }
     return true;
 }
 
 bool SessionImpl::scene_classes(const std::string& name, const std::vector<SceneClassEntry>& entries,
                                 bool is_static) {
-    static constexpr std::array<std::array<uint8_t, 4>, 10> kPalette = {{
-        {31, 119, 180, 255},
-        {255, 127, 14, 255},
-        {44, 160, 44, 255},
-        {214, 39, 40, 255},
-        {148, 103, 189, 255},
-        {140, 86, 75, 255},
-        {227, 119, 194, 255},
-        {127, 127, 127, 255},
-        {188, 189, 34, 255},
-        {23, 190, 207, 255},
-    }};
     std::map<int32_t, SceneClassEntry> sorted;
     for (const auto& e : entries) {
         if (e.id >= 0) sorted[e.id] = e;
@@ -1992,7 +2050,7 @@ bool SessionImpl::scene_classes(const std::string& name, const std::vector<Scene
         Json item = Json::object();
         item.set("id", static_cast<int64_t>(e.id));
         item.set("label", e.label);
-        const auto col = e.color.value_or(kPalette[static_cast<size_t>(e.id) % kPalette.size()]);
+        const auto col = e.color.value_or(kSceneDefaultPalette[static_cast<size_t>(e.id) % kSceneDefaultPalette.size()]);
         Json c = Json::array();
         for (uint8_t v : col) c.push(static_cast<int64_t>(v));
         item.set("color", std::move(c));
@@ -2009,10 +2067,18 @@ bool SessionImpl::scene_classes(const std::string& name, const std::vector<Scene
     item.classes = std::move(arr);
     sr.classes = item;
     if (net_) {
-        for (const auto& sub : sr.subs) {
+        bool wake_pump = false;
+        for (auto& sub : sr.subs) {
             SharedBytes f = encode_scene_classes(sub.sub, sr.name, item, /*state=*/false);
-            if (f) net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            if (!f) continue;
+            if (sub.pending_state.empty() && net_->queued(sub.conn) < caliper_net::kSceneBacklog) {
+                net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            } else {
+                sub.pending_state.push_back(std::move(f));
+                wake_pump = true;
+            }
         }
+        if (wake_pump) net_->wake();
     }
     return true;
 }
@@ -2030,10 +2096,18 @@ bool SessionImpl::scene_clear(const std::string& name, const std::string& path, 
     item.is_static = is_static;
     sr.apply_clear(item);
     if (net_) {
-        for (const auto& sub : sr.subs) {
+        bool wake_pump = false;
+        for (auto& sub : sr.subs) {
             SharedBytes f = encode_scene_clear(sub.sub, sr.name, item, /*state=*/false, /*reset=*/false);
-            if (f) net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            if (!f) continue;
+            if (sub.pending_state.empty() && net_->queued(sub.conn) < caliper_net::kSceneBacklog) {
+                net_->send_bytes(sub.conn, f->data(), f->size(), /*scene=*/true);
+            } else {
+                sub.pending_state.push_back(std::move(f));
+                wake_pump = true;
+            }
         }
+        if (wake_pump) net_->wake();
     }
     return true;
 }

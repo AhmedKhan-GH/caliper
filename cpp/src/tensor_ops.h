@@ -95,7 +95,7 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceDesc& src, i
                                  std::optional<double> vmin, std::optional<double> vmax, bool raw,
                                  const TensorView* aux_cpu = nullptr,
                                  std::optional<int> classes = std::nullopt,
-                                 int hist_bins = 64,
+                                 int hist_bins = kDefaultHistogramBins,
                                  std::optional<double> hist_min = std::nullopt,
                                  std::optional<double> hist_max = std::nullopt);
 

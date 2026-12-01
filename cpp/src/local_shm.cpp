@@ -488,7 +488,7 @@ bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSna
 }
 
 bool LocalShmClient::append_series(const std::string& name, const float* values, size_t count,
-                                   uint64_t stamp_ns) {
+                                   uint64_t stamp_ns, bool publish) {
     if (!values || count == 0) return false;
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (!impl_->open) return false;
@@ -514,6 +514,8 @@ bool LocalShmClient::append_series(const std::string& name, const float* values,
     std::memcpy(ring + idx, values, first * sizeof(float));
     if (first < count) std::memcpy(ring, values + first, (count - first) * sizeof(float));
     s->series_total += count;
+
+    if (!publish) return false;
 
     CaliperLiveSegmentHeader* h = s->hdr;
     const uint64_t seq = h->seq + 1;
@@ -567,7 +569,7 @@ std::string LocalShmClient::session() const { return {}; }
 std::string LocalShmClient::session_file() const { return {}; }
 bool LocalShmClient::attached() const { return false; }
 bool LocalShmClient::publish_snapshot(const std::string&, const PreparedSnapshot&, uint64_t) { return false; }
-bool LocalShmClient::append_series(const std::string&, const float*, size_t, uint64_t) { return false; }
+bool LocalShmClient::append_series(const std::string&, const float*, size_t, uint64_t, bool) { return false; }
 void LocalShmClient::remove_view(const std::string&) {}
 
 }  // namespace caliper::detail

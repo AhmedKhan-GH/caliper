@@ -23,14 +23,6 @@ constexpr uint32_t kInfoStride = 80;
 constexpr uint32_t kNanBits = 0x7FC00000u;
 constexpr size_t kResourcePartBytes = size_t(8) << 20;   // 8 MiB parts matching _programs.PART_BYTES
 
-// Default 16-entry categorical palette (same order as caliper_scene::kPalette).
-constexpr std::array<std::array<uint8_t, 4>, 16> kPalette = {{
-    {31, 119, 180, 255},  {255, 127, 14, 255},  {44, 160, 44, 255},   {214, 39, 40, 255},
-    {148, 103, 189, 255}, {140, 86, 75, 255},   {227, 119, 194, 255}, {127, 127, 127, 255},
-    {188, 189, 34, 255},  {23, 190, 207, 255},  {174, 199, 232, 255}, {255, 187, 120, 255},
-    {152, 223, 138, 255}, {255, 152, 150, 255}, {197, 176, 213, 255}, {196, 156, 148, 255},
-}};
-
 int part_order(const std::string& part) {
     if (part == CALIPER_NET_PART_POINTS) return 0;
     if (part == CALIPER_NET_PART_LINES) return 1;
@@ -222,9 +214,23 @@ bool clear_removes(const SceneClearItem& c, const std::string& path, bool item_s
 
 std::vector<SharedBytes> encode_resource_frames(const std::string& program_id, const PackedResource& res,
                                                 uint64_t step, uint64_t* next_split_version) {
+    if (res.stride == 0 || (res.stride % 4) != 0 || res.stride > CALIPER_NET_RESOURCE_STRIDE_MAX) {
+        throw std::invalid_argument("resource '" + res.id + "' stride must be a positive multiple of 4 <= 256");
+    }
+    const uint64_t expected_u64 = static_cast<uint64_t>(res.count) * static_cast<uint64_t>(res.stride);
+    const uint64_t version_max = res.width.has_value()
+                                     ? static_cast<uint64_t>(CALIPER_NET_RESOURCE_TEXTURE_VERSION_MAX_BYTES)
+                                     : static_cast<uint64_t>(CALIPER_NET_RESOURCE_VERSION_MAX_BYTES);
+    if (expected_u64 > version_max) {
+        throw std::invalid_argument("resource '" + res.id + "' exceeds maximum version size");
+    }
+    const size_t expected_bytes = static_cast<size_t>(expected_u64);
+    if (res.bytes.size() < expected_bytes) {
+        throw std::invalid_argument("resource '" + res.id + "' byte buffer smaller than count * stride");
+    }
+
     std::vector<SharedBytes> out;
-    const size_t total_bytes = res.bytes.size();
-    if (total_bytes <= kResourcePartBytes || res.count == 0) {
+    if (expected_bytes <= kResourcePartBytes || res.count == 0) {
         wire::Resource m;
         m.program = program_id;
         m.resource = res.id;
@@ -234,14 +240,21 @@ std::vector<SharedBytes> encode_resource_frames(const std::string& program_id, c
         m.width = res.width;
         m.height = res.height;
         m.format = res.format;
+        m.element = res.element;
+        m.elements = res.elements;
         m.data = wire::Section::make(CALIPER_NET_SECTION_RESOURCE, CALIPER_NET_DTYPE_U8,
-                                     {static_cast<int64_t>(total_bytes)}, res.bytes.data(), total_bytes);
+                                     {static_cast<int64_t>(expected_bytes)},
+                                     expected_bytes ? res.bytes.data() : nullptr, expected_bytes);
         if (SharedBytes f = caliper_net::NetSender::encode_message(m)) out.push_back(std::move(f));
         return out;
     }
 
     const uint32_t per_part = std::max<uint32_t>(1u, static_cast<uint32_t>(kResourcePartBytes / res.stride));
-    const uint32_t parts = (res.count + per_part - 1) / per_part;
+    const uint64_t parts_u64 = (static_cast<uint64_t>(res.count) + per_part - 1) / per_part;
+    if (parts_u64 > CALIPER_NET_RESOURCE_MAX_PARTS) {
+        throw std::invalid_argument("resource '" + res.id + "' exceeds maximum split part count (32)");
+    }
+    const uint32_t parts = static_cast<uint32_t>(parts_u64);
     const uint64_t ver = next_split_version ? (*next_split_version)++ : 0;
     for (uint32_t p = 0; p < parts; ++p) {
         const uint32_t first = p * per_part;
@@ -257,6 +270,8 @@ std::vector<SharedBytes> encode_resource_frames(const std::string& program_id, c
         m.width = res.width;
         m.height = res.height;
         m.format = res.format;
+        m.element = res.element;
+        m.elements = res.elements;
         m.split = wire::Resource::Split{ver, p, parts, first};
         m.data = wire::Section::make(CALIPER_NET_SECTION_RESOURCE, CALIPER_NET_DTYPE_U8,
                                      {static_cast<int64_t>(byte_len)}, res.bytes.data() + byte_off, byte_len);
@@ -690,6 +705,8 @@ SceneBatch build_lines_batch(const std::string& scene, const std::string& path, 
 
     const bool has_cols = opts.colors.has_value() && !opts.colors->empty();
     const bool has_vals = opts.values.has_value() && !opts.values->empty();
+    if (has_cols && has_vals)
+        throw std::invalid_argument("scene.lines: colors and values are mutually exclusive");
     std::vector<uint32_t> bits;
     std::vector<float> vals;
     if (has_cols) {
@@ -775,11 +792,15 @@ SceneBatch build_arrows_batch(const std::string& scene, const std::string& path,
 
     const bool has_cols = opts.colors.has_value() && !opts.colors->empty();
     const bool has_vals = opts.values.has_value() && !opts.values->empty();
+    if (has_cols && has_vals)
+        throw std::invalid_argument("scene.arrows: colors and values are mutually exclusive");
     std::vector<uint32_t> bits;
     std::vector<float> vals;
     if (has_cols) {
         bits = extract_colors_rgba(*opts.colors, n);
     } else if (has_vals) {
+        if (opts.values->numel() != n)
+            throw std::invalid_argument("scene.arrows: values count mismatch");
         vals = copy_to_f32(*opts.values);
         bits.resize(vals.size());
         for (size_t i = 0; i < vals.size(); ++i) bits[i] = f32_bits(vals[i]);
@@ -836,6 +857,28 @@ SceneBatch build_mesh_batch(const std::string& scene, const std::string& path, i
     const bool has_uvs = opts.uvs.has_value() && !opts.uvs->empty();
     const bool has_tex = opts.texture.has_value() && !opts.texture->empty();
 
+    if (has_cols && has_vals)
+        throw std::invalid_argument("scene.mesh: colors and values are mutually exclusive");
+    if (has_uvs != has_tex)
+        throw std::invalid_argument("scene.mesh: uvs and texture must be provided together");
+    if (has_uvs && (has_cols || has_vals))
+        throw std::invalid_argument("scene.mesh: texture/uvs are mutually exclusive with colors/values");
+    if (has_norm && (opts.normals->shape.size() != 2 || opts.normals->shape[0] != n || opts.normals->shape[1] != 3))
+        throw std::invalid_argument("scene.mesh: normals must have shape (V, 3)");
+    if (has_vals && opts.values->numel() != n)
+        throw std::invalid_argument("scene.mesh: values count mismatch");
+    if (has_uvs && (opts.uvs->shape.size() != 2 || opts.uvs->shape[0] != n || opts.uvs->shape[1] != 2))
+        throw std::invalid_argument("scene.mesh: uvs must have shape (V, 2)");
+    if (has_idx) {
+        const auto& is = opts.indices->shape;
+        const bool ok_2d = (is.size() == 2 && is[1] == 3);
+        const bool ok_1d = (is.size() == 1 && (is[0] % 3) == 0);
+        if (!ok_2d && !ok_1d)
+            throw std::invalid_argument("scene.mesh: indices must have shape (T, 3) or 1-D length divisible by 3");
+    } else if ((n % 3) != 0) {
+        throw std::invalid_argument("scene.mesh: unindexed vertex count must be a multiple of 3");
+    }
+
     std::vector<float> normals = has_norm ? copy_to_f32(*opts.normals) : std::vector<float>{};
     std::vector<float> vals = has_vals ? copy_to_f32(*opts.values) : std::vector<float>{};
     std::vector<uint32_t> cols = has_cols ? extract_colors_rgba(*opts.colors, n) : std::vector<uint32_t>{};
@@ -867,7 +910,11 @@ SceneBatch build_mesh_batch(const std::string& scene, const std::string& path, i
     tex_res.id = "tex";
     tex_res.stride = 4;
     if (has_tex) {
-        PreparedSnapshot img = prepare_show(*opts.texture, 0, std::nullopt, std::nullopt, false);
+        PreparedSnapshot img = prepare_image_rgba(*opts.texture, /*allow_gray=*/false, /*raw=*/false);
+        if (img.kind != CALIPER_NET_KIND_IMAGE || img.dtype != CALIPER_NET_DTYPE_U8 || img.shape.size() != 3 ||
+            img.shape[2] != 4) {
+            throw std::invalid_argument("scene.mesh: texture must be an RGB or RGBA image");
+        }
         const uint32_t h = static_cast<uint32_t>(img.shape[0]);
         const uint32_t w = static_cast<uint32_t>(img.shape[1]);
         tex_res.bytes = std::move(img.data);
@@ -925,29 +972,15 @@ SceneBatch build_mesh_batch(const std::string& scene, const std::string& path, i
 SceneBatch build_image_batch(const std::string& scene, const std::string& path,
                              const std::string& program_id, uint64_t seq, uint64_t stamp_ns, uint64_t step,
                              const TensorView& pixels_cpu, const SceneImageOptions& opts) {
-    uint32_t h = 0, w = 0, channels = 4;
-    std::vector<uint8_t> rgba;
-    if (pixels_cpu.shape.size() == 2) {
-        h = static_cast<uint32_t>(pixels_cpu.shape[0]);
-        w = static_cast<uint32_t>(pixels_cpu.shape[1]);
-        channels = 1;
-        std::vector<uint8_t> g = copy_to_u8(pixels_cpu, true);
-        rgba.resize(size_t(w) * h * 4);
-        for (size_t i = 0; i < g.size(); ++i) {
-            rgba[i * 4 + 0] = g[i];
-            rgba[i * 4 + 1] = g[i];
-            rgba[i * 4 + 2] = g[i];
-            rgba[i * 4 + 3] = 255;
-        }
-    } else if (pixels_cpu.shape.size() == 3) {
-        PreparedSnapshot img = prepare_show(pixels_cpu, 0, std::nullopt, std::nullopt, false);
-        h = static_cast<uint32_t>(img.shape[0]);
-        w = static_cast<uint32_t>(img.shape[1]);
-        rgba = std::move(img.data);
-        channels = 4;
-    } else {
-        throw std::invalid_argument("scene.image: expected (H, W) or (H, W, 3|4)");
+    uint32_t channels = 4;
+    PreparedSnapshot img = prepare_image_rgba(pixels_cpu, /*allow_gray=*/true, /*raw=*/false, &channels);
+    if (img.kind != CALIPER_NET_KIND_IMAGE || img.dtype != CALIPER_NET_DTYPE_U8 || img.shape.size() != 3 ||
+        img.shape[2] != 4) {
+        throw std::invalid_argument("scene.image: expected (H, W), (H, W, 3|4), or (3|4, H, W)");
     }
+    const uint32_t h = static_cast<uint32_t>(img.shape[0]);
+    const uint32_t w = static_cast<uint32_t>(img.shape[1]);
+    std::vector<uint8_t> rgba = std::move(img.data);
 
     std::vector<uint32_t> info(kInfoStride / 4, 0);
     info[0] = w;

@@ -193,6 +193,7 @@ private:
     void ensure_net_started_locked(int listen_port, const std::string& assets_dir, int max_connections,
                                    size_t series_retain);
     static void pump_loop_entry(std::weak_ptr<SessionImpl> weak);
+    bool flush_scene_pending();
     void handle_ctl(const caliper_net::NetSender::Ctl& ctl);
     void handle_subscribe(caliper_net::ConnId conn, const caliper_net::wire::Subscribe& msg);
     void handle_unsubscribe(caliper_net::ConnId conn, const caliper_net::wire::Unsubscribe& msg);

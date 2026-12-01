@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -18,6 +19,14 @@
 
 namespace caliper::detail {
 
+// Default 16-entry categorical palette (same order as caliper_scene::kPalette).
+inline constexpr std::array<std::array<uint8_t, 4>, 16> kSceneDefaultPalette = {{
+    {31, 119, 180, 255},  {255, 127, 14, 255},  {44, 160, 44, 255},   {214, 39, 40, 255},
+    {148, 103, 189, 255}, {140, 86, 75, 255},   {227, 119, 194, 255}, {127, 127, 127, 255},
+    {188, 189, 34, 255},  {23, 190, 207, 255},  {174, 199, 232, 255}, {255, 187, 120, 255},
+    {152, 223, 138, 255}, {255, 152, 150, 255}, {197, 176, 213, 255}, {196, 156, 148, 255},
+}};
+
 struct PackedResource {
     std::string id;
     uint32_t count = 0;
@@ -26,6 +35,8 @@ struct PackedResource {
     std::optional<uint32_t> width;
     std::optional<uint32_t> height;
     std::optional<std::string> format;   // e.g. "r32uint" for depth/segmentation
+    std::optional<std::string> element;  // "u8" or "u16" for narrow buffers
+    std::optional<uint32_t> elements;    // element count for narrow buffers
 };
 
 struct SceneBatch {
@@ -71,6 +82,8 @@ struct SceneSub {
     uint32_t sub = 0;
     bool piece_form = false;
     double interval_s = 0.0;
+    std::map<std::pair<std::string, std::string>, uint64_t> last_sent_ns;
+    std::deque<caliper_net::SharedBytes> pending_state;
 };
 
 // Encodes one PackedResource as 1 or more RESOURCE wire frames (splitting at 8 MiB).

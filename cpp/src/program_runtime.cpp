@@ -37,6 +37,13 @@ namespace wire = caliper_net::wire;
 
 namespace {
 
+constexpr double kProgramDefaultTimeMs = 4.0;
+constexpr uint64_t kProgramDefaultMemoryMb = 64;
+constexpr int kReaperPollMs = 10;
+constexpr size_t kPieceMaxPasses = 8;
+constexpr size_t kPieceMaxFields = 16;
+constexpr size_t kProgramMaxParams = 16;
+
 struct ProducerApi {
     void* lib = nullptr;
     uint32_t (*abi_version)(void) = nullptr;
@@ -251,12 +258,14 @@ struct ProgramRecord {
     // Inputs & params
     std::vector<std::pair<std::string, std::string>> inputs;   // (var, source "live:...")
     std::map<std::string, double> params;
+    std::map<std::string, double> pending_params;
     std::map<std::string, std::string> param_types;
     std::vector<std::string> param_order;
 
     // Piece fields
     bool is_piece = false;
     bool has_derive = false;
+    bool relayed = false;
     Json piece_pin;
     Json manifest;
     Json bind;
@@ -273,8 +282,8 @@ struct ProgramRecord {
 
     // Limits & runtime state
     uint32_t every_min = 1;
-    double time_ms = 4.0;
-    uint64_t memory_mb = 64;
+    double time_ms = kProgramDefaultTimeMs;
+    uint64_t memory_mb = kProgramDefaultMemoryMb;
     uint32_t handle = 0;
     bool compiled = false;
     bool params_dirty = false;
@@ -341,6 +350,411 @@ Json make_prog_error(const std::string& code, const std::string& message, uint32
     e.set("line", static_cast<uint64_t>(line));
     e.set("column", static_cast<uint64_t>(column));
     return e;
+}
+
+bool valid_sha256_pin(const std::string& h) {
+    if (h.size() != 7 + 64 || h.compare(0, 7, "sha256:") != 0) return false;
+    for (size_t i = 7; i < h.size(); ++i) {
+        const char c = h[i];
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!hex) return false;
+    }
+    return true;
+}
+
+bool valid_piece_dtype_expr(const std::string& expr) {
+    if (expr.empty()) return false;
+    size_t start = 0;
+    while (start <= expr.size()) {
+        size_t bar = expr.find('|', start);
+        const std::string tok = bar == std::string::npos ? expr.substr(start) : expr.substr(start, bar - start);
+        if (tok != "f32" && tok != "i32" && tok != "u32" && tok != "u8" && tok != "u16") return false;
+        if (bar == std::string::npos) break;
+        start = bar + 1;
+    }
+    return true;
+}
+
+bool parse_and_validate_piece(const wire::Program& msg, ProgramRecord& p, Json* err_out) {
+    auto fail = [&](const char* code, const std::string& text) -> bool {
+        *err_out = make_prog_error(code, text);
+        return false;
+    };
+
+    p.is_piece = true;
+    p.kind = CALIPER_NET_STATUS_PIECE;
+    p.output_kind = CALIPER_NET_STATUS_PIECE;
+    p.piece_pin = msg.piece;
+    p.manifest = msg.manifest;
+    p.bind = msg.bind;
+    p.segments = msg.segments;
+    p.panel = msg.panel;
+    p.common = msg.common.value_or("");
+    p.derive = msg.derive.value_or("");
+    p.draw = msg.draw.value_or("");
+
+    if (!p.manifest.is_object()) {
+        return fail(caliper_codes::kPieceBadManifest, "A piece requires a manifest object.");
+    }
+    if (const Json* hv = msg.piece.find("hash"); hv && !hv->is_null()) {
+        if (!hv->is_string() || !valid_sha256_pin(hv->as_string())) {
+            return fail(caliper_codes::kPieceBadManifest, "piece.hash must have form 'sha256:<64 hex>'.");
+        }
+        p.sha256 = hv->as_string().substr(7);
+    }
+
+    if (const Json* ins = p.manifest.find("inputs"); ins && !ins->is_null()) {
+        if (!ins->is_array() || ins->size() > CALIPER_NET_PROGRAM_MAX_INPUTS) {
+            return fail(caliper_codes::kPieceBadManifest, "A piece has at most 8 inputs.");
+        }
+        for (const Json& x : ins->items()) {
+            const Json* nv = x.is_object() ? x.find("name") : nullptr;
+            if (!nv || !nv->is_string() || nv->as_string().empty()) {
+                return fail(caliper_codes::kPieceBadManifest, "An input needs a name.");
+            }
+            const std::string name = nv->as_string();
+            const Json* kv = x.find("kind");
+            const std::string ikind = (kv && kv->is_string()) ? kv->as_string() : "tensor";
+            const Json* dv = x.find("dtype");
+            const std::string idtype = (dv && dv->is_string()) ? dv->as_string() : "f32";
+            if ((ikind != "tensor" && ikind != "buffer") || !valid_piece_dtype_expr(idtype)) {
+                return fail(caliper_codes::kPieceBadManifest, "Invalid kind or dtype for input '" + name + "'.");
+            }
+            std::string src;
+            if (ikind == "tensor") {
+                const Json* bv = p.bind.is_object() ? p.bind.find(name) : nullptr;
+                const Json* ov = x.find("optional");
+                const bool optional = ov && ov->is_bool() && ov->as_bool();
+                if ((!bv || bv->is_null()) && optional) {
+                    src = "";
+                } else if (!bv || !bv->is_string() || bv->as_string().compare(0, 5, "live:") != 0 ||
+                           bv->as_string().size() <= 5) {
+                    return fail(caliper_codes::kPieceBadBinding,
+                                "The tensor input '" + name + "' needs a binding live:<tensor>.");
+                } else {
+                    src = bv->as_string();
+                }
+            }
+            p.inputs.push_back({name, src});
+            p.piece_input_types[name] = {ikind, idtype};
+        }
+    }
+
+    if (const Json* pms = p.manifest.find("params"); pms && !pms->is_null()) {
+        if (!pms->is_array() || pms->size() > kProgramMaxParams) {
+            return fail(caliper_codes::kPieceBadManifest, "A piece has at most 16 params.");
+        }
+        for (const Json& x : pms->items()) {
+            const Json* nv = x.is_object() ? x.find("name") : nullptr;
+            if (!nv || !nv->is_string() || nv->as_string().empty()) {
+                return fail(caliper_codes::kPieceBadManifest, "A param needs a name.");
+            }
+            const std::string name = nv->as_string();
+            const Json* tv = x.find("type");
+            const std::string tp = (tv && tv->is_string()) ? tv->as_string() : "f32";
+            if (tp != "f32" && tp != "i32" && tp != "u32") {
+                return fail(caliper_codes::kPieceBadManifest, "Param '" + name + "' type must be f32, i32, or u32.");
+            }
+            double val = 0.0;
+            if (const Json* dv = x.find("default"); dv && dv->is_number() && std::isfinite(dv->as_double()))
+                val = dv->as_double();
+            if (msg.params.is_object()) {
+                if (const Json* gv = msg.params.find(name); gv && gv->is_number() && std::isfinite(gv->as_double()))
+                    val = gv->as_double();
+            }
+            p.param_order.push_back(name);
+            p.params[name] = val;
+            p.param_types[name] = tp;
+        }
+    }
+
+    std::set<std::string> res_ids;
+    if (const Json* rss = p.manifest.find("resources"); rss && !rss->is_null()) {
+        if (!rss->is_array() || rss->size() > CALIPER_NET_MAX_RESOURCES) {
+            return fail(caliper_codes::kProgramBadResource, "A piece has at most 8 resources.");
+        }
+        for (const Json& x : rss->items()) {
+            const Json* idv = x.is_object() ? x.find("id") : nullptr;
+            if (!idv || !idv->is_string() || idv->as_string().empty()) {
+                return fail(caliper_codes::kProgramBadResource, "A resource needs an id.");
+            }
+            PieceResourceDesc r;
+            r.id = idv->as_string();
+            const Json* kv = x.find("kind");
+            r.kind = (kv && kv->is_string()) ? kv->as_string() : "buffer";
+            if (r.kind != "buffer" && r.kind != "texture") {
+                return fail(caliper_codes::kProgramBadResource, "Resource kind must be buffer or texture.");
+            }
+            if (const Json* v = x.find("element"); v && v->is_string()) r.element = v->as_string();
+            if (const Json* v = x.find("struct"); v && v->is_string()) r.struct_name = v->as_string();
+            if (const Json* v = x.find("fields"); v && !v->is_null()) {
+                if (!v->is_array() || v->size() > kPieceMaxFields) {
+                    return fail(caliper_codes::kProgramBadLayout, "Resource fields must be an array of at most 16 items.");
+                }
+                for (const Json& f : v->items()) {
+                    if (!f.is_string()) return fail(caliper_codes::kProgramBadLayout, "Resource field must be a string.");
+                    r.fields.push_back(f.as_string());
+                }
+            }
+            uint64_t u = 0;
+            if (r.kind == "texture") {
+                const Json* wv = x.find("width");
+                const Json* hv = x.find("height");
+                uint64_t wu = 0, hu = 0;
+                if (!wv || !wv->get_u64(&wu) || wu < 1 || wu > CALIPER_NET_RESOURCE_SIDE_MAX || !hv ||
+                    !hv->get_u64(&hu) || hu < 1 || hu > CALIPER_NET_RESOURCE_SIDE_MAX) {
+                    return fail(caliper_codes::kProgramBadResource, "Texture width and height must be in 1..8192.");
+                }
+                r.width = static_cast<uint32_t>(wu);
+                r.height = static_cast<uint32_t>(hu);
+                if (const Json* fv = x.find("format"); fv && !fv->is_null()) {
+                    if (!fv->is_string() ||
+                        (fv->as_string() != CALIPER_NET_TEXTURE_RGBA8 && fv->as_string() != CALIPER_NET_TEXTURE_R8 &&
+                         fv->as_string() != CALIPER_NET_TEXTURE_R32UINT)) {
+                        return fail(caliper_codes::kProgramBadResource, "Unsupported texture format.");
+                    }
+                    r.format = fv->as_string();
+                } else {
+                    r.format = CALIPER_NET_TEXTURE_RGBA8;
+                }
+                if (const Json* tv = x.find("texels"); tv && !tv->is_null()) {
+                    if (!tv->get_u64(&u) || u < 1 || u > wu * hu) {
+                        return fail(caliper_codes::kProgramBadResource, "Texture texels out of range.");
+                    }
+                    r.texels = static_cast<uint32_t>(u);
+                }
+            } else {
+                const Json* cv = x.find("count");
+                if (!cv || !cv->get_u64(&u) || u < 1) {
+                    return fail(caliper_codes::kProgramBadResource, "Buffer resource requires positive count.");
+                }
+                r.count = static_cast<uint32_t>(u);
+            }
+            if (const Json* v = x.find("counted"); v && v->is_bool()) r.counted = v->as_bool();
+            if (const Json* v = x.find("publish"); v && v->is_bool()) r.publish = v->as_bool();
+            if (const Json* v = x.find("clear"); v && v->is_bool()) r.clear = v->as_bool();
+            res_ids.insert(r.id);
+            p.resources.push_back(std::move(r));
+        }
+    }
+
+    if (const Json* drv = p.manifest.find("derive"); drv && drv->is_object()) {
+        p.has_derive = true;
+        if (p.derive.empty()) {
+            return fail(caliper_codes::kPieceBadManifest, "A piece with a derive half requires derive WGSL.");
+        }
+        const Json* ps = drv->find("passes");
+        if (!ps || !ps->is_array() || ps->size() == 0 || ps->size() > kPieceMaxPasses) {
+            return fail(caliper_codes::kProgramBadPass, "derive.passes requires 1 to 8 passes.");
+        }
+        for (const Json& x : ps->items()) {
+            if (!x.is_object()) return fail(caliper_codes::kProgramBadPass, "Each pass must be an object.");
+            PiecePassDesc pp;
+            const Json* e = x.find("entry");
+            if (!e || !e->is_string() || e->as_string().empty()) {
+                return fail(caliper_codes::kProgramBadPass, "derive pass requires an entry point.");
+            }
+            pp.entry = e->as_string();
+            if (const Json* wg = x.find("workgroups"); wg && !wg->is_null()) {
+                if (!wg->is_array() || wg->size() != 3) {
+                    return fail(caliper_codes::kProgramBadPass, "derive pass workgroups must hold 3 counts.");
+                }
+                for (int k = 0; k < 3; ++k) {
+                    uint64_t u = 0;
+                    if (!wg->at(k).get_u64(&u) || u < 1 || u > CALIPER_NET_PROGRAM_WORKGROUPS_MAX) {
+                        return fail(caliper_codes::kProgramBadPass, "derive pass workgroups out of range.");
+                    }
+                    pp.workgroups[k] = static_cast<uint32_t>(u);
+                }
+            }
+            if (const Json* ws = x.find("writes"); ws && !ws->is_null()) {
+                if (!ws->is_array()) return fail(caliper_codes::kProgramUnknownResource, "pass writes must be an array.");
+                for (const Json& w : ws->items()) {
+                    if (!w.is_string() || !res_ids.count(w.as_string())) {
+                        return fail(caliper_codes::kProgramUnknownResource,
+                                    "derive pass writes names an undeclared resource.");
+                    }
+                    pp.writes.push_back(w.as_string());
+                    p.written_resources.insert(w.as_string());
+                }
+            }
+            p.passes.push_back(std::move(pp));
+        }
+        if (const Json* ev = drv->find("every"); ev && !ev->is_null()) {
+            uint64_t u = 0;
+            if (!ev->get_u64(&u) || u < 1 || u > CALIPER_NET_PROGRAM_EVERY_MAX) {
+                return fail(caliper_codes::kProgramOverLimits, "derive.every out of range.");
+            }
+            p.every_min = static_cast<uint32_t>(u);
+        }
+        if (const Json* tm = drv->find("time_ms"); tm && !tm->is_null()) {
+            if (!tm->is_number() || tm->is_bool() || !std::isfinite(tm->as_double()) || tm->as_double() <= 0.0 ||
+                tm->as_double() > static_cast<double>(CALIPER_NET_PROGRAM_TIME_MS_MAX)) {
+                return fail(caliper_codes::kProgramOverLimits, "derive.time_ms out of range.");
+            }
+            p.time_ms = tm->as_double();
+        }
+        if (const Json* mm = drv->find("memory_mb"); mm && !mm->is_null()) {
+            uint64_t u = 0;
+            if (!mm->get_u64(&u) || u < 1 || u > CALIPER_NET_PROGRAM_MEMORY_MB_MAX) {
+                return fail(caliper_codes::kProgramOverLimits, "derive.memory_mb out of range.");
+            }
+            p.memory_mb = u;
+        }
+    }
+    return true;
+}
+
+bool parse_and_validate_one_pass(const wire::Program& msg, ProgramRecord& p, Json* err_out) {
+    auto fail = [&](const char* code, const std::string& text) -> bool {
+        *err_out = make_prog_error(code, text);
+        return false;
+    };
+
+    const Json& d = msg.declaration;
+    if (!d.is_object()) {
+        return fail(caliper_codes::kProgramInterfaceMismatch, "PROGRAM set requires a declaration object.");
+    }
+    p.wgsl = msg.wgsl.value_or("");
+    p.sha256 = msg.sha256.value_or("");
+    p.scene = msg.scene.value_or("");
+    if (p.wgsl.empty() || p.wgsl.size() > CALIPER_NET_PROGRAM_SOURCE_MAX) {
+        return fail(caliper_codes::kProgramInterfaceMismatch, "Program WGSL source is empty or exceeds limit.");
+    }
+    if (const Json* e = d.find("entry"); e && e->is_string()) p.entry = e->as_string();
+
+    const Json* out = d.find("output");
+    if (!out || !out->is_object()) {
+        return fail(caliper_codes::kProgramInterfaceMismatch, "Program declaration requires an 'output' object.");
+    }
+    const Json* okv = out->find("kind");
+    if (!okv || !okv->is_string()) {
+        return fail(caliper_codes::kProgramInterfaceMismatch, "Program output requires a 'kind'.");
+    }
+    p.output_kind = okv->as_string();
+    if (p.output_kind != "tensor" && p.output_kind != "pixels" && p.output_kind != "geometry") {
+        return fail(caliper_codes::kProgramInterfaceMismatch, "Unsupported output kind '" + p.output_kind + "'.");
+    }
+    p.kind = (d.find("builtin") && d.find("builtin")->is_string()) ? "operator" : p.output_kind;
+
+    if (p.output_kind == "tensor") {
+        const Json* sh = out->find("shape");
+        if (!sh || !sh->is_array() || sh->size() == 0 || sh->size() > CALIPER_PRODUCER_MAX_DIMS) {
+            return fail(caliper_codes::kProgramInterfaceMismatch, "Tensor output requires shape of positive ints.");
+        }
+        for (const Json& x : sh->items()) {
+            int64_t v = 0;
+            if (!x.is_int() || x.is_bool() || !x.get_i64(&v) || v <= 0) {
+                return fail(caliper_codes::kProgramInterfaceMismatch, "Tensor output shape dimensions must be positive.");
+            }
+            p.tensor_shape.push_back(v);
+        }
+    } else if (p.output_kind == "pixels") {
+        uint64_t w = 0, h = 0;
+        const Json* wv = out->find("width");
+        const Json* hv = out->find("height");
+        if (!wv || !wv->get_u64(&w) || w < 1 || w > CALIPER_NET_PROGRAM_SIDE_MAX || !hv || !hv->get_u64(&h) ||
+            h < 1 || h > CALIPER_NET_PROGRAM_SIDE_MAX) {
+            return fail(caliper_codes::kProgramOverLimits, "Pixels output width and height must be in 1..2048.");
+        }
+        p.width = static_cast<uint32_t>(w);
+        p.height = static_cast<uint32_t>(h);
+    } else {
+        const Json* pt = out->find("part");
+        if (!pt || !pt->is_string() ||
+            (pt->as_string() != CALIPER_NET_PART_POINTS && pt->as_string() != CALIPER_NET_PART_LINES)) {
+            return fail(caliper_codes::kProgramInterfaceMismatch, "Geometry output part must be 'points' or 'lines'.");
+        }
+        p.part = pt->as_string();
+        uint64_t mc = 0;
+        const Json* mcv = out->find("max_count");
+        if (!mcv || !mcv->get_u64(&mc) || mc < 1 || mc > CALIPER_NET_PROGRAM_MAX_COUNT) {
+            return fail(caliper_codes::kProgramOverLimits, "Geometry max_count must be in 1..1000000.");
+        }
+        p.max_count = static_cast<uint32_t>(mc);
+        if (const Json* arr = out->find("arrays"); arr && arr->is_array()) {
+            for (const Json& a : arr->items()) {
+                if (!a.is_string()) return fail(caliper_codes::kProgramInterfaceMismatch, "Geometry arrays must be strings.");
+                p.arrays.push_back(a.as_string());
+            }
+        }
+        if (const Json* ent = out->find("entity"); ent && ent->is_string()) p.entity = ent->as_string();
+        else p.entity = "programs/" + p.id;
+        if (const Json* st = out->find("style"); st && st->is_object()) {
+            if (const Json* cm = st->find("colormap"); cm && cm->is_string()) p.style_cmap = cm->as_string();
+            if (const Json* vn = st->find("vmin"); vn && vn->is_number() && std::isfinite(vn->as_double()))
+                p.style_vmin = vn->as_double();
+            if (const Json* vx = st->find("vmax"); vx && vx->is_number() && std::isfinite(vx->as_double()))
+                p.style_vmax = vx->as_double();
+        }
+    }
+
+    if (const Json* ins = d.find("inputs"); ins && !ins->is_null()) {
+        if (!ins->is_array() || ins->size() > CALIPER_NET_PROGRAM_MAX_INPUTS) {
+            return fail(caliper_codes::kProgramInterfaceMismatch, "A program has at most 8 inputs.");
+        }
+        for (const Json& x : ins->items()) {
+            const Json* vv = x.is_object() ? x.find("var") : nullptr;
+            const Json* sv = x.is_object() ? x.find("source") : nullptr;
+            if (!vv || !vv->is_string() || vv->as_string().empty() || !sv || !sv->is_string() ||
+                sv->as_string().compare(0, 5, "live:") != 0 || sv->as_string().size() <= 5) {
+                return fail(caliper_codes::kProgramUnknownInput, "Program input requires var and live:<name> source.");
+            }
+            p.inputs.push_back({vv->as_string(), sv->as_string()});
+        }
+    }
+
+    if (const Json* lim = d.find("limits"); lim && !lim->is_null()) {
+        if (!lim->is_object()) return fail(caliper_codes::kProgramInterfaceMismatch, "limits must be an object.");
+        if (const Json* ev = lim->find("every"); ev && !ev->is_null()) {
+            uint64_t u = 0;
+            if (!ev->get_u64(&u) || u < 1 || u > CALIPER_NET_PROGRAM_EVERY_MAX) {
+                return fail(caliper_codes::kProgramOverLimits, "limits.every out of range.");
+            }
+            p.every_min = static_cast<uint32_t>(u);
+        }
+        if (const Json* tm = lim->find("time_ms"); tm && !tm->is_null()) {
+            if (!tm->is_number() || tm->is_bool() || !std::isfinite(tm->as_double()) || tm->as_double() <= 0.0 ||
+                tm->as_double() > static_cast<double>(CALIPER_NET_PROGRAM_TIME_MS_MAX)) {
+                return fail(caliper_codes::kProgramOverLimits, "limits.time_ms out of range.");
+            }
+            p.time_ms = tm->as_double();
+        }
+        if (const Json* mm = lim->find("memory_mb"); mm && !mm->is_null()) {
+            uint64_t u = 0;
+            if (!mm->get_u64(&u) || u < 1 || u > CALIPER_NET_PROGRAM_MEMORY_MB_MAX) {
+                return fail(caliper_codes::kProgramOverLimits, "limits.memory_mb out of range.");
+            }
+            p.memory_mb = u;
+        }
+    }
+
+    if (const Json* wg = d.find("workgroups"); wg && !wg->is_null()) {
+        if (!wg->is_array() || wg->size() != 3) {
+            return fail(caliper_codes::kProgramInterfaceMismatch, "workgroups must hold 3 counts.");
+        }
+        for (int k = 0; k < 3; ++k) {
+            uint64_t u = 0;
+            if (!wg->at(k).get_u64(&u) || u < 1 || u > CALIPER_NET_PROGRAM_WORKGROUPS_MAX) {
+                return fail(caliper_codes::kProgramOverLimits, "workgroups count out of range.");
+            }
+            p.workgroups[k] = static_cast<uint32_t>(u);
+        }
+    }
+
+    if (const Json* pm = d.find("params"); pm && !pm->is_null()) {
+        if (!pm->is_object() || pm->size() > kProgramMaxParams) {
+            return fail(caliper_codes::kProgramInterfaceMismatch, "params must be an object of at most 16 entries.");
+        }
+        for (const auto& [k, v] : pm->members()) {
+            if (v.is_number() && !v.is_bool() && std::isfinite(v.as_double())) {
+                p.params[k] = v.as_double();
+            } else {
+                return fail(caliper_codes::kProgramInterfaceMismatch, "param '" + k + "' must be a finite number.");
+            }
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -730,7 +1144,7 @@ struct ProgramManager::Impl {
         program_order.erase(std::remove(program_order.begin(), program_order.end(), id), program_order.end());
         if (rec.compiled) pending_remove_handles.push_back(rec.handle);
 
-        if (rec.is_piece) {
+        if (rec.is_piece && rec.relayed) {
             if (cbs.broadcast) {
                 wire::Program rm;
                 rm.request_id = 0;
@@ -739,7 +1153,7 @@ struct ProgramManager::Impl {
                 auto bc = cbs.broadcast;
                 post_actions->push_back([bc, rm]() { bc(rm, CALIPER_NET_CAP_RESOURCES); });
             }
-        } else if (rec.runs > 0) {
+        } else if (!rec.is_piece && rec.runs > 0) {
             if ((rec.output_kind == "tensor" || rec.output_kind == "pixels") && cbs.remove_view) {
                 auto fn = cbs.remove_view;
                 std::string vname = "program." + rec.id;
@@ -820,8 +1234,10 @@ void ProgramManager::on_peer_attached(ConnId conn, bool cap_programs, bool cap_r
         if (cap_resources) {
             for (const auto& pid : impl_->program_order) {
                 auto it = impl_->programs.find(pid);
-                if (it != impl_->programs.end() && it->second.is_piece && it->second.state != "refused")
+                if (it != impl_->programs.end() && it->second.is_piece && it->second.relayed &&
+                    it->second.state != "refused") {
                     relays.push_back(it->second.build_relay_set_msg());
+                }
             }
         }
     }
@@ -888,9 +1304,42 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
             auto it = impl_->programs.find(msg.id);
             if (it != impl_->programs.end() && msg.params.is_object()) {
                 ProgramRecord& p = it->second;
+                std::vector<std::pair<std::string, double>> updates;
+                bool bad_key = false;
+                std::string bad_name;
                 for (const auto& [k, v] : msg.params.members()) {
-                    if (v.is_number() && std::isfinite(v.as_double())) {
-                        p.params[k] = v.as_double();
+                    if (!v.is_number() || v.is_bool() || !std::isfinite(v.as_double())) continue;
+                    if (p.is_piece && !p.param_types.count(k)) {
+                        bad_key = true;
+                        bad_name = k;
+                        break;
+                    }
+                    updates.emplace_back(k, v.as_double());
+                }
+                if (bad_key) {
+                    p.error = make_prog_error(caliper_codes::kProgramParamsMismatch,
+                                              "Unknown parameter '" + bad_name + "'.");
+                } else if (!updates.empty()) {
+                    if (p.compiled && impl_->rt) {
+                        std::vector<caliper_producer_param> c_params;
+                        c_params.reserve(updates.size());
+                        for (const auto& [k, v] : updates) c_params.push_back({k.c_str(), v});
+                        caliper_producer_error pe{};
+                        const caliper_producer_status pst =
+                            g_api.set_params(impl_->rt, p.handle, c_params.data(), c_params.size(), &pe);
+                        if (pst == CALIPER_PRODUCER_OK) {
+                            for (const auto& [k, v] : updates) p.params[k] = v;
+                            p.pending_params.clear();
+                            p.params_dirty = false;
+                            p.error = Json();
+                        } else {
+                            const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
+                            const std::string text = pe.message ? pe.message : "set_params refused";
+                            p.error = make_prog_error(code, text, pe.line, pe.column);
+                            g_api.error_free(&pe);
+                        }
+                    } else {
+                        for (const auto& [k, v] : updates) p.pending_params[k] = v;
                         p.params_dirty = true;
                     }
                 }
@@ -902,197 +1351,30 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
             } else {
                 impl_->remove_program_locked(msg.id, &post_actions);
 
-            ProgramRecord p;
-            p.id = msg.id;
-            p.installed_at = std::chrono::steady_clock::now();
+                ProgramRecord p;
+                p.id = msg.id;
+                p.installed_at = std::chrono::steady_clock::now();
 
-            if (msg.piece.is_object()) {
-                p.is_piece = true;
-                p.kind = CALIPER_NET_STATUS_PIECE;
-                p.output_kind = CALIPER_NET_STATUS_PIECE;
-                p.piece_pin = msg.piece;
-                p.manifest = msg.manifest;
-                p.bind = msg.bind;
-                p.segments = msg.segments;
-                p.panel = msg.panel;
-                p.common = msg.common.value_or("");
-                p.derive = msg.derive.value_or("");
-                p.draw = msg.draw.value_or("");
-                if (const Json* hv = msg.piece.find("hash"); hv && hv->is_string()) {
-                    const std::string& h = hv->as_string();
-                    p.sha256 = h.compare(0, 7, "sha256:") == 0 ? h.substr(7) : h;
-                }
-
-                // Parse manifest inputs, params, resources, derive.
-                if (const Json* ins = p.manifest.find("inputs"); ins && ins->is_array()) {
-                    for (const Json& x : ins->items()) {
-                        if (!x.is_object() || !x.find("name")) continue;
-                        const std::string name = x.find("name")->as_string();
-                        const std::string ikind =
-                            (x.find("kind") && x.find("kind")->is_string()) ? x.find("kind")->as_string() : "tensor";
-                        const std::string idtype =
-                            (x.find("dtype") && x.find("dtype")->is_string()) ? x.find("dtype")->as_string() : "f32";
-                        std::string src;
-                        if (ikind == "tensor" && p.bind.is_object()) {
-                            if (const Json* bv = p.bind.find(name); bv && bv->is_string()) src = bv->as_string();
-                        }
-                        p.inputs.push_back({name, src});
-                        p.piece_input_types[name] = {ikind, idtype};
-                    }
-                }
-                if (const Json* pms = p.manifest.find("params"); pms && pms->is_array()) {
-                    for (const Json& x : pms->items()) {
-                        if (!x.is_object() || !x.find("name")) continue;
-                        const std::string name = x.find("name")->as_string();
-                        const std::string tp =
-                            (x.find("type") && x.find("type")->is_string()) ? x.find("type")->as_string() : "f32";
-                        double val = 0.0;
-                        if (const Json* dv = x.find("default"); dv && dv->is_number()) val = dv->as_double();
-                        if (msg.params.is_object()) {
-                            if (const Json* gv = msg.params.find(name); gv && gv->is_number())
-                                val = gv->as_double();
-                        }
-                        p.param_order.push_back(name);
-                        p.params[name] = val;
-                        p.param_types[name] = tp;
-                    }
-                }
-                if (const Json* rss = p.manifest.find("resources"); rss && rss->is_array()) {
-                    for (const Json& x : rss->items()) {
-                        if (!x.is_object() || !x.find("id")) continue;
-                        PieceResourceDesc r;
-                        r.id = x.find("id")->as_string();
-                        r.kind = (x.find("kind") && x.find("kind")->is_string()) ? x.find("kind")->as_string()
-                                                                                 : "buffer";
-                        if (const Json* v = x.find("element"); v && v->is_string()) r.element = v->as_string();
-                        if (const Json* v = x.find("struct"); v && v->is_string()) r.struct_name = v->as_string();
-                        if (const Json* v = x.find("fields"); v && v->is_array()) {
-                            for (const Json& f : v->items())
-                                if (f.is_string()) r.fields.push_back(f.as_string());
-                        }
-                        uint64_t u = 0;
-                        if (const Json* v = x.find("count"); v && v->get_u64(&u)) r.count = uint32_t(u);
-                        if (const Json* v = x.find("width"); v && v->get_u64(&u)) r.width = uint32_t(u);
-                        if (const Json* v = x.find("height"); v && v->get_u64(&u)) r.height = uint32_t(u);
-                        if (const Json* v = x.find("texels"); v && v->get_u64(&u)) r.texels = uint32_t(u);
-                        if (const Json* v = x.find("format"); v && v->is_string()) r.format = v->as_string();
-                        if (const Json* v = x.find("counted"); v && v->is_bool()) r.counted = v->as_bool();
-                        if (const Json* v = x.find("publish"); v && v->is_bool()) r.publish = v->as_bool();
-                        if (const Json* v = x.find("clear"); v && v->is_bool()) r.clear = v->as_bool();
-                        p.resources.push_back(std::move(r));
-                    }
-                }
-                if (const Json* drv = p.manifest.find("derive"); drv && drv->is_object()) {
-                    p.has_derive = true;
-                    if (const Json* ps = drv->find("passes"); ps && ps->is_array()) {
-                        for (const Json& x : ps->items()) {
-                            PiecePassDesc pp;
-                            if (const Json* e = x.find("entry"); e && e->is_string()) pp.entry = e->as_string();
-                            if (const Json* wg = x.find("workgroups"); wg && wg->is_array() && wg->size() == 3) {
-                                for (int k = 0; k < 3; ++k) {
-                                    uint64_t u = 1;
-                                    wg->at(k).get_u64(&u);
-                                    pp.workgroups[k] = uint32_t(u);
-                                }
-                            }
-                            if (const Json* ws = x.find("writes"); ws && ws->is_array()) {
-                                for (const Json& w : ws->items()) {
-                                    if (w.is_string()) {
-                                        pp.writes.push_back(w.as_string());
-                                        p.written_resources.insert(w.as_string());
-                                    }
-                                }
-                            }
-                            p.passes.push_back(std::move(pp));
-                        }
-                    }
-                    uint64_t u = 0;
-                    if (const Json* ev = drv->find("every"); ev && ev->get_u64(&u)) p.every_min = uint32_t(u);
-                    if (const Json* tm = drv->find("time_ms"); tm && tm->is_number()) p.time_ms = tm->as_double();
-                    if (const Json* mm = drv->find("memory_mb"); mm && mm->get_u64(&u)) p.memory_mb = u;
-                }
-            } else {
-                const Json& d = msg.declaration;
-                p.wgsl = msg.wgsl.value_or("");
-                p.sha256 = msg.sha256.value_or("");
-                p.scene = msg.scene.value_or("");
-                if (const Json* e = d.find("entry"); e && e->is_string()) p.entry = e->as_string();
-                const Json* out = d.find("output");
-                p.output_kind =
-                    (out && out->find("kind") && out->find("kind")->is_string())
-                        ? out->find("kind")->as_string()
-                        : "geometry";
-                p.kind = (d.find("builtin") && d.find("builtin")->is_string()) ? "operator" : p.output_kind;
-                if (out) {
-                    if (p.output_kind == "tensor") {
-                        if (const Json* sh = out->find("shape"); sh && sh->is_array()) {
-                            for (const Json& x : sh->items()) {
-                                int64_t v = 1;
-                                x.get_i64(&v);
-                                p.tensor_shape.push_back(v);
-                            }
-                        }
-                    } else if (p.output_kind == "pixels") {
-                        uint64_t u = 0;
-                        if (const Json* w = out->find("width"); w && w->get_u64(&u)) p.width = uint32_t(u);
-                        if (const Json* h = out->find("height"); h && h->get_u64(&u)) p.height = uint32_t(u);
-                    } else {
-                        if (const Json* pt = out->find("part"); pt && pt->is_string()) p.part = pt->as_string();
-                        uint64_t u = 0;
-                        if (const Json* mc = out->find("max_count"); mc && mc->get_u64(&u))
-                            p.max_count = uint32_t(u);
-                        if (const Json* arr = out->find("arrays"); arr && arr->is_array()) {
-                            for (const Json& a : arr->items())
-                                if (a.is_string()) p.arrays.push_back(a.as_string());
-                        }
-                        if (const Json* ent = out->find("entity"); ent && ent->is_string())
-                            p.entity = ent->as_string();
-                        else p.entity = "programs/" + p.id;
-                        if (const Json* st = out->find("style"); st && st->is_object()) {
-                            if (const Json* cm = st->find("colormap"); cm && cm->is_string())
-                                p.style_cmap = cm->as_string();
-                            if (const Json* vn = st->find("vmin"); vn && vn->is_number())
-                                p.style_vmin = vn->as_double();
-                            if (const Json* vx = st->find("vmax"); vx && vx->is_number())
-                                p.style_vmax = vx->as_double();
-                        }
-                    }
-                }
-                if (const Json* ins = d.find("inputs"); ins && ins->is_array()) {
-                    for (const Json& x : ins->items()) {
-                        if (x.is_object() && x.find("var") && x.find("source"))
-                            p.inputs.push_back({x.find("var")->as_string(), x.find("source")->as_string()});
-                    }
-                }
-                if (const Json* lim = d.find("limits"); lim && lim->is_object()) {
-                    uint64_t u = 0;
-                    if (const Json* ev = lim->find("every"); ev && ev->get_u64(&u)) p.every_min = uint32_t(u);
-                    if (const Json* tm = lim->find("time_ms"); tm && tm->is_number()) p.time_ms = tm->as_double();
-                    if (const Json* mm = lim->find("memory_mb"); mm && mm->get_u64(&u)) p.memory_mb = u;
-                }
-                if (const Json* wg = d.find("workgroups"); wg && wg->is_array() && wg->size() == 3) {
-                    for (int k = 0; k < 3; ++k) {
-                        uint64_t u = 0;
-                        wg->at(k).get_u64(&u);
-                        p.workgroups[k] = uint32_t(u);
-                    }
-                }
-                if (const Json* pm = d.find("params"); pm && pm->is_object()) {
-                    for (const auto& [k, v] : pm->members()) {
-                        if (v.is_number() && std::isfinite(v.as_double())) p.params[k] = v.as_double();
-                    }
-                }
-            }
-
-                if (p.is_piece && !p.has_derive) {
-                    p.state = "compiled";
-                    relay_msg = p.build_relay_set_msg();
-                } else {
-                    p.state = "waiting";
-                    if (p.is_piece) relay_msg = p.build_relay_set_msg();
-                }
+                Json val_err;
+                const bool valid = msg.piece.is_object()
+                                       ? parse_and_validate_piece(msg, p, &val_err)
+                                       : parse_and_validate_one_pass(msg, p, &val_err);
                 impl_->program_order.push_back(p.id);
-                impl_->programs[p.id] = std::move(p);
+                ProgramRecord& stored = impl_->programs[p.id] = std::move(p);
+                if (!valid) {
+                    stored.state = "refused";
+                    stored.error = std::move(val_err);
+                } else if (stored.is_piece && !stored.has_derive) {
+                    stored.state = "compiled";
+                    stored.relayed = true;
+                    relay_msg = stored.build_relay_set_msg();
+                } else {
+                    impl_->try_compile_locked(stored);
+                    if (stored.is_piece && (stored.state == "compiled" || stored.state == "running")) {
+                        stored.relayed = true;
+                        relay_msg = stored.build_relay_set_msg();
+                    }
+                }
                 state_reply = impl_->build_state_locked(msg.request_id, cur_step);
             }
         }
@@ -1138,7 +1420,6 @@ void ProgramManager::run_at_step(int64_t step) {
         if (impl_->programs.empty()) return;
 
         bool state_changed = false;
-        std::vector<uint32_t> due_handles;
         std::vector<std::string> due_ids;
 
         for (const auto& pid : impl_->program_order) {
@@ -1153,6 +1434,15 @@ void ProgramManager::run_at_step(int64_t step) {
                 impl_->try_compile_locked(p);
                 if (p.state != prev) state_changed = true;
                 if (p.state != "compiled" && p.state != "running") continue;
+                if (p.is_piece && !p.relayed) {
+                    p.relayed = true;
+                    if (broadcast) {
+                        wire::Program rmsg = p.build_relay_set_msg();
+                        outputs.push_back({[broadcast, rmsg = std::move(rmsg)]() {
+                            broadcast(rmsg, CALIPER_NET_CAP_RESOURCES);
+                        }});
+                    }
+                }
             }
 
             // Rebind or recompile if any published input changed storage.
@@ -1201,105 +1491,117 @@ void ProgramManager::run_at_step(int64_t step) {
                 if (p.state != "compiled" && p.state != "running") continue;
             }
             if (!p.compiled || p.state == "refused" || p.state == "stopped") continue;
-            if (p.params_dirty && impl_->rt && !p.params.empty()) {
+            if (p.params_dirty && impl_->rt && !p.pending_params.empty()) {
                 std::vector<caliper_producer_param> c_params;
-                c_params.reserve(p.params.size());
-                for (const auto& [k, v] : p.params) c_params.push_back({k.c_str(), v});
+                c_params.reserve(p.pending_params.size());
+                for (const auto& [k, v] : p.pending_params) c_params.push_back({k.c_str(), v});
                 caliper_producer_error pe{};
                 const caliper_producer_status pst =
                     g_api.set_params(impl_->rt, p.handle, c_params.data(), c_params.size(), &pe);
-                if (pst != CALIPER_PRODUCER_OK) {
+                if (pst == CALIPER_PRODUCER_OK) {
+                    for (const auto& [k, v] : p.pending_params) p.params[k] = v;
+                    p.error = Json();
+                } else {
                     const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
                     const std::string text = pe.message ? pe.message : "set_params refused";
                     p.error = make_prog_error(code, text, pe.line, pe.column);
                     g_api.error_free(&pe);
                     state_changed = true;
                 }
+                p.pending_params.clear();
                 p.params_dirty = false;
             }
             if (p.last_step >= 0 && step - p.last_step < static_cast<int64_t>(p.every_min)) continue;
 
-            due_handles.push_back(p.handle);
             due_ids.push_back(p.id);
         }
 
         impl_->release_unused_imports_locked();
 
-        if (!due_handles.empty() && impl_->rt) {
-            caliper_producer_frame frame{};
-            frame.step = step;
-            frame.time_s = std::chrono::duration<double>(
-                               std::chrono::steady_clock::now() - impl_->programs[due_ids[0]].installed_at)
-                               .count();
-            frame.every = impl_->programs[due_ids[0]].every_min;
+        if (!due_ids.empty() && impl_->rt) {
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& pid : due_ids) {
+                if (!impl_->rt) break;
+                auto it = impl_->programs.find(pid);
+                if (it == impl_->programs.end()) continue;
+                ProgramRecord& p = it->second;
+                if (!p.compiled || p.state == "refused" || p.state == "stopped") continue;
 
-            caliper_producer_pass pass{};
-            caliper_producer_error pe{};
-            const caliper_producer_status run_st = g_api.run(
-                impl_->rt, due_handles.data(), due_handles.size(), &frame, 0.0, &pass, &pe);
-            if (run_st != CALIPER_PRODUCER_OK) {
-                const std::string code = pe.code ? pe.code : caliper_codes::kProgramTimeout;
-                const std::string msg = pe.message ? pe.message : "GPU program run failed.";
-                g_api.error_free(&pe);
-                if (run_st == CALIPER_PRODUCER_TIMEOUT) {
-                    impl_->abandon_runtime_locked(code, msg);
-                } else {
-                    for (const auto& pid : due_ids) {
-                        ProgramRecord& p = impl_->programs[pid];
+                caliper_producer_frame frame{};
+                frame.step = step;
+                frame.time_s = std::chrono::duration<double>(now - p.installed_at).count();
+                frame.every = p.every_min;
+
+                caliper_producer_pass pass{};
+                caliper_producer_error pe{};
+                const uint32_t handle = p.handle;
+                const caliper_producer_status run_st = g_api.run(impl_->rt, &handle, 1, &frame, 0.0, &pass, &pe);
+                state_changed = true;
+                if (run_st != CALIPER_PRODUCER_OK) {
+                    const std::string code = pe.code ? pe.code : caliper_codes::kProgramTimeout;
+                    const std::string msg = pe.message ? pe.message : "GPU program run failed.";
+                    g_api.error_free(&pe);
+                    if (run_st == CALIPER_PRODUCER_TIMEOUT) {
+                        impl_->abandon_runtime_locked(code, msg);
+                        break;
+                    }
+                    p.state = "stopped";
+                    p.error = make_prog_error(code, msg);
+                    continue;
+                }
+
+                caliper_producer_program_status pst{};
+                if (g_api.read_status(impl_->rt, p.handle, &pst) == CALIPER_PRODUCER_OK) {
+                    p.runs = pst.runs;
+                    p.last_step = pst.last_step;
+                    p.last_pass_ms = pst.last_pass_ms;
+                    p.memory_bytes = pst.memory_bytes;
+                    if (pst.state == CALIPER_PRODUCER_RUNNING) p.state = "running";
+                    else if (pst.state == CALIPER_PRODUCER_STOPPED) {
                         p.state = "stopped";
-                        p.error = make_prog_error(code, msg);
+                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramOverTime,
+                                                  "Program stopped by runtime watchdog.");
                     }
                 }
-                state_changed = true;
-            } else {
-                state_changed = true;
-                for (const auto& pid : due_ids) {
-                    ProgramRecord& p = impl_->programs[pid];
-                    caliper_producer_program_status pst{};
-                    if (g_api.read_status(impl_->rt, p.handle, &pst) == CALIPER_PRODUCER_OK) {
-                        p.runs = pst.runs;
-                        p.last_step = pst.last_step;
-                        p.last_pass_ms = pst.last_pass_ms;
-                        p.memory_bytes = pst.memory_bytes;
-                        if (pst.state == CALIPER_PRODUCER_RUNNING) p.state = "running";
-                        else if (pst.state == CALIPER_PRODUCER_STOPPED) {
-                            p.state = "stopped";
-                            p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramOverTime,
-                                                      "Program stopped by runtime watchdog.");
-                        }
-                    }
-                    if (p.state != "running") continue;
+                if (p.state != "running") continue;
 
-                    // Copy outputs out of shared Metal storage while lock is held.
-                    if (p.is_piece) {
-                        const bool first = !p.sent_static;
-                        for (const auto& r : p.resources) {
-                            if (!r.publish) continue;
-                            if (!first && !p.written_resources.count(r.id)) continue;
-                            caliper_producer_output out{};
-                            caliper_producer_error re{};
-                            if (g_api.read_resource(impl_->rt, p.handle, r.id.c_str(), &out, &re) !=
-                                CALIPER_PRODUCER_OK) {
-                                g_api.error_free(&re);
-                                continue;
-                            }
-                            const void* base = g_api.buffer_contents(out.buffer);
-                            if (!base) continue;
-                            PackedResource pr;
-                            pr.id = r.id;
-                            pr.count = out.count;
-                            pr.stride = out.words * 4;
-                            if (r.kind == "texture" && out.count > 0 && out.width > 0 && out.height > 0) {
-                                pr.width = out.width;
-                                pr.height = out.height;
-                                if (!r.format.empty() && r.format != CALIPER_NET_TEXTURE_RGBA8)
-                                    pr.format = r.format;
-                            }
-                            pr.bytes.resize(static_cast<size_t>(out.byte_size));
-                            if (out.byte_size > 0)
-                                std::memcpy(pr.bytes.data(),
-                                            static_cast<const uint8_t*>(base) + out.byte_offset,
-                                            static_cast<size_t>(out.byte_size));
+                // Copy outputs out of shared Metal storage while lock is held.
+                if (p.is_piece) {
+                    const bool first = !p.sent_static;
+                    bool resource_failed = false;
+                    for (const auto& r : p.resources) {
+                        if (!r.publish) continue;
+                        if (!first && !p.written_resources.count(r.id)) continue;
+                        caliper_producer_output out{};
+                        caliper_producer_error re{};
+                        if (g_api.read_resource(impl_->rt, p.handle, r.id.c_str(), &out, &re) !=
+                            CALIPER_PRODUCER_OK) {
+                            g_api.error_free(&re);
+                            continue;
+                        }
+                        const void* base = g_api.buffer_contents(out.buffer);
+                        if (!base) continue;
+                        PackedResource pr;
+                        pr.id = r.id;
+                        pr.count = out.count;
+                        pr.stride = out.words * 4;
+                        if (out.narrow == 1 &&
+                            (r.element == CALIPER_NET_ELEMENT_U8 || r.element == CALIPER_NET_ELEMENT_U16)) {
+                            pr.element = r.element;
+                            pr.elements = out.elements;
+                        }
+                        if (r.kind == "texture" && out.count > 0 && out.width > 0 && out.height > 0) {
+                            pr.width = out.width;
+                            pr.height = out.height;
+                            if (!r.format.empty() && r.format != CALIPER_NET_TEXTURE_RGBA8)
+                                pr.format = r.format;
+                        }
+                        pr.bytes.resize(static_cast<size_t>(out.byte_size));
+                        if (out.byte_size > 0)
+                            std::memcpy(pr.bytes.data(),
+                                        static_cast<const uint8_t*>(base) + out.byte_offset,
+                                        static_cast<size_t>(out.byte_size));
+                        try {
                             auto frames = encode_resource_frames(
                                 p.id, pr, static_cast<uint64_t>(std::max<int64_t>(0, p.last_step)),
                                 &impl_->split_version);
@@ -1309,91 +1611,104 @@ void ProgramManager::run_at_step(int64_t step) {
                                     for (const auto& f : frames) bfn(f, CALIPER_NET_CAP_RESOURCES);
                                 }});
                             }
+                        } catch (const std::exception& e) {
+                            p.state = "stopped";
+                            p.error = make_prog_error(caliper_codes::kProgramResourceTooLarge, e.what());
+                            resource_failed = true;
+                            break;
                         }
-                        p.sent_static = true;
-                    } else if (p.output_kind == "tensor") {
-                        caliper_producer_output out{};
-                        caliper_producer_error oe{};
-                        if (g_api.read_output(impl_->rt, p.handle, "out", &out, &oe) == CALIPER_PRODUCER_OK) {
-                            const void* base = g_api.buffer_contents(out.buffer);
-                            if (base && out.byte_size > 0) {
-                                auto buf = std::make_shared<std::vector<uint8_t>>(
-                                    static_cast<const uint8_t*>(base) + out.byte_offset,
-                                    static_cast<const uint8_t*>(base) + out.byte_offset + out.byte_size);
-                                TensorView tv = TensorView::from_cpu(buf->data(), DType::F32, p.tensor_shape, {}, buf);
-                                auto pv = impl_->cbs.publish_view;
-                                std::string vname = "program." + p.id;
-                                if (pv) outputs.push_back({[pv, vname, tv]() { pv(vname, tv); }});
-                            }
-                        } else {
-                            g_api.error_free(&oe);
-                        }
-                    } else if (p.output_kind == "pixels") {
-                        caliper_producer_output out{};
-                        caliper_producer_error oe{};
-                        if (g_api.read_output(impl_->rt, p.handle, "pixels", &out, &oe) == CALIPER_PRODUCER_OK) {
-                            const void* base = g_api.buffer_contents(out.buffer);
-                            if (base && out.byte_size > 0) {
-                                auto buf = std::make_shared<std::vector<uint8_t>>(
-                                    static_cast<const uint8_t*>(base) + out.byte_offset,
-                                    static_cast<const uint8_t*>(base) + out.byte_offset + out.byte_size);
-                                TensorView tv = TensorView::from_cpu(
-                                    buf->data(), DType::U8,
-                                    {static_cast<int64_t>(p.height), static_cast<int64_t>(p.width), 4}, {}, buf);
-                                auto pv = impl_->cbs.publish_view;
-                                std::string vname = "program." + p.id;
-                                if (pv) outputs.push_back({[pv, vname, tv]() { pv(vname, tv); }});
-                            }
-                        } else {
-                            g_api.error_free(&oe);
-                        }
-                    } else if (p.output_kind == "geometry" && !p.scene.empty()) {
-                        auto read_arr = [&](const char* aname, DType dt, std::vector<int64_t> shape,
-                                            uint32_t* out_count = nullptr) -> std::optional<TensorView> {
-                            caliper_producer_output out{};
-                            caliper_producer_error oe{};
-                            if (g_api.read_output(impl_->rt, p.handle, aname, &out, &oe) != CALIPER_PRODUCER_OK) {
-                                g_api.error_free(&oe);
-                                return std::nullopt;
-                            }
-                            if (out_count) *out_count = out.count;
-                            const void* base = g_api.buffer_contents(out.buffer);
-                            if (!base) return std::nullopt;
+                    }
+                    if (!resource_failed) p.sent_static = true;
+                } else if (p.output_kind == "tensor") {
+                    caliper_producer_output out{};
+                    caliper_producer_error oe{};
+                    if (g_api.read_output(impl_->rt, p.handle, "out", &out, &oe) == CALIPER_PRODUCER_OK) {
+                        const void* base = g_api.buffer_contents(out.buffer);
+                        if (base && out.byte_size > 0) {
                             auto buf = std::make_shared<std::vector<uint8_t>>(
                                 static_cast<const uint8_t*>(base) + out.byte_offset,
                                 static_cast<const uint8_t*>(base) + out.byte_offset + out.byte_size);
-                            if (shape.empty()) shape = {static_cast<int64_t>(out.count)};
-                            else shape[0] = static_cast<int64_t>(out.count);
-                            return TensorView::from_cpu(buf->data(), dt, std::move(shape), {}, buf);
-                        };
-                        uint32_t cnt = 0;
-                        auto pos = read_arr("positions", DType::F32, {0, 3}, &cnt);
-                        if (pos.has_value()) {
-                            if (p.part == CALIPER_NET_PART_LINES && (cnt % 2) == 1) {
-                                --cnt;
-                                pos->shape[0] = cnt;
+                            TensorView tv = TensorView::from_cpu(buf->data(), DType::F32, p.tensor_shape, {}, buf);
+                            auto pv = impl_->cbs.publish_view;
+                            std::string vname = "program." + p.id;
+                            if (pv) outputs.push_back({[pv, vname, tv]() { pv(vname, tv); }});
+                        }
+                    } else {
+                        g_api.error_free(&oe);
+                    }
+                } else if (p.output_kind == "pixels") {
+                    caliper_producer_output out{};
+                    caliper_producer_error oe{};
+                    if (g_api.read_output(impl_->rt, p.handle, "pixels", &out, &oe) == CALIPER_PRODUCER_OK) {
+                        const void* base = g_api.buffer_contents(out.buffer);
+                        if (base && out.byte_size > 0) {
+                            auto buf = std::make_shared<std::vector<uint8_t>>(
+                                static_cast<const uint8_t*>(base) + out.byte_offset,
+                                static_cast<const uint8_t*>(base) + out.byte_offset + out.byte_size);
+                            TensorView tv = TensorView::from_cpu(
+                                buf->data(), DType::U8,
+                                {static_cast<int64_t>(p.height), static_cast<int64_t>(p.width), 4}, {}, buf);
+                            auto pv = impl_->cbs.publish_view;
+                            std::string vname = "program." + p.id;
+                            if (pv) outputs.push_back({[pv, vname, tv]() { pv(vname, tv); }});
+                        }
+                    } else {
+                        g_api.error_free(&oe);
+                    }
+                } else if (p.output_kind == "geometry" && !p.scene.empty()) {
+                    auto read_arr = [&](const char* aname, DType dt, std::vector<int64_t> shape,
+                                        uint32_t* out_count = nullptr) -> std::optional<TensorView> {
+                        caliper_producer_output out{};
+                        caliper_producer_error oe{};
+                        if (g_api.read_output(impl_->rt, p.handle, aname, &out, &oe) != CALIPER_PRODUCER_OK) {
+                            g_api.error_free(&oe);
+                            return std::nullopt;
+                        }
+                        const size_t cols_per_row =
+                            (shape.size() >= 2 && shape[1] > 0) ? static_cast<size_t>(shape[1]) : 1u;
+                        const size_t req_bytes = static_cast<size_t>(out.count) * cols_per_row * dtype_size(dt);
+                        if (out.byte_size < req_bytes) return std::nullopt;
+                        if (out_count) *out_count = out.count;
+                        const void* base = g_api.buffer_contents(out.buffer);
+                        if (!base) return std::nullopt;
+                        auto buf = std::make_shared<std::vector<uint8_t>>(
+                            static_cast<const uint8_t*>(base) + out.byte_offset,
+                            static_cast<const uint8_t*>(base) + out.byte_offset + out.byte_size);
+                        if (shape.empty()) shape = {static_cast<int64_t>(out.count)};
+                        else shape[0] = static_cast<int64_t>(out.count);
+                        return TensorView::from_cpu(buf->data(), dt, std::move(shape), {}, buf);
+                    };
+                    uint32_t cnt = 0;
+                    auto pos = read_arr("positions", DType::F32, {0, 3}, &cnt);
+                    if (pos.has_value()) {
+                        if (p.part == CALIPER_NET_PART_LINES && (cnt % 2) == 1) {
+                            --cnt;
+                            pos->shape[0] = cnt;
+                        }
+                        std::optional<TensorView> cols, vals, rads;
+                        for (const auto& a : p.arrays) {
+                            uint32_t arr_cnt = 0;
+                            if (a == "colors") {
+                                cols = read_arr("colors", DType::U8, {0, 4}, &arr_cnt);
+                                if (cols && arr_cnt >= cnt) cols->shape[0] = cnt;
+                                else cols.reset();
+                            } else if (a == "values") {
+                                vals = read_arr("values", DType::F32, {0}, &arr_cnt);
+                                if (vals && arr_cnt >= cnt) vals->shape[0] = cnt;
+                                else vals.reset();
+                            } else if (a == "radii") {
+                                rads = read_arr("radii", DType::F32, {0}, &arr_cnt);
+                                if (rads && arr_cnt >= cnt) rads->shape[0] = cnt;
+                                else rads.reset();
                             }
-                            std::optional<TensorView> cols, vals, rads;
-                            for (const auto& a : p.arrays) {
-                                if (a == "colors") {
-                                    cols = read_arr("colors", DType::U8, {0, 4});
-                                    if (cols) cols->shape[0] = cnt;
-                                } else if (a == "values") {
-                                    vals = read_arr("values", DType::F32, {0});
-                                    if (vals) vals->shape[0] = cnt;
-                                } else if (a == "radii") {
-                                    rads = read_arr("radii", DType::F32, {0});
-                                    if (rads) rads->shape[0] = cnt;
-                                }
-                            }
-                            auto pg = impl_->cbs.publish_geometry;
-                            if (pg) {
-                                outputs.push_back({[pg, sc = p.scene, ent = p.entity, pt = p.part,
-                                                    pos = *pos, cols, vals, rads, cm = p.style_cmap,
-                                                    vn = p.style_vmin, vx = p.style_vmax]() {
-                                    pg(sc, ent, pt, pos, cols, vals, rads, cm, vn, vx);
-                                }});
-                            }
+                        }
+                        auto pg = impl_->cbs.publish_geometry;
+                        if (pg) {
+                            outputs.push_back({[pg, sc = p.scene, ent = p.entity, pt = p.part,
+                                                pos = *pos, cols, vals, rads, cm = p.style_cmap,
+                                                vn = p.style_vmin, vx = p.style_vmax]() {
+                                pg(sc, ent, pt, pos, cols, vals, rads, cm, vn, vx);
+                            }});
                         }
                     }
                 }
@@ -1445,7 +1760,7 @@ void ProgramManager::shutdown() {
         // Keep imported Metal buffers alive until the GPU driver finishes any timed-out pass.
         std::thread([owners = std::move(keep_owners)]() mutable {
             while (g_api.reaping() > 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::this_thread::sleep_for(std::chrono::milliseconds(kReaperPollMs));
             }
             owners.clear();
         }).detach();

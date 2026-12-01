@@ -34,6 +34,9 @@ namespace caliper {
 constexpr size_t kSeriesLocalCapacity = 4096;
 constexpr size_t kSeriesNetworkRetain = size_t(1) << 20;
 constexpr double kDefaultRateHz = 60.0;
+constexpr int kDefaultMaxConnections = 64;
+constexpr int kDefaultHistogramBins = 64;
+constexpr int kDefaultWaitConnectedMs = 10000;
 
 // ---- Tensor types and views -------------------------------------------------
 
@@ -217,7 +220,7 @@ struct SeriesOptions {
 };
 
 struct HistogramOptions {
-    int bins = 64;
+    int bins = kDefaultHistogramBins;
     std::optional<double> min;
     std::optional<double> max;
     std::optional<double> rate_hz;
@@ -257,7 +260,7 @@ struct ServeOptions {
     std::string session_id;
     bool control = true;
     bool programs = true;
-    int max_connections = 64;
+    int max_connections = kDefaultMaxConnections;
     size_t series_retain = kSeriesNetworkRetain;
     std::string assets_dir;
 };
@@ -535,7 +538,7 @@ public:
     std::string session_id() const;
     int attached() const;
     bool connected() const;
-    bool wait_connected(int timeout_ms = 5000) const;
+    bool wait_connected(int timeout_ms = kDefaultWaitConnectedMs) const;
 
     // Views and data views
     bool show(const TensorView& tensor, const std::string& name, const ShowOptions& opts = {});

@@ -27,7 +27,8 @@ public:
     bool attached() const;
 
     bool publish_snapshot(const std::string& name, const PreparedSnapshot& snap, uint64_t stamp_ns);
-    bool append_series(const std::string& name, const float* values, size_t count, uint64_t stamp_ns);
+    bool append_series(const std::string& name, const float* values, size_t count, uint64_t stamp_ns,
+                       bool publish = true);
     void remove_view(const std::string& name);
 
 private:
