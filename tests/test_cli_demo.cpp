@@ -267,7 +267,8 @@ struct DemoFixture {
 
     void write_catalog(const std::string& commit,
                        const std::string& wheel_rel,
-                       const std::string& caliper_min) {
+                       const std::string& caliper_min,
+                       const std::string& download_kind = "file") {
         using caliper_net::Json;
         Json mnist_dl = Json::object();
         mnist_dl.set("id", "mnist-dataset");
@@ -301,15 +302,27 @@ struct DemoFixture {
         mnist.set("downloads", std::move(mnist_dls));
 
         Json ext_dl = Json::object();
-        ext_dl.set("id", "model.bin");
-        ext_dl.set("title", "Fixture Weights");
-        ext_dl.set("kind", "file");
-        ext_dl.set("source_repo", "weights/model.bin");
-        ext_dl.set("approximate_bytes", static_cast<std::uint64_t>(11ULL));
-        ext_dl.set("estimate", false);
-        ext_dl.set("size_source", "measured");
-        ext_dl.set("license", "Custom-Weights-1.0");
-        ext_dl.set("gated", false);
+        if (download_kind == "diffusers") {
+            ext_dl.set("id", "sd-v1-5-fp16");
+            ext_dl.set("title", "Stable Diffusion 1.5 (fp16)");
+            ext_dl.set("kind", "diffusers");
+            ext_dl.set("source_repo", "stable-diffusion-v1-5/stable-diffusion-v1-5");
+            ext_dl.set("approximate_bytes", static_cast<std::uint64_t>(2743164928ULL));
+            ext_dl.set("estimate", false);
+            ext_dl.set("size_source", "measured");
+            ext_dl.set("license", "CreativeML OpenRAIL-M");
+            ext_dl.set("gated", false);
+        } else {
+            ext_dl.set("id", "model.bin");
+            ext_dl.set("title", "Fixture Weights");
+            ext_dl.set("kind", download_kind);
+            ext_dl.set("source_repo", "weights/model.bin");
+            ext_dl.set("approximate_bytes", static_cast<std::uint64_t>(11ULL));
+            ext_dl.set("estimate", false);
+            ext_dl.set("size_source", "measured");
+            ext_dl.set("license", "Custom-Weights-1.0");
+            ext_dl.set("gated", false);
+        }
 
         Json ext = Json::object();
         ext.set("id", "fixture-demo");
@@ -472,13 +485,16 @@ TEST_CASE("cli demo: format_demo_size and catalog loading priority") {
     // 4. Compiled-in fallback when no override, env, or resource demos.json exists.
     REQUIRE_MESSAGE(load_demo_catalog(&demos, &source, &err, "", t.str("no-res")), err);
     CHECK(source == "built-in");
-    REQUIRE(demos.size() == 2);
+    REQUIRE(demos.size() == 3);
     REQUIRE(find_demo_by_id(demos, "mnist") != nullptr);
     REQUIRE(find_demo_by_id(demos, "ai.caliperapp.mnist") != nullptr);
     CHECK(find_demo_by_id(demos, "ai.caliperapp.mnist")->id == "mnist");
     REQUIRE(find_demo_by_id(demos, "circuit-trace") != nullptr);
     REQUIRE(find_demo_by_id(demos, "ai.caliperapp.circuit-trace") != nullptr);
     CHECK(find_demo_by_id(demos, "ai.caliperapp.circuit-trace")->id == "circuit-trace");
+    REQUIRE(find_demo_by_id(demos, "stable-diffusion") != nullptr);
+    REQUIRE(find_demo_by_id(demos, "ai.caliperapp.stable-diffusion") != nullptr);
+    CHECK(find_demo_by_id(demos, "ai.caliperapp.stable-diffusion")->id == "stable-diffusion");
     CHECK(find_demo_by_id(demos, "nonexistent") == nullptr);
 
     // 3. <resources_dir>/demos.json overrides compiled-in catalog.
@@ -759,6 +775,119 @@ TEST_CASE("cli demo: offline install, license gating, pin checks, update, and cl
         const RunResult r_rm2 = run_cli({"demo", "remove", "fixture-demo"}, ctx);
         CHECK(r_rm2.code == 1);
         CHECK(r_rm2.err == "caliper: demo 'fixture-demo' is not installed\n");
+    }
+}
+
+TEST_CASE("cli demo: diffusers download defers to first run and preserves models_downloaded across update") {
+    ScopedEnvVar uv_offline("UV_OFFLINE");
+    uv_offline.set("1");
+    ScopedEnvVar git_nosys("GIT_CONFIG_NOSYSTEM");
+    git_nosys.set("1");
+    ScopedEnvVar env_cat(caliper_env::kDemoCatalog);
+    env_cat.unset();
+
+    DemoFixture fx("offline-diffusers");
+    fx.write_catalog(fx.commit_a, "dist/fixture_demo-0.1.0-py3-none-any.whl", "0.6.0", "diffusers");
+    const fs::path demo_dir = fx.runtime_dir / "demos" / "fixture-demo";
+    const CliContext ctx = fx.make_ctx();
+
+    // 1. Install WITHOUT --no-models succeeds, skips eager download, and writes models_downloaded=false.
+    {
+        const RunResult r_inst = run_cli({"demo", "install", "fixture-demo", "--accept-license", "--json"}, ctx);
+        REQUIRE_MESSAGE(r_inst.code == 0, "stderr:\n" << r_inst.err << "\nstdout:\n" << r_inst.out);
+        CHECK(r_inst.err.empty());
+
+        caliper_net::Json j;
+        std::string perr;
+        REQUIRE_MESSAGE(caliper_net::Json::parse(r_inst.out.data(), r_inst.out.size(), &j, &perr), perr);
+        CHECK(j.find("status")->as_string() == "installed");
+        CHECK(j.find("installed_commit")->as_string() == fx.commit_a);
+        CHECK_FALSE(j.find("models_downloaded")->as_bool());
+
+        caliper_net::Json receipt;
+        const std::string receipt_raw = slurp(demo_dir / "demo.json");
+        REQUIRE_MESSAGE(caliper_net::Json::parse(receipt_raw.data(), receipt_raw.size(), &receipt, &perr), perr);
+        CHECK_FALSE(receipt.find("models_downloaded")->as_bool());
+        CHECK(fs::is_directory(demo_dir / "models" / "hf"));
+        CHECK(fs::is_empty(demo_dir / "models" / "hf"));
+        CHECK(fs::is_directory(demo_dir / "models" / "torch"));
+        CHECK(fs::is_empty(demo_dir / "models" / "torch"));
+
+        const std::string py_out = trim_copy(run_tool_checked(
+            (demo_dir / "venv" / "bin" / "python").string(),
+            {"-c", "import caliper, fixture_demo; print(caliper.VALUE + ':' + fixture_demo.VERSION)"}));
+        CHECK(py_out == "caliper-fixture:A");
+    }
+
+    // 2. Update before first run keeps models_downloaded=false.
+    const std::string commit_b = fx.make_commit(
+        "0.2.0", "dist/fixture_demo-0.2.0-py3-none-any.whl", "B", "weights-v2\n", "Commit B");
+    fx.write_catalog(commit_b, "dist/fixture_demo-0.2.0-py3-none-any.whl", "0.6.0", "diffusers");
+    {
+        const RunResult r_upd = run_cli({"demo", "update", "fixture-demo", "--json"}, ctx);
+        REQUIRE_MESSAGE(r_upd.code == 0, "stderr:\n" << r_upd.err << "\nstdout:\n" << r_upd.out);
+
+        caliper_net::Json j;
+        std::string perr;
+        REQUIRE_MESSAGE(caliper_net::Json::parse(r_upd.out.data(), r_upd.out.size(), &j, &perr), perr);
+        CHECK(j.find("installed_commit")->as_string() == commit_b);
+        CHECK_FALSE(j.find("models_downloaded")->as_bool());
+    }
+
+    // 3. Simulate first-run completion marking models_downloaded=true in demo.json, then update to commit C.
+    {
+        caliper_net::Json receipt;
+        std::string perr;
+        const std::string receipt_raw = slurp(demo_dir / "demo.json");
+        REQUIRE_MESSAGE(caliper_net::Json::parse(receipt_raw.data(), receipt_raw.size(), &receipt, &perr), perr);
+        receipt.set("models_downloaded", true);
+        write_text(demo_dir / "demo.json", receipt.dump() + "\n");
+
+        const std::string commit_c = fx.make_commit(
+            "0.3.0", "dist/fixture_demo-0.3.0-py3-none-any.whl", "C", "weights-v3\n", "Commit C");
+        fx.write_catalog(commit_c, "dist/fixture_demo-0.3.0-py3-none-any.whl", "0.6.0", "diffusers");
+
+        const RunResult r_upd = run_cli({"demo", "update", "fixture-demo", "--json"}, ctx);
+        REQUIRE_MESSAGE(r_upd.code == 0, "stderr:\n" << r_upd.err << "\nstdout:\n" << r_upd.out);
+
+        caliper_net::Json j;
+        REQUIRE_MESSAGE(caliper_net::Json::parse(r_upd.out.data(), r_upd.out.size(), &j, &perr), perr);
+        CHECK(j.find("installed_commit")->as_string() == commit_c);
+        CHECK(j.find("models_downloaded")->as_bool());
+
+        caliper_net::Json updated_receipt;
+        const std::string updated_raw = slurp(demo_dir / "demo.json");
+        REQUIRE_MESSAGE(
+            caliper_net::Json::parse(updated_raw.data(), updated_raw.size(), &updated_receipt, &perr), perr);
+        CHECK(updated_receipt.find("models_downloaded")->as_bool());
+
+        const RunResult r_list = run_cli({"demo", "list", "--json"}, ctx);
+        REQUIRE(r_list.code == 0);
+        caliper_net::Json lj;
+        REQUIRE_MESSAGE(caliper_net::Json::parse(r_list.out.data(), r_list.out.size(), &lj, &perr), perr);
+        const caliper_net::Json* d = find_demo_json(lj, "fixture-demo");
+        REQUIRE(d != nullptr);
+        CHECK(d->find("status")->as_string() == "installed");
+        CHECK(d->find("installed_commit")->as_string() == commit_c);
+        CHECK(d->find("models_downloaded")->as_bool());
+    }
+
+    // 4. Remove leaves zero files behind.
+    {
+        const RunResult r_rm = run_cli({"demo", "remove", "fixture-demo"}, ctx);
+        CHECK(r_rm.code == 0);
+        CHECK(r_rm.err.empty());
+        CHECK_FALSE(fs::exists(demo_dir));
+        CHECK_FALSE(fs::exists(fx.runtime_dir / "demos"));
+    }
+
+    // 5. Unknown download kind still fails install cleanly with zero files left behind.
+    {
+        fx.write_catalog(fx.commit_a, "dist/fixture_demo-0.1.0-py3-none-any.whl", "0.6.0", "s3");
+        const RunResult r_bad = run_cli({"demo", "install", "fixture-demo", "--accept-license"}, ctx);
+        CHECK(r_bad.code == 1);
+        CHECK(r_bad.err.find("unsupported download kind 's3'") != std::string::npos);
+        CHECK_FALSE(fs::exists(fx.runtime_dir / "demos"));
     }
 }
 

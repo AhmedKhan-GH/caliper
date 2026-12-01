@@ -1107,6 +1107,14 @@ std::vector<std::pair<std::string, std::string>> build_uv_env(const std::string&
     return env;
 }
 
+bool all_downloads_eager(const DemoSpec& demo) {
+    if (demo.downloads.empty()) return false;
+    for (const DemoDownloadSpec& dl : demo.downloads) {
+        if (dl.kind != "file" && dl.kind != "huggingface") return false;
+    }
+    return true;
+}
+
 bool download_demo_models(const DemoSpec& demo,
                           const fs::path& demo_dir,
                           const fs::path& demo_python,
@@ -1126,6 +1134,10 @@ bool download_demo_models(const DemoSpec& demo,
         if (!is_safe_relative_subpath(dl.id)) {
             err << "caliper: invalid download id '" << dl.id << "' in demo '" << demo.id << "'\n";
             return false;
+        }
+        if (dl.kind == "diffusers" || dl.kind == "torchvision") {
+            // Downloaded on first run into HF_HOME / TORCH_HOME under <demo_dir>/models/.
+            continue;
         }
         emit_progress(opts, "Downloading " + (dl.title.empty() ? dl.id : dl.title) + "...");
         const fs::path dst = models_dir / dl.id;
@@ -1430,7 +1442,8 @@ bool update_single_demo(const DemoStatus& st,
         err << "caliper: cancelled\n";
         return false;
     }
-    const bool models_downloaded = opts.no_models ? prev.models_downloaded : !demo.downloads.empty();
+    const bool models_downloaded =
+        (!opts.no_models && all_downloads_eager(demo)) ? true : prev.models_downloaded;
 
     std::string write_err;
     if (!write_demo_env_and_receipt(demo_dir, demo, actual_commit, combined_licenses, models_downloaded, &write_err)) {
@@ -1895,8 +1908,8 @@ int install_demo(const std::string& id_or_example_id,
         return 1;
     }
 
-    const bool download_models = !opts.no_models && !demo.downloads.empty();
-    if (download_models) {
+    const bool run_downloads = !opts.no_models && !demo.downloads.empty();
+    if (run_downloads) {
         if (!download_demo_models(demo, demo_dir, demo_python, runtime_dir, opts, out, err)) {
             return 1;
         }
@@ -1905,9 +1918,10 @@ int install_demo(const std::string& id_or_example_id,
         err << "caliper: cancelled\n";
         return 1;
     }
+    const bool models_downloaded = !opts.no_models && all_downloads_eager(demo);
 
     std::string write_err;
-    if (!write_demo_env_and_receipt(demo_dir, demo, actual_commit, combined_licenses, download_models, &write_err)) {
+    if (!write_demo_env_and_receipt(demo_dir, demo, actual_commit, combined_licenses, models_downloaded, &write_err)) {
         err << "caliper: " << write_err << "\n";
         return 1;
     }
@@ -1923,7 +1937,7 @@ int install_demo(const std::string& id_or_example_id,
         j.set("installed_commit", actual_commit);
         j.set("pinned_commit", demo.commit);
         j.set("demo_dir", demo_dir.string());
-        j.set("models_downloaded", download_models);
+        j.set("models_downloaded", models_downloaded);
         j.set("hf_home", (demo_dir / "models" / "hf").string());
         j.set("torch_home", (demo_dir / "models" / "torch").string());
         out << j.dump() << "\n";
@@ -1969,7 +1983,8 @@ int update_demos(const std::string& optional_id_or_example_id,
         const DemoStatus* target = nullptr;
         for (const DemoStatus& st : catalog_state.demos) {
             if (st.spec.id == optional_id_or_example_id ||
-                (!st.spec.example_id.empty() && st.spec.example_id == optional_id_or_example_id)) {
+                (!st.spec.example_id.empty() && st.spec.example_id == optional_id_or_example_id) ||
+                (!st.spec.id.empty() && ("ai.caliperapp." + st.spec.id) == optional_id_or_example_id)) {
                 target = &st;
                 break;
             }

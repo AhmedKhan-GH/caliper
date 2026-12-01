@@ -2485,15 +2485,19 @@ TEST_CASE("agent settings: caliper-agent-settings-shot draws the Demos scenarios
         if (scenario == "demos-overview") {
             CHECK(has_shown("66.6 MB"));
             CHECK(has_shown("~14.5 GB"));
+            CHECK(has_shown("Stable Diffusion"));
+            CHECK(has_shown("2.7 GB"));
             CHECK(has_shown("Not installed"));
             CHECK(has_shown("Install"));
         } else if (scenario == "demos-license-prompt") {
             CHECK(j["pending_license_demo"] == "circuit-trace");
+            CHECK(has_shown("Stable Diffusion"));
             CHECK(has_shown("Accept & Install"));
             CHECK(has_shown("Cancel"));
         } else if (scenario == "demos-states") {
             CHECK(has_shown("Update available"));
             CHECK(has_shown("Update"));
+            CHECK(has_shown("Stable Diffusion"));
             CHECK(has_shown("Installed"));
             CHECK(has_shown("Installing..."));
             CHECK_FALSE(j["demo_progress"].get<std::string>().empty());
@@ -2505,7 +2509,7 @@ TEST_CASE("agent settings: caliper-agent-settings-shot draws the Demos scenarios
         unsigned char* px = stbi_load(file.c_str(), &w, &h, &n, 4);
         REQUIRE(px != nullptr);
         CHECK(w == 1440);
-        CHECK(h == 1180);
+        CHECK(h == 1260);
         stbi_image_free(px);
     }
 }

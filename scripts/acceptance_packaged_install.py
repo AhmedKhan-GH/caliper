@@ -667,6 +667,10 @@ def _step_demo_manager_fixture(
         f"expected bundled circuit-trace status='not installed': {bundled_demos}",
     )
     _assert(
+        bundled_demos.get("stable-diffusion", {}).get("status") == "not installed",
+        f"expected bundled stable-diffusion status='not installed': {bundled_demos}",
+    )
+    _assert(
         not (data_dir / "demos").exists(),
         f"caliper demo list unexpectedly created {data_dir / 'demos'}",
     )
